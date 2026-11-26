@@ -2231,6 +2231,47 @@ mod tests {
         assert!(s.selected().is_empty(), "a selection from the old observer is dropped");
     }
 
+    /// The game UI's screen positions agree with the click path: a ground
+    /// point projected through [`hud_camera`] and turned back by
+    /// [`ground_at`] lands where it started.
+    #[test]
+    fn the_hud_camera_projects_what_a_click_picks() {
+        let terrain = ae_nav::scenario::coast_terrain(256);
+        let (heightmap, scale, offset, water) = nav_heightmap(&terrain, 1.0);
+        let pyramid = build_pyramid(&heightmap, scale, offset);
+        let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
+        let cell = terrain.geom.cell_size;
+        let source = Arc::new(TerrainSource {
+            heightmap,
+            pyramid,
+            info,
+            materials: Some(terrain.material.clone()),
+        });
+        let app = TerrainApp::new(source.clone(), TerrainOutput::Readback);
+        let mut view = *app.view().lock().unwrap();
+        let (w, h) = source.info.extent();
+        view.camera.target = Vec2::new(w * 0.5, h * 0.5);
+        view.camera.yaw = 0.7;
+        view.camera.pitch = 0.6;
+        view.camera.distance = w * 0.4;
+        let extent = (1600, 900);
+        let camera = hud_camera(&view, &source, extent);
+        let mut checked = 0;
+        for (dx, dy) in [(0.0, 0.0), (-0.08, 0.05), (0.1, -0.06), (0.04, 0.09)] {
+            let point = Vec2::new(w * (0.5 + dx), h * (0.5 + dy));
+            let clip = camera.matrix * glam::Vec4::new(point.x, (camera.ground)(point.x, point.y), point.y, 1.0);
+            assert!(clip.w > 0.0, "{point} is in front of the camera");
+            let [x, y] = [clip.x / clip.w * 0.5 + 0.5, clip.y / clip.w * 0.5 + 0.5];
+            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                continue;
+            }
+            let back = ground_at(&view, &source, extent, x, y).expect("the ray hits the map");
+            assert!(back.distance(point) < cell, "{point} came back as {back}");
+            checked += 1;
+        }
+        assert!(checked >= 3, "only {checked} points were on screen");
+    }
+
     /// The observer's vision hand-off (M16.1): a real sim publishes its
     /// observer's line of sight and explored cells into the feed the
     /// renderer reads, and an app given that feed shades by vision (the
