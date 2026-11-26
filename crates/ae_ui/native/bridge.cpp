@@ -573,6 +573,10 @@ bool ae_ui_button(Ui* ui, int button, bool down, int modifiers) noexcept {
     return false;
 }
 
+// An element other than the root is under the pointer, so it would take a
+// press or the wheel.
+bool ae_ui_hovering(Ui* ui) noexcept { return ui->context->IsMouseInteracting(); }
+
 // Wheel steps at the pointer, in RmlUi's direction (positive y scrolls
 // down). Returns true when the pointer is over an element, which takes it.
 bool ae_ui_wheel(Ui* ui, float dx, float dy, int modifiers) noexcept {

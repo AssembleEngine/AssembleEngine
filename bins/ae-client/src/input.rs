@@ -2,7 +2,8 @@
 //! what the UI does not take becomes the world's clicks, drags, wheel and
 //! keys. A button belongs to whoever took its press until it is released, so
 //! a drag that starts on the world stays the world's over a panel, and a
-//! press on a panel never turns into a world click.
+//! press on a panel never turns into a world click. The game's UI module
+//! sees the same unclaimed input, in order, through [`Panels::unclaimed`].
 
 use ae_render::window::{Click, Input, WindowEvents, mods, ui_keys};
 
@@ -23,6 +24,45 @@ pub trait Panels {
     /// A UI text field has focus and takes the keyboard.
     fn typing(&self) -> bool;
     fn blur(&mut self);
+    /// Input no panel took, in order, for the game's UI module.
+    fn unclaimed(&mut self, input: Unclaimed);
+}
+
+/// Input the panels did not take. Positions are window fractions.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unclaimed {
+    /// Every pointer move, over a panel or not.
+    Pointer {
+        x: f32,
+        y: f32,
+        mods: u8,
+    },
+    PointerLeft,
+    /// A press no panel took, and its release wherever it happens. `click`
+    /// on a release: the pointer stayed within [`CLICK_SLOP`].
+    Button {
+        button: u8,
+        down: bool,
+        x: f32,
+        y: f32,
+        mods: u8,
+        click: bool,
+    },
+    Wheel {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+        mods: u8,
+    },
+    /// A key while no text field has focus; a release only after its press.
+    Key {
+        key: u8,
+        down: bool,
+        repeat: bool,
+        mods: u8,
+    },
+    FocusLost,
 }
 
 /// No game UI: everything goes to the world.
@@ -40,6 +80,7 @@ impl Panels for () {
         false
     }
     fn blur(&mut self) {}
+    fn unclaimed(&mut self, _: Unclaimed) {}
 }
 
 #[derive(Clone, Copy, Default)]
@@ -55,6 +96,8 @@ pub struct Router {
     world: [Option<Press>; 8],
     /// Buttons whose press the UI took (bit per SDL button number).
     ui: u8,
+    /// Keys whose press went to the module, so their release does too.
+    keys: [u64; 4],
 }
 
 impl Router {
@@ -68,6 +111,7 @@ impl Router {
             match *input {
                 Input::Motion { x, y, dx, dy, mods } => {
                     ui.pointer(Some((x, y)), mods);
+                    ui.unclaimed(Unclaimed::Pointer { x, y, mods });
                     if self.held(Click::RIGHT) || self.held(Click::MIDDLE) {
                         events.drag.0 += dx;
                         events.drag.1 += dy;
@@ -95,6 +139,14 @@ impl Router {
                         // A press on the world takes focus from a text field.
                         ui.blur();
                         *slot = Some(Press::default());
+                        ui.unclaimed(Unclaimed::Button {
+                            button,
+                            down: true,
+                            x,
+                            y,
+                            mods,
+                            click: false,
+                        });
                     }
                 }
                 Input::Button {
@@ -110,6 +162,14 @@ impl Router {
                     let Some(press) = self.world.get_mut(button as usize).and_then(Option::take) else {
                         continue;
                     };
+                    ui.unclaimed(Unclaimed::Button {
+                        button,
+                        down: false,
+                        x,
+                        y,
+                        mods,
+                        click: press.farthest < CLICK_SLOP,
+                    });
                     if press.farthest < CLICK_SLOP
                         && let Some(slot) = events.clicks.iter_mut().find(|c| c.is_none())
                     {
@@ -126,6 +186,7 @@ impl Router {
                     ui.pointer(Some((x, y)), mods);
                     if !ui.wheel(dx, dy, mods) {
                         events.wheel += dy;
+                        ui.unclaimed(Unclaimed::Wheel { x, y, dx, dy, mods });
                     }
                 }
                 Input::Key {
@@ -135,7 +196,24 @@ impl Router {
                     repeat,
                     mods,
                 } => {
+                    let (word, bit) = (key as usize / 64, 1u64 << (key % 64));
+                    let pressed = self.keys[word] & bit != 0;
+                    if down {
+                        self.keys[word] |= bit;
+                    } else {
+                        self.keys[word] &= !bit;
+                    }
                     if ui.typing() {
+                        if down {
+                            self.keys[word] &= !bit;
+                        } else if pressed {
+                            ui.unclaimed(Unclaimed::Key {
+                                key,
+                                down,
+                                repeat,
+                                mods,
+                            });
+                        }
                         // Escape leaves the field instead of quitting.
                         if key == ui_keys::ESCAPE {
                             if down {
@@ -147,6 +225,14 @@ impl Router {
                         continue;
                     }
                     ui.key(key, down, mods);
+                    if down || pressed {
+                        ui.unclaimed(Unclaimed::Key {
+                            key,
+                            down,
+                            repeat,
+                            mods,
+                        });
+                    }
                     if down && !repeat {
                         events.quit |= key == ui_keys::ESCAPE;
                         events.pressed |= toggle;
@@ -157,7 +243,10 @@ impl Router {
                         ui.text(text);
                     }
                 }
-                Input::Left => ui.pointer(None, 0),
+                Input::Left => {
+                    ui.pointer(None, 0);
+                    ui.unclaimed(Unclaimed::PointerLeft);
+                }
                 Input::FocusLost => {
                     // The releases may never arrive: let go of everything.
                     for button in 0..8u8 {
@@ -167,7 +256,9 @@ impl Router {
                     }
                     self.ui = 0;
                     self.world = [None; 8];
+                    self.keys = [0; 4];
                     ui.pointer(None, 0);
+                    ui.unclaimed(Unclaimed::FocusLost);
                 }
             }
         }
@@ -190,6 +281,7 @@ mod tests {
         at: Option<(f32, f32)>,
         focused: bool,
         calls: Vec<String>,
+        unclaimed: Vec<Unclaimed>,
     }
 
     impl Fake {
@@ -224,6 +316,9 @@ mod tests {
         }
         fn blur(&mut self) {
             self.focused = false;
+        }
+        fn unclaimed(&mut self, input: Unclaimed) {
+            self.unclaimed.push(input);
         }
     }
 
@@ -268,6 +363,81 @@ mod tests {
 
     const PANEL: (f32, f32) = (0.3, 0.3);
     const WORLD: (f32, f32) = (0.8, 0.8);
+
+    #[test]
+    fn the_module_gets_what_the_panels_leave_in_order() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        let wheel = |(x, y): (f32, f32)| Input::Wheel {
+            x,
+            y,
+            dx: 0.0,
+            dy: 1.0,
+            mods: 0,
+        };
+        let field = (0.05, 0.05);
+        route(
+            &mut router,
+            &mut ui,
+            vec![
+                // Taken by a panel: no button, no wheel.
+                button(Click::LEFT, true, PANEL),
+                motion(WORLD, 30.0),
+                button(Click::LEFT, false, WORLD),
+                wheel(PANEL),
+                // The world's press is the module's until its release, which
+                // lands on a panel.
+                button(Click::RIGHT, true, WORLD),
+                motion(PANEL, 40.0),
+                button(Click::RIGHT, false, PANEL),
+                wheel(WORLD),
+                key(31, keys::T, true),
+                // A field takes focus while T is held: its release still
+                // reaches the module, a key pressed in the field does not.
+                button(Click::LEFT, true, field),
+                button(Click::LEFT, false, field),
+                key(32, 0, true),
+                key(31, keys::T, false),
+                key(32, 0, false),
+                Input::Left,
+                Input::FocusLost,
+            ],
+        );
+        let pointer = |(x, y): (f32, f32)| Unclaimed::Pointer { x, y, mods: 0 };
+        let press = |down, (x, y): (f32, f32), click| Unclaimed::Button {
+            button: Click::RIGHT,
+            down,
+            x,
+            y,
+            mods: 0,
+            click,
+        };
+        let key = |key, down| Unclaimed::Key {
+            key,
+            down,
+            repeat: false,
+            mods: 0,
+        };
+        assert_eq!(
+            ui.unclaimed,
+            [
+                pointer(WORLD),
+                press(true, WORLD, false),
+                pointer(PANEL),
+                press(false, PANEL, false),
+                Unclaimed::Wheel {
+                    x: WORLD.0,
+                    y: WORLD.1,
+                    dx: 0.0,
+                    dy: 1.0,
+                    mods: 0
+                },
+                key(31, true),
+                key(31, false),
+                Unclaimed::PointerLeft,
+                Unclaimed::FocusLost,
+            ]
+        );
+    }
 
     #[test]
     fn a_button_belongs_to_whoever_took_its_press() {

@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 
 pub use serde_json::{Value, json};
 
-pub const VERSION: u32 = 2;
+/// Version 3 added the input events (`pointer` through `viewport`). A
+/// module of another version is refused: one built for version 2 would drop
+/// every batch with an event it does not know.
+pub const VERSION: u32 = 3;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -144,6 +147,106 @@ pub enum Event {
     Changed { model: String, field: String, value: Value },
     /// A command was refused. The host also logs why.
     Failed { action: Action, target: String },
+    /// The drawable size in pixels, which input positions are in. Sent
+    /// after `started` and whenever the window resizes.
+    Viewport { width: u32, height: u32 },
+    /// The pointer moved to `x`, `y` (drawable pixels from the top-left).
+    /// Motion is coalesced: only the last position before the next other
+    /// event is sent. `over_ui` is true when an element of an open document
+    /// is under the pointer, which then takes presses and the wheel.
+    Pointer { x: f32, y: f32, over_ui: bool, mods: u8 },
+    /// The pointer left the window.
+    PointerLeft,
+    /// A press no element took, and later its release wherever it happens.
+    /// A press an element took, and its release, are never sent. On a
+    /// release, `click` is true when the pointer stayed within a few
+    /// pixels of the press.
+    Button {
+        button: MouseButton,
+        down: bool,
+        x: f32,
+        y: f32,
+        mods: u8,
+        click: bool,
+    },
+    /// Wheel steps no element took; `dy` is positive away from the user.
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: u8 },
+    /// A key while no text field has focus, numbered as in [`key`]. A
+    /// release is sent only for a press that was.
+    Key {
+        key: u8,
+        down: bool,
+        repeat: bool,
+        mods: u8,
+    },
+    /// The window lost the keyboard: buttons and keys held are released
+    /// without further events.
+    FocusLost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    X1,
+    X2,
+}
+
+/// Modifier bits in input events.
+pub mod mods {
+    pub const CTRL: u8 = 1 << 0;
+    pub const SHIFT: u8 = 1 << 1;
+    pub const ALT: u8 = 1 << 2;
+    pub const META: u8 = 1 << 3;
+    pub const CAPS_LOCK: u8 = 1 << 4;
+    pub const NUM_LOCK: u8 = 1 << 5;
+}
+
+/// Key numbers in [`Event::Key`]: RmlUi's `KeyIdentifier`, by the key's
+/// meaning in the current keyboard layout. Keys without a name here have
+/// their RmlUi number, or 0 when RmlUi has none.
+pub mod key {
+    pub const SPACE: u8 = 1;
+    /// `0` to `9`: `DIGIT_0 + n`.
+    pub const DIGIT_0: u8 = 2;
+    /// `A` to `Z`: `A + n`, or [`letter`].
+    pub const A: u8 = 12;
+    /// Keypad `0` to `9`: `KEYPAD_0 + n`.
+    pub const KEYPAD_0: u8 = 51;
+    pub const BACKSPACE: u8 = 69;
+    pub const TAB: u8 = 70;
+    pub const RETURN: u8 = 72;
+    pub const PAUSE: u8 = 73;
+    pub const ESCAPE: u8 = 81;
+    pub const PAGE_UP: u8 = 86;
+    pub const PAGE_DOWN: u8 = 87;
+    pub const END: u8 = 88;
+    pub const HOME: u8 = 89;
+    pub const LEFT: u8 = 90;
+    pub const UP: u8 = 91;
+    pub const RIGHT: u8 = 92;
+    pub const DOWN: u8 = 93;
+    pub const INSERT: u8 = 98;
+    pub const DELETE: u8 = 99;
+    /// `F1` to `F12`: `F1 + n - 1`.
+    pub const F1: u8 = 107;
+    pub const LEFT_SHIFT: u8 = 138;
+    pub const RIGHT_SHIFT: u8 = 139;
+    pub const LEFT_CTRL: u8 = 140;
+    pub const RIGHT_CTRL: u8 = 141;
+    pub const LEFT_ALT: u8 = 142;
+    pub const RIGHT_ALT: u8 = 143;
+
+    /// The key for an ASCII letter, either case.
+    pub const fn letter(c: char) -> Option<u8> {
+        match c {
+            'a'..='z' => Some(A + (c as u8 - b'a')),
+            'A'..='Z' => Some(A + (c as u8 - b'A')),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -28,7 +28,7 @@ fn compile(sandbox: &Sandbox, imports: &str, pages: u32, update: &str) -> Result
           (memory (export "memory") {pages})
           {declaration}
           {commands}
-          (func (export "ae_ui_version") (result i32) i32.const 2)
+          (func (export "ae_ui_version") (result i32) i32.const 3)
           (func (export "ae_ui_init") (result i64) i64.const {declaration_ptr})
           (func (export "ae_ui_update") (result i64)
             {update}
@@ -108,5 +108,84 @@ fn rejects_foreign_imports_and_bounds_memory_execution_and_output() -> Result<()
     let (mut bad_output, _) = sandbox.instantiate(&bad_output)?;
     let range = bad_output.update(None, &[]).unwrap_err();
     assert!(format!("{range:#}").contains("outside memory"));
+    Ok(())
+}
+
+#[test]
+fn a_module_of_another_abi_version_is_refused() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let wasm = wat::parse_str(
+        r#"(module (memory (export "memory") 1)
+             (func (export "ae_ui_version") (result i32) i32.const 2)
+             (func (export "ae_ui_init") (result i64) i64.const 0)
+             (func (export "ae_ui_update") (result i64) i64.const 0))"#,
+    )?;
+    let compiled = sandbox.compiler().compile(&wasm)?;
+    let error = sandbox
+        .instantiate(&compiled)
+        .err()
+        .expect("a version 2 module is refused");
+    assert!(
+        format!("{error:#}").contains("UI module ABI 2, expected 3"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+/// The input events as a module reads them: one JSON object each, tagged
+/// by `event`.
+#[test]
+fn input_events_have_a_stable_wire_format() -> Result<()> {
+    use ae_ui_sdk::{MouseButton, json};
+    let events = [
+        Event::Viewport {
+            width: 1600,
+            height: 900,
+        },
+        Event::Pointer {
+            x: 800.0,
+            y: 450.5,
+            over_ui: false,
+            mods: 2,
+        },
+        Event::PointerLeft,
+        Event::Button {
+            button: MouseButton::Right,
+            down: false,
+            x: 1.0,
+            y: 2.0,
+            mods: 0,
+            click: true,
+        },
+        Event::Wheel {
+            x: 1.0,
+            y: 2.0,
+            dx: 0.0,
+            dy: -1.0,
+            mods: 0,
+        },
+        Event::Key {
+            key: 20,
+            down: true,
+            repeat: false,
+            mods: 1,
+        },
+        Event::FocusLost,
+    ];
+    let wire = serde_json::to_value(&events)?;
+    assert_eq!(
+        wire,
+        json!([
+            {"event": "viewport", "width": 1600, "height": 900},
+            {"event": "pointer", "x": 800.0, "y": 450.5, "over_ui": false, "mods": 2},
+            {"event": "pointer_left"},
+            {"event": "button", "button": "right", "down": false, "x": 1.0, "y": 2.0, "mods": 0, "click": true},
+            {"event": "wheel", "x": 1.0, "y": 2.0, "dx": 0.0, "dy": -1.0, "mods": 0},
+            {"event": "key", "key": 20, "down": true, "repeat": false, "mods": 1},
+            {"event": "focus_lost"},
+        ])
+    );
+    assert_eq!(serde_json::from_value::<Vec<Event>>(wire)?, events);
+    assert_eq!(ae_ui_sdk::key::letter('i'), Some(20));
     Ok(())
 }

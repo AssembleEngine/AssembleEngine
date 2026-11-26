@@ -4,11 +4,11 @@
 
 mod build;
 
-use crate::input::{self, Router};
+use crate::input::{self, Router, Unclaimed};
 use crate::sim::UiView;
 use ae_render::window::{Click, WindowEvents};
 use ae_ui::module::{MAX_MODULE_BYTES, Module, Sandbox};
-use ae_ui::{Button, Command, Context, Event, Feed, MAX_FILE_BYTES};
+use ae_ui::{Button, Command, Context, Event, Feed, MAX_FILE_BYTES, MouseButton};
 use ae_ui_sdk::Action;
 use anyhow::{Context as _, Result, ensure};
 use std::fs::File;
@@ -249,6 +249,10 @@ impl Hud {
         self.context.declare(&declaration)?;
         self.module = Some(module);
         self.pending.push(Event::Started);
+        if !self.extent.contains(&0) {
+            let [width, height] = self.extent;
+            self.pending.push(Event::Viewport { width, height });
+        }
         if let Some(view) = &self.view {
             self.pending.push(Event::View { tick: view.table.tick });
         }
@@ -327,6 +331,10 @@ impl Hud {
         let new_tick = tick(&self.view) != tick(&view);
         self.extent = extent;
         self.view = view;
+        if resized {
+            let [width, height] = extent;
+            self.pending.push(Event::Viewport { width, height });
+        }
 
         if changed_observer {
             // Drop all module state and the published frame before the new
@@ -371,6 +379,8 @@ impl Hud {
             context: &mut self.context,
             extent: self.extent,
             dirty: false,
+            pending: &mut self.pending,
+            dropped: false,
         };
         router.route(events, &mut panels);
         self.dirty |= panels.dirty;
@@ -442,7 +452,15 @@ struct Panels<'a> {
     context: &'a mut Context,
     extent: [u32; 2],
     dirty: bool,
+    /// The module's next events, where unclaimed input joins markup events
+    /// in the order they happened.
+    pending: &'a mut Vec<Event>,
+    dropped: bool,
 }
+
+/// Input events in one batch to the module, after coalescing. More are
+/// dropped and reported.
+const MAX_INPUT_EVENTS: usize = 512;
 
 impl input::Panels for Panels<'_> {
     fn pointer(&mut self, at: Option<(f32, f32)>, mods: u8) {
@@ -488,6 +506,87 @@ impl input::Panels for Panels<'_> {
         self.dirty |= self.context.typing();
         self.context.blur();
     }
+
+    fn unclaimed(&mut self, input: Unclaimed) {
+        // Markup events this batch raised so far come first.
+        self.pending.extend(self.context.take_events());
+        let [width, height] = self.extent.map(|side| side as f32);
+        let event = match input {
+            Unclaimed::Pointer { x, y, mods } => Event::Pointer {
+                x: x * width,
+                y: y * height,
+                over_ui: self.context.hovering(),
+                mods,
+            },
+            Unclaimed::PointerLeft => Event::PointerLeft,
+            Unclaimed::Button {
+                button,
+                down,
+                x,
+                y,
+                mods,
+                click,
+            } => Event::Button {
+                button: match button {
+                    Click::LEFT => MouseButton::Left,
+                    Click::MIDDLE => MouseButton::Middle,
+                    Click::RIGHT => MouseButton::Right,
+                    4 => MouseButton::X1,
+                    5 => MouseButton::X2,
+                    _ => return,
+                },
+                down,
+                x: x * width,
+                y: y * height,
+                mods,
+                click,
+            },
+            Unclaimed::Wheel { x, y, dx, dy, mods } => Event::Wheel {
+                x: x * width,
+                y: y * height,
+                dx,
+                dy,
+                mods,
+            },
+            Unclaimed::Key {
+                key,
+                down,
+                repeat,
+                mods,
+            } => Event::Key {
+                key,
+                down,
+                repeat,
+                mods,
+            },
+            Unclaimed::FocusLost => Event::FocusLost,
+        };
+        if let (Some(last @ Event::Pointer { .. }), Event::Pointer { .. }) = (self.pending.last_mut(), &event) {
+            *last = event;
+            return;
+        }
+        let inputs = self.pending.iter().filter(|event| is_input(event)).count();
+        if inputs >= MAX_INPUT_EVENTS {
+            if !self.dropped {
+                eprintln!("Game UI input: more than {MAX_INPUT_EVENTS} events in one batch, the rest dropped");
+            }
+            self.dropped = true;
+            return;
+        }
+        self.pending.push(event);
+    }
+}
+
+fn is_input(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Pointer { .. }
+            | Event::PointerLeft
+            | Event::Button { .. }
+            | Event::Wheel { .. }
+            | Event::Key { .. }
+            | Event::FocusLost
+    )
 }
 
 #[cfg(test)]
@@ -610,6 +709,101 @@ mod tests {
 
     #[test]
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    fn the_module_gets_unclaimed_input_in_pixels_and_in_order() -> Result<()> {
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
+        let mut hud = Hud::new(&source, false)?;
+        // Twice the window's size in pixels, as on a high-density display.
+        hud.update([1600, 900], None);
+        assert_eq!(value(&hud, "intel_open"), true);
+        let button = hud.context.element_rect(HUD, "toggle-intel").context("toggle")?;
+        let on_button = fraction(&hud, [button[0] + button[2] / 2.0, button[1] + button[3] / 2.0]);
+        let map = (0.5, 0.75);
+        let motion = |(x, y): (f32, f32)| Input::Motion {
+            x,
+            y,
+            dx: 20.0,
+            dy: 0.0,
+            mods: 0,
+        };
+        let key = |down| Input::Key {
+            key: ae_ui_sdk::key::letter('i').unwrap(),
+            toggle: 0,
+            down,
+            repeat: false,
+            mods: 0,
+        };
+        let mut events = WindowEvents {
+            inputs: vec![
+                motion((0.4, 0.7)),
+                motion(map),
+                press(Click::RIGHT, true, map),
+                motion(on_button),
+                press(Click::RIGHT, false, on_button),
+                press(Click::LEFT, true, on_button),
+                press(Click::LEFT, false, on_button),
+                key(true),
+            ],
+            ..WindowEvents::default()
+        };
+        let mut pending = Vec::new();
+        let mut panels = Panels {
+            context: &mut hud.context,
+            extent: hud.extent,
+            dirty: false,
+            pending: &mut pending,
+            dropped: false,
+        };
+        Router::default().route(&mut events, &mut panels);
+        pending.extend(hud.context.take_events());
+        let pointer = |(x, y): (f32, f32), over_ui| Event::Pointer {
+            x: x * 1600.0,
+            y: y * 900.0,
+            over_ui,
+            mods: 0,
+        };
+        let right = |down, (x, y): (f32, f32)| Event::Button {
+            button: MouseButton::Right,
+            down,
+            x: x * 1600.0,
+            y: y * 900.0,
+            mods: 0,
+            click: false,
+        };
+        assert_eq!(
+            pending,
+            [
+                pointer(map, false),
+                right(true, map),
+                pointer(on_button, true),
+                right(false, on_button),
+                Event::Ui {
+                    document: HUD.into(),
+                    model: "hud".into(),
+                    name: "toggle_intel".into(),
+                    args: vec![],
+                },
+                Event::Key {
+                    key: ae_ui_sdk::key::letter('i').unwrap(),
+                    down: true,
+                    repeat: false,
+                    mods: 0
+                },
+            ]
+        );
+
+        // Through the module: I toggles the panel, as the button does.
+        // (Skirmish has no text field; the router's tests cover one.)
+        let mut router = Router::default();
+        send(&mut hud, &mut router, vec![key(true), key(false)]);
+        assert_eq!(value(&hud, "intel_open"), false);
+        send(&mut hud, &mut router, vec![key(true), key(false)]);
+        assert_eq!(value(&hud, "intel_open"), true);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn package_edits_reload_and_a_bad_declaration_keeps_the_running_ui() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         // Build Skirmish's module, then run it from a package directory.
@@ -705,7 +899,7 @@ mod tests {
         let wasm = wat::parse_str(format!(
             r#"(module (memory (export "memory") 1)
                  (data (i32.const 0) "{}")
-                 (func (export "ae_ui_version") (result i32) i32.const 2)
+                 (func (export "ae_ui_version") (result i32) i32.const 3)
                  (func (export "ae_ui_init") (result i64) i64.const {})
                  (func (export "ae_ui_update") (result i64) i64.const {}))"#,
             bad.replace('"', "\\22"),

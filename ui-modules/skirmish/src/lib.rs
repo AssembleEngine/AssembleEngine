@@ -4,7 +4,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use ae_ui_sdk::{Command, Declaration, Event, Model, RowState, Type, guest::View, json};
+use ae_ui_sdk::{Command, Declaration, Event, Model, RowState, Type, guest::View, json, key, mods};
 use std::cell::RefCell;
 
 const MODEL: &str = "hud";
@@ -89,6 +89,15 @@ fn init() -> Declaration {
     }
 }
 
+fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
+    state.intel_open = !state.intel_open;
+    commands.push(if state.intel_open {
+        Command::show(INTEL)
+    } else {
+        Command::hide(INTEL)
+    });
+}
+
 fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
     STATE.with_borrow_mut(|state| {
         let mut commands = Vec::new();
@@ -99,15 +108,17 @@ fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
                     commands.push(Command::open(HUD));
                     commands.push(Command::open(INTEL));
                 }
+                // I, outside a text field, does what the button does.
+                Event::Key {
+                    key: pressed,
+                    down: true,
+                    repeat: false,
+                    mods: held,
+                } if Some(pressed) == key::letter('i') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
+                    toggle_intel(state, &mut commands);
+                }
                 Event::Ui { name, args, .. } => match name.as_str() {
-                    "toggle_intel" => {
-                        state.intel_open = !state.intel_open;
-                        commands.push(if state.intel_open {
-                            Command::show(INTEL)
-                        } else {
-                            Command::hide(INTEL)
-                        });
-                    }
+                    "toggle_intel" => toggle_intel(state, &mut commands),
                     "close_intel" if state.intel_open => {
                         state.intel_open = false;
                         commands.push(Command::hide(INTEL));

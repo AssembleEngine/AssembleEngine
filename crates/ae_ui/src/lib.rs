@@ -5,7 +5,7 @@
 mod model;
 pub mod module;
 
-pub use ae_ui_sdk::{Command, Declaration, Event, Value};
+pub use ae_ui_sdk::{Command, Declaration, Event, MouseButton, Value};
 use model::{Inbox, Model, Node, Pending};
 
 use ae_text::parley::{BaseDirection, FontStyle, FontWeight, layout::FontMetrics, style::StyleProperty};
@@ -352,6 +352,12 @@ impl Context {
         unsafe { ae_ui_wheel(self.native, x, -y, mods.into()) }
     }
 
+    /// An element of an open document is under the pointer, so a press or
+    /// the wheel there would be the UI's.
+    pub fn hovering(&self) -> bool {
+        unsafe { ae_ui_hovering(self.native) }
+    }
+
     /// Press or release a key, numbered as RmlUi's `KeyIdentifier`.
     pub fn key(&mut self, key: u8, down: bool, mods: u8) {
         unsafe { ae_ui_key(self.native, key.into(), down, mods.into()) }
@@ -520,6 +526,7 @@ unsafe extern "C" {
     fn ae_ui_pointer(ui: NonNull<c_void>, x: i32, y: i32, modifiers: i32) -> bool;
     fn ae_ui_button(ui: NonNull<c_void>, button: i32, down: bool, modifiers: i32) -> bool;
     fn ae_ui_wheel(ui: NonNull<c_void>, dx: f32, dy: f32, modifiers: i32) -> bool;
+    fn ae_ui_hovering(ui: NonNull<c_void>) -> bool;
     fn ae_ui_key(ui: NonNull<c_void>, key: i32, down: bool, modifiers: i32);
     fn ae_ui_text(ui: NonNull<c_void>, text: *const u8, len: usize);
     fn ae_ui_text_focus(ui: NonNull<c_void>) -> bool;
