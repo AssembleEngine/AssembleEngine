@@ -470,9 +470,25 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
   roster is a `data-for` list, eight contacts a page.
 - **Redraw.** The UI renders again only when a command changed a value or a document, on hover
   changes, on a click an element took, and on resize.
-- **Input, partly slice 3.** A completed click goes to RmlUi first. `ProcessMouseButtonDown`
-  reports whether an element took it; one that did, a panel background included, is removed
-  before the world sees it.
+- **Input, slice 3 (2026-11-26).** The window pump (`ae_render::window`) reports SDL input in
+  order as `Input` events: motion, button down and up, wheel, key down and up with RmlUi key
+  numbers and modifier bits, text, pointer leave and focus loss, at window fractions so they map
+  onto drawable pixels at any pixel density. The client's router (`bins/ae-client/src/input.rs`)
+  hands each one to RmlUi first and builds the world's clicks, drag, wheel and toggle keys from
+  what is left:
+  - A button belongs to whoever took its press until release. A press RmlUi takes (an element
+    other than the root under the pointer, so a panel background counts and a
+    `pointer-events: none` body does not) gives the world no click and no drag, even if it ends
+    over the map. A drag that starts on the map stays the camera's over a panel. Every release
+    reaches RmlUi, so its active state resets.
+  - A wheel turn over an element is the UI's. RmlUi scrolls instantly, because the UI does not
+    redraw every frame.
+  - A click is a press whose pointer travelled under 6 window units before release; a drag that
+    returns to its start is no longer a click.
+  - A focused text field or text area takes keys and text: toggles, Escape-to-quit and the held
+    movement keys are off, and SDL text input (and an IME) is on only then. Escape leaves the
+    field; a press on the world takes focus from it.
+  - Focus loss releases every held button in RmlUi and forgets the world's presses.
 - **Reload, partly slice 5.** A change to the module or any file under `ui/` (or the archive)
   starts the module again and reopens its documents with RmlUi's style and template caches
   cleared. A module that fails to compile, start or pass declaration validation keeps the running
@@ -481,15 +497,20 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
   redraw until a document reload.
 
 Verified: `ae_ui` tests (module runtime limits, model validation, refused paths, rendered bindings,
-markup events and a two-way checkbox); the client test that drives the Skirmish module through
+markup events, a two-way checkbox, a text field typed into through `data-value` with a backspace,
+wheel over a panel and over the bare body, and a press released off its button); router unit
+tests for capture in both directions, a press judged at its own position after earlier motion,
+the wheel, keyboard focus and Escape, and focus loss; the client test that drives the Skirmish module through
 clicks on its documents, including a click where its hidden panel was, which reaches the world;
-and a reload test on a package directory, where an edited document reloads and a module declaring
+a right-drag and a wheel turn that start on a Skirmish panel background and never reach the
+world, while the same over the map do; and a reload test on a package directory, where an edited document reloads and a module declaring
 a reserved name leaves the UI running. A 1280×720 offscreen capture from source and from a packed
 archive shows both panels, each with zero validation messages.
 
-Not built yet: drags and wheel turns over a panel still reach the camera, and RmlUi sees no press,
-keyboard or text input (slice 3); images, clip masks and package fonts (slice 4); keeping model
-values across a document reload (slice 5). The UI redraws on a change, a tick or hover, not every
+Not built yet: unclaimed input reaching the UI module as events (the interaction design's
+versioned event batch; it needs ABI version 3, because a v2 module drops a batch with an unknown
+event); images, clip masks and package fonts (slice 4); keeping model
+values across a document reload (slice 5). The UI redraws on a change, a tick, hover, a press or typing, not every
 frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
 attribute binding on a `data-for` element itself can run before the loop drops rows that no longer
 exist and logs a warning; bindings on a child do not.
@@ -503,7 +524,7 @@ exist and logs a warning; bindings on a child do not.
    callbacks. Port the intelligence panel, with its roster as a `data-for` list. Verify that
    unknown fields, wrong types and undeclared callbacks are rejected, and that a click in the
    document reaches the module with its arguments.
-3. **Input router.** Real button, wheel, key and text events into RmlUi, and consumption by panels.
+3. **Input router** (done). Real button, wheel, key and text events into RmlUi, and consumption by panels.
    This is slice 1 of the interaction design. Verify that a click or wheel turn over a panel
    background never reaches the world.
 4. **Images, clip masks and package fonts.** Verify an icon and a clipped rounded panel in a GPU
@@ -606,6 +627,8 @@ interface lets another game use movement arrows, attack targets or a different c
 
 1. Add the versioned event batch and a shared input router. Verify pointer capture, UI click
    consumption, high-DPI coordinates, focus loss, and ordering of motion and button events.
+   The router is built (game UI slice 3, `bins/ae-client/src/input.rs`); the event batch to the
+   module is not.
 2. Publish epoch-stamped view references for picks and overlays. Move Skirmish selection policy
    into the UI module, then draw a selection outline and a drag rectangle through validated lists.
    Use the existing selection and camera paths as fallback for games without the new module

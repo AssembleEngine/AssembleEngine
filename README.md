@@ -370,8 +370,9 @@ exports `init()` and `update(view, events)`:
   order. A `Set` that does not match the declared type is refused.
 
 The module reads only the selected observer's filtered view. Switching observers starts it
-again from `init()`. A click that lands on an element with `pointer-events: auto`, a panel
-background included, never reaches the world. RmlUi's default is `auto`, so a document's `body`
+again from `init()`. A click, drag or wheel turn that starts on an element with `pointer-events: auto`, a panel
+background included, never reaches the world. A focused text field takes the keyboard until
+Escape or a click on the map. RmlUi's default is `auto`, so a document's `body`
 sets `pointer-events: none` unless it means to cover the whole screen. The `ui/` namespace is excluded from the synced
 content hash.
 
@@ -413,8 +414,8 @@ For a distributable game, pack the documents with the built module:
 
 The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 256 MiB of linear
 memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
-the client. Not built yet: images, clip masks, package fonts, keyboard and text input, and
-blocking drags and wheel turns over panels (see the [game UI design](docs/PLAN.md#game-ui-design)
+the client. Not built yet: images, clip masks, package fonts, and input events to the module
+beyond markup callbacks (see the [game UI design](docs/PLAN.md#game-ui-design)
 and the [game client interaction design](docs/PLAN.md#game-client-interaction-design)).
 The host imports supply observer views and bounded client-local message inboxes. The Vulkan pass
 composites solid geometry and the existing Parley, Fontique and Glyphux MSDF text after scene
@@ -438,7 +439,7 @@ WASD / arrows pan, the wheel zooms, right- or middle-drag orbits and tilts, Q/E 
 Page Up/Page Down raise and lower the orbit point (Home returns it to the ground), shift moves faster; `+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail,
 T wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera, V v-sync, N render
 module flag 0, M tileset, B blend weights, O water, H shadows, Z bloom, X explosion under the mouse, **U HDR/SDR**,
-Esc quits.
+Esc quits (or, while a UI text field has focus, leaves it).
 
 `--capture` always writes the SDR readback (the offscreen path), so a capture shows neither the HDR
 encoding nor the display's levels.

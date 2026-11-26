@@ -655,7 +655,7 @@ Two rules keep this from tangling:
 | a native service | `crates/ae_services/src/*.rs` + its crate |
 | what is hashed / saved | `crates/ae_sim/src/digest.rs`, `schema.rs` |
 | what an observer may see | `crates/ae_view/src/lib.rs`, `ae_services/src/view.rs` |
-| a game's UI documents, its UI module, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `ui-modules/skirmish`, `bins/ae-client/src/hud.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp` |
+| a game's UI documents, its UI module, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `ui-modules/skirmish`, `bins/ae-client/src/{hud,input}.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp` |
 | a render pass | `crates/ae_render/src/library.rs`, `executor.rs` |
 | the water (surface, settings, the baked shore field and caustics, and the M16 stack's design and survey) | `crates/ae_render/shaders/water.*`, `crates/ae_render/src/{water,terrain/renderer.rs}`, `docs/water.md` |
 | a resource's descriptor or handle | `crates/ae_render/src/bindless.rs`, `shaders/bindless.glsl` (the push table), `executor.rs` (`Binding`) |
