@@ -417,8 +417,11 @@ For a distributable game, pack the documents with the built module:
 
 The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 256 MiB of linear
 memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
-the client. Not built yet: input events to the module beyond markup callbacks, and font effects,
-gradients and filters (see the
+the client. The module also gets the input no panel took (pointer, buttons, wheel, keys while
+no text field has focus, focus loss and the viewport size), in drawable pixels and in order with
+the markup events; Skirmish binds `I` to its intelligence panel. Not built yet: the module
+capturing the pointer or claiming input from the world, and font effects, gradients and filters
+(see the
 [game UI design](docs/PLAN.md#game-ui-design) and the
 [game client interaction design](docs/PLAN.md#game-client-interaction-design)).
 The host imports supply observer views and bounded client-local message inboxes. The Vulkan pass

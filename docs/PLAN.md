@@ -579,9 +579,38 @@ edit applies while a rejected module is on disk, and a changed module resets the
 windowed client with validation on, where an edit to `skirmish.rcss` and its revert while it ran
 logged two document reloads, with 2,139 frames in 16 s and zero validation messages.
 
-Not built yet: unclaimed input reaching the UI module as events (the interaction design's
-versioned event batch; it needs ABI version 3, because a v2 module drops a batch with an unknown
-event); focus and scroll positions across a reload; font effects, gradients, filters and render-to-texture
+- **Unclaimed input to the module, UI ABI version 3 (2026-11-26).** The router hands the hud
+  (`Panels::unclaimed`) every pointer move and each press, release, wheel turn and key no panel
+  took; the hud queues them as module events in drawable pixels:
+  - `viewport` (after `started` and on every resize), `pointer` with `over_ui` (an element other
+    than the root is under it, RmlUi's `IsMouseInteracting`), `pointer_left`, `button` (a press
+    no element took and its release wherever it lands, with `click` by the router's 6-unit rule),
+    `wheel` (only when no element took it), `key` (while no text field has focus, in RmlUi's
+    `KeyIdentifier` numbering, with `ae_ui_sdk::key` constants; a release only after a press the
+    module saw, so a key held while a field takes focus still releases) and `focus_lost`.
+  - Order: before each input event the hud moves the markup events raised so far into the batch,
+    so a button's `ui` event comes before the key pressed after it. Consecutive pointer moves
+    coalesce into the last. At most 512 input events go in one batch; more are dropped and
+    reported.
+  - The module observes this input; the world still gets the same clicks, drags, wheel and keys
+    (Escape still quits). Letting the module capture the pointer or claim input is the
+    interaction design's later slices.
+  - `VERSION` is 3 and a module of another version is refused, because a version 2 module drops
+    every batch with an event it does not know.
+  - Skirmish toggles its intelligence panel with `I` (no Ctrl, Alt or Meta), as its button does.
+
+Unclaimed input verified (2026-11-26): a router test of what the module gets, in order (a press
+taken by a panel sends nothing, a world press released over a panel sends both halves, a wheel
+over a panel nothing, a key held while a field takes focus its release, a key pressed in the
+field nothing, then pointer leave and focus loss); a module test that a version 2 module is
+refused and one that pins the JSON of every input event; a client test with the Skirmish module
+at 1600×900 drawable pixels, where positions come in pixels, two moves coalesce, `over_ui`
+follows the panel, the button's `toggle_intel` comes before the `I` press after it, and `I`
+toggles the panel through the module; and the windowed client, 698 frames in 6 s with zero
+validation messages.
+
+Not built yet: the module capturing the pointer or claiming input from the world; focus and
+scroll positions across a reload; font effects, gradients, filters and render-to-texture
 (`SaveLayerAsTexture`, `CompileShader`), which RmlUi's default interface leaves empty. The UI redraws on a change, a tick, hover, a press or typing, not every
 frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
 attribute binding on a `data-for` element itself can run before the loop drops rows that no longer
@@ -699,8 +728,8 @@ interface lets another game use movement arrows, attack targets or a different c
 
 1. Add the versioned event batch and a shared input router. Verify pointer capture, UI click
    consumption, high-DPI coordinates, focus loss, and ordering of motion and button events.
-   The router is built (game UI slice 3, `bins/ae-client/src/input.rs`); the event batch to the
-   module is not.
+   The router is built (game UI slice 3, `bins/ae-client/src/input.rs`), and the input the panels
+   leave reaches the module as UI ABI version 3 events. Pointer capture by the module is not built.
 2. Publish epoch-stamped view references for picks and overlays. Move Skirmish selection policy
    into the UI module, then draw a selection outline and a drag rectangle through validated lists.
    Use the existing selection and camera paths as fallback for games without the new module
