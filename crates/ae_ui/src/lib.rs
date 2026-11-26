@@ -1,5 +1,6 @@
 //! Retained RML/RCSS on the client thread. Vulkan consumes owned snapshots
-//! of the ordered UI triangles and the engine's MSDF atlas.
+//! of the ordered UI triangles, the engine's MSDF atlas and the images the
+//! documents use.
 
 mod model;
 pub mod module;
@@ -10,8 +11,9 @@ use model::{Inbox, Model, Node, Pending};
 use ae_text::parley::{BaseDirection, FontStyle, FontWeight, layout::FontMetrics, style::StyleProperty};
 use ae_text::{Atlas, Layout, TextSystem};
 use anyhow::{Context as _, Result, bail, ensure};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -26,7 +28,7 @@ pub struct Vertex {
     pub uv: [f32; 2],
     /// Premultiplied sRGB bytes packed from least to most significant.
     pub color: u32,
-    pub msdf: u32,
+    pub pad: u32,
 }
 const _: () = assert!(size_of::<Vertex>() == 32);
 
@@ -36,22 +38,64 @@ pub struct Clip {
     pub max: [i32; 2],
 }
 
+/// What a painted triangle list samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// Vertex colour only.
+    Color,
+    /// MSDF coverage from [`Frame::atlas`]; UVs are atlas texels.
+    Text,
+    /// An index into [`Frame::images`]; UVs are 0..1.
+    Image(u32),
+}
+
+/// How a mask draw changes the clip mask (RmlUi's `ClipMaskOperation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskOp {
+    /// The mask becomes the geometry's area.
+    Set,
+    /// The mask becomes everything outside the geometry.
+    SetInverse,
+    /// The mask keeps only what the geometry also covers.
+    Intersect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Draw colour. With `mask` above 0, only where the clip mask's
+    /// counter equals `mask`.
+    Paint { fill: Fill, mask: u8 },
+    /// Write the clip mask, not colour.
+    Mask(MaskOp),
+}
+
 pub struct Draw {
     pub vertices: Range<u32>,
     pub clip: Option<Clip>,
+    pub op: Op,
 }
 
-pub struct AtlasImage {
+/// Straight-alpha RGBA8 pixels. The MSDF atlas is linear data; images are
+/// sRGB-encoded colour.
+pub struct Image {
     pub size: [u32; 2],
     pub rgba: Box<[u8]>,
+    pub srgb: bool,
 }
 
 pub struct Frame {
     pub extent: [u32; 2],
     pub vertices: Vec<Vertex>,
     pub draws: Vec<Draw>,
-    pub atlas: Arc<AtlasImage>,
+    pub atlas: Arc<Image>,
+    /// The images the draws use. An image keeps its `Arc` while RmlUi
+    /// holds its texture, so the renderer uploads it once.
+    pub images: Vec<Arc<Image>>,
 }
+
+/// The largest image side the UI decodes or accepts: every Vulkan 1.3
+/// device supports 4096.
+pub const MAX_IMAGE_SIDE: u32 = 4096;
 
 /// Only the latest snapshot is needed. The UI can update independently of
 /// how many frames Vulkan has in flight.
@@ -87,11 +131,24 @@ pub struct Context {
 struct State {
     text: TextSystem,
     atlas: Atlas,
-    image: Option<(u64, Arc<AtlasImage>)>,
+    image: Option<(u64, Arc<Image>)>,
+    /// RmlUi's live textures by handle. Handles are never reused; 1 is the
+    /// atlas (`msdf_texture` in the bridge).
+    textures: HashMap<u64, Arc<Image>>,
+    next_texture: u64,
+    /// This render's images and their indices in it.
+    images: Vec<Arc<Image>>,
+    image_index: HashMap<u64, u32>,
+    /// Hashes of the fonts registered, so a restart does not register a
+    /// font twice.
+    fonts: HashSet<u64>,
     vertices: Vec<Vertex>,
     draws: Vec<Draw>,
     error: Option<anyhow::Error>,
 }
+
+/// The atlas's texture handle, the bridge's `msdf_texture`.
+const ATLAS_TEXTURE: u64 = 1;
 
 struct FileStore {
     read: Files,
@@ -110,6 +167,11 @@ impl Context {
             text: TextSystem::new(true),
             atlas: Atlas::new(2048)?,
             image: None,
+            textures: HashMap::new(),
+            next_texture: ATLAS_TEXTURE + 1,
+            images: Vec::new(),
+            image_index: HashMap::new(),
+            fonts: HashSet::new(),
             vertices: Vec::new(),
             draws: Vec::new(),
             error: None,
@@ -329,6 +391,28 @@ impl Context {
         Ok(())
     }
 
+    /// Register a package font (TrueType, OpenType or a collection) so
+    /// documents can name its families. Returns them. Registering the same
+    /// bytes again does nothing and returns no families.
+    pub fn add_font(&mut self, bytes: Vec<u8>) -> Result<Vec<String>> {
+        let state = unsafe { &mut *self.state.as_ptr() };
+        let mut hash = DefaultHasher::new();
+        bytes.hash(&mut hash);
+        if !state.fonts.insert(hash.finish()) {
+            return Ok(Vec::new());
+        }
+        let collection = &mut state.text.fonts.collection;
+        let families = collection.register_fonts(ae_text::parley::fontique::Blob::new(Arc::new(bytes)), None);
+        let names: Vec<String> = families
+            .iter()
+            .filter_map(|(id, _)| collection.family_name(*id).map(str::to_owned))
+            .collect();
+        ensure!(!names.is_empty(), "not a font file");
+        // Faces already resolved fell back to another family.
+        unsafe { ae_ui_invalidate_fonts() };
+        Ok(names)
+    }
+
     pub fn render(&mut self, extent: [u32; 2]) -> Result<Frame> {
         match self.render_once(extent) {
             // A full atlas starts over once: the next layout packs only the
@@ -349,6 +433,8 @@ impl Context {
         let state = unsafe { &mut *self.state.as_ptr() };
         let vertices = std::mem::take(&mut state.vertices);
         let draws = std::mem::take(&mut state.draws);
+        let images = std::mem::take(&mut state.images);
+        state.image_index.clear();
         if let Some(error) = state.error.take() {
             return Err(error);
         }
@@ -367,6 +453,7 @@ impl Context {
             vertices,
             draws,
             atlas: image.clone(),
+            images,
         })
     }
 }
@@ -375,10 +462,11 @@ fn leak<T>(value: T) -> NonNull<T> {
     NonNull::from(Box::leak(Box::new(value)))
 }
 
-fn atlas_image(atlas: &Atlas) -> AtlasImage {
-    AtlasImage {
+fn atlas_image(atlas: &Atlas) -> Image {
+    Image {
         size: atlas.size(),
         rgba: atlas.rgba().into(),
+        srgb: false,
     }
 }
 
@@ -467,12 +555,17 @@ unsafe extern "C" fn ae_ui_file_release(files: *mut c_void, handle: u64) {
 
 // The callbacks are only called synchronously by bridge.cpp, with State
 // alive and the string, mesh and vertex pointers valid for the callback.
+/// `op`: 0 paints (`mask` above 0 tests the clip mask), 1 sets the clip
+/// mask, 2 sets its inverse, 3 intersects it.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ae_ui_triangles(
     state: *mut c_void,
     vertices: *const Vertex,
     count: usize,
     scissor: *const [i32; 4],
+    texture: u64,
+    op: i32,
+    mask: i32,
 ) {
     if count == 0 {
         return;
@@ -483,6 +576,30 @@ unsafe extern "C" fn ae_ui_triangles(
         state.error = Some(anyhow::anyhow!("too many UI vertices"));
         return;
     };
+    let op = match op {
+        1 => Op::Mask(MaskOp::Set),
+        2 => Op::Mask(MaskOp::SetInverse),
+        3 => Op::Mask(MaskOp::Intersect),
+        _ => Op::Paint {
+            fill: match texture {
+                0 => Fill::Color,
+                ATLAS_TEXTURE => Fill::Text,
+                id => match state.textures.get(&id) {
+                    Some(image) => {
+                        let next = state.images.len() as u32;
+                        let index = *state.image_index.entry(id).or_insert(next);
+                        if index == next {
+                            state.images.push(image.clone());
+                        }
+                        Fill::Image(index)
+                    }
+                    // A texture RmlUi released or never had: skip the draw.
+                    None => return,
+                },
+            },
+            mask: u8::try_from(mask).unwrap_or(u8::MAX),
+        },
+    };
     state
         .vertices
         .extend_from_slice(unsafe { std::slice::from_raw_parts(vertices, count) });
@@ -490,14 +607,124 @@ unsafe extern "C" fn ae_ui_triangles(
         min: [left, top],
         max: [right, bottom],
     });
-    if let Some(draw) = state.draws.last_mut().filter(|draw| draw.clip == clip) {
+    if let Some(draw) = state.draws.last_mut().filter(|draw| draw.clip == clip && draw.op == op) {
         draw.vertices.end = end;
     } else {
         state.draws.push(Draw {
             vertices: start as u32..end,
             clip,
+            op,
         });
     }
+}
+
+/// Keep `image` as a new texture; 0 when it is refused.
+fn add_texture(state: &mut State, image: Result<Image>) -> u64 {
+    match image {
+        Ok(image) => {
+            let id = state.next_texture;
+            state.next_texture += 1;
+            state.textures.insert(id, Arc::new(image));
+            id
+        }
+        Err(error) => {
+            eprintln!("UI image: {}", format!("{error:#}").escape_debug());
+            0
+        }
+    }
+}
+
+fn decode_image(bytes: &[u8]) -> Result<Image> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    // The decoded RGBA8 image and the decoder's own copy.
+    limits.max_alloc = Some(2 * 4 * u64::from(MAX_IMAGE_SIDE) * u64::from(MAX_IMAGE_SIDE));
+    reader.limits(limits);
+    let rgba = reader.decode()?.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    ensure!(width > 0 && height > 0, "empty image");
+    Ok(Image {
+        size: [width, height],
+        rgba: rgba.into_raw().into(),
+        srgb: true,
+    })
+}
+
+/// Decode a package image (PNG or JPEG) RmlUi read through the file
+/// interface. Writes its size; returns its texture handle, or 0.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ae_ui_texture_load(
+    state: *mut c_void,
+    bytes: *const u8,
+    len: usize,
+    width: *mut i32,
+    height: *mut i32,
+) -> u64 {
+    let state = unsafe { &mut *state.cast::<State>() };
+    let image = decode_image(unsafe { std::slice::from_raw_parts(bytes, len) });
+    if let Ok(image) = &image {
+        unsafe {
+            width.write(image.size[0] as i32);
+            height.write(image.size[1] as i32);
+        }
+    }
+    add_texture(state, image)
+}
+
+/// An image RmlUi made: premultiplied RGBA8, `width` by `height`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ae_ui_texture_generate(
+    state: *mut c_void,
+    bytes: *const u8,
+    len: usize,
+    width: i32,
+    height: i32,
+) -> u64 {
+    let state = unsafe { &mut *state.cast::<State>() };
+    let pixels = unsafe { std::slice::from_raw_parts(bytes, len) };
+    let image = (|| {
+        let (width, height) = (u32::try_from(width)?, u32::try_from(height)?);
+        ensure!(
+            (1..=MAX_IMAGE_SIDE).contains(&width) && (1..=MAX_IMAGE_SIDE).contains(&height),
+            "generated image is {width}x{height}"
+        );
+        ensure!(
+            pixels.len() == 4 * width as usize * height as usize,
+            "generated image size"
+        );
+        Ok(Image {
+            size: [width, height],
+            rgba: unpremultiply(pixels),
+            srgb: true,
+        })
+    })();
+    add_texture(state, image)
+}
+
+/// RmlUi hands over premultiplied pixels; the renderer premultiplies in
+/// linear light after decoding sRGB, so it needs straight alpha.
+fn unpremultiply(pixels: &[u8]) -> Box<[u8]> {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, alpha]| {
+            let a = u32::from(alpha);
+            let straight = |c: u8| {
+                (u32::from(c) * 255 + a / 2)
+                    .checked_div(a)
+                    .map_or(0, |c| c.min(255) as u8)
+            };
+            [straight(r), straight(g), straight(b), alpha]
+        })
+        .collect()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ae_ui_texture_release(state: *mut c_void, texture: u64) {
+    unsafe { &mut *state.cast::<State>() }.textures.remove(&texture);
 }
 
 struct TextStyle<'a> {

@@ -1440,7 +1440,7 @@ impl RenderApp for TerrainApp {
                     .wire(graph, &env, |p| Ok((NATIVE, Some(p.name()))))
                     .and_then(|(mut graph, wiring)| {
                         if self.ui_feed.is_some() {
-                            insert_ui_pass(&mut graph, env.encoding, self.output)?;
+                            insert_ui_pass(&mut graph, &env, self.output, self.gpu.as_deref())?;
                         }
                         self.prepare_water_pipelines(wiring.water_tiers, bindless)?;
                         Ok((graph, wiring))
@@ -1481,7 +1481,7 @@ impl RenderApp for TerrainApp {
     fn prepare(&mut self, bindless: &mut crate::bindless::Bindless, slot: usize) -> Result<()> {
         self.apply_edits()?;
         if let Some(ui) = &mut self.ui {
-            ui.prepare(slot, self.extent)?;
+            ui.prepare(bindless, slot, self.extent)?;
         }
 
         if self.hdr.is_some() && self.encoding.uses_display() {
@@ -1951,6 +1951,9 @@ impl TerrainApp {
         if let Some(handle) = self.sampler_handle.take() {
             bindless.retire_sampler(handle);
         }
+        if let Some(ui) = self.ui.as_mut() {
+            ui.retire(bindless);
+        }
         // The post chain too: retarget's full path destroys it without a
         // retire of its own. A program's retire is idempotent, so create's
         // own retires are harmless.
@@ -2036,10 +2039,14 @@ impl TerrainApp {
         } else {
             Gamut::Bt709
         };
+        if let Some(old) = self.ui.as_mut() {
+            old.retire(bindless);
+        }
+        self.ui = None;
         self.ui = self
             .ui_feed
             .as_ref()
-            .map(|feed| UiRenderer::new(gpu, feed.clone(), tonemap_out, ui_gamut, frames_in_flight))
+            .map(|feed| UiRenderer::new(gpu, bindless, feed.clone(), tonemap_out, ui_gamut, frames_in_flight))
             .transpose()
             .context("UI compositor")?;
         self.encode = if self.encoding.uses_display() {
@@ -2177,8 +2184,15 @@ impl TerrainApp {
     }
 }
 
-/// The UI loads the composed SDR target or the linear HDR display image.
-fn insert_ui_pass(graph: &mut FrameGraph<ScenePass>, encoding: OutputEncoding, output: TerrainOutput) -> Result<()> {
+/// The UI loads the composed SDR target or the linear HDR display image,
+/// with its clip mask ([`crate::ui::MASK_NAME`]) beside it.
+fn insert_ui_pass(
+    graph: &mut FrameGraph<ScenePass>,
+    env: &LibraryEnv,
+    output: TerrainOutput,
+    gpu: Option<&GpuDevice>,
+) -> Result<()> {
+    let encoding = env.encoding;
     let (index, target, scope) = graph
         .passes
         .iter()
@@ -2198,6 +2212,23 @@ fn insert_ui_pass(graph: &mut FrameGraph<ScenePass>, encoding: OutputEncoding, o
             Some((index, target, pass.scope))
         })
         .context("UI needs a present, readback or HDR encode pass")?;
+    anyhow::ensure!(
+        graph.resources.iter().all(|r| r.name != crate::ui::MASK_NAME),
+        "the graph declares {}, which the UI pass owns",
+        crate::ui::MASK_NAME
+    );
+    let format = crate::ui::mask_format(gpu.context("UI pass before the device")?)?;
+    // The target's own size: the attachments share one render area.
+    let (width, height) = match graph.resources[target.index()].desc {
+        ResourceDesc::Image(image) => (image.width, image.height),
+        ResourceDesc::Buffer(_) => (env.extent.width, env.extent.height),
+    };
+    let mask = graph.image(
+        crate::ui::MASK_NAME,
+        ImageDesc::depth_2d(format, width, height, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+        ResourceClass::Transient,
+    );
+    graph.set_scope(mask, scope);
     let payload = ScenePass {
         program: NATIVE,
         work: PassWork::Ui,
@@ -2205,7 +2236,8 @@ fn insert_ui_pass(graph: &mut FrameGraph<ScenePass>, encoding: OutputEncoding, o
     graph
         .pass("ui", PassKind::Graphics, payload)
         .scope(scope)
-        .color(target, LoadOp::Load);
+        .color(target, LoadOp::Load)
+        .depth(mask, LoadOp::Clear);
     let ui = graph.passes.pop().unwrap();
     graph.passes.insert(index, ui);
     for root in &mut graph.roots {
@@ -3360,7 +3392,7 @@ impl TerrainApp {
                 }
             })?;
             if self.ui_feed.is_some() {
-                insert_ui_pass(&mut graph, env.encoding, self.output)?;
+                insert_ui_pass(&mut graph, env, self.output, self.gpu.as_deref())?;
                 ae_framegraph::bake(&graph, ae_framegraph::BakeOptions::default()).context("frame graph with UI")?;
             }
             self.prepare_water_pipelines(wiring.water_tiers, bindless)?;

@@ -1,4 +1,4 @@
-use ae_ui::{Button, Command, Context, Event, Value};
+use ae_ui::{Button, Command, Context, Event, Fill, Frame, MaskOp, Op, Value, Vertex};
 use ae_ui_sdk::{Declaration, Model, Type, json};
 use anyhow::{Result, ensure};
 use std::collections::BTreeMap;
@@ -54,14 +54,28 @@ fn declaration() -> Declaration {
 static RUNTIME: Mutex<()> = Mutex::new(());
 
 fn context(requested: Arc<Mutex<Vec<String>>>) -> Result<Context> {
-    let files: BTreeMap<&str, &str> = [("ui/hud.rml", DOCUMENT), ("ui/style.rcss", STYLE)].into();
+    serve(
+        [("ui/hud.rml", DOCUMENT), ("ui/style.rcss", STYLE)]
+            .map(|(path, text)| (path, text.as_bytes().to_vec()))
+            .into(),
+        requested,
+    )
+}
+
+fn serve(files: BTreeMap<&'static str, Vec<u8>>, requested: Arc<Mutex<Vec<String>>>) -> Result<Context> {
     Context::new(Box::new(move |path| {
         requested.lock().unwrap().push(path.into());
-        files
-            .get(path)
-            .map(|text| text.as_bytes().to_vec())
-            .ok_or_else(|| anyhow::anyhow!("missing"))
+        files.get(path).cloned().ok_or_else(|| anyhow::anyhow!("missing"))
     }))
+}
+
+/// The vertices of the draws that paint with `fill`.
+fn painted(frame: &Frame, fill: Fill) -> impl Iterator<Item = &Vertex> + Clone {
+    frame
+        .draws
+        .iter()
+        .filter(move |draw| matches!(draw.op, Op::Paint { fill: f, .. } if f == fill))
+        .flat_map(|draw| &frame.vertices[draw.vertices.start as usize..draw.vertices.end as usize])
 }
 
 #[test]
@@ -119,8 +133,8 @@ fn renders_bound_values_and_raises_markup_events() -> Result<()> {
         ui.set("hud", "title", &json!("One One One One"))?;
         ui.set("hud", "items", &json!([{ "name": "first" }, { "name": "second" }]))?;
         let first = ui.render([160, 100])?;
-        assert!(first.vertices.iter().any(|v| v.msdf == 0));
-        let text = first.vertices.iter().filter(|v| v.msdf != 0 && v.position[0] < 70.0);
+        assert!(painted(&first, Fill::Color).next().is_some());
+        let text = painted(&first, Fill::Text).filter(|v| v.position[0] < 70.0);
         assert!(text.clone().any(|v| v.position[1] < 16.0));
         assert!(text.clone().any(|v| v.position[1] > 38.0));
         assert!(first.draws.iter().any(|draw| {
@@ -206,5 +220,155 @@ fn renders_bound_values_and_raises_markup_events() -> Result<()> {
             "{changed:?}"
         );
     }
+    Ok(())
+}
+
+fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(width, height, |x, y| image::Rgba(pixel(x, y)));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+const IMAGES: &str = r#"
+    <rml><head><style>
+        body { display: block; width: 100%; height: 100%; margin: 0; }
+        div { display: block; }
+        #round { position: absolute; left: 10px; top: 10px; width: 60px; height: 60px;
+            border-radius: 20px; overflow: hidden; }
+        #fill { width: 100%; height: 100%; background-color: #ff0000; }
+        img { position: absolute; top: 10px; }
+    </style></head>
+    <body>
+        <div id="round"><div id="fill"/></div>
+        <img id="icon" src="images/icon.png" style="left: 100px;"/>
+        <img src="images/huge.png" style="left: 140px;"/>
+        <img src="../defs/outside.png" style="left: 180px;"/>
+    </body></rml>"#;
+
+#[test]
+fn images_and_rounded_clips_reach_the_frame() -> Result<()> {
+    let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let icon = png(4, 2, |x, _| [x as u8 * 60, 128, 255, if x == 0 { 128 } else { 255 }]);
+    let requested = Arc::default();
+    let mut ui = serve(
+        [
+            ("ui/images.rml", IMAGES.as_bytes().to_vec()),
+            ("ui/images/icon.png", icon),
+            // Over the 4096 side every device supports.
+            ("ui/images/huge.png", png(4097, 1, |_, _| [0; 4])),
+        ]
+        .into(),
+        Arc::clone(&requested),
+    )?;
+    ui.declare(&Declaration::default())?;
+    ui.apply(&Command::open("ui/images.rml"))?;
+    let frame = ui.render([240, 100])?;
+
+    // Only the icon decodes: the huge image is refused before decoding and
+    // the outside path is never read.
+    assert_eq!(frame.images.len(), 1);
+    let image = &frame.images[0];
+    assert_eq!(image.size, [4, 2]);
+    assert!(image.srgb);
+    assert_eq!(
+        &image.rgba[..8],
+        &[0, 128, 255, 128, 60, 128, 255, 255],
+        "straight alpha, as stored"
+    );
+    let icon: Vec<_> = painted(&frame, Fill::Image(0)).collect();
+    assert!(!icon.is_empty());
+    assert!(icon.iter().all(|v| (100.0..=104.0).contains(&v.position[0])));
+    assert!(requested.lock().unwrap().iter().all(|path| path.starts_with("ui/")));
+
+    // The rounded box sets a clip mask, and its child paints inside it.
+    let set = frame
+        .draws
+        .iter()
+        .position(|draw| draw.op == Op::Mask(MaskOp::Set))
+        .expect("a clip mask for the rounded box");
+    assert!(
+        frame.draws[set + 1..].iter().any(|draw| matches!(
+            draw.op,
+            Op::Paint {
+                fill: Fill::Color,
+                mask: 1
+            }
+        )),
+        "the child tests the mask"
+    );
+    assert!(
+        frame.draws[..set]
+            .iter()
+            .all(|draw| !matches!(draw.op, Op::Paint { mask: 1.., .. })),
+        "nothing tests a mask before it is set"
+    );
+
+    // An unchanged image keeps its Arc, so the renderer uploads it once.
+    let again = ui.render([240, 100])?;
+    assert!(Arc::ptr_eq(&frame.images[0], &again.images[0]));
+    ui.apply(&Command::close("ui/images.rml"))?;
+    assert!(ui.render([240, 100])?.images.is_empty());
+
+    // A reset (a package reload) reads the image again.
+    ui.reset();
+    ui.declare(&Declaration::default())?;
+    ui.apply(&Command::open("ui/images.rml"))?;
+    let reloaded = ui.render([240, 100])?;
+    assert_eq!(reloaded.images.len(), 1);
+    assert!(!Arc::ptr_eq(&frame.images[0], &reloaded.images[0]));
+    Ok(())
+}
+
+/// DejaVu Sans Mono under a family no system has: same-length names keep
+/// every offset in the font valid.
+fn renamed_mono() -> Option<Vec<u8>> {
+    let mut font = std::fs::read("/usr/share/fonts/TTF/DejaVuSansMono.ttf").ok()?;
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    let (from, to) = ("DejaVu Sans Mono", "ZqPkgMonoForTest");
+    for (from, to) in [
+        (from.as_bytes().to_vec(), to.as_bytes().to_vec()),
+        (utf16(from), utf16(to)),
+    ] {
+        let mut at = 0;
+        while let Some(found) = font[at..].windows(from.len()).position(|w| w == from) {
+            font[at + found..at + found + to.len()].copy_from_slice(&to);
+            at += found + to.len();
+        }
+    }
+    Some(font)
+}
+
+const FONTS: &str = r#"
+    <rml><head><style>
+        body { display: block; width: 100%; height: 100%; margin: 0; font-size: 20px;
+            font-family: ZqPkgMonoForTest; }
+        div { display: inline-block; }
+    </style></head>
+    <body><div id="probe">iiiiiiii</div></body></rml>"#;
+
+#[test]
+#[ignore = "needs DejaVu Sans Mono and an installed sans-serif fallback"]
+fn a_package_font_is_used_by_its_family_name() -> Result<()> {
+    let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let font = renamed_mono().expect("DejaVu Sans Mono");
+    let mut ui = serve([("ui/fonts.rml", FONTS.as_bytes().to_vec())].into(), Arc::default())?;
+    ui.declare(&Declaration::default())?;
+    let width = |ui: &mut Context| -> Result<f32> {
+        ui.apply(&Command::open("ui/fonts.rml"))?;
+        ui.render([400, 100])?;
+        let [_, _, width, _] = ui.element_rect("ui/fonts.rml", "probe").expect("probe");
+        ui.apply(&Command::close("ui/fonts.rml"))?;
+        Ok(width)
+    };
+    // Unknown, the family falls back to a proportional face.
+    let fallback = width(&mut ui)?;
+    assert_eq!(ui.add_font(font.clone())?, ["ZqPkgMonoForTest"]);
+    assert!(ui.add_font(font)?.is_empty(), "the same font registers once");
+    assert!(ui.add_font(b"not a font".to_vec()).is_err());
+    let mono = width(&mut ui)?;
+    // Eight monospace cells of 0.6 em at 20 px.
+    assert!((mono - 96.0).abs() < 4.0, "monospace width {mono}");
+    assert!(mono > fallback * 1.5, "monospace {mono} against fallback {fallback}");
     Ok(())
 }

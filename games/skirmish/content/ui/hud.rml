@@ -5,7 +5,7 @@
 </head>
 <body data-model="hud">
     <div class="panel top-left" id="hud">
-        <h1>Skirmish</h1>
+        <h1><img class="emblem" src="images/emblem.png"/>Skirmish</h1>
         <h2>MATCH TIME</h2>
         <p class="metric" id="clock">{{clock}}</p>
         <p data-if="feed">{{own}} friendly units</p>

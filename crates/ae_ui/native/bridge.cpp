@@ -1,6 +1,8 @@
 // RmlUi owns the retained layout and mesh cache. Rust owns the font atlas,
-// the package files, the data model values and the event queue. Rust
-// receives ordered triangle lists with window-space scissor rectangles.
+// the images, the package files, the data model values and the event queue.
+// Rust receives ordered triangle lists with window-space scissor rectangles,
+// each either painting (with its texture and clip-mask test) or writing the
+// clip mask.
 #include <RmlUi/Core.h>
 
 #include <chrono>
@@ -19,7 +21,7 @@ struct UiVertex {
     float position[4];
     float uv[2];
     uint32_t color;
-    uint32_t msdf;
+    uint32_t pad;
 };
 static_assert(sizeof(UiVertex) == 32 && sizeof(int) == 4);
 
@@ -33,7 +35,10 @@ struct UiScalar {
 };
 
 extern "C" {
-void ae_ui_triangles(void*, const UiVertex*, size_t, const int*);
+void ae_ui_triangles(void*, const UiVertex*, size_t, const int*, uint64_t, int, int);
+uint64_t ae_ui_texture_load(void*, const uint8_t*, size_t, int*, int*);
+uint64_t ae_ui_texture_generate(void*, const uint8_t*, size_t, int, int);
+void ae_ui_texture_release(void*, uint64_t);
 void ae_ui_font_metrics(void*, const char*, int, int, bool, float*);
 int ae_ui_layout(void*, const char*, int, int, bool, const char*, size_t, const char*,
     int, bool, float, uint32_t, Rml::Mesh*, float, float, uint32_t);
@@ -66,6 +71,71 @@ public:
     }
 
     void RenderGeometry(Rml::CompiledGeometryHandle geometry, Rml::Vector2f offset, Rml::TextureHandle texture) override {
+        emit(geometry, offset, texture, paint, mask ? mask_value : 0);
+    }
+
+    void ReleaseGeometry(Rml::CompiledGeometryHandle geometry) override {
+        delete reinterpret_cast<const Geometry*>(geometry);
+    }
+
+    // Package images go through the file interface, so the same path and
+    // size rules apply as to documents; Rust decodes them.
+    Rml::TextureHandle LoadTexture(Rml::Vector2i& dimensions, const Rml::String& source) override {
+        auto* files = Rml::GetFileInterface();
+        const Rml::FileHandle file = files->Open(source);
+        if (!file)
+            return 0;
+        std::vector<uint8_t> bytes(files->Length(file));
+        const size_t read = files->Read(bytes.data(), bytes.size(), file);
+        files->Close(file);
+        if (read != bytes.size())
+            return 0;
+        int width = 0, height = 0;
+        const uint64_t handle = ae_ui_texture_load(state, bytes.data(), bytes.size(), &width, &height);
+        dimensions = {width, height};
+        return Rml::TextureHandle(handle);
+    }
+    Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte> source, Rml::Vector2i dimensions) override {
+        return Rml::TextureHandle(ae_ui_texture_generate(state, source.data(), source.size(), dimensions.x, dimensions.y));
+    }
+    void ReleaseTexture(Rml::TextureHandle texture) override { ae_ui_texture_release(state, uint64_t(texture)); }
+    void EnableScissorRegion(bool enable) override { scissor = enable; }
+    void SetScissorRegion(Rml::Rectanglei next) override { region = next; }
+    void SetTransform(const Rml::Matrix4f* next) override { transform = next ? *next : Rml::Matrix4f::Identity(); }
+
+    // The clip mask is a stencil counter, as in RmlUi's GL3 backend: Set and
+    // SetInverse start it over at 1 inside the mask, each Intersect raises
+    // the value inside both, and painting tests for the current value.
+    void EnableClipMask(bool enable) override { mask = enable; }
+    void RenderToClipMask(Rml::ClipMaskOperation operation, Rml::CompiledGeometryHandle geometry,
+        Rml::Vector2f offset) override {
+        int op = mask_set;
+        switch (operation) {
+        case Rml::ClipMaskOperation::Set:
+            mask_value = 1;
+            break;
+        case Rml::ClipMaskOperation::SetInverse:
+            op = mask_set_inverse;
+            mask_value = 1;
+            break;
+        case Rml::ClipMaskOperation::Intersect:
+            op = mask_intersect;
+            mask_value = std::min(mask_value + 1, 255);
+            break;
+        }
+        emit(geometry, offset, 0, op, 0);
+    }
+
+private:
+    struct Geometry {
+        Rml::Span<const Rml::Vertex> vertices;
+        Rml::Span<const int> indices;
+    };
+    // `ae_ui_triangles`' operations.
+    static constexpr int paint = 0, mask_set = 1, mask_set_inverse = 2, mask_intersect = 3;
+
+    void emit(Rml::CompiledGeometryHandle geometry, Rml::Vector2f offset, Rml::TextureHandle texture, int op,
+        int test) {
         const auto& mesh = *reinterpret_cast<const Geometry*>(geometry);
         triangles.clear();
         triangles.reserve(mesh.indices.size());
@@ -74,32 +144,18 @@ public:
             const auto point = vertex.position + offset;
             const auto p = transform * Rml::Vector4f(point.x, point.y, 0, 1);
             triangles.push_back({{p.x, p.y, p.z, p.w}, {vertex.tex_coord.x, vertex.tex_coord.y},
-                pack(vertex.colour), uint32_t(texture == msdf_texture)});
+                pack(vertex.colour), 0});
         }
         const int clip[] = {region.Left(), region.Top(), region.Right(), region.Bottom()};
-        ae_ui_triangles(state, triangles.data(), triangles.size(), scissor ? clip : nullptr);
+        ae_ui_triangles(state, triangles.data(), triangles.size(), scissor ? clip : nullptr, uint64_t(texture), op,
+            test);
     }
 
-    void ReleaseGeometry(Rml::CompiledGeometryHandle geometry) override {
-        delete reinterpret_cast<const Geometry*>(geometry);
-    }
-
-    // The initial backend handles solid meshes and the engine's font atlas.
-    Rml::TextureHandle LoadTexture(Rml::Vector2i&, const Rml::String&) override { return 0; }
-    Rml::TextureHandle GenerateTexture(Rml::Span<const Rml::byte>, Rml::Vector2i) override { return 0; }
-    void ReleaseTexture(Rml::TextureHandle) override {}
-    void EnableScissorRegion(bool enable) override { scissor = enable; }
-    void SetScissorRegion(Rml::Rectanglei next) override { region = next; }
-    void SetTransform(const Rml::Matrix4f* next) override { transform = next ? *next : Rml::Matrix4f::Identity(); }
-
-private:
-    struct Geometry {
-        Rml::Span<const Rml::Vertex> vertices;
-        Rml::Span<const int> indices;
-    };
     void* state;
     Rml::Rectanglei region{};
     bool scissor = false;
+    bool mask = false;
+    int mask_value = 0;
     Rml::Matrix4f transform = Rml::Matrix4f::Identity();
     Rml::Vector<UiVertex> triangles;
 };
@@ -406,6 +462,9 @@ void ae_ui_reset(Ui* ui) noexcept {
     ui->models.clear();
     Rml::Factory::ClearStyleSheetCache();
     Rml::Factory::ClearTemplateCache();
+    // File textures stay cached by path until released, so an edited image
+    // would keep its old pixels; no document is open to use them.
+    Rml::ReleaseTextures();
 }
 
 // 0 open, 1 close, 2 show, 3 hide.

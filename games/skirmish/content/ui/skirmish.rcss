@@ -32,6 +32,12 @@ h1 {
     font-weight: bold;
     margin: 0 0 8px;
 }
+.emblem {
+    width: 24px;
+    height: 24px;
+    margin-right: 8px;
+    vertical-align: middle;
+}
 h2 {
     color: #88d6ce;
     font-size: 13px;

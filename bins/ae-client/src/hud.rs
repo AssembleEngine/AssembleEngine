@@ -69,6 +69,44 @@ impl Source {
         }
     }
 
+    /// The package's fonts: `ui/fonts/*.ttf`, `.otf` and `.ttc`, sorted.
+    /// Reading one goes through [`Self::read`] and its checks.
+    fn fonts(&self) -> Result<Vec<String>> {
+        let is_font = |path: &str| {
+            path.strip_prefix(FONTS_DIR).is_some_and(|name| {
+                !name.contains('/')
+                    && Path::new(name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| ["ttf", "otf", "ttc"].contains(&e.to_ascii_lowercase().as_str()))
+            })
+        };
+        let in_dir = |root: &Path| -> Result<Vec<String>> {
+            let Ok(entries) = std::fs::read_dir(root.join(FONTS_DIR)) else {
+                return Ok(Vec::new());
+            };
+            let mut paths = Vec::new();
+            for entry in entries {
+                let name = entry?.file_name();
+                if let Some(name) = name.to_str() {
+                    paths.push(format!("{FONTS_DIR}{name}"));
+                }
+            }
+            Ok(paths)
+        };
+        let mut paths = match &self.location {
+            Location::Directory(package) => in_dir(package)?,
+            Location::Archive(package) => ae_vfs::zip::Archive::open(package)?
+                .paths()
+                .map(str::to_owned)
+                .collect(),
+            Location::Checkout(build) => in_dir(&build.content)?,
+        };
+        paths.retain(|path| is_font(path));
+        paths.sort();
+        Ok(paths)
+    }
+
     fn read_module(&self) -> Result<Vec<u8>> {
         self.read(&self.module, MAX_MODULE_BYTES)
             .with_context(|| format!("read the game UI module {}", self.module))
@@ -88,6 +126,12 @@ impl Source {
         hash.finish()
     }
 }
+
+/// Where package fonts live.
+const FONTS_DIR: &str = "ui/fonts/";
+
+/// The largest package font.
+const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 
 /// `path` inside `package`, refusing links that leave its `ui/` directory.
 fn read_under(package: &Path, path: &str, limit: usize) -> Result<Vec<u8>> {
@@ -193,6 +237,7 @@ impl Hud {
         ae_ui::validate(&declaration)?;
         self.stop();
         self.context.reset_atlas()?;
+        self.add_fonts();
         self.context.declare(&declaration)?;
         self.module = Some(module);
         self.pending.push(Event::Started);
@@ -202,6 +247,24 @@ impl Hud {
         self.pump();
         self.dirty = true;
         Ok(())
+    }
+
+    /// Register the package's fonts. A font that cannot be read or is not
+    /// a font is reported and skipped; documents fall back from its family.
+    fn add_fonts(&mut self) {
+        let paths = match self.source.fonts() {
+            Ok(paths) => paths,
+            Err(error) => return report("Game UI fonts could not be listed", &error),
+        };
+        for path in paths {
+            let added = self
+                .source
+                .read(&path, MAX_FONT_BYTES)
+                .and_then(|bytes| self.context.add_font(bytes));
+            if let Err(error) = added {
+                report(&format!("Game UI font {path} was skipped"), &error);
+            }
+        }
     }
 
     fn stop(&mut self) {
@@ -515,11 +578,26 @@ mod tests {
             r#"{"name":"reload","version":"1","kind":"game","ui_module":"ui/module.wasm"}"#,
         )?;
         std::fs::copy(build.output(), package.join("ui/module.wasm"))?;
-        for file in ["hud.rml", "intel.rml", "skirmish.rcss"] {
+        std::fs::create_dir_all(package.join("ui/images"))?;
+        for file in ["hud.rml", "intel.rml", "skirmish.rcss", "images/emblem.png"] {
             std::fs::copy(build.content.join("ui").join(file), package.join("ui").join(file))?;
         }
+        // A package font, when the system has one to copy.
+        let font = std::fs::read("/usr/share/fonts/TTF/DejaVuSansMono.ttf").ok();
+        if let Some(font) = &font {
+            std::fs::create_dir_all(package.join("ui/fonts"))?;
+            std::fs::write(package.join("ui/fonts/mono.ttf"), font)?;
+            std::fs::write(package.join("ui/fonts/notes.txt"), "not a font")?;
+        }
         let source = Source::from_game(&ae_vfs::Package::open(&package)?).context("no UI module")?;
+        assert_eq!(
+            source.fonts()?,
+            font.iter().map(|_| "ui/fonts/mono.ttf").collect::<Vec<_>>()
+        );
         let mut hud = Hud::new(&source, true)?;
+        if let Some(font) = font {
+            assert!(hud.context.add_font(font)?.is_empty(), "the hud registered the font");
+        }
         let view = Some(UiView {
             ally: 0,
             table: Arc::new(ViewTable {
@@ -531,7 +609,7 @@ mod tests {
         assert!(hud.context.element_rect(HUD, "added").is_none());
 
         let rml = std::fs::read_to_string(package.join("ui/hud.rml"))?;
-        let edited = rml.replace("<h1>Skirmish</h1>", "<h1 id=\"added\">Edited</h1>");
+        let edited = rml.replace("<h1>", "<h1 id=\"added\">");
         assert_ne!(rml, edited);
         std::fs::write(package.join("ui/hud.rml"), edited)?;
         let reload = |hud: &mut Hud| {
