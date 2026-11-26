@@ -566,3 +566,36 @@ impl Drop for SdlWindow {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdl_keys_and_modifiers_map_to_rmlui_numbers() {
+        for (key, id) in [
+            (sdl::SDLK_A, 12),
+            (sdl::SDLK_Z, 37),
+            (sdl::SDLK_0, 2),
+            (sdl::SDLK_9, 11),
+            (sdl::SDLK_KP_0, 51),
+            (sdl::SDLK_KP_1, 52),
+            (sdl::SDLK_KP_9, 60),
+            (sdl::SDLK_F1, 107),
+            (sdl::SDLK_F12, 118),
+            (sdl::SDLK_F13, 119),
+            (sdl::SDLK_ESCAPE, ui_keys::ESCAPE),
+            (sdl::SDLK_RETURN, ui_keys::RETURN),
+            (sdl::SDLK_BACKSPACE, 69),
+            (sdl::SDLK_LEFT, 90),
+            (sdl::SDLK_RGUI, 176),
+            (sdl::SDLK_CAPSLOCK, 74),
+        ] {
+            assert_eq!(ui_key(key), id, "keycode {:#x}", key.0);
+        }
+        assert_eq!(toggle(sdl::SDLK_T), keys::T);
+        assert_eq!(toggle(sdl::SDLK_W), 0);
+        let state = sdl::SDL_Keymod(sdl::SDL_KMOD_LCTRL.0 | sdl::SDL_KMOD_RSHIFT.0 | sdl::SDL_KMOD_CAPS.0);
+        assert_eq!(modifiers(state), mods::CTRL | mods::SHIFT | mods::CAPS_LOCK);
+    }
+}

@@ -424,6 +424,10 @@ bool ae_ui_document(Ui* ui, int op, const char* path, size_t len) noexcept {
     }
     if (it == ui->documents.end())
         return false;
+    // A hidden or closed document's text field must not keep the keyboard.
+    auto* focus = ui->context->GetFocusElement();
+    if (op != 2 && focus && focus->GetOwnerDocument() == it->second)
+        focus->Blur();
     if (op == 1) {
         it->second->Close();
         ui->documents.erase(it);

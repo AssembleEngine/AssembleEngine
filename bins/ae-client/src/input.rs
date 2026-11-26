@@ -6,8 +6,8 @@
 
 use ae_render::window::{Click, Input, WindowEvents, mods, ui_keys};
 
-/// A press whose pointer travels less than this before release (window
-/// units, summed over both axes) is a click, not a drag.
+/// A press whose pointer never gets this far from where it went down
+/// (window units, summed over both axes) is a click, not a drag.
 const CLICK_SLOP: f32 = 6.0;
 
 /// The UI side of routing. Positions are window fractions.
@@ -42,10 +42,17 @@ impl Panels for () {
     fn blur(&mut self) {}
 }
 
+#[derive(Clone, Copy, Default)]
+struct Press {
+    offset: (f32, f32),
+    farthest: f32,
+}
+
 #[derive(Default)]
 pub struct Router {
-    /// How far the pointer travelled since each world-owned button went down.
-    world: [Option<f32>; 8],
+    /// Each world-owned button's press: the pointer's offset from where it
+    /// went down, and the farthest it has been.
+    world: [Option<Press>; 8],
     /// Buttons whose press the UI took (bit per SDL button number).
     ui: u8,
 }
@@ -65,8 +72,10 @@ impl Router {
                         events.drag.0 += dx;
                         events.drag.1 += dy;
                     }
-                    for travel in self.world.iter_mut().flatten() {
-                        *travel += dx.abs() + dy.abs();
+                    for press in self.world.iter_mut().flatten() {
+                        press.offset.0 += dx;
+                        press.offset.1 += dy;
+                        press.farthest = press.farthest.max(press.offset.0.abs() + press.offset.1.abs());
                     }
                 }
                 Input::Button {
@@ -85,7 +94,7 @@ impl Router {
                     } else {
                         // A press on the world takes focus from a text field.
                         ui.blur();
-                        *slot = Some(0.0);
+                        *slot = Some(Press::default());
                     }
                 }
                 Input::Button {
@@ -98,10 +107,10 @@ impl Router {
                     ui.pointer(Some((x, y)), mods);
                     ui.button(button, false, mods);
                     self.ui &= !(1u8.checked_shl(button.into()).unwrap_or(0));
-                    let Some(travel) = self.world.get_mut(button as usize).and_then(Option::take) else {
+                    let Some(press) = self.world.get_mut(button as usize).and_then(Option::take) else {
                         continue;
                     };
-                    if travel < CLICK_SLOP
+                    if press.farthest < CLICK_SLOP
                         && let Some(slot) = events.clicks.iter_mut().find(|c| c.is_none())
                     {
                         *slot = Some(Click {
@@ -304,11 +313,23 @@ mod tests {
             ui.calls,
             ["button 3 true", "button 3 false", "button 1 true", "button 1 false"]
         );
-        // The right press travelled too far for a click, though it was
-        // released where it started; the left one is a click.
+        // The right press went too far for a click, though it was released
+        // where it started; the left one is a click.
         let clicks: Vec<_> = events.clicks.iter().flatten().collect();
         assert_eq!(clicks.len(), 1);
         assert_eq!((clicks[0].button, clicks[0].x), (Click::LEFT, 0.801));
+    }
+
+    #[test]
+    fn a_shaky_press_is_still_a_click() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        let mut inputs = vec![button(Click::LEFT, true, WORLD)];
+        for step in [2.0, -2.0, 2.0, -2.0, 2.0, -2.0] {
+            inputs.push(motion(WORLD, step));
+        }
+        inputs.push(button(Click::LEFT, false, WORLD));
+        let events = route(&mut router, &mut ui, inputs);
+        assert!(events.clicks[0].is_some());
     }
 
     #[test]

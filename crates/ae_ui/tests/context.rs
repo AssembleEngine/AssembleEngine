@@ -188,6 +188,12 @@ fn renders_bound_values_and_raises_markup_events() -> Result<()> {
         ui.text("c");
         ui.blur();
         assert!(!ui.typing());
+        // A hidden document's field does not keep the keyboard.
+        ensure!(ui.click([(x + w / 2.0) as i32, (y + h / 2.0) as i32], Button::Left));
+        ensure!(ui.typing());
+        ui.apply(&Command::hide("ui/hud.rml"))?;
+        assert!(!ui.typing(), "hiding the document drops its focus");
+        ui.apply(&Command::show("ui/hud.rml"))?;
         assert_eq!(ui.get("hud", "name"), Some(json!("Ac")));
         let changed = ui.take_events();
         assert_eq!(
