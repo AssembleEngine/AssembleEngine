@@ -35,3 +35,4 @@ embed-resource.workspace = true
 [dev-dependencies]
 ae_framegraph.workspace = true
 gpu-allocator = { version = "0.28.0", default-features = false, features = ["std", "vulkan"] }
+wat = "1"

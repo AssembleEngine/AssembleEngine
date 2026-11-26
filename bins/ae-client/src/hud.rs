@@ -189,6 +189,7 @@ impl Hud {
         let bytes = self.source.read_module()?;
         let compiled = self.sandbox.compiler().compile(&bytes)?;
         let (module, declaration) = self.sandbox.instantiate(&compiled)?;
+        ae_ui::validate(&declaration)?;
         self.stop();
         self.context.reset_atlas()?;
         self.context.declare(&declaration)?;
@@ -303,8 +304,9 @@ impl Hud {
                 }
             };
             for command in commands {
-                self.dirty = true;
-                if let Err(error) = self.context.apply(&command) {
+                let result = self.context.apply(&command);
+                self.dirty |= result.as_ref().is_ok_and(|changed| *changed);
+                if let Err(error) = result {
                     report("Game UI command refused", &error);
                     let (action, target) = match command {
                         Command::Open { document } => (Action::Open, document),
@@ -340,10 +342,13 @@ mod tests {
 
     const INTEL: &str = "ui/intel.rml";
     const HUD: &str = "ui/hud.rml";
+    /// RmlUi allows one context per process; tests take turns.
+    static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn skirmish_ui_binds_the_view_and_handles_markup_events() -> Result<()> {
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
         for outside in ["ui/../module.wasm", "defs/units.json", "/etc/passwd"] {
             assert!(source.read(outside, 1024).is_err(), "{outside}");
@@ -381,8 +386,11 @@ mod tests {
         click(&mut hud, INTEL, "tab-sensors")?;
         assert_eq!(value(&hud, "tab"), "sensors");
 
+        let [x, y, w, h] = hud.context.element_rect(INTEL, "intel").context("intel panel")?;
         click(&mut hud, INTEL, "close-intel")?;
         assert_eq!(value(&hud, "intel_open"), false);
+        // A hidden document takes no clicks: the world under it gets them.
+        assert!(!click_at(&mut hud, [x + w / 2.0, y + h / 2.0]));
         click(&mut hud, HUD, "toggle-intel")?;
         assert_eq!(value(&hud, "intel_open"), true);
         click(&mut hud, INTEL, "tab-roster")?;
@@ -411,6 +419,73 @@ mod tests {
         click(&mut hud, INTEL, "next")?;
         assert_eq!(value(&hud, "page_label"), "9–12 of 12");
         assert_eq!(value(&hud, "roster")[0]["id"], 9);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    fn package_edits_reload_and_a_bad_declaration_keeps_the_running_ui() -> Result<()> {
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        // Build Skirmish's module, then run it from a package directory.
+        let built = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
+        let Location::Checkout(build) = &built.location else {
+            unreachable!()
+        };
+        build.run()?;
+        let package = std::env::temp_dir().join(format!("ae-client-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&package);
+        std::fs::create_dir_all(package.join("ui"))?;
+        std::fs::write(
+            package.join(ae_vfs::MANIFEST),
+            r#"{"name":"reload","version":"1","kind":"game","ui_module":"ui/module.wasm"}"#,
+        )?;
+        std::fs::copy(build.output(), package.join("ui/module.wasm"))?;
+        for file in ["hud.rml", "intel.rml", "skirmish.rcss"] {
+            std::fs::copy(build.content.join("ui").join(file), package.join("ui").join(file))?;
+        }
+        let source = Source::from_game(&ae_vfs::Package::open(&package)?).context("no UI module")?;
+        let mut hud = Hud::new(&source, true)?;
+        let view = Some(UiView {
+            ally: 0,
+            table: Arc::new(ViewTable {
+                tick: 60,
+                ..ViewTable::default()
+            }),
+        });
+        hud.update([800, 450], view.clone());
+        assert!(hud.context.element_rect(HUD, "added").is_none());
+
+        let rml = std::fs::read_to_string(package.join("ui/hud.rml"))?;
+        let edited = rml.replace("<h1>Skirmish</h1>", "<h1 id=\"added\">Edited</h1>");
+        assert_ne!(rml, edited);
+        std::fs::write(package.join("ui/hud.rml"), edited)?;
+        let reload = |hud: &mut Hud| {
+            hud.watch.as_mut().unwrap().next = Instant::now();
+            hud.update([800, 450], view.clone());
+        };
+        reload(&mut hud);
+        assert!(hud.context.element_rect(HUD, "added").is_some(), "the edit reloaded");
+        assert_eq!(value(&hud, "clock"), "00:02");
+
+        // A module whose declaration RmlUi would refuse leaves the UI running.
+        let bad = r#"{"models":[{"name":"hud","fields":{"ev":"int"}}]}"#;
+        let wasm = wat::parse_str(format!(
+            r#"(module (memory (export "memory") 1)
+                 (data (i32.const 0) "{}")
+                 (func (export "ae_ui_version") (result i32) i32.const 2)
+                 (func (export "ae_ui_init") (result i64) i64.const {})
+                 (func (export "ae_ui_update") (result i64) i64.const {}))"#,
+            bad.replace('"', "\\22"),
+            (bad.len() as u64) << 32,
+            (2u64 << 32) | 1024,
+        ))?;
+        std::fs::write(package.join("ui/module.wasm"), wasm)?;
+        reload(&mut hud);
+        assert!(hud.module.is_some());
+        assert!(hud.context.element_rect(HUD, "added").is_some());
+        assert_eq!(value(&hud, "clock"), "00:02");
+
+        std::fs::remove_dir_all(&package)?;
         Ok(())
     }
 

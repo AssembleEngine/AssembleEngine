@@ -57,6 +57,12 @@ pub struct Frame {
 /// how many frames Vulkan has in flight.
 pub type Feed = Arc<Mutex<Option<Arc<Frame>>>>;
 
+/// Check a module's declaration without touching any context: names,
+/// counts and type nesting.
+pub fn validate(declaration: &Declaration) -> Result<()> {
+    model::validate(declaration)
+}
+
 /// Reads a package file by its `ui/` path, already validated.
 pub type Files = Box<dyn FnMut(&str) -> Result<Vec<u8>>>;
 
@@ -172,8 +178,8 @@ impl Context {
         Ok(())
     }
 
-    /// Apply one module command.
-    pub fn apply(&mut self, command: &Command) -> Result<()> {
+    /// Apply one module command. Returns false for a `Set` that changed nothing.
+    pub fn apply(&mut self, command: &Command) -> Result<bool> {
         let (op, document) = match command {
             Command::Open { document } => (0, document),
             Command::Close { document } => (1, document),
@@ -191,21 +197,23 @@ impl Context {
                 "no open document"
             }
         );
-        Ok(())
+        Ok(true)
     }
 
-    /// Replace a model value. Only a changed top-level variable is dirtied.
-    pub fn set(&mut self, model: &str, field: &str, value: &Value) -> Result<()> {
+    /// Replace a model value. Only a changed top-level variable is dirtied;
+    /// returns whether the value changed.
+    pub fn set(&mut self, model: &str, field: &str, value: &Value) -> Result<bool> {
         let target = self
             .models
             .iter_mut()
             .find(|m| m.name == model)
             .with_context(|| format!("no UI data model {model:?}"))?;
-        if let Some(root) = target.set(field, value)? {
-            let root = CString::new(root)?;
-            unsafe { ae_ui_model_dirty(self.native, target.native, root.as_ptr()) };
-        }
-        Ok(())
+        let Some(root) = target.set(field, value)? else {
+            return Ok(false);
+        };
+        let root = CString::new(root)?;
+        unsafe { ae_ui_model_dirty(self.native, target.native, root.as_ptr()) };
+        Ok(true)
     }
 
     /// A top-level model value, as the module last set it or a binding wrote it.
