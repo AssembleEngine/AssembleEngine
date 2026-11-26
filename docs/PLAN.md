@@ -439,29 +439,63 @@ reopens the open documents. The data models live on the host, so the UI keeps it
 UI module starts a new instance from `ae_ui_init` and resets the models. A rejected reload keeps the
 previous documents or module.
 
-#### What exists (M8 first cut) and what changes
+#### Progress
 
-Built on `game-client-ui`: `ae_ui` with vendored RmlUi 6.3, the C++ shim, a parley font engine on
-the MSDF atlas, and a frame-graph UI pass before present, readback or HDR encode. On top of it sits
-a widget sandbox: several Wasm widgets per game, each with private memory, that declare panels from
-six item kinds at four corner anchors. The host composes their RML with its own `widget.rcss`, and a
-controller module loads, unloads and messages them. Input is completed left clicks on buttons only.
+The M8 first cut on `game-client-ui` built `ae_ui` with vendored RmlUi 6.3, the C++ shim, a parley
+font engine on the MSDF atlas, and a frame-graph UI pass before present, readback or HDR encode. On
+top of it sat a widget sandbox: several Wasm widgets per game that declared panels from six item
+kinds at four corner anchors, composed by the host with its own `widget.rcss`, and a controller
+module that loaded and messaged them.
 
-| Part | Fate |
-| --- | --- |
-| `Document`, the font engine, the renderer and `Feed` snapshot, the UI pass | Kept |
-| The wasmtime runtime and the view imports | Kept for the one UI module, with limits sized as bug guards |
-| `widget/layout.rs` (item kinds, anchors, `valueN` slots), the mandatory `widget.rcss` | Removed. The current look can ship as an example stylesheet |
-| The `data-widget-action` click listener, `Click`/`Message` topics | Replaced by data events |
-| Several widgets with a controller routing messages between them | Replaced by one UI module per game |
-| `ui_controller` and `ui_widget` manifest keys | Replaced by `ui_module` |
+Slices 1 and 2 replace the widget sandbox (2026-11-26):
+
+- **Package files.** `ui_module` in the manifest names the module. RmlUi's file interface reads
+  through the package (directory, archive, or for a game in this checkout its `content/` directory
+  with the module from Cargo's output). Every path, including ones RmlUi joins from `<link href>`,
+  must pass `ae_vfs::check_ui_path`, and a directory read refuses links that resolve outside `ui/`.
+  Files are capped at 16 MiB. `ae-tool pack --ui-module` adds the module; `ui/` stays out of the
+  synced content hash, so a pack with and without the UI hash the same.
+- **Data models.** `ae_ui_init` returns the declaration. Values live in a Rust tree (`model.rs`)
+  that one custom `Rml::VariableDefinition` per shape (scalar, list, struct) reads through C
+  callbacks; RmlUi resolves every access from the bound top-level variable, so replacing a value
+  never leaves RmlUi holding a stale pointer. `Set` checks the value against the declared type and
+  dirties only a changed top-level variable. Names RmlUi reserves (`ev`, `it`, `size`, ...) are
+  refused.
+- **Events.** `data-event-*` callbacks queue `Event::Ui` with the document and arguments; RmlUi
+  parses every number literal as a double, so integral values reach the module as JSON integers.
+  Two-way bindings queue one `Changed` per top-level variable. A refused command logs why and
+  queues `Failed`. The host runs up to four module rounds per frame.
+- **Skirmish.** `ui/hud.rml`, `ui/intel.rml` and `ui/skirmish.rcss` in its content directory, and
+  the `ae-skirmish-ui` crate. The intelligence panel is shown and hidden instead of reloaded; the
+  roster is a `data-for` list, eight contacts a page.
+- **Input, partly slice 3.** A completed click goes to RmlUi first. `ProcessMouseButtonDown`
+  reports whether an element took it; one that did, a panel background included, is removed
+  before the world sees it.
+- **Reload, partly slice 5.** A change to the module or any file under `ui/` (or the archive)
+  starts the module again and reopens its documents with RmlUi's style and template caches
+  cleared. A module that fails to compile or declare keeps the running UI. Model values are not
+  kept across a reload.
+- **Atlas.** A full glyph atlas starts over once and lays out again, instead of failing every
+  redraw until a document reload.
+
+Verified: `ae_ui` tests (module runtime limits, model validation, refused paths, rendered bindings,
+markup events and a two-way checkbox) and the client test that drives the Skirmish module through
+clicks on its documents. A 1280×720 offscreen capture from source and from a packed archive shows
+both panels with zero validation messages.
+
+Not built yet: drags and wheel turns over a panel still reach the camera, and RmlUi sees no press,
+keyboard or text input (slice 3); images, clip masks and package fonts (slice 4); keeping model
+values across a document reload (slice 5). The UI redraws on a change, a tick or hover, not every
+frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
+attribute binding on a `data-for` element itself can run before the loop drops rows that no longer
+exist and logs a warning; bindings on a child do not.
 
 #### Implementation slices
 
-1. **Documents from the package.** The VFS file interface, `ui_module`, one module with open, show,
+1. **Documents from the package** (done). The VFS file interface, `ui_module`, one module with open, show,
    hide and close. Port the Skirmish HUD to `ui/hud.rml` and a stylesheet. Verify that paths
    outside `ui/` and oversized files are refused, and that a capture shows the same HUD.
-2. **Data models and data events.** The declaration in `ae_ui_init`, model changes, event
+2. **Data models and data events** (done). The declaration in `ae_ui_init`, model changes, event
    callbacks. Port the intelligence panel, with its roster as a `data-for` list. Verify that
    unknown fields, wrong types and undeclared callbacks are rejected, and that a click in the
    document reaches the module with its arguments.

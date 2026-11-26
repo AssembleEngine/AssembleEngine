@@ -177,8 +177,8 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim | pathsim (`reference` unchanged; service carved from it) |
 | `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams | new |
 | `crates/ae_framegraph` | Frame graph declare/bake/barriers (colour, depth, several writers per resource), plus the declaration decoder | ecs_sim `frame_graph` |
-| `crates/ae_ui` | RmlUi documents over a C ABI, the widget sandbox, and the engine text backend | new |
-| `sdk/ae-ui-sdk`, `widgets/` | WASM widget and controller API, with a HUD and match-details example | new |
+| `crates/ae_ui` | RmlUi documents and data models over a C ABI, the game UI module runtime, and the engine text backend | new |
+| `sdk/ae-ui-sdk`, `ui-modules/` | Game UI module API, and Skirmish's module for its HUD and intelligence panel | new |
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); adaptive terrain (`terrain`); GPU-culled unit instances (`units`); the pass library, render module host and fullscreen programs with SPIR-V reflection (`library`, `module`, `fullscreen`); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: the crossing map's terrain and units with camera controls, or offscreen captures | new |
@@ -187,7 +187,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `render/default`, `render/post` | Render modules: the engine's scene graph from WASM; the same with a colour grade and a vignette (built for `wasm32-unknown-unknown`; not workspace members) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-widget FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-module FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
@@ -354,18 +354,25 @@ The text map uses MSDF for HUD text and the tilted nameplate. Scroll to zoom the
 cargo run --release -p ae-client -- --map text --hdr off
 ```
 
-A game can set `"ui_controller": "ui/controller.wasm"` in its `manifest.json`. This boots the
-game's client-side WASM controller. Its `update(view, events)` returns `Load`, `Unload`, and
-`Send` commands. The controller chooses widget IDs and loads modules from its own package's
-`ui/` directory at runtime. It receives button clicks, widget messages, and load or update
-results. It can run up to four widgets at once and reuse IDs after unloading them.
+A game defines its client UI in RML documents and RCSS styles under its package's `ui/`
+directory, plus one UI module, declared with `"ui_module": "ui/module.wasm"` in its
+`manifest.json`. RmlUi reads documents, style sheets and templates through the package and
+refuses any path outside `ui/`. The module, built with [`ae-ui-sdk`](sdk/ae-ui-sdk/src/lib.rs),
+exports `init()` and `update(view, events)`:
 
-A widget implements `declare()` and `update(view, click)` with [`ae-ui-sdk`](sdk/ae-ui-sdk/src/lib.rs).
-It receives game-defined messages through `guest::messages()` and sends messages back in
-`Update::events`. The host validates widget declarations and model changes before converting
-them to RML. Both kinds of guest receive the selected observer's filtered view. Switching
-observers restarts the controller and its widgets. The `ui/` namespace is excluded from the
-synced content hash.
+- `init()` declares data models: typed fields (bool, int, float, string, structs and lists)
+  and the names of event callbacks. Documents bind them with RmlUi data bindings such as
+  `{{clock}}`, `data-if`, `data-for` and `data-class-*`.
+- `update(view, events)` receives `Started`, `View { tick }` for each published observer view,
+  `Ui { name, args }` when markup calls a callback (`data-event-click="page(1)"`), `Changed`
+  when a two-way binding (`data-value`, `data-checked`) writes a field, and `Failed` for a
+  refused command. It returns `Open`, `Close`, `Show`, `Hide` and `Set` commands, applied in
+  order. A `Set` that does not match the declared type is refused.
+
+The module reads only the selected observer's filtered view. Switching observers starts it
+again from `init()`. A click that lands on an element with `pointer-events: auto`, a panel
+background included, never reaches the world. The `ui/` namespace is excluded from the synced
+content hash.
 
 Try the Skirmish HUD from the repository root.
 
@@ -375,40 +382,39 @@ cargo run --release -p ae-client -- --game skirmish
 
 The left panel shows match time and friendly and visible contact counts. In **Intelligence**,
 **Sensors** charts the confirmed and radar-only shares of the observer's tracked contacts.
-Open **Roster** to browse contacts with **Previous** and **Next**, and click **Filter** to
-cycle between all, friendly, and opposition contacts. **Close intelligence** unloads the
-widget. **Show intelligence** loads a fresh instance. Launch with `--observer 1` to see
-the other team's view.
+**Roster** lists them eight to a page with **Previous** and **Next**, and **Filter** cycles
+between all, friendly, and opposition contacts. **Close** and **Hide intelligence** hide the
+panel; **Show intelligence** shows it again. Launch with `--observer 1` to see the other
+team's view.
 
-Skirmish selects its source UI through [`games/skirmish/client-ui.json`](games/skirmish/client-ui.json).
-The client builds the declared WASM crates when launching the game from source. The game
-controller then loads widgets as needed. Capture the HUD offscreen with the same command.
+Skirmish's documents are [`games/skirmish/content/ui/`](games/skirmish/content/ui/) and its
+module is the [`ae-skirmish-ui`](ui-modules/skirmish/src/lib.rs) crate, named in
+[`games/skirmish/client-ui.json`](games/skirmish/client-ui.json). The client builds the crate
+when it launches the game from source. Capture the HUD offscreen with the same command.
 
 ```sh
 cargo run --release -p ae-client -- --game skirmish --map land --map-cells 256 \
   --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
 ```
 
-While the client is open, rebuild an edited widget into the same target directory.
-The windowed client detects the replaced WASM and reloads it.
+While the client is open, edit a document or style sheet, or rebuild the module into the
+same target directory. The windowed client notices the change, starts the module again and
+reopens its documents. A module that fails to compile or declare keeps the running UI.
 
 ```sh
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --target wasm32-unknown-unknown \
-    --target-dir target/ui-widgets -p ae-ui-details-widget
+    --target-dir target/ui-modules -p ae-skirmish-ui
 ```
 
-For a new source widget, register its crate and asset path in the game's build manifest
-and load that path from the controller. For a distributable game, ship the built UI modules
-under `ui/` and declare `ui_controller` in the game package's `manifest.json`.
+For a distributable game, pack the documents with the built module:
+`ae-tool pack games/skirmish/content OUT --module skirmish --ui-module MODULE.wasm` adds it as
+`ui/module.wasm` and declares `ui_module`.
 
-See the [game client interaction design](docs/PLAN.md#game-client-interaction-design) for the
-proposed input events, world overlays and player command interface.
-
-A game can use `ui_widget` to declare a standalone widget as its entry point. The windowed
-client reloads edited controller and widget modules. Repacking with an unchanged controller keeps the running controller and
-reloads its widgets. A rejected widget reload keeps the previous widget.
-
-Wasmtime caps each module at 2 MiB, linear memory at 8 MiB, and each call at four million fuel units.
+The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 256 MiB of linear
+memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
+the client. Not built yet: images, clip masks, package fonts, keyboard and text input, and
+blocking drags and wheel turns over panels (see the [game UI design](docs/PLAN.md#game-ui-design)
+and the [game client interaction design](docs/PLAN.md#game-client-interaction-design)).
 The host imports supply observer views and bounded client-local message inboxes. The Vulkan pass
 composites solid geometry and the existing Parley, Fontique and Glyphux MSDF text after scene
 post-processing and before HDR encoding.
