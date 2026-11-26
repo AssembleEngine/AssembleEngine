@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X]
-//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--ui] [--mailbox]
+//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--render-module NAME|FILE.wasm|FILE.json] [--capture FILE.ppm]
 //! ```
@@ -201,7 +201,6 @@ struct Options {
     camera_focus: Option<f32>,
     seconds: Option<f32>,
     exercise: bool,
-    ui: bool,
     game_ui: Option<hud::Source>,
     present: PresentPolicy,
     frames_in_flight: usize,
@@ -302,7 +301,6 @@ impl Default for Options {
             camera_focus: None,
             seconds: None,
             exercise: false,
-            ui: false,
             game_ui: None,
             present: PresentPolicy::Fifo,
             frames_in_flight: 2,
@@ -358,7 +356,7 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--ui] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--game crossing|skirmish|scripted] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--game crossing|skirmish|scripted] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -431,7 +429,6 @@ fn parse() -> Result<Options> {
                 o.paper_white = Some(value("--paper-white", &mut args)?.parse().context("--paper-white")?)
             }
             "--peak" => o.peak = Some(value("--peak", &mut args)?.parse().context("--peak")?),
-            "--ui" => o.ui = true,
             "--capture" => o.capture = Some(value("--capture", &mut args)?),
             "--units" => o.units = value("--units", &mut args)?.parse().context("--units")?,
             "--workers" => {
@@ -1257,8 +1254,9 @@ fn scatter_lights(app: TerrainApp, n: u32) -> TerrainApp {
 }
 
 fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
-    (o.game_ui.is_some() || o.ui)
-        .then(|| hud::Hud::new(o.game_ui.as_ref(), watch))
+    o.game_ui
+        .as_ref()
+        .map(|source| hud::Hud::new(source, watch))
         .transpose()
 }
 
@@ -1541,7 +1539,6 @@ fn run(o: Options) -> Result<ExitCode> {
     let sim_speed = sim::SimSpeed::default();
     let mut vsync = o.present == PresentPolicy::Fifo;
     let text_zoom = (o.map == MapKind::Text).then(TextZoom::default);
-    anyhow::ensure!(!o.ui || source.is_some(), "--ui needs a terrain map");
     let mut hud = if source.is_some() { game_hud(&o, true)? } else { None };
     let widget_view = hud.as_ref().map(|_| sim::WidgetViewFeed::default());
     if let Some(hud) = &mut hud {

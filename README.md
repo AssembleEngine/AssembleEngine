@@ -406,9 +406,8 @@ when you want to test the finished archive.
 See the [game client interaction design](docs/PLAN.md#game-client-interaction-design) for the
 proposed input events, world overlays and player command interface.
 
-Standalone game widgets can still use `ui_widget` as their entry point. `--ui` enables the
-sample HUD for terrain maps without a game UI. The windowed client reloads edited controller
-and widget modules. Repacking with an unchanged controller keeps the running controller and
+A game can use `ui_widget` to declare a standalone widget as its entry point. The windowed
+client reloads edited controller and widget modules. Repacking with an unchanged controller keeps the running controller and
 reloads its widgets. A rejected widget reload keeps the previous widget.
 
 Wasmtime caps each module at 2 MiB, linear memory at 8 MiB, and each call at four million fuel units.

@@ -10,21 +10,17 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 type Stamp = (SystemTime, u64);
 
 #[derive(Clone)]
-pub enum Source {
-    Demo(PathBuf),
-    Game {
-        package: PathBuf,
-        entry: String,
-        directory: bool,
-        controller: bool,
-    },
+pub struct Source {
+    package: PathBuf,
+    entry: String,
+    directory: bool,
+    controller: bool,
 }
 
 impl Source {
@@ -35,7 +31,7 @@ impl Source {
             .ui_controller
             .as_ref()
             .or(game.manifest.ui_widget.as_ref())?;
-        Some(Self::Game {
+        Some(Self {
             package: game.source.clone(),
             entry: entry.clone(),
             directory: game.source.is_dir(),
@@ -44,39 +40,25 @@ impl Source {
     }
 
     fn is_controller(&self) -> bool {
-        matches!(self, Self::Game { controller: true, .. })
+        self.controller
     }
 
     fn asset(&self, path: &str) -> Result<Self> {
         ae_vfs::check_ui_module_path(path)?;
-        let Self::Game {
-            package,
-            entry,
-            directory,
-            ..
-        } = self
-        else {
-            anyhow::bail!("widget has no owning game package");
-        };
-        ensure!(path != entry, "cannot load the controller as a widget");
-        Ok(Self::Game {
-            package: package.clone(),
+        ensure!(path != self.entry, "cannot load the controller as a widget");
+        Ok(Self {
+            package: self.package.clone(),
             entry: path.into(),
-            directory: *directory,
+            directory: self.directory,
             controller: false,
         })
     }
 
     fn watch_path(&self) -> PathBuf {
-        match self {
-            Self::Demo(path) => path.clone(),
-            Self::Game {
-                package,
-                entry,
-                directory: true,
-                ..
-            } => package.join(entry),
-            Self::Game { package, .. } => package.clone(),
+        if self.directory {
+            self.package.join(&self.entry)
+        } else {
+            self.package.clone()
         }
     }
 
@@ -86,27 +68,18 @@ impl Source {
     }
 
     fn read(&self) -> Result<Vec<u8>> {
-        match self {
-            Self::Demo(path) => read_file(path),
-            Self::Game {
-                package,
-                entry,
-                directory: true,
-                ..
-            } => {
-                let root = package.canonicalize()?;
-                let file = root.join(entry).canonicalize()?;
-                ensure!(
-                    file.starts_with(root.join("ui")),
-                    "UI module resolves outside its game's ui directory"
-                );
-                read_file(&file)
-            }
-            Self::Game { package, entry, .. } => {
-                let mut vfs = ae_vfs::Vfs::new();
-                vfs.mount_archive(package)?;
-                vfs.read_limited(entry, MAX_MODULE_BYTES)
-            }
+        if self.directory {
+            let root = self.package.canonicalize()?;
+            let file = root.join(&self.entry).canonicalize()?;
+            ensure!(
+                file.starts_with(root.join("ui")),
+                "UI module resolves outside its game's ui directory"
+            );
+            read_file(&file)
+        } else {
+            let mut vfs = ae_vfs::Vfs::new();
+            vfs.mount_archive(&self.package)?;
+            vfs.read_limited(&self.entry, MAX_MODULE_BYTES)
         }
     }
 
@@ -147,8 +120,8 @@ struct Watch {
 }
 
 impl Hud {
-    pub fn new(source: Option<&Source>, watch: bool) -> Result<Self> {
-        let source = source.cloned().map_or_else(|| build_default().map(Source::Demo), Ok)?;
+    pub fn new(source: &Source, watch: bool) -> Result<Self> {
+        let source = source.clone();
         let watch = watch.then(|| Watch {
             stamp: source.stamp(),
             next: Instant::now(),
@@ -338,45 +311,49 @@ fn publish(document: &mut Document, feed: &Feed, extent: [u32; 2]) -> Result<()>
     Ok(())
 }
 
-fn build_default() -> Result<PathBuf> {
-    Ok(build_examples(&["ae-hud-widget"])?.join("ae_hud_widget.wasm"))
-}
-
-fn build_examples(packages: &[&str]) -> Result<PathBuf> {
-    // Same toolchain and separate target directory as the built-in render modules.
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/ui-widgets");
-    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "--quiet",
-            "--target",
-            "wasm32-unknown-unknown",
-            "--target-dir",
-        ])
-        .arg(&target)
-        .args(packages.iter().flat_map(|&package| ["-p", package]))
-        .current_dir(root)
-        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .status()
-        .context("build default UI widget")?;
-    ensure!(status.success(), "default UI widget build failed");
-    Ok(target.join("wasm32-unknown-unknown/release"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use ae_view::ViewTable;
+    use std::process::Command;
+
+    fn build_examples() -> Result<PathBuf> {
+        // Same toolchain and separate target directory as the built-in render modules.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target = root.join("target/ui-widgets");
+        let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args([
+                "build",
+                "--release",
+                "--locked",
+                "--quiet",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--target-dir",
+            ])
+            .arg(&target)
+            .args([
+                "-p",
+                "ae-hud-widget",
+                "-p",
+                "ae-ui-controller-demo",
+                "-p",
+                "ae-ui-details-widget",
+            ])
+            .current_dir(root)
+            .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .status()
+            .context("build test UI modules")?;
+        ensure!(status.success(), "test UI modules build failed");
+        Ok(target.join("wasm32-unknown-unknown/release"))
+    }
 
     #[test]
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn game_controller_routes_clicks_and_messages_between_runtime_widgets() -> Result<()> {
-        let examples = build_examples(&["ae-hud-widget", "ae-ui-controller-demo", "ae-ui-details-widget"])?;
+        let examples = build_examples()?;
         let package = std::env::temp_dir().join(format!("ae-ui-controller-{}", std::process::id()));
         std::fs::create_dir_all(package.join("ui"))?;
         let result = (|| -> Result<()> {
@@ -394,7 +371,7 @@ mod tests {
             let source = Source::from_game(&ae_vfs::Package::open(&package)?).unwrap();
             assert!(source.asset("ui/../module.wasm").is_err());
 
-            let mut hud = Hud::new(Some(&source), false)?;
+            let mut hud = Hud::new(&source, false)?;
             let view = |ally, tick| {
                 Some(WidgetView {
                     ally,
