@@ -30,8 +30,8 @@ pub use zip::Archive;
 pub const MANIFEST: &str = "manifest.json";
 /// Client-only content under this prefix is excluded from the synced hash.
 pub const UI_PREFIX: &str = "ui/";
-/// Path used by the packer when adding a game's default widget.
-pub const DEFAULT_UI_WIDGET: &str = "ui/hud.wasm";
+/// Path used by the packer when adding a game's UI module.
+pub const DEFAULT_UI_MODULE: &str = "ui/module.wasm";
 
 #[derive(Clone, Debug)]
 enum Mount {
@@ -99,13 +99,21 @@ fn check_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a package-relative path to a client UI module.
-pub fn check_ui_module_path(path: &str) -> Result<()> {
+/// Validate a package-relative path in the client-only `ui/` namespace.
+pub fn check_ui_path(path: &str) -> Result<()> {
     check_path(path)?;
     ensure!(
-        path.starts_with(UI_PREFIX) && path.ends_with(".wasm") && !path.chars().any(char::is_control),
-        "UI module path must be a ui/*.wasm path"
+        path.starts_with(UI_PREFIX) && !path.chars().any(char::is_control),
+        "UI path {:?} must be inside ui/",
+        path.escape_debug().to_string()
     );
+    Ok(())
+}
+
+/// Validate a package-relative path to a client UI module.
+pub fn check_ui_module_path(path: &str) -> Result<()> {
+    check_ui_path(path)?;
+    ensure!(path.ends_with(".wasm"), "UI module path must be a ui/*.wasm path");
     Ok(())
 }
 
@@ -260,12 +268,10 @@ pub struct Manifest {
     /// Package names, each optionally `name@version` (that exact version).
     #[serde(default)]
     pub depends: Vec<String>,
-    /// Optional game-owned client widget path in the package's `ui/` namespace.
+    /// The game's client UI module, a `ui/*.wasm` path. Its documents,
+    /// styles and images live beside it under `ui/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_widget: Option<String>,
-    /// Optional entry point of the game's client-side controller.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_controller: Option<String>,
+    pub ui_module: Option<String>,
 }
 
 pub const KINDS: [&str; 4] = ["game", "map", "mod", "library"];
@@ -290,12 +296,7 @@ impl Manifest {
             m.name,
             m.kind
         );
-        ensure!(
-            m.ui_widget.is_none() || m.ui_controller.is_none(),
-            "package {} declares both ui_controller and ui_widget",
-            m.name
-        );
-        if let Some(entry) = m.ui_controller.as_ref().or(m.ui_widget.as_ref()) {
+        if let Some(entry) = &m.ui_module {
             ensure!(m.kind == "game", "only game packages may declare a UI entry point");
             check_ui_module_path(entry)?;
         }
@@ -550,11 +551,11 @@ mod tests {
     }
 
     #[test]
-    fn a_game_widget_is_bounded_and_excluded_from_the_synced_hash() -> Result<()> {
-        let manifest = r#"{"name":"sample","version":"1","kind":"game","ui_widget":"ui/demo.wasm"}"#;
+    fn a_game_ui_module_is_bounded_and_excluded_from_the_synced_hash() -> Result<()> {
+        let manifest = r#"{"name":"sample","version":"1","kind":"game","ui_module":"ui/demo.wasm"}"#;
         let base = dir("game-ui", &[(MANIFEST, manifest), ("module.wasm", "sim")]);
         let game = Package::open(&base)?;
-        let entry = game.manifest.ui_widget.as_deref().unwrap();
+        let entry = game.manifest.ui_module.as_deref().unwrap();
         let mut v = Vfs::new();
         v.mount(&base)?;
         let hash = v.content_hash()?;
@@ -578,9 +579,20 @@ mod tests {
             manifest.replace(r#""game""#, r#""map""#),
             manifest.replace("ui/demo.wasm", "ui/../module.wasm"),
             manifest.replace("ui/demo.wasm", "module.wasm"),
+            manifest.replace("ui/demo.wasm", "ui/demo.rml"),
         ] {
             assert!(Manifest::parse(&wrong).is_err());
         }
+        for bad in [
+            "ui/../module.wasm",
+            "defs/unit.json",
+            "ui/a\nb.rml",
+            "/ui/x.rml",
+            "ui//x.rml",
+        ] {
+            assert!(check_ui_path(bad).is_err(), "{bad}");
+        }
+        check_ui_path("ui/images/icon.png")?;
 
         std::fs::remove_dir_all(base)?;
         std::fs::remove_file(archive)?;

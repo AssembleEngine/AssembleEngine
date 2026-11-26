@@ -1,6 +1,6 @@
 [package]
 name = "ae_ui"
-description = "RmlUi documents and data models over a C ABI, with AssembleEngine text layout."
+description = "RmlUi documents and data models over a C ABI, with AssembleEngine text layout and the game UI module runtime."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 ae_text.workspace = true
 ae-ui-sdk.workspace = true
 ae_view.workspace = true
+ae_vfs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 wasmtime.workspace = true

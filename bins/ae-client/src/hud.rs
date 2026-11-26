@@ -1,209 +1,236 @@
-mod build;
-mod session;
+//! The game's client UI: its documents and styles from the package's `ui/`
+//! directory, rendered by RmlUi, and its one UI module, which fills the data
+//! models and handles the events the markup raises.
 
-use crate::sim::WidgetView;
+mod build;
+
+use crate::sim::UiView;
 use ae_render::window::Click;
-use ae_ui::widget::{Compiled, Compiler, Layout, MAX_MODULE_BYTES, Sandbox};
-use ae_ui::{Document, Feed};
-use anyhow::{Context, Result, ensure};
-use session::{Change, Session};
-use std::ffi::CString;
+use ae_ui::module::{MAX_MODULE_BYTES, Module, Sandbox};
+use ae_ui::{Button, Command, Context, Event, Feed, MAX_FILE_BYTES};
+use ae_ui_sdk::Action;
+use anyhow::{Context as _, Result, ensure};
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-type Stamp = (SystemTime, u64);
-
+/// Where the game's `ui/` files come from.
 #[derive(Clone)]
 pub struct Source {
     location: Location,
-    entry: String,
-    controller: bool,
+    /// The module's package path, such as `ui/module.wasm`.
+    module: String,
 }
 
 #[derive(Clone)]
 enum Location {
     Directory(PathBuf),
     Archive(PathBuf),
-    Build(Arc<build::Build>),
+    /// A game in this checkout: documents from its content directory, the
+    /// module from Cargo's output.
+    Checkout(Arc<build::Build>),
 }
 
 impl Source {
     pub fn from_game(game: &ae_vfs::Package) -> Option<Self> {
-        let controller = game.manifest.ui_controller.is_some();
-        let entry = game
-            .manifest
-            .ui_controller
-            .as_ref()
-            .or(game.manifest.ui_widget.as_ref())?;
         Some(Self {
+            module: game.manifest.ui_module.clone()?,
             location: if game.source.is_dir() {
                 Location::Directory(game.source.clone())
             } else {
                 Location::Archive(game.source.clone())
             },
-            entry: entry.clone(),
-            controller,
         })
     }
 
     pub fn from_source_game(name: &str) -> Result<Option<Self>> {
         Ok(build::Build::for_game(name)?.map(|build| Self {
-            entry: build.controller.clone(),
-            location: Location::Build(Arc::new(build)),
-            controller: true,
+            module: build.module.clone(),
+            location: Location::Checkout(Arc::new(build)),
         }))
     }
 
-    fn is_controller(&self) -> bool {
-        self.controller
-    }
-
-    fn asset(&self, path: &str) -> Result<Self> {
-        ae_vfs::check_ui_module_path(path)?;
-        ensure!(path != self.entry, "cannot load the controller as a widget");
-        if let Location::Build(build) = &self.location {
-            ensure!(
-                build.module(path).is_some(),
-                "UI module {path:?} is outside this game's build manifest"
-            );
-        }
-        Ok(Self {
-            location: self.location.clone(),
-            entry: path.into(),
-            controller: false,
-        })
-    }
-
-    fn watch_path(&self) -> PathBuf {
+    /// A file under the package's `ui/` directory, at most `limit` bytes.
+    fn read(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+        ae_vfs::check_ui_path(path)?;
         match &self.location {
-            Location::Directory(package) => package.join(&self.entry),
-            Location::Archive(package) => package.clone(),
-            Location::Build(build) => build.module(&self.entry).expect("validated UI module path"),
-        }
-    }
-
-    fn stamp(&self) -> Option<Stamp> {
-        let meta = self.watch_path().metadata().ok()?;
-        Some((meta.modified().ok()?, meta.len()))
-    }
-
-    fn read(&self) -> Result<Vec<u8>> {
-        match &self.location {
-            Location::Directory(package) => {
-                let root = package.canonicalize()?;
-                let file = root.join(&self.entry).canonicalize()?;
-                ensure!(
-                    file.starts_with(root.join("ui")),
-                    "UI module resolves outside its game's ui directory"
-                );
-                read_file(&file)
-            }
+            Location::Directory(package) => read_under(package, path, limit),
             Location::Archive(package) => {
                 let mut vfs = ae_vfs::Vfs::new();
                 vfs.mount_archive(package)?;
-                vfs.read_limited(&self.entry, MAX_MODULE_BYTES)
+                vfs.read_limited(path, limit)
             }
-            Location::Build(_) => read_file(&self.watch_path()),
+            Location::Checkout(build) if path == self.module => read_file(&build.output(), limit),
+            Location::Checkout(build) => read_under(&build.content, path, limit),
         }
     }
 
-    fn compile(&self, compiler: &Compiler) -> Result<Compiled> {
-        self.read()
-            .and_then(|bytes| compiler.compile(&bytes))
-            .with_context(|| format!("load UI module from {}", self.watch_path().display()))
+    fn read_module(&self) -> Result<Vec<u8>> {
+        self.read(&self.module, MAX_MODULE_BYTES)
+            .with_context(|| format!("read the game UI module {}", self.module))
+    }
+
+    /// Changes when the module or any file under `ui/` changes.
+    fn stamp(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        match &self.location {
+            Location::Directory(package) => stamp_tree(&package.join("ui"), &mut hash),
+            Location::Archive(package) => stamp_file(package, &mut hash),
+            Location::Checkout(build) => {
+                stamp_file(&build.output(), &mut hash);
+                stamp_tree(&build.content.join("ui"), &mut hash);
+            }
+        }
+        hash.finish()
     }
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>> {
-    ensure!(path.is_file(), "UI module is not a regular file: {}", path.display());
+/// `path` inside `package`, refusing links that leave its `ui/` directory.
+fn read_under(package: &Path, path: &str, limit: usize) -> Result<Vec<u8>> {
+    let root = package.canonicalize()?.join("ui");
+    let file = package
+        .join(path)
+        .canonicalize()
+        .with_context(|| format!("find {path}"))?;
+    ensure!(
+        file.starts_with(&root),
+        "{path} resolves outside the game's ui directory"
+    );
+    read_file(&file, limit)
+}
+
+fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    ensure!(path.is_file(), "not a regular file: {}", path.display());
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_MODULE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
+    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "{} exceeds {limit} bytes", path.display());
     Ok(bytes)
+}
+
+fn stamp_file(path: &Path, hash: &mut DefaultHasher) {
+    path.hash(hash);
+    if let Ok(meta) = path.metadata() {
+        (meta.modified().ok(), meta.len()).hash(hash);
+    }
+}
+
+fn stamp_tree(dir: &Path, hash: &mut DefaultHasher) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            stamp_tree(&path, hash);
+        } else {
+            stamp_file(&path, hash);
+        }
+    }
 }
 
 pub struct Hud {
     source: Source,
     sandbox: Sandbox,
-    module: Compiled,
-    module_bytes: Vec<u8>,
-    session: Option<Session>,
-    document: Document,
-    fields: Vec<CString>,
+    module: Option<Module>,
+    /// Events for the module's next update, in order.
+    pending: Vec<Event>,
+    context: Context,
     feed: Feed,
-    view: Option<WidgetView>,
+    view: Option<UiView>,
     extent: [u32; 2],
     watch: Option<Watch>,
-    next_event: Instant,
+    dirty: bool,
 }
 
 struct Watch {
-    stamp: Option<Stamp>,
+    stamp: u64,
     next: Instant,
 }
 
+/// Rounds of module updates per frame. Events a command raises, such as a
+/// refused command, wait for the next frame after this many.
+const ROUNDS: usize = 4;
+
 impl Hud {
     pub fn new(source: &Source, watch: bool) -> Result<Self> {
-        if let Location::Build(build) = &source.location {
+        if let Location::Checkout(build) = &source.location {
             build.run()?;
         }
-        let source = source.clone();
-        let watch = watch.then(|| Watch {
-            stamp: source.stamp(),
-            next: Instant::now(),
-        });
-        let sandbox = Sandbox::new()?;
-        let module_bytes = source.read()?;
-        let module = sandbox.compiler().compile(&module_bytes)?;
-        let session = Session::new(&sandbox, &source, &module, None)?;
-        let fields = Layout::model_fields();
-        let field_refs: Vec<_> = fields.iter().map(|field| field.as_c_str()).collect();
-        let mut document = Document::new(&field_refs)?;
-        scene(&mut document, &fields, &session, Change::Document)?;
-        Ok(Self {
-            source,
-            sandbox,
-            module,
-            module_bytes,
-            session: Some(session),
-            document,
-            fields,
+        let files = source.clone();
+        let context = Context::new(Box::new(move |path| files.read(path, MAX_FILE_BYTES)))?;
+        let mut hud = Self {
+            source: source.clone(),
+            sandbox: Sandbox::new()?,
+            module: None,
+            pending: Vec::new(),
+            context,
             feed: Feed::default(),
             view: None,
             extent: [0; 2],
-            watch,
-            next_event: Instant::now(),
-        })
+            watch: watch.then(|| Watch {
+                stamp: source.stamp(),
+                next: Instant::now(),
+            }),
+            dirty: false,
+        };
+        hud.start()?;
+        Ok(hud)
     }
 
     pub fn feed(&self) -> Feed {
         self.feed.clone()
     }
 
-    pub fn update(&mut self, extent: [u32; 2], view: Option<WidgetView>) {
+    /// Start the module again from its declaration. A module that does not
+    /// compile or declare keeps the running UI.
+    fn start(&mut self) -> Result<()> {
+        let bytes = self.source.read_module()?;
+        let compiled = self.sandbox.compiler().compile(&bytes)?;
+        let (module, declaration) = self.sandbox.instantiate(&compiled)?;
+        self.stop();
+        self.context.reset_atlas()?;
+        self.context.declare(&declaration)?;
+        self.module = Some(module);
+        self.pending.push(Event::Started);
+        if let Some(view) = &self.view {
+            self.pending.push(Event::View { tick: view.table.tick });
+        }
+        self.pump();
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.context.reset();
+        self.module = None;
+        self.pending.clear();
+        self.dirty = true;
+    }
+
+    pub fn update(&mut self, extent: [u32; 2], view: Option<UiView>) {
         if extent.contains(&0) {
             return;
         }
         let resized = self.extent != extent;
-        let changed_observer = self.view.as_ref().map(|view| view.ally) != view.as_ref().map(|view| view.ally);
-        let new_tick = self.view.as_ref().map(|view| view.table.tick) != view.as_ref().map(|view| view.table.tick);
+        let observer = |view: &Option<UiView>| view.as_ref().map(|view| view.ally);
+        let tick = |view: &Option<UiView>| view.as_ref().map(|view| view.table.tick);
+        let changed_observer = observer(&self.view) != observer(&view);
+        let new_tick = tick(&self.view) != tick(&view);
         self.extent = extent;
         self.view = view;
-        let table = self.table();
 
-        let mut change = Change::None;
         if changed_observer {
-            // Drop all Wasm state and the published frame before the new observer is visible.
-            self.session = None;
+            // Drop all module state and the published frame before the new
+            // observer's view reaches the UI.
+            self.stop();
             *self.feed.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
-            let candidate = Session::new(&self.sandbox, &self.source, &self.module, table.clone());
-            if let Err(error) = candidate.and_then(|session| self.install(session)) {
+            if let Err(error) = self.start() {
                 report("Game UI could not start for the new observer", &error);
             }
+        } else if new_tick && let Some(view) = &self.view {
+            self.pending.push(Event::View { tick: view.table.tick });
         }
 
         if let Some(watch) = &mut self.watch
@@ -213,149 +240,118 @@ impl Hud {
             let stamp = self.source.stamp();
             if stamp != watch.stamp {
                 watch.stamp = stamp;
-                match self.reload_root(table.clone()) {
-                    Ok(true) => {
-                        eprintln!("Game UI reloaded");
-                        return;
-                    }
-                    Ok(false) => {}
+                match self.start() {
+                    Ok(()) => eprintln!("Game UI reloaded"),
                     Err(error) => report("Game UI reload rejected", &error),
                 }
             }
-            if let Some(session) = &mut self.session {
-                change = session.reload_widgets(&self.sandbox, &self.source, &table);
-            }
         }
 
-        let live_events = self.watch.is_none() || Instant::now() >= self.next_event;
-        if let Some(session) = &mut self.session
-            && ((!changed_observer && new_tick) || (live_events && session.has_events()))
-        {
-            self.next_event = Instant::now() + Duration::from_millis(16);
-            change = change.max(session.step(&self.sandbox, &self.source, table, !changed_observer && new_tick, None));
-        }
-        if resized || change != Change::None {
-            self.redraw(change);
+        self.pump();
+        if resized || self.dirty {
+            self.redraw();
         }
     }
 
+    /// Hover and completed clicks. A click an element takes is removed from
+    /// `clicks`, so the world never sees it.
     pub fn input(&mut self, cursor: Option<(f32, f32)>, clicks: &mut [Option<Click>]) {
-        if self.extent.contains(&0) || self.session.is_none() {
+        if self.extent.contains(&0) {
             return;
         }
         let [width, height] = self.extent;
         let pixel = |(x, y): (f32, f32)| [(x * width as f32) as i32, (y * height as f32) as i32];
         let cursor = cursor.map(pixel);
-        let hover = self.document.pointer(cursor);
-        let table = self.table();
+        let mut hover = self.context.pointer(cursor);
         for entry in clicks {
-            let Some(click) = entry.filter(|click| click.button == Click::LEFT) else {
-                continue;
+            let Some(click) = *entry else { continue };
+            let button = match click.button {
+                Click::LEFT => Button::Left,
+                Click::RIGHT => Button::Right,
+                2 => Button::Middle,
+                _ => continue,
             };
-            let Some(action) = self.document.click(pixel((click.x, click.y))) else {
-                continue;
+            if self.context.click(pixel((click.x, click.y)), button) {
+                *entry = None;
+                self.dirty = true;
+            }
+        }
+        hover |= self.context.pointer(cursor);
+        self.dirty |= hover;
+        self.pump();
+        if self.dirty {
+            self.redraw();
+        }
+    }
+
+    /// Deliver pending and markup events to the module and apply its commands.
+    fn pump(&mut self) {
+        for _ in 0..ROUNDS {
+            let mut events = std::mem::take(&mut self.pending);
+            events.extend(self.context.take_events());
+            if events.is_empty() {
+                return;
+            }
+            let table = self.view.as_ref().map(|view| view.table.clone());
+            let Some(module) = &mut self.module else { return };
+            let commands = match module.update(table, &events) {
+                Ok(commands) => commands,
+                Err(error) => {
+                    report("Game UI module stopped", &error);
+                    self.module = None;
+                    return;
+                }
             };
-            let session = self.session.as_mut().unwrap();
-            let Some(button) = session.button(action) else { continue };
-            *entry = None;
-            let change = session.step(&self.sandbox, &self.source, table.clone(), false, Some(button));
-            self.redraw(change);
-        }
-        if self.document.pointer(cursor) || hover {
-            self.redraw(Change::None);
-        }
-    }
-
-    fn table(&self) -> Option<Arc<ae_view::ViewTable>> {
-        self.view.as_ref().map(|view| view.table.clone())
-    }
-
-    /// A repack that changes only a widget keeps the running controller.
-    fn reload_root(&mut self, table: Option<Arc<ae_view::ViewTable>>) -> Result<bool> {
-        let bytes = self.source.read()?;
-        if self.module_bytes == bytes {
-            return Ok(false);
-        }
-        let module = self.sandbox.compiler().compile(&bytes)?;
-        let session = Session::new(&self.sandbox, &self.source, &module, table)?;
-        self.install(session)?;
-        self.module = module;
-        self.module_bytes = bytes;
-        Ok(true)
-    }
-
-    fn install(&mut self, session: Session) -> Result<()> {
-        let result = scene(&mut self.document, &self.fields, &session, Change::Document)
-            .and_then(|()| publish(&mut self.document, &self.feed, self.extent));
-        if result.is_ok() {
-            self.session = Some(session);
-        } else if let Some(previous) = &self.session {
-            scene(&mut self.document, &self.fields, previous, Change::Document)?;
-        }
-        result
-    }
-
-    fn redraw(&mut self, change: Change) {
-        if let Some(session) = &self.session {
-            let result = scene(&mut self.document, &self.fields, session, change)
-                .and_then(|()| publish(&mut self.document, &self.feed, self.extent));
-            if let Err(error) = result {
-                report("Game UI render failed", &error);
+            for command in commands {
+                self.dirty = true;
+                if let Err(error) = self.context.apply(&command) {
+                    report("Game UI command refused", &error);
+                    let (action, target) = match command {
+                        Command::Open { document } => (Action::Open, document),
+                        Command::Close { document } => (Action::Close, document),
+                        Command::Show { document } => (Action::Show, document),
+                        Command::Hide { document } => (Action::Hide, document),
+                        Command::Set { model, field, .. } => (Action::Set, format!("{model}.{field}")),
+                    };
+                    self.pending.push(Event::Failed { action, target });
+                }
             }
         }
     }
-}
 
-fn scene(document: &mut Document, fields: &[CString], session: &Session, change: Change) -> Result<()> {
-    if change == Change::Document {
-        let rml = Layout::compose(
-            session
-                .widgets
-                .iter()
-                .map(|(&id, widget)| (widget.slot, id, &widget.layout)),
-        );
-        document.load(&rml)?;
-    }
-    if change != Change::None {
-        for widget in session.widgets.values() {
-            let offset = Layout::field_offset(widget.slot);
-            for (field, text) in fields[offset..].iter().zip(widget.layout.values()) {
-                document.set(field, text)?;
-            }
+    fn redraw(&mut self) {
+        self.dirty = false;
+        match self.context.render(self.extent) {
+            Ok(frame) => *self.feed.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(frame)),
+            Err(error) => report("Game UI render failed", &error),
         }
     }
-    if change == Change::Document {
-        document.reset_atlas()?;
-    }
-    Ok(())
 }
 
 fn report(message: &str, error: &anyhow::Error) {
-    // Serialized output and Wasm debug names are controlled by the guest.
     eprintln!("{message}: {}", format!("{error:#}").escape_debug());
-}
-
-fn publish(document: &mut Document, feed: &Feed, extent: [u32; 2]) -> Result<()> {
-    let frame = Arc::new(document.render(extent)?);
-    *feed.lock().unwrap_or_else(|p| p.into_inner()) = Some(frame);
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ae_ui::Value;
     use ae_view::{RowState, ViewTable};
+
+    const INTEL: &str = "ui/intel.rml";
+    const HUD: &str = "ui/hud.rml";
 
     #[test]
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
-    fn game_controller_routes_clicks_and_messages_between_runtime_widgets() -> Result<()> {
+    fn skirmish_ui_binds_the_view_and_handles_markup_events() -> Result<()> {
         let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
-        assert!(source.asset("ui/../module.wasm").is_err());
-        assert!(source.asset("ui/another-games-widget.wasm").is_err());
+        for outside in ["ui/../module.wasm", "defs/units.json", "/etc/passwd"] {
+            assert!(source.read(outside, 1024).is_err(), "{outside}");
+        }
 
         let mut hud = Hud::new(&source, false)?;
         let view = |ally, tick| {
-            Some(WidgetView {
+            Some(UiView {
                 ally,
                 table: Arc::new(ViewTable {
                     tick,
@@ -366,53 +362,75 @@ mod tests {
             })
         };
         hud.update([800, 450], view(0, 90));
-        assert_hud_text(&hud, 1, "00:03");
-        assert_hud_text(&hud, 1, "Hide intelligence");
-        assert_hud_text(&hud, 2, "Confirmed positions · 2");
-        assert_hud_text(&hud, 2, "50");
+        assert_eq!(value(&hud, "clock"), "00:03");
+        assert_eq!(value(&hud, "intel_open"), true);
+        assert_eq!(value(&hud, "confirmed_pct"), 50);
 
-        // Switch tabs and page through the actual WASM widget's roster.
-        click_button(&mut hud, 2, 2, 602)?;
-        assert_hud_text(&hud, 2, "#7  ·  Friendly");
-        click_button(&mut hud, 2, 12, 605)?;
-        assert_hud_text(&hud, 2, "#11  ·  In sight");
-        click_button(&mut hud, 2, 10, 560)?;
-        click_button(&mut hud, 2, 10, 560)?;
-        assert_hud_text(&hud, 2, "Filter · Opposition");
-        assert_hud_text(&hud, 2, "Contact 1 of 3");
-        click_button(&mut hud, 2, 1, 535)?;
-        assert_hud_text(&hud, 2, "CONTACT COVERAGE");
+        // The world gets clicks outside the panels, never on one.
+        assert!(!click_at(&mut hud, [400.0, 400.0]));
+        let [x, y, ..] = hud.context.element_rect(HUD, "hud").context("HUD panel")?;
+        assert!(click_at(&mut hud, [x + 4.0, y + 4.0]));
 
-        click_button(&mut hud, 2, 4, 560)?;
-        assert!(!hud.session.as_ref().unwrap().widgets.contains_key(&2));
-        assert_hud_text(&hud, 1, "Show intelligence");
+        click(&mut hud, INTEL, "tab-roster")?;
+        assert_eq!(value(&hud, "tab"), "roster");
+        assert_eq!(value(&hud, "roster")[0]["status"], "Friendly");
+        click(&mut hud, INTEL, "filter")?;
+        click(&mut hud, INTEL, "filter")?;
+        assert_eq!(value(&hud, "filter"), "Opposition");
+        assert_eq!(value(&hud, "matches"), 3);
+        click(&mut hud, INTEL, "tab-sensors")?;
+        assert_eq!(value(&hud, "tab"), "sensors");
 
-        click_button(&mut hud, 1, 4, 100)?;
-        hud.update([800, 450], view(0, 90));
-        assert_hud_text(&hud, 2, "CONTACT COVERAGE");
-        click_button(&mut hud, 2, 2, 602)?;
+        click(&mut hud, INTEL, "close-intel")?;
+        assert_eq!(value(&hud, "intel_open"), false);
+        click(&mut hud, HUD, "toggle-intel")?;
+        assert_eq!(value(&hud, "intel_open"), true);
+        click(&mut hud, INTEL, "tab-roster")?;
 
+        // A new observer starts the module again from its declaration.
         hud.update([800, 450], view(1, 120));
-        assert_hud_text(&hud, 1, "00:04");
-        assert_hud_text(&hud, 2, "CONTACT COVERAGE");
+        assert_eq!(value(&hud, "clock"), "00:04");
+        assert_eq!(value(&hud, "tab"), "sensors");
+
+        // Numbers in markup calls, such as page(1), reach the module as integers.
+        let many = ViewTable {
+            tick: 150,
+            ids: (1..=12).collect(),
+            state: vec![RowState::Own; 12],
+            ..ViewTable::default()
+        };
+        hud.update(
+            [800, 450],
+            Some(UiView {
+                ally: 1,
+                table: Arc::new(many),
+            }),
+        );
+        click(&mut hud, INTEL, "tab-roster")?;
+        assert_eq!(value(&hud, "page_label"), "1–8 of 12");
+        click(&mut hud, INTEL, "next")?;
+        assert_eq!(value(&hud, "page_label"), "9–12 of 12");
+        assert_eq!(value(&hud, "roster")[0]["id"], 9);
         Ok(())
     }
 
-    fn assert_hud_text(hud: &Hud, widget: u32, expected: &str) {
-        let values = hud.session.as_ref().unwrap().widgets[&widget].layout.values();
-        assert!(
-            values.iter().any(|text| text == expected),
-            "{expected:?} missing from {values:?}"
-        );
+    fn value(hud: &Hud, field: &str) -> Value {
+        hud.context.get("hud", field).unwrap_or(Value::Null)
     }
 
-    fn click_button(hud: &mut Hud, widget: u32, button: u32, x: i32) -> Result<()> {
-        let action = u64::from(widget) << 32 | u64::from(button);
-        let y = (0..hud.extent[1] as i32)
-            .find(|&y| hud.document.click([x, y]) == Some(action))
-            .with_context(|| format!("widget {widget} button {button} did not have a native hit target at x={x}"))?;
+    fn click(hud: &mut Hud, document: &str, id: &str) -> Result<()> {
+        let [x, y, w, h] = hud
+            .context
+            .element_rect(document, id)
+            .with_context(|| format!("no element {id} in {document}"))?;
+        ensure!(click_at(hud, [x + w / 2.0, y + h / 2.0]), "{id} did not take the click");
+        Ok(())
+    }
+
+    /// Returns true when the UI took the click.
+    fn click_at(hud: &mut Hud, [x, y]: [f32; 2]) -> bool {
         let [width, height] = hud.extent;
-        let position = ((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
+        let position = (x / width as f32, y / height as f32);
         let mut clicks = [Some(Click {
             button: Click::LEFT,
             x: position.0,
@@ -421,7 +439,6 @@ mod tests {
             ctrl: false,
         })];
         hud.input(Some(position), &mut clicks);
-        assert_eq!(clicks, [None]);
-        Ok(())
+        clicks[0].is_none()
     }
 }

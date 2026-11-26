@@ -1275,7 +1275,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         app = app.with_module(ae_render::module::build(name)?);
     }
     let mut hud = game_hud(o, false)?;
-    let mut widget_view = None;
+    let mut ui_view = None;
     let mut sim_note = String::new();
     let mut live = None;
     if let Some(s) = sim_options(o) {
@@ -1315,7 +1315,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         let streamed = t.elapsed();
         let counts = sim.view_counts();
         if hud.is_some() {
-            widget_view = sim.widget_view();
+            ui_view = sim.ui_view();
         }
         if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (counts, sim.view_ms()) {
             eprintln!(
@@ -1370,7 +1370,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     };
     let ui_extent = [extent.width, extent.height];
     if let Some(hud) = &mut hud {
-        hud.update(ui_extent, widget_view);
+        hud.update(ui_extent, ui_view);
         app = app.with_ui(hud.feed());
     }
     app.create_offscreen(&gpu, extent)?;
@@ -1396,7 +1396,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
                     sim.tick()?;
                     let stream = sim.stream(TICK)?;
                     if let Some(hud) = &mut hud {
-                        hud.update(ui_extent, sim.widget_view());
+                        hud.update(ui_extent, sim.ui_view());
                     }
                     feed.publish(Arc::new(stream));
                 }
@@ -1543,7 +1543,7 @@ fn run(o: Options) -> Result<ExitCode> {
     let mut vsync = o.present == PresentPolicy::Fifo;
     let text_zoom = (o.map == MapKind::Text).then(TextZoom::default);
     let mut hud = if source.is_some() { game_hud(&o, true)? } else { None };
-    let widget_view = hud.as_ref().map(|_| sim::WidgetViewFeed::default());
+    let ui_view = hud.as_ref().map(|_| sim::UiViewFeed::default());
     if let Some(hud) = &mut hud {
         hud.update(window.pixel_size().into(), None);
     }
@@ -1592,7 +1592,7 @@ fn run(o: Options) -> Result<ExitCode> {
                     effects_feed.clone(),
                     ui.clone(),
                     sim_speed.clone(),
-                    widget_view.clone(),
+                    ui_view.clone(),
                 ));
             }
             if let Some(name) = &o.render_module {
@@ -1633,7 +1633,7 @@ fn run(o: Options) -> Result<ExitCode> {
     let mut hdr_settle: Option<Instant> = None;
     loop {
         let mut events = window.pump();
-        if let (Some(hud), Some(feed)) = (&mut hud, &widget_view) {
+        if let (Some(hud), Some(feed)) = (&mut hud, &ui_view) {
             let extent: [u32; 2] = window.pixel_size().into();
             let view = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
             hud.update(extent, view);

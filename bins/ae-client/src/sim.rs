@@ -613,10 +613,10 @@ impl Sim {
         ))
     }
 
-    /// Only the observer's copy-layer result enters the widget host.
-    pub fn widget_view(&self) -> Option<WidgetView> {
+    /// Only the observer's copy-layer result enters the game UI.
+    pub fn ui_view(&self) -> Option<UiView> {
         let view = self.view.as_ref()?;
-        Some(WidgetView {
+        Some(UiView {
             ally: view.observer[0].ally,
             table: view.table.clone(),
         })
@@ -1509,12 +1509,12 @@ pub struct SimStats {
 }
 
 #[derive(Clone)]
-pub struct WidgetView {
+pub struct UiView {
     pub ally: u32,
     pub table: Arc<ViewTable>,
 }
 
-pub type WidgetViewFeed = Arc<Mutex<Option<WidgetView>>>;
+pub type UiViewFeed = Arc<Mutex<Option<UiView>>>;
 
 /// The sim thread.
 pub struct SimThread {
@@ -1535,7 +1535,7 @@ impl SimThread {
         effects: Option<Arc<Effects>>,
         ui: UiQueue,
         speed: SimSpeed,
-        widget_view: Option<WidgetViewFeed>,
+        ui_view: Option<UiViewFeed>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Mutex::new(SimStats::default()));
@@ -1551,12 +1551,12 @@ impl SimThread {
                     effects,
                     ui,
                     speed,
-                    widget_view.as_ref(),
+                    ui_view.as_ref(),
                     &stop2,
                     &stats2,
                 );
                 if let Err(error) = &result {
-                    if let Some(feed) = &widget_view {
+                    if let Some(feed) = &ui_view {
                         *feed.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     }
                     eprintln!("sim failed: {error:#} (--units 0 runs without the sim)");
@@ -1596,7 +1596,7 @@ fn run(
     effects: Option<Arc<Effects>>,
     ui: UiQueue,
     speed: SimSpeed,
-    widget_view: Option<&WidgetViewFeed>,
+    ui_view: Option<&UiViewFeed>,
     stop: &AtomicBool,
     stats: &Mutex<SimStats>,
 ) -> Result<()> {
@@ -1648,8 +1648,8 @@ fn run(
         let stream = sim.stream(TICK_SECONDS / rate)?;
         let (tick, units) = (stream.tick, stream.len());
         let view = sim.view_counts();
-        if let Some(feed) = widget_view {
-            *feed.lock().unwrap_or_else(|p| p.into_inner()) = sim.widget_view();
+        if let Some(feed) = ui_view {
+            *feed.lock().unwrap_or_else(|p| p.into_inner()) = sim.ui_view();
         }
         sim.recycle(feed.publish_reusing(stream));
         tick_sum += (t1 - t0).as_secs_f64() * 1e3;

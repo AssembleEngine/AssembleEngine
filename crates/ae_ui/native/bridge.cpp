@@ -1,15 +1,19 @@
-// RmlUi owns the retained layout and mesh cache. Rust owns the font atlas
-// and receives ordered triangle lists with window-space scissor rectangles.
+// RmlUi owns the retained layout and mesh cache. Rust owns the font atlas,
+// the package files, the data model values and the event queue. Rust
+// receives ordered triangle lists with window-space scissor rectangles.
 #include <RmlUi/Core.h>
 
-#include <charconv>
 #include <chrono>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <string_view>
 #include <tuple>
+#include <vector>
 
 struct UiVertex {
     float position[4];
@@ -19,11 +23,29 @@ struct UiVertex {
 };
 static_assert(sizeof(UiVertex) == 32 && sizeof(int) == 4);
 
+// A model scalar crossing the C ABI. The string is borrowed for the call.
+struct UiScalar {
+    uint32_t tag; // 0 none, 1 bool, 2 int, 3 float, 4 string
+    int64_t integer;
+    double number;
+    const char* text;
+    size_t len;
+};
+
 extern "C" {
 void ae_ui_triangles(void*, const UiVertex*, size_t, const int*);
 void ae_ui_font_metrics(void*, const char*, int, int, bool, float*);
 int ae_ui_layout(void*, const char*, int, int, bool, const char*, size_t, const char*,
     int, bool, float, uint32_t, Rml::Mesh*, float, float, uint32_t);
+bool ae_ui_file_load(void*, const char*, size_t, const uint8_t**, size_t*, uint64_t*);
+void ae_ui_file_release(void*, uint64_t);
+int ae_ui_node_kind(void*);
+bool ae_ui_node_get(void*, UiScalar*);
+bool ae_ui_node_set(void*, void*, const UiScalar*);
+int ae_ui_node_size(void*);
+void* ae_ui_node_child(void*, const char*, size_t, int);
+void ae_ui_event_begin(void*, uint32_t, uint32_t, const char*, size_t);
+void ae_ui_event_arg(void*, const UiScalar*);
 }
 
 namespace {
@@ -151,43 +173,152 @@ private:
     Rml::CallbackTextureSource atlas;
 };
 
-class EmbeddedFiles final : public Rml::FileInterface {
+class PackageFiles final : public Rml::FileInterface {
 public:
-    Rml::FileHandle Open(const Rml::String&) override { return 0; }
-    void Close(Rml::FileHandle) override {}
-    size_t Read(void*, size_t, Rml::FileHandle) override { return 0; }
-    bool Seek(Rml::FileHandle, long, int) override { return false; }
-    size_t Tell(Rml::FileHandle) override { return 0; }
+    explicit PackageFiles(void* files) : files(files) {}
+
+    Rml::FileHandle Open(const Rml::String& path) override {
+        auto file = std::make_unique<File>();
+        if (!ae_ui_file_load(files, path.data(), path.size(), &file->data, &file->size, &file->handle))
+            return 0;
+        return reinterpret_cast<Rml::FileHandle>(file.release());
+    }
+
+    void Close(Rml::FileHandle handle) override {
+        auto* file = reinterpret_cast<File*>(handle);
+        ae_ui_file_release(files, file->handle);
+        delete file;
+    }
+
+    size_t Read(void* buffer, size_t size, Rml::FileHandle handle) override {
+        auto& file = *reinterpret_cast<File*>(handle);
+        size = std::min(size, file.size - file.position);
+        std::memcpy(buffer, file.data + file.position, size);
+        file.position += size;
+        return size;
+    }
+
+    bool Seek(Rml::FileHandle handle, long offset, int origin) override {
+        auto& file = *reinterpret_cast<File*>(handle);
+        long base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? long(file.position) : long(file.size);
+        long next = base + offset;
+        if (next < 0 || size_t(next) > file.size)
+            return false;
+        file.position = size_t(next);
+        return true;
+    }
+
+    size_t Tell(Rml::FileHandle handle) override { return reinterpret_cast<File*>(handle)->position; }
+
+    size_t Length(Rml::FileHandle handle) override { return reinterpret_cast<File*>(handle)->size; }
+
+private:
+    struct File {
+        const uint8_t* data = nullptr;
+        size_t size = 0;
+        size_t position = 0;
+        uint64_t handle = 0;
+    };
+    void* files;
 };
 
-class Clock final : public Rml::SystemInterface {
+class System final : public Rml::SystemInterface {
     using Time = std::chrono::steady_clock;
     Time::time_point start = Time::now();
 
     double GetElapsedTime() override { return std::chrono::duration<double>(Time::now() - start).count(); }
-};
 
-class Clicks final : public Rml::EventListener {
-public:
-    uint64_t action = 0;
-
-    void ProcessEvent(Rml::Event& event) override {
-        for (auto* element = event.GetTargetElement(); element; element = element->GetParentNode()) {
-            if (!element->HasAttribute("data-widget-action"))
-                continue;
-            const auto text = element->GetAttribute<Rml::String>("data-widget-action", {});
-            const auto result = std::from_chars(text.data(), text.data() + text.size(), action);
-            if (result.ec == std::errc{} && result.ptr == text.data() + text.size() && action)
-                event.StopPropagation();
-            else
-                action = 0;
-            return;
-        }
+    bool LogMessage(Rml::Log::Type type, const Rml::String& message) override {
+        if (type <= Rml::Log::LT_WARNING)
+            std::fprintf(stderr, "RmlUi %s: %s\n", type == Rml::Log::LT_WARNING ? "warning" : "error", message.c_str());
+        return true;
     }
 };
 
+UiScalar scalar(const Rml::Variant& value, Rml::String& text) {
+    UiScalar out{};
+    switch (value.GetType()) {
+    case Rml::Variant::NONE:
+        break;
+    case Rml::Variant::BOOL:
+        out.tag = 1;
+        out.integer = value.Get<bool>();
+        break;
+    case Rml::Variant::BYTE:
+    case Rml::Variant::CHAR:
+    case Rml::Variant::INT:
+    case Rml::Variant::INT64:
+    case Rml::Variant::UINT:
+    case Rml::Variant::UINT64:
+        out.tag = 2;
+        out.integer = value.Get<int64_t>();
+        break;
+    case Rml::Variant::FLOAT:
+    case Rml::Variant::DOUBLE:
+        out.tag = 3;
+        out.number = value.Get<double>();
+        break;
+    default:
+        out.tag = 4;
+        text = value.Get<Rml::String>();
+        out.text = text.data();
+        out.len = text.size();
+        break;
+    }
+    return out;
+}
+
+// One definition per variable shape. Pointers are Rust model nodes, which
+// RmlUi resolves from the bound top-level variable on every access.
+class Node final : public Rml::VariableDefinition {
+public:
+    Node(Rml::DataVariableType type, void* inbox, const Node* shapes) :
+        VariableDefinition(type), inbox(inbox), shapes(shapes) {}
+
+    bool Get(void* node, Rml::Variant& variant) override {
+        UiScalar value{};
+        if (!ae_ui_node_get(node, &value))
+            return false;
+        switch (value.tag) {
+        case 1: variant = value.integer != 0; break;
+        case 2: variant = value.integer; break;
+        case 3: variant = value.number; break;
+        case 4: variant = Rml::String(value.text, value.len); break;
+        default: return false;
+        }
+        return true;
+    }
+
+    bool Set(void* node, const Rml::Variant& variant) override {
+        Rml::String text;
+        const UiScalar value = scalar(variant, text);
+        return ae_ui_node_set(inbox, node, &value);
+    }
+
+    int Size(void* node) override { return ae_ui_node_size(node); }
+
+    Rml::DataVariable Child(void* node, const Rml::DataAddressEntry& address) override {
+        void* child = ae_ui_node_child(node, address.name.data(), address.name.size(), address.index);
+        if (!child)
+            return {};
+        return {const_cast<Node*>(&shapes[ae_ui_node_kind(child)]), child};
+    }
+
+private:
+    void* inbox;
+    const Node* shapes;
+};
+
+struct Shapes {
+    explicit Shapes(void* inbox) :
+        nodes{{Rml::DataVariableType::Scalar, inbox, nodes}, {Rml::DataVariableType::Array, inbox, nodes},
+            {Rml::DataVariableType::Struct, inbox, nodes}} {}
+    Node nodes[3];
+};
+
 struct Ui {
-    explicit Ui(void* state) : renderer(state), fonts(state) {}
+    Ui(void* state, void* inbox, void* files) :
+        renderer(state), fonts(state), files(files), shapes(inbox), inbox(inbox) {}
     ~Ui() {
         if (initialized)
             Rml::Shutdown();
@@ -199,62 +330,104 @@ struct Ui {
 
     Renderer renderer;
     Fonts fonts;
-    EmbeddedFiles files;
-    Clock clock;
-    Clicks clicks;
+    PackageFiles files;
+    System system;
+    Shapes shapes;
+    void* inbox;
     Rml::Context* context = nullptr;
-    Rml::ElementDocument* document = nullptr;
-    Rml::DataModelHandle model;
-    std::map<Rml::String, Rml::String> fields;
+    std::map<Rml::String, Rml::ElementDocument*> documents;
+    std::vector<std::pair<Rml::String, Rml::DataModelConstructor>> models;
     bool initialized = false;
 };
 } // namespace
 
 extern "C" {
-void* ae_ui_create(void* state, const char* const* fields, size_t count) noexcept {
-    auto ui = std::make_unique<Ui>(state);
+void* ae_ui_create(void* state, void* inbox, void* files) noexcept {
+    auto ui = std::make_unique<Ui>(state, inbox, files);
     Rml::SetRenderInterface(&ui->renderer);
     Rml::SetFontEngineInterface(&ui->fonts);
     Rml::SetFileInterface(&ui->files);
-    Rml::SetSystemInterface(&ui->clock);
+    Rml::SetSystemInterface(&ui->system);
     if (!Rml::Initialise())
         return nullptr;
     ui->initialized = true;
     ui->context = Rml::CreateContext("main", {1, 1});
     if (!ui->context)
         return nullptr;
-    ui->context->AddEventListener("click", &ui->clicks);
-    auto model = ui->context->CreateDataModel("hud");
-    if (!model)
-        return nullptr;
-    for (size_t i = 0; i < count; ++i) {
-        auto [it, inserted] = ui->fields.try_emplace(fields[i]);
-        if (!inserted || !model.BindFunc(it->first, [value = &it->second](Rml::Variant& out) { out = *value; }))
-            return nullptr;
-    }
-    ui->model = model.GetModelHandle();
     return ui.release();
 }
 
-bool ae_ui_load(Ui* ui, const char* rml, size_t len) noexcept {
-    if (auto* document = ui->context->LoadDocumentFromMemory(Rml::String(rml, len))) {
-        if (ui->document)
-            ui->document->Close();
-        ui->document = document;
+uint32_t ae_ui_model_create(Ui* ui, const char* name) noexcept {
+    auto model = ui->context->CreateDataModel(name);
+    if (!model)
+        return UINT32_MAX;
+    ui->models.emplace_back(name, model);
+    return uint32_t(ui->models.size() - 1);
+}
+
+bool ae_ui_model_bind(Ui* ui, uint32_t model, const char* field, void* node) noexcept {
+    auto& shape = ui->shapes.nodes[ae_ui_node_kind(node)];
+    return ui->models.at(model).second.BindCustomDataVariable(field, Rml::DataVariable(&shape, node));
+}
+
+bool ae_ui_model_event(Ui* ui, uint32_t model, const char* name, uint32_t event) noexcept {
+    void* inbox = ui->inbox;
+    return ui->models.at(model).second.BindEventCallback(name,
+        [inbox, model, event](Rml::DataModelHandle, Rml::Event& raised, const Rml::VariantList& args) {
+            Rml::String url;
+            if (auto* target = raised.GetTargetElement())
+                if (auto* document = target->GetOwnerDocument())
+                    url = document->GetSourceURL();
+            ae_ui_event_begin(inbox, model, event, url.data(), url.size());
+            for (const auto& arg : args) {
+                Rml::String text;
+                const UiScalar value = scalar(arg, text);
+                ae_ui_event_arg(inbox, &value);
+            }
+        });
+}
+
+void ae_ui_model_dirty(Ui* ui, uint32_t model, const char* field) noexcept {
+    ui->models.at(model).second.GetModelHandle().DirtyVariable(field);
+}
+
+// Close every document before its models: elements hold data views that
+// point into the models until the context releases them in Update().
+void ae_ui_reset(Ui* ui) noexcept {
+    for (auto& [path, document] : ui->documents)
+        document->Close();
+    ui->documents.clear();
+    ui->context->Update();
+    for (auto& [name, model] : ui->models)
+        ui->context->RemoveDataModel(name);
+    ui->models.clear();
+    Rml::Factory::ClearStyleSheetCache();
+    Rml::Factory::ClearTemplateCache();
+}
+
+// 0 open, 1 close, 2 show, 3 hide.
+bool ae_ui_document(Ui* ui, int op, const char* path, size_t len) noexcept {
+    const Rml::String key(path, len);
+    auto it = ui->documents.find(key);
+    if (op == 0) {
+        if (it != ui->documents.end())
+            return false;
+        auto* document = ui->context->LoadDocument(key);
+        if (!document)
+            return false;
+        ui->documents.emplace(key, document);
         document->Show();
         return true;
     }
-    return false;
-}
-
-bool ae_ui_set(Ui* ui, const char* field, const char* value, size_t len) noexcept {
-    auto it = ui->fields.find(field);
-    if (it == ui->fields.end())
+    if (it == ui->documents.end())
         return false;
-    std::string_view text(value, len);
-    if (it->second != text) {
-        it->second = text;
-        ui->model.DirtyVariable(it->first);
+    if (op == 1) {
+        it->second->Close();
+        ui->documents.erase(it);
+    } else if (op == 2) {
+        it->second->Show();
+    } else {
+        it->second->Hide();
     }
     return true;
 }
@@ -264,6 +437,7 @@ bool ae_ui_render(Ui* ui, int width, int height) noexcept {
     return ui->context->Update() && ui->context->Render();
 }
 
+// Returns true when the hover element changed, so styles may change.
 bool ae_ui_pointer(Ui* ui, int x, int y) noexcept {
     auto* before = ui->context->GetHoverElement();
     if (x < 0 || y < 0)
@@ -273,12 +447,29 @@ bool ae_ui_pointer(Ui* ui, int x, int y) noexcept {
     return before != ui->context->GetHoverElement();
 }
 
-uint64_t ae_ui_click(Ui* ui, int x, int y) noexcept {
-    ui->clicks.action = 0;
-    ui->context->ProcessMouseMove(x, y, 0);
-    ui->context->ProcessMouseButtonDown(0, 0);
-    ui->context->ProcessMouseButtonUp(0, 0);
-    return ui->clicks.action;
+// A completed click. Returns true when an element under the pointer took it.
+bool ae_ui_click(Ui* ui, int x, int y, int button, int modifiers) noexcept {
+    ui->context->ProcessMouseMove(x, y, modifiers);
+    const bool free = ui->context->ProcessMouseButtonDown(button, modifiers);
+    ui->context->ProcessMouseButtonUp(button, modifiers);
+    return !free;
+}
+
+// The border box of an element in an open document, in window pixels.
+bool ae_ui_element_rect(Ui* ui, const char* path, size_t len, const char* id, float* out) noexcept {
+    auto it = ui->documents.find(Rml::String(path, len));
+    if (it == ui->documents.end())
+        return false;
+    auto* element = it->second->GetElementById(id);
+    if (!element)
+        return false;
+    const auto offset = element->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const auto size = element->GetBox().GetSize(Rml::BoxArea::Border);
+    out[0] = offset.x;
+    out[1] = offset.y;
+    out[2] = size.x;
+    out[3] = size.y;
+    return true;
 }
 
 void ae_ui_invalidate_fonts() noexcept { Rml::ReleaseFontResources(); }

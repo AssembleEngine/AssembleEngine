@@ -8,7 +8,7 @@ use parley::{FontContext, LayoutContext};
 
 mod atlas;
 
-pub use atlas::{Atlas, Quad, Shadow};
+pub use atlas::{Atlas, AtlasFull, Quad, Shadow};
 
 /// RGBA in the draw target's working color space. Alpha is linear.
 pub type Color = [f32; 4];

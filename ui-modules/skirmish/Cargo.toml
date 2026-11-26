@@ -1,5 +1,6 @@
 [package]
-name = "ae-hud-widget"
+name = "ae-skirmish-ui"
+description = "Skirmish's client UI module: HUD and intelligence panel"
 publish = false
 version.workspace = true
 edition.workspace = true

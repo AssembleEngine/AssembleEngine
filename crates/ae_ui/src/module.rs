@@ -1,25 +1,19 @@
-//! Wasm runtime shared by widgets and their game controller. Each instance
-//! has its own budget, observer view and host-supplied message inbox.
+//! Wasm runtime for the game's UI module. The module is trusted game code:
+//! its fuel and memory limits catch bugs such as a runaway loop, so that a
+//! broken UI cannot freeze or exhaust the client.
 
-mod layout;
-
-pub use layout::Layout;
-
-use ae_ui_sdk::{
-    Command, Event, MAX_COMMANDS, MAX_EVENTS, MAX_INBOX_BYTES, MAX_MESSAGE_BYTES, Message, Update, VERSION,
-};
+use ae_ui_sdk::{Command, Declaration, Event, MAX_MESSAGE_BYTES, VERSION};
 use ae_view::ViewTable;
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
-use wasmtime::{
-    Caller, Config, Engine, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
-};
+use wasmtime::{Caller, Config, Engine, Instance, Linker, Memory, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
 
 pub use ae_ui_sdk::MAX_MODULE_BYTES;
-const MAX_MEMORY_BYTES: usize = 8 * 1024 * 1024;
-const MAX_RESULT_BYTES: usize = 16 * 1024;
-const FUEL: u64 = 4_000_000;
+const MAX_MEMORY_BYTES: usize = 256 * 1024 * 1024;
+/// About a tenth of a second of work per call.
+const FUEL: u64 = 200_000_000;
+const MAX_COMMANDS: usize = 4096;
 const MISSING: u64 = u64::MAX;
 
 struct Host {
@@ -37,19 +31,15 @@ pub struct Sandbox {
 pub struct Compiler(Engine);
 
 #[derive(Clone)]
-pub struct Compiled(Module);
+pub struct Compiled(wasmtime::Module);
 
 struct Runtime {
     store: Store<Host>,
     memory: Memory,
 }
 
-pub struct Guest {
-    runtime: Runtime,
-    update: TypedFunc<u32, u64>,
-}
-
-pub struct Controller {
+/// One running UI module with private memory.
+pub struct Module {
     runtime: Runtime,
     update: TypedFunc<(), u64>,
 }
@@ -59,7 +49,7 @@ impl Sandbox {
         let mut config = Config::new();
         config
             .consume_fuel(true)
-            .max_wasm_stack(128 * 1024)
+            .max_wasm_stack(1024 * 1024)
             .wasm_threads(false)
             .wasm_memory64(false)
             .wasm_multi_memory(false)
@@ -122,26 +112,21 @@ impl Sandbox {
         Compiler(self.engine.clone())
     }
 
-    pub fn instantiate(&self, module: &Compiled) -> Result<(Guest, Layout)> {
+    /// Start the module and return its declaration.
+    pub fn instantiate(&self, module: &Compiled) -> Result<(Module, Declaration)> {
         let (mut runtime, instance) = self.instantiate_module(module)?;
-        let declare = instance.get_typed_func::<(), u64>(&mut runtime.store, "ae_ui_declare")?;
-        let update = instance.get_typed_func::<u32, u64>(&mut runtime.store, "ae_ui_update")?;
-        let document = runtime
-            .call(&declare, (), None, &[] as &[Message])
-            .context("UI widget declaration")?;
-        Ok((Guest { runtime, update }, Layout::new(document)?))
-    }
-
-    pub fn controller(&self, module: &Compiled) -> Result<Controller> {
-        let (mut runtime, instance) = self.instantiate_module(module)?;
-        let update = instance.get_typed_func(&mut runtime.store, "ae_ui_control")?;
-        Ok(Controller { runtime, update })
+        let init = instance.get_typed_func::<(), u64>(&mut runtime.store, "ae_ui_init")?;
+        let update = instance.get_typed_func::<(), u64>(&mut runtime.store, "ae_ui_update")?;
+        let declaration = runtime
+            .call(&init, (), None, &[] as &[Event])
+            .context("UI module declaration")?;
+        Ok((Module { runtime, update }, declaration))
     }
 
     fn instantiate_module(&self, module: &Compiled) -> Result<(Runtime, Instance)> {
         ensure!(
             Engine::same(&self.engine, module.0.engine()),
-            "UI widget was compiled for a different sandbox"
+            "UI module was compiled for a different sandbox"
         );
         let mut store = Store::new(
             &self.engine,
@@ -163,17 +148,17 @@ impl Sandbox {
             .linker
             .instantiate(&mut store, &module.0)
             .map_err(anyhow::Error::from)
-            .context("instantiate UI widget")?;
+            .context("instantiate UI module")?;
         let memory = instance
             .get_memory(&mut store, "memory")
-            .context("widget must export memory")?;
+            .context("UI module must export memory")?;
         let version = instance.get_typed_func::<(), u32>(&mut store, "ae_ui_version")?;
         store.set_fuel(FUEL)?;
         let version = version
             .call(&mut store, ())
             .map_err(anyhow::Error::from)
-            .context("UI widget version call")?;
-        ensure!(version == VERSION, "UI widget ABI {version}, expected {VERSION}");
+            .context("UI module version call")?;
+        ensure!(version == VERSION, "UI module ABI {version}, expected {VERSION}");
         Ok((Runtime { store, memory }, instance))
     }
 }
@@ -182,46 +167,25 @@ impl Compiler {
     pub fn compile(&self, bytes: &[u8]) -> Result<Compiled> {
         ensure!(
             bytes.len() <= MAX_MODULE_BYTES,
-            "UI widget exceeds the module size limit"
+            "UI module exceeds the module size limit"
         );
-        let module = Module::from_binary(&self.0, bytes)
+        let module = wasmtime::Module::from_binary(&self.0, bytes)
             .map_err(anyhow::Error::from)
-            .context("compile UI widget")?;
+            .context("compile UI module")?;
         Ok(Compiled(module))
     }
 }
 
-impl Guest {
-    pub fn update(&mut self, view: Option<Arc<ViewTable>>, click: Option<u32>, messages: &[Message]) -> Result<Update> {
-        let delta: Update = self
-            .runtime
-            .call(&self.update, click.unwrap_or(0), view, messages)
-            .context("UI widget update")?;
-        ensure!(delta.events.len() <= MAX_EVENTS, "too many widget events");
-        for message in &delta.events {
-            validate_message(message)?;
-        }
-        Ok(delta)
-    }
-}
-
-impl Controller {
+impl Module {
+    /// Deliver a batch of events and return the module's commands in order.
     pub fn update(&mut self, view: Option<Arc<ViewTable>>, events: &[Event]) -> Result<Vec<Command>> {
         let commands: Vec<Command> = self
             .runtime
             .call(&self.update, (), view, events)
-            .context("game UI controller")?;
-        ensure!(commands.len() <= MAX_COMMANDS, "too many UI controller commands");
+            .context("UI module update")?;
+        ensure!(commands.len() <= MAX_COMMANDS, "too many UI module commands");
         Ok(commands)
     }
-}
-
-pub fn validate_message(message: &Message) -> Result<()> {
-    ensure!(
-        message.data.len() <= MAX_MESSAGE_BYTES,
-        "UI message exceeds its byte limit"
-    );
-    Ok(())
 }
 
 impl Runtime {
@@ -237,7 +201,10 @@ impl Runtime {
         } else {
             serde_json::to_vec(inbox)?
         };
-        ensure!(inbox.len() <= MAX_INBOX_BYTES, "UI inbox exceeds its byte limit");
+        ensure!(
+            inbox.len() <= MAX_MESSAGE_BYTES,
+            "UI event batch exceeds its byte limit"
+        );
         self.store.set_fuel(FUEL)?;
         self.store.data_mut().inbox = inbox.into();
         self.store.data_mut().view = view;
@@ -251,16 +218,16 @@ impl Runtime {
         let len = (result >> 32) as usize;
         let start = result as u32 as usize;
         ensure!(
-            (1..=MAX_RESULT_BYTES).contains(&len),
-            "invalid UI widget result length {len}"
+            (1..=MAX_MESSAGE_BYTES).contains(&len),
+            "invalid UI module result length {len}"
         );
-        let end = start.checked_add(len).context("UI widget result range overflow")?;
+        let end = start.checked_add(len).context("UI module result range overflow")?;
         let bytes = self
             .memory
             .data(&self.store)
             .get(start..end)
-            .context("UI widget result outside memory")?;
-        serde_json::from_slice(bytes).context("decode UI widget result")
+            .context("UI module result outside memory")?;
+        serde_json::from_slice(bytes).context("decode UI module result")
     }
 }
 

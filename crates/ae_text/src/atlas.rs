@@ -14,6 +14,18 @@ use skrifa::{
 };
 use std::{collections::HashMap, ops::Range};
 
+/// No room is left for another glyph. A caller can start a fresh atlas.
+#[derive(Clone, Copy, Debug)]
+pub struct AtlasFull;
+
+impl std::fmt::Display for AtlasFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MSDF atlas is full")
+    }
+}
+
+impl std::error::Error for AtlasFull {}
+
 const TEXELS_PER_EM: f64 = 32.0;
 const RANGE: f64 = 4.0;
 const MARGIN: f64 = RANGE / 2.0 + 1.0;
@@ -74,7 +86,9 @@ impl Packing {
         };
         let right = x + width;
         let bottom = y + height;
-        ensure!(bottom <= self.limit, "MSDF atlas is full");
+        if bottom > self.limit {
+            return Err(AtlasFull.into());
+        }
         self.rgba
             .resize(self.rgba.len().max((self.limit * bottom * 4) as usize), 0);
         // The outer texel centers are beyond the field's range. Keep all

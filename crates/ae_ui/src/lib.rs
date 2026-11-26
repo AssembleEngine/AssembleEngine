@@ -1,12 +1,17 @@
 //! Retained RML/RCSS on the client thread. Vulkan consumes owned snapshots
 //! of the ordered UI triangles and the engine's MSDF atlas.
 
-pub mod widget;
+mod model;
+pub mod module;
+
+pub use ae_ui_sdk::{Command, Declaration, Event, Value};
+use model::{Inbox, Model, Node, Pending};
 
 use ae_text::parley::{BaseDirection, FontStyle, FontWeight, layout::FontMetrics, style::StyleProperty};
 use ae_text::{Atlas, Layout, TextSystem};
-use anyhow::{Result, bail, ensure};
-use std::ffi::{CStr, c_char, c_void};
+use anyhow::{Context as _, Result, bail, ensure};
+use std::collections::HashMap;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -52,9 +57,24 @@ pub struct Frame {
 /// how many frames Vulkan has in flight.
 pub type Feed = Arc<Mutex<Option<Arc<Frame>>>>;
 
-pub struct Document {
+/// Reads a package file by its `ui/` path, already validated.
+pub type Files = Box<dyn FnMut(&str) -> Result<Vec<u8>>>;
+
+/// Mouse buttons in RmlUi's numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left = 0,
+    Right = 1,
+    Middle = 2,
+}
+
+/// One RmlUi context with the game's documents and data models.
+pub struct Context {
     native: NonNull<c_void>,
     state: NonNull<State>,
+    inbox: NonNull<Inbox>,
+    files: NonNull<FileStore>,
+    models: Vec<Model>,
     _runtime: MutexGuard<'static, ()>,
 }
 
@@ -67,14 +87,20 @@ struct State {
     error: Option<anyhow::Error>,
 }
 
-impl Document {
-    /// Start the process-wide RmlUi runtime and bind read-only string fields
-    /// under the `hud` data model. All C++ work stays on the creating thread.
-    pub fn new(fields: &[&CStr]) -> Result<Self> {
+struct FileStore {
+    read: Files,
+    open: HashMap<u64, Vec<u8>>,
+    next: u64,
+}
+
+impl Context {
+    /// Start the process-wide RmlUi runtime. All C++ work stays on the
+    /// creating thread. `files` serves RML, RCSS and templates by path.
+    pub fn new(files: Files) -> Result<Self> {
         let runtime = RUNTIME
             .try_lock()
             .map_err(|_| anyhow::anyhow!("RmlUi is already in use"))?;
-        let state = Box::new(State {
+        let state = leak(State {
             text: TextSystem::new(true),
             atlas: Atlas::new(2048)?,
             image: None,
@@ -82,36 +108,143 @@ impl Document {
             draws: Vec::new(),
             error: None,
         });
-        let fields: Vec<_> = fields.iter().map(|name| name.as_ptr()).collect();
-        // Keep the same allocation and pointer for every native callback.
-        let state = NonNull::from(Box::leak(state));
-        let native = unsafe { ae_ui_create(state.as_ptr().cast(), fields.as_ptr(), fields.len()) };
+        let inbox = leak(Inbox::default());
+        let files = leak(FileStore {
+            read: files,
+            open: HashMap::new(),
+            next: 1,
+        });
+        // Each allocation keeps its address for every native callback.
+        let native = unsafe { ae_ui_create(state.as_ptr().cast(), inbox.as_ptr().cast(), files.as_ptr().cast()) };
         let Some(native) = NonNull::new(native) else {
-            unsafe { drop(Box::from_raw(state.as_ptr())) };
+            unsafe {
+                drop(Box::from_raw(state.as_ptr()));
+                drop(Box::from_raw(inbox.as_ptr()));
+                drop(Box::from_raw(files.as_ptr()));
+            }
             bail!("initialize RmlUi");
         };
         Ok(Self {
             native,
             state,
+            inbox,
+            files,
+            models: Vec::new(),
             _runtime: runtime,
         })
     }
 
-    /// Replace the document with trusted RML from memory. Styles can be embedded.
-    pub fn load(&mut self, rml: &str) -> Result<()> {
+    /// Close every document, drop every model and forget cached styles.
+    pub fn reset(&mut self) {
+        unsafe { ae_ui_reset(self.native) };
+        self.models.clear();
+        unsafe { &mut *self.inbox.as_ptr() }.pending.clear();
+    }
+
+    /// Create the declared data models. Call before opening documents.
+    pub fn declare(&mut self, declaration: &Declaration) -> Result<()> {
+        ensure!(self.models.is_empty(), "UI data models are already declared");
+        model::validate(declaration)?;
+        for declared in &declaration.models {
+            let name = CString::new(declared.name.as_str())?;
+            let native = unsafe { ae_ui_model_create(self.native, name.as_ptr()) };
+            ensure!(native != u32::MAX, "create UI data model {:?}", declared.name);
+            let mut model = Model::new(native, declared);
+            for (field, node) in &mut model.fields {
+                let field = CString::new(field.as_str())?;
+                let node: *mut Node = &mut **node;
+                ensure!(
+                    unsafe { ae_ui_model_bind(self.native, native, field.as_ptr(), node.cast()) },
+                    "bind {}.{field:?}",
+                    declared.name
+                );
+            }
+            for (index, event) in model.events.iter().enumerate() {
+                let event = CString::new(event.as_str())?;
+                ensure!(
+                    unsafe { ae_ui_model_event(self.native, native, event.as_ptr(), index as u32) },
+                    "bind UI event {}.{event:?}",
+                    declared.name
+                );
+            }
+            self.models.push(model);
+        }
+        Ok(())
+    }
+
+    /// Apply one module command.
+    pub fn apply(&mut self, command: &Command) -> Result<()> {
+        let (op, document) = match command {
+            Command::Open { document } => (0, document),
+            Command::Close { document } => (1, document),
+            Command::Show { document } => (2, document),
+            Command::Hide { document } => (3, document),
+            Command::Set { model, field, value } => return self.set(model, field, value),
+        };
+        ae_vfs::check_ui_path(document)?;
         ensure!(
-            unsafe { ae_ui_load(self.native, rml.as_ptr(), rml.len()) },
-            "load RML document"
+            unsafe { ae_ui_document(self.native, op, document.as_ptr(), document.len()) },
+            "{} {document:?}",
+            if op == 0 {
+                "open document (already open, missing or invalid)"
+            } else {
+                "no open document"
+            }
         );
         Ok(())
     }
 
-    pub fn set(&mut self, field: &CStr, value: &str) -> Result<()> {
-        ensure!(
-            unsafe { ae_ui_set(self.native, field.as_ptr(), value.as_ptr(), value.len()) },
-            "unknown UI field {field:?}"
-        );
+    /// Replace a model value. Only a changed top-level variable is dirtied.
+    pub fn set(&mut self, model: &str, field: &str, value: &Value) -> Result<()> {
+        let target = self
+            .models
+            .iter_mut()
+            .find(|m| m.name == model)
+            .with_context(|| format!("no UI data model {model:?}"))?;
+        if let Some(root) = target.set(field, value)? {
+            let root = CString::new(root)?;
+            unsafe { ae_ui_model_dirty(self.native, target.native, root.as_ptr()) };
+        }
         Ok(())
+    }
+
+    /// A top-level model value, as the module last set it or a binding wrote it.
+    pub fn get(&self, model: &str, field: &str) -> Option<Value> {
+        let model = self.models.iter().find(|m| m.name == model)?;
+        Some(model.field(field)?.to_json())
+    }
+
+    /// Events from markup callbacks and two-way bindings since the last call.
+    pub fn take_events(&mut self) -> Vec<Event> {
+        let pending = std::mem::take(&mut unsafe { &mut *self.inbox.as_ptr() }.pending);
+        pending
+            .into_iter()
+            .filter_map(|pending| match pending {
+                Pending::Ui {
+                    model,
+                    event,
+                    document,
+                    args,
+                } => {
+                    let model = self.models.iter().find(|m| m.native == model)?;
+                    Some(Event::Ui {
+                        document,
+                        model: model.name.clone(),
+                        name: model.events.get(event as usize)?.clone(),
+                        args,
+                    })
+                }
+                Pending::Changed { model, root } => {
+                    let model = self.models.iter().find(|m| m.native == model)?;
+                    let (field, node) = model.fields.get(root as usize)?;
+                    Some(Event::Changed {
+                        model: model.name.clone(),
+                        field: field.clone(),
+                        value: node.to_json(),
+                    })
+                }
+            })
+            .collect()
     }
 
     /// Update the window-space hover target. Returns true if its style may change.
@@ -120,10 +253,26 @@ impl Document {
         unsafe { ae_ui_pointer(self.native, x, y) }
     }
 
-    /// Send a completed left click and return the document's action ID.
-    pub fn click(&mut self, [x, y]: [i32; 2]) -> Option<u64> {
-        let action = unsafe { ae_ui_click(self.native, x, y) };
-        (action != 0).then_some(action)
+    /// Send a completed click. Returns true when an element took it, so
+    /// the world must not see it.
+    pub fn click(&mut self, [x, y]: [i32; 2], button: Button) -> bool {
+        unsafe { ae_ui_click(self.native, x, y, button as i32, 0) }
+    }
+
+    /// The border box `[x, y, width, height]` of an element by its `id`.
+    pub fn element_rect(&mut self, document: &str, id: &str) -> Option<[f32; 4]> {
+        let id = CString::new(id).ok()?;
+        let mut rect = [0.0; 4];
+        unsafe {
+            ae_ui_element_rect(
+                self.native,
+                document.as_ptr(),
+                document.len(),
+                id.as_ptr(),
+                rect.as_mut_ptr(),
+            )
+        }
+        .then_some(rect)
     }
 
     /// Begin a fresh glyph cache and invalidate retained geometry using its UVs.
@@ -136,6 +285,18 @@ impl Document {
     }
 
     pub fn render(&mut self, extent: [u32; 2]) -> Result<Frame> {
+        match self.render_once(extent) {
+            // A full atlas starts over once: the next layout packs only the
+            // glyphs the open documents use.
+            Err(error) if error.is::<ae_text::AtlasFull>() => {
+                self.reset_atlas()?;
+                self.render_once(extent)
+            }
+            result => result,
+        }
+    }
+
+    fn render_once(&mut self, extent: [u32; 2]) -> Result<Frame> {
         let [width, height] = extent;
         ensure!(width > 0 && height > 0, "empty UI viewport");
         let rendered = unsafe { ae_ui_render(self.native, i32::try_from(width)?, i32::try_from(height)?) };
@@ -165,6 +326,10 @@ impl Document {
     }
 }
 
+fn leak<T>(value: T) -> NonNull<T> {
+    NonNull::from(Box::leak(Box::new(value)))
+}
+
 fn atlas_image(atlas: &Atlas) -> AtlasImage {
     AtlasImage {
         size: atlas.size(),
@@ -172,26 +337,82 @@ fn atlas_image(atlas: &Atlas) -> AtlasImage {
     }
 }
 
-impl Drop for Document {
+impl Drop for Context {
     fn drop(&mut self) {
-        // Shutdown releases RmlUi's meshes and callbacks while State still exists.
+        // Shutdown releases RmlUi's meshes, files and model bindings while
+        // the Rust side they point into still exists.
         unsafe {
             ae_ui_destroy(self.native);
+            self.models.clear();
             drop(Box::from_raw(self.state.as_ptr()));
+            drop(Box::from_raw(self.inbox.as_ptr()));
+            drop(Box::from_raw(self.files.as_ptr()));
         }
     }
 }
 
 unsafe extern "C" {
-    fn ae_ui_create(state: *mut c_void, fields: *const *const c_char, count: usize) -> *mut c_void;
-    fn ae_ui_load(ui: NonNull<c_void>, rml: *const u8, len: usize) -> bool;
-    fn ae_ui_set(ui: NonNull<c_void>, name: *const c_char, value: *const u8, len: usize) -> bool;
+    fn ae_ui_create(state: *mut c_void, inbox: *mut c_void, files: *mut c_void) -> *mut c_void;
+    fn ae_ui_model_create(ui: NonNull<c_void>, name: *const c_char) -> u32;
+    fn ae_ui_model_bind(ui: NonNull<c_void>, model: u32, field: *const c_char, node: *mut c_void) -> bool;
+    fn ae_ui_model_event(ui: NonNull<c_void>, model: u32, name: *const c_char, event: u32) -> bool;
+    fn ae_ui_model_dirty(ui: NonNull<c_void>, model: u32, field: *const c_char);
+    fn ae_ui_reset(ui: NonNull<c_void>);
+    fn ae_ui_document(ui: NonNull<c_void>, op: i32, path: *const u8, len: usize) -> bool;
     fn ae_ui_render(ui: NonNull<c_void>, width: i32, height: i32) -> bool;
     fn ae_ui_pointer(ui: NonNull<c_void>, x: i32, y: i32) -> bool;
-    fn ae_ui_click(ui: NonNull<c_void>, x: i32, y: i32) -> u64;
+    fn ae_ui_click(ui: NonNull<c_void>, x: i32, y: i32, button: i32, modifiers: i32) -> bool;
+    fn ae_ui_element_rect(ui: NonNull<c_void>, path: *const u8, len: usize, id: *const c_char, out: *mut f32) -> bool;
     fn ae_ui_invalidate_fonts();
     fn ae_ui_destroy(ui: NonNull<c_void>);
     fn ae_ui_add_quad(mesh: *mut c_void, bounds: *const [f32; 4], uv: *const [f32; 4], color: u32);
+}
+
+/// Largest package file RmlUi may read: a document, style sheet or template.
+pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ae_ui_file_load(
+    files: *mut c_void,
+    path: *const u8,
+    len: usize,
+    data: *mut *const u8,
+    size: *mut usize,
+    handle: *mut u64,
+) -> bool {
+    let files = unsafe { &mut *files.cast::<FileStore>() };
+    let path = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(path, len) }).into_owned();
+    let bytes = ae_vfs::check_ui_path(&path)
+        .and_then(|()| (files.read)(&path))
+        .and_then(|bytes| {
+            ensure!(bytes.len() <= MAX_FILE_BYTES, "UI file exceeds {MAX_FILE_BYTES} bytes");
+            Ok(bytes)
+        });
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!(
+                "UI file {}: {}",
+                path.escape_debug(),
+                format!("{error:#}").escape_debug()
+            );
+            return false;
+        }
+    };
+    let id = files.next;
+    files.next += 1;
+    let bytes = files.open.entry(id).or_insert(bytes);
+    unsafe {
+        data.write(bytes.as_ptr());
+        size.write(bytes.len());
+        handle.write(id);
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ae_ui_file_release(files: *mut c_void, handle: u64) {
+    unsafe { &mut *files.cast::<FileStore>() }.open.remove(&handle);
 }
 
 // The callbacks are only called synchronously by bridge.cpp, with State

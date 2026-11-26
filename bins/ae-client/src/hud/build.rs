@@ -1,8 +1,8 @@
-//! UI builds for games selected from the local source checkout.
+//! UI module builds for games selected from the local source checkout. A
+//! game's `client-ui.json` names the Cargo crate that builds its module.
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,14 +12,18 @@ const TARGET: &str = "wasm32-unknown-unknown";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    controller: String,
-    modules: BTreeMap<String, String>,
+    module: String,
+    #[serde(rename = "crate")]
+    package: String,
 }
 
 pub(super) struct Build {
-    pub controller: String,
+    /// The module's package path, such as `ui/module.wasm`.
+    pub module: String,
+    /// The game's package directory, which holds its documents under `ui/`.
+    pub content: PathBuf,
     root: PathBuf,
-    modules: BTreeMap<String, String>,
+    package: String,
 }
 
 impl Build {
@@ -41,56 +45,48 @@ impl Build {
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
         let manifest: Manifest = serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))?;
+        ae_vfs::check_ui_module_path(&manifest.module).with_context(|| format!("UI module in {}", path.display()))?;
+        let package = &manifest.package;
         ensure!(
-            manifest.modules.contains_key(&manifest.controller),
-            "{}: controller has no module in the build manifest",
+            !package.is_empty()
+                && package
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)),
+            "{}: invalid Cargo package {package:?}",
             path.display()
         );
-        for (entry, package) in &manifest.modules {
-            ae_vfs::check_ui_module_path(entry).with_context(|| format!("UI module in {}", path.display()))?;
-            ensure!(
-                !package.is_empty()
-                    && package
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)),
-                "{}: invalid Cargo package {package:?}",
-                path.display()
-            );
-        }
         Ok(Some(Self {
-            controller: manifest.controller,
+            module: manifest.module,
+            content: root.join("games").join(name).join("content"),
             root,
-            modules: manifest.modules,
+            package: manifest.package,
         }))
     }
 
-    pub fn module(&self, entry: &str) -> Option<PathBuf> {
-        let package = self.modules.get(entry)?;
-        Some(
-            self.target_dir()
-                .join(TARGET)
-                .join("release")
-                .join(format!("{}.wasm", package.replace('-', "_"))),
-        )
+    /// Where Cargo writes the module.
+    pub fn output(&self) -> PathBuf {
+        self.target_dir()
+            .join(TARGET)
+            .join("release")
+            .join(format!("{}.wasm", self.package.replace('-', "_")))
     }
 
     pub fn run(&self) -> Result<()> {
-        let packages: BTreeSet<&str> = self.modules.values().map(String::as_str).collect();
         let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
             .current_dir(&self.root)
             .args(["build", "--locked", "--release", "--target", TARGET, "--target-dir"])
             .arg(self.target_dir())
-            .args(packages.into_iter().flat_map(|package| ["-p", package]))
+            .args(["-p", &self.package])
             .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .status()
-            .context("build the game's UI modules")?;
+            .context("build the game's UI module")?;
         ensure!(status.success(), "game UI module build failed");
         Ok(())
     }
 
     fn target_dir(&self) -> PathBuf {
-        self.root.join("target/ui-widgets")
+        self.root.join("target/ui-modules")
     }
 }

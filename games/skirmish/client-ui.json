@@ -1,8 +1,4 @@
 {
-  "controller": "ui/controller.wasm",
-  "modules": {
-    "ui/controller.wasm": "ae-ui-controller-demo",
-    "ui/details.wasm": "ae-ui-details-widget",
-    "ui/hud.wasm": "ae-hud-widget"
-  }
+  "module": "ui/module.wasm",
+  "crate": "ae-skirmish-ui"
 }

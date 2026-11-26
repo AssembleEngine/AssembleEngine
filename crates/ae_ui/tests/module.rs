@@ -1,0 +1,112 @@
+use ae_ui::module::{Compiled, Sandbox};
+use ae_ui_sdk::{Command, Event, Type};
+use ae_view::{RowState, ViewTable};
+use anyhow::{Result, ensure};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+const DECLARATION: &str = r#"{"models":[{"name":"hud","fields":{"clock":"string","roster":{"list":{"struct":{"id":"int"}}}},"events":["pick"]}]}"#;
+const COMMANDS: &str =
+    r#"[{"command":"open","document":"ui/hud.rml"},{"command":"set","model":"hud","field":"clock","value":"00:01"}]"#;
+
+fn literal(text: &str, address: u32) -> (String, u64) {
+    let mut escaped = String::new();
+    for byte in text.bytes() {
+        write!(escaped, "\\{byte:02x}").unwrap();
+    }
+    let segment = format!("(data (i32.const {address}) \"{escaped}\")");
+    (segment, (text.len() as u64) << 32 | u64::from(address))
+}
+
+fn compile(sandbox: &Sandbox, imports: &str, pages: u32, update: &str) -> Result<Compiled> {
+    let (declaration, declaration_ptr) = literal(DECLARATION, 0);
+    let (commands, commands_ptr) = literal(COMMANDS, 1024);
+    let wasm = wat::parse_str(format!(
+        r#"
+        (module
+          {imports}
+          (memory (export "memory") {pages})
+          {declaration}
+          {commands}
+          (func (export "ae_ui_version") (result i32) i32.const 2)
+          (func (export "ae_ui_init") (result i64) i64.const {declaration_ptr})
+          (func (export "ae_ui_update") (result i64)
+            {update}
+            i64.const {commands_ptr}))
+    "#
+    ))?;
+    sandbox.compiler().compile(&wasm)
+}
+
+#[test]
+fn declares_models_reads_masked_view_data_and_returns_commands() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let imports = r#"
+      (import "ae_ui" "view_tick" (func $tick (result i64)))
+      (import "ae_ui" "view_row" (func $row (param i32) (result i64)))
+      (import "ae_ui" "view_word" (func $word (param i32 i32) (result i64)))
+      (import "ae_ui" "inbox_size" (func $inbox (result i32)))
+    "#;
+    let update = r#"
+      call $inbox i32.eqz if unreachable end
+      call $tick i64.const 37 i64.ne if unreachable end
+      i32.const 0 call $row i64.const 4294967301 i64.ne if unreachable end
+      i32.const 1 call $row i64.const -1 i64.ne if unreachable end
+      i32.const 0 i32.const 0 call $word i64.const 123 i64.ne if unreachable end
+      i32.const 0 i32.const 1 call $word i64.const -1 i64.ne if unreachable end
+      i32.const 0 i32.const -1 call $word i64.const -1 i64.ne if unreachable end
+    "#;
+    let module = compile(&sandbox, imports, 1, update)?;
+    let (mut module, declaration) = sandbox.instantiate(&module)?;
+    let hud = &declaration.models[0];
+    assert_eq!(hud.fields["clock"], Type::String);
+    assert_eq!(hud.events, ["pick"]);
+    let view = Arc::new(ViewTable {
+        tick: 37,
+        ids: vec![5],
+        state: vec![RowState::Seen],
+        mask: vec![1],
+        columns: vec![vec![123], vec![456]],
+        fields: vec![0, 2],
+    });
+    let commands = module.update(Some(view), &[Event::Started])?;
+    assert_eq!(commands[0], Command::open("ui/hud.rml"));
+    assert_eq!(commands[1], Command::set("hud", "clock", "00:01"));
+    // No view and no events: the guest's checks trap.
+    assert!(module.update(None, &[]).is_err());
+    Ok(())
+}
+
+#[test]
+fn rejects_foreign_imports_and_bounds_memory_execution_and_output() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let forbidden = compile(
+        &sandbox,
+        r#"(import "wasi_snapshot_preview1" "fd_write" (func))"#,
+        1,
+        "",
+    )?;
+    assert!(sandbox.instantiate(&forbidden).is_err());
+
+    let too_large = compile(&sandbox, "", 4097, "")?;
+    assert!(sandbox.instantiate(&too_large).is_err());
+    let grows = compile(
+        &sandbox,
+        "",
+        1,
+        "i32.const 4096 memory.grow i32.const -1 i32.ne if unreachable end",
+    )?;
+    let (mut grows, _) = sandbox.instantiate(&grows)?;
+    grows.update(None, &[])?;
+
+    let loops = compile(&sandbox, "", 1, "(loop br 0)")?;
+    let (mut loops, _) = sandbox.instantiate(&loops)?;
+    let fuel = loops.update(None, &[]).unwrap_err();
+    ensure!(format!("{fuel:#}").contains("fuel"), "{fuel:#}");
+
+    let bad_output = compile(&sandbox, "", 1, "i64.const 8589934591 return")?;
+    let (mut bad_output, _) = sandbox.instantiate(&bad_output)?;
+    let range = bad_output.update(None, &[]).unwrap_err();
+    assert!(format!("{range:#}").contains("outside memory"));
+    Ok(())
+}

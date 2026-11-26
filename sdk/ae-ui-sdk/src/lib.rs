@@ -1,112 +1,149 @@
-//! Widget protocol. The host builds RML from these declarations and exposes
-//! a read-only observer view. Labels and button captions are plain text.
+//! The game UI module ABI. A game ships RML documents and RCSS styles under
+//! `ui/` and one module built with this crate. The module declares data
+//! models, receives events from the markup and the observer view, and
+//! returns commands that open documents and change model values.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-pub const VERSION: u32 = 1;
-pub const MAX_MODULE_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_ITEMS: usize = 32;
-pub const MAX_WIDGETS: usize = 4;
-pub const MAX_COMMANDS: usize = 12;
-pub const MAX_EVENTS: usize = 16;
-pub const MAX_MESSAGE_BYTES: usize = 256;
-pub const MAX_INBOX_BYTES: usize = 160 * 1024;
+pub use serde_json::{Value, json};
 
-#[derive(Debug, Serialize, Deserialize)]
+pub const VERSION: u32 = 2;
+pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
+/// The largest event batch or command list, in encoded bytes.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// What the module declares once, before any document is open.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Document {
-    pub panels: Vec<Panel>,
+pub struct Declaration {
+    pub models: Vec<Model>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Anchor {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
+/// A data model that documents bind with `data-model="name"`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Panel {
-    pub anchor: Anchor,
-    pub title: String,
-    pub items: Vec<Item>,
+pub struct Model {
+    pub name: String,
+    /// Top-level variables, used in markup as `{{field}}`, `data-for` and so on.
+    pub fields: BTreeMap<String, Type>,
+    /// Callbacks markup can call with `data-event-click="name(args)"`.
+    #[serde(default)]
+    pub events: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Label,
-    Heading,
-    Metric,
-    /// An integer percentage from 0 through 100. Empty text hides the meter.
-    Meter,
-    Button,
-    /// An inline button for tabs and short actions.
-    Tab,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Item {
-    pub id: u32,
-    pub kind: Kind,
-    pub text: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Text {
-    pub id: u32,
-    pub text: String,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Update {
-    pub text: Vec<Text>,
-    /// Game-defined events delivered to the controller.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub events: Vec<Message>,
-}
-
-/// Game-defined, client-local payload. A topic identifies its protocol.
+/// The type of a model value. Lists and structs nest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Message {
-    pub topic: u32,
-    pub data: String,
+#[serde(rename_all = "snake_case")]
+pub enum Type {
+    Bool,
+    Int,
+    Float,
+    String,
+    List(Box<Type>),
+    Struct(BTreeMap<String, Type>),
 }
 
-/// Commands from the game UI controller. IDs are chosen by the controller.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+impl Type {
+    pub fn list(item: Type) -> Self {
+        Self::List(Box::new(item))
+    }
+
+    pub fn record<'a>(fields: impl IntoIterator<Item = (&'a str, Type)>) -> Self {
+        Self::Struct(fields.into_iter().map(|(name, ty)| (name.into(), ty)).collect())
+    }
+}
+
+/// Requests from the module, applied in order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Load { id: u32, path: String },
-    Unload { id: u32 },
-    Send { id: u32, message: Message },
+    /// Load and show a document from the package, such as `ui/hud.rml`.
+    Open {
+        document: String,
+    },
+    Close {
+        document: String,
+    },
+    Show {
+        document: String,
+    },
+    Hide {
+        document: String,
+    },
+    /// Replace a model value. `field` is a variable name, optionally with a
+    /// path into it: `roster`, `roster.2`, `roster.2.status`.
+    Set {
+        model: String,
+        field: String,
+        value: Value,
+    },
+}
+
+impl Command {
+    pub fn open(document: &str) -> Self {
+        Self::Open {
+            document: document.into(),
+        }
+    }
+
+    pub fn show(document: &str) -> Self {
+        Self::Show {
+            document: document.into(),
+        }
+    }
+
+    pub fn hide(document: &str) -> Self {
+        Self::Hide {
+            document: document.into(),
+        }
+    }
+
+    pub fn close(document: &str) -> Self {
+        Self::Close {
+            document: document.into(),
+        }
+    }
+
+    pub fn set(model: &str, field: &str, value: impl Serialize) -> Self {
+        Self::Set {
+            model: model.into(),
+            field: field.into(),
+            value: serde_json::to_value(value).unwrap_or(Value::Null),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
-    Load,
-    Unload,
-    Send,
-    Update,
+    Open,
+    Close,
+    Show,
+    Hide,
+    Set,
 }
 
-/// Input delivered to the game controller. Widget IDs are host-assigned
-/// from the controller's load commands, never from widget output.
-#[derive(Debug, Serialize, Deserialize)]
+/// Input to the module, in the order it happened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
-    Loaded { id: u32 },
-    Click { id: u32, button: u32 },
-    Message { id: u32, message: Message },
-    Failed { id: u32, action: Action },
+    /// The first event a new module instance receives.
+    Started,
+    /// The observer view was published for this tick.
+    View { tick: u64 },
+    /// A `data-event-*` callback ran in `document`.
+    Ui {
+        document: String,
+        model: String,
+        name: String,
+        args: Vec<Value>,
+    },
+    /// A two-way binding (`data-value`, `data-checked`) changed a top-level
+    /// variable. `value` is the whole variable after the change.
+    Changed { model: String, field: String, value: Value },
+    /// A command was refused. The host also logs why.
+    Failed { action: Action, target: String },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,7 +164,7 @@ pub struct Row {
 
 #[cfg(target_arch = "wasm32")]
 pub mod guest {
-    use super::{MAX_INBOX_BYTES, Message, Row, RowState};
+    use super::{MAX_MESSAGE_BYTES, Row, RowState};
     use serde::{Serialize, de::DeserializeOwned};
     use std::cell::RefCell;
 
@@ -189,15 +226,10 @@ pub mod guest {
         }
     }
 
-    /// Messages sent by the game controller for this widget update.
-    pub fn messages() -> Vec<Message> {
-        read_inbox().unwrap_or_default()
-    }
-
     #[doc(hidden)]
     pub fn read_inbox<T: DeserializeOwned>() -> Option<T> {
         let len = unsafe { inbox_size() } as usize;
-        if len == 0 || len > MAX_INBOX_BYTES {
+        if len == 0 || len > MAX_MESSAGE_BYTES {
             return None;
         }
         let mut bytes = vec![0; len];
@@ -224,39 +256,22 @@ pub mod guest {
     }
 }
 
-/// Export a widget. `declare()` returns a document. `update(view, click)`
-/// returns model changes and receives the clicked button ID when present.
+/// Export the game's UI module. `init()` returns the [`Declaration`].
+/// `update(view, events)` returns the [`Command`]s to apply, in order.
 #[macro_export]
 macro_rules! export {
-    ($declare:path, $update:path) => {
+    ($init:path, $update:path) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn ae_ui_version() -> u32 {
             $crate::VERSION
         }
         #[unsafe(no_mangle)]
-        pub extern "C" fn ae_ui_declare() -> u64 {
-            let document: $crate::Document = $declare();
-            $crate::guest::encode(document)
+        pub extern "C" fn ae_ui_init() -> u64 {
+            let declaration: $crate::Declaration = $init();
+            $crate::guest::encode(declaration)
         }
         #[unsafe(no_mangle)]
-        pub extern "C" fn ae_ui_update(click: u32) -> u64 {
-            let update: $crate::Update = $update($crate::guest::View::current(), (click != 0).then_some(click));
-            $crate::guest::encode(update)
-        }
-    };
-}
-
-/// Export a game UI controller. `update(view, events)` returns a list of
-/// commands to load, unload or message widgets in the owning game package.
-#[macro_export]
-macro_rules! export_controller {
-    ($update:path) => {
-        #[unsafe(no_mangle)]
-        pub extern "C" fn ae_ui_version() -> u32 {
-            $crate::VERSION
-        }
-        #[unsafe(no_mangle)]
-        pub extern "C" fn ae_ui_control() -> u64 {
+        pub extern "C" fn ae_ui_update() -> u64 {
             let events: Vec<$crate::Event> = $crate::guest::read_inbox().unwrap_or_default();
             let commands: Vec<$crate::Command> = $update($crate::guest::View::current(), events);
             $crate::guest::encode(commands)
