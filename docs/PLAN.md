@@ -489,10 +489,29 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
     movement keys are off, and SDL text input (and an IME) is on only then. Escape leaves the
     field; a press on the world, or hiding or closing its document, takes focus from it.
   - Focus loss releases every held button in RmlUi and forgets the world's presses.
-- **Reload, partly slice 5.** A change to the module or any file under `ui/` (or the archive)
-  starts the module again and reopens its documents with RmlUi's style and template caches
-  cleared. A module that fails to compile, start or pass declaration validation keeps the running
-  UI: all three happen before the context is reset. Model values are not kept across a reload.
+- **Reload, slice 5 (2026-11-26).** The windowed client checks the module and every file under
+  `ui/` (or the archive) every 400 ms. On a change it hashes the module bytes:
+  - The same bytes as the module last started or tried, with that module running: the open
+    documents reload in place (`Context::reload`, the bridge's `ae_ui_reload`). RmlUi's style
+    sheet and template caches are cleared, every open document loads again, each is stacked as it
+    is now (a click pulls a document to the front, so this is not the opening order) and shown or
+    hidden as before, and the old ones close. The data models are untouched, so the new documents
+    bind the current values. Focus and scroll positions are lost. If a document cannot be read,
+    the new copies close and the open documents stay; RmlUi loads malformed markup and styles as
+    far as it can, with warnings, so only a missing or unreadable document fails. File textures
+    are released, so an edited image is read again.
+  - Other bytes, or a stopped module: the module starts again from `ae_ui_init` and the models
+    reset. A module that fails to compile, start or pass declaration validation keeps the running
+    UI (all three happen before the context is reset), and the documents then reload as above.
+    Its hash counts as tried, so later style edits reload without trying it again.
+  - Fonts: the set of `ui/fonts/` files is hashed by path and bytes. When it changes, the text
+    system starts from the system fonts alone (`Context::clear_fonts`) with a fresh glyph atlas,
+    and the current files register, so a removed or replaced face is gone.
+  - A failed image load gets a texture handle with no image, whose draws are skipped. RmlUi keeps
+    a load that returned 0 failed until shutdown, but forgets a handle when textures are
+    released, so an image that was missing is read on the next reload.
+  - A two-way binding that writes back an unchanged value, as a checkbox does when its document
+    binds, raises no `Changed` event.
 - **Atlas.** A full glyph atlas starts over once and lays out again, instead of failing every
   redraw until a document reload.
 - **Images, clip masks and fonts, slice 4 (2026-11-26).**
@@ -548,10 +567,21 @@ their sampled handles back, and validation reports nothing; the client's reload 
 in `ui/fonts/`; and 1280×720 Skirmish captures from source and from a packed archive with the
 emblem and both rounded panels, each with zero validation messages.
 
+Slice 5 verified (2026-11-26): an `ae_ui` test that reloads three documents after a style edit
+and an added image, where a value set before and a value a checkbox wrote survive, the edited
+width applies, the image that was missing is read, a hidden document stays hidden, the stacking
+after a click is kept (a reload in opening order fails it), binding raises no event, and a
+reload with a document gone keeps every open document; the font test, where clearing the package
+fonts falls back and registering again restores the monospace width; the client's reload test
+with the Skirmish module, where `intel_open` stays false (only a click sets it) across a markup,
+a style and a font edit, the hidden panel stays hidden, a removed font is unregistered, a style
+edit applies while a rejected module is on disk, and a changed module resets the value; and the
+windowed client with validation on, where an edit to `skirmish.rcss` and its revert while it ran
+logged two document reloads, with 2,139 frames in 16 s and zero validation messages.
+
 Not built yet: unclaimed input reaching the UI module as events (the interaction design's
 versioned event batch; it needs ABI version 3, because a v2 module drops a batch with an unknown
-event); keeping model values across a document reload, and a font changed while the client runs
-(the new bytes register beside the old face; slice 5); font effects, gradients, filters and render-to-texture
+event); focus and scroll positions across a reload; font effects, gradients, filters and render-to-texture
 (`SaveLayerAsTexture`, `CompileShader`), which RmlUi's default interface leaves empty. The UI redraws on a change, a tick, hover, a press or typing, not every
 frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
 attribute binding on a `data-for` element itself can run before the loop drops rows that no longer
@@ -571,7 +601,7 @@ exist and logs a warning; bindings on a child do not.
    background never reaches the world.
 4. **Images, clip masks and package fonts** (done). Verify an icon and a clipped rounded panel in a GPU
    capture with zero validation messages.
-5. **Hot reload of documents and styles**, keeping model values. Verify a style edit while the
+5. **Hot reload of documents and styles** (done), keeping model values. Verify a style edit while the
    client runs.
 
 ### Game client interaction design

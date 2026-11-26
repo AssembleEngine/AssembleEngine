@@ -399,9 +399,12 @@ cargo run --release -p ae-client -- --game skirmish --map land --map-cells 256 \
   --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
 ```
 
-While the client is open, edit a document or style sheet, or rebuild the module into the
-same target directory. The windowed client notices the change, starts the module again and
-reopens its documents. A module that fails to compile or declare keeps the running UI.
+While the client is open, edit a document, style sheet, image or font under `ui/`. The windowed
+client notices the change within half a second and reloads the open documents in place: each keeps
+its stacking and its shown or hidden state, and the data models keep their values. Rebuild the
+module into the same target directory and it starts again from its declaration, which resets the
+models. A module that fails to compile or declare keeps the running one, and its documents still
+reload.
 
 ```sh
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --target wasm32-unknown-unknown \
@@ -414,8 +417,8 @@ For a distributable game, pack the documents with the built module:
 
 The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 256 MiB of linear
 memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
-the client. Not built yet: input events to the module beyond markup callbacks, keeping model
-values across a reload, and font effects, gradients and filters (see the
+the client. Not built yet: input events to the module beyond markup callbacks, and font effects,
+gradients and filters (see the
 [game UI design](docs/PLAN.md#game-ui-design) and the
 [game client interaction design](docs/PLAN.md#game-client-interaction-design)).
 The host imports supply observer views and bounded client-local message inboxes. The Vulkan pass
