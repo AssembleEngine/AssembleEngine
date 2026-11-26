@@ -187,6 +187,11 @@ pub struct Hud {
     extent: [u32; 2],
     watch: Option<Watch>,
     dirty: bool,
+    /// The hash of the module bytes last started, or tried: a rejected
+    /// module left on disk does not stop style edits from reloading.
+    module_hash: Option<u64>,
+    /// The hash of the font files registered.
+    fonts_hash: Option<u64>,
 }
 
 struct Watch {
@@ -219,6 +224,8 @@ impl Hud {
                 next: Instant::now(),
             }),
             dirty: false,
+            module_hash: None,
+            fonts_hash: None,
         };
         hud.start()?;
         Ok(hud)
@@ -232,12 +239,13 @@ impl Hud {
     /// compile or declare keeps the running UI.
     fn start(&mut self) -> Result<()> {
         let bytes = self.source.read_module()?;
+        self.module_hash = Some(hash(&bytes));
         let compiled = self.sandbox.compiler().compile(&bytes)?;
         let (module, declaration) = self.sandbox.instantiate(&compiled)?;
         ae_ui::validate(&declaration)?;
         self.stop();
         self.context.reset_atlas()?;
-        self.add_fonts();
+        self.sync_fonts();
         self.context.declare(&declaration)?;
         self.module = Some(module);
         self.pending.push(Event::Started);
@@ -249,19 +257,53 @@ impl Hud {
         Ok(())
     }
 
-    /// Register the package's fonts. A font that cannot be read or is not
-    /// a font is reported and skipped; documents fall back from its family.
-    fn add_fonts(&mut self) {
+    /// After a package change: a changed or stopped module starts again and
+    /// resets the models; otherwise the open documents reload and the
+    /// models keep their values. A rejected module keeps the running one,
+    /// whose documents still reload.
+    fn reload(&mut self) -> Result<&'static str> {
+        let module = self.source.read_module().map(|bytes| hash(&bytes));
+        if self.module.is_none() || module.ok() != self.module_hash {
+            match self.start() {
+                Ok(()) => return Ok("Game UI restarted"),
+                Err(error) if self.module.is_none() => return Err(error),
+                Err(error) => report("Game UI module rejected", &error),
+            }
+        }
+        self.sync_fonts();
+        self.context.reload()?;
+        self.dirty = true;
+        Ok("Game UI reloaded")
+    }
+
+    /// Register the package's fonts when they changed, in place of the ones
+    /// registered before. A font that cannot be read or is not a font is
+    /// reported and skipped; documents fall back from its family.
+    fn sync_fonts(&mut self) {
         let paths = match self.source.fonts() {
             Ok(paths) => paths,
             Err(error) => return report("Game UI fonts could not be listed", &error),
         };
-        for path in paths {
-            let added = self
-                .source
-                .read(&path, MAX_FONT_BYTES)
-                .and_then(|bytes| self.context.add_font(bytes));
-            if let Err(error) = added {
+        let fonts: Vec<_> = paths
+            .into_iter()
+            .map(|path| {
+                let bytes = self.source.read(&path, MAX_FONT_BYTES);
+                (path, bytes)
+            })
+            .collect();
+        let mut state = DefaultHasher::new();
+        for (path, bytes) in &fonts {
+            (path, bytes.as_ref().ok()).hash(&mut state);
+        }
+        if self.fonts_hash == Some(state.finish()) {
+            return;
+        }
+        self.fonts_hash = Some(state.finish());
+        if let Err(error) = self.context.clear_fonts() {
+            report("Game UI fonts could not be reset", &error);
+        }
+        for (path, bytes) in fonts {
+            if let Err(error) = bytes.and_then(|bytes| self.context.add_font(bytes)) {
                 report(&format!("Game UI font {path} was skipped"), &error);
             }
         }
@@ -305,8 +347,8 @@ impl Hud {
             let stamp = self.source.stamp();
             if stamp != watch.stamp {
                 watch.stamp = stamp;
-                match self.start() {
-                    Ok(()) => eprintln!("Game UI reloaded"),
+                match self.reload() {
+                    Ok(done) => eprintln!("{done}"),
                     Err(error) => report("Game UI reload rejected", &error),
                 }
             }
@@ -381,6 +423,12 @@ impl Hud {
             Err(error) => report("Game UI render failed", &error),
         }
     }
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    let mut state = DefaultHasher::new();
+    bytes.hash(&mut state);
+    state.finish()
 }
 
 fn report(message: &str, error: &anyhow::Error) {
@@ -595,8 +643,11 @@ mod tests {
             font.iter().map(|_| "ui/fonts/mono.ttf").collect::<Vec<_>>()
         );
         let mut hud = Hud::new(&source, true)?;
-        if let Some(font) = font {
-            assert!(hud.context.add_font(font)?.is_empty(), "the hud registered the font");
+        if let Some(font) = &font {
+            assert!(
+                hud.context.add_font(font.clone())?.is_empty(),
+                "the hud registered the font"
+            );
         }
         let view = Some(UiView {
             ally: 0,
@@ -607,6 +658,12 @@ mod tests {
         });
         hud.update([800, 450], view.clone());
         assert!(hud.context.element_rect(HUD, "added").is_none());
+        // A value only a click sets: the module would start with it true.
+        let intel = hud.context.element_rect(INTEL, "intel").context("intel panel")?;
+        click(&mut hud, HUD, "toggle-intel")?;
+        assert_eq!(value(&hud, "intel_open"), false);
+        let hidden = |hud: &mut Hud| !click_at(hud, [intel[0] + 4.0, intel[1] + 4.0]);
+        assert!(hidden(&mut hud));
 
         let rml = std::fs::read_to_string(package.join("ui/hud.rml"))?;
         let edited = rml.replace("<h1>", "<h1 id=\"added\">");
@@ -619,6 +676,29 @@ mod tests {
         reload(&mut hud);
         assert!(hud.context.element_rect(HUD, "added").is_some(), "the edit reloaded");
         assert_eq!(value(&hud, "clock"), "00:02");
+        assert_eq!(value(&hud, "intel_open"), false, "the models keep their values");
+        assert!(hidden(&mut hud), "a hidden document stays hidden");
+
+        // A style edit applies to the open documents.
+        let height = |hud: &mut Hud| hud.context.element_rect(HUD, "added").map(|[.., h]| h);
+        let style = |extra: &str| -> Result<()> {
+            let rcss = std::fs::read_to_string(build.content.join("ui/skirmish.rcss"))?;
+            Ok(std::fs::write(package.join("ui/skirmish.rcss"), rcss + extra)?)
+        };
+        style("#added { height: 77px; }")?;
+        reload(&mut hud);
+        assert_eq!(height(&mut hud), Some(77.0));
+        assert_eq!(value(&hud, "intel_open"), false);
+
+        // A removed font is unregistered, not left beside the others.
+        if let Some(font) = &font {
+            std::fs::remove_file(package.join("ui/fonts/mono.ttf"))?;
+            reload(&mut hud);
+            assert!(
+                !hud.context.add_font(font.clone())?.is_empty(),
+                "the hud dropped the font"
+            );
+        }
 
         // A module whose declaration RmlUi would refuse leaves the UI running.
         let bad = r#"{"models":[{"name":"hud","fields":{"ev":"int"}}]}"#;
@@ -637,6 +717,23 @@ mod tests {
         assert!(hud.module.is_some());
         assert!(hud.context.element_rect(HUD, "added").is_some());
         assert_eq!(value(&hud, "clock"), "00:02");
+        assert_eq!(value(&hud, "intel_open"), false);
+        // With the rejected module still on disk, a style edit applies.
+        style("#added { height: 55px; }")?;
+        reload(&mut hud);
+        assert!(hud.module.is_some());
+        assert_eq!(height(&mut hud), Some(55.0));
+
+        // A changed module starts again and resets the models.
+        std::fs::write(package.join("ui/module.wasm"), {
+            let mut bytes = std::fs::read(build.output())?;
+            // An unknown custom section: the same module, other bytes.
+            bytes.extend_from_slice(&[0, 4, 1, b'x', 0, 0]);
+            bytes
+        })?;
+        reload(&mut hud);
+        assert_eq!(value(&hud, "intel_open"), true);
+        assert!(!hidden(&mut hud));
 
         std::fs::remove_dir_all(&package)?;
         Ok(())

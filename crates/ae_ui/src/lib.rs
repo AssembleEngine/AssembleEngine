@@ -209,6 +209,20 @@ impl Context {
         unsafe { &mut *self.inbox.as_ptr() }.pending.clear();
     }
 
+    /// Load the open documents again from the package, with fresh style
+    /// sheets, templates and images, each in its place and shown or hidden
+    /// as before. The data models and their values stay; focus does not.
+    /// If a document cannot be read, the open documents stay as they were.
+    /// RmlUi loads malformed markup or styles as far as it can, with
+    /// warnings, so only a missing or unreadable document fails.
+    pub fn reload(&mut self) -> Result<()> {
+        ensure!(
+            unsafe { ae_ui_reload(self.native) },
+            "a document failed to load; the open documents stay"
+        );
+        Ok(())
+    }
+
     /// Create the declared data models. Call before opening documents.
     pub fn declare(&mut self, declaration: &Declaration) -> Result<()> {
         ensure!(self.models.is_empty(), "UI data models are already declared");
@@ -391,6 +405,15 @@ impl Context {
         Ok(())
     }
 
+    /// Forget every package font: text shapes from the system fonts alone
+    /// until [`Self::add_font`] registers others. Starts a fresh glyph cache.
+    pub fn clear_fonts(&mut self) -> Result<()> {
+        let state = unsafe { &mut *self.state.as_ptr() };
+        state.text = TextSystem::new(true);
+        state.fonts.clear();
+        self.reset_atlas()
+    }
+
     /// Register a package font (TrueType, OpenType or a collection) so
     /// documents can name its families. Returns them. Registering the same
     /// bytes again does nothing and returns no families.
@@ -491,6 +514,7 @@ unsafe extern "C" {
     fn ae_ui_model_event(ui: NonNull<c_void>, model: u32, name: *const c_char, event: u32) -> bool;
     fn ae_ui_model_dirty(ui: NonNull<c_void>, model: u32, field: *const c_char);
     fn ae_ui_reset(ui: NonNull<c_void>);
+    fn ae_ui_reload(ui: NonNull<c_void>) -> bool;
     fn ae_ui_document(ui: NonNull<c_void>, op: i32, path: *const u8, len: usize) -> bool;
     fn ae_ui_render(ui: NonNull<c_void>, width: i32, height: i32) -> bool;
     fn ae_ui_pointer(ui: NonNull<c_void>, x: i32, y: i32, modifiers: i32) -> bool;
@@ -629,9 +653,23 @@ fn add_texture(state: &mut State, image: Result<Image>) -> u64 {
         }
         Err(error) => {
             eprintln!("UI image: {}", format!("{error:#}").escape_debug());
-            0
+            missing_texture(state)
         }
     }
+}
+
+/// A handle with no image: draws with it are skipped. RmlUi keeps a failed
+/// load (handle 0) failed until shutdown, but forgets a handle when the
+/// package reloads, so the file is read again then.
+fn missing_texture(state: &mut State) -> u64 {
+    state.next_texture += 1;
+    state.next_texture - 1
+}
+
+/// An image the bridge could not read through the file interface.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn ae_ui_texture_missing(state: *mut c_void) -> u64 {
+    missing_texture(unsafe { &mut *state.cast::<State>() })
 }
 
 fn decode_image(bytes: &[u8]) -> Result<Image> {
@@ -653,7 +691,8 @@ fn decode_image(bytes: &[u8]) -> Result<Image> {
 }
 
 /// Decode a package image (PNG or JPEG) RmlUi read through the file
-/// interface. Writes its size; returns its texture handle, or 0.
+/// interface. Writes its size; returns its texture handle, which has no
+/// image if decoding failed.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ae_ui_texture_load(
     state: *mut c_void,

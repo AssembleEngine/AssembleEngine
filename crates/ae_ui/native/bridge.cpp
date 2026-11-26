@@ -37,6 +37,7 @@ struct UiScalar {
 extern "C" {
 void ae_ui_triangles(void*, const UiVertex*, size_t, const int*, uint64_t, int, int);
 uint64_t ae_ui_texture_load(void*, const uint8_t*, size_t, int*, int*);
+uint64_t ae_ui_texture_missing(void*);
 uint64_t ae_ui_texture_generate(void*, const uint8_t*, size_t, int, int);
 void ae_ui_texture_release(void*, uint64_t);
 void ae_ui_font_metrics(void*, const char*, int, int, bool, float*);
@@ -79,17 +80,20 @@ public:
     }
 
     // Package images go through the file interface, so the same path and
-    // size rules apply as to documents; Rust decodes them.
+    // size rules apply as to documents; Rust decodes them. A failed load
+    // returns a handle nothing draws: RmlUi never retries a 0, but it
+    // forgets a handle on ReleaseTextures, so a reload reads the file again.
     Rml::TextureHandle LoadTexture(Rml::Vector2i& dimensions, const Rml::String& source) override {
+        dimensions = {0, 0};
         auto* files = Rml::GetFileInterface();
         const Rml::FileHandle file = files->Open(source);
         if (!file)
-            return 0;
+            return Rml::TextureHandle(ae_ui_texture_missing(state));
         std::vector<uint8_t> bytes(files->Length(file));
         const size_t read = files->Read(bytes.data(), bytes.size(), file);
         files->Close(file);
         if (read != bytes.size())
-            return 0;
+            return Rml::TextureHandle(ae_ui_texture_missing(state));
         int width = 0, height = 0;
         const uint64_t handle = ae_ui_texture_load(state, bytes.data(), bytes.size(), &width, &height);
         dimensions = {width, height};
@@ -465,6 +469,52 @@ void ae_ui_reset(Ui* ui) noexcept {
     // File textures stay cached by path until released, so an edited image
     // would keep its old pixels; no document is open to use them.
     Rml::ReleaseTextures();
+}
+
+// Load every open document again from fresh style sheets and templates,
+// each shown or hidden as before and stacked as before (a click pulls a
+// document to the front). The data models stay, so the new documents bind
+// the current values. If one fails to load, the new ones are closed and
+// the open documents stay.
+bool ae_ui_reload(Ui* ui) noexcept {
+    // The context's documents, back to front; LoadDocument appends.
+    std::vector<Rml::String> order;
+    for (int i = 0; i < ui->context->GetNumDocuments(); ++i)
+        for (const auto& [path, document] : ui->documents)
+            if (document == ui->context->GetDocument(i))
+                order.push_back(path);
+    Rml::Factory::ClearStyleSheetCache();
+    Rml::Factory::ClearTemplateCache();
+    std::vector<Rml::ElementDocument*> fresh;
+    for (const auto& path : order) {
+        auto* document = ui->context->LoadDocument(path);
+        if (!document) {
+            for (auto* loaded : fresh)
+                loaded->Close();
+            ui->context->Update();
+            return false;
+        }
+        fresh.push_back(document);
+    }
+    if (auto* focus = ui->context->GetFocusElement())
+        focus->Blur();
+    for (size_t i = 0; i < order.size(); ++i) {
+        auto& open = ui->documents.at(order[i]);
+        // Show and Hide set the local property at once; IsVisible follows
+        // only at the next update.
+        const auto* shown = open->GetLocalProperty(Rml::PropertyId::Visibility);
+        const bool visible = shown && shown->Get<int>() == int(Rml::Style::Visibility::Visible);
+        open->Close();
+        open = fresh[i];
+        // Without focus, Show leaves the stacking alone.
+        if (visible)
+            open->Show(Rml::ModalFlag::None, Rml::FocusFlag::None);
+    }
+    ui->context->Update();
+    // File textures stay cached by path until released, so an edited image
+    // would keep its old pixels.
+    Rml::ReleaseTextures();
+    return true;
 }
 
 // 0 open, 1 close, 2 show, 3 hide.

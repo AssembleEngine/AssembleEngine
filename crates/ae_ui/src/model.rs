@@ -269,6 +269,17 @@ impl Node {
     }
 
     /// A value written by a two-way binding, converted to the declared type.
+    /// A scalar's value for comparison; `None` for a list or struct.
+    fn scalar(&self) -> Option<(u8, i64, u64, String)> {
+        match &self.value {
+            Data::Bool(b) => Some((1, (*b).into(), 0, String::new())),
+            Data::Int(i) => Some((2, *i, 0, String::new())),
+            Data::Float(f) => Some((3, 0, f.to_bits(), String::new())),
+            Data::Text(t) => Some((4, 0, 0, t.clone())),
+            Data::List(_) | Data::Struct(_) => None,
+        }
+    }
+
     fn assign(&mut self, value: &Scalar) -> bool {
         let text = || value.text().map(str::trim);
         self.value = match (&self.value, value.tag) {
@@ -368,8 +379,14 @@ unsafe extern "C" fn ae_ui_node_get(node: *mut c_void, out: *mut Scalar) -> bool
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ae_ui_node_set(inbox: *mut c_void, node: *mut c_void, value: *const Scalar) -> bool {
     let node = unsafe { &mut *node.cast::<Node>() };
+    let before = node.scalar();
     if !node.assign(unsafe { &*value }) {
         return false;
+    }
+    // A control writes its value back when it binds, as when a document
+    // opens or reloads: only a real change reaches the module.
+    if node.scalar() == before {
+        return true;
     }
     let inbox = unsafe { &mut *inbox.cast::<Inbox>() };
     let change = (node.model, node.root);

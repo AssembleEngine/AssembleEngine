@@ -320,6 +320,122 @@ fn images_and_rounded_clips_reach_the_frame() -> Result<()> {
     Ok(())
 }
 
+const RELOAD_STYLE: &str = r#"
+    body { display: block; width: 100%; height: 100%; margin: 0; pointer-events: none; }
+    div, img { display: block; position: absolute; pointer-events: auto; }
+    .pick { left: 10px; top: 10px; width: 40px; height: 20px; }
+    #h { left: 100px; top: 10px; width: 40px; height: 20px; }
+    #flag { left: 10px; top: 60px; width: 30px; height: 10px; }
+    input { left: 60px; top: 60px; width: 10px; height: 10px; pointer-events: auto; }
+    img { left: 100px; top: 60px; }
+"#;
+
+/// A document with one pick target bound to `pick(name, 0)`.
+fn reload_document(id: &str, extra: &str) -> Vec<u8> {
+    format!(
+        r#"<rml><head><link type="text/rcss" href="reload.rcss"/></head>
+        <body data-model="hud"><div id="{id}" class="pick" data-event-click="pick('{id}', 0)"/>{extra}</body></rml>"#
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_reload_keeps_values_order_and_visibility() -> Result<()> {
+    let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let files: Arc<Mutex<BTreeMap<&str, Vec<u8>>>> = Arc::new(Mutex::new(
+        [
+            ("ui/reload.rcss", RELOAD_STYLE.as_bytes().to_vec()),
+            // Opened first, so below the others; a reload in path order
+            // would put it on top.
+            (
+                "ui/z.rml",
+                reload_document(
+                    "z",
+                    r#"<div id="flag" data-if="armed"/><input id="armed" type="checkbox" data-checked="armed"/>
+                    <img id="late" src="images/late.png"/>"#,
+                ),
+            ),
+            ("ui/a.rml", reload_document("a", "")),
+            ("ui/h.rml", reload_document("h", "")),
+        ]
+        .into(),
+    ));
+    let served = Arc::clone(&files);
+    let mut ui = Context::new(Box::new(move |path| {
+        served
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("missing"))
+    }))?;
+    ui.declare(&declaration())?;
+    for document in ["ui/z.rml", "ui/a.rml", "ui/h.rml"] {
+        ui.apply(&Command::open(document))?;
+    }
+    ui.apply(&Command::hide("ui/h.rml"))?;
+    ui.set("hud", "armed", &json!(true))?;
+    ui.set("hud", "title", &json!("kept"))?;
+    assert!(ui.render([200, 100])?.images.is_empty(), "the image is missing");
+
+    // The document on top takes a click; a hidden one does not.
+    let picked = |ui: &mut Context, at: [i32; 2]| -> Option<String> {
+        ui.click(at, Button::Left);
+        ui.take_events().into_iter().find_map(|event| match event {
+            Event::Ui { document, .. } => Some(document),
+            _ => None,
+        })
+    };
+    assert_eq!(picked(&mut ui, [20, 20]).as_deref(), Some("ui/a.rml"));
+    assert_eq!(picked(&mut ui, [110, 20]), None);
+    let flag = |ui: &mut Context| ui.element_rect("ui/z.rml", "flag").map(|[_, _, w, _]| w);
+    assert_eq!(flag(&mut ui), Some(30.0));
+
+    // Edit the style and add the missing image, then reload.
+    files.lock().unwrap().insert(
+        "ui/reload.rcss",
+        RELOAD_STYLE.replace("width: 30px", "width: 50px").into_bytes(),
+    );
+    files
+        .lock()
+        .unwrap()
+        .insert("ui/images/late.png", png(2, 2, |_, _| [255; 4]));
+    ui.reload()?;
+    let frame = ui.render([200, 100])?;
+    assert_eq!(ui.take_events(), [], "binding the new documents raises nothing");
+    assert_eq!(flag(&mut ui), Some(50.0), "the new style, and armed still true");
+    assert_eq!(ui.get("hud", "title"), Some(json!("kept")));
+    assert_eq!(frame.images.len(), 1, "a missing image is read again");
+    assert_eq!(picked(&mut ui, [20, 20]).as_deref(), Some("ui/a.rml"));
+    assert_eq!(picked(&mut ui, [110, 20]), None, "still hidden");
+    ui.apply(&Command::show("ui/h.rml"))?;
+    assert_eq!(picked(&mut ui, [110, 20]).as_deref(), Some("ui/h.rml"));
+
+    // The checkbox shows the kept value: a click unchecks it, and pulls
+    // its document to the front.
+    let [x, y, w, h] = ui.element_rect("ui/z.rml", "armed").expect("checkbox");
+    ensure!(ui.click([(x + w / 2.0) as i32, (y + h / 2.0) as i32], Button::Left));
+    assert_eq!(ui.get("hud", "armed"), Some(json!(false)));
+    ui.take_events();
+    assert_eq!(picked(&mut ui, [20, 20]).as_deref(), Some("ui/z.rml"));
+
+    // A document that cannot be read keeps every open document.
+    let a = files.lock().unwrap().remove("ui/a.rml").unwrap();
+    assert!(ui.reload().is_err());
+    ui.render([200, 100])?;
+    assert_eq!(picked(&mut ui, [20, 20]).as_deref(), Some("ui/z.rml"));
+    assert_eq!(picked(&mut ui, [110, 20]).as_deref(), Some("ui/h.rml"));
+
+    // A reload keeps the stacking as it is now, not the opening order.
+    files.lock().unwrap().insert("ui/a.rml", a);
+    ui.reload()?;
+    ui.render([200, 100])?;
+    assert_eq!(picked(&mut ui, [20, 20]).as_deref(), Some("ui/z.rml"));
+    assert_eq!(picked(&mut ui, [110, 20]).as_deref(), Some("ui/h.rml"));
+    assert_eq!(ui.get("hud", "armed"), Some(json!(false)));
+    Ok(())
+}
+
 /// DejaVu Sans Mono under a family no system has: same-length names keep
 /// every offset in the font valid.
 fn renamed_mono() -> Option<Vec<u8>> {
@@ -370,5 +486,11 @@ fn a_package_font_is_used_by_its_family_name() -> Result<()> {
     // Eight monospace cells of 0.6 em at 20 px.
     assert!((mono - 96.0).abs() < 4.0, "monospace width {mono}");
     assert!(mono > fallback * 1.5, "monospace {mono} against fallback {fallback}");
+
+    // Clearing the package fonts drops the face, and it registers again.
+    ui.clear_fonts()?;
+    assert_eq!(width(&mut ui)?, fallback);
+    assert_eq!(ui.add_font(renamed_mono().unwrap())?, ["ZqPkgMonoForTest"]);
+    assert_eq!(width(&mut ui)?, mono);
     Ok(())
 }
