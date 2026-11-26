@@ -4,8 +4,9 @@
 
 mod build;
 
+use crate::input::{self, Router};
 use crate::sim::UiView;
-use ae_render::window::Click;
+use ae_render::window::{Click, WindowEvents};
 use ae_ui::module::{MAX_MODULE_BYTES, Module, Sandbox};
 use ae_ui::{Button, Command, Context, Event, Feed, MAX_FILE_BYTES};
 use ae_ui_sdk::Action;
@@ -254,31 +255,20 @@ impl Hud {
         }
     }
 
-    /// Hover and completed clicks. A click an element takes is removed from
-    /// `clicks`, so the world never sees it.
-    pub fn input(&mut self, cursor: Option<(f32, f32)>, clicks: &mut [Option<Click>]) {
+    /// Route this batch's input through the UI first; `events` keeps the
+    /// world's share.
+    pub fn input(&mut self, router: &mut Router, events: &mut WindowEvents) {
         if self.extent.contains(&0) {
+            router.route(events, &mut ());
             return;
         }
-        let [width, height] = self.extent;
-        let pixel = |(x, y): (f32, f32)| [(x * width as f32) as i32, (y * height as f32) as i32];
-        let cursor = cursor.map(pixel);
-        let mut hover = self.context.pointer(cursor);
-        for entry in clicks {
-            let Some(click) = *entry else { continue };
-            let button = match click.button {
-                Click::LEFT => Button::Left,
-                Click::RIGHT => Button::Right,
-                2 => Button::Middle,
-                _ => continue,
-            };
-            if self.context.click(pixel((click.x, click.y)), button) {
-                *entry = None;
-                self.dirty = true;
-            }
-        }
-        hover |= self.context.pointer(cursor);
-        self.dirty |= hover;
+        let mut panels = Panels {
+            context: &mut self.context,
+            extent: self.extent,
+            dirty: false,
+        };
+        router.route(events, &mut panels);
+        self.dirty |= panels.dirty;
         self.pump();
         if self.dirty {
             self.redraw();
@@ -334,9 +324,65 @@ fn report(message: &str, error: &anyhow::Error) {
     eprintln!("{message}: {}", format!("{error:#}").escape_debug());
 }
 
+/// The game UI's side of the input router: window fractions to drawable
+/// pixels, SDL buttons to RmlUi's, and a redraw after anything that may
+/// change a style.
+struct Panels<'a> {
+    context: &'a mut Context,
+    extent: [u32; 2],
+    dirty: bool,
+}
+
+impl input::Panels for Panels<'_> {
+    fn pointer(&mut self, at: Option<(f32, f32)>, mods: u8) {
+        let [width, height] = self.extent;
+        let at = at.map(|(x, y)| [(x * width as f32) as i32, (y * height as f32) as i32]);
+        self.dirty |= self.context.pointer(at, mods);
+    }
+
+    fn button(&mut self, button: u8, down: bool, mods: u8) -> bool {
+        let button = match button {
+            Click::LEFT => Button::Left,
+            Click::RIGHT => Button::Right,
+            Click::MIDDLE => Button::Middle,
+            _ => return false,
+        };
+        let taken = self.context.button(button, down, mods);
+        // Presses and releases move :active and focus.
+        self.dirty |= taken || !down;
+        taken
+    }
+
+    fn wheel(&mut self, dx: f32, dy: f32, mods: u8) -> bool {
+        let taken = self.context.wheel([dx, dy], mods);
+        self.dirty |= taken;
+        taken
+    }
+
+    fn key(&mut self, key: u8, down: bool, mods: u8) {
+        self.context.key(key, down, mods);
+        self.dirty |= self.context.typing();
+    }
+
+    fn text(&mut self, text: &str) {
+        self.context.text(text);
+        self.dirty = true;
+    }
+
+    fn typing(&self) -> bool {
+        self.context.typing()
+    }
+
+    fn blur(&mut self) {
+        self.dirty |= self.context.typing();
+        self.context.blur();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ae_render::window::Input;
     use ae_ui::Value;
     use ae_view::{RowState, ViewTable};
 
@@ -375,6 +421,35 @@ mod tests {
         assert!(!click_at(&mut hud, [400.0, 400.0]));
         let [x, y, ..] = hud.context.element_rect(HUD, "hud").context("HUD panel")?;
         assert!(click_at(&mut hud, [x + 4.0, y + 4.0]));
+
+        // A wheel turn or a drag that starts on a panel background stays out
+        // of the world; over the map both reach it.
+        let (panel, map) = (fraction(&hud, [x + 4.0, y + 4.0]), fraction(&hud, [400.0, 400.0]));
+        let wheel = |(x, y)| Input::Wheel {
+            x,
+            y,
+            dx: 0.0,
+            dy: 1.0,
+            mods: 0,
+        };
+        let drag = |from: (f32, f32), to: (f32, f32)| {
+            vec![
+                press(Click::RIGHT, true, from),
+                Input::Motion {
+                    x: to.0,
+                    y: to.1,
+                    dx: 30.0,
+                    dy: 0.0,
+                    mods: 0,
+                },
+                press(Click::RIGHT, false, to),
+            ]
+        };
+        let mut router = Router::default();
+        let events = send(&mut hud, &mut router, [vec![wheel(panel)], drag(panel, map)].concat());
+        assert_eq!((events.wheel, events.drag, events.clicks), (0.0, (0.0, 0.0), [None; 4]));
+        let events = send(&mut hud, &mut router, [vec![wheel(map)], drag(map, panel)].concat());
+        assert_eq!((events.wheel, events.drag), (1.0, (30.0, 0.0)));
 
         click(&mut hud, INTEL, "tab-roster")?;
         assert_eq!(value(&hud, "tab"), "roster");
@@ -503,17 +578,36 @@ mod tests {
     }
 
     /// Returns true when the UI took the click.
-    fn click_at(hud: &mut Hud, [x, y]: [f32; 2]) -> bool {
-        let [width, height] = hud.extent;
-        let position = (x / width as f32, y / height as f32);
-        let mut clicks = [Some(Click {
-            button: Click::LEFT,
-            x: position.0,
-            y: position.1,
-            shift: false,
-            ctrl: false,
-        })];
-        hud.input(Some(position), &mut clicks);
-        clicks[0].is_none()
+    fn click_at(hud: &mut Hud, at: [f32; 2]) -> bool {
+        let at = fraction(hud, at);
+        let events = send(
+            hud,
+            &mut Router::default(),
+            vec![press(Click::LEFT, true, at), press(Click::LEFT, false, at)],
+        );
+        events.clicks[0].is_none()
+    }
+
+    fn send(hud: &mut Hud, router: &mut Router, inputs: Vec<Input>) -> WindowEvents {
+        let mut events = WindowEvents {
+            inputs,
+            ..WindowEvents::default()
+        };
+        hud.input(router, &mut events);
+        events
+    }
+
+    fn fraction(hud: &Hud, [x, y]: [f32; 2]) -> (f32, f32) {
+        (x / hud.extent[0] as f32, y / hud.extent[1] as f32)
+    }
+
+    fn press(button: u8, down: bool, (x, y): (f32, f32)) -> Input {
+        Input::Button {
+            button,
+            down,
+            x,
+            y,
+            mods: 0,
+        }
     }
 }

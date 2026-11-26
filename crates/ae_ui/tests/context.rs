@@ -16,6 +16,7 @@ const STYLE: &str = r#"
         width: 80px; height: 24px; pointer-events: auto; }
     input { position: absolute; left: 120px; top: 50px; width: 20px; height: 20px;
         pointer-events: auto; }
+    #name { left: 20px; top: 76px; width: 100px; }
 "#;
 
 const DOCUMENT: &str = r#"
@@ -27,6 +28,7 @@ Two</p>
         <p data-for="item : items">{{item.name}}</p>
         <button id="pick" data-event-click="pick('first', 2)">Pick</button>
         <input id="armed" type="checkbox" data-checked="armed"/>
+        <input id="name" type="text" data-value="name"/>
     </body></rml>"#;
 
 fn declaration() -> Declaration {
@@ -38,6 +40,7 @@ fn declaration() -> Declaration {
                 ("title", Type::String),
                 ("items", Type::list(item)),
                 ("armed", Type::Bool),
+                ("name", Type::String),
             ]
             .into_iter()
             .map(|(name, ty)| (name.into(), ty))
@@ -156,6 +159,46 @@ fn renders_bound_values_and_raises_markup_events() -> Result<()> {
             ]
         );
         assert_eq!(ui.get("hud", "armed"), Some(json!(true)));
+
+        // The wheel over a panel is the UI's; over the bare body it is not.
+        ui.pointer(Some([100, 20]), 0);
+        ensure!(ui.wheel([0.0, 1.0], 0));
+        ui.pointer(Some([150, 95]), 0);
+        assert!(!ui.wheel([0.0, 1.0], 0));
+
+        // A press on the button released off it is no click; a press on
+        // the body is not taken.
+        let [x, y, w, h] = ui.element_rect("ui/hud.rml", "pick").expect("button");
+        ui.pointer(Some([(x + w / 2.0) as i32, (y + h / 2.0) as i32]), 0);
+        ensure!(ui.button(Button::Left, true, 0));
+        ui.pointer(Some([150, 95]), 0);
+        assert!(!ui.button(Button::Left, false, 0));
+        assert!(!ui.button(Button::Left, true, 0));
+        ui.button(Button::Left, false, 0);
+        assert_eq!(ui.take_events(), []);
+
+        // A text field takes focus, then typing, until it is blurred.
+        assert!(!ui.typing());
+        let [x, y, w, h] = ui.element_rect("ui/hud.rml", "name").expect("text field");
+        ensure!(ui.click([(x + w / 2.0) as i32, (y + h / 2.0) as i32], Button::Left));
+        ensure!(ui.typing(), "the field has focus");
+        ui.text("Ab");
+        ui.key(69, true, 0); // Backspace
+        ui.key(69, false, 0);
+        ui.text("c");
+        ui.blur();
+        assert!(!ui.typing());
+        assert_eq!(ui.get("hud", "name"), Some(json!("Ac")));
+        let changed = ui.take_events();
+        assert_eq!(
+            changed.last(),
+            Some(&Event::Changed {
+                model: "hud".into(),
+                field: "name".into(),
+                value: json!("Ac"),
+            }),
+            "{changed:?}"
+        );
     }
     Ok(())
 }

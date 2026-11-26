@@ -1,0 +1,426 @@
+//! The input router: SDL's ordered input goes to the game UI first, and
+//! what the UI does not take becomes the world's clicks, drags, wheel and
+//! keys. A button belongs to whoever took its press until it is released, so
+//! a drag that starts on the world stays the world's over a panel, and a
+//! press on a panel never turns into a world click.
+
+use ae_render::window::{Click, Input, WindowEvents, mods, ui_keys};
+
+/// A press whose pointer travels less than this before release (window
+/// units, summed over both axes) is a click, not a drag.
+const CLICK_SLOP: f32 = 6.0;
+
+/// The UI side of routing. Positions are window fractions.
+pub trait Panels {
+    /// Move the pointer, or take it off the window with `None`.
+    fn pointer(&mut self, at: Option<(f32, f32)>, mods: u8);
+    /// Returns true when the UI took the press. Every release is sent.
+    fn button(&mut self, button: u8, down: bool, mods: u8) -> bool;
+    /// Returns true when the UI took the wheel steps.
+    fn wheel(&mut self, dx: f32, dy: f32, mods: u8) -> bool;
+    fn key(&mut self, key: u8, down: bool, mods: u8);
+    fn text(&mut self, text: &str);
+    /// A UI text field has focus and takes the keyboard.
+    fn typing(&self) -> bool;
+    fn blur(&mut self);
+}
+
+/// No game UI: everything goes to the world.
+impl Panels for () {
+    fn pointer(&mut self, _: Option<(f32, f32)>, _: u8) {}
+    fn button(&mut self, _: u8, _: bool, _: u8) -> bool {
+        false
+    }
+    fn wheel(&mut self, _: f32, _: f32, _: u8) -> bool {
+        false
+    }
+    fn key(&mut self, _: u8, _: bool, _: u8) {}
+    fn text(&mut self, _: &str) {}
+    fn typing(&self) -> bool {
+        false
+    }
+    fn blur(&mut self) {}
+}
+
+#[derive(Default)]
+pub struct Router {
+    /// How far the pointer travelled since each world-owned button went down.
+    world: [Option<f32>; 8],
+    /// Buttons whose press the UI took (bit per SDL button number).
+    ui: u8,
+}
+
+impl Router {
+    /// Route `events.inputs` and fill the world fields of `events`.
+    pub fn route(&mut self, events: &mut WindowEvents, ui: &mut dyn Panels) {
+        events.wheel = 0.0;
+        events.drag = (0.0, 0.0);
+        events.pressed = 0;
+        events.clicks = [None; 4];
+        for input in &events.inputs {
+            match *input {
+                Input::Motion { x, y, dx, dy, mods } => {
+                    ui.pointer(Some((x, y)), mods);
+                    if self.held(Click::RIGHT) || self.held(Click::MIDDLE) {
+                        events.drag.0 += dx;
+                        events.drag.1 += dy;
+                    }
+                    for travel in self.world.iter_mut().flatten() {
+                        *travel += dx.abs() + dy.abs();
+                    }
+                }
+                Input::Button {
+                    button,
+                    down: true,
+                    x,
+                    y,
+                    mods,
+                } => {
+                    ui.pointer(Some((x, y)), mods);
+                    let Some(slot) = self.world.get_mut(button as usize) else {
+                        continue;
+                    };
+                    if ui.button(button, true, mods) {
+                        self.ui |= 1 << button;
+                    } else {
+                        // A press on the world takes focus from a text field.
+                        ui.blur();
+                        *slot = Some(0.0);
+                    }
+                }
+                Input::Button {
+                    button,
+                    down: false,
+                    x,
+                    y,
+                    mods,
+                } => {
+                    ui.pointer(Some((x, y)), mods);
+                    ui.button(button, false, mods);
+                    self.ui &= !(1u8.checked_shl(button.into()).unwrap_or(0));
+                    let Some(travel) = self.world.get_mut(button as usize).and_then(Option::take) else {
+                        continue;
+                    };
+                    if travel < CLICK_SLOP
+                        && let Some(slot) = events.clicks.iter_mut().find(|c| c.is_none())
+                    {
+                        *slot = Some(Click {
+                            button,
+                            x,
+                            y,
+                            shift: mods & mods::SHIFT != 0,
+                            ctrl: mods & mods::CTRL != 0,
+                        });
+                    }
+                }
+                Input::Wheel { x, y, dx, dy, mods } => {
+                    ui.pointer(Some((x, y)), mods);
+                    if !ui.wheel(dx, dy, mods) {
+                        events.wheel += dy;
+                    }
+                }
+                Input::Key {
+                    key,
+                    toggle,
+                    down,
+                    repeat,
+                    mods,
+                } => {
+                    if ui.typing() {
+                        // Escape leaves the field instead of quitting.
+                        if key == ui_keys::ESCAPE {
+                            if down {
+                                ui.blur();
+                            }
+                        } else {
+                            ui.key(key, down, mods);
+                        }
+                        continue;
+                    }
+                    ui.key(key, down, mods);
+                    if down && !repeat {
+                        events.quit |= key == ui_keys::ESCAPE;
+                        events.pressed |= toggle;
+                    }
+                }
+                Input::Text(ref text) => {
+                    if ui.typing() {
+                        ui.text(text);
+                    }
+                }
+                Input::Left => ui.pointer(None, 0),
+                Input::FocusLost => {
+                    // The releases may never arrive: let go of everything.
+                    for button in 0..8u8 {
+                        if self.ui & (1 << button) != 0 || self.world[button as usize].is_some() {
+                            ui.button(button, false, 0);
+                        }
+                    }
+                    self.ui = 0;
+                    self.world = [None; 8];
+                    ui.pointer(None, 0);
+                }
+            }
+        }
+        events.typing = ui.typing();
+    }
+
+    fn held(&self, button: u8) -> bool {
+        self.world[button as usize].is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ae_render::window::keys;
+
+    /// A panel over the top-left quarter with a text field in its corner.
+    #[derive(Default)]
+    struct Fake {
+        at: Option<(f32, f32)>,
+        focused: bool,
+        calls: Vec<String>,
+    }
+
+    impl Fake {
+        fn over_panel(&self) -> bool {
+            self.at.is_some_and(|(x, y)| x < 0.5 && y < 0.5)
+        }
+    }
+
+    impl Panels for Fake {
+        fn pointer(&mut self, at: Option<(f32, f32)>, _: u8) {
+            self.at = at;
+        }
+        fn button(&mut self, button: u8, down: bool, _: u8) -> bool {
+            self.calls.push(format!("button {button} {down}"));
+            if down && self.at.is_some_and(|(x, y)| x < 0.1 && y < 0.1) {
+                self.focused = true;
+            }
+            down && self.over_panel()
+        }
+        fn wheel(&mut self, _: f32, dy: f32, _: u8) -> bool {
+            self.calls.push(format!("wheel {dy}"));
+            self.over_panel()
+        }
+        fn key(&mut self, key: u8, down: bool, _: u8) {
+            self.calls.push(format!("key {key} {down}"));
+        }
+        fn text(&mut self, text: &str) {
+            self.calls.push(format!("text {text}"));
+        }
+        fn typing(&self) -> bool {
+            self.focused
+        }
+        fn blur(&mut self) {
+            self.focused = false;
+        }
+    }
+
+    fn button(button: u8, down: bool, (x, y): (f32, f32)) -> Input {
+        Input::Button {
+            button,
+            down,
+            x,
+            y,
+            mods: 0,
+        }
+    }
+
+    fn motion((x, y): (f32, f32), dx: f32) -> Input {
+        Input::Motion {
+            x,
+            y,
+            dx,
+            dy: 0.0,
+            mods: 0,
+        }
+    }
+
+    fn key(key: u8, toggle: u32, down: bool) -> Input {
+        Input::Key {
+            key,
+            toggle,
+            down,
+            repeat: false,
+            mods: 0,
+        }
+    }
+
+    fn route(router: &mut Router, ui: &mut Fake, inputs: Vec<Input>) -> WindowEvents {
+        let mut events = WindowEvents {
+            inputs,
+            ..WindowEvents::default()
+        };
+        router.route(&mut events, ui);
+        events
+    }
+
+    const PANEL: (f32, f32) = (0.3, 0.3);
+    const WORLD: (f32, f32) = (0.8, 0.8);
+
+    #[test]
+    fn a_button_belongs_to_whoever_took_its_press() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        // Pressed on a panel, dragged and released over the world: the
+        // world sees neither the drag nor a click.
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![
+                button(Click::RIGHT, true, PANEL),
+                motion(WORLD, 40.0),
+                button(Click::RIGHT, false, WORLD),
+                button(Click::LEFT, true, PANEL),
+                button(Click::LEFT, false, PANEL),
+            ],
+        );
+        assert_eq!(events.drag, (0.0, 0.0));
+        assert_eq!(events.clicks, [None; 4]);
+        assert_eq!(
+            ui.calls,
+            ["button 3 true", "button 3 false", "button 1 true", "button 1 false"]
+        );
+
+        // Pressed on the world, the drag stays the world's over a panel, and
+        // the release still reaches the UI so RmlUi lets go.
+        ui.calls.clear();
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![
+                button(Click::RIGHT, true, WORLD),
+                motion(PANEL, 25.0),
+                motion(WORLD, 5.0),
+                button(Click::RIGHT, false, WORLD),
+                button(Click::LEFT, true, WORLD),
+                motion((0.801, 0.8), 1.0),
+                button(Click::LEFT, false, (0.801, 0.8)),
+            ],
+        );
+        assert_eq!(events.drag, (30.0, 0.0));
+        assert_eq!(
+            ui.calls,
+            ["button 3 true", "button 3 false", "button 1 true", "button 1 false"]
+        );
+        // The right press travelled too far for a click, though it was
+        // released where it started; the left one is a click.
+        let clicks: Vec<_> = events.clicks.iter().flatten().collect();
+        assert_eq!(clicks.len(), 1);
+        assert_eq!((clicks[0].button, clicks[0].x), (Click::LEFT, 0.801));
+    }
+
+    #[test]
+    fn a_press_is_judged_at_its_own_position_after_earlier_motion() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        // The last motion left the pointer over the world, but the press is
+        // on the panel: the UI takes it.
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![
+                motion(WORLD, 0.0),
+                button(Click::LEFT, true, PANEL),
+                button(Click::LEFT, false, PANEL),
+                motion(WORLD, 0.0),
+            ],
+        );
+        assert_eq!(events.clicks, [None; 4]);
+        assert_eq!(ui.at, Some(WORLD));
+    }
+
+    #[test]
+    fn a_wheel_turn_over_a_panel_never_reaches_the_world() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        let wheel = |(x, y): (f32, f32), dy| Input::Wheel {
+            x,
+            y,
+            dx: 0.0,
+            dy,
+            mods: 0,
+        };
+        let events = route(&mut router, &mut ui, vec![wheel(PANEL, 3.0), wheel(WORLD, -1.0)]);
+        assert_eq!(events.wheel, -1.0);
+        assert_eq!(ui.calls, ["wheel 3", "wheel -1"]);
+    }
+
+    #[test]
+    fn a_focused_text_field_takes_the_keyboard_until_escape_or_a_world_press() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        // Without focus, keys toggle and Escape quits; text is ignored.
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![key(31, keys::T, true), Input::Text("t".into())],
+        );
+        assert_eq!(events.pressed, keys::T);
+        assert!(!events.typing);
+        assert_eq!(ui.calls, ["key 31 true"]);
+
+        // A press on the field focuses it: keys and text go to the UI only.
+        ui.calls.clear();
+        let field = (0.05, 0.05);
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![
+                button(Click::LEFT, true, field),
+                button(Click::LEFT, false, field),
+                key(31, keys::T, true),
+                Input::Text("t".into()),
+                key(31, keys::T, false),
+            ],
+        );
+        assert_eq!(events.pressed, 0);
+        assert!(events.typing);
+        assert_eq!(
+            ui.calls,
+            [
+                "button 1 true",
+                "button 1 false",
+                "key 31 true",
+                "text t",
+                "key 31 false"
+            ]
+        );
+
+        // Escape leaves the field and does not quit.
+        let events = route(&mut router, &mut ui, vec![key(ui_keys::ESCAPE, 0, true)]);
+        assert!(!events.quit && !events.typing);
+        let events = route(&mut router, &mut ui, vec![key(ui_keys::ESCAPE, 0, true)]);
+        assert!(events.quit);
+
+        // A press on the world takes focus from the field.
+        ui.focused = true;
+        let events = route(&mut router, &mut ui, vec![button(Click::LEFT, true, WORLD)]);
+        assert!(!events.typing);
+    }
+
+    #[test]
+    fn losing_focus_releases_held_buttons() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        route(
+            &mut router,
+            &mut ui,
+            vec![
+                button(Click::LEFT, true, PANEL),
+                button(Click::RIGHT, true, WORLD),
+                Input::FocusLost,
+            ],
+        );
+        assert_eq!(
+            ui.calls,
+            ["button 1 true", "button 3 true", "button 1 false", "button 3 false"]
+        );
+        assert_eq!(ui.at, None);
+        // The world's press is forgotten: no drag and no click afterwards.
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![motion(WORLD, 10.0), button(Click::RIGHT, false, WORLD)],
+        );
+        assert_eq!(events.drag, (0.0, 0.0));
+        assert_eq!(events.clicks, [None; 4]);
+    }
+}

@@ -354,6 +354,9 @@ void* ae_ui_create(void* state, void* inbox, void* files) noexcept {
     ui->context = Rml::CreateContext("main", {1, 1});
     if (!ui->context)
         return nullptr;
+    // The UI redraws on change, not every frame, so a smooth scroll would
+    // stop part way.
+    ui->context->SetDefaultScrollBehavior(Rml::ScrollBehavior::Instant, 1.0f);
     return ui.release();
 }
 
@@ -438,21 +441,67 @@ bool ae_ui_render(Ui* ui, int width, int height) noexcept {
 }
 
 // Returns true when the hover element changed, so styles may change.
-bool ae_ui_pointer(Ui* ui, int x, int y) noexcept {
+bool ae_ui_pointer(Ui* ui, int x, int y, int modifiers) noexcept {
     auto* before = ui->context->GetHoverElement();
     if (x < 0 || y < 0)
         ui->context->ProcessMouseLeave();
     else
-        ui->context->ProcessMouseMove(x, y, 0);
+        ui->context->ProcessMouseMove(x, y, modifiers);
     return before != ui->context->GetHoverElement();
 }
 
-// A completed click. Returns true when an element under the pointer took it.
-bool ae_ui_click(Ui* ui, int x, int y, int button, int modifiers) noexcept {
-    ui->context->ProcessMouseMove(x, y, modifiers);
-    const bool free = ui->context->ProcessMouseButtonDown(button, modifiers);
+// A button press or release at the pointer. A press returns true when an
+// element under the pointer took it (RmlUi's own interaction test: a hovered
+// element other than the root, so `pointer-events: none` passes through).
+bool ae_ui_button(Ui* ui, int button, bool down, int modifiers) noexcept {
+    if (down)
+        return !ui->context->ProcessMouseButtonDown(button, modifiers);
     ui->context->ProcessMouseButtonUp(button, modifiers);
-    return !free;
+    return false;
+}
+
+// Wheel steps at the pointer, in RmlUi's direction (positive y scrolls
+// down). Returns true when the pointer is over an element, which takes it.
+bool ae_ui_wheel(Ui* ui, float dx, float dy, int modifiers) noexcept {
+    const bool over = ui->context->IsMouseInteracting();
+    ui->context->ProcessMouseWheel(Rml::Vector2f(dx, dy), modifiers);
+    return over;
+}
+
+// Whether the focused element takes typing: a text field or text area.
+bool ae_ui_text_focus(Ui* ui) noexcept {
+    auto* focus = ui->context->GetFocusElement();
+    if (!focus)
+        return false;
+    const auto& tag = focus->GetTagName();
+    if (tag == "textarea")
+        return true;
+    if (tag != "input")
+        return false;
+    const auto type = focus->GetAttribute<Rml::String>("type", "text");
+    return type == "text" || type == "password";
+}
+
+// A key press or release, to the focused element (or the root). Enter also
+// types a newline, as in RmlUi's SDL backend.
+void ae_ui_key(Ui* ui, int key, bool down, int modifiers) noexcept {
+    const auto id = Rml::Input::KeyIdentifier(key);
+    if (!down) {
+        ui->context->ProcessKeyUp(id, modifiers);
+        return;
+    }
+    ui->context->ProcessKeyDown(id, modifiers);
+    if (id == Rml::Input::KI_RETURN || id == Rml::Input::KI_NUMPADENTER)
+        ui->context->ProcessTextInput('\n');
+}
+
+void ae_ui_text(Ui* ui, const char* text, size_t len) noexcept {
+    ui->context->ProcessTextInput(Rml::String(text, len));
+}
+
+void ae_ui_blur(Ui* ui) noexcept {
+    if (auto* focus = ui->context->GetFocusElement())
+        focus->Blur();
 }
 
 // The border box of an element in an open document, in window pixels.

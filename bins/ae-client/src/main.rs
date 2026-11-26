@@ -130,6 +130,7 @@
 mod bench;
 mod ground;
 mod hud;
+mod input;
 mod models;
 mod poser;
 mod sim;
@@ -147,7 +148,7 @@ use ae_render::terrain::renderer::{FrameStats, TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
 use ae_render::units::{UnitFeed, UnitsSetup};
-use ae_render::window::{SdlWindow, keys};
+use ae_render::window::{HeldKeys, SdlWindow, keys};
 use ae_services::nav::{GroundFeed, Map};
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
@@ -1098,7 +1099,12 @@ fn steer(
     sim_speed: &sim::SimSpeed,
     water_volume: bool,
 ) {
-    let held = window.held();
+    // A focused UI text field takes the movement keys too.
+    let held = if events.typing {
+        HeldKeys::default()
+    } else {
+        window.held()
+    };
     view.underwater_camera = water_volume && source.info.water_level.is_some();
     let camera = &mut view.camera;
     let speed = camera.distance * if held.fast { 2.5 } else { 0.9 } * dt;
@@ -1631,16 +1637,18 @@ fn run(o: Options) -> Result<ExitCode> {
     // SDL's HDR properties arrive with the compositor's surface description
     // after the event: read them until the SDR white level is there.
     let mut hdr_settle: Option<Instant> = None;
+    let mut router = input::Router::default();
     loop {
         let mut events = window.pump();
+        // The game UI takes its share of the input first; `events` keeps the world's.
         if let (Some(hud), Some(feed)) = (&mut hud, &ui_view) {
-            let extent: [u32; 2] = window.pixel_size().into();
             let view = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            hud.update(extent, view);
-            if !extent.contains(&0) {
-                hud.input(window.cursor(), &mut events.clicks);
-            }
+            hud.update(window.pixel_size().into(), view);
+            hud.input(&mut router, &mut events);
+        } else {
+            router.route(&mut events, &mut ());
         }
+        window.set_text_input(events.typing);
         if let Some(zoom) = text_zoom.as_ref().filter(|_| events.wheel != 0.0) {
             zoom.scroll(events.wheel);
         }

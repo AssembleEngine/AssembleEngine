@@ -255,16 +255,53 @@ impl Context {
             .collect()
     }
 
-    /// Update the window-space hover target. Returns true if its style may change.
-    pub fn pointer(&mut self, position: Option<[i32; 2]>) -> bool {
+    /// Move the pointer to `position` in window pixels, or off the window
+    /// with `None`. Returns true if the hovered element changed, so its
+    /// style may have.
+    pub fn pointer(&mut self, position: Option<[i32; 2]>, mods: u8) -> bool {
         let [x, y] = position.unwrap_or([-1, -1]);
-        unsafe { ae_ui_pointer(self.native, x, y) }
+        unsafe { ae_ui_pointer(self.native, x, y, mods.into()) }
     }
 
-    /// Send a completed click. Returns true when an element took it, so
-    /// the world must not see it.
-    pub fn click(&mut self, [x, y]: [i32; 2], button: Button) -> bool {
-        unsafe { ae_ui_click(self.native, x, y, button as i32, 0) }
+    /// Press or release a button where the pointer is. A press returns true
+    /// when an element under the pointer took it, so the world must not see
+    /// it. Send every release, also of a press the world took.
+    pub fn button(&mut self, button: Button, down: bool, mods: u8) -> bool {
+        unsafe { ae_ui_button(self.native, button as i32, down, mods.into()) }
+    }
+
+    /// Wheel steps where the pointer is, positive `y` away from the user as
+    /// SDL reports them. Returns true when an element under the pointer took them.
+    pub fn wheel(&mut self, [x, y]: [f32; 2], mods: u8) -> bool {
+        unsafe { ae_ui_wheel(self.native, x, -y, mods.into()) }
+    }
+
+    /// Press or release a key, numbered as RmlUi's `KeyIdentifier`.
+    pub fn key(&mut self, key: u8, down: bool, mods: u8) {
+        unsafe { ae_ui_key(self.native, key.into(), down, mods.into()) }
+    }
+
+    /// Type text into the focused element.
+    pub fn text(&mut self, text: &str) {
+        unsafe { ae_ui_text(self.native, text.as_ptr(), text.len()) }
+    }
+
+    /// A text field or text area has focus and takes the keyboard.
+    pub fn typing(&self) -> bool {
+        unsafe { ae_ui_text_focus(self.native) }
+    }
+
+    /// Take focus from the focused element.
+    pub fn blur(&mut self) {
+        unsafe { ae_ui_blur(self.native) }
+    }
+
+    /// Move, press and release: a whole click. Returns true when an element took it.
+    pub fn click(&mut self, position: [i32; 2], button: Button) -> bool {
+        self.pointer(Some(position), 0);
+        let taken = self.button(button, true, 0);
+        self.button(button, false, 0);
+        taken
     }
 
     /// The border box `[x, y, width, height]` of an element by its `id`.
@@ -368,8 +405,13 @@ unsafe extern "C" {
     fn ae_ui_reset(ui: NonNull<c_void>);
     fn ae_ui_document(ui: NonNull<c_void>, op: i32, path: *const u8, len: usize) -> bool;
     fn ae_ui_render(ui: NonNull<c_void>, width: i32, height: i32) -> bool;
-    fn ae_ui_pointer(ui: NonNull<c_void>, x: i32, y: i32) -> bool;
-    fn ae_ui_click(ui: NonNull<c_void>, x: i32, y: i32, button: i32, modifiers: i32) -> bool;
+    fn ae_ui_pointer(ui: NonNull<c_void>, x: i32, y: i32, modifiers: i32) -> bool;
+    fn ae_ui_button(ui: NonNull<c_void>, button: i32, down: bool, modifiers: i32) -> bool;
+    fn ae_ui_wheel(ui: NonNull<c_void>, dx: f32, dy: f32, modifiers: i32) -> bool;
+    fn ae_ui_key(ui: NonNull<c_void>, key: i32, down: bool, modifiers: i32);
+    fn ae_ui_text(ui: NonNull<c_void>, text: *const u8, len: usize);
+    fn ae_ui_text_focus(ui: NonNull<c_void>) -> bool;
+    fn ae_ui_blur(ui: NonNull<c_void>);
     fn ae_ui_element_rect(ui: NonNull<c_void>, path: *const u8, len: usize, id: *const c_char, out: *mut f32) -> bool;
     fn ae_ui_invalidate_fonts();
     fn ae_ui_destroy(ui: NonNull<c_void>);
