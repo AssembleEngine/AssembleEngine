@@ -468,20 +468,24 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
 - **Skirmish.** `ui/hud.rml`, `ui/intel.rml` and `ui/skirmish.rcss` in its content directory, and
   the `ae-skirmish-ui` crate. The intelligence panel is shown and hidden instead of reloaded; the
   roster is a `data-for` list, eight contacts a page.
+- **Redraw.** The UI renders again only when a command changed a value or a document, on hover
+  changes, on a click an element took, and on resize.
 - **Input, partly slice 3.** A completed click goes to RmlUi first. `ProcessMouseButtonDown`
   reports whether an element took it; one that did, a panel background included, is removed
   before the world sees it.
 - **Reload, partly slice 5.** A change to the module or any file under `ui/` (or the archive)
   starts the module again and reopens its documents with RmlUi's style and template caches
-  cleared. A module that fails to compile or declare keeps the running UI. Model values are not
-  kept across a reload.
+  cleared. A module that fails to compile, start or pass declaration validation keeps the running
+  UI: all three happen before the context is reset. Model values are not kept across a reload.
 - **Atlas.** A full glyph atlas starts over once and lays out again, instead of failing every
   redraw until a document reload.
 
 Verified: `ae_ui` tests (module runtime limits, model validation, refused paths, rendered bindings,
-markup events and a two-way checkbox) and the client test that drives the Skirmish module through
-clicks on its documents. A 1280×720 offscreen capture from source and from a packed archive shows
-both panels with zero validation messages.
+markup events and a two-way checkbox); the client test that drives the Skirmish module through
+clicks on its documents, including a click where its hidden panel was, which reaches the world;
+and a reload test on a package directory, where an edited document reloads and a module declaring
+a reserved name leaves the UI running. A 1280×720 offscreen capture from source and from a packed
+archive shows both panels, each with zero validation messages.
 
 Not built yet: drags and wheel turns over a panel still reach the camera, and RmlUi sees no press,
 keyboard or text input (slice 3); images, clip masks and package fonts (slice 4); keeping model

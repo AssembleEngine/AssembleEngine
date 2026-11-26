@@ -371,7 +371,8 @@ exports `init()` and `update(view, events)`:
 
 The module reads only the selected observer's filtered view. Switching observers starts it
 again from `init()`. A click that lands on an element with `pointer-events: auto`, a panel
-background included, never reaches the world. The `ui/` namespace is excluded from the synced
+background included, never reaches the world. RmlUi's default is `auto`, so a document's `body`
+sets `pointer-events: none` unless it means to cover the whole screen. The `ui/` namespace is excluded from the synced
 content hash.
 
 Try the Skirmish HUD from the repository root.
