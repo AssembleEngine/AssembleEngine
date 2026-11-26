@@ -414,12 +414,16 @@ For a distributable game, pack the documents with the built module:
 
 The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 256 MiB of linear
 memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
-the client. Not built yet: images, clip masks, package fonts, and input events to the module
-beyond markup callbacks (see the [game UI design](docs/PLAN.md#game-ui-design)
-and the [game client interaction design](docs/PLAN.md#game-client-interaction-design)).
+the client. Not built yet: input events to the module beyond markup callbacks, keeping model
+values across a reload, and font effects, gradients and filters (see the
+[game UI design](docs/PLAN.md#game-ui-design) and the
+[game client interaction design](docs/PLAN.md#game-client-interaction-design)).
 The host imports supply observer views and bounded client-local message inboxes. The Vulkan pass
-composites solid geometry and the existing Parley, Fontique and Glyphux MSDF text after scene
-post-processing and before HDR encoding.
+composites solid geometry, package images (PNG or JPEG under `ui/`, up to 4096 pixels a side) and
+the existing Parley, Fontique and Glyphux MSDF text after scene post-processing and before HDR
+encoding. It draws through the global bindless set, and a stencil clip mask clips rounded and
+transformed `overflow: hidden` boxes. Fonts in `ui/fonts/` (`.ttf`, `.otf`, `.ttc`) are
+registered when the UI starts, so documents can name their families.
 
 To measure the MSDF renderer or check Vulkan readback, pass a regular outline font.
 

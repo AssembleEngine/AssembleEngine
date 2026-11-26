@@ -495,6 +495,32 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
   UI: all three happen before the context is reset. Model values are not kept across a reload.
 - **Atlas.** A full glyph atlas starts over once and lays out again, instead of failing every
   redraw until a document reload.
+- **Images, clip masks and fonts, slice 4 (2026-11-26).**
+  - The UI pass (`crates/ae_render/src/ui.rs`, `shaders/ui_common.glsl`) is on the global set:
+    each slot's vertices are one slotted storage buffer, and the MSDF atlas and every image are
+    sampled handles with one shared linear sampler, chosen per draw by an 80-byte push block. It
+    owns no descriptor set or pipeline layout, so `tests/bindless_only` passes again; it had
+    failed since the first RmlUi commit.
+  - `LoadTexture` reads a package image through the UI file interface (so the `ui/` path rule
+    and the 16 MiB cap apply) and the `image` crate decodes PNG or JPEG, at most 4096 pixels a
+    side, which every Vulkan 1.3 device supports. `GenerateTexture` takes RmlUi's own pixels.
+    Images keep straight alpha, upload as sRGB, and are premultiplied in linear light in the
+    shader. A frame lists the images its draws use; an image keeps its `Arc` while RmlUi holds the
+    texture, so it is uploaded once. When no frame slot draws one any more, its handle is retired
+    and the image destroyed once every slot has waited for its frames. A package reload releases
+    RmlUi's file textures, which it otherwise caches by path, so an edited image is read again.
+  - Clip masks are a stencil counter, as in RmlUi's GL3 backend: the bridge sends each triangle
+    list as paint (with the counter value to test, or none) or as a mask write (set, set inverse,
+    intersect). The UI pass has its own transient attachment, `ui.mask` (D24S8, else D32S8, else
+    D16S8, as the device supports), cleared each frame and sized to the target; a graph that
+    declares a resource of that name is refused. Rounded `overflow: hidden` boxes and transformed
+    clipping use it; plain rectangles still use the scissor.
+  - Package fonts: every `ui/fonts/*.ttf`, `.otf` and `.ttc` (32 MiB each at most) is registered
+    with `ae_text` when the UI module starts, so documents name its families. The same bytes
+    register once per client. A file that is not a font is reported and skipped.
+  - Skirmish shows an emblem from `ui/images/emblem.png` in its HUD title.
+  - RmlUi learns a document's path for image sources when its `<head>` closes: in a document
+    without a head, `src="images/x.png"` resolves from the package root and is refused.
 
 Verified: `ae_ui` tests (module runtime limits, model validation, refused paths, rendered bindings,
 markup events, a two-way checkbox, a text field typed into through `data-value` with a backspace,
@@ -508,10 +534,25 @@ world, while the same over the map do; and a reload test on a package directory,
 a reserved name leaves the UI running. A 1280×720 offscreen capture from source and from a packed
 archive shows both panels, each with zero validation messages.
 
+Slice 4 verified (2026-11-26): an `ae_ui` test that a rounded `overflow: hidden` box sets a clip
+mask that its child tests, that a package image reaches the frame with straight alpha and keeps
+its `Arc` across renders and is read again after a reset, and that an image over 4096 pixels and
+a path outside `ui/` are refused;
+an `ae_ui` test that a package font is used by its family name, with DejaVu Sans Mono renamed in
+memory to a family no system has (eight `i` measure 96 px against the proportional fallback);
+the GPU test `ui_clips_rounded_boxes_and_draws_images_and_text`, where a pixel inside the box's
+scissor but outside its 40 px corner stays the white body (it is red with the stencil test
+turned off), a half-alpha sRGB image over white reads 205 (196 if premultiplied twice, 224 if
+blended as sRGB codes), MSDF text draws, an image replaced by another and then an empty feed give
+their sampled handles back, and validation reports nothing; the client's reload test with a font
+in `ui/fonts/`; and 1280×720 Skirmish captures from source and from a packed archive with the
+emblem and both rounded panels, each with zero validation messages.
+
 Not built yet: unclaimed input reaching the UI module as events (the interaction design's
 versioned event batch; it needs ABI version 3, because a v2 module drops a batch with an unknown
-event); images, clip masks and package fonts (slice 4); keeping model
-values across a document reload (slice 5). The UI redraws on a change, a tick, hover, a press or typing, not every
+event); keeping model values across a document reload, and a font changed while the client runs
+(the new bytes register beside the old face; slice 5); font effects, gradients, filters and render-to-texture
+(`SaveLayerAsTexture`, `CompileShader`), which RmlUi's default interface leaves empty. The UI redraws on a change, a tick, hover, a press or typing, not every
 frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
 attribute binding on a `data-for` element itself can run before the loop drops rows that no longer
 exist and logs a warning; bindings on a child do not.
@@ -528,7 +569,7 @@ exist and logs a warning; bindings on a child do not.
 3. **Input router** (done). Real button, wheel, key and text events into RmlUi, and consumption by panels.
    This is slice 1 of the interaction design. Verify that a click or wheel turn over a panel
    background never reaches the world.
-4. **Images, clip masks and package fonts.** Verify an icon and a clipped rounded panel in a GPU
+4. **Images, clip masks and package fonts** (done). Verify an icon and a clipped rounded panel in a GPU
    capture with zero validation messages.
 5. **Hot reload of documents and styles**, keeping model values. Verify a style edit while the
    client runs.
@@ -5853,7 +5894,7 @@ set at index 2 next to their old sets. How handles reach a shader:
   (the hash differs); a rebake rebuilds both. Step B measured the old check at ~3% of
   `cpu_frame`; no benchmark was run for this change.
 - `tests/bindless_only` also lists `text.rs` and its two MSDF shaders, which own a small fixed
-  set by design.
+  set by design. The game UI pass (`ui.rs`) is on the global set since game UI slice 4.
 - Tests: `cargo test --workspace`, `tools/fmt.sh --check` and clippy are clean. The four affected
   GPU tests pass: `graph_handles_survive_resize_and_rebake` (now with a rename),
   `a_per_pass_program_fails_at_load`, `a_program_samples_64_images` and
