@@ -620,7 +620,8 @@ validation messages.
   - `View::screen(row)` (import `view_screen`): where the row stands in drawable pixels. The
     hud projects the table's `Body.x`/`y` at the ground height through the frame's camera
     (`hud::Camera`, the matrix `ground_at` inverts), at the view's tick. Units draw
-    interpolated, so a moving one can be up to a tick ahead of its position. It is computed
+    interpolated, so a moving one can be up to a tick ahead of its position. The camera is the
+    previous frame's: the hud runs before this frame's pan, zoom and orbit apply. It is computed
     when the module runs and kept while the table, camera and extent are unchanged.
   - `select { ids }` becomes `UiInput::Choose`, stamped with `UiView::epoch` (observer changes
     so far, since view ids restart with a new observer). The sim drops a choice from another
@@ -641,6 +642,9 @@ Claims and selection verified (2026-11-26):
   keeps the press the module's; a restart and a focus loss each end a claimed press, and the
   next press is the world's;
 - a module test of the `view_screen` import and one that pins the JSON of `claim` and `select`;
+- a client test that ground points on a coast map, projected through `hud_camera` (yaw 0.7,
+  pitch 0.6, 1600×900), come back within a cell through `ground_at`, the click path (with the
+  screen's y flipped it fails);
 - a sim test (crossing, observer 0): a choice keeps the two own ids and drops an unknown and a
   foreign one, the two units stream with the highlight class, an observer switch clears the
   selection, and a choice from the old epoch is dropped;
