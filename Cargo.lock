@@ -22,6 +22,7 @@ name = "ae-client"
 version = "0.0.1"
 dependencies = [
  "ae-sdk",
+ "ae-ui-sdk",
  "ae_abi",
  "ae_bench",
  "ae_bot",
@@ -34,6 +35,7 @@ dependencies = [
  "ae_sensors",
  "ae_services",
  "ae_sim",
+ "ae_ui",
  "ae_vfs",
  "ae_view",
  "anyhow",
@@ -64,6 +66,13 @@ dependencies = [
  "ae_wasm",
  "anyhow",
  "embed-resource",
+]
+
+[[package]]
+name = "ae-hud-widget"
+version = "0.0.1"
+dependencies = [
+ "ae-ui-sdk",
 ]
 
 [[package]]
@@ -107,6 +116,7 @@ dependencies = [
 name = "ae-tool"
 version = "0.0.1"
 dependencies = [
+ "ae-ui-sdk",
  "ae_bench",
  "ae_catalog",
  "ae_gltf",
@@ -118,6 +128,28 @@ dependencies = [
  "ae_vfs",
  "anyhow",
  "embed-resource",
+ "serde_json",
+]
+
+[[package]]
+name = "ae-ui-controller-demo"
+version = "0.0.1"
+dependencies = [
+ "ae-ui-sdk",
+]
+
+[[package]]
+name = "ae-ui-details-widget"
+version = "0.0.1"
+dependencies = [
+ "ae-ui-sdk",
+]
+
+[[package]]
+name = "ae-ui-sdk"
+version = "0.0.1"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 
@@ -261,6 +293,7 @@ dependencies = [
  "ae_nav",
  "ae_render_abi",
  "ae_text",
+ "ae_ui",
  "anyhow",
  "ash",
  "glam",
@@ -347,6 +380,21 @@ dependencies = [
  "glyphux",
  "parley",
  "skrifa",
+]
+
+[[package]]
+name = "ae_ui"
+version = "0.0.1"
+dependencies = [
+ "ae-ui-sdk",
+ "ae_text",
+ "ae_view",
+ "anyhow",
+ "cmake",
+ "serde",
+ "serde_json",
+ "wasmtime",
+ "wat",
 ]
 
 [[package]]
@@ -653,6 +701,15 @@ name = "clap_lex"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "cobs"

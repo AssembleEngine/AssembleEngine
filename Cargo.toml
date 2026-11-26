@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "bins/*", "sdk/*", "spikes/parallel_guest"]
+members = ["crates/*", "bins/*", "sdk/*", "widgets/*", "spikes/parallel_guest"]
 # The flecs build crate keeps its own manifest (see vendor/README.md).
 exclude = ["vendor", "games/sandbox", "games/alloc", "games/coro", "games/puppet", "games/crossing", "spikes/parallel_guest/guest", "spikes/parallel_guest/guest2", "crates/ae_sim/tests/guest", "render/default", "render/post"]
 
@@ -12,6 +12,8 @@ license = "MIT"
 [workspace.dependencies]
 ae_framegraph = { path = "crates/ae_framegraph" }
 ae_text = { path = "crates/ae_text" }
+ae_ui = { path = "crates/ae_ui" }
+ae-ui-sdk = { path = "sdk/ae-ui-sdk" }
 ae_spatial = { path = "crates/ae_spatial" }
 ae_sensors = { path = "crates/ae_sensors" }
 ae_view = { path = "crates/ae_view" }

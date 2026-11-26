@@ -391,7 +391,7 @@ struct ViewState {
     observer: [Observer; 1],
     explored: Bits,
     vision: Option<Arc<VisionFeed>>,
-    table: ViewTable,
+    table: Arc<ViewTable>,
     /// Spec fields the stream reads.
     fields: [usize; 6],
     /// Milliseconds of the last tick: capture + coverage, view build, rows
@@ -489,7 +489,7 @@ impl Sim {
                     observer: [Observer::new(ally, 0x0B5E_4E00 ^ ally as u64)],
                     explored: Bits::new(grid.width, grid.height),
                     vision: None,
-                    table: ViewTable::default(),
+                    table: Arc::default(),
                     fields,
                     ms: [0.0; 3],
                     selected: Default::default(),
@@ -613,6 +613,15 @@ impl Sim {
         ))
     }
 
+    /// Only the observer's copy-layer result enters the widget host.
+    pub fn widget_view(&self) -> Option<WidgetView> {
+        let view = self.view.as_ref()?;
+        Some(WidgetView {
+            ally: view.observer[0].ally,
+            table: view.table.clone(),
+        })
+    }
+
     /// Rows of each state in the last view: own, seen, blip, ghost.
     pub fn view_counts(&self) -> Option<[usize; 4]> {
         let v = self.view.as_ref()?;
@@ -711,7 +720,7 @@ impl Sim {
         }
         view.observer[0] = Observer::new(ally, 0x0B5E_4E00 ^ ally as u64);
         view.explored.clear();
-        view.table = ViewTable::default();
+        view.table = Arc::default();
         view.selected.clear();
         self.streamer.reset_view();
         self.last_units.clear();
@@ -811,7 +820,7 @@ impl Sim {
         let t0 = Instant::now();
         v.pipeline.capture(&self.rt, &self.world)?;
         let t1 = Instant::now();
-        v.table = v.pipeline.observe(&mut v.observer).pop().unwrap();
+        v.table = Arc::new(v.pipeline.observe(&mut v.observer).pop().unwrap());
         let t2 = Instant::now();
         let ally = v.observer[0].ally as usize;
         let coverage = &v.pipeline.coverage;
@@ -1499,6 +1508,14 @@ pub struct SimStats {
     pub view: Option<[usize; 4]>,
 }
 
+#[derive(Clone)]
+pub struct WidgetView {
+    pub ally: u32,
+    pub table: Arc<ViewTable>,
+}
+
+pub type WidgetViewFeed = Arc<Mutex<Option<WidgetView>>>;
+
 /// The sim thread.
 pub struct SimThread {
     stop: Arc<AtomicBool>,
@@ -1509,6 +1526,7 @@ pub struct SimThread {
 impl SimThread {
     /// Build the world and tick it at the nav rate times `speed`,
     /// publishing units to `feed` and landed ground changes to `ground`.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         o: SimOptions,
         feed: Arc<UnitFeed>,
@@ -1517,6 +1535,7 @@ impl SimThread {
         effects: Option<Arc<Effects>>,
         ui: UiQueue,
         speed: SimSpeed,
+        widget_view: Option<WidgetViewFeed>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Mutex::new(SimStats::default()));
@@ -1524,8 +1543,22 @@ impl SimThread {
         let handle = std::thread::Builder::new()
             .name("sim".into())
             .spawn(move || {
-                let result = run(o, feed, ground, vision, effects, ui, speed, &stop2, &stats2);
+                let result = run(
+                    o,
+                    feed,
+                    ground,
+                    vision,
+                    effects,
+                    ui,
+                    speed,
+                    widget_view.as_ref(),
+                    &stop2,
+                    &stats2,
+                );
                 if let Err(error) = &result {
+                    if let Some(feed) = &widget_view {
+                        *feed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    }
                     eprintln!("sim failed: {error:#} (--units 0 runs without the sim)");
                     stats2.lock().unwrap_or_else(|p| p.into_inner()).failed = true;
                 }
@@ -1563,6 +1596,7 @@ fn run(
     effects: Option<Arc<Effects>>,
     ui: UiQueue,
     speed: SimSpeed,
+    widget_view: Option<&WidgetViewFeed>,
     stop: &AtomicBool,
     stats: &Mutex<SimStats>,
 ) -> Result<()> {
@@ -1614,6 +1648,9 @@ fn run(
         let stream = sim.stream(TICK_SECONDS / rate)?;
         let (tick, units) = (stream.tick, stream.len());
         let view = sim.view_counts();
+        if let Some(feed) = widget_view {
+            *feed.lock().unwrap_or_else(|p| p.into_inner()) = sim.widget_view();
+        }
         sim.recycle(feed.publish_reusing(stream));
         tick_sum += (t1 - t0).as_secs_f64() * 1e3;
         capture_sum += t1.elapsed().as_secs_f64() * 1e3;

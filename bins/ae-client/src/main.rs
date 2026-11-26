@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X]
-//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--mailbox]
+//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--ui] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--render-module NAME|FILE.wasm|FILE.json] [--capture FILE.ppm]
 //! ```
@@ -129,6 +129,7 @@
 
 mod bench;
 mod ground;
+mod hud;
 mod models;
 mod poser;
 mod sim;
@@ -200,6 +201,8 @@ struct Options {
     camera_focus: Option<f32>,
     seconds: Option<f32>,
     exercise: bool,
+    ui: bool,
+    game_ui: Option<hud::Source>,
     present: PresentPolicy,
     frames_in_flight: usize,
     /// Render offscreen without a window and write this PPM file.
@@ -299,6 +302,8 @@ impl Default for Options {
             camera_focus: None,
             seconds: None,
             exercise: false,
+            ui: false,
+            game_ui: None,
             present: PresentPolicy::Fifo,
             frames_in_flight: 2,
             capture: None,
@@ -353,7 +358,7 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--game crossing|skirmish|scripted] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--ui] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--game crossing|skirmish|scripted] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -426,6 +431,7 @@ fn parse() -> Result<Options> {
                 o.paper_white = Some(value("--paper-white", &mut args)?.parse().context("--paper-white")?)
             }
             "--peak" => o.peak = Some(value("--peak", &mut args)?.parse().context("--peak")?),
+            "--ui" => o.ui = true,
             "--capture" => o.capture = Some(value("--capture", &mut args)?),
             "--units" => o.units = value("--units", &mut args)?.parse().context("--units")?,
             "--workers" => {
@@ -658,12 +664,15 @@ fn parse() -> Result<Options> {
     if o.water_quality == WaterQuality::Off {
         o.water = false;
     }
+    let mut game_package = false;
     if !o.packages.is_empty() {
         let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount_packages(&packages)?;
         if let Some(game) = packages.iter().rev().find(|p| p.manifest.kind == "game") {
+            game_package = true;
             o.game = game.manifest.name.clone();
+            o.game_ui = hud::Source::from_game(game);
         }
         if vfs.exists("module.wasm") {
             o.wasm = Some(Arc::new(vfs.read("module.wasm")?));
@@ -694,6 +703,15 @@ fn parse() -> Result<Options> {
         o.teams = o.teams.max(2);
         if o.content.is_none() && o.mounts.is_empty() {
             o.content = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into());
+        }
+    }
+    if !game_package
+        && let Some(content) = &o.content
+        && std::path::Path::new(content).join(ae_vfs::MANIFEST).is_file()
+    {
+        let game = ae_vfs::Package::open(content)?;
+        if game.manifest.kind == "game" && game.manifest.name == o.game {
+            o.game_ui = hud::Source::from_game(&game);
         }
     }
     if o.teams > 0 && !observer_given {
@@ -1238,6 +1256,12 @@ fn scatter_lights(app: TerrainApp, n: u32) -> TerrainApp {
     }))
 }
 
+fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
+    (o.game_ui.is_some() || o.ui)
+        .then(|| hud::Hud::new(o.game_ui.as_ref(), watch))
+        .transpose()
+}
+
 fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
     use ae_render::device::{GpuDevice, GpuInstance};
     use ae_render::executor::ExecutorConfig;
@@ -1249,6 +1273,8 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     if let Some(name) = &o.render_module {
         app = app.with_module(ae_render::module::build(name)?);
     }
+    let mut hud = game_hud(o, false)?;
+    let mut widget_view = None;
     let mut sim_note = String::new();
     let mut live = None;
     if let Some(s) = sim_options(o) {
@@ -1286,7 +1312,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         let t = Instant::now();
         let stream = sim.stream(0.0)?;
         let streamed = t.elapsed();
-        if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (sim.view_counts(), sim.view_ms()) {
+        let counts = sim.view_counts();
+        if hud.is_some() {
+            widget_view = sim.widget_view();
+        }
+        if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (counts, sim.view_ms()) {
             eprintln!(
                 "observer {}: {own} own, {seen} seen, {blip} blips, {ghost} ghosts; capture + coverage {c:.3} ms, view {b:.3} ms, rows + stream {r:.3} ms",
                 s.observer.unwrap_or(0)
@@ -1337,6 +1367,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         width: 1280,
         height: 720,
     };
+    let ui_extent = [extent.width, extent.height];
+    if let Some(hud) = &mut hud {
+        hud.update(ui_extent, widget_view);
+        app = app.with_ui(hud.feed());
+    }
     app.create_offscreen(&gpu, extent)?;
     let target = TargetInfo {
         extent,
@@ -1358,7 +1393,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
             for tick in 0..(seconds / TICK).round() as u32 {
                 if let Some((sim, feed)) = live.as_mut() {
                     sim.tick()?;
-                    feed.publish(Arc::new(sim.stream(TICK)?));
+                    let stream = sim.stream(TICK)?;
+                    if let Some(hud) = &mut hud {
+                        hud.update(ui_extent, sim.widget_view());
+                    }
+                    feed.publish(Arc::new(stream));
                 }
                 for half in 0..2 {
                     app.view().lock().unwrap().time = Some((tick as f32 + half as f32 * 0.5) * TICK);
@@ -1502,6 +1541,12 @@ fn run(o: Options) -> Result<ExitCode> {
     let sim_speed = sim::SimSpeed::default();
     let mut vsync = o.present == PresentPolicy::Fifo;
     let text_zoom = (o.map == MapKind::Text).then(TextZoom::default);
+    anyhow::ensure!(!o.ui || source.is_some(), "--ui needs a terrain map");
+    let mut hud = if source.is_some() { game_hud(&o, true)? } else { None };
+    let widget_view = hud.as_ref().map(|_| sim::WidgetViewFeed::default());
+    if let Some(hud) = &mut hud {
+        hud.update(window.pixel_size().into(), None);
+    }
     let mut thread = match &source {
         None => {
             let app = text_zoom.clone().map(DemoApp::with_text).unwrap_or_default();
@@ -1518,6 +1563,9 @@ fn run(o: Options) -> Result<ExitCode> {
                 &o,
             );
             app = app.with_hdr(hdr_settings.clone());
+            if let Some(hud) = &hud {
+                app = app.with_ui(hud.feed());
+            }
             effects_feed = feed;
             if let Some(s) = sim_options(&o) {
                 let feed = Arc::new(UnitFeed::default());
@@ -1544,6 +1592,7 @@ fn run(o: Options) -> Result<ExitCode> {
                     effects_feed.clone(),
                     ui.clone(),
                     sim_speed.clone(),
+                    widget_view.clone(),
                 ));
             }
             if let Some(name) = &o.render_module {
@@ -1583,7 +1632,15 @@ fn run(o: Options) -> Result<ExitCode> {
     // after the event: read them until the SDR white level is there.
     let mut hdr_settle: Option<Instant> = None;
     loop {
-        let events = window.pump();
+        let mut events = window.pump();
+        if let (Some(hud), Some(feed)) = (&mut hud, &widget_view) {
+            let extent: [u32; 2] = window.pixel_size().into();
+            let view = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            hud.update(extent, view);
+            if !extent.contains(&0) {
+                hud.input(window.cursor(), &mut events.clicks);
+            }
+        }
         if let Some(zoom) = text_zoom.as_ref().filter(|_| events.wheel != 0.0) {
             zoom.scroll(events.wheel);
         }

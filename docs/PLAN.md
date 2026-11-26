@@ -150,7 +150,9 @@ Interpolation: previous + latest transforms uploaded per instance, lerped in the
   decals, GPU particles, post, UI.
 - Models: glTF converted offline to one bone-based format (M11: bones and joints; pieces are joints at weight 1), drawn in two GPU layouts (rigid: one joint per vertex; skinned: four), GPU-driven; piece animation = sim WASM writing `PieceTransform` columns. Superseded in part (2026-11-16): glTF loaded directly, no `.aemodel` (Later improvements, "glTF loaded at run time"); animation by unit scripts and a CPU pose fast path (M14), not `PieceTransform` columns.
 - UI: RmlUi behind a C FFI crate, rendered in a frame graph pass; untrusted widget modules drive documents
-  and data models through a validated API and read only view tables.
+  and data models through a validated API and read only view tables. The game package can boot a
+  client controller through `ui_controller` in its manifest. The controller chooses and messages
+  widgets from its own package at runtime. Its `ui/` files are client content.
 
 #### Terrain appearance — reusable material tilesets (MrBob's proposal)
 
@@ -302,7 +304,8 @@ wholesale, `vkflecs-baseline/src/render_graph.rs`, RedAlert C++ host code.
 | **M5** Lockstep + replay | `ae_net`, `ae-relay`, replay verify, desync bisect, cross-platform CI | 4 clients with injected latency/loss in sync 30 min; replay digests equal on Linux + Windows; injected desync localised |
 | **M6** Content + mini-game | VFS, catalogue, `.aemap`, command queues, factories, economy as components, damage reductions | playable 2-faction skirmish defined only by an archive; bot-vs-bot headless golden digest |
 | **M17** Formatting + lints (done) | rustfmt with `max_width = 120`, a pinned toolchain, one mechanical reformat, clippy warnings fixed, a tracked pre-commit hook that gates both | `tools/fmt.sh --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; a commit that breaks either is refused; pinned digests unchanged |
-| Later | **M11** glTF models + skinning · **M12** lights + HDR scene target (medium) · **M13** HDR output (lower) · **M14** unit scripts (done) · **M15** fully bindless resources (done) · **M16** RedAlert-graphics survey and port (water first, done) — see "Planned milestones M11–M16" · M7 water + shadows + particles + decals · M8 RmlUi + widget sandbox · M9 AI hosting + save/load + snapshot late-join · M10 tooling, second nav level, async compute, runtime multi-module sim | |
+| **M8** RmlUi + widget sandbox | Guest-defined panels, labels, buttons and model updates, read-only observer views, widget hot reload, and MSDF composition | The WASM HUD runs in the client and in captures. The host rejects hidden fields, foreign imports, resource overruns and invalid layouts or model updates. |
+| Later | **M11** glTF models + skinning · **M12** lights + HDR scene target (medium) · **M13** HDR output (lower) · **M14** unit scripts (done) · **M15** fully bindless resources (done) · **M16** RedAlert-graphics survey and port (water first, done) — see "Planned milestones M11–M16" · M7 water + shadows + particles + decals · M9 AI hosting + save/load + snapshot late-join · M10 tooling, second nav level, async compute, runtime multi-module sim | |
 
 ### M17 — Formatting, lints and the commit gate (done)
 

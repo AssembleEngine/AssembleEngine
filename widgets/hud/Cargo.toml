@@ -1,0 +1,12 @@
+[package]
+name = "ae-hud-widget"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ae-ui-sdk.workspace = true

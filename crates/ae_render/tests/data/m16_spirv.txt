@@ -86,10 +86,12 @@ test_sample_shore.frag 8656aceacaa24ef1
 test_sample_texel.comp 3f05284374cad937
 test_water_refract.comp 536f5a4def4ba70a
 text.vert 2a973f779af1f254
-text_msdf.frag c593d938d6834e17
+text_msdf.frag ab3929bd6087fc44
 tonemap.frag eb4f55c5ffd7cf9b
 triangle.frag bccc77d5eafb8d38
 triangle.vert 3d670c9adafc86fb
+ui.frag 3cc673de994e0cab
+ui.vert 01336520a0875faa
 units.frag 704ab30cfd5b28d7
 units.vert 34efd58c45abe7e1
 units_anim_writes.comp ec9a6e92b2d60faf

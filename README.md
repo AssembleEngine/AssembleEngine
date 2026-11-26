@@ -177,6 +177,8 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim | pathsim (`reference` unchanged; service carved from it) |
 | `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams | new |
 | `crates/ae_framegraph` | Frame graph declare/bake/barriers (colour, depth, several writers per resource), plus the declaration decoder | ecs_sim `frame_graph` |
+| `crates/ae_ui` | RmlUi documents over a C ABI, the widget sandbox, and the engine text backend | new |
+| `sdk/ae-ui-sdk`, `widgets/` | WASM widget and controller API, with a HUD and match-details example | new |
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); adaptive terrain (`terrain`); GPU-culled unit instances (`units`); the pass library, render module host and fullscreen programs with SPIR-V reflection (`library`, `module`, `fullscreen`); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: the crossing map's terrain and units with camera controls, or offscreen captures | new |
@@ -185,16 +187,16 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `render/default`, `render/post` | Render modules: the engine's scene graph from WASM; the same with a colour grade and a vignette (built for `wasm32-unknown-unknown`; not workspace members) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-widget FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
-| `vendor/` | flecs and its build crate | ecs_sim `vendor/` |
+| `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
 ## Requirements
 
 - Rust 1.98.1, pinned by `rust-toolchain.toml` (rustup installs the channel, `rustfmt`, `clippy` and
   both wasm targets on first use: `wasm32-wasip1-threads` for sim guests and `wasm32-unknown-unknown`
   for render modules).
-- A C compiler (flecs is built from source).
+- A C compiler for Flecs. Renderer builds also need CMake 3.16+ and a C++17 compiler for RmlUi.
 - `glslc` (shaderc) to build `ae_render`; SDL3 and a Vulkan 1.3 driver to run `ae-client` and the GPU
   tests, which also need `VK_LAYER_KHRONOS_validation`. The SPIR-V gate pins the compiler it was
   recorded with (2026.4 here); another supported glslc builds, but its binary hashes are compared
@@ -351,6 +353,51 @@ The text map uses MSDF for HUD text and the tilted nameplate. Scroll to zoom the
 ```sh
 cargo run --release -p ae-client -- --map text --hdr off
 ```
+
+A game can set `"ui_controller": "ui/controller.wasm"` in its `manifest.json`. This boots the
+game's client-side WASM controller. Its `update(view, events)` returns `Load`, `Unload`, and
+`Send` commands. The controller chooses widget IDs and loads modules from its own package's
+`ui/` directory at runtime. It receives button clicks, widget messages, and load or update
+results. It can run up to four widgets at once and reuse IDs after unloading them.
+
+A widget implements `declare()` and `update(view, click)` with [`ae-ui-sdk`](sdk/ae-ui-sdk/src/lib.rs).
+It receives game-defined messages through `guest::messages()` and sends messages back in
+`Update::events`. The host validates widget declarations and model changes before converting
+them to RML. Both kinds of guest receive the selected observer's filtered view. Switching
+observers restarts the controller and its widgets. The `ui/` namespace is excluded from the
+synced content hash.
+
+The example controller loads the main HUD first. Clicking **Open match details** sends an
+event to the controller, which loads a second widget and sends it the current tick. Clicking
+**Close** unloads that widget.
+
+```sh
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --target wasm32-unknown-unknown \
+    -p ae-hud-widget -p ae-ui-controller-demo -p ae-ui-details-widget
+stage=$(mktemp -d)
+cp -R games/skirmish/content/. "$stage/"
+mkdir -p "$stage/ui"
+built=target/wasm32-unknown-unknown/release
+cp "$built/ae_ui_controller_demo.wasm" "$stage/ui/controller.wasm"
+cp "$built/ae_hud_widget.wasm" "$stage/ui/hud.wasm"
+cp "$built/ae_ui_details_widget.wasm" "$stage/ui/details.wasm"
+cat > "$stage/manifest.json" <<'JSON'
+{"name":"skirmish","version":"0.1.0","kind":"game","ui_controller":"ui/controller.wasm"}
+JSON
+cargo run --release -p ae-tool -- pack "$stage" /tmp/skirmish.aegame --module skirmish \
+    --with games/skirmish/maps/crossing
+cargo run --release -p ae-client -- --package /tmp/skirmish.aegame
+```
+
+Standalone game widgets can still use `ui_widget` as their entry point. `--ui` enables the
+sample HUD for terrain maps without a game UI. The windowed client reloads edited controller
+and widget modules. Repacking with an unchanged controller keeps the running controller and
+reloads its widgets. A rejected widget reload keeps the previous widget.
+
+Wasmtime caps each module at 2 MiB, linear memory at 8 MiB, and each call at four million fuel units.
+The host imports supply observer views and bounded client-local message inboxes. The Vulkan pass
+composites solid geometry and the existing Parley, Fontique and Glyphux MSDF text after scene
+post-processing and before HDR encoding.
 
 To measure the MSDF renderer or check Vulkan readback, pass a regular outline font.
 

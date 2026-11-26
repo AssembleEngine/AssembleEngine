@@ -141,8 +141,18 @@ impl Archive {
 
     /// The file's bytes (checked against its size and CRC), or `None`.
     pub fn read(&self, path: &str) -> Option<Result<Vec<u8>>> {
+        self.read_limited(path, usize::MAX)
+    }
+
+    pub(crate) fn read_limited(&self, path: &str, limit: usize) -> Option<Result<Vec<u8>>> {
         let e = *self.entries.get(path)?;
-        Some(self.extract(e).with_context(|| format!("{path} in the archive")))
+        Some(
+            (|| {
+                ensure!(e.size <= limit, "file exceeds the {limit}-byte limit");
+                self.extract(e)
+            })()
+            .with_context(|| format!("{path} in the archive")),
+        )
     }
 
     fn extract(&self, e: Entry) -> Result<Vec<u8>> {
@@ -151,7 +161,10 @@ impl Archive {
         let start = e.local + 30 + u16_at(b, e.local + 26)? as usize + u16_at(b, e.local + 28)? as usize;
         let data = b.get(start..start + e.compressed).context("data out of range")?;
         let out = match e.method {
-            STORED => data.to_vec(),
+            STORED => {
+                ensure!(data.len() == e.size, "stored data size disagrees with its directory");
+                data.to_vec()
+            }
             _ => miniz_oxide::inflate::decompress_to_vec_with_limit(data, e.size)
                 .map_err(|err| anyhow::anyhow!("inflate: {err:?}"))?,
         };

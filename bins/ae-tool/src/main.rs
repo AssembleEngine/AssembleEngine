@@ -6,7 +6,7 @@
 //! ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
 //! ae-tool navbench [--scaling ...]   # runs ae_nav's navbench binary
 //! ae-tool catalog-fmt FILE...          # rewrite catalogue files in canonical form
-//! ae-tool pack DIR OUT [--module GAME] [--with DIR]...  # a package directory as a deterministic zip
+//! ae-tool pack DIR OUT [--module GAME] [--ui-widget FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
 //! ae-tool map-export land|water CELLS DIR [NAME]  # a generated map as a map package
 //! ae-tool unpack-list FILE             # an archive's files and content hash
 //! ae-tool model convert IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
@@ -31,7 +31,7 @@ const USAGE: &str = "usage:
   ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
   ae-tool navbench [navbench arguments, e.g. --scaling]
   ae-tool catalog-fmt FILE...
-  ae-tool pack DIR OUT [--module GAME] [--with DIR]...
+  ae-tool pack DIR OUT [--module GAME] [--ui-widget FILE.wasm] [--with DIR]...
   ae-tool map-export land|water CELLS DIR [NAME]
   ae-tool unpack-list FILE
   ae-tool model convert IN.gltf|IN.glb OUT.aemodel
@@ -420,27 +420,28 @@ fn bench_diff(args: &[String]) -> Result<ExitCode> {
     })
 }
 
-/// `ae-tool pack DIR OUT [--module GAME] [--with DIR]...`: DIR (a
+/// `ae-tool pack DIR OUT [--module GAME] [--ui-widget FILE.wasm] [--with DIR]...`: DIR (a
 /// package: it needs a valid `manifest.json`) as a deterministic zip
 /// archive at OUT; with `--module`, game GAME (`games/GAME`, or a `.wasm`
-/// file) built and added as `module.wasm`; with `--with`, another
-/// package's files (not its manifest) bundled in, e.g. a map. So one
-/// archive can be the whole game.
+/// file) built and added as `module.wasm`. With `--ui-widget`, declare and
+/// add the game's client widget. Use `--with` to include another package's
+/// content, such as a map, in the same archive.
 fn pack(args: &[String]) -> Result<()> {
     let [dir, out, rest @ ..] = args else {
-        anyhow::bail!("usage: ae-tool pack DIR OUT [--module GAME] [--with DIR]...")
+        anyhow::bail!("usage: ae-tool pack DIR OUT [--module GAME] [--ui-widget FILE.wasm] [--with DIR]...")
     };
-    let (mut module, mut with) = (None, Vec::new());
+    let (mut module, mut widget, mut with) = (None, None, Vec::new());
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let v = it.next().with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--module" => module = Some(v),
+            "--ui-widget" => widget = Some(v),
             "--with" => with.push(v),
-            f => anyhow::bail!("unknown pack option {f} (--module GAME, --with DIR)"),
+            f => anyhow::bail!("unknown pack option {f} (--module GAME, --ui-widget FILE.wasm, --with DIR)"),
         }
     }
-    let p = ae_vfs::Package::open(dir)?;
+    let mut p = ae_vfs::Package::open(dir)?;
     let mut files = ae_vfs::dir_files(std::path::Path::new(dir))?;
     // Other packages' files bundled in (their manifests left out): one
     // archive that is the whole game, e.g. with its map.
@@ -456,6 +457,43 @@ fn pack(args: &[String]) -> Result<()> {
     if let Some(game) = module {
         anyhow::ensure!(!files.contains_key("module.wasm"), "{dir} already has a module.wasm");
         files.insert("module.wasm".into(), ae_sim::build::game(game)?);
+    }
+    if let Some(widget) = widget {
+        anyhow::ensure!(
+            p.manifest.ui_controller.is_none(),
+            "game already declares a UI controller"
+        );
+        anyhow::ensure!(p.manifest.kind == "game", "--ui-widget requires a game package");
+        let entry = p
+            .manifest
+            .ui_widget
+            .get_or_insert_with(|| ae_vfs::DEFAULT_UI_WIDGET.into());
+        anyhow::ensure!(!files.contains_key(entry), "{dir} already provides {entry}");
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        std::fs::File::open(widget)
+            .with_context(|| format!("open {widget}"))?
+            .take(ae_ui_sdk::MAX_MODULE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .with_context(|| format!("read {widget}"))?;
+        files.insert(entry.clone(), bytes);
+        files.insert(
+            ae_vfs::MANIFEST.into(),
+            format!("{}\n", serde_json::to_string_pretty(&p.manifest)?).into_bytes(),
+        );
+    }
+    if let Some(entry) = p.manifest.ui_controller.as_ref().or(p.manifest.ui_widget.as_ref()) {
+        let bytes = files
+            .get(entry)
+            .with_context(|| format!("{dir} declares a missing widget {entry}"))?;
+        anyhow::ensure!(
+            bytes.len() <= ae_ui_sdk::MAX_MODULE_BYTES,
+            "{entry} exceeds the widget module size limit"
+        );
+        anyhow::ensure!(
+            bytes.starts_with(b"\0asm\x01\0\0\0"),
+            "{entry} must be a WebAssembly module"
+        );
     }
     let zip = ae_vfs::zip::write(&files)?;
     std::fs::write(out, &zip)?;
@@ -520,6 +558,8 @@ fn map_export(args: &[String]) -> Result<()> {
         version: "1".into(),
         kind: "map".into(),
         depends: Vec::new(),
+        ui_widget: None,
+        ui_controller: None,
     };
     files.insert(
         ae_vfs::MANIFEST.into(),
