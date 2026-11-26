@@ -367,7 +367,8 @@ exports `init()` and `update(view, events)`:
   `Ui { name, args }` when markup calls a callback (`data-event-click="page(1)"`), `Changed`
   when a two-way binding (`data-value`, `data-checked`) writes a field, and `Failed` for a
   refused command. It returns `Open`, `Close`, `Show`, `Hide` and `Set` commands, applied in
-  order. A `Set` that does not match the declared type is refused.
+  order. A `Set` that does not match the declared type is refused. `Claim` takes mouse buttons
+  (and the wheel) from the world, and `Select` sets the player's selection by view row id.
 
 The module reads only the selected observer's filtered view. Switching observers starts it
 again from `init()`. A click, drag or wheel turn that starts on an element with `pointer-events: auto`, a panel
@@ -386,8 +387,11 @@ The left panel shows match time and friendly and visible contact counts. In **In
 **Sensors** charts the confirmed and radar-only shares of the observer's tracked contacts.
 **Roster** lists them eight to a page with **Previous** and **Next**, and **Filter** cycles
 between all, friendly, and opposition contacts. **Close** and **Hide intelligence** hide the
-panel; **Show intelligence** shows it again. Launch with `--observer 1` to see the other
-team's view.
+panel; **Show intelligence** shows it again. `I` does the same as the button. The left button
+belongs to the module: a click selects the nearest own unit, a drag selects own units in the box
+it draws, and Shift adds to the selection; the panel counts the selected units. The right button
+still orders the selection to the ground point (Ctrl attack-moves, Shift queues), and the right or
+middle drag still turns the camera. Launch with `--observer 1` to see the other team's view.
 
 Skirmish's documents are [`games/skirmish/content/ui/`](games/skirmish/content/ui/) and its
 module is the [`ae-skirmish-ui`](ui-modules/skirmish/src/lib.rs) crate, named in
@@ -419,8 +423,11 @@ The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 25
 memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
 the client. The module also gets the input no panel took (pointer, buttons, wheel, keys while
 no text field has focus, focus loss and the viewport size), in drawable pixels and in order with
-the markup events; Skirmish binds `I` to its intelligence panel. Not built yet: the module
-capturing the pointer or claiming input from the world, and font effects, gradients and filters
+the markup events. A module can claim buttons and the wheel, which the world then never sees, and
+reads where each view row stands on the screen to pick units. Its selection goes to the sim, which
+keeps only the observer's own units. Games without a UI module, or whose module claims nothing,
+keep the client's left-click selection. Not built yet: a selection outline and other overlays
+drawn from module lists, and font effects, gradients and filters
 (see the
 [game UI design](docs/PLAN.md#game-ui-design) and the
 [game client interaction design](docs/PLAN.md#game-client-interaction-design)).

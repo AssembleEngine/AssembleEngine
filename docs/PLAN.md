@@ -609,8 +609,58 @@ follows the panel, the button's `toggle_intel` comes before the `I` press after 
 toggles the panel through the module; and the windowed client, 698 frames in 6 s with zero
 validation messages.
 
-Not built yet: the module capturing the pointer or claiming input from the world; focus and
-scroll positions across a reload; font effects, gradients, filters and render-to-texture
+- **Claims, screen positions and module selection, UI ABI version 4 (2026-11-26).**
+  - `claim { buttons, wheel }` takes those buttons' presses no element takes, and the wheel
+    steps, from the world. The router (`Panels::claims`) tracks a claimed press like a world
+    press, but it adds no world click or drag. The module still gets both halves, with `click`.
+    The claim applies from the next batch. A press stays with whoever had it until release,
+    even if the claim changes meanwhile. A module restart (`Claims::generation`, bumped in
+    `Hud::stop`, so also on an observer change or a module edit) ends a claimed press without
+    its release, and so does focus loss.
+  - `View::screen(row)` (import `view_screen`): where the row stands in drawable pixels. The
+    hud projects the table's `Body.x`/`y` at the ground height through the frame's camera
+    (`hud::Camera`, the matrix `ground_at` inverts), at the view's tick. Units draw
+    interpolated, so a moving one can be up to a tick ahead of its position. It is computed
+    when the module runs and kept while the table, camera and extent are unchanged.
+  - `select { ids }` becomes `UiInput::Choose`, stamped with `UiView::epoch` (observer changes
+    so far, since view ids restart with a new observer). The sim drops a choice from another
+    epoch and keeps only ids that are `Own` in its current table. The selection drives the
+    existing highlight class and the right-click move path. `UiInput` is no longer `Copy`.
+  - Skirmish claims the left button:
+    - a click selects the nearest own unit within 24 px;
+    - a drag of 6 px or more selects own units in the box, which `ui/select.rml` draws (opened
+      first, so below the panels) through `data-style-*` bindings;
+    - Shift adds, and a click on empty ground clears.
+
+    The selection drops units no longer own in the view, and the HUD shows the count. The
+    client's 120-unit ground-radius left click remains for games without a module or claim.
+
+Claims and selection verified (2026-11-26):
+- a router test: a claimed click and right drag give no world click, drag or zoom, and the
+  module gets both halves; a press a panel takes is not claimed; a claim dropped mid-press
+  keeps the press the module's; a restart and a focus loss each end a claimed press, and the
+  next press is the world's;
+- a module test of the `view_screen` import and one that pins the JSON of `claim` and `select`;
+- a sim test (crossing, observer 0): a choice keeps the two own ids and drops an unknown and a
+  foreign one, the two units stream with the highlight class, an observer switch clears the
+  selection, and a choice from the old epoch is dropped;
+- a client test with the Skirmish module, a camera mapping world to pixels at 800×450 and four
+  rows. A drag shows the box at its exact rect and picks the two own units under it, not the
+  enemy between them, with no world click or drag. Clicks pick 11, Shift adds 7, empty ground
+  clears. A right click is still a world click. An observer change mid-press ends the press,
+  and the new module claims again and stamps epoch 1. Without the claim reaching the router,
+  the test fails;
+- the windowed client, 694 frames in 6 s, and a 1280×720 capture showing "0 selected", each
+  with zero validation messages. Neither run had mouse input.
+
+Not built yet:
+- a selection outline from the renderer's per-frame unit placement, ground rings, and other
+  overlays through validated draw lists (the selection is still the highlight class, and the
+  drag box is the game's markup);
+- screen-to-ground and placement queries;
+- the module's command intents (right-click orders are still the client's);
+- claims on keys;
+- focus and scroll positions across a reload; font effects, gradients, filters and render-to-texture
 (`SaveLayerAsTexture`, `CompileShader`), which RmlUi's default interface leaves empty. The UI redraws on a change, a tick, hover, a press or typing, not every
 frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
 attribute binding on a `data-for` element itself can run before the loop drops rows that no longer
@@ -729,11 +779,15 @@ interface lets another game use movement arrows, attack targets or a different c
 1. Add the versioned event batch and a shared input router. Verify pointer capture, UI click
    consumption, high-DPI coordinates, focus loss, and ordering of motion and button events.
    The router is built (game UI slice 3, `bins/ae-client/src/input.rs`), and the input the panels
-   leave reaches the module as UI ABI version 3 events. Pointer capture by the module is not built.
+   leave reaches the module as UI ABI version 3 events. Pointer capture is a claim the module
+   makes ahead of the press (version 4), since the module runs after the batch is routed.
 2. Publish epoch-stamped view references for picks and overlays. Move Skirmish selection policy
    into the UI module, then draw a selection outline and a drag rectangle through validated lists.
    Use the existing selection and camera paths as fallback for games without the new module
    exports. Verify that occlusion, interpolation, and observer switches keep overlays consistent.
+   Part 1 is built (version 4): epoch-stamped selections, screen positions for picks, and Skirmish's
+   selection policy and drag box in its module and markup. The outline and validated draw
+   lists are not built.
 3. Add typed command intents over existing command streams. Convert Skirmish move and attack-move
    first, with a local route preview. Verify stale and foreign references are rejected and an
    equivalent command log yields the same replay digest.
