@@ -26,6 +26,21 @@ pub trait Panels {
     fn blur(&mut self);
     /// Input no panel took, in order, for the game's UI module.
     fn unclaimed(&mut self, input: Unclaimed);
+    /// What the module claimed from the world.
+    fn claims(&self) -> Claims {
+        Claims::default()
+    }
+}
+
+/// What the game's UI module took from the world: presses of these buttons
+/// (bit per SDL button number) and wheel steps no panel takes go to it
+/// only. A new `generation` (a module restart) ends the module's presses
+/// without their release.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Claims {
+    pub buttons: u8,
+    pub wheel: bool,
+    pub generation: u64,
 }
 
 /// Input the panels did not take. Positions are window fractions.
@@ -96,6 +111,11 @@ pub struct Router {
     world: [Option<Press>; 8],
     /// Buttons whose press the UI took (bit per SDL button number).
     ui: u8,
+    /// Unclaimed presses the module claimed: tracked in `world`, but not
+    /// the world's.
+    module: u8,
+    /// The module generation `module` belongs to.
+    generation: u64,
     /// Keys whose press went to the module, so their release does too.
     keys: [u64; 4],
 }
@@ -107,6 +127,16 @@ impl Router {
         events.drag = (0.0, 0.0);
         events.pressed = 0;
         events.clicks = [None; 4];
+        let claims = ui.claims();
+        if claims.generation != self.generation {
+            for button in 0..8 {
+                if self.module & (1 << button) != 0 {
+                    self.world[button] = None;
+                }
+            }
+            self.module = 0;
+            self.generation = claims.generation;
+        }
         for input in &events.inputs {
             match *input {
                 Input::Motion { x, y, dx, dy, mods } => {
@@ -139,6 +169,9 @@ impl Router {
                         // A press on the world takes focus from a text field.
                         ui.blur();
                         *slot = Some(Press::default());
+                        if claims.buttons & (1 << button) != 0 {
+                            self.module |= 1 << button;
+                        }
                         ui.unclaimed(Unclaimed::Button {
                             button,
                             down: true,
@@ -162,6 +195,8 @@ impl Router {
                     let Some(press) = self.world.get_mut(button as usize).and_then(Option::take) else {
                         continue;
                     };
+                    let module = self.module & (1 << button) != 0;
+                    self.module &= !(1 << button);
                     ui.unclaimed(Unclaimed::Button {
                         button,
                         down: false,
@@ -170,7 +205,8 @@ impl Router {
                         mods,
                         click: press.farthest < CLICK_SLOP,
                     });
-                    if press.farthest < CLICK_SLOP
+                    if !module
+                        && press.farthest < CLICK_SLOP
                         && let Some(slot) = events.clicks.iter_mut().find(|c| c.is_none())
                     {
                         *slot = Some(Click {
@@ -185,7 +221,9 @@ impl Router {
                 Input::Wheel { x, y, dx, dy, mods } => {
                     ui.pointer(Some((x, y)), mods);
                     if !ui.wheel(dx, dy, mods) {
-                        events.wheel += dy;
+                        if !claims.wheel {
+                            events.wheel += dy;
+                        }
                         ui.unclaimed(Unclaimed::Wheel { x, y, dx, dy, mods });
                     }
                 }
@@ -255,6 +293,7 @@ impl Router {
                         }
                     }
                     self.ui = 0;
+                    self.module = 0;
                     self.world = [None; 8];
                     self.keys = [0; 4];
                     ui.pointer(None, 0);
@@ -265,8 +304,9 @@ impl Router {
         events.typing = ui.typing();
     }
 
+    /// The world holds this button.
     fn held(&self, button: u8) -> bool {
-        self.world[button as usize].is_some()
+        self.world[button as usize].is_some() && self.module & (1 << button) == 0
     }
 }
 
@@ -282,6 +322,7 @@ mod tests {
         focused: bool,
         calls: Vec<String>,
         unclaimed: Vec<Unclaimed>,
+        claims: Claims,
     }
 
     impl Fake {
@@ -319,6 +360,9 @@ mod tests {
         }
         fn unclaimed(&mut self, input: Unclaimed) {
             self.unclaimed.push(input);
+        }
+        fn claims(&self) -> Claims {
+            self.claims
         }
     }
 
@@ -437,6 +481,112 @@ mod tests {
                 Unclaimed::FocusLost,
             ]
         );
+    }
+
+    #[test]
+    fn a_claimed_press_is_the_modules_until_its_release() {
+        let (mut router, mut ui) = (Router::default(), Fake::default());
+        let wheel = Input::Wheel {
+            x: WORLD.0,
+            y: WORLD.1,
+            dx: 0.0,
+            dy: 1.0,
+            mods: 0,
+        };
+        ui.claims = Claims {
+            buttons: 1 << Click::LEFT | 1 << Click::RIGHT,
+            wheel: true,
+            generation: 0,
+        };
+        // A claimed left click and right drag: no world click, drag or
+        // zoom, and the module gets both halves of each with `click`.
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![
+                button(Click::LEFT, true, WORLD),
+                button(Click::LEFT, false, WORLD),
+                button(Click::RIGHT, true, WORLD),
+                motion(WORLD, 30.0),
+                button(Click::RIGHT, false, WORLD),
+                wheel.clone(),
+            ],
+        );
+        assert_eq!((events.clicks[0], events.drag, events.wheel), (None, (0.0, 0.0), 0.0));
+        let halves: Vec<_> = ui
+            .unclaimed
+            .iter()
+            .filter_map(|input| match *input {
+                Unclaimed::Button {
+                    button, down, click, ..
+                } => Some((button, down, click)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            halves,
+            [
+                (Click::LEFT, true, false),
+                (Click::LEFT, false, true),
+                (Click::RIGHT, true, false),
+                (Click::RIGHT, false, false),
+            ]
+        );
+        assert!(
+            ui.unclaimed
+                .iter()
+                .any(|input| matches!(input, Unclaimed::Wheel { .. }))
+        );
+        // A press panels take is never claimed.
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![button(Click::LEFT, true, PANEL), button(Click::LEFT, false, PANEL)],
+        );
+        assert!(events.clicks[0].is_none() && !ui.calls.is_empty());
+
+        // A claim dropped mid-press: the press stays the module's.
+        route(&mut router, &mut ui, vec![button(Click::RIGHT, true, WORLD)]);
+        ui.claims = Claims::default();
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![motion(WORLD, 30.0), button(Click::RIGHT, false, WORLD)],
+        );
+        assert_eq!((events.clicks[0], events.drag), (None, (0.0, 0.0)));
+        // Unclaimed now: the world's again.
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![
+                button(Click::RIGHT, true, WORLD),
+                motion(WORLD, 30.0),
+                button(Click::RIGHT, false, WORLD),
+                wheel,
+            ],
+        );
+        assert_eq!((events.drag.0, events.wheel), (30.0, 1.0));
+
+        // A restart ends a claimed press: its release reaches no one.
+        ui.claims.buttons = 1 << Click::LEFT;
+        route(&mut router, &mut ui, vec![button(Click::LEFT, true, WORLD)]);
+        ui.claims.generation = 1;
+        ui.unclaimed.clear();
+        let events = route(&mut router, &mut ui, vec![button(Click::LEFT, false, WORLD)]);
+        assert!(events.clicks[0].is_none() && ui.unclaimed.is_empty());
+        // Focus loss ends one too, and the next press starts afresh.
+        route(
+            &mut router,
+            &mut ui,
+            vec![button(Click::LEFT, true, WORLD), Input::FocusLost],
+        );
+        ui.claims.buttons = 0;
+        let events = route(
+            &mut router,
+            &mut ui,
+            vec![button(Click::LEFT, true, WORLD), button(Click::LEFT, false, WORLD)],
+        );
+        assert_eq!(events.clicks[0].map(|click| click.button), Some(Click::LEFT));
     }
 
     #[test]

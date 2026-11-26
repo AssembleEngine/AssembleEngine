@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 
 pub use serde_json::{Value, json};
 
-/// Version 3 added the input events (`pointer` through `viewport`). A
-/// module of another version is refused: one built for version 2 would drop
-/// every batch with an event it does not know.
-pub const VERSION: u32 = 3;
+/// Version 3 added the input events (`pointer` through `viewport`); version
+/// 4 the `claim` and `select` commands and the view's screen positions. A
+/// module of another version is refused: an older one would drop every
+/// batch with an event or a command it does not know.
+pub const VERSION: u32 = 4;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -81,6 +82,23 @@ pub enum Command {
         field: String,
         value: Value,
     },
+    /// Take the presses of `buttons` that no element takes, and the wheel
+    /// steps no element takes if `wheel`: the world (camera, clicks) no
+    /// longer gets them, and the module still receives them as `button` and
+    /// `wheel` events. From the next batch; a press stays with whoever had
+    /// it until its release. Each claim replaces the last, and a module
+    /// starts with none. A restart, which an observer change or a module
+    /// edit causes, ends a claimed press without its release.
+    Claim {
+        buttons: Vec<MouseButton>,
+        wheel: bool,
+    },
+    /// The player's selection, by view row id: what the world highlights
+    /// and what the client's orders move. Ids that are not the observer's
+    /// own units in the current view are dropped. Replaces the selection.
+    Select {
+        ids: Vec<u32>,
+    },
 }
 
 impl Command {
@@ -113,6 +131,19 @@ impl Command {
             model: model.into(),
             field: field.into(),
             value: serde_json::to_value(value).unwrap_or(Value::Null),
+        }
+    }
+
+    pub fn claim(buttons: &[MouseButton], wheel: bool) -> Self {
+        Self::Claim {
+            buttons: buttons.into(),
+            wheel,
+        }
+    }
+
+    pub fn select(ids: impl IntoIterator<Item = u32>) -> Self {
+        Self::Select {
+            ids: ids.into_iter().collect(),
         }
     }
 }
@@ -158,7 +189,8 @@ pub enum Event {
     /// The pointer left the window.
     PointerLeft,
     /// A press no element took, and later its release wherever it happens.
-    /// A press an element took, and its release, are never sent. On a
+    /// A press an element took, and its release, are never sent. A press of
+    /// a claimed button goes to the module only (see [`Command::Claim`]). On a
     /// release, `click` is true when the pointer stayed within a few
     /// pixels of the press.
     Button {
@@ -280,6 +312,7 @@ pub mod guest {
         fn view_columns() -> u32;
         fn view_field(column: u32) -> u32;
         fn view_word(row: u32, column: u32) -> u64;
+        fn view_screen(row: u32) -> u64;
         fn inbox_size() -> u32;
         fn inbox_read(ptr: u32, capacity: u32) -> u32;
     }
@@ -326,6 +359,17 @@ pub mod guest {
         /// Raw 32-bit field value. Hidden and out-of-range cells are absent.
         pub fn word(&self, row: u32, column: u32) -> Option<u32> {
             u32::try_from(unsafe { view_word(row, column) }).ok()
+        }
+
+        /// Where the row's unit stands on the screen, in drawable pixels
+        /// like input positions (it may be outside the viewport), through
+        /// the camera of this frame at the view's tick: units draw
+        /// interpolated, so a moving one can be a little ahead. Absent for
+        /// a row whose position is hidden, a point behind the camera, or
+        /// when the client has no camera.
+        pub fn screen(&self, row: u32) -> Option<(f32, f32)> {
+            let packed = unsafe { view_screen(row) };
+            (packed != u64::MAX).then(|| (f32::from_bits((packed >> 32) as u32), f32::from_bits(packed as u32)))
         }
     }
 

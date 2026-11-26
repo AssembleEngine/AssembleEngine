@@ -16,8 +16,12 @@ const FUEL: u64 = 200_000_000;
 const MAX_COMMANDS: usize = 4096;
 const MISSING: u64 = u64::MAX;
 
+/// Where each view row stands on the screen, in drawable pixels, by row.
+pub type Screen = Arc<[Option<[f32; 2]>]>;
+
 struct Host {
     view: Option<Arc<ViewTable>>,
+    screen: Option<Screen>,
     inbox: Arc<[u8]>,
     limits: StoreLimits,
 }
@@ -83,6 +87,15 @@ impl Sandbox {
         linker.func_wrap("ae_ui", "view_word", |host: Caller<'_, Host>, row: u32, column: u32| {
             read_word(host.data().view.as_deref(), row, column).map_or(MISSING, u64::from)
         })?;
+        linker.func_wrap("ae_ui", "view_screen", |host: Caller<'_, Host>, row: u32| {
+            let host = host.data();
+            host.view
+                .as_ref()
+                .filter(|view| (row as usize) < view.len())
+                .and(host.screen.as_ref())
+                .and_then(|screen| *screen.get(row as usize)?)
+                .map_or(MISSING, |[x, y]| u64::from(x.to_bits()) << 32 | u64::from(y.to_bits()))
+        })?;
         linker.func_wrap("ae_ui", "inbox_size", |host: Caller<'_, Host>| {
             host.data().inbox.len() as u32
         })?;
@@ -118,7 +131,7 @@ impl Sandbox {
         let init = instance.get_typed_func::<(), u64>(&mut runtime.store, "ae_ui_init")?;
         let update = instance.get_typed_func::<(), u64>(&mut runtime.store, "ae_ui_update")?;
         let declaration = runtime
-            .call(&init, (), None, &[] as &[Event])
+            .call(&init, (), None, None, &[] as &[Event])
             .context("UI module declaration")?;
         Ok((Module { runtime, update }, declaration))
     }
@@ -132,6 +145,7 @@ impl Sandbox {
             &self.engine,
             Host {
                 view: None,
+                screen: None,
                 inbox: Arc::default(),
                 limits: StoreLimitsBuilder::new()
                     .memory_size(MAX_MEMORY_BYTES)
@@ -178,10 +192,16 @@ impl Compiler {
 
 impl Module {
     /// Deliver a batch of events and return the module's commands in order.
-    pub fn update(&mut self, view: Option<Arc<ViewTable>>, events: &[Event]) -> Result<Vec<Command>> {
+    /// `screen` holds the screen positions of `view`'s rows.
+    pub fn update(
+        &mut self,
+        view: Option<Arc<ViewTable>>,
+        screen: Option<Screen>,
+        events: &[Event],
+    ) -> Result<Vec<Command>> {
         let commands: Vec<Command> = self
             .runtime
-            .call(&self.update, (), view, events)
+            .call(&self.update, (), view, screen, events)
             .context("UI module update")?;
         ensure!(commands.len() <= MAX_COMMANDS, "too many UI module commands");
         Ok(commands)
@@ -194,6 +214,7 @@ impl Runtime {
         function: &TypedFunc<P, u64>,
         params: P,
         view: Option<Arc<ViewTable>>,
+        screen: Option<Screen>,
         inbox: &[impl Serialize],
     ) -> Result<T> {
         let inbox = if inbox.is_empty() {
@@ -208,8 +229,10 @@ impl Runtime {
         self.store.set_fuel(FUEL)?;
         self.store.data_mut().inbox = inbox.into();
         self.store.data_mut().view = view;
+        self.store.data_mut().screen = screen;
         let result = function.call(&mut self.store, params);
         self.store.data_mut().view = None;
+        self.store.data_mut().screen = None;
         self.store.data_mut().inbox = Arc::default();
         self.decode(result?)
     }

@@ -262,6 +262,7 @@ impl Context {
             Command::Show { document } => (2, document),
             Command::Hide { document } => (3, document),
             Command::Set { model, field, value } => return self.set(model, field, value),
+            Command::Claim { .. } | Command::Select { .. } => bail!("not a document command; the client applies it"),
         };
         ae_vfs::check_ui_path(document)?;
         ensure!(

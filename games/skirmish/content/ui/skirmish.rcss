@@ -93,3 +93,10 @@ progress fill { background-color: #73cfca; }
     color: #c1d5df;
 }
 .contact.own { color: #9be3a6; }
+/* The drag-select box (select.rml), below the panels. */
+#drag-box {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px #9ef0e4;
+    background-color: #73cfca2e;
+}

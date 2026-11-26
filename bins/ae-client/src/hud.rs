@@ -4,10 +4,10 @@
 
 mod build;
 
-use crate::input::{self, Router, Unclaimed};
-use crate::sim::UiView;
+use crate::input::{self, Claims, Router, Unclaimed};
+use crate::sim::{UiInput, UiView};
 use ae_render::window::{Click, WindowEvents};
-use ae_ui::module::{MAX_MODULE_BYTES, Module, Sandbox};
+use ae_ui::module::{MAX_MODULE_BYTES, Module, Sandbox, Screen};
 use ae_ui::{Button, Command, Context, Event, Feed, MAX_FILE_BYTES, MouseButton};
 use ae_ui_sdk::Action;
 use anyhow::{Context as _, Result, ensure};
@@ -192,6 +192,21 @@ pub struct Hud {
     module_hash: Option<u64>,
     /// The hash of the font files registered.
     fonts_hash: Option<u64>,
+    /// What the module claimed from the world's input.
+    claims: Claims,
+    camera: Option<Camera>,
+    /// The rows' screen positions, for this table, camera and extent.
+    screen: Option<(Arc<ae_view::ViewTable>, glam::Mat4, [u32; 2], Screen)>,
+    /// Selections for the sim, in order.
+    choices: Vec<UiInput>,
+}
+
+/// The camera of this frame: world to clip space, and the ground height at
+/// a world point, where a unit is taken to stand.
+#[derive(Clone)]
+pub struct Camera {
+    pub matrix: glam::Mat4,
+    pub ground: Arc<dyn Fn(f32, f32) -> f32 + Send + Sync>,
 }
 
 struct Watch {
@@ -226,6 +241,10 @@ impl Hud {
             dirty: false,
             module_hash: None,
             fonts_hash: None,
+            claims: Claims::default(),
+            camera: None,
+            screen: None,
+            choices: Vec::new(),
         };
         hud.start()?;
         Ok(hud)
@@ -316,14 +335,25 @@ impl Hud {
     fn stop(&mut self) {
         self.context.reset();
         self.module = None;
+        // A restart ends the module's claims and its claimed presses.
+        self.claims = Claims {
+            generation: self.claims.generation + 1,
+            ..Claims::default()
+        };
         self.pending.clear();
         self.dirty = true;
     }
 
-    pub fn update(&mut self, extent: [u32; 2], view: Option<UiView>) {
+    /// Selections the module made since the last call, for the sim.
+    pub fn take_choices(&mut self) -> Vec<UiInput> {
+        std::mem::take(&mut self.choices)
+    }
+
+    pub fn update(&mut self, extent: [u32; 2], view: Option<UiView>, camera: Option<Camera>) {
         if extent.contains(&0) {
             return;
         }
+        self.camera = camera;
         let resized = self.extent != extent;
         let observer = |view: &Option<UiView>| view.as_ref().map(|view| view.ally);
         let tick = |view: &Option<UiView>| view.as_ref().map(|view| view.table.tick);
@@ -381,6 +411,7 @@ impl Hud {
             dirty: false,
             pending: &mut self.pending,
             dropped: false,
+            claims: self.claims,
         };
         router.route(events, &mut panels);
         self.dirty |= panels.dirty;
@@ -399,8 +430,9 @@ impl Hud {
                 return;
             }
             let table = self.view.as_ref().map(|view| view.table.clone());
+            let screen = self.screen();
             let Some(module) = &mut self.module else { return };
-            let commands = match module.update(table, &events) {
+            let commands = match module.update(table, screen, &events) {
                 Ok(commands) => commands,
                 Err(error) => {
                     report("Game UI module stopped", &error);
@@ -409,6 +441,24 @@ impl Hud {
                 }
             };
             for command in commands {
+                let command = match command {
+                    Command::Claim { buttons, wheel } => {
+                        self.claims.buttons = buttons.iter().fold(0, |bits, button| bits | 1 << sdl_button(*button));
+                        self.claims.wheel = wheel;
+                        continue;
+                    }
+                    Command::Select { ids } => {
+                        // Made against the view the module read.
+                        if let Some(view) = &self.view {
+                            self.choices.push(UiInput::Choose {
+                                epoch: view.epoch,
+                                ids: ids.into(),
+                            });
+                        }
+                        continue;
+                    }
+                    command => command,
+                };
                 let result = self.context.apply(&command);
                 self.dirty |= result.as_ref().is_ok_and(|changed| *changed);
                 if let Err(error) = result {
@@ -419,11 +469,46 @@ impl Hud {
                         Command::Show { document } => (Action::Show, document),
                         Command::Hide { document } => (Action::Hide, document),
                         Command::Set { model, field, .. } => (Action::Set, format!("{model}.{field}")),
+                        Command::Claim { .. } | Command::Select { .. } => unreachable!("applied above"),
                     };
                     self.pending.push(Event::Failed { action, target });
                 }
             }
         }
+    }
+
+    /// Where the view's rows stand on the screen through this frame's
+    /// camera, at the view's tick; kept while the table, camera and extent
+    /// are the same.
+    fn screen(&mut self) -> Option<Screen> {
+        let (view, camera) = (self.view.as_ref()?, self.camera.as_ref()?);
+        let [column_x, column_y] = view.position?;
+        if let Some((table, matrix, extent, screen)) = &self.screen
+            && Arc::ptr_eq(table, &view.table)
+            && *matrix == camera.matrix
+            && *extent == self.extent
+        {
+            return Some(screen.clone());
+        }
+        let table = &view.table;
+        let [width, height] = self.extent.map(|side| side as f32);
+        let word = |row: usize, column: usize| {
+            (table.mask[row] & (1 << column) != 0).then(|| f32::from_bits(table.columns[column][row]))
+        };
+        let screen: Screen = (0..table.len())
+            .map(|row| {
+                let (x, y) = (word(row, column_x)?, word(row, column_y)?);
+                let clip = camera.matrix * glam::Vec4::new(x, (camera.ground)(x, y), y, 1.0);
+                (clip.w > 0.0).then(|| {
+                    [
+                        (clip.x / clip.w + 1.0) * 0.5 * width,
+                        (clip.y / clip.w + 1.0) * 0.5 * height,
+                    ]
+                })
+            })
+            .collect();
+        self.screen = Some((table.clone(), camera.matrix, self.extent, screen.clone()));
+        Some(screen)
     }
 
     fn redraw(&mut self) {
@@ -432,6 +517,17 @@ impl Hud {
             Ok(frame) => *self.feed.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(frame)),
             Err(error) => report("Game UI render failed", &error),
         }
+    }
+}
+
+/// The SDL number of a button, as the router counts them.
+fn sdl_button(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => Click::LEFT,
+        MouseButton::Middle => Click::MIDDLE,
+        MouseButton::Right => Click::RIGHT,
+        MouseButton::X1 => 4,
+        MouseButton::X2 => 5,
     }
 }
 
@@ -456,6 +552,7 @@ struct Panels<'a> {
     /// in the order they happened.
     pending: &'a mut Vec<Event>,
     dropped: bool,
+    claims: Claims,
 }
 
 /// Input events in one batch to the module, after coalescing. More are
@@ -500,6 +597,10 @@ impl input::Panels for Panels<'_> {
 
     fn typing(&self) -> bool {
         self.context.typing()
+    }
+
+    fn claims(&self) -> Claims {
+        self.claims
     }
 
     fn blur(&mut self) {
@@ -598,6 +699,7 @@ mod tests {
 
     const INTEL: &str = "ui/intel.rml";
     const HUD: &str = "ui/hud.rml";
+    const SELECT: &str = "ui/select.rml";
     /// RmlUi allows one context per process; tests take turns.
     static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -614,6 +716,8 @@ mod tests {
         let view = |ally, tick| {
             Some(UiView {
                 ally,
+                epoch: 0,
+                position: None,
                 table: Arc::new(ViewTable {
                     tick,
                     ids: vec![7, 11, 19, 23],
@@ -622,7 +726,7 @@ mod tests {
                 }),
             })
         };
-        hud.update([800, 450], view(0, 90));
+        hud.update([800, 450], view(0, 90), None);
         assert_eq!(value(&hud, "clock"), "00:03");
         assert_eq!(value(&hud, "intel_open"), true);
         assert_eq!(value(&hud, "confirmed_pct"), 50);
@@ -681,7 +785,7 @@ mod tests {
         click(&mut hud, INTEL, "tab-roster")?;
 
         // A new observer starts the module again from its declaration.
-        hud.update([800, 450], view(1, 120));
+        hud.update([800, 450], view(1, 120), None);
         assert_eq!(value(&hud, "clock"), "00:04");
         assert_eq!(value(&hud, "tab"), "sensors");
 
@@ -696,8 +800,11 @@ mod tests {
             [800, 450],
             Some(UiView {
                 ally: 1,
+                epoch: 0,
+                position: None,
                 table: Arc::new(many),
             }),
+            None,
         );
         click(&mut hud, INTEL, "tab-roster")?;
         assert_eq!(value(&hud, "page_label"), "1–8 of 12");
@@ -714,7 +821,7 @@ mod tests {
         let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
         let mut hud = Hud::new(&source, false)?;
         // Twice the window's size in pixels, as on a high-density display.
-        hud.update([1600, 900], None);
+        hud.update([1600, 900], None, None);
         assert_eq!(value(&hud, "intel_open"), true);
         let button = hud.context.element_rect(HUD, "toggle-intel").context("toggle")?;
         let on_button = fraction(&hud, [button[0] + button[2] / 2.0, button[1] + button[3] / 2.0]);
@@ -753,6 +860,7 @@ mod tests {
             dirty: false,
             pending: &mut pending,
             dropped: false,
+            claims: Claims::default(),
         };
         Router::default().route(&mut events, &mut panels);
         pending.extend(hud.context.take_events());
@@ -804,6 +912,146 @@ mod tests {
 
     #[test]
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    fn skirmish_selects_with_the_left_button_it_claims() -> Result<()> {
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
+        let mut hud = Hud::new(&source, false)?;
+        // A camera that puts world (x, y) at the same drawable pixel at
+        // 800×450.
+        let camera = Camera {
+            matrix: glam::Mat4::from_cols(
+                glam::Vec4::new(1.0 / 400.0, 0.0, 0.0, 0.0),
+                glam::Vec4::ZERO,
+                glam::Vec4::new(0.0, 1.0 / 225.0, 0.0, 0.0),
+                glam::Vec4::new(-1.0, -1.0, 0.0, 1.0),
+            ),
+            ground: Arc::new(|_, _| 0.0),
+        };
+        let units = [
+            (7, RowState::Own, 500.0, 300.0),
+            (9, RowState::Own, 520.0, 310.0),
+            (11, RowState::Own, 700.0, 400.0),
+            (13, RowState::Seen, 510.0, 305.0),
+        ];
+        let view = |ally| {
+            Some(UiView {
+                ally,
+                epoch: u64::from(ally),
+                position: Some([0, 1]),
+                table: Arc::new(ViewTable {
+                    tick: 30,
+                    ids: units.map(|unit| unit.0).into(),
+                    state: units.map(|unit| unit.1).into(),
+                    mask: vec![0b11; 4],
+                    columns: vec![
+                        units.map(|unit| f32::to_bits(unit.2)).into(),
+                        units.map(|unit| f32::to_bits(unit.3)).into(),
+                    ],
+                    fields: vec![0, 1],
+                }),
+            })
+        };
+        hud.update([800, 450], view(0), Some(camera.clone()));
+        let at = |x: f32, y: f32| (x / 800.0, y / 450.0);
+        let left = |down, (x, y): (f32, f32), mods| Input::Button {
+            button: Click::LEFT,
+            down,
+            x,
+            y,
+            mods,
+        };
+        let moved = |(x, y): (f32, f32)| Input::Motion {
+            x,
+            y,
+            dx: 30.0,
+            dy: 30.0,
+            mods: 0,
+        };
+        let chosen = |hud: &mut Hud| -> Vec<Vec<u32>> {
+            hud.take_choices()
+                .into_iter()
+                .map(|choice| match choice {
+                    UiInput::Choose { epoch, ids } => {
+                        assert_eq!(epoch, 0);
+                        ids.to_vec()
+                    }
+                    _ => unreachable!(),
+                })
+                .collect()
+        };
+        let mut router = Router::default();
+
+        // A drag over 7, 9 and the enemy 13 shows the box, then picks the
+        // own two; the world gets no click and no drag.
+        let events = send(
+            &mut hud,
+            &mut router,
+            vec![
+                moved(at(480.0, 290.0)),
+                left(true, at(480.0, 290.0), 0),
+                moved(at(530.0, 320.0)),
+            ],
+        );
+        assert_eq!(value(&hud, "dragging"), true);
+        assert_eq!(
+            hud.context.element_rect(SELECT, "drag-box"),
+            Some([480.0, 290.0, 50.0, 30.0])
+        );
+        assert_eq!((events.drag, events.clicks[0]), ((0.0, 0.0), None));
+        let events = send(&mut hud, &mut router, vec![left(false, at(530.0, 320.0), 0)]);
+        assert!(events.clicks[0].is_none());
+        assert_eq!(chosen(&mut hud), [vec![7, 9]]);
+        assert_eq!(
+            (value(&hud, "dragging"), value(&hud, "selected")),
+            (false.into(), 2.into())
+        );
+
+        // A click picks the nearest own unit, Shift adds, empty ground clears.
+        let click = |hud: &mut Hud, router: &mut Router, (x, y), mods| {
+            send(
+                hud,
+                router,
+                vec![left(true, at(x, y), mods), left(false, at(x, y), mods)],
+            )
+        };
+        click(&mut hud, &mut router, (702.0, 398.0), 0);
+        click(&mut hud, &mut router, (508.0, 304.0), ae_render::window::mods::SHIFT);
+        click(&mut hud, &mut router, (300.0, 420.0), 0);
+        assert_eq!(chosen(&mut hud), [vec![11], vec![7, 11], vec![]]);
+
+        // The right button is still the world's: its click orders a move.
+        let events = send(
+            &mut hud,
+            &mut router,
+            vec![
+                press(Click::RIGHT, true, at(300.0, 380.0)),
+                press(Click::RIGHT, false, at(300.0, 380.0)),
+            ],
+        );
+        assert_eq!(events.clicks[0].map(|click| click.button), Some(Click::RIGHT));
+
+        // An observer change restarts the module mid-press: the press ends
+        // and its release picks nothing; the new module claims again.
+        click(&mut hud, &mut router, (500.0, 300.0), 0);
+        send(&mut hud, &mut router, vec![left(true, at(480.0, 290.0), 0)]);
+        hud.update([800, 450], view(1), Some(camera));
+        assert_eq!(value(&hud, "selected"), 0);
+        send(&mut hud, &mut router, vec![left(false, at(530.0, 320.0), 0)]);
+        assert_eq!(chosen(&mut hud), [vec![7]]);
+        let events = click(&mut hud, &mut router, (520.0, 310.0), 0);
+        assert!(events.clicks[0].is_none(), "the new module claims the left button");
+        assert_eq!(
+            hud.take_choices()
+                .iter()
+                .map(|choice| matches!(choice, UiInput::Choose { epoch: 1, ids } if ids[..] == [9]))
+                .collect::<Vec<_>>(),
+            [true]
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn package_edits_reload_and_a_bad_declaration_keeps_the_running_ui() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         // Build Skirmish's module, then run it from a package directory.
@@ -845,12 +1093,14 @@ mod tests {
         }
         let view = Some(UiView {
             ally: 0,
+            epoch: 0,
+            position: None,
             table: Arc::new(ViewTable {
                 tick: 60,
                 ..ViewTable::default()
             }),
         });
-        hud.update([800, 450], view.clone());
+        hud.update([800, 450], view.clone(), None);
         assert!(hud.context.element_rect(HUD, "added").is_none());
         // A value only a click sets: the module would start with it true.
         let intel = hud.context.element_rect(INTEL, "intel").context("intel panel")?;
@@ -865,7 +1115,7 @@ mod tests {
         std::fs::write(package.join("ui/hud.rml"), edited)?;
         let reload = |hud: &mut Hud| {
             hud.watch.as_mut().unwrap().next = Instant::now();
-            hud.update([800, 450], view.clone());
+            hud.update([800, 450], view.clone(), None);
         };
         reload(&mut hud);
         assert!(hud.context.element_rect(HUD, "added").is_some(), "the edit reloaded");
@@ -899,7 +1149,7 @@ mod tests {
         let wasm = wat::parse_str(format!(
             r#"(module (memory (export "memory") 1)
                  (data (i32.const 0) "{}")
-                 (func (export "ae_ui_version") (result i32) i32.const 3)
+                 (func (export "ae_ui_version") (result i32) i32.const 4)
                  (func (export "ae_ui_init") (result i64) i64.const {})
                  (func (export "ae_ui_update") (result i64) i64.const {}))"#,
             bad.replace('"', "\\22"),
@@ -946,15 +1196,29 @@ mod tests {
         Ok(())
     }
 
-    /// Returns true when the UI took the click.
+    /// Returns true when the UI took the click: an element was under it.
+    /// (Skirmish claims the left button, so a world click is not a sign.)
     fn click_at(hud: &mut Hud, at: [f32; 2]) -> bool {
         let at = fraction(hud, at);
+        let mut router = Router::default();
+        send(hud, &mut router, vec![motion(at)]);
+        let taken = hud.context.hovering();
         let events = send(
             hud,
-            &mut Router::default(),
+            &mut router,
             vec![press(Click::LEFT, true, at), press(Click::LEFT, false, at)],
         );
-        events.clicks[0].is_none()
+        taken && events.clicks[0].is_none()
+    }
+
+    fn motion((x, y): (f32, f32)) -> Input {
+        Input::Motion {
+            x,
+            y,
+            dx: 0.0,
+            dy: 0.0,
+            mods: 0,
+        }
     }
 
     fn send(hud: &mut Hud, router: &mut Router, inputs: Vec<Input>) -> WindowEvents {

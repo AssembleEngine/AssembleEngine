@@ -93,12 +93,17 @@ pub struct SimOptions {
 }
 
 /// A player's action from the window, in world coordinates.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum UiInput {
     /// Cycle through the available allyteam observers.
     NextObserver,
     /// Select the observer's own units within `radius` of `(x, y)`.
     Select { x: f32, y: f32, radius: f32 },
+    /// The game UI module's selection, by view id, made against the view
+    /// of observer epoch `epoch` ([`UiView::epoch`]); dropped after an
+    /// observer change. Ids that are not own units in the current view are
+    /// dropped.
+    Choose { epoch: u64, ids: Arc<[u32]> },
     /// Order the selection to `(x, y)`: in the skirmish game an
     /// attack-move with `attack`, added to each unit's queue with `append`
     /// (other games: a plain nav move).
@@ -300,7 +305,7 @@ impl SimOptions {
             .collect()
     }
 
-    fn own_classes(&self) -> Vec<UnitClass> {
+    pub fn own_classes(&self) -> Vec<UnitClass> {
         const COLORS: [[f32; 3]; 5] = [
             [0.95, 0.75, 0.10],
             [0.80, 0.12, 0.08],
@@ -399,6 +404,8 @@ struct ViewState {
     ms: [f64; 3],
     /// The player's selection (own units, by view id).
     selected: std::collections::BTreeSet<u32>,
+    /// Observer changes so far: view ids restart with a new observer.
+    epoch: u64,
 }
 
 impl Sim {
@@ -493,6 +500,7 @@ impl Sim {
                     fields,
                     ms: [0.0; 3],
                     selected: Default::default(),
+                    epoch: 0,
                 })
             }
             None => None,
@@ -616,10 +624,21 @@ impl Sim {
     /// Only the observer's copy-layer result enters the game UI.
     pub fn ui_view(&self) -> Option<UiView> {
         let view = self.view.as_ref()?;
+        let column = |field: usize| view.table.fields.iter().position(|&f| f == field);
         Some(UiView {
             ally: view.observer[0].ally,
+            epoch: view.epoch,
+            position: column(view.fields[0]).zip(column(view.fields[1])).map(|(x, y)| [x, y]),
             table: view.table.clone(),
         })
+    }
+
+    /// The selection, by view id.
+    #[cfg(test)]
+    pub fn selected(&self) -> Vec<u32> {
+        self.view
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.selected.iter().copied().collect())
     }
 
     /// Rows of each state in the last view: own, seen, blip, ghost.
@@ -652,6 +671,18 @@ impl Sim {
             for input in inputs {
                 match *input {
                     UiInput::NextObserver => {}
+                    UiInput::Choose { epoch, ref ids } => {
+                        if epoch != v.epoch {
+                            continue;
+                        }
+                        let t = &v.table;
+                        let own: std::collections::BTreeSet<u32> = (0..t.len())
+                            .filter(|&r| t.state[r] == RowState::Own)
+                            .map(|r| t.ids[r])
+                            .collect();
+                        v.selected = ids.iter().copied().filter(|id| own.contains(id)).collect();
+                        eprintln!("selected {} units", v.selected.len());
+                    }
                     UiInput::Select { x, y, radius } => {
                         let t = &v.table;
                         let [fx, fy] =
@@ -719,6 +750,7 @@ impl Sim {
             return Ok(());
         }
         view.observer[0] = Observer::new(ally, 0x0B5E_4E00 ^ ally as u64);
+        view.epoch += 1;
         view.explored.clear();
         view.table = Arc::default();
         view.selected.clear();
@@ -1511,6 +1543,10 @@ pub struct SimStats {
 #[derive(Clone)]
 pub struct UiView {
     pub ally: u32,
+    /// Observer changes before this view: a selection names its epoch.
+    pub epoch: u64,
+    /// The table columns of the units' world `x` and `y`, if viewed.
+    pub position: Option<[usize; 2]>,
     pub table: Arc<ViewTable>,
 }
 

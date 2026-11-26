@@ -1376,7 +1376,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     };
     let ui_extent = [extent.width, extent.height];
     if let Some(hud) = &mut hud {
-        hud.update(ui_extent, ui_view);
+        hud.update(ui_extent, ui_view, None);
         app = app.with_ui(hud.feed());
     }
     app.create_offscreen(&gpu, extent)?;
@@ -1402,7 +1402,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
                     sim.tick()?;
                     let stream = sim.stream(TICK)?;
                     if let Some(hud) = &mut hud {
-                        hud.update(ui_extent, sim.ui_view());
+                        hud.update(ui_extent, sim.ui_view(), None);
                     }
                     feed.publish(Arc::new(stream));
                 }
@@ -1551,7 +1551,7 @@ fn run(o: Options) -> Result<ExitCode> {
     let mut hud = if source.is_some() { game_hud(&o, true)? } else { None };
     let ui_view = hud.as_ref().map(|_| sim::UiViewFeed::default());
     if let Some(hud) = &mut hud {
-        hud.update(window.pixel_size().into(), None);
+        hud.update(window.pixel_size().into(), None, None);
     }
     let mut thread = match &source {
         None => {
@@ -1643,8 +1643,16 @@ fn run(o: Options) -> Result<ExitCode> {
         // The game UI takes its share of the input first; `events` keeps the world's.
         if let (Some(hud), Some(feed)) = (&mut hud, &ui_view) {
             let view = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            hud.update(window.pixel_size().into(), view);
+            let camera = terrain.as_ref().zip(source.as_ref()).map(|((view, _), source)| {
+                let view = *view.lock().unwrap_or_else(|p| p.into_inner());
+                hud_camera(&view, source, window.pixel_size())
+            });
+            hud.update(window.pixel_size().into(), view, camera);
             hud.input(&mut router, &mut events);
+            let choices = hud.take_choices();
+            if !choices.is_empty() {
+                ui.lock().unwrap_or_else(|p| p.into_inner()).extend(choices);
+            }
         } else {
             router.route(&mut events, &mut ());
         }
@@ -1944,6 +1952,18 @@ fn run(o: Options) -> Result<ExitCode> {
     })
 }
 
+/// The game UI's camera for screen positions: the same projection
+/// [`ground_at`] inverts.
+fn hud_camera(view: &TerrainView, source: &Arc<TerrainSource>, (w, h): (u32, u32)) -> hud::Camera {
+    let camera = view.resolved_camera(source);
+    let eye = view.eye(source);
+    let source = source.clone();
+    hud::Camera {
+        matrix: camera.proj(w as f32 / h.max(1) as f32) * camera.view(eye),
+        ground: Arc::new(move |x, y| source.height_at(Vec2::new(x, y))),
+    }
+}
+
 /// The terrain point under a click (`x`, `y` as fractions of the window):
 /// the camera ray through it, marched over the heightmap, the crossing
 /// bisected. `None` if the ray misses the map.
@@ -2156,6 +2176,59 @@ mod tests {
         }
         assert!(reversals >= options.units, "one full walk/stand cycle");
         Ok(())
+    }
+
+    /// A game UI module's selection keeps only the observer's own units in
+    /// the current view, and one made before an observer change is dropped.
+    #[test]
+    fn a_module_selection_keeps_own_units_and_its_observer_epoch() {
+        let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let o = sim::SimOptions {
+            map: Map::Coast,
+            map_cells: 256,
+            units: 8,
+            workers: 1,
+            quake: 0,
+            teams: 2,
+            observer: Some(0),
+            game: "crossing".into(),
+            mounts: Vec::new(),
+            param: None,
+            wasm: None,
+            loaded_map: None,
+            models: Vec::new(),
+        };
+        let mut s = sim::Sim::new(&o, None).expect("the sim");
+        s.tick().expect("a tick");
+        s.stream(1.0 / 30.0).expect("a stream");
+        let view = s.ui_view().expect("an observer view");
+        assert!(view.position.is_some(), "positions are viewed");
+        let t = &view.table;
+        let own: Vec<u32> = (0..t.len())
+            .filter(|&r| t.state[r] == ae_view::RowState::Own)
+            .map(|r| t.ids[r])
+            .collect();
+        let other = (0..t.len())
+            .find(|&r| t.state[r] != ae_view::RowState::Own)
+            .map(|r| t.ids[r]);
+        assert!(own.len() >= 2, "own rows: {own:?}");
+        let mut ids = vec![own[0], own[1], 999_999];
+        ids.extend(other);
+        let choose = |epoch, ids: &[u32]| sim::UiInput::Choose { epoch, ids: ids.into() };
+        s.tick_with(&[choose(view.epoch, &ids)]).expect("a tick");
+        assert_eq!(s.selected(), [own[0], own[1]], "a foreign or unknown id is dropped");
+        // Highlighted in the stream: the selected class.
+        let stream = s.stream(1.0 / 30.0).expect("a stream");
+        let highlight = stream.columns[ae_render::units::ATTR_CLASS]
+            .iter()
+            .filter(|&&class| class == 2 * o.own_classes().len() as u32 + 1)
+            .count();
+        assert_eq!(highlight, 2);
+
+        s.switch_observer(1).expect("observer 1");
+        assert!(s.selected().is_empty(), "an observer change clears the selection");
+        s.tick_with(&[choose(view.epoch, &own)]).expect("a tick");
+        assert!(s.selected().is_empty(), "a selection from the old observer is dropped");
     }
 
     /// The observer's vision hand-off (M16.1): a real sim publishes its
