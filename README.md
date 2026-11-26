@@ -384,10 +384,27 @@ cp "$built/ae_ui_details_widget.wasm" "$stage/ui/details.wasm"
 cat > "$stage/manifest.json" <<'JSON'
 {"name":"skirmish","version":"0.1.0","kind":"game","ui_controller":"ui/controller.wasm"}
 JSON
-cargo run --release -p ae-tool -- pack "$stage" /tmp/skirmish.aegame --module skirmish \
-    --with games/skirmish/maps/crossing
-cargo run --release -p ae-client -- --package /tmp/skirmish.aegame
+cargo run -p ae-client -- --package "$stage" --package games/skirmish/maps/crossing
 ```
+
+Keep the client open while testing an active widget. Rebuild just that widget and atomically
+replace its module in the loose game package. For the main HUD, run this in a second terminal
+with `stage` set to the same directory and `built` set as above.
+
+```sh
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --target wasm32-unknown-unknown -p ae-hud-widget
+cp "$built/ae_hud_widget.wasm" "$stage/ui/hud.wasm.next"
+mv "$stage/ui/hud.wasm.next" "$stage/ui/hud.wasm"
+```
+
+To try a different widget, change the controller's `Command::Load` path and package the new
+module under `ui/`. The widget and controller agree on their message topics and button IDs.
+Rebuilding and replacing `controller.wasm` restarts the controller and its widgets.
+Use `ae-tool pack "$stage" /tmp/skirmish.aegame --module skirmish --with games/skirmish/maps/crossing`
+when you want to test the finished archive.
+
+See the [game client interaction design](docs/PLAN.md#game-client-interaction-design) for the
+proposed input events, world overlays and player command interface.
 
 Standalone game widgets can still use `ui_widget` as their entry point. `--ui` enables the
 sample HUD for terrain maps without a game UI. The windowed client reloads edited controller

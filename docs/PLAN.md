@@ -152,7 +152,8 @@ Interpolation: previous + latest transforms uploaded per instance, lerped in the
 - UI: RmlUi behind a C FFI crate, rendered in a frame graph pass; untrusted widget modules drive documents
   and data models through a validated API and read only view tables. The game package can boot a
   client controller through `ui_controller` in its manifest. The controller chooses and messages
-  widgets from its own package at runtime. Its `ui/` files are client content.
+  widgets from its own package at runtime. Its `ui/` files are client content. See the
+  [game client interaction design](#game-client-interaction-design) for input, overlays and commands.
 
 #### Terrain appearance — reusable material tilesets (MrBob's proposal)
 
@@ -306,6 +307,113 @@ wholesale, `vkflecs-baseline/src/render_graph.rs`, RedAlert C++ host code.
 | **M17** Formatting + lints (done) | rustfmt with `max_width = 120`, a pinned toolchain, one mechanical reformat, clippy warnings fixed, a tracked pre-commit hook that gates both | `tools/fmt.sh --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; a commit that breaks either is refused; pinned digests unchanged |
 | **M8** RmlUi + widget sandbox | Guest-defined panels, labels, buttons and model updates, read-only observer views, widget hot reload, and MSDF composition | The WASM HUD runs in the client and in captures. The host rejects hidden fields, foreign imports, resource overruns and invalid layouts or model updates. |
 | Later | **M11** glTF models + skinning · **M12** lights + HDR scene target (medium) · **M13** HDR output (lower) · **M14** unit scripts (done) · **M15** fully bindless resources (done) · **M16** RedAlert-graphics survey and port (water first, done) — see "Planned milestones M11–M16" · M7 water + shadows + particles + decals · M9 AI hosting + save/load + snapshot late-join · M10 tooling, second nav level, async compute, runtime multi-module sim | |
+
+### Game client interaction design
+
+The game-owned controller is the entry point for client interaction. It owns selection policy,
+pointer modes, command bindings, build previews, widget lifetimes, and presentation of game events.
+The engine supplies a filtered observer snapshot, an ordered event stream, queries against that
+snapshot, and draw and command submission backends. The simulation still owns the rules and the
+resulting world state. The package's existing `ui_controller` entry point remains the bootstrap.
+
+The M8 widget controller is the starting point. Today its callbacks handle view updates and widget
+events, and its output loads, unloads and messages widgets. The design below extends the controller
+contract. A versioned export allows those existing games and standalone widgets to keep their
+current ABI while the client gains the new capabilities.
+
+#### Data and scheduling
+
+Run the controller on the client input thread with bounded callbacks. A callback receives one
+immutable observer snapshot and a batch of events. It returns ordered requests and local presentation
+changes. The host validates them before handing work to the renderer or the input queue. Render
+workers read published snapshots independently of controller execution.
+
+```mermaid
+flowchart LR
+    SDL[SDL events] --> Router[Input router]
+    Router --> RmlUi
+    Router --> Controller[Game client controller]
+    RmlUi -->|Widget action| Controller
+    View[Filtered observer snapshot] --> Controller
+    Controller -->|Widget requests| RmlUi
+    Controller -->|Overlay lists| Renderer
+    Controller -->|Player intents| Admission[Command admission]
+    Admission -->|TickBundle| Sim[Authoritative simulation]
+    Sim --> View
+```
+
+| Surface | Proposed contract |
+| --- | --- |
+| Observer snapshot | Epoch, tick, visible row IDs and presence masks, and schema field descriptors for opted-in data. Include a camera and viewport stamp for screen-dependent queries. |
+| Events | Pointer move, enter and leave, button down and up, wheel, key actions and focus loss. Add viewport changes, view publication and reset, widget lifecycle and messages, query results, and client-visible gameplay events. |
+| Widget requests | Extend the current load, unload and message API. The controller decides which widgets participate in an interaction. |
+| Queries | Screen-to-ground, point and rectangle picks from the visible view, and bounded placement preview queries. Results carry the request ID and the controller generation and the view and camera stamps used to answer. |
+| Draw requests | Replace or clear a controller-owned overlay layer using typed primitives. Retained layers let the renderer update projection and interpolation between controller updates. |
+| Command intents | Submit a declared player command with observer references and typed arguments. Return a local request ID and an admission result. Expose actual gameplay outcomes separately through filtered sim events. |
+
+SDL and RmlUi share one ordered input stream. Provide positions in drawable pixels with the
+viewport extent and include button state and modifiers. Coalesce pointer motion within a batch while
+preserving its order relative to presses, releases and focus changes. RmlUi claims interactive HUD
+input first. The controller receives the widget action and can observe whether a pointer event was
+consumed. Gameplay input uses the unclaimed events. A controller can capture a pointer for a
+drag-select or placement gesture. Capture ends on release, focus loss, reload or observer change.
+A game can bind Escape to cancel a mode. OS close requests retain system handling.
+
+Use an observer epoch plus a `ViewId` for references crossing the interface. World coordinates and
+placement queries name the source view and camera. A new observer epoch clears pending requests,
+controller and widget state, pointer capture and overlay layers. Reload retires the previous
+controller generation and its pending callbacks. Queries use public map data and
+the observer's filtered entities. A placement preview can say that terrain or visible occupancy
+blocks a footprint, or that placement is uncertain in unexplored or obscured space. Keep gameplay
+events opt-in and filter them at observation time by audience and field visibility, using the same
+rules as view rows. Deliver them on the local event stream with tick and sequence metadata.
+
+#### Rendering and authority
+
+Start with a bounded draw list for screen rectangles and labels, ground lines and rings, footprints,
+unit highlights and preview meshes. A highlight carries view references and style. A preview mesh
+carries a package asset reference and transform. The engine resolves these references and validates
+counts, dimensions, coordinates and styles. The game chooses what to draw, and the renderer owns
+pipelines, depth, clipping and resource lifetime.
+
+Resolve a highlight against the visible instance stream for the same observer epoch. Reuse the
+renderer’s per-frame unit placement for the selection mask so the outline follows the interpolated,
+posed model. Composite the mask edge with explicit scene occlusion after tonemapping and before
+HDR encoding. Ground overlays and previews use the scene depth and an explicit water policy.
+Screen-space drag boxes can sit above the world overlays and below the HUD. Radar contacts and
+ghosts can use their permitted position markers. Their rendering follows the filtered row's
+visibility and geometry, including when the source unit disappears from sight.
+
+Keep selection, command hover and placement mode in controller memory. To issue an order, submit an
+intent against a game-declared command schema. The schema identifies actor and target references
+and plain arguments such as a position, facing or definition ID. The host validates the local
+player, allowed command type, payload shape, observer epoch and actor control. Trusted code resolves
+the admitted `ViewId` fields into simulation entity IDs and sends the ordinary `TickBundle` command
+through the current input path. The sim checks game rules deterministically when it applies that
+bundle, including ownership, resources, technology and final occupancy. Lockstep and replay
+continue to use the existing command format. Admission means the command was queued. Placement
+success or rejection comes from the game's filtered result.
+
+For example, Skirmish can enter a build mode from a widget message, raycast the pointer onto the
+map, and choose grid snapping and rotation. It draws a footprint and a translucent model from the
+preview result. A click submits the game-defined build intent. Its sim handles resources, spatial
+conflicts, and construction, and a visibility-scoped result updates the controller. The same
+interface lets another game use movement arrows, attack targets or a different construction model.
+
+#### Implementation slices
+
+1. Add the versioned event batch and a shared input router. Verify pointer capture, UI click
+   consumption, high-DPI coordinates, focus loss, and ordering of motion and button events.
+2. Publish epoch-stamped view references for picks and overlays. Move Skirmish selection policy
+   into the controller, then draw a selection outline and a drag rectangle through validated lists.
+   Use the existing selection and camera paths as fallback for games without the new controller
+   export. Verify that occlusion, interpolation, and observer switches keep overlays consistent.
+3. Add typed command intents over existing command streams. Convert Skirmish move and attack-move
+   first, with a local route preview. Verify stale and foreign references are rejected and an
+   equivalent command log yields the same replay digest.
+4. Add footprint and preview-mesh primitives, the bounded placement query, and filtered sim result
+   events. Exercise a build from pointer motion through commit, including a conflict after preview.
+   Check that a hidden blocker stays undisclosed and that cancelling the preview changes no sim state.
 
 ### M17 — Formatting, lints and the commit gate (done)
 
