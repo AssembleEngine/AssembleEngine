@@ -483,11 +483,11 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
     reaches RmlUi, so its active state resets.
   - A wheel turn over an element is the UI's. RmlUi scrolls instantly, because the UI does not
     redraw every frame.
-  - A click is a press whose pointer travelled under 6 window units before release; a drag that
-    returns to its start is no longer a click.
+  - A click is a press whose pointer never got 6 window units from where it went down, so a
+    shaky press is still a click and a drag that returns to its start is not.
   - A focused text field or text area takes keys and text: toggles, Escape-to-quit and the held
     movement keys are off, and SDL text input (and an IME) is on only then. Escape leaves the
-    field; a press on the world takes focus from it.
+    field; a press on the world, or hiding or closing its document, takes focus from it.
   - Focus loss releases every held button in RmlUi and forgets the world's presses.
 - **Reload, partly slice 5.** A change to the module or any file under `ui/` (or the archive)
   starts the module again and reopens its documents with RmlUi's style and template caches
@@ -498,9 +498,10 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
 
 Verified: `ae_ui` tests (module runtime limits, model validation, refused paths, rendered bindings,
 markup events, a two-way checkbox, a text field typed into through `data-value` with a backspace,
-wheel over a panel and over the bare body, and a press released off its button); router unit
-tests for capture in both directions, a press judged at its own position after earlier motion,
-the wheel, keyboard focus and Escape, and focus loss; the client test that drives the Skirmish module through
+wheel over a panel and over the bare body, a press released off its button, and a hidden
+document's field losing focus); router unit tests for capture in both directions, a shaky click, a press judged at its own position after earlier motion,
+the wheel, keyboard focus and Escape, and focus loss; a table test of SDL keys and modifiers
+against RmlUi's numbers; the client test that drives the Skirmish module through
 clicks on its documents, including a click where its hidden panel was, which reaches the world;
 a right-drag and a wheel turn that start on a Skirmish panel background and never reach the
 world, while the same over the map do; and a reload test on a package directory, where an edited document reloads and a module declaring
