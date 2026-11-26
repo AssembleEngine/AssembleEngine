@@ -20,10 +20,10 @@ architecture and the milestone order. Four prototypes supply most of the hard pa
 | Netcode | Deterministic lockstep. A copy layer feeds each local context a filtered/degraded subset (fog, radar wobble); filtering runs on every client. |
 | ECS | Patched flecs behind a narrow seam; guests and ABI never see flecs. Custom ECS stays a later swap. |
 | Host language | Rust. Guests: any WASM language, Rust SDK first. |
-| Trust | Game sim + render modules trusted (speed first). UI widgets and AIs untrusted (strict sandbox, filtered data only). |
+| Trust | Game sim, render and UI modules trusted (speed first). AIs untrusted (strict sandbox, filtered data only). Revised 2026-11-26: the game's UI module moved from untrusted to trusted. |
 | Frame graph | The render WASM module declares topology (overturns `ecs_sim/docs/TASK-frame-graph.md` §4.5). Topology at init/on change, data per frame. |
 | Sim modules | One linked sim module per game in v1; M0 spike tests several modules over one memory. |
-| UI | RmlUi over FFI (RML/RCSS documents + data models), driven by untrusted widget modules. |
+| UI | RmlUi over FFI. Games author RML/RCSS documents and handle their events in one UI module per game; the engine owns the RmlUi core, input and rendering. See [Game UI design](#game-ui-design). |
 | Body math | f32 under strict rules; cross-platform golden-hash check in M0, fixed-point only if it fails. |
 
 Assumed defaults (change if wrong): tick rate is per-game data, default 30 Hz; aarch64 as a determinism
@@ -58,7 +58,8 @@ save, net encode; the schema knows which fields are floats) and forbid reading f
 | Sim game module | trusted, N instances over one shared memory | sim columns in place + native services | yes |
 | View-rule module (optional) | trusted | captured rows | no (deterministic) |
 | Render module | trusted, private memory | view streams, camera | no |
-| UI widget / AI | untrusted, capped, allowlisted imports | view tables only | no |
+| Game UI module | trusted, private memory, one per game | view tables only | no |
+| AI | untrusted, capped, allowlisted imports | view tables only | no |
 
 Untrusted modules affect the game only by emitting player commands through the normal input path, so they
 cannot desync it.
@@ -149,10 +150,10 @@ Interpolation: previous + latest transforms uploaded per instance, lerped in the
   `src/draw.cpp:189-610` pass order + shaders; M16), cascaded shadows, fog of war (sensor grid → texture),
   decals, GPU particles, post, UI.
 - Models: glTF converted offline to one bone-based format (M11: bones and joints; pieces are joints at weight 1), drawn in two GPU layouts (rigid: one joint per vertex; skinned: four), GPU-driven; piece animation = sim WASM writing `PieceTransform` columns. Superseded in part (2026-11-16): glTF loaded directly, no `.aemodel` (Later improvements, "glTF loaded at run time"); animation by unit scripts and a CPU pose fast path (M14), not `PieceTransform` columns.
-- UI: RmlUi behind a C FFI crate, rendered in a frame graph pass; untrusted widget modules drive documents
-  and data models through a validated API and read only view tables. The game package can boot a
-  client controller through `ui_controller` in its manifest. The controller chooses and messages
-  widgets from its own package at runtime. Its `ui/` files are client content. See the
+- UI: RmlUi behind a C FFI crate, rendered in a frame graph pass. The game ships RML documents, RCSS
+  styles, images and fonts under `ui/` and one UI module that declares data models, reacts to events
+  from the markup and reads only view tables. Its `ui/` files are client content. See the
+  [game UI design](#game-ui-design) and the
   [game client interaction design](#game-client-interaction-design) for input, overlays and commands.
 
 #### Terrain appearance — reusable material tilesets (MrBob's proposal)
@@ -185,12 +186,12 @@ texture set for every map.
 ### Content, session, networking
 
 - `ae_vfs`: layered directories + archives, manifest (`name`, `version`, `depends`, `kind`), per-file hashes →
-  synced content root (widgets/skins excluded).
+  synced content root (the client-only `ui/` namespace and skins excluded).
 - `ae_catalog`: data files → schema-validated prefabs (`DefId`); explicit `extends`; economy/armour are just game components.
 - `.aemap`: one archive (height, gameplay type/material masks, water field, start positions, metadata).
   Terrain colour and normal detail come from shared material tilesets, not per-map textures. `ae_map`
   bakes nav grids, render error pyramid, shore travel-time field from it.
-- Hot reload: render module, shaders, widgets always; catalogue at tick boundary (dev/single-player);
+- Hot reload: render module, shaders, UI documents, styles and the UI module always; catalogue at tick boundary (dev/single-player);
   sim module when schema-compatible.
 - `ae_net`: relay-paced lockstep (`TickBundle{tick, commands}`), adaptive input delay, QUIC (`quinn`),
   schema-versioned commands with 64-bit ids; handshake checks engine, module, schema, content hashes.
@@ -305,39 +306,202 @@ wholesale, `vkflecs-baseline/src/render_graph.rs`, RedAlert C++ host code.
 | **M5** Lockstep + replay | `ae_net`, `ae-relay`, replay verify, desync bisect, cross-platform CI | 4 clients with injected latency/loss in sync 30 min; replay digests equal on Linux + Windows; injected desync localised |
 | **M6** Content + mini-game | VFS, catalogue, `.aemap`, command queues, factories, economy as components, damage reductions | playable 2-faction skirmish defined only by an archive; bot-vs-bot headless golden digest |
 | **M17** Formatting + lints (done) | rustfmt with `max_width = 120`, a pinned toolchain, one mechanical reformat, clippy warnings fixed, a tracked pre-commit hook that gates both | `tools/fmt.sh --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; a commit that breaks either is refused; pinned digests unchanged |
-| **M8** RmlUi + widget sandbox | Guest-defined panels, labels, buttons and model updates, read-only observer views, widget hot reload, and MSDF composition | The WASM HUD runs in the client and in captures. The host rejects hidden fields, foreign imports, resource overruns and invalid layouts or model updates. |
+| **M8** RmlUi + game UI | First cut built: a widget sandbox with guest-declared panels, read-only observer views, widget hot reload and MSDF composition. Revised (2026-11-26) to game-authored RML/RCSS, declared data models and markup events in one UI module per game; see [Game UI design](#game-ui-design) | The Skirmish HUD and intelligence panel run from the package's RML in the client and in captures. Panels block world input. Paths outside `ui/` and invalid model changes are refused. Document and style edits reload while the client runs. |
 | Later | **M11** glTF models + skinning · **M12** lights + HDR scene target (medium) · **M13** HDR output (lower) · **M14** unit scripts (done) · **M15** fully bindless resources (done) · **M16** RedAlert-graphics survey and port (water first, done) — see "Planned milestones M11–M16" · M7 water + shadows + particles + decals · M9 AI hosting + save/load + snapshot late-join · M10 tooling, second nav level, async compute, runtime multi-module sim | |
+
+### Game UI design
+
+Decided with the user (2026-11-26): games define their UI as they like. A game writes its documents
+in RML and RCSS and decides how the UI reacts to events. The engine owns the RmlUi core, input
+routing, text and all rendering. The game's UI code is trusted like its sim and render modules. The
+boundaries that remain stop outside exploits and enforce the view filter. They do not limit what the
+game author can build.
+This replaces the M8 first cut, whose fixed widget kit was built for untrusted widgets.
+
+#### Ownership
+
+| Owner | Responsibility |
+| --- | --- |
+| Engine | RmlUi runtime and the C++ shim (`ae_ui`), the file interface, fonts and MSDF text, textures, the frame-graph UI pass, the input router, hot reload, the filtered observer view |
+| Game package | `.rml` documents, `.rcss` styles, templates, images and fonts under `ui/`, the data models those documents bind, and one UI module that handles their events |
+
+What still holds:
+
+- RmlUi reads files only through the VFS, inside the game's `ui/` namespace. Paths are checked as
+  `check_ui_module_path` does today: no absolute paths, no `..`, no reads outside the package.
+- The UI module never receives RmlUi pointers or element handles, as guests never see flecs. It
+  talks to the engine over a versioned ABI of declarations, events and commands.
+- The UI module reads only the observer's filtered view tables, so it cannot show what the
+  observer must not see.
+- Fuel and memory limits stay on the UI module, sized as guards against bugs. A runaway loop or a
+  leak must not freeze or exhaust the client. They are not a security boundary.
+
+#### Package layout
+
+```
+games/skirmish/
+  manifest.json        "ui_module": "ui/module.wasm"
+  ui/module.wasm       the game's one UI module
+  ui/hud.rml           documents
+  ui/intel.rml
+  ui/style.rcss        styles and templates, linked from the documents
+  ui/templates/window.rml
+  ui/images/*.png
+  ui/fonts/*.ttf
+```
+
+`ui_module` replaces both `ui_controller` and `ui_widget` in the manifest. A game has at most one.
+The `ui/` namespace stays out of the synced content hash.
+
+#### Documents and files
+
+The stub `FileInterface` becomes one backed by the VFS, rooted at the package's `ui/` directory
+and bounded in file size. Documents can then `<link>` stylesheets, use `<template>`, `@import`
+styles and load `<img>` sources from the package. The UI module opens documents by path and shows,
+hides or closes them. Several documents can be open at once; RmlUi keeps their order and
+`z-index`. The engine opens no document on its own: the module's first update opens what the game
+starts with.
+
+#### Data models
+
+The UI module declares its data models once, at start: each model's name, its fields and their
+types (bool, integer, float, string, structs, and arrays of either), and the names of its event
+callbacks. The engine builds them with RmlUi's `DataModelConstructor` and keeps the values on the
+host side. Markup binds them with RmlUi's data bindings: `{{ }}`, `data-if`, `data-for`,
+`data-class-*`, `data-style-*`, `data-attr-*`, `data-value` and `data-checked`. The two-way bindings
+write the host-held value and queue a change event for the module. The module changes values by
+field path or replaces whole arrays. The engine applies a change only when the value differs and dirties
+only the variables it touched.
+
+The first encoding is JSON, as the M8 ABI uses today. A binary encoding comes only if a measurement
+shows the cost.
+
+#### Events from markup
+
+Markup says which events it emits, with RmlUi data events:
+
+```html
+<button data-event-click="build('barracks')">Barracks</button>
+<input type="range" data-event-change="volume(ev.value)"/>
+```
+
+Each declared callback name is bound with `BindEventCallback`. When RmlUi calls it, the engine
+queues `Event::Ui { document, model, name, args }` for the module, with the arguments converted
+from RmlUi variants. The game names its events and their arguments, so the M8 scheme of host-made
+action IDs, `Click { id, button }` and numbered message topics goes away. Event parameters such as
+the mouse button, modifiers and an input's value reach the markup through `ev.*`.
+
+#### The UI module
+
+One instance per game, with private memory and the observer view imports of the M8 sandbox.
+
+| Export | Role |
+| --- | --- |
+| `ae_ui_version` | ABI version; a mismatch is refused |
+| `ae_ui_init` | Returns the declaration: data models, their fields and event callbacks |
+| `ae_ui_update` | Reads a batch of events from the inbox and returns ordered commands |
+
+Events in the batch: UI events from markup, view publication and observer reset, document load and
+failure results, and later the input, query and gameplay events of the
+[interaction design](#game-client-interaction-design). Commands: open, show, hide and close a
+document, and model changes. Overlays and command intents join them in later slices. The host calls
+`ae_ui_update` when a view is published and when events are pending. It validates the commands
+against the declaration and reports a failed command back to the module as an event.
+
+A changed observer drops the module instance, its data models and its open documents, then starts
+them again for the new observer, as the M8 session does today.
+
+#### Input
+
+SDL events reach RmlUi as they happen: pointer move, button down and up, wheel, keys and text
+input, with modifiers and in drawable pixels. RmlUi's `Process*` calls report whether the UI used
+an event, so any element with `pointer-events: auto`, a panel background included, blocks clicks,
+wheel and drags from reaching the world. Hover and `:active` styles follow the real pointer. A
+focused text field takes the keyboard. Unclaimed events go on to the module and the camera. The
+interaction design's first slice, the shared input router, delivers this.
+
+#### Rendering
+
+The UI pass, MSDF text and premultiplied composition stay. Added:
+
+- `LoadTexture` decodes package images through the VFS and uploads them. `GenerateTexture` serves
+  RmlUi's own generated images.
+- Clip masks, so rounded and transformed elements clip correctly.
+- Package fonts, registered with `ae_text` so parley can shape them.
+- Later, when a game needs them: font effects (shadow, outline), gradients and filters.
+
+The atlas resets itself when it fills, instead of failing every redraw until the next reload.
+
+#### Hot reload
+
+A changed `.rml`, `.rcss`, template or image clears RmlUi's style sheet and template caches and
+reopens the open documents. The data models live on the host, so the UI keeps its values. A changed
+UI module starts a new instance from `ae_ui_init` and resets the models. A rejected reload keeps the
+previous documents or module.
+
+#### What exists (M8 first cut) and what changes
+
+Built on `game-client-ui`: `ae_ui` with vendored RmlUi 6.3, the C++ shim, a parley font engine on
+the MSDF atlas, and a frame-graph UI pass before present, readback or HDR encode. On top of it sits
+a widget sandbox: several Wasm widgets per game, each with private memory, that declare panels from
+six item kinds at four corner anchors. The host composes their RML with its own `widget.rcss`, and a
+controller module loads, unloads and messages them. Input is completed left clicks on buttons only.
+
+| Part | Fate |
+| --- | --- |
+| `Document`, the font engine, the renderer and `Feed` snapshot, the UI pass | Kept |
+| The wasmtime runtime and the view imports | Kept for the one UI module, with limits sized as bug guards |
+| `widget/layout.rs` (item kinds, anchors, `valueN` slots), the mandatory `widget.rcss` | Removed. The current look can ship as an example stylesheet |
+| The `data-widget-action` click listener, `Click`/`Message` topics | Replaced by data events |
+| Several widgets with a controller routing messages between them | Replaced by one UI module per game |
+| `ui_controller` and `ui_widget` manifest keys | Replaced by `ui_module` |
+
+#### Implementation slices
+
+1. **Documents from the package.** The VFS file interface, `ui_module`, one module with open, show,
+   hide and close. Port the Skirmish HUD to `ui/hud.rml` and a stylesheet. Verify that paths
+   outside `ui/` and oversized files are refused, and that a capture shows the same HUD.
+2. **Data models and data events.** The declaration in `ae_ui_init`, model changes, event
+   callbacks. Port the intelligence panel, with its roster as a `data-for` list. Verify that
+   unknown fields, wrong types and undeclared callbacks are rejected, and that a click in the
+   document reaches the module with its arguments.
+3. **Input router.** Real button, wheel, key and text events into RmlUi, and consumption by panels.
+   This is slice 1 of the interaction design. Verify that a click or wheel turn over a panel
+   background never reaches the world.
+4. **Images, clip masks and package fonts.** Verify an icon and a clipped rounded panel in a GPU
+   capture with zero validation messages.
+5. **Hot reload of documents and styles**, keeping model values. Verify a style edit while the
+   client runs.
 
 ### Game client interaction design
 
-The game-owned controller is the entry point for client interaction. It owns selection policy,
-pointer modes, command bindings, build previews, widget lifetimes, and presentation of game events.
+The game's UI module is the entry point for client interaction. It owns selection policy,
+pointer modes, command bindings, build previews, document lifetimes, and presentation of game events.
 The engine supplies a filtered observer snapshot, an ordered event stream, queries against that
 snapshot, and draw and command submission backends. The simulation still owns the rules and the
-resulting world state. The package's existing `ui_controller` entry point remains the bootstrap.
+resulting world state. The package's `ui_module` entry point is the bootstrap.
 
-The M8 widget controller is the starting point. Today its callbacks handle view updates and widget
-events, and its output loads, unloads and messages widgets. The design below extends the controller
-contract. A versioned export allows those existing games and standalone widgets to keep their
-current ABI while the client gains the new capabilities.
+The [game UI design](#game-ui-design) is the starting point: one module per game that opens
+documents, declares data models and handles events from the markup. The design below extends that
+module's event batch and command list. The M8 widget ABI is replaced, not kept beside it.
 
 #### Data and scheduling
 
-Run the controller on the client input thread with bounded callbacks. A callback receives one
+Run the UI module on the client input thread with bounded callbacks. A callback receives one
 immutable observer snapshot and a batch of events. It returns ordered requests and local presentation
 changes. The host validates them before handing work to the renderer or the input queue. Render
-workers read published snapshots independently of controller execution.
+workers read published snapshots independently of UI module execution.
 
 ```mermaid
 flowchart LR
     SDL[SDL events] --> Router[Input router]
     Router --> RmlUi
-    Router --> Controller[Game client controller]
-    RmlUi -->|Widget action| Controller
-    View[Filtered observer snapshot] --> Controller
-    Controller -->|Widget requests| RmlUi
-    Controller -->|Overlay lists| Renderer
-    Controller -->|Player intents| Admission[Command admission]
+    Router --> Module[Game UI module]
+    RmlUi -->|Markup events| Module
+    View[Filtered observer snapshot] --> Module
+    Module -->|Documents and model changes| RmlUi
+    Module -->|Overlay lists| Renderer
+    Module -->|Player intents| Admission[Command admission]
     Admission -->|TickBundle| Sim[Authoritative simulation]
     Sim --> View
 ```
@@ -345,24 +509,24 @@ flowchart LR
 | Surface | Proposed contract |
 | --- | --- |
 | Observer snapshot | Epoch, tick, visible row IDs and presence masks, and schema field descriptors for opted-in data. Include a camera and viewport stamp for screen-dependent queries. |
-| Events | Pointer move, enter and leave, button down and up, wheel, key actions and focus loss. Add viewport changes, view publication and reset, widget lifecycle and messages, query results, and client-visible gameplay events. |
-| Widget requests | Extend the current load, unload and message API. The controller decides which widgets participate in an interaction. |
-| Queries | Screen-to-ground, point and rectangle picks from the visible view, and bounded placement preview queries. Results carry the request ID and the controller generation and the view and camera stamps used to answer. |
-| Draw requests | Replace or clear a controller-owned overlay layer using typed primitives. Retained layers let the renderer update projection and interpolation between controller updates. |
+| Events | Pointer move, enter and leave, button down and up, wheel, key actions and focus loss. Add viewport changes, view publication and reset, document results and markup events, query results, and client-visible gameplay events. |
+| Document requests | Open, show, hide and close documents and change data models, as in the game UI design. The module decides which documents take part in an interaction. |
+| Queries | Screen-to-ground, point and rectangle picks from the visible view, and bounded placement preview queries. Results carry the request ID and the module generation and the view and camera stamps used to answer. |
+| Draw requests | Replace or clear a module-owned overlay layer using typed primitives. Retained layers let the renderer update projection and interpolation between module updates. |
 | Command intents | Submit a declared player command with observer references and typed arguments. Return a local request ID and an admission result. Expose actual gameplay outcomes separately through filtered sim events. |
 
 SDL and RmlUi share one ordered input stream. Provide positions in drawable pixels with the
 viewport extent and include button state and modifiers. Coalesce pointer motion within a batch while
 preserving its order relative to presses, releases and focus changes. RmlUi claims interactive HUD
-input first. The controller receives the widget action and can observe whether a pointer event was
-consumed. Gameplay input uses the unclaimed events. A controller can capture a pointer for a
+input first. The module receives the markup's events and can observe whether a pointer event was
+consumed. Gameplay input uses the unclaimed events. The module can capture a pointer for a
 drag-select or placement gesture. Capture ends on release, focus loss, reload or observer change.
 A game can bind Escape to cancel a mode. OS close requests retain system handling.
 
 Use an observer epoch plus a `ViewId` for references crossing the interface. World coordinates and
 placement queries name the source view and camera. A new observer epoch clears pending requests,
-controller and widget state, pointer capture and overlay layers. Reload retires the previous
-controller generation and its pending callbacks. Queries use public map data and
+module state and data models, pointer capture and overlay layers. Reload retires the previous
+module generation and its pending callbacks. Queries use public map data and
 the observer's filtered entities. A placement preview can say that terrain or visible occupancy
 blocks a footprint, or that placement is uncertain in unexplored or obscured space. Keep gameplay
 events opt-in and filter them at observation time by audience and field visibility, using the same
@@ -384,7 +548,7 @@ Screen-space drag boxes can sit above the world overlays and below the HUD. Rada
 ghosts can use their permitted position markers. Their rendering follows the filtered row's
 visibility and geometry, including when the source unit disappears from sight.
 
-Keep selection, command hover and placement mode in controller memory. To issue an order, submit an
+Keep selection, command hover and placement mode in module memory. To issue an order, submit an
 intent against a game-declared command schema. The schema identifies actor and target references
 and plain arguments such as a position, facing or definition ID. The host validates the local
 player, allowed command type, payload shape, observer epoch and actor control. Trusted code resolves
@@ -394,10 +558,10 @@ bundle, including ownership, resources, technology and final occupancy. Lockstep
 continue to use the existing command format. Admission means the command was queued. Placement
 success or rejection comes from the game's filtered result.
 
-For example, Skirmish can enter a build mode from a widget message, raycast the pointer onto the
+For example, Skirmish can enter a build mode from a markup event, raycast the pointer onto the
 map, and choose grid snapping and rotation. It draws a footprint and a translucent model from the
 preview result. A click submits the game-defined build intent. Its sim handles resources, spatial
-conflicts, and construction, and a visibility-scoped result updates the controller. The same
+conflicts, and construction, and a visibility-scoped result updates the module. The same
 interface lets another game use movement arrows, attack targets or a different construction model.
 
 #### Implementation slices
@@ -405,9 +569,9 @@ interface lets another game use movement arrows, attack targets or a different c
 1. Add the versioned event batch and a shared input router. Verify pointer capture, UI click
    consumption, high-DPI coordinates, focus loss, and ordering of motion and button events.
 2. Publish epoch-stamped view references for picks and overlays. Move Skirmish selection policy
-   into the controller, then draw a selection outline and a drag rectangle through validated lists.
-   Use the existing selection and camera paths as fallback for games without the new controller
-   export. Verify that occlusion, interpolation, and observer switches keep overlays consistent.
+   into the UI module, then draw a selection outline and a drag rectangle through validated lists.
+   Use the existing selection and camera paths as fallback for games without the new module
+   exports. Verify that occlusion, interpolation, and observer switches keep overlays consistent.
 3. Add typed command intents over existing command streams. Convert Skirmish move and attack-move
    first, with a local route preview. Verify stale and foreign references are rejected and an
    equivalent command log yields the same replay digest.
