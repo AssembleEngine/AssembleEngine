@@ -42,7 +42,7 @@ impl Layout {
                     items.insert(item.id, (slot, item.kind)).is_none(),
                     "duplicate UI item ID"
                 );
-                validate_text(&item.text)?;
+                validate_value(item.kind, &item.text)?;
                 values.push(item.text);
                 panel_items.push((item.id, item.kind));
             }
@@ -90,12 +90,25 @@ impl Layout {
                 field += 1;
                 for &(id, kind) in &panel.items {
                     match kind {
-                        Kind::Label => {
-                            write!(rml, "<p data-if=\"value{field} != ''\">{{{{value{field}}}}}</p>").unwrap()
+                        Kind::Label | Kind::Heading | Kind::Metric => {
+                            let class = match kind {
+                                Kind::Heading => "section-title",
+                                Kind::Metric => "metric",
+                                _ => "",
+                            };
+                            write!(
+                                rml,
+                                "<p class=\"{class}\" data-if=\"value{field} != ''\">{{{{value{field}}}}}</p>"
+                            )
+                            .unwrap();
                         }
-                        Kind::Button => {
+                        Kind::Meter => {
+                            write!(rml, "<progress max=\"100\" data-if=\"value{field} != ''\" data-attr-value=\"value{field}\"></progress>").unwrap();
+                        }
+                        Kind::Button | Kind::Tab => {
                             let action = u64::from(widget) << 32 | u64::from(id);
-                            write!(rml, "<button data-if=\"value{field} != ''\" data-widget-action=\"{action}\">{{{{value{field}}}}}</button>").unwrap();
+                            let class = if kind == Kind::Tab { "tab" } else { "" };
+                            write!(rml, "<button class=\"{class}\" data-if=\"value{field} != ''\" data-widget-action=\"{action}\">{{{{value{field}}}}}</button>").unwrap();
                         }
                     }
                     field += 1;
@@ -112,7 +125,9 @@ impl Layout {
     }
 
     pub fn is_button(&self, id: u32) -> bool {
-        self.items.get(&id).is_some_and(|&(_, kind)| kind == Kind::Button)
+        self.items
+            .get(&id)
+            .is_some_and(|&(_, kind)| matches!(kind, Kind::Button | Kind::Tab))
     }
 
     /// Validate the entire delta before committing any model values.
@@ -122,9 +137,9 @@ impl Layout {
         let mut size = self.values.iter().map(String::len).sum::<usize>();
         let mut values = Vec::with_capacity(update.len());
         for change in update {
-            let &(slot, _) = self.items.get(&change.id).context("unknown UI item ID")?;
+            let &(slot, kind) = self.items.get(&change.id).context("unknown UI item ID")?;
             ensure!(slots.insert(slot), "duplicate UI text update");
-            validate_text(&change.text)?;
+            validate_value(kind, &change.text)?;
             size = size - self.values[slot].len() + change.text.len();
             values.push((slot, change.text));
         }
@@ -145,5 +160,16 @@ fn validate_text(text: &str) -> Result<()> {
         text.len() <= 480 && text.chars().count() <= 160 && !text.chars().any(char::is_control),
         "UI text exceeds limits or contains control characters"
     );
+    Ok(())
+}
+
+fn validate_value(kind: Kind, value: &str) -> Result<()> {
+    validate_text(value)?;
+    if kind == Kind::Meter && !value.is_empty() {
+        ensure!(
+            value.parse::<u8>().is_ok_and(|n| n <= 100),
+            "meter needs a percentage from 0 through 100"
+        );
+    }
     Ok(())
 }

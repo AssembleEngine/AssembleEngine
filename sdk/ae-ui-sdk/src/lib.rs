@@ -39,7 +39,13 @@ pub struct Panel {
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Label,
+    Heading,
+    Metric,
+    /// An integer percentage from 0 through 100. Empty text hides the meter.
+    Meter,
     Button,
+    /// An inline button for tabs and short actions.
+    Tab,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

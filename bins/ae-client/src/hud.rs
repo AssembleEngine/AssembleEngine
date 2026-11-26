@@ -314,7 +314,7 @@ fn publish(document: &mut Document, feed: &Feed, extent: [u32; 2]) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ae_view::ViewTable;
+    use ae_view::{RowState, ViewTable};
     use std::process::Command;
 
     fn build_examples() -> Result<PathBuf> {
@@ -377,49 +377,59 @@ mod tests {
                     ally,
                     table: Arc::new(ViewTable {
                         tick,
+                        ids: vec![7, 11, 19, 23],
+                        state: vec![RowState::Own, RowState::Seen, RowState::Blip, RowState::Ghost],
                         ..ViewTable::default()
                     }),
                 })
             };
-            hud.update([800, 450], view(0, 17));
-            let session = hud.session.as_ref().unwrap();
-            assert!(!session.widgets.contains_key(&2));
-            assert!(
-                session.widgets[&1]
-                    .layout
-                    .values()
-                    .iter()
-                    .any(|text| text == "Open match details")
-            );
+            hud.update([800, 450], view(0, 90));
+            assert_hud_text(&hud, 1, "00:03");
+            assert_hud_text(&hud, 1, "Hide intelligence");
+            assert_hud_text(&hud, 2, "Confirmed positions · 2");
+            assert_hud_text(&hud, 2, "50");
 
-            // Find the native hit targets by their namespaced action IDs.
-            click_button(&mut hud, 1, 4, 100)?;
-            hud.update([800, 450], view(0, 17));
-            let session = hud.session.as_ref().unwrap();
-            assert_eq!(session.widgets.len(), 2);
-            assert!(
-                session.widgets[&2]
-                    .layout
-                    .values()
-                    .iter()
-                    .any(|text| text == "Observer view at tick 17")
-            );
+            // Switch tabs and page through the actual WASM widget's roster.
+            click_button(&mut hud, 2, 2, 602)?;
+            assert_hud_text(&hud, 2, "#7  ·  Friendly");
+            click_button(&mut hud, 2, 12, 605)?;
+            assert_hud_text(&hud, 2, "#11  ·  In sight");
+            click_button(&mut hud, 2, 10, 560)?;
+            click_button(&mut hud, 2, 10, 560)?;
+            assert_hud_text(&hud, 2, "Filter · Opposition");
+            assert_hud_text(&hud, 2, "Contact 1 of 3");
+            click_button(&mut hud, 2, 1, 535)?;
+            assert_hud_text(&hud, 2, "CONTACT COVERAGE");
 
             click_button(&mut hud, 2, 4, 560)?;
             assert!(!hud.session.as_ref().unwrap().widgets.contains_key(&2));
+            assert_hud_text(&hud, 1, "Show intelligence");
 
             click_button(&mut hud, 1, 4, 100)?;
-            hud.update([800, 450], view(1, 18));
-            assert!(!hud.session.as_ref().unwrap().widgets.contains_key(&2));
+            hud.update([800, 450], view(0, 90));
+            assert_hud_text(&hud, 2, "CONTACT COVERAGE");
+            click_button(&mut hud, 2, 2, 602)?;
+
+            hud.update([800, 450], view(1, 120));
+            assert_hud_text(&hud, 1, "00:04");
+            assert_hud_text(&hud, 2, "CONTACT COVERAGE");
             Ok(())
         })();
         std::fs::remove_dir_all(package)?;
         result
     }
 
+    fn assert_hud_text(hud: &Hud, widget: u32, expected: &str) {
+        let values = hud.session.as_ref().unwrap().widgets[&widget].layout.values();
+        assert!(
+            values.iter().any(|text| text == expected),
+            "{expected:?} missing from {values:?}"
+        );
+    }
+
     fn click_button(hud: &mut Hud, widget: u32, button: u32, x: i32) -> Result<()> {
         let action = u64::from(widget) << 32 | u64::from(button);
-        let y = (0..180)
+        let y = (0..hud.extent[1] as i32)
             .find(|&y| hud.document.click([x, y]) == Some(action))
             .with_context(|| format!("widget {widget} button {button} did not have a native hit target at x={x}"))?;
         let [width, height] = hud.extent;

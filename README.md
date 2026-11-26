@@ -367,41 +367,41 @@ them to RML. Both kinds of guest receive the selected observer's filtered view. 
 observers restarts the controller and its widgets. The `ui/` namespace is excluded from the
 synced content hash.
 
-The example controller loads the main HUD first. Clicking **Open match details** sends an
-event to the controller, which loads a second widget and sends it the current tick. Clicking
-**Close** unloads that widget.
+Try the Skirmish HUD from the repository root.
 
 ```sh
-CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --target wasm32-unknown-unknown \
-    -p ae-hud-widget -p ae-ui-controller-demo -p ae-ui-details-widget
-stage=$(mktemp -d)
-cp -R games/skirmish/content/. "$stage/"
-mkdir -p "$stage/ui"
-built=target/wasm32-unknown-unknown/release
-cp "$built/ae_ui_controller_demo.wasm" "$stage/ui/controller.wasm"
-cp "$built/ae_hud_widget.wasm" "$stage/ui/hud.wasm"
-cp "$built/ae_ui_details_widget.wasm" "$stage/ui/details.wasm"
-cat > "$stage/manifest.json" <<'JSON'
-{"name":"skirmish","version":"0.1.0","kind":"game","ui_controller":"ui/controller.wasm"}
-JSON
-cargo run -p ae-client -- --package "$stage" --package games/skirmish/maps/crossing
+./tools/skirmish-ui.sh
 ```
 
-Keep the client open while testing an active widget. Rebuild just that widget and atomically
-replace its module in the loose game package. For the main HUD, run this in a second terminal
-with `stage` set to the same directory and `built` set as above.
+The left panel shows match time and friendly and visible contact counts. In **Intelligence**,
+**Sensors** charts the confirmed and radar-only shares of the observer's tracked contacts.
+Open **Roster** to browse contacts with **Previous** and **Next**, and click **Filter** to
+cycle between all, friendly, and opposition contacts. **Close intelligence** unloads the
+widget. **Show intelligence** loads a fresh instance. Launch with `--observer 1` to see
+the other team's view.
+
+The launcher builds the three WASM modules and prints the path to a temporary loose game
+package. It passes extra arguments to the client. Capture the HUD offscreen with the same launcher.
 
 ```sh
-CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --release --target wasm32-unknown-unknown -p ae-hud-widget
-cp "$built/ae_hud_widget.wasm" "$stage/ui/hud.wasm.next"
-mv "$stage/ui/hud.wasm.next" "$stage/ui/hud.wasm"
+./tools/skirmish-ui.sh --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
 ```
 
-To try a different widget, change the controller's `Command::Load` path and package the new
-module under `ui/`. The widget and controller agree on their message topics and button IDs.
-Rebuilding and replacing `controller.wasm` restarts the controller and its widgets.
-Use `ae-tool pack "$stage" /tmp/skirmish.aegame --module skirmish --with games/skirmish/maps/crossing`
-when you want to test the finished archive.
+To hot-reload an edited roster widget, leave the client open and set `stage` to the path the
+launcher printed. Then run:
+
+```sh
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --target wasm32-unknown-unknown \
+    --target-dir target/ui-widgets -p ae-ui-details-widget
+cp target/ui-widgets/wasm32-unknown-unknown/release/ae_ui_details_widget.wasm "$stage/ui/details.wasm.next"
+mv "$stage/ui/details.wasm.next" "$stage/ui/details.wasm"
+```
+
+To choose another widget module, edit the game's `Command::Load` in
+`widgets/controller/src/lib.rs`, put the new module under the package's `ui/` directory,
+and rebuild the controller. The controller and widget agree on message topics and button IDs.
+For a finished archive, run `ae-tool pack "$stage" /tmp/skirmish.aegame --module skirmish
+--with games/skirmish/maps/crossing` while the loose package exists.
 
 See the [game client interaction design](docs/PLAN.md#game-client-interaction-design) for the
 proposed input events, world overlays and player command interface.
