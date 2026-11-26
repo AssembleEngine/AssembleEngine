@@ -1,3 +1,4 @@
+mod build;
 mod session;
 
 use crate::sim::WidgetView;
@@ -17,10 +18,16 @@ type Stamp = (SystemTime, u64);
 
 #[derive(Clone)]
 pub struct Source {
-    package: PathBuf,
+    location: Location,
     entry: String,
-    directory: bool,
     controller: bool,
+}
+
+#[derive(Clone)]
+enum Location {
+    Directory(PathBuf),
+    Archive(PathBuf),
+    Build(Arc<build::Build>),
 }
 
 impl Source {
@@ -32,11 +39,22 @@ impl Source {
             .as_ref()
             .or(game.manifest.ui_widget.as_ref())?;
         Some(Self {
-            package: game.source.clone(),
+            location: if game.source.is_dir() {
+                Location::Directory(game.source.clone())
+            } else {
+                Location::Archive(game.source.clone())
+            },
             entry: entry.clone(),
-            directory: game.source.is_dir(),
             controller,
         })
+    }
+
+    pub fn from_source_game(name: &str) -> Result<Option<Self>> {
+        Ok(build::Build::for_game(name)?.map(|build| Self {
+            entry: build.controller.clone(),
+            location: Location::Build(Arc::new(build)),
+            controller: true,
+        }))
     }
 
     fn is_controller(&self) -> bool {
@@ -46,19 +64,24 @@ impl Source {
     fn asset(&self, path: &str) -> Result<Self> {
         ae_vfs::check_ui_module_path(path)?;
         ensure!(path != self.entry, "cannot load the controller as a widget");
+        if let Location::Build(build) = &self.location {
+            ensure!(
+                build.module(path).is_some(),
+                "UI module {path:?} is outside this game's build manifest"
+            );
+        }
         Ok(Self {
-            package: self.package.clone(),
+            location: self.location.clone(),
             entry: path.into(),
-            directory: self.directory,
             controller: false,
         })
     }
 
     fn watch_path(&self) -> PathBuf {
-        if self.directory {
-            self.package.join(&self.entry)
-        } else {
-            self.package.clone()
+        match &self.location {
+            Location::Directory(package) => package.join(&self.entry),
+            Location::Archive(package) => package.clone(),
+            Location::Build(build) => build.module(&self.entry).expect("validated UI module path"),
         }
     }
 
@@ -68,18 +91,22 @@ impl Source {
     }
 
     fn read(&self) -> Result<Vec<u8>> {
-        if self.directory {
-            let root = self.package.canonicalize()?;
-            let file = root.join(&self.entry).canonicalize()?;
-            ensure!(
-                file.starts_with(root.join("ui")),
-                "UI module resolves outside its game's ui directory"
-            );
-            read_file(&file)
-        } else {
-            let mut vfs = ae_vfs::Vfs::new();
-            vfs.mount_archive(&self.package)?;
-            vfs.read_limited(&self.entry, MAX_MODULE_BYTES)
+        match &self.location {
+            Location::Directory(package) => {
+                let root = package.canonicalize()?;
+                let file = root.join(&self.entry).canonicalize()?;
+                ensure!(
+                    file.starts_with(root.join("ui")),
+                    "UI module resolves outside its game's ui directory"
+                );
+                read_file(&file)
+            }
+            Location::Archive(package) => {
+                let mut vfs = ae_vfs::Vfs::new();
+                vfs.mount_archive(package)?;
+                vfs.read_limited(&self.entry, MAX_MODULE_BYTES)
+            }
+            Location::Build(_) => read_file(&self.watch_path()),
         }
     }
 
@@ -121,6 +148,9 @@ struct Watch {
 
 impl Hud {
     pub fn new(source: &Source, watch: bool) -> Result<Self> {
+        if let Location::Build(build) = &source.location {
+            build.run()?;
+        }
         let source = source.clone();
         let watch = watch.then(|| Watch {
             stamp: source.stamp(),
@@ -315,108 +345,57 @@ fn publish(document: &mut Document, feed: &Feed, extent: [u32; 2]) -> Result<()>
 mod tests {
     use super::*;
     use ae_view::{RowState, ViewTable};
-    use std::process::Command;
-
-    fn build_examples() -> Result<PathBuf> {
-        // Same toolchain and separate target directory as the built-in render modules.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let target = root.join("target/ui-widgets");
-        let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .args([
-                "build",
-                "--release",
-                "--locked",
-                "--quiet",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--target-dir",
-            ])
-            .arg(&target)
-            .args([
-                "-p",
-                "ae-hud-widget",
-                "-p",
-                "ae-ui-controller-demo",
-                "-p",
-                "ae-ui-details-widget",
-            ])
-            .current_dir(root)
-            .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .status()
-            .context("build test UI modules")?;
-        ensure!(status.success(), "test UI modules build failed");
-        Ok(target.join("wasm32-unknown-unknown/release"))
-    }
 
     #[test]
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn game_controller_routes_clicks_and_messages_between_runtime_widgets() -> Result<()> {
-        let examples = build_examples()?;
-        let package = std::env::temp_dir().join(format!("ae-ui-controller-{}", std::process::id()));
-        std::fs::create_dir_all(package.join("ui"))?;
-        let result = (|| -> Result<()> {
-            for (from, to) in [
-                ("ae_hud_widget.wasm", "ui/hud.wasm"),
-                ("ae_ui_controller_demo.wasm", "ui/controller.wasm"),
-                ("ae_ui_details_widget.wasm", "ui/details.wasm"),
-            ] {
-                std::fs::copy(examples.join(from), package.join(to))?;
-            }
-            std::fs::write(
-                package.join(ae_vfs::MANIFEST),
-                r#"{"name":"example","kind":"game","version":"1","ui_controller":"ui/controller.wasm"}"#,
-            )?;
-            let source = Source::from_game(&ae_vfs::Package::open(&package)?).unwrap();
-            assert!(source.asset("ui/../module.wasm").is_err());
+        let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
+        assert!(source.asset("ui/../module.wasm").is_err());
+        assert!(source.asset("ui/another-games-widget.wasm").is_err());
 
-            let mut hud = Hud::new(&source, false)?;
-            let view = |ally, tick| {
-                Some(WidgetView {
-                    ally,
-                    table: Arc::new(ViewTable {
-                        tick,
-                        ids: vec![7, 11, 19, 23],
-                        state: vec![RowState::Own, RowState::Seen, RowState::Blip, RowState::Ghost],
-                        ..ViewTable::default()
-                    }),
-                })
-            };
-            hud.update([800, 450], view(0, 90));
-            assert_hud_text(&hud, 1, "00:03");
-            assert_hud_text(&hud, 1, "Hide intelligence");
-            assert_hud_text(&hud, 2, "Confirmed positions · 2");
-            assert_hud_text(&hud, 2, "50");
+        let mut hud = Hud::new(&source, false)?;
+        let view = |ally, tick| {
+            Some(WidgetView {
+                ally,
+                table: Arc::new(ViewTable {
+                    tick,
+                    ids: vec![7, 11, 19, 23],
+                    state: vec![RowState::Own, RowState::Seen, RowState::Blip, RowState::Ghost],
+                    ..ViewTable::default()
+                }),
+            })
+        };
+        hud.update([800, 450], view(0, 90));
+        assert_hud_text(&hud, 1, "00:03");
+        assert_hud_text(&hud, 1, "Hide intelligence");
+        assert_hud_text(&hud, 2, "Confirmed positions · 2");
+        assert_hud_text(&hud, 2, "50");
 
-            // Switch tabs and page through the actual WASM widget's roster.
-            click_button(&mut hud, 2, 2, 602)?;
-            assert_hud_text(&hud, 2, "#7  ·  Friendly");
-            click_button(&mut hud, 2, 12, 605)?;
-            assert_hud_text(&hud, 2, "#11  ·  In sight");
-            click_button(&mut hud, 2, 10, 560)?;
-            click_button(&mut hud, 2, 10, 560)?;
-            assert_hud_text(&hud, 2, "Filter · Opposition");
-            assert_hud_text(&hud, 2, "Contact 1 of 3");
-            click_button(&mut hud, 2, 1, 535)?;
-            assert_hud_text(&hud, 2, "CONTACT COVERAGE");
+        // Switch tabs and page through the actual WASM widget's roster.
+        click_button(&mut hud, 2, 2, 602)?;
+        assert_hud_text(&hud, 2, "#7  ·  Friendly");
+        click_button(&mut hud, 2, 12, 605)?;
+        assert_hud_text(&hud, 2, "#11  ·  In sight");
+        click_button(&mut hud, 2, 10, 560)?;
+        click_button(&mut hud, 2, 10, 560)?;
+        assert_hud_text(&hud, 2, "Filter · Opposition");
+        assert_hud_text(&hud, 2, "Contact 1 of 3");
+        click_button(&mut hud, 2, 1, 535)?;
+        assert_hud_text(&hud, 2, "CONTACT COVERAGE");
 
-            click_button(&mut hud, 2, 4, 560)?;
-            assert!(!hud.session.as_ref().unwrap().widgets.contains_key(&2));
-            assert_hud_text(&hud, 1, "Show intelligence");
+        click_button(&mut hud, 2, 4, 560)?;
+        assert!(!hud.session.as_ref().unwrap().widgets.contains_key(&2));
+        assert_hud_text(&hud, 1, "Show intelligence");
 
-            click_button(&mut hud, 1, 4, 100)?;
-            hud.update([800, 450], view(0, 90));
-            assert_hud_text(&hud, 2, "CONTACT COVERAGE");
-            click_button(&mut hud, 2, 2, 602)?;
+        click_button(&mut hud, 1, 4, 100)?;
+        hud.update([800, 450], view(0, 90));
+        assert_hud_text(&hud, 2, "CONTACT COVERAGE");
+        click_button(&mut hud, 2, 2, 602)?;
 
-            hud.update([800, 450], view(1, 120));
-            assert_hud_text(&hud, 1, "00:04");
-            assert_hud_text(&hud, 2, "CONTACT COVERAGE");
-            Ok(())
-        })();
-        std::fs::remove_dir_all(package)?;
-        result
+        hud.update([800, 450], view(1, 120));
+        assert_hud_text(&hud, 1, "00:04");
+        assert_hud_text(&hud, 2, "CONTACT COVERAGE");
+        Ok(())
     }
 
     fn assert_hud_text(hud: &Hud, widget: u32, expected: &str) {

@@ -44,6 +44,8 @@ dependencies = [
  "glam",
  "gpu-allocator",
  "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -129,7 +131,6 @@ dependencies = [
  "anyhow",
  "embed-resource",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]

@@ -711,6 +711,9 @@ fn parse() -> Result<Options> {
             o.game_ui = hud::Source::from_game(&game);
         }
     }
+    if !game_package && o.wasm.is_none() && o.game_ui.is_none() {
+        o.game_ui = hud::Source::from_source_game(&o.game)?;
+    }
     if o.teams > 0 && !observer_given {
         o.observer = Some(0);
     }

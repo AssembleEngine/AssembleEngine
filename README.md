@@ -187,7 +187,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `render/default`, `render/post` | Render modules: the engine's scene graph from WASM; the same with a colour grade and a vignette (built for `wasm32-unknown-unknown`; not workspace members) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `skirmish-ui`, `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-widget FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-widget FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
@@ -370,7 +370,7 @@ synced content hash.
 Try the Skirmish HUD from the repository root.
 
 ```sh
-cargo skirmish-ui
+cargo run --release -p ae-client -- --game skirmish
 ```
 
 The left panel shows match time and friendly and visible contact counts. In **Intelligence**,
@@ -380,28 +380,26 @@ cycle between all, friendly, and opposition contacts. **Close intelligence** unl
 widget. **Show intelligence** loads a fresh instance. Launch with `--observer 1` to see
 the other team's view.
 
-The launcher builds the three WASM modules and prints the path to a temporary loose game
-package. It passes extra arguments to the client. Capture the HUD offscreen with the same launcher.
+Skirmish selects its source UI through [`games/skirmish/client-ui.json`](games/skirmish/client-ui.json).
+The client builds the declared WASM crates when launching the game from source. The game
+controller then loads widgets as needed. Capture the HUD offscreen with the same command.
 
 ```sh
-cargo skirmish-ui --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
+cargo run --release -p ae-client -- --game skirmish --map land --map-cells 256 \
+  --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
 ```
 
-To hot-reload an edited roster widget, leave the client open and set `stage` to the path the
-launcher printed. Then run:
+While the client is open, rebuild an edited widget into the same target directory.
+The windowed client detects the replaced WASM and reloads it.
 
 ```sh
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --target wasm32-unknown-unknown \
     --target-dir target/ui-widgets -p ae-ui-details-widget
-cp target/ui-widgets/wasm32-unknown-unknown/release/ae_ui_details_widget.wasm "$stage/ui/details.wasm.next"
-mv "$stage/ui/details.wasm.next" "$stage/ui/details.wasm"
 ```
 
-To choose another widget module, edit the game's `Command::Load` in
-`widgets/controller/src/lib.rs`, put the new module under the package's `ui/` directory,
-and rebuild the controller. The controller and widget agree on message topics and button IDs.
-For a finished archive, run `ae-tool pack "$stage" /tmp/skirmish.aegame --module skirmish
---with games/skirmish/maps/crossing` while the loose package exists.
+For a new source widget, register its crate and asset path in the game's build manifest
+and load that path from the controller. For a distributable game, ship the built UI modules
+under `ui/` and declare `ui_controller` in the game package's `manifest.json`.
 
 See the [game client interaction design](docs/PLAN.md#game-client-interaction-design) for the
 proposed input events, world overlays and player command interface.
