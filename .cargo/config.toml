@@ -1,0 +1,2 @@
+[alias]
+skirmish-ui = "run --locked -p ae-tool -- skirmish-ui"

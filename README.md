@@ -187,7 +187,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `render/default`, `render/post` | Render modules: the engine's scene graph from WASM; the same with a colour grade and a vignette (built for `wasm32-unknown-unknown`; not workspace members) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-widget FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
+| `bins/ae-tool` | `skirmish-ui`, `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-widget FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
@@ -370,7 +370,7 @@ synced content hash.
 Try the Skirmish HUD from the repository root.
 
 ```sh
-./tools/skirmish-ui.sh
+cargo skirmish-ui
 ```
 
 The left panel shows match time and friendly and visible contact counts. In **Intelligence**,
@@ -384,7 +384,7 @@ The launcher builds the three WASM modules and prints the path to a temporary lo
 package. It passes extra arguments to the client. Capture the HUD offscreen with the same launcher.
 
 ```sh
-./tools/skirmish-ui.sh --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
+cargo skirmish-ui --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
 ```
 
 To hot-reload an edited roster widget, leave the client open and set `stage` to the path the

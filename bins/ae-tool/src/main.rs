@@ -4,6 +4,7 @@
 //! ae-tool bench list
 //! ae-tool bench <suite>|all [--small] [--quick] [--threads N] [--label NAME] [--out DIR] [--no-save]
 //! ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
+//! ae-tool skirmish-ui [client arguments]
 //! ae-tool navbench [--scaling ...]   # runs ae_nav's navbench binary
 //! ae-tool catalog-fmt FILE...          # rewrite catalogue files in canonical form
 //! ae-tool pack DIR OUT [--module GAME] [--ui-widget FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
@@ -17,6 +18,8 @@
 //! `<base>` and `<head>` are report files or directories of reports
 //! (`bench/results/<label>`). `bench-diff` exits with status 1 on a regression.
 
+mod skirmish_ui;
+
 use ae_bench::Report;
 use ae_bench::diff::{Thresholds, diff};
 use ae_bench::measure::Budget;
@@ -29,6 +32,7 @@ const USAGE: &str = "usage:
   ae-tool bench list
   ae-tool bench <suite>|all [--small] [--quick] [--threads N] [--label NAME] [--out DIR] [--no-save]
   ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
+  ae-tool skirmish-ui [client arguments]
   ae-tool navbench [navbench arguments, e.g. --scaling]
   ae-tool catalog-fmt FILE...
   ae-tool pack DIR OUT [--module GAME] [--ui-widget FILE.wasm] [--with DIR]...
@@ -218,6 +222,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("bench") => bench(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("bench-diff") => bench_diff(&args[1..]),
+        Some("skirmish-ui") => skirmish_ui::run(&args[1..]),
         Some("navbench") => navbench(&args[1..]),
         Some("catalog-fmt") => catalog_fmt(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("pack") => pack(&args[1..]).map(|()| ExitCode::SUCCESS),
