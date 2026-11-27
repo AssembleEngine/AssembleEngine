@@ -7161,6 +7161,95 @@ diagnostics; that is not part of `ae_render_abi`, and a game module cannot read 
 different queue and the engine can prove resource confinement; it is not needed for M18 or this
 plan.
 
+### RG12. Upscaling in the graph (FSR, XeSS)
+
+**Why.** Every scene renders at the swapchain's native size today; at 4K this forward+ frame
+(terrain, water, units, particles, bloom) is fill-bound long before its quality asks for it. A
+temporal upscaler (AMD FSR 2/3.1, Intel XeSS) rebuilds a native-looking image from a smaller
+internal render; a spatial upscaler (FSR 1's EASU + RCAS, or an owned filter) needs no history and
+is the low-risk first step. The engine should own both as library passes, and the host should
+insert them at the one place in the chain where they are correct, so the game-facing graph stays
+declarative and no module names an upscaler or its internals.
+
+**Candidates to survey.**
+- **AMD FidelityFX Super Resolution.** FSR 1 is spatial: one EASU pass and RCAS sharpening, no
+  jitter, motion vectors or history, so it drops into today's chain and is the first step. FSR
+  2/3.1 is temporal: jittered projection, per-pixel motion vectors, depth, exposure and reactive
+  and transparency-and-composition masks; FSR 3.1 decouples the upscaler from frame generation.
+  Frame generation (FSR 3) and the ML path (FSR 4, RDNA4) are out of scope. Check the licence,
+  whether the release ships SPIR-V/Vulkan or HLSL only, and what its HLSL would add to the
+  toolchain (dxc beside glslc, or a port to our GLSL).
+- **Intel XeSS.** XeSS 2's super-resolution is temporal with the same inputs; its SDK ships a
+  library with a Vulkan backend and a DP4a path for non-Intel GPUs. Weigh the binary dependency,
+  licence and cost against FSR. Not DLSS: NVIDIA-only and proprietary, though it consumes the
+  same inputs, so the plumbing should serve any of them.
+
+**Where it sits.** The scene is stored exposed HDR (RGBA16F) at the camera EV, with separate glow
+and bloom, then `post.tonemap` writes the display and `post.encode` the target. A temporal upscaler
+runs before the tonemap, on the stored scene (a fixed exposure, as its history wants), and the
+tonemap samples the upscaled result; FSR 1 can use the same slot. The post module's grade and
+vignette stay after the tonemap, so they work at the output size and are never upscaled. Decide the
+bloom: built at the internal size (cheaper, softer) or at the output's from an upscaled scene. The
+particles' half-resolution composite is inside the scene, so their result is upscaled with it
+unless they move after the upscale, in which case their depth-aware composite needs
+output-resolution depth.
+
+**Inputs the temporal path needs.**
+- **Jitter**: a per-frame subpixel offset in the projection. Every consumer of the projection must
+  use the jittered one or account for it: the culling planes (a margin), the light clusters' tiles,
+  the terrain's error metric, the water's mirrored camera and the shadow cascades. The upscaler
+  removes the jitter for its output.
+- **Motion vectors**, one texture: terrain needs camera-only motion (the previous view-projection)
+  and a reactive mark where its LOD pops, with an edit's cells marking themselves; units and models
+  have the previous position and rotation in the stream and the pose pass evaluates two tick
+  records, so a vertex can project its previous and current positions; water's analytic waves
+  either give a velocity from the wave field or are marked reactive; particles are marked reactive
+  or composite after the upscale; the sky uses the previous view-projection at infinite depth.
+- **Depth**: check each SDK's convention against our infinite reverse-Z buffer (FSR 2/3 and XeSS
+  both have reversed and infinite-depth flags; ours must set them or convert).
+- **Masks**: a conservative reactive mask over water, particles and LOD transitions first, then
+  narrowed by measurement. It is deterministic data, never a timing choice.
+- **History resets**: resize, graph rebake, observer switch, camera cuts (minimap jumps and the
+  client's presets), a pause (wall time moves, the image does not) and the first frame. A hash of
+  the drawn tick, the camera and the observer is the cheap trigger.
+
+**Resolution policy.** The internal size is a per-frame setting (a scale of the output, or explicit
+width and height) with the usual presets (native, quality, balanced, performance) mapped to the
+upscalers' recommended scales. The scene, depth, glow, particles and the bloom's input follow the
+internal size; the output, the UI (M8) and the swapchain stay native. Bench records carry the
+internal scale beside the frame so `bench-diff` compares like with like, and a `--bench-upscale`
+switch sets it. Dynamic resolution is a later decision, changes the graph only at a safe boundary,
+and is never chosen from a single frame's time.
+
+**Graph and ABI.** Library passes (`upscale.spatial`, `upscale.temporal`) and library resources
+(motion vectors, reactive mask, history and output images) sized by the host as the water and
+shadow images are. `DECLARE_UPSCALE` carries the preset and the spatial/temporal choice; graph files
+take `when: upscale`; both reference modules and both `.graph.json` files declare it; new `.dot`
+goldens. `library::check` rejects a temporal upscaler without motion vectors, a scene at the
+output's size with an upscaler that expects a smaller one, an upscale after the tonemap, and a
+graph whose output is not the upscaler's. A module that declares nothing renders as today, native.
+
+**Tests.**
+- Upscaling off: captures byte-identical to today.
+- The spatial path at scale 1 matches the native frame within a code or two; a resolution chart's
+  edges land where the kernel puts them and RCAS's halos are bounded.
+- The temporal path on a still camera advances its history without changing the image beyond float
+  noise; a pan and a walking unit leave a bounded luma delta behind the mover, not a ghost.
+- A teleport, observer switch, resize, pause and rebake each reset the history: the first frame
+  after them equals a fresh run's.
+- Geometry with jitter on equals the same capture with it off to the subpixel.
+- Quality: paired native/upscaled captures at each preset in `overview`, `army`, `battle`,
+  `water-close` and `near-fox`, looked at, with PSNR/SSIM recorded if useful; the gates are no
+  shimmer on thin geometry, no ghosts behind units, and acceptable water and particles.
+- Validation and synchronization validation silent at every preset; cost from `bench-diff` at
+  1280×720 and 1440p, with the user's consent.
+
+**References.** [AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK)
+(FSR 1/2/3 sources, licences, integration guides); [Intel XeSS](https://github.com/intel/xess)
+(SDK, Vulkan backend, DP4a path). Ours: `post.tonemap`, `post.encode`, `exposure`, `bloom`,
+`particles`, and the camera in `ae-client` and `ae_render`'s terrain renderer for the chain, the
+half-resolution composite and where the jitter must go.
+
 ### Order and gates
 
 1. **RG1** (timelines/read layouts) — small, no ABI, removes read-to-read transitions. Land first.
@@ -7175,6 +7264,8 @@ plan.
    plan and the user's measurement consent.
 9. **RG6** (sky/atmosphere) — independent visual work; can be done before or after RG5.
 10. **RG10** — no implementation; revisit only at the gate.
+11. **RG12** (upscaling) — the spatial path can land early, independent of the graph items; the
+   temporal path after the draws can write motion vectors, so after RG8/RG9 settle the geometry.
 
 Each item gets its own commit and its own `docs:` commit for the PLAN/architecture/README update.
 The graph items must keep `render/default`, both modules and both graph files rendering the same
@@ -7195,6 +7286,9 @@ consent.
   short rerun with a safe fallback.
 - RG8: LOD default/cap (proposed 4/8) and the sidecar/settings format the game uses to specify it.
 - RG9: whether skinned units join meshlets before a pose-aware bound exists.
+- RG12: FSR 1's spatial path first against FSR 2/3.1 or XeSS temporal; bloom at the internal or the
+  output size; particles composited before or after the upscale; whether XeSS's binary SDK is
+  acceptable beside FSR's source.
 
 ## Later improvements
 
