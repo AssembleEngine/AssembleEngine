@@ -6440,6 +6440,588 @@ Pie in the sky, some time:
   engines read it, and whether its shapes suit the one volume per unit that the nav and spatial
   services read (a hitbox per body part would be a new sim concept, not just a loader change).
 
+## Render graph and rendering research (TODO)
+
+This section is the renderer work that follows M18. None of it changes the game-facing render ABI
+unless an item says so. Each item names the code and the external source to read first, the change
+to make, and the tests that decide whether it stays. Every timing result follows the measurement
+rule: ask the user, idle the machine, record the conditions, and do not call a difference a
+regression or a win without a repeated run.
+
+### Sources and where to look
+
+- **Render graph design.** Ipotrick, [Practical, efficient render graphs](https://ipotrick.github.io/site/blogs/practical-efficient-rendergraphs/).
+  Read "Resource timelines form the graph", "Grouping accesses", "Batching passes", "Reordering
+  passes", "Aliasing memory", "Wiggling passes for aliasing", "Avoiding subchannel switches",
+  "Splitting barriers", "Using async compute and multiple queues", and the notes "Image layout
+  tracking" and "Bindings from attachments". Our code: `crates/ae_framegraph/src/{lib,bake,barriers}.rs`
+  and `crates/ae_render/src/executor.rs`.
+- **Daxa's implementation of the same graph.** [Daxa](https://github.com/Ipotrick/Daxa):
+  `include/daxa/utils/task_graph.hpp`, `task_graph.inl`, `task_graph_types.hpp`,
+  `src/utils/impl_task_graph.cpp`, and `tests/2_daxa_api/6_task_graph/transient_overlap.hpp`. Daxa's
+  README states the record-once/execute-many model and the transient aliasing.
+- **Mesh preprocessing, clusters, cone/bbox culling, GPU occlusion, forward vs deferred.** Kirill
+  (baz), [Why you should never use deferred shading](https://docs.google.com/presentation/d/1kaeg2qMi3_8nQqoR3Y2Ax9fJKUYLigPLPfdjfuEGowY/edit?slide=id.p#slide=id.p)
+  and [Why you should _still_ never use deferred shading](https://docs.google.com/presentation/d/1-wu7DxmiIxHK7n5_nBElIhU8xnD2cf44FD28F-zsbwM/edit?slide=id.p#slide=id.p).
+  The first has meshlet generation/instancing and the cone-apex test; the second has the "we're
+  vertex bound" checklist and the visibility-buffer complexity warning. Our code:
+  `crates/ae_gltf`, `crates/ae_model`, `crates/ae_render/src/{models,units}.rs`, `shaders/units_*`.
+- **Timberdoodle's VSM, visbuffer and LOD experience.**
+  [Timberdoodle](https://github.com/Sunset-Flock/Timberdoodle), README sections "Virtual Shadow
+  Maps", "Visbuffer Geometry Pipeline", "GPU Culling" and "Skybox". VSM code:
+  `src/rendering/virtual_shadow_maps/` (`vsm.hpp`, `vsm.inl`, `vsm_state.hpp`,
+  `allocate_pages.hlsl`, `find_free_pages.glsl`, `free_wrapped_pages.hlsl`,
+  `mark_required_pages.hlsl`, `gen_dirty_bit_hiz.hlsl`, `cull_and_draw_*`); shared:
+  `src/shader_shared/vsm_shared.inl`, `src/shader_lib/vsm_util.glsl`, `vsm_sampling.hlsl`.
+  Meshlets: `src/rendering/rasterize_visbuffer/`, `src/scene/mesh_lod.hpp`,
+  `src/shader_lib/mesh_lod.hlsl`. Our code: `crates/ae_render/src/shadow.rs`,
+  `shaders/shadow_*`, `shaders/unit_shadows.glsl`; `units.rs`, `models.rs`.
+- **meshoptimizer.** [zeux/meshoptimizer](https://github.com/zeux/meshoptimizer):
+  `meshopt_optimizeVertexCache`, `meshopt_optimizeVertexFetch`, `meshopt_optimizeOverdraw`,
+  `meshopt_simplify`, `meshopt_encodeVertexBuffer`, `meshopt_buildMeshlets`,
+  `meshopt_computeMeshletBounds`. Our code: `crates/ae_gltf`, `crates/ae_model`.
+- **Physical sky and atmosphere.** Timberdoodle's README section "Skybox", which implements
+  Hillaire's scalable atmosphere LUTs plus a temporally accumulated cubemap; [Hillaire
+  2020](https://sebh.github.io/publications/egsr2020.pdf). Our code: `shaders/water.frag`,
+  `shaders/terrain_shading.glsl`, `src/lighting.rs`; there is no sky pass today.
+
+### Decisions fixed for this pass
+
+- **No mesh or task shaders for now.** Meshlets are still allowed; they are culled and drawn with
+  compute and indirect indexed draws. Do not add a mesh/task-shader path, a shader-object path, or a
+  device requirement for either. This is also why the meshlet plan below uses one indirect draw per
+  cluster, grouped by mesh/material, rather than one mesh-shader dispatch.
+- **Visibility buffer: not now.** It is recorded as a deliberately skipped item with a gate for
+  revisiting it, not as a milestone. The slides above are the reference for the complexity side of
+  that decision.
+- **The game-facing graph stays declarative and hardware-agnostic.** It says which passes exist and
+  which resources they read and write. It does not say `async = true`, `split_barrier = false`, which
+  queue to use, or how barriers are merged. Those are engine policies chosen from the device and the
+  loading probe (RG7/RG11). The topology signature, goldens and content hash must not change with the
+  machine.
+- **Keep per-pass command buffers and parallel recording.** Daxa records a batch into one command
+  buffer; we record one pass per primary command buffer and submit them in baked order. A barrier at
+  the head of the first pass of a batch still orders later command buffers in the same submission.
+  Do not give up the parallel recording to copy Daxa's recording shape.
+- **Whole-resource state, no subresource tracking.** The blog recommends this and our state machine
+  already does it. Static material/model textures stay in the bindless registry, not in the graph.
+- **No full Vulkan heap aliasing yet.** RG4 first relaxes the exact-descriptor match without
+  `VK_IMAGE_CREATE_ALIAS_BIT`. Full offset-based aliasing is a later, separately measured step.
+
+### RG1. Store resource timelines explicitly, then group reads
+
+**Why.** `bake::analyze` already walks the declaration order and tracks the last writer and the
+readers, but it throws away the ordered access list. Keeping a per-resource timeline makes the next
+items much simpler and lets consecutive reads share one merged layout and one merged visibility
+barrier. This is the blog's central data structure, not just an optimization.
+
+**Plan.**
+
+- In `crates/ae_framegraph/src/bake.rs`, add:
+
+  ```rust
+  struct TimelineAccess {
+      pass: PassId,
+      role: Role,
+      usage: Usage,
+      discard: bool,
+      read_group: Option<u32>,
+  }
+
+  struct ResourceTimeline {
+      accesses: Vec<TimelineAccess>,
+  }
+  ```
+
+  `Analysis` carries `timelines: Vec<ResourceTimeline>` beside `deps` and `edges`. Build it in the
+  same traversal as `analyze`: every intent appends one entry, in declaration order.
+- Group consecutive reads of one resource. A read group records the merged pipeline stages, merged
+  access flags, the first and last pass, and one layout that every read role accepts. Suggested
+  layout choice:
+
+  | Group contains | Layout |
+  | --- | --- |
+  | `DepthRead`, or `Sampled` of a depth image, only | `DEPTH_STENCIL_READ_ONLY_OPTIMAL` (valid for sampling and for dynamic-rendering depth read) |
+  | only `Sampled` (colour) | `SHADER_READ_ONLY_OPTIMAL` |
+  | any `StorageImageRead` | `GENERAL` |
+  | any `TransferSrc` | `GENERAL` |
+  | mixed depth and transfer/storage reads | `GENERAL` |
+
+  This is a per-resource/per-group choice, not a blanket move to `GENERAL`. The blog's
+  recommendation to use `GENERAL` if you can is the fallback when no more specific layout covers the
+  group.
+- Do not make reads depend on each other. A read group is one logical access for dependency and
+  scheduling purposes; the group's `min` and `max` scheduled levels are enough for a later writer.
+- Store the chosen read layout in `BakedGraph` (for example `read_layouts: Vec<Option<vk::ImageLayout>>`)
+  and use it in `Role::usage` overrides for baked accesses. `Role::usage()` remains the default for
+  accesses outside a group.
+- Update `crates/ae_render/src/executor.rs::sampled_layout` to return the bake's read layout, not the
+  first `Role::Sampled` it finds. The descriptor's `image_layout` must match the layout the graph
+  actually leaves the image in.
+- A concrete existing case is the water depth read in `render/default/src/lib.rs`: the underwater
+  particles sample `depth` (`Sampled`, lines around 458/474), then `water` uses the same depth image
+  as `depth_read` (around line 485). That is a `SHADER_READ_ONLY_OPTIMAL ->
+  DEPTH_STENCIL_READ_ONLY_OPTIMAL` read-to-read transition today. A single depth read layout removes
+  it.
+- The first version only needs the timeline, the read groups and the merged layouts. The barrier
+  emission for a group is completed by RG3; until then the state machine may still emit a barrier
+  when a later read uses a stage that has not seen the write. That is correct, just not yet minimal.
+
+**Tests.** Timeline shape and read-group merging in `ae_framegraph` unit tests; the existing barrier
+tests extended for a merged layout; `render/default` captures byte-identical with the merged depth
+layout; zero validation messages. No timing gate until the user consents.
+
+**References.** Blog "Resource timelines form the graph", "Grouping accesses", "Image layout
+tracking"; Daxa `src/utils/impl_task_graph.cpp`.
+
+### RG2. Experiment: replace the greedy reorder score with ASAP levels
+
+**Why.** `bake::reorder` (`crates/ae_framegraph/src/bake.rs:516`) is a greedy list scheduler. It
+preserves dependencies and prefers consumers near producers, but it does not produce explicit
+batches and does not guarantee the critical-path minimum number of barrier boundaries. The blog's
+"schedule as early as possible" is simple and gives the minimum number of batches:
+
+```
+level[pass] = max(level[dependency] + 1), or 0 when the pass has no dependency
+```
+
+This is longest-path layering over our existing `analysis.deps`, which already contains read-after-
+write, write-after-read and write-after-write edges.
+
+**Plan.**
+
+- Compute `level` for every reachable pass after `topological_from_roots`. Schedule in level order.
+- Inside a level, order deterministically:
+  1. by `PassKind` rank (`Transfer`, `Compute`, `Graphics`, `Present`), so equal kinds are adjacent;
+  2. by the original topological index (or the pass declaration index) as the tie-break.
+- Keep `conditional` passes in the plan. Levels assume they run; skipped passes still record no
+  barriers and change no state, as today.
+- Keep the existing `edges` for the `.dot` output and diagnostics. The level schedule changes pass
+  order, so the golden `.dot` files are expected to change; verify the captures stay byte-identical
+  unless a pass order change is meant to alter a blend.
+- First land it behind a bake option (`PassOrder::Greedy` vs `PassOrder::AsapLevels`) so the two can
+  be compared on the same scene. The final default is chosen by the gate below.
+- Do not merge command buffers. The per-pass recording and the one-submit order stay.
+
+**Why kind sorting is part of this item.** Passes in one level are independent, so any order inside
+the level is legal. Grouping by kind reduces NVIDIA subchannel switches, which the blog reports as a
+drain distinct from barriers. It is free to try once levels exist; if it hurts on our scenes, keep
+level order without the kind sort and record why.
+
+**Tests.** A unit test with two independent chains and one with several attachments, checking the
+level numbers and the barrier count; `.dot` goldens regenerated only for the intended order change;
+GPU captures byte-identical; `ae-tool bench-diff` with the user's consent. The deterministic gate is
+the barrier count per frame, not wall time.
+
+**References.** Blog "Batching passes", "Reordering passes", "Scheduling access groups", "Avoiding
+subchannel switches"; Daxa `src/utils/impl_task_graph.cpp`.
+
+### RG3. Experiment: batch-level barrier planning
+
+**Why.** `barriers::pass_barriers` (`crates/ae_framegraph/src/barriers.rs:221`) and
+`executor::emit_barriers` (`crates/ae_render/src/executor.rs:1165`) emit one barrier call per pass,
+placed as late as possible. That is correct and already better than a barrier at every batch
+boundary for overlap, but it can emit several calls for one logical boundary: for example a vertex
+read and a fragment read of the same write in the same level can each get a barrier because the
+write has not yet been made visible to the second stage.
+
+**Plan.**
+
+- Add a barrier placement mode:
+
+  ```rust
+  enum BarrierPlacement {
+      Late,      // today: before each pass, as late as possible
+      PerLevel,  // one merged list before the first recorded pass of each level
+  }
+  ```
+
+  Put it in the executor config/policy, not in the render ABI.
+- With `PerLevel`, after the skip set is known, walk each level's accesses in order, simulate the
+  same `AccessState`, and produce one merged barrier list. Merge read visibility stages and access
+  masks for every read in the level, and merge barriers that name the same source/destination.
+  Attach the list to the first recorded pass of the level. If that pass is skipped, attach it to the
+  next recorded pass; a level with no recorded pass emits nothing and changes no state.
+- A barrier recorded at the head of a level's first command buffer orders the later command buffers
+  in the same submission. No command-buffer merging is needed. Keep the serial barrier planning and
+  the parallel per-pass recording.
+- Caveat from the blog: moving a later pass's barrier to the start of a batch can delay independent
+  work that could have overlapped the previous batch. Split barriers are the advanced fix, but the
+  blog found drivers often treat them as normal barriers at the wait point. Treat `PerLevel` as an
+  A/B experiment, not as an automatic replacement for `Late`.
+- The gate: same captures, zero sync-validation messages, fewer barrier calls and fewer barrier
+  bytes, then a timing comparison with consent. If `PerLevel` is not a repeatable win, keep `Late`.
+
+**Tests.** A barrier-count test per level for a graph with two read stages and one write; a
+conditional-pass test where the first pass of a level is skipped; sync validation; captures
+byte-identical; `ExecutorStats::barriers` and a new per-level count.
+
+**References.** Blog "Batching passes" and "Splitting barriers"; Daxa's task-graph barrier
+generation.
+
+### RG4. Size-aware transient aliasing
+
+**Why.** `bake::assemble` (`crates/ae_framegraph/src/bake.rs:627`) only reuses a physical allocation
+when `candidate.desc == resource.desc`. Only identical images and buffers alias. The blog's aliasing
+result (about 350 MB, half of Timberdoodle's transient memory) comes from aliasing different-sized
+resources by lifetime, not just identical ones. We can capture most of that without Vulkan memory
+aliasing.
+
+**Plan, first step (safe, no `VK_IMAGE_CREATE_ALIAS_BIT`).**
+
+- Relax physical compatibility:
+  - Images: same format, aspect, samples, mip count and layer count; usage is the union of the
+    members; extents may differ. The physical image is created at the maximum extent of its members.
+  - Buffers: same usage family; the physical buffer is created at the maximum size; a member's
+    binding uses its own size (offset 0 is enough for the first version).
+- Create one `vk::ImageView` per logical member over the physical image, at the member's extent. The
+  physical image owns the base object; the executor keeps member views. `Binding::Image` uses the
+  member view and the member's logical extent, not `image.desc.extent()`. Attachments and render
+  areas use the member extent.
+- Register one bindless sampled/storage handle per logical member pointing at its view and the
+  merged read layout. `sync_graph_handles` already keys handles by resource name; the view is the
+  only change.
+- Allocation order: sort transient resources by lifetime length descending, then first use, then
+  resource id; first-fit the lowest compatible physical slot whose `physical_end < first`. This is
+  the blog's "fill the glass with the big grains first" heuristic. Keep the existing deterministic
+  tie-breaks.
+- `BakedGraph::estimated_bytes` should use the format's bytes per texel instead of a flat 4, so the
+  comparison is meaningful. A small format-size table is enough; unknown formats can stay at 4 with
+  a comment.
+- Add the blog's wiggle as a second, separately gated step: after levels are stable, sweep the
+  passes that can move without changing the level structure, back to front, moving a pass later one
+  level while total `lifetime_batches * bytes` decreases and no dependency or kind constraint
+  breaks. This is a heuristic; make it opt-in until it is measured. It needs RG2's levels to be
+  meaningful.
+- Do not do full 2D offset-based heap aliasing yet. That needs `VK_IMAGE_CREATE_ALIAS_BIT`, memory
+  type compatibility checks, `vkBindImageMemory2`, and careful synchronization between alias
+  members. It is a separate experiment after this step's numbers are known.
+
+**Tests.** Extend the existing aliasing tests in `bake.rs`: different extents alias; different
+formats do not; buffers of different sizes alias; a member's view/extent is the logical one; captures
+are byte-identical; validation clean. Report `estimated_bytes` before/after and the physical image
+count. A resize/rebake test keeps handles valid. Timing is not a gate; memory is.
+
+**References.** Blog "Aliasing memory" and "Wiggling passes for aliasing"; Daxa
+`tests/2_daxa_api/6_task_graph/transient_overlap.hpp`; Vulkan memory-aliasing rules for the later
+full-heap option.
+
+### RG5. Check Timberdoodle's VSM and measure it against ours
+
+**Why.** Ours is a working VSM variant, not a cascaded shadow map: three nested 2048² clipmaps,
+2,048 shared 64² pages, page snapping, page cache and dirty-page caster culling. Timberdoodle has a
+much larger VSM (16 overlapping 4096² cascades, 128² pages, virtual/physical page tables, page
+caching, 2D wraparound addressing, hierarchical page buffer). The useful question is not "port their
+scale"; it is which of their cache and culling mechanisms improve our unit shadows, and what they
+cost.
+
+**Scope caveat.** Our terrain shadows are an exact heightfield shadow and our VSM covers unit
+casters only. Timberdoodle's VSM covers all opaque geometry. Compare the page/cache algorithms and
+the unit-caster path, not total frame times or total VRAM. Do not copy their 16 cascades or 4096²
+resolution unless our camera range and quality target argue for it.
+
+**Plan.**
+
+1. **Read and map.** Read `src/rendering/virtual_shadow_maps/` and the README section. Write a short
+   feature matrix in `docs/` (or a PLAN progress note) with: cascades and page size, virtual page
+   table / physical page table, allocation, page caching, wraparound, dirty-bit hierarchy, caster
+   culling, receiver sampling, filtering, point lights, reflection, debug views. Map each row to our
+   `shadow.rs` and `shaders/shadow_*`. If a Timberdoodle build is feasible here (Daxa, assets and a
+   scene with comparable caster counts), capture its VSM debug views and page statistics too;
+   otherwise the comparison is our implementation of its two mechanisms against our baseline, and
+   the source/code comparison is recorded as such.
+2. **Implement two feature-gated experiments on our side.**
+   - **2D wraparound addressing.** Our `shadow_bounds.glsl` computes page coordinates relative to
+     the moving light-space origin. A page-sized camera pan shifts every page's table coordinate, so
+     cached pages do not stay at the same address. Wrap page coordinates modulo `SHADOW_LEVEL_PAGES`
+     and store a per-cascade page offset, as Timberdoodle does; only pages entering at the edge are
+     new. Update receivers, the allocator, the dirty mark and the cache reuse together.
+   - **HPB (hierarchical page buffer).** Timberdoodle's `gen_dirty_bit_hiz.hlsl` reduces the dirty
+     bit into a hierarchy. Our `shadow_cull.comp` loops every page a caster touches. Build a
+     max-reduction of the dirty bit (and, if useful, the backed/unbacked state) over the page table
+     and test caster bounds against the hierarchy before the per-page loop.
+3. **Measure each alone and combined**, with the user's consent, on the same camera path:
+   - static camera; slow pan; fast pan; zoom across a clipmap octave; a camera cut/teleport; moving
+     units; a terrain edit; pool pressure near exhaustion.
+   - **Quality:** page pop/shimmer, missing or stale pages, acne/peter-panning, cascade transitions,
+     thin casters, moving casters, off-screen casters, reflection (ours requests no pages today).
+     Save captures and compare; a numerical difference is not enough without a look.
+   - **Resources:** pool bytes, table bytes, backed/free/dirty pages, per-cascade occupancy, peak
+     pool use, over-allocation. Add deterministic counters (requested, allocated, dirtied, redrawn,
+     culled) so the comparison does not depend on wall time.
+   - **Performance:** `shadows.prepare` (request/allocate/clear), `shadow_cull`, `shadows.draw`,
+     and the page counters. Use `ae-client --bench` and `bench-diff`; do not use a single frame.
+   - **Robustness:** camera cuts, map edges, resize, caster churn, page pool exhaustion, a moving
+     sun if it is ever supported, several frames in flight, and zero validation messages. A cache
+     mechanism that is faster but pops or leaks is rejected.
+4. **Decide.** Adopt wraparound and/or HPB only where the measurements show a quality-neutral or
+   quality-positive win with acceptable resource use. Keep the current path as the fallback and make
+   the new path feature-gated at first. Do not change the `shadows.map`/`shadows.draw` graph contract
+   just to carry the implementation detail.
+
+**Files.** Ours: `crates/ae_render/src/shadow.rs`; `shaders/shadow_pages.glsl`,
+`shadow_bounds.glsl`, `shadow_allocate.comp`, `shadow_cull.comp`, `shadow_mark.comp`,
+`shadow_clear.comp`, `shadow_storage.glsl`, `shadow_write.glsl`, `unit_shadows.glsl`. Timberdoodle:
+the paths in the source table above.
+
+**References.** Timberdoodle README "Virtual Shadow Maps"; its `virtual_shadow_maps/` code; the
+blog's aliasing/caching discussion for lifetime thinking (not VSM-specific).
+
+### RG6. Physical sky and atmosphere
+
+**Why.** We have no sky pass. The water reflects an analytic sky and the terrain/units use a sky
+lighting term; a physical atmosphere gives a consistent sun, horizon, ambient and water reflection,
+and it gives the exposure meter a physical sky instead of a tuned constant.
+
+**Plan.**
+
+- Add the Hillaire atmosphere LUTs as load-time or topology-time compute passes:
+  transmittance, multiscattering, and the sky-view LUT for the current sun. These are static per
+  sun/time-of-day; rebuild only when the sun or atmosphere parameters change.
+- Add a `sky.view` pass that renders the sky into a colour target (skybox or fullscreen) for the
+  frame. A sun disc is optional; if added, keep it in the HDR scene and let the existing bloom see
+  it.
+- Add a low-resolution ambient cubemap (or an equirect 2D equivalent if adding a cube sampled kind
+  to the bindless registry is too much for the first cut). Convolve the sky into it, and accumulate
+  it temporally with an exponential running average, as Timberdoodle does, so the cubemap is not
+  noisy. Feed it to terrain, units and water ambient/specular in place of the constant sky.
+- Keep the analytic sky as the fallback for graphs that do not declare the sky resources. A graph
+  without sky must render as today; `water.frag` and `terrain_shading.glsl` need a specialization or
+  a runtime branch for the fallback.
+- Graph/ABI: new library resources and passes (`sky.lut`, `sky.view`, `sky.ambient`), a
+  `DECLARE_SKY`/`when: sky` flag, both reference modules and graph files, and new goldens. The
+  `display` handoff and the UI tail are unchanged.
+- Photometry: the sky radiance is in physical units, exposed like the scene. Re-calibrate the
+  sun/sky illuminance and the water's Fresnel/sky term against the existing `docs/lighting.md`
+  numbers. The sky must not double-count the constant sky ambient after the switch.
+- Tests: sun below the horizon, sun near the horizon, high sun; no NaN at the horizon; the LUT
+  matches the analytic reference on a few directions; sky-off captures byte-identical to today;
+  water reflection changes only where the sky is visible; ambient is stable after temporal
+  accumulation; zero validation messages. Cost is measured with consent.
+
+**References.** Timberdoodle README "Skybox" (Hillaire LUT + temporally accumulated cubemap);
+[Hillaire 2020](https://sebh.github.io/publications/egsr2020.pdf); our `docs/lighting.md` for the
+current calibration.
+
+### RG7. Loading probe for split barriers and async compute
+
+**Why.** The blog and Daxa both say the same thing: split barriers and async compute are
+hardware/driver specific. Split barriers are often treated as normal barriers at the wait point, and
+can add a second drain; async compute can help on one GPU and hurt on another. We should not decide
+either from a paper. We also should not make the game author decide.
+
+**Plan.**
+
+- **Keep the game-facing interface transparent.** The render module declares passes, pass kinds,
+  resources and accesses. It does not get `async`, `split_barrier`, queue indices or barrier flags.
+  The engine chooses a `SyncPolicy` per device/driver and applies it in the executor. The policy must
+  not change `FrameGraph::signature`, the bake, the `.dot` goldens, captures (for correctness) or
+  the content hash.
+- Add a load-time probe, after device creation and before the first frame graph bake. It is a small
+  offscreen workload with timestamp queries, a fixed seed and a warm-up. It first checks capability:
+  a compute-capable secondary queue family, timeline semaphores, `synchronization2`, concurrent
+  sharing, timestamp support. If any is missing, mark that path unsupported and use the safe default.
+- Measure four cases with the same small dependent compute/graphics workload:
+  1. dependent passes with a normal barrier (baseline);
+  2. the same with a split barrier (event begin/end);
+  3. independent passes with no barrier, to see whether the hardware overlaps them at all;
+  4. independent work on a second queue with timeline semaphores, against the main queue.
+  Repeat, take a median, and require a repeatable improvement over the baseline, not a single
+  reading. The probe is advisory: on a weak or ambiguous result, keep normal barriers and one queue.
+- Store the result in an engine-side `SyncPolicy { split_barriers, async_compute, ... }`, with
+  overrides for tests (`AE_SYNC_POLICY=normal|split|async`). Optionally cache it by device UUID,
+  driver version and engine build; a cache miss reruns the short probe. The probe's timing run
+  follows the measurement rule during development; its correctness tests (same pixels, zero
+  validation messages) run without a timing assertion.
+- **Async execution, if the policy enables it.** Follow Daxa's manual model rather than a fully
+  automatic scheduler: split the graph into sections that end in a submit; no reordering across a
+  section; an engine-chosen pass may run on the async queue only when every resource it touches is
+  confined to that queue within the section; transfer access at submit boundaries with concurrent
+  sharing. Candidate engine passes are light clustering, particle simulation, and possibly shadow
+  page preparation, but only after a dependency audit. Keep submits to a minimum.
+- **Split barriers, if the policy enables it.** Begin a split barrier right after the producer and
+  end it immediately before the consumer; combine ends with normal barriers at the batch boundary.
+  Do not split a barrier when the wait is already hidden by independent work. The probe decides
+  whether the driver actually benefits.
+- The first implementation only needs the `SyncPolicy` plumbing and the probe result; no graph
+  reordering or new ABI. If the probe says no, the executor uses today's path.
+
+**Tests.** The probe's workload is deterministic and validates; forcing each policy renders
+byte-identical frames; synchronization validation is clean for both; the probe result cannot change
+the bake/signature; a device without secondary queues falls back cleanly. Timing gates only with
+consent.
+
+**References.** Blog "Splitting barriers" and "Using async compute and multiple queues"; Daxa's
+multi-queue task graph and `src/utils/impl_task_graph.cpp`; Vulkan `synchronization2` and timeline
+semaphore rules.
+
+### RG8. meshoptimizer geometry preparation and optional LODs
+
+**Why.** The slides' "we're vertex bound" checklist is directly applicable: cache-efficient
+geometry, packed vertices, suballocated buffers, LODs and occlusion culling are cheaper than adding
+another geometry pass. We already have GPU culling; this item fixes the geometry itself.
+
+**Plan.**
+
+- Add a geometry preparation step in `ae_gltf`/`ae_model` (load time, or an offline tool; keep the
+  source glTF as content and cache the derived buffers by source hash + settings):
+  - `meshopt_optimizeVertexCache`, `meshopt_optimizeVertexFetch`, and
+    `meshopt_optimizeOverdraw` with a measured threshold; reorder indices and vertices together.
+  - Pack attributes to the smallest sensible types: positions (quantized with a per-model scale and
+    offset), normals/tangents (octahedral 16-bit), UVs (16-bit or 32-bit when needed), colours
+    (8-bit), joints (8/16-bit), weights (8-bit normalized); decode in the shader. Pad each vertex
+    stride to a multiple of 32 bytes (the slide's checklist) and measure the trade against memory.
+  - Suballocate the model's vertex/index data from one large buffer and draw with offsets, rather
+    than one small buffer per mesh.
+  - Build optional LODs with `meshopt_simplify` (or `simplifySloppy` where the former refuses) in
+    the bind pose; re-index every attribute and validate skin weights after simplification. Use
+    `meshopt_simplifyWithAttributes` where UV or skin seams must be respected. Record each LOD's
+    error and bounds, and stop at the error threshold or the requested count.
+- **LOD count.** Let the game specify it per model through import/model settings: `lod_count` from 0
+  to 8, default 4; 0 and 1 mean no LOD. A game-wide default may override the engine default. The
+  engine validates the count and refuses an impossible LOD chain. This answers the "game specifies
+  how many?" question; confirm the default and cap with the user before locking the content format.
+- **LOD selection.** Select by projected pixel error, not distance. Project each LOD's bounding
+  sphere/box with a rotated view (so camera orientation does not change the choice), compute its
+  pixel size, and multiply by the LOD's error. Choose the coarsest LOD whose error stays under the
+  target (start at about one pixel), with a hysteresis band or a short hold to avoid flapping at the
+  threshold. Do this on the CPU per instance first (simple, deterministic, enough for 10k units) or
+  in the game's unit cull shader; expose the LOD metadata in the model table either way. The engine's
+  renderer must not depend on the sim.
+- `ae_gltf`, `ae_model` and `models.rs` get the packed layout and LOD table; `units.rs`/the game's
+  unit cull get the selected LOD index. The model cull sphere covers every LOD and every animation
+  frame; the pose pass stays as it is.
+- Do not add mesh/task shaders for LOD or culling. The existing indirect draws and one-draw-per-
+  command path remain.
+
+**Tests.** Vertex-cache/overdraw/quantization unit tests; decode matches the CPU source within the
+chosen tolerance; LOD error is monotone and the selected LOD changes at the expected projected size;
+the cull sphere covers all LODs; captures at LOD transitions; zero validation messages. Measure
+memory and frame time only with consent.
+
+**References.** Slides "Why you should never…" (mesh preprocessing) and "Why you should _still_…"
+(the "we're vertex bound" checklist); Timberdoodle README "Mesh Preparation" and "CPU Side Drawing /
+LOD Selection"; meshoptimizer documentation.
+
+### RG9. Meshlets with bounding-box and cone culling (after RG8)
+
+**Why.** Meshlets cut vertex work and make culling granular without a visibility buffer. The slides
+give the recipe: generate clusters with meshoptimizer, store a bbox and a bounding cone per cluster,
+cull the bbox against the frustum/HiZ and the cone against the camera, then append the survivors to
+per-mesh/material indirect command buffers. No mesh shader is required.
+
+**Plan.**
+
+- Preprocess each mesh (or each LOD) with `meshopt_buildMeshlets` and
+  `meshopt_computeMeshletBounds`; start with 64 vertices and 64 triangles per meshlet (the slides
+  use up to 126 triangles; tune on our models), and store the vertex/index range, bbox and cone.
+- Compute culling:
+  - bbox vs frustum; add a HiZ/depth-pyramid test when a depth pyramid exists (it is not part of
+    this pass);
+  - cone test from the slides:
+    `dot(normalize(apex - camera_position), cone_axis) < cone_cutoff`, or the equivalent
+    `axis.w >= 1.0` early-out. Use meshoptimizer's normalized cone values exactly.
+  - backface and degenerate/small-triangle rejection where it pays.
+- Append visible clusters to a per-(mesh, material) command buffer with an atomic counter. Each
+  cluster is one indirect indexed draw. Group by mesh/material so state changes are minimal. Do not
+  use mesh/task shaders.
+- Our render ABI currently records one draw per indirect command and treats multi-draw indirect as
+  optional. Add the smallest path that works: a batch draw of N indirect commands, or a loop over
+  commands in the engine's recorder; gate it on `multiDrawIndirect` only if it is actually used. The
+  game's graph still declares one indirect buffer/pass.
+- Skinned units are the hard case: bind-pose meshlet bounds can be too tight after posing. Start
+  with static/rigid models and darts, or use conservative bounds over all clips; do not claim
+  meshlet culling for skinned units until a pose-aware bound or a pre-skinned path exists. This is
+  the same skinning caveat Timberdoodle notes for visbuffers.
+- Build LOD-specific meshlet sets if LODs exist; select the LOD first, then cull its meshlets.
+
+**Tests.** CPU reference culling vs GPU (the existing `units_cull_matches_the_cpu_reference` pattern):
+bbox frustum, HiZ, cone, and an off-screen/behind-camera cluster; a cluster whose cone faces away is
+rejected; an empty/overflowing command buffer is refused; captures are byte-identical when culling
+is disabled; zero validation messages. Do not measure before consent.
+
+**References.** Slides "Why you should never…" (mesh preprocessing, cluster instancing, cone apex
+test); Timberdoodle README "Visbuffer Geometry Pipeline" (meshlet generation, culling, work
+expansion); meshoptimizer.
+
+### RG10. Visibility buffer: skip for now
+
+**Decision.** Do not build a visibility buffer in this pass. The current renderer is forward/
+clustered and the slides' follow-up is explicit that a visibility buffer adds streaming, skinning,
+vertex-format and material-complexity problems; it is justified for pixel-sized triangles, not as a
+general cleanup. Revisit only if, after RG8/RG9/HiZ, the renderer is demonstrably vertex- or
+overdraw-bound and the simpler path is exhausted. Keep the item here so the decision is not
+forgotten.
+
+**Gate to reopen.** A measured scene where meshlet/LOD/HiZ culling is already on and the remaining
+cost is dominated by shading the same triangle multiple times or by vertex work that clustering
+cannot remove. Then compare a visbuffer prototype against the forward path on that scene, with
+capture quality and cost, before changing the architecture.
+
+**References.** Slides "Why you should _still_ never use deferred shading" (the visibility-buffer
+complexity section); Timberdoodle README "Visbuffer" for what the full path entails.
+
+### RG11. What the game-facing interface may say about sync
+
+**Decision: nothing about async or split barriers.** A render module declares:
+
+- passes and their `PassKind` (graphics, compute, transfer);
+- resources and their classes (transient, persistent, external, backbuffer);
+- each pass's resource accesses and roles;
+- conditional/root information and its programs.
+
+The engine owns queues, submissions, barrier placement, layout transitions, aliasing and the choice
+of split/merged barriers. This keeps content portable across GPUs and drivers, keeps the topology
+signature and goldens stable, and keeps correctness out of game code. A game cannot know whether a
+given driver's split barrier is real or a no-op.
+
+If a semantic hint is ever needed, it must be a correctness/visibility property, not a performance
+switch. The only candidate in this plan is `write_concurrent` for genuinely disjoint or atomic
+writes: the graph cannot infer that two writes are safe to overlap, so the pass should be able to
+say it. Even that is opt-in and versioned; it is not `async = true`. Do not add it until a real
+multi-writer pass needs it.
+
+The engine may expose `SyncPolicy` through `ExecutorConfig`/environment variables for tests and
+diagnostics; that is not part of `ae_render_abi`, and a game module cannot read or set it. A future
+"latency-tolerant pass" hint can be considered only if a game's pass genuinely benefits from a
+different queue and the engine can prove resource confinement; it is not needed for M18 or this
+plan.
+
+### Order and gates
+
+1. **RG1** (timelines/read layouts) — small, no ABI, removes read-to-read transitions. Land first.
+2. **RG2** (ASAP levels + kind order) — small, changes order and goldens; keep it behind a bake
+   option until captures and barrier counts compare.
+3. **RG3** (per-level barriers) — after RG2; A/B against late placement.
+4. **RG4** (size-aware aliasing) — after RG1's timelines; memory is the gate.
+5. **RG7** (sync probe + policy plumbing) — can run in parallel with RG1–RG4; no graph ABI change.
+6. **RG8** (meshoptimizer geometry + LOD) — after the graph work settles; content/cache decisions.
+7. **RG9** (meshlets) — after RG8 and a HiZ; static/rigid first.
+8. **RG5** (VSM comparison) — read/map first; implement wraparound/HPB only after the comparison
+   plan and the user's measurement consent.
+9. **RG6** (sky/atmosphere) — independent visual work; can be done before or after RG5.
+10. **RG10** — no implementation; revisit only at the gate.
+
+Each item gets its own commit and its own `docs:` commit for the PLAN/architecture/README update.
+The graph items must keep `render/default`, both modules and both graph files rendering the same
+pixels unless the change is meant to alter output; every GPU test runs with validation and
+synchronization validation silent. The per-frame barrier count, physical bytes, page counters and
+LOD levels are deterministic gates; wall time and GPU time are compared only with the user's
+consent.
+
+**Open decisions to confirm before implementation.**
+
+- RG4: whether the first size-aware aliasing step is enough, or whether the full
+  `VK_IMAGE_CREATE_ALIAS_BIT` heap is wanted after the measurements.
+- RG5: which VSM quality target decides adoption (page pop vs memory vs draw time), and whether
+  wraparound/HPB are allowed to change the page table or only the allocator.
+- RG6: sun disc on/off, and whether the ambient cubemap is a cube or an equirect 2D texture in the
+  bindless registry.
+- RG7: whether the probe result is cached on disk or rerun per process; the proposed default is a
+  short rerun with a safe fallback.
+- RG8: LOD default/cap (proposed 4/8) and the sidecar/settings format the game uses to specify it.
+- RG9: whether skinned units join meshlets before a pose-aware bound exists.
+
 ## Later improvements
 
 - **Virtual shadow maps** (https://graphics-programming.org/blog/virtual-shadow-maps).
