@@ -6126,6 +6126,48 @@ overlay split. `afe4e62`, before M15 and the water, ran about 126 fps.
   `bench/results/baseline`; and a `default-members` split (or checked-in SPIR-V) so a job that
   only needs the sim stops installing `glslc` and SDL3.
 
+Physics integration (2026-11-27). Real work, not a maybe: the engine will need collision and
+rigid-body physics as soon as projectiles, debris, buildings, vehicles and 3D movement arrive, and
+this choice is the first task of that work, before each feature grows its own collision path.
+
+- **Parry / Rapier for collisions and physics.** Evaluate Parry (collision: shapes, broad phase,
+  GJK/EPA distance and contact queries, shape casts, time of impact, CCD) and Rapier (rigid bodies
+  on top of it: joints and limits, constraints, sleeping, a query pipeline) as the engine's physics
+  basis instead of more in-house collision code. Both are pure Rust, build for wasm and are
+  Apache-2.0. Today the sim only has what the pathsim lift brought: nav's deterministic swept-circle
+  collision and substeps, `ae_spatial`'s batch radius, box, nearest-k and swept-circle queries, one
+  circle per unit (`Body.radius`) and a heightfield. Rotated boxes and polygons, compound shapes,
+  contact manifolds beyond circles, joints and limits, ray casts against arbitrary geometry,
+  rigid-body response and CCD do not exist. The likely first users: projectile sweeps against units
+  and static shapes, rotated or compound footprints for buildings, vehicles and ships, 3D movement
+  (aircraft, dropping projectiles, collapsing structures), and view-side debris and ragdolls, which
+  need no determinism at all.
+  - The blocker is determinism, not capability. A digest must be identical at any worker count, in
+    dev and release, on Linux x86-64/aarch64 and Windows. Parry and Rapier make no guarantee that
+    matches: their `enhanced-determinism` feature turns SIMD off and routes float maths through
+    `libm`, which is close to our rules (no FMA, `libm` transcendentals, NaN canonicalised) but has
+    to be tested, and the `parallel` feature's result at different thread counts has to be checked
+    against the sim's own worker counts.
+  - Integration options, to be settled by the survey:
+    1. Use Rapier view-side only (debris, ragdolls, presentation physics) from the observer's stream
+       on the render thread, where nothing reaches the digest and only the per-frame cost matters,
+       as with particles and decals.
+    2. Use Parry or Rapier inside the sim behind a host system (`ae_services`, columns in and out as
+       `nav` does; `ae_sim` must not depend on them), with `enhanced-determinism`, no SIMD and a
+       pinned version, for the shapes the games actually need. The gate is the determinism suite
+       plus cross-platform digests, which do not run yet (the CI TODO's cross-platform job is the
+       place).
+    3. Keep both out of the sim and use Parry only as a reference and property-test oracle for the
+       collision and sweep code the sim writes, taking GJK/EPA, casts and TOI as the reference, not
+       the code. This is the fallback if the determinism gate fails.
+  - Nav's mover stays: its collision is one coupled loop with steering and ORCA and its goldens are
+    bit-identical to pathsim's, so a swap would re-pin them and lose the reference equality. The new
+    layer serves the features above.
+  - Survey first: which shapes and queries a game needs; a 10k-unit Rapier world's tick against
+    nav's 4.0–4.2 ms; whether its broad phase and solver can be stepped from columns without a copy;
+    and the wasm size if it ever runs guest-side. The dependency enters with the first feature that
+    needs it, as that feature's first task.
+
 From the M14 hybrid animation work (2026-11-18); each needs a decision before it is done.
 
 - **Animation pack under 0.3 ms.** `live-fox` `cpu_anim_pack` is 0.9–1.1 ms; the poser's
