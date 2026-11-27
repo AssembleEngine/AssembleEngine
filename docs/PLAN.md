@@ -2463,6 +2463,10 @@ M7 stretch goal (after decals): volumetric smoke and dust.
 - Then measure against it: a 3D volume grid in camera space (froxels, Hillaire, Frostbite 2015)
   and a per-pixel blend that accounts for thickness.
 - Sparks, fire and flashes stay sorted, since they are small and additive.
+- The reference for this family of volumes (and for any global fog or light shafts) is the
+  Weather Package's single-scatter march; see the TODO entry "Participating media and volumetric
+  fog" for the source, the findings and where Hi-Z helps. A local smoke volume and the global
+  fog should share one march and one Hi-Z chain rather than grow two mechanisms.
 
 Volumetric smoke, first two steps (`cargo test -p ae_render --test gpu particles_order -- --ignored
 --nocapture`; the order test now runs five blends):
@@ -6230,11 +6234,139 @@ From M12 (2026-11-19):
   opaque near it (a flare or tracer in the air, a flash over water or a cliff edge) shows
   nothing today: only surfaces and particles take light. Let a scene define a medium (haze,
   dust, smoke, fog: a density and colour, global or in volumes) that the lights scatter in, so
-  they show as glows or shafts in the air. Options to weigh: froxel in-scattering on the light
-  clusters' grid (with the sun's shadow map for shafts), an analytic glow per light (the
-  integral of its falloff along the view ray, cheap but without occlusion), or emitting
-  particles (dust or sparks) for a light to light. Bloom (M12 step 4) covers only the sources
-  themselves.
+  they show as glows or shafts in the air. The default shape is a single-scatter view-ray march
+  with a shadow test per sample (see "Participating media and volumetric fog" below); the
+  alternatives are froxel in-scattering on the light clusters' grid (with the sun's shadow map
+  for shafts), an analytic glow per light (the integral of its falloff along the view ray,
+  cheap but without occlusion), or emitting particles (dust or sparks) for a light to light.
+  Bloom (M12 step 4) covers only the sources themselves.
+- **Participating media and volumetric fog: march it like the Weather Package, with Hi-Z where
+  it pays.** This is the reference implementation to copy the shape from when the item above,
+  the M7 stretch goal's volumetric smoke, or any other fog is built. The implementation is a
+  shader, not a paper, and it produces the look to aim for: bright wedges of air where a mesa's
+  or a unit's shadow ends, coloured by the current sun.
+  - **Source.** The original archive on this machine is
+    `/home/ak/_tmp/weather package zk slop+src.7z` (1.8 MB, outside this repo; unpack with
+    `7z x FILE`). It contains both trees, so nothing needs downloading:
+    - `weather-package-source/weather-package/` — the verbatim unpack of the upstream
+      Zero-K Weather Package zip;
+    - `weather-package-modified/` — the adapted copy this note cites, with the anti-zebra
+      distance LODs, the static dither and the library search-order changes.
+    `COMPATIBILITY-REPORT.md` and `FOG-SHADER-WALKTHROUGH.md` sit at the archive root. The
+    report also names the upstream zip it was checked against,
+    `D:\je\zbad steam\steamapps\common\Zero-K\Weather Package.zip` (a Windows path, recorded
+    for provenance only; the 7z above is the copy to use). Read in this order:
+    - `FOG-SHADER-WALKTHROUGH.md` — a 413-line explainer of the whole effect, written for this
+      package; the fastest way in.
+    - `weather-package-modified/LuaUI/Widgets/gfx_timecyclesweathereffects_fog.lua` — the
+      shader itself (`marchFS`, `compositeFS`, `blurFS`; about 240 lines of GLSL inside a Lua
+      widget). Either tree reads the same way; the modified one is the reference described
+      below.
+    - `COMPATIBILITY-REPORT.md` — engine requirements, what was changed and why.
+    - `gfx_timecyclesweathereffects_weather.lua` (same directory) — rewrites the sun and
+      ambient colours every frame, which is why the shafts change colour with the time of day
+      without the fog shader knowing about it.
+    - The engine contract it relies on is in
+      `weather-package-modified/LuaUI/weather_support/LuaShader.lua`: `shadowView`,
+      `cameraViewProjInv`, `sunDir`, `sunDiffuseMap`, `sunAmbientMap`, `mapSize`, and the
+      `$shadow` and `$heightmap` engine textures.
+    - Licence: the widget is GPL-2.0-or-later (its header says so). Use it as a design
+      reference and re-implement the ~30 lines of integration and the march loop; do not paste
+      the file into the engine.
+    - The archive is outside the repo and may be gone later; re-extract it or copy
+      `FOG-SHADER-WALKTHROUGH.md` and the two Lua files into `docs/reference/` before starting.
+  - **What the march does, in the order to build it.** One fullscreen pass at half (or third)
+    resolution, per pixel:
+    1. reconstruct the world position from the scene depth (`cameraViewProjInv * ndc`), which
+       gives the ray's endpoint;
+    2. clip the ray to the media slab (a bottom and top height), so clear sky and an empty
+       volume cost nothing;
+    3. march 12/22/40 fixed steps between the slab entry and the scene;
+    4. per step, evaluate density and scattered light, and shadow-test the sample;
+    5. integrate front to back with transmittance and stop below 1 %;
+    6. composite at full resolution with a 3×3 tent and a depth-edge guard.
+  - **Why it reads as light leaving shadows.** The shadow lookup is done in the *air*, per march
+    sample, against the sun's shadow map (`shadowView * p`, `sampler2DShadow`), not on surfaces.
+    An occluder therefore shadows the whole wedge of volume behind it, so the fog shows the
+    occluder's silhouette as a beam. Only the sun term is multiplied by the test
+    (`sunLight * lit + ambLight`), so a shadowed beam is dimmed to ambient rather than black.
+    Henyey–Greenstein forward scattering (`g = 0.55`, blended 60 % toward isotropic, capped at
+    3.5×) makes the beams appear when looking toward the sun, which is why the reference images
+    all face it.
+  - **The integration is the whole trick.** Per step:
+    `p = eye + dir * t`, `d = t`, then
+    `a = 1 - exp(-sigma * ds)` and
+    `scatter += trans * (a * albedo * (sun * lit + ambient) + emission * ds)`,
+    `trans *= 1 - a`, break at `trans < 0.01`. `sigma` is the layer's extinction plus local
+    volumes. Density is `density * exp(-max(h, 0))` where `h` is the height above a heavily
+    blurred copy of the terrain, plus two octaves of drifting 3D noise that carve the top and
+    the wisps. A depth-aware 3×3 upsample (`1 / (1 + 40 * |Δdepth| / depth)`) turns the
+    half-resolution grain into smooth beams and keeps fog off unit silhouettes.
+  - **Starting parameters** (the reference's defaults; treat its elmos as metres):
+    extinction 0.0042/m at the base, scale height 120, base bias −0.25, terrain blur radius 520,
+    march top 3.2 scale heights, noise octaves 1500 m and 430 m at 0.85 strength, wind 14 m/s,
+    sun scatter 1.25, ambient scatter 0.85, edge fade 1400. Quality 12/22/40 steps at ⅓/½/½
+    resolution; shadows only on the two upper tiers.
+  - **The two anti-aliasing devices are part of the design, not polish.** A static
+    interleaved-gradient-noise dither on the first sample turns step banding into grain the
+    tent filter removes (the original animated it, which shimmered because nothing averaged
+    frames). Distance LODs fade the two noise octaves toward their mean and stop the shadow
+    lookup past 5 km, because at range a step is larger than a shadow texel; both were added
+    to fix zebra stripes. Keep both.
+  - **Hi-Z, and where it does and does not help.** The obvious accelerator is a hierarchical
+    depth (Hi-Z) pyramid of the scene depth, traversed coarse-to-fine in screen space so the
+    march can jump over empty intervals (Greene et al.'s hierarchical Z-buffer; the same
+    traversal as a Hi-Z ray cast). It fits these cases:
+    - **Local media** (smoke puffs, a dust volume, a fog blob around a building): density is
+      zero outside the volume, so once the ray is known to be in front of or behind all opaque
+      geometry in a tile, whole segments can be skipped. This is the real win and it is the
+      same data the M7 volumetric smoke wants.
+    - **Bounding the ray cheaply**: a half- or quarter-resolution depth gives `tmax` for the
+      whole tile without a full-resolution fetch, and a tile whose entire footprint misses the
+      media slab or the volume records nothing.
+    - **The composite's depth-edge weight**: a coarse depth per tile is enough for the
+      silhouette rejection, so the full-resolution 3×3 loop can use the pyramid instead of nine
+      depth fetches.
+    It does **not** accelerate a global height fog: fog fills the empty space in front of the
+    ground, so skipping opaque geometry removes no fog samples. For that case the analogue is a
+    conservative *density* hierarchy (min/max density per tile or block, from the height
+    field and the noise's bounds, or the existing terrain min/max pyramid), and it only pays
+    when most tiles are empty. A Hi-Z traversal can also cost more than 22 uniform steps for
+    rays nearly parallel to the screen plane, which is the RTS camera's normal case, so measure
+    a coarse march against the fixed one before choosing. Suggested order: keep the fixed-step
+    march for the global fog; extend the depth chain first and use it for tile culling and the
+    local media; only then measure a coarse-to-fine Hi-Z traversal for the volumes.
+  - **What already exists.** `crates/ae_render/shaders/particles_depth_down.frag` (recorded
+    inside `particles.draw`, `crates/ae_render/src/particles.rs`) is one half-resolution level
+    of exactly this shape: a fullscreen fragment pass that reduces the scene depth per 2×2 block
+    into a separate target. Two differences matter before reusing it:
+    - it keeps the **farthest** depth of the block (the smallest raw value, in the engine's
+      infinite reverse-Z), deliberately, so a puff behind a silhouette survives the soft-edge
+      test and the composite; a Hi-Z for skipping wants the **nearest** surface per tile (the
+      largest raw value), the opposite extreme;
+    - it is one level, made for the particle draw, with no chain and no traversal.
+    So extend it into a proper `depth.hiz` chain (or add the nearest-extreme reduction beside
+    it) and keep the particle pass's farthest-depth level for the particles. The engine's
+    terrain min/max height pyramid is a heightfield analogue used by the reflection's unit
+    cull and shadow pages; it is not a replacement for a scene-depth Hi-Z.
+  - **Shape in the frame graph.** A `fog.march` pass (compute, or fullscreen graphics) writes a
+    half-resolution `fog.volume` (premultiplied scatter rgb + transmittance a, in paper-white
+    units like the scene), then a `fog.composite` reads it over the HDR scene after the draws
+    and before the exposure meter, the bloom and the tonemap. Inputs: the scene depth, the
+    terrain's shadow-height texture (hills), `shadows.map` (units) and `shadows.color` (smoke's
+    tint), a blurred heightmap and its pyramid, the vision texture, the light list if the
+    media takes clustered light, and optional local-volume parameters. Declare it like water
+    and the shadows (`DECLARE_FOG`, `when: fog` in graph files, both modules, new goldens); a
+    graph without it renders as today. Under fog of war, mask the media by the observer's
+    vision like the terrain and water, so no beam reveals an unseen cell. Note as an open
+    decision that the clustered lights have no shadows, so their in-scattering is unshadowed;
+    the sun's beams are the ones the reference shows.
+  - **Verification to plan for.** A CPU reference integral for a uniform medium on a straight
+    ray; steps against error; Hi-Z off/on step counts and time; one scene with a mesa and units
+    where a beam is visible only toward the sun and a shadowed one is ambient; the volume switched
+    off byte-identical to no pass; zero validation messages; `bench-diff` on new fog scenes.
+    The M7 order test's volume reference (`ParticleBlend::Volume`) is a separate, per-pixel
+    exact integrator and a good correctness oracle for local media.
 - **Glow for lights with a visible representation (volumetric or textured).** The glow is
   emitter-only, so a clustered light with no geometry (the `--lights` scenes, a glTF
   `KHR_lights_punctual` on a bone) writes nothing, and its ground pool — a lit surface — is
@@ -7116,6 +7248,9 @@ consent.
       does);
     - a fixed depth distribution instead of one fitted to each frame;
     - a filter better than bilinear between columns (tricubic, or guided by depth).
+  - The other direction is to stop building a froxel grid for smoke and give smoke a camera-space
+    march like the global fog's (TODO, "Participating media and volumetric fog"): the same
+    per-sample integration, transmittance and Hi-Z skip, with the puffs as local density.
   - The bar stays the same: no popping, close to the volume reference, and a cost near the sort's.
 - **Pie in the sky, some time: zstd-backed archives instead of zip** (`ae_vfs`; the mount/read
   abstraction stays, the container changes).
