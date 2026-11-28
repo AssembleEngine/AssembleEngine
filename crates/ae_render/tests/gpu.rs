@@ -108,6 +108,17 @@ fn assert_clean(gpu: &GpuDevice) {
     );
 }
 
+/// Destroy the test's device, which must be the last handle to it, and
+/// return the validation (errors, warnings) with the teardown's included:
+/// objects still alive then are reported only there, after [`assert_clean`]
+/// can look.
+fn counts_after_teardown(gpu: Arc<GpuDevice>) -> (u64, u64) {
+    let instance = gpu.instance.clone();
+    assert_eq!(Arc::strong_count(&gpu), 1, "something still holds the device");
+    drop(gpu);
+    (instance.counters.errors(), instance.counters.warnings())
+}
+
 fn fnv(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for byte in bytes {
@@ -12094,6 +12105,17 @@ fn a_program_samples_64_images() {
     let got = pixels[0] as f32 / 255.0;
     assert!((got - want).abs() < 0.01, "pixel {got} vs {want}");
     assert_clean(&gpu);
+    drop(executor);
+    sample.program.destroy(&gpu);
+    for mut image in sources.into_iter().chain([out]) {
+        image.destroy(&gpu);
+    }
+    readback.destroy(&gpu);
+    assert_eq!(
+        counts_after_teardown(gpu),
+        (0, 0),
+        "validation errors/warnings (see stderr)"
+    );
 }
 
 /// A retired handle draws the fallback (the index names the white texel
@@ -12267,6 +12289,17 @@ fn a_retired_handle_draws_the_fallback_and_logs_once() {
     assert_eq!(bindless.index_2d(ae_render::bindless::Sampled2D(handle.0)), 0);
     assert_eq!(bindless.stale_warnings(), 1, "a stale handle logs once");
     assert_clean(&gpu);
+    drop(executor);
+    sample.program.destroy(&gpu);
+    for mut image in [image, out] {
+        image.destroy(&gpu);
+    }
+    readback.destroy(&gpu);
+    assert_eq!(
+        counts_after_teardown(gpu),
+        (0, 0),
+        "validation errors/warnings (see stderr)"
+    );
 }
 
 /// A sampler retired and asked for again while its object is alive is
@@ -12442,6 +12475,17 @@ fn a_revived_sampler_keeps_its_settings() {
     assert_eq!(again.index, revived.index, "the retiring index is revived again");
     frames(&mut executor, &mut sample);
     assert_clean(&gpu);
+    drop(executor);
+    sample.program.destroy(&gpu);
+    for mut image in [image, out] {
+        image.destroy(&gpu);
+    }
+    readback.destroy(&gpu);
+    assert_eq!(
+        counts_after_teardown(gpu),
+        (0, 0),
+        "validation errors/warnings (see stderr)"
+    );
 }
 
 /// GPU-assisted validation (`AE_VK_GPU_AV=1`): a program that samples a
@@ -12544,7 +12588,7 @@ fn gpu_assisted_validation_reports_an_unbound_handle() {
     let white = [255u8; 4];
     let image = ae_render::upload::image(&gpu, format, 1, 1, &[&white], "source").unwrap();
     let out = OwnedImage::new(&gpu, target_desc, "target").unwrap();
-    let readback = OwnedBuffer::new(&gpu, buffer_desc, MemoryLocation::GpuToCpu, "readback").unwrap();
+    let mut readback = OwnedBuffer::new(&gpu, buffer_desc, MemoryLocation::GpuToCpu, "readback").unwrap();
 
     let mut executor = Executor::new(gpu.clone(), ExecutorConfig::default()).unwrap();
     let handle = executor
@@ -12640,6 +12684,18 @@ fn gpu_assisted_validation_reports_an_unbound_handle() {
     let errors = gpu.instance.counters.errors();
     assert!(errors > 0, "GPU-assisted validation reported nothing");
     restore(&previous);
+    let reported = (errors, gpu.instance.counters.warnings());
+    drop(executor);
+    sample.program.destroy(&gpu);
+    for mut image in [image, out] {
+        image.destroy(&gpu);
+    }
+    readback.destroy(&gpu);
+    assert_eq!(
+        counts_after_teardown(gpu),
+        reported,
+        "the teardown reports nothing more"
+    );
 }
 
 // ---- M16.1 baseline gates (docs/PLAN.md, M16) -------------------------------
