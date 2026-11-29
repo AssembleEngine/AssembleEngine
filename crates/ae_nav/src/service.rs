@@ -841,7 +841,7 @@ impl NavService {
         self.last_tick_ms
     }
 
-    /// Whether `advance_tick` publishes a snapshot (on by default). The app
+    /// Whether `advance_tick` publishes a snapshot (off by default). The app
     /// turns it off while the renderer has not taken the previous one:
     /// snapshots never feed back into the simulation, only cost time.
     pub fn set_publishing(&mut self, on: bool) {
@@ -3128,6 +3128,7 @@ impl NavService {
         if self.publishing {
             self.publish_snapshot();
         }
+        self.free_retired_hierarchies();
         ph.snapshot_ms = split();
         self.phases = ph;
     }
@@ -4080,8 +4081,19 @@ impl NavService {
             state_hash: self.state_hash(),
             published_at: Instant::now(),
         };
+        // The previous snapshot may have held a retired hierarchy's last
+        // other reference: `advance_tick` frees it next.
         self.last_snapshot = Some(Arc::new(snap));
-        // The previous snapshot may have held the last other reference.
+    }
+
+    /// Send the replaced hierarchies nothing else holds (snapshots, jobs)
+    /// to the dropper thread. Every tick, published or not: a hierarchy
+    /// with its terrain is tens of MB, and a battle's craters replace one
+    /// a few times a second.
+    fn free_retired_hierarchies(&mut self) {
+        if self.retired_hierarchies.is_empty() {
+            return;
+        }
         let (free, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired_hierarchies)
             .into_iter()
             .partition(|h| Arc::strong_count(h) == 1);
@@ -4089,6 +4101,11 @@ impl NavService {
         for h in free {
             let _ = self.dropper.send(h);
         }
+    }
+
+    /// Replaced hierarchies not yet freed (still held elsewhere).
+    pub fn retired_hierarchies(&self) -> usize {
+        self.retired_hierarchies.len()
     }
 
     pub fn snapshot(&self) -> Option<&SimSnapshot> {

@@ -282,3 +282,29 @@ fn terrain_edits_are_reported_when_they_land() {
     assert_eq!(nav.terrain.version, b.version);
     assert!(nav.take_terrain_changes().is_empty());
 }
+
+/// Without published snapshots (the sim's nav plugin publishes none), the
+/// hierarchies terrain repairs replace are still freed: a battle's craters
+/// land a repair every few ticks, each a whole hierarchy and terrain.
+#[test]
+fn replaced_hierarchies_are_freed_without_snapshots() {
+    let (mut nav, mut cols) = setup(1);
+    let mut landed = 0;
+    let mut most = 0;
+    nav.in_pool(|nav| {
+        for t in 1..=120u64 {
+            if t % 2 == 0 {
+                let at = CellPos::new(100 + (t as i32 % 40) * 5, 100);
+                nav.queue_terrain_patch(brush_patch(at, 2, None, Some(900 + t as i16), None));
+            }
+            cols.step(nav);
+            landed += nav.take_terrain_changes().len();
+            most = most.max(nav.retired_hierarchies());
+        }
+    });
+    assert!(landed > 10, "only {landed} repairs landed");
+    assert!(
+        most <= 2,
+        "{most} replaced hierarchies held at once over {landed} repairs"
+    );
+}
