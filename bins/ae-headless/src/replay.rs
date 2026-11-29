@@ -14,14 +14,12 @@
 
 use super::setup::Setup;
 use super::{Opts, Script};
-use ae_abi::engine::MOVE_ORDER;
 use ae_replay::{Checkpoint, Recorder, Replay};
-use ae_sdk::Entity;
-use ae_sdk::nav::{Body, MoveOrder};
-use ae_sim::input::{Command, TickBundle};
+use ae_sdk::nav::Body;
+use ae_sim::input::TickBundle;
 use ae_sim::runtime::{Runtime, World};
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -33,33 +31,40 @@ fn mix(mut z: u64) -> u64 {
 }
 
 /// `--script orders`: `players` players (at most 16); every 40 ticks (from
-/// tick 5) each orders about one unit in 16 (by a hash of entity and tick)
-/// to a point up to 800 m away, as one group. Deterministic from the world
-/// alone.
+/// tick 5) each moves about one skirmish unit in 16 (a `Queue` row, by a
+/// hash of entity and tick) to a point up to 800 m away (a `UnitCommand`
+/// that replaces its queue). Deterministic from the world alone.
 pub fn orders(rt: &Runtime, world: &World, players: u32) -> Result<TickBundle> {
     let tick = world.tick;
     let mut b = TickBundle::new(tick);
     if tick % 40 != 5 {
         return Ok(b);
     }
+    let stream = rt
+        .schema
+        .components
+        .iter()
+        .find(|c| c.name == "UnitCommand")
+        .context("--script orders plays the skirmish game (no `UnitCommand` stream)")?
+        .id;
+    let units: BTreeSet<u64> = rt.rows(world, "Queue")?.into_iter().map(|(e, _)| e).collect();
     for (e, bytes) in rt.rows(world, "Body")? {
         let h = mix(e ^ tick.rotate_left(17));
         let player = (h % 16) as u32;
-        if player >= players {
+        if player >= players || !units.contains(&e) {
             continue;
         }
         let body: Body = unsafe { bytes.as_ptr().cast::<Body>().read_unaligned() };
         let (dx, dy) = (((h >> 8) % 1600) as f32 - 800.0, ((h >> 24) % 1600) as f32 - 800.0);
-        let group = 1 << 40 | tick << 8 | player as u64;
-        let order = MoveOrder::move_to(Entity(e), body.x + dx, body.y + dy, group);
-        let bytes = unsafe {
-            std::slice::from_raw_parts((&order as *const MoveOrder).cast::<u8>(), size_of::<MoveOrder>()).to_vec()
-        };
-        b.commands.push(Command {
+        b.commands.push(ae_bot::unit_command(
             player,
-            stream: MOVE_ORDER,
-            bytes,
-        });
+            stream,
+            e,
+            ae_bot::MOVE,
+            false,
+            body.x + dx,
+            body.y + dy,
+        ));
     }
     // Canonical order: by player, then as gathered (entity order).
     b.commands.sort_by_key(|c| c.player);

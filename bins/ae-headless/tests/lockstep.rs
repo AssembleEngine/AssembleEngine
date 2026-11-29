@@ -1,6 +1,7 @@
 //! Lockstep over loopback UDP: `ae-relay` and three `ae-headless
-//! --connect` clients, each sending its player's scripted orders, every
-//! sender with 30 ms latency, 20 ms jitter and 5% loss.
+//! --connect` clients playing skirmish (200 foxes a side), each sending its
+//! player's scripted moves, every sender with 30 ms latency, 20 ms jitter
+//! and 5% loss.
 //! * In sync: the relay compared every checkpoint and the final digests
 //!   agree; the game it recorded replays with every checkpoint matching.
 //! * A fault injected in one client is caught: the relay reports a desync
@@ -24,6 +25,12 @@ fn relay_exe() -> PathBuf {
 }
 
 const NET: [&str; 6] = ["--latency", "30", "--jitter", "20", "--loss", "5"];
+const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
+
+/// The map side (2,048 m) and 200 foxes a side, as `--param-hi`.
+fn param_hi() -> String {
+    (2048u64 >> 8 | 200 << 8).to_string()
+}
 
 fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>) -> (Output, Vec<Output>) {
     let addr = format!("127.0.0.1:{port}");
@@ -44,15 +51,17 @@ fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>)
             let mut c = Command::new(env!("CARGO_BIN_EXE_ae-headless"));
             c.args([
                 "--game",
-                "crossing",
+                "skirmish",
+                "--content",
+                CONTENT,
                 "--nav",
-                "water",
+                "land",
                 "--map-cells",
                 "256",
                 "--units",
-                "600",
+                "0",
                 "--param-hi",
-                "255",
+                &param_hi(),
                 "--workers",
                 "1",
                 "--checkpoint-every",
@@ -120,7 +129,17 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
         "every client ends at {digest}"
     );
     let replay = Command::new(env!("CARGO_BIN_EXE_ae-headless"))
-        .args(["--game", "crossing", "--replay", file, "--verify", "--workers", "2"])
+        .args([
+            "--game",
+            "skirmish",
+            "--content",
+            CONTENT,
+            "--replay",
+            file,
+            "--verify",
+            "--workers",
+            "2",
+        ])
         .output()
         .unwrap();
     assert!(

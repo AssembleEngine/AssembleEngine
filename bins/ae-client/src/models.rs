@@ -100,21 +100,9 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The Khronos Fox (the bench's model), as model `fox` for every class.
-pub fn fox() -> Result<ClassModel> {
-    let path = repo_root().join("assets/models/khronos/Fox/Fox.glb");
-    Ok(ClassModel {
-        class: None,
-        name: "fox".into(),
-        model: Arc::new(load(&path)?),
-        rig: rig_file(&path),
-    })
-}
-
-/// The Fox with a point light on its first bone: the bench scene of the
+/// `fox` with a point light on its first bone: the bench scene of the
 /// models' lights, one appended light per unit.
-pub fn fox_with_light() -> Result<ClassModel> {
-    let mut fox = fox()?;
+pub fn with_light(mut fox: ClassModel) -> Result<ClassModel> {
     let mut model = (*fox.model).clone();
     ensure!(!model.joints.is_empty(), "the Fox has no joints to carry a light");
     model.lights.push(ae_model::ModelLight {

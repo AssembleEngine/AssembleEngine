@@ -37,7 +37,7 @@ esac
 # first `name = "..."` line in its manifest.
 members=""
 guests=""
-for manifest in $(find . -name Cargo.toml -not -path './vendor/*' -not -path './target/*' -print | sort); do
+for manifest in $(find . -name Cargo.toml -not -path './vendor/*' -not -path './archive/*' -not -path './target/*' -print | sort); do
     if grep -q '^\[workspace\]' "$manifest"; then
         [ "$manifest" = ./Cargo.toml ] || guests="$guests $manifest"
     else

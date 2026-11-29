@@ -1,5 +1,5 @@
 //! Record, replay and bisect through the `ae-headless` binary.
-//! * A recording of the crossing game with scripted player orders replays
+//! * A recording of the skirmish game with scripted player moves replays
 //!   with every checkpoint matching, at 1 and at 2 workers.
 //! * A replay refuses another game module, naming it; a game with content
 //!   (skirmish) records its content hash and refuses to replay without it.
@@ -7,7 +7,7 @@
 //!   the file, and it verifies at another worker count.
 //! * A bit flipped in one entity's field in one run is localised: the
 //!   first divergence is after the next tick, at that entity (and at most a
-//!   couple of neighbours the nav service moved by it).
+//!   few neighbours the nav service moved by it).
 
 use std::process::Command;
 
@@ -24,23 +24,28 @@ fn headless(args: &[&str]) -> (bool, String) {
 fn record_replay_and_bisect() {
     let dir = std::env::temp_dir().join(format!("ae-replay-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("crossing.aerep");
+    let content = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
+    let file = dir.join("moves.aerep");
     let file = file.to_str().unwrap();
+    // The map side (2,048 m) and 300 foxes a side.
+    let moves_hi = (2048u64 >> 8 | 300 << 8).to_string();
     let (ok, out) = headless(&[
         "--game",
-        "crossing",
+        "skirmish",
+        "--content",
+        content,
         "--nav",
-        "water",
+        "land",
         "--map-cells",
         "256",
         "--units",
-        "600",
+        "0",
         "--ticks",
         "120",
         "--workers",
         "2",
         "--param-hi",
-        "255",
+        &moves_hi,
         "--checkpoint-every",
         "20",
         "--record",
@@ -55,7 +60,17 @@ fn record_replay_and_bisect() {
     );
 
     for workers in ["1", "2"] {
-        let (ok, out) = headless(&["--game", "crossing", "--replay", file, "--verify", "--workers", workers]);
+        let (ok, out) = headless(&[
+            "--game",
+            "skirmish",
+            "--content",
+            content,
+            "--replay",
+            file,
+            "--verify",
+            "--workers",
+            workers,
+        ]);
         assert!(ok && out.contains("6 checkpoints match"), "{workers} worker(s): {out}");
     }
 
@@ -64,7 +79,9 @@ fn record_replay_and_bisect() {
 
     let (ok, out) = headless(&[
         "--game",
-        "crossing",
+        "skirmish",
+        "--content",
+        content,
         "--replay",
         file,
         "--bisect",
@@ -102,8 +119,7 @@ fn record_replay_and_bisect() {
         .collect();
     assert!(entities.len() <= 3, "the damage after one tick: {entities:?}\n{out}");
 
-    // A game with content: the content hash is part of the header.
-    let content = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
+    // The content hash is part of the header.
     let sk = dir.join("skirmish.aerep");
     let sk = sk.to_str().unwrap();
     // 16 starting foxes a side: both bots' first waves go before the

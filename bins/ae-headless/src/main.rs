@@ -64,7 +64,7 @@ const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PAT
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Script {
     None,
-    /// Synthetic move orders ([`replay::orders`]).
+    /// Synthetic skirmish moves ([`replay::orders`]).
     Orders,
     /// The skirmish bots ([`ae_bot::SkirmishBot`]).
     Bot,

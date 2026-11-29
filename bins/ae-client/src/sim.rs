@@ -113,6 +113,10 @@ pub enum UiInput {
 /// What the window hands the sim thread.
 pub type UiQueue = Arc<Mutex<Vec<UiInput>>>;
 
+/// Room for the skirmish factories' units beyond the starting ones: two
+/// factories make about 30 a minute, so this lasts over four hours.
+pub const PRODUCTION_ROOM: u32 = 8192;
+
 /// The slowest the client goes. There is no upper limit: `+` doubles the
 /// multiplier, and once the requested tick length is below what a tick
 /// costs, the sim thread simply runs flat out.
@@ -269,6 +273,26 @@ impl SimOptions {
         } else {
             self.units as u64 | (self.quake as u64) << 24
         })
+    }
+
+    /// Units the renderer has room for (`UnitsSetup::capacity`; rows past
+    /// it are not drawn). Skirmish: both sides' starting foxes (from the
+    /// parameter), the factories, and [`PRODUCTION_ROOM`] for the
+    /// factories' units; other games: `units`.
+    pub fn unit_capacity(&self) -> u32 {
+        if !self.skirmish() {
+            return self.units;
+        }
+        let p = self.param();
+        let each = match (p >> 40) & 0xFFFF {
+            0 => 6,
+            n => n,
+        };
+        let second = match p >> 56 {
+            0 => each,
+            n => n,
+        };
+        (each + second) as u32 + 2 + PRODUCTION_ROOM
     }
 
     /// One look per movement class of the map (the crossing game declares

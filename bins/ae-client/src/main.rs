@@ -40,21 +40,21 @@
 //! (`assets/decals/scars`; `--scars DIR` for another set, `--scars
 //! generated` for the engine's generated scorch mark).
 //!
-//! On the crossing maps the sim runs beside the renderer: the crossing game
-//! (`games/crossing`, built on first use) with `--units` units (default
-//! 10000, 0 for none) on the same map, `--workers` sim workers, ticked at
-//! 30 Hz on its own thread. Units are drawn as darts coloured by movement
-//! class (scout yellow, heavy red, ship white, hovercraft cyan, amphibious
-//! purple), interpolated between ticks; ships and hovercraft sit on the
-//! water surface. The terrain shows at once, the units once the world is
-//! built.
+//! On the crossing maps the sim runs beside the renderer: the skirmish game
+//! (`games/skirmish`, built on first use; `--game NAME` for a test guest)
+//! with half of `--units` (default 10000, 0 for none) foxes a side on the
+//! same map, `--workers` sim workers, ticked at 30 Hz on its own thread.
+//! Units are drawn by look (the content's Fox for the foxes, a dart for the
+//! factory; enemies tinted red), interpolated between ticks; the observer's
+//! own units, the enemies it sees, and radar blips. The terrain shows at
+//! once, the units once the world is built. The renderer has room for the
+//! starting units, the factories and [`sim::PRODUCTION_ROOM`] more.
 //!
 //! `--model [CLASS=]FILE` draws class CLASS (every class without it, but
 //! the observer's blips) with a model: an `.aemodel`, or a glTF converted
 //! once by `ae-tool` into `target/models` (`models.rs`). The model is also
 //! the sim's animation model named by the file's lower-case stem: units
-//! whose `Anim` names it are posed by their channels (`--game scripted`:
-//! Foxes walking and standing, `--model Fox.glb`); others stand at the
+//! whose `Anim` names it are posed by their channels; others stand at the
 //! rest pose. A model replaces the class colour (no enemy tint).
 //!
 //! Controls: WASD / arrows pan, wheel zooms, right- or middle-drag orbits
@@ -97,11 +97,10 @@
 //! `--bench` measures fixed scenes offscreen and writes `ae_bench` reports
 //! (see `bench.rs`; `--bench list` names them).
 //!
-//! `--game skirmish` plays the skirmish game (`games/skirmish`, its content
-//! from `--content`, default `games/skirmish/content`; each side starts with
-//! half of `--units` foxes, factories building more from a minute in;
-//! `--param` overrides the game parameter) as allyteam 0 against allyteam
-//! 1's bot
+//! The skirmish game (its content from `--content`, default
+//! `games/skirmish/content`; each side starts with half of `--units` foxes,
+//! factories building more from a minute in; `--param` overrides the game
+//! parameter) is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
 //! other): left click selects your units near the clicked ground (white),
 //! right click moves them there, ctrl+right click attack-moves, and with
@@ -113,9 +112,9 @@
 //! content, a map package's terrain and start points (`ae_map`), e.g.
 //! `--package skirmish.aegame --package crossing.aemap`.
 //!
-//! `--teams N` splits the crossing maps' units into N allyteams (with
-//! sensors); `--observer K` (default 0 with teams; `all` for everything)
-//! then draws the world as allyteam K sees it through the copy layer: its
+//! `--teams N` splits a test guest's map units into N allyteams (with
+//! sensors; the skirmish game always has two); `--observer K` (default 0
+//! with teams; `all` for everything) draws the world as allyteam K sees it through the copy layer: its
 //! own units in their class colours, enemies in line of sight tinted red,
 //! radar blips grey, and the terrain lit where K sees now, dimmed where it
 //! has looked before, dark elsewhere.
@@ -279,7 +278,7 @@ struct Options {
     teams: u32,
     /// The allyteam whose view is drawn (`None`: everything).
     observer: Option<u32>,
-    /// `crossing` (default) or `skirmish`.
+    /// `games/<game>`: `skirmish` (default), or a test guest.
     game: String,
     content: Option<String>,
     param: Option<u64>,
@@ -340,7 +339,7 @@ impl Default for Options {
             record_threads: 1,
             teams: 0,
             observer: None,
-            game: "crossing".into(),
+            game: "skirmish".into(),
             content: None,
             param: None,
             packages: Vec::new(),
@@ -359,7 +358,7 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--game crossing|skirmish|scripted] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -700,21 +699,7 @@ fn parse() -> Result<Options> {
         );
     }
     if o.game == "skirmish" {
-        o.teams = o.teams.max(2);
-        if o.content.is_none() && o.mounts.is_empty() {
-            o.content = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into());
-        }
-        // Without `--model`: the content's fox for the foxes' looks (1 to
-        // 3), own and enemy (4 later); the factory (0) keeps its box.
-        if o.models.is_empty() {
-            let mounts: Vec<std::path::PathBuf> = o
-                .mounts
-                .iter()
-                .cloned()
-                .chain(o.content.iter().map(Into::into))
-                .collect();
-            o.models = models::from_content(&mounts, "fox", &[1, 2, 3, 5, 6, 7])?;
-        }
+        skirmish_defaults(&mut o, true)?;
     }
     if !game_package
         && let Some(content) = &o.content
@@ -746,6 +731,30 @@ fn parse() -> Result<Options> {
     }
     Ok(o)
 }
+
+/// The skirmish game's setup: two allyteams, its content
+/// (`games/skirmish/content` unless packages or `--content` give it), and,
+/// with `models` and no `--model`, the content's fox for the foxes' looks
+/// (1 to 3), own and enemy (4 later); the factory (0) keeps its box.
+fn skirmish_defaults(o: &mut Options, models: bool) -> Result<()> {
+    o.teams = o.teams.max(2);
+    if o.content.is_none() && o.mounts.is_empty() {
+        o.content = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into());
+    }
+    if models && o.models.is_empty() {
+        let mounts: Vec<std::path::PathBuf> = o
+            .mounts
+            .iter()
+            .cloned()
+            .chain(o.content.iter().map(Into::into))
+            .collect();
+        o.models = models::from_content(&mounts, "fox", &FOX_LOOKS)?;
+    }
+    Ok(())
+}
+
+/// The skirmish looks drawn with the fox: own 1 to 3, enemy 5 to 7.
+const FOX_LOOKS: [u32; 6] = [1, 2, 3, 5, 6, 7];
 
 /// Half the cores, 1 to 8: the nav service's pool and the sim workers
 /// share them with the render and main threads.
@@ -822,7 +831,7 @@ fn units_setup(s: &sim::SimOptions, feed: Arc<UnitFeed>) -> Result<UnitsSetup> {
         .collect();
     Ok(UnitsSetup {
         feed,
-        capacity: s.units,
+        capacity: s.unit_capacity(),
         classes,
         min_pixels: 7.0,
         models,
@@ -1812,7 +1821,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 last_boom = Instant::now();
             }
         }
-        if o.game == "crossing" && o.observer.is_some() && events.pressed & keys::Y != 0 {
+        if o.observer.is_some() && events.pressed & keys::Y != 0 {
             ui.lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push(sim::UiInput::NextObserver);
@@ -2151,61 +2160,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scripted_foxes_snap_their_heading_when_they_reverse() -> Result<()> {
-        use ae_render::units::{ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_ROT_X, ATTR_X, InstanceStream};
-
-        let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
-        let options = Options {
-            game: "scripted".into(),
-            units: 8,
-            workers: 1,
-            map_cells: 512,
-            ..Default::default()
-        };
-        let mut sim = sim::Sim::new(&sim_options(&options).unwrap(), None)?;
-        let mut previous: Option<InstanceStream> = None;
-        let mut reversals = 0;
-        for _ in 0..151 {
-            sim.tick()?;
-            let next = sim.stream(ae_nav::math::TICK_SECONDS)?;
-            if let Some(prev) = previous {
-                for row in 0..next.len() {
-                    // Upright scripted units face either +x or -x.
-                    if next.columns[ATTR_ROT_X + 3][row] == prev.columns[ATTR_ROT_X + 3][row] {
-                        continue;
-                    }
-                    for k in 0..4 {
-                        assert_eq!(
-                            next.columns[ATTR_PREV_ROT_X + k][row],
-                            next.columns[ATTR_ROT_X + k][row]
-                        );
-                    }
-                    assert_ne!(next.columns[ATTR_PREV_X][row], next.columns[ATTR_X][row]);
-                    reversals += 1;
-                }
-            }
-            previous = Some(next);
-        }
-        assert!(reversals >= options.units, "one full walk/stand cycle");
-        Ok(())
-    }
-
     /// A game UI module's selection keeps only the observer's own units in
     /// the current view, and one made before an observer change is dropped.
     #[test]
     fn a_module_selection_keeps_own_units_and_its_observer_epoch() {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
-            map: Map::Coast,
+            map: Map::LandCrossing,
             map_cells: 256,
             units: 8,
             workers: 1,
             quake: 0,
             teams: 2,
             observer: Some(0),
-            game: "crossing".into(),
-            mounts: Vec::new(),
+            game: "skirmish".into(),
+            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
             param: None,
             wasm: None,
             loaded_map: None,
@@ -2293,15 +2262,15 @@ mod tests {
     fn the_observer_vision_hand_off_publishes_frames() {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
-            map: Map::Coast,
+            map: Map::LandCrossing,
             map_cells: 256,
             units: 8,
             workers: 1,
             quake: 0,
             teams: 2,
             observer: Some(0),
-            game: "crossing".into(),
-            mounts: Vec::new(),
+            game: "skirmish".into(),
+            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
             param: None,
             wasm: None,
             loaded_map: None,

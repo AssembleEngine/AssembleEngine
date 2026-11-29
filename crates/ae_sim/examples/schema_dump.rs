@@ -1,6 +1,6 @@
 //! Print a game's components and their fields' view classes.
 fn main() -> anyhow::Result<()> {
-    let name = std::env::args().nth(1).unwrap_or_else(|| "crossing".into());
+    let name = std::env::args().nth(1).unwrap_or_else(|| "skirmish".into());
     let wasm = ae_sim::build::game(&name)?;
     let schema = ae_sim::schema::Schema::from_module(&wasm)?;
     for c in &schema.components {

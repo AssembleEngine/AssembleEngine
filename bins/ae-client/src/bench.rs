@@ -41,16 +41,19 @@
 //! time follows the host bus, and they are still left out of `gpu_total`,
 //! so the total stays comparable with earlier records.
 //!
-//! Units come from the crossing game run headless to tick 300 (once per
-//! map, shared by its scenes), as `--capture` does. A scene with
+//! Units come from the skirmish game (`games/skirmish` and its content) run
+//! headless to tick 300 (once per map, shared by its scenes), as
+//! `--capture` does: half of the scene's units a side, seen by allyteam 0,
+//! so only allyteam 1 has a bot (its foxes set off toward allyteam 0's
+//! base at once) and allyteam 0's foxes still stand in their disc around
+//! its base, under the army camera. A scene with
 //! explosions emits that many every frame (warm-up included, so the
 //! particle pool is in its steady state when measuring) at seeded places
 //! around the camera target; time advances 1/60 s a frame.
 //!
-//! The `-fox` scenes run the `scripted` game instead (10 000 Foxes in a
-//! grid under the army camera, walking and standing, animated by the sim:
-//! clips blended by the animation service, heads turned), drawn with the
-//! Khronos Fox (converted on first use, `models.rs`): the client packs
+//! The units are darts but in the `-fox` scenes, which draw the content's
+//! Fox (`content/models/fox.aemodel`), animated by the sim (the clips the
+//! foxes' scripts and `face` play, their aim turns): the client packs
 //! every unit's channels into animation records and the `units pose` pass
 //! evaluates their clips and builds every palette each frame. They also
 //! report `model_setup`, the CPU (and upload) time of building the
@@ -253,16 +256,15 @@ const SMALL_PASS_NS: f64 = 2_048.0;
 /// Minimum warm-up per scene, after the `--warmup` frames.
 const WARMUP_SECONDS: f32 = 1.0;
 
-const ARMY: [f32; 5] = [2900.0, 17900.0, 1400.0, 0.4, 0.85];
-const CLOSE: [f32; 5] = [2900.0, 17900.0, 500.0, 0.4, 0.6];
-
-/// The `scripted` game's parameter for the `-fox` scenes: 10 000 units on
-/// a 12 m grid (radius 3) from (2304, 17296), the army camera's view.
-const FOX_PARAM: u64 = 10_000 | 12 << 32 | 144 << 40 | 1081 << 52;
+/// Allyteam 0's base on the 2560-cell maps (15% in), the centre of its
+/// disc of 5,000 foxes (about 480 m in radius).
+const BASE: f32 = 3072.0;
+const ARMY: [f32; 5] = [BASE, BASE, 1400.0, 0.4, 0.85];
+const CLOSE: [f32; 5] = [BASE, BASE, 500.0, 0.4, 0.6];
 
 const COAST: Scene = Scene {
     name: "water-overview",
-    about: "coast and river mouth from the overview camera",
+    about: "coast and river mouth from the overview camera, 500 foxes a side at the coast's start points",
     map: MapKind::Coast,
     map_cells: 768,
     units: 1_000,
@@ -294,7 +296,7 @@ const SCAR_CLOSE: Scene = Scene {
     model_lights: false,
 };
 
-const SCENES: [Scene; 24] = [
+const SCENES: [Scene; 22] = [
     SCAR_CLOSE,
     Scene {
         name: "scar-orbit",
@@ -310,7 +312,7 @@ const SCENES: [Scene; 24] = [
     },
     Scene {
         name: "overview",
-        about: "water crossing map, the middle from 3 km (500 of 10k units visible), temperate",
+        about: "water crossing map, the middle from 3 km (10k units, none under the camera at tick 300), temperate",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
@@ -326,7 +328,7 @@ const SCENES: [Scene; 24] = [
     },
     Scene {
         name: "army",
-        about: "water crossing map, the army from above (8.6k units visible), temperate",
+        about: "water crossing map, allyteam 0's disc of 5,000 units from above (10k in the match), temperate",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
@@ -342,7 +344,7 @@ const SCENES: [Scene; 24] = [
     },
     Scene {
         name: "orbit",
-        about: "water crossing map, one orbit around the river at a low angle, 10k units, temperate",
+        about: "water crossing map, one orbit around the river at a low angle (10k units in the match), temperate",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
@@ -358,7 +360,7 @@ const SCENES: [Scene; 24] = [
     },
     Scene {
         name: "close",
-        about: "water crossing map, close-up of the ground, no units, temperate",
+        about: "water crossing map, close-up of the ground at allyteam 0's base, no units, temperate",
         map: MapKind::Water,
         map_cells: 2560,
         units: 0,
@@ -395,7 +397,7 @@ const SCENES: [Scene; 24] = [
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: [2900.0, 17900.0, 900.0, 0.4, 0.7],
+        camera: [BASE, BASE, 900.0, 0.4, 0.7],
         path: Path::Fixed,
         explosions: 2,
         spread: 600.0,
@@ -411,7 +413,7 @@ const SCENES: [Scene; 24] = [
         map_cells: 2560,
         units: 0,
         tileset: Some("temperate"),
-        camera: [2900.0, 17900.0, 120.0, 0.4, 0.7],
+        camera: [BASE, BASE, 120.0, 0.4, 0.7],
         path: Path::Fixed,
         explosions: 2,
         spread: 100.0,
@@ -422,7 +424,7 @@ const SCENES: [Scene; 24] = [
     },
     Scene {
         name: "army-fox",
-        about: "as army, 10k Foxes (1,728 vertices, 24 joints) animated by the sim (the scripted game)",
+        about: "as army, the 5,000 Foxes (1,728 vertices, 24 joints) animated by the sim",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
@@ -438,7 +440,7 @@ const SCENES: [Scene; 24] = [
     },
     Scene {
         name: "army-model-lights",
-        about: "as army-fox, each Fox carrying a point light: the pass appends one light per unit (10k, the list's 8192 cap drops the rest)",
+        about: "as army-fox, each Fox carrying a point light: the pass appends one light per unit in view",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
@@ -469,29 +471,13 @@ const SCENES: [Scene; 24] = [
         model_lights: false,
     },
     Scene {
-        name: "live-puppet",
-        about: "as live-fox, the 10k Foxes of the puppet game (a script per unit: clips, callins, head turns), on its 4 m grid",
-        map: MapKind::Water,
-        map_cells: 2560,
-        units: 10_000,
-        tileset: Some("temperate"),
-        camera: [200.0, 200.0, 1400.0, 0.4, 0.85],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 0.0,
-        fox: true,
-        live: true,
-        lights: 0,
-        model_lights: false,
-    },
-    Scene {
         name: "near-fox",
         about: "as army-fox, closer (fewer units, larger on screen)",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: [2900.0, 17900.0, 600.0, 0.4, 0.7],
+        camera: [BASE, BASE, 600.0, 0.4, 0.7],
         path: Path::Fixed,
         explosions: 0,
         spread: 600.0,
@@ -507,7 +493,7 @@ const SCENES: [Scene; 24] = [
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: [2900.0, 17900.0, 900.0, 0.4, 0.7],
+        camera: [BASE, BASE, 900.0, 0.4, 0.7],
         path: Path::Fixed,
         explosions: 0,
         spread: 600.0,
@@ -523,7 +509,7 @@ const SCENES: [Scene; 24] = [
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: [2900.0, 17900.0, 900.0, 0.4, 0.7],
+        camera: [BASE, BASE, 900.0, 0.4, 0.7],
         path: Path::Fixed,
         explosions: 0,
         spread: 600.0,
@@ -539,7 +525,7 @@ const SCENES: [Scene; 24] = [
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: [2900.0, 17900.0, 900.0, 0.4, 0.7],
+        camera: [BASE, BASE, 900.0, 0.4, 0.7],
         path: Path::Fixed,
         explosions: 0,
         spread: 600.0,
@@ -555,7 +541,7 @@ const SCENES: [Scene; 24] = [
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: [2900.0, 17900.0, 600.0, 0.4, 0.3],
+        camera: [BASE, BASE, 600.0, 0.4, 0.3],
         path: Path::Fixed,
         explosions: 0,
         spread: 600.0,
@@ -582,12 +568,6 @@ const SCENES: [Scene; 24] = [
     },
     COAST,
     Scene {
-        name: "water-fleet",
-        about: "coast with ships and submarines in the basin",
-        camera: [4880.0, 1960.0, 560.0, 0.40, 0.54],
-        ..COAST
-    },
-    Scene {
         name: "water-close",
         about: "coast shelf and shallows from a low camera",
         camera: [2580.0, 3650.0, 230.0, 0.10, 0.26],
@@ -601,18 +581,17 @@ const SCENES: [Scene; 24] = [
     },
 ];
 
-fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<ClassModel>) -> Options {
-    let mut o = Options::default();
-    if let Some(model) = fox.filter(|_| scene.fox) {
-        o.models = vec![model];
-        // The puppet game's 10k, each with a script; the rest the scripted
-        // game's grid parameter.
-        if scene.name == "live-puppet" {
-            o.game = "puppet".into();
-            o.param = Some(10_000);
-        } else {
-            o.game = "scripted".into();
-            o.param = Some(FOX_PARAM);
+fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) -> Result<Options> {
+    let mut o = Options {
+        units: scene.units,
+        ..Default::default()
+    };
+    if o.units > 0 {
+        // Seen by allyteam 0: only allyteam 1 has a bot.
+        super::skirmish_defaults(&mut o, false)?;
+        o.observer = Some(0);
+        if let Some(models) = fox.filter(|_| scene.fox) {
+            o.models = models;
         }
     }
     o.particles_full = b.particles_full;
@@ -629,7 +608,6 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<ClassModel>) -> Opti
     });
     o.reflection_scale = b.reflection_scale;
     o.map_cells = scene.map_cells;
-    o.units = scene.units;
     o.tileset = scene.tileset.map(str::to_string);
     o.camera = Some(scene.camera);
     if scene.name == "water-under" {
@@ -638,7 +616,7 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<ClassModel>) -> Opti
     }
     o.quake = 0;
     o.ticks = 300;
-    o
+    Ok(o)
 }
 
 /// The terrain of a map and its nav terrain, built once per map.
@@ -652,8 +630,9 @@ type Streams = BTreeMap<(u8, i32, u32, bool), (Arc<InstanceStream>, Option<Posin
 struct Cache {
     sources: Sources,
     streams: Streams,
-    fox: Option<ClassModel>,
-    fox_light: Option<ClassModel>,
+    /// The content's fox for the skirmish looks, and the same with a light.
+    fox: Option<Vec<ClassModel>>,
+    fox_light: Option<Vec<ClassModel>>,
 }
 
 impl Cache {
@@ -805,17 +784,32 @@ fn ns(sample_ms: &mut [f64]) -> Sample {
 
 fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOptions) -> Result<Report> {
     if scene.fox && cache.fox.is_none() {
-        cache.fox = Some(models::fox()?);
+        let content = [std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../games/skirmish/content"
+        ))];
+        cache.fox = Some(models::from_content(&content, "fox", &super::FOX_LOOKS)?);
     }
     if scene.model_lights && cache.fox_light.is_none() {
-        cache.fox_light = Some(models::fox_with_light()?);
+        // One lit model, shared by the looks.
+        let looks = cache.fox.clone().unwrap_or_default();
+        let lit = models::with_light(looks.first().context("no content fox")?.clone())?.model;
+        cache.fox_light = Some(
+            looks
+                .into_iter()
+                .map(|m| ClassModel {
+                    model: lit.clone(),
+                    ..m
+                })
+                .collect(),
+        );
     }
     let fox = if scene.model_lights {
         cache.fox_light.clone()
     } else {
         cache.fox.clone()
     };
-    let o = options_for(scene, b, fox);
+    let o = options_for(scene, b, fox)?;
     let source = cache.source(&o)?;
     let mut app = with_look(
         TerrainApp::new(source.clone(), TerrainOutput::Readback),
@@ -1132,7 +1126,7 @@ fn model_setup(gpu: &Arc<GpuDevice>, s: &super::sim::SimOptions) -> Result<Sampl
             &mut bindless,
             &per_class,
             &[],
-            s.units,
+            s.unit_capacity(),
             ae_render::units::MAX_CLASSES,
         )?;
         times.push(started.elapsed().as_secs_f64() * 1e3);
@@ -1147,13 +1141,13 @@ mod water_scenes {
     use super::*;
 
     #[test]
-    fn declares_four_distinct_coast_camera_fixtures() {
-        let scenes = select_scenes("water-overview,water-fleet,water-close,water-under").unwrap();
+    fn declares_three_distinct_coast_camera_fixtures() {
+        let scenes = select_scenes("water-overview,water-close,water-under").unwrap();
         let options = BenchOptions::default();
         let cameras = scenes
             .iter()
             .map(|scene| {
-                let o = options_for(scene, &options, None);
+                let o = options_for(scene, &options, None).unwrap();
                 assert!(matches!(o.map, MapKind::Coast));
                 assert_eq!(o.water_quality, crate::WaterQuality::Full);
                 assert!(o.units > 0);
@@ -1172,7 +1166,7 @@ mod water_scenes {
             })
             .collect::<Vec<_>>();
         assert!(cameras.windows(2).all(|pair| pair[0][2] > pair[1][2]));
-        assert!(cameras[3][4] < 0.0);
+        assert!(cameras[2][4] < 0.0);
         assert!(
             select_scenes("all")
                 .unwrap()
