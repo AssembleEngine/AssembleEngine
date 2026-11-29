@@ -635,7 +635,7 @@ Two rules keep this from tangling:
 **A new unit from a definition**
 
 ```
- content/defs/tank.json ──extends──▸ ae_catalog ──▸ component bytes
+ content/defs/units.json ──extends──▸ ae_catalog ──▸ component bytes
    game emits SpawnRequest{def, x, y, ally}
    host(catalog_spawn)  one entity, in event order, Team + Def + def's components
    host(nav)            NavAgent gets a profile, steering, slots
