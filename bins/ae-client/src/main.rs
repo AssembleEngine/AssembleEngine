@@ -702,6 +702,17 @@ fn parse() -> Result<Options> {
         if o.content.is_none() && o.mounts.is_empty() {
             o.content = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into());
         }
+        // Without `--model`: the content's fox for the foxes' looks (1 to
+        // 3), own and enemy (4 later); the factory (0) keeps its box.
+        if o.models.is_empty() {
+            let mounts: Vec<std::path::PathBuf> = o
+                .mounts
+                .iter()
+                .cloned()
+                .chain(o.content.iter().map(Into::into))
+                .collect();
+            o.models = models::from_content(&mounts, "fox", &[1, 2, 3, 5, 6, 7])?;
+        }
     }
     if !game_package
         && let Some(content) = &o.content

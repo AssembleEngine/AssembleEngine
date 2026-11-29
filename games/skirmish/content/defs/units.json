@@ -1,6 +1,33 @@
 {
   "version": 1,
   "defs": {
+    "big_fox": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 8
+        },
+        "Body": {
+          "radius": 5.0
+        },
+        "Health": {
+          "hp": 520,
+          "max": 520
+        },
+        "Look": {
+          "class": 2
+        },
+        "NavAgent": {
+          "max_speed": 16.0,
+          "profile": 1
+        },
+        "Weapon": {
+          "damage": 60,
+          "range": 220.0,
+          "reload": 30
+        }
+      }
+    },
     "factory": {
       "extends": "structure",
       "components": {
@@ -12,7 +39,9 @@
         },
         "Factory": {
           "build_ticks": 60,
-          "builds": "tank",
+          "builds": "fox",
+          "builds_2": "big_fox",
+          "builds_3": "marsh_fox",
           "cost": 600,
           "income": 10,
           "metal": 0
@@ -30,6 +59,60 @@
         }
       }
     },
+    "fox": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 2
+        },
+        "Body": {
+          "radius": 2.5
+        },
+        "Health": {
+          "hp": 160,
+          "max": 160
+        },
+        "Look": {
+          "class": 1
+        },
+        "NavAgent": {
+          "max_speed": 26.0,
+          "profile": 0
+        },
+        "Weapon": {
+          "damage": 24,
+          "range": 160.0,
+          "reload": 12
+        }
+      }
+    },
+    "marsh_fox": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 4
+        },
+        "Body": {
+          "radius": 3.5
+        },
+        "Health": {
+          "hp": 260,
+          "max": 260
+        },
+        "Look": {
+          "class": 3
+        },
+        "NavAgent": {
+          "max_speed": 18.0,
+          "profile": 4
+        },
+        "Weapon": {
+          "damage": 34,
+          "range": 180.0,
+          "reload": 18
+        }
+      }
+    },
     "structure": {
       "abstract": true,
       "components": {
@@ -43,44 +126,30 @@
         }
       }
     },
-    "tank": {
-      "extends": "unit",
-      "components": {
-        "Armor": {
-          "value": 5
-        },
-        "Health": {
-          "hp": 300,
-          "max": 300
-        },
-        "Look": {
-          "class": 1
-        },
-        "NavAgent": {
-          "max_speed": 30.0,
-          "mode": 0,
-          "profile": 1
-        },
-        "Queue": {
-          "len": 0
-        },
-        "Weapon": {
-          "damage": 40,
-          "range": 200.0,
-          "reload": 15
-        }
-      }
-    },
     "unit": {
       "abstract": true,
       "components": {
+        "Aim": {},
+        "Anim": {
+          "model": "fox"
+        },
         "Body": {
           "radius": 4.0
         },
+        "Callins": {},
+        "NavAgent": {
+          "mode": 0
+        },
+        "Orientation": {},
+        "Queue": {
+          "len": 0
+        },
+        "Script": {},
         "Sensor": {
           "los": 350.0,
           "radar": 0.0
-        }
+        },
+        "Weapons": {}
       }
     }
   }

@@ -128,7 +128,7 @@ fn record_replay_and_bisect() {
                 "--content",
                 content,
                 "--ticks",
-                "1200",
+                "1500",
                 "--script",
                 "bot",
                 "--record",
@@ -156,7 +156,7 @@ fn record_replay_and_bisect() {
         "--workers",
         "1",
     ]);
-    assert!(ok && out.contains("40 checkpoints match"), "{out}");
+    assert!(ok && out.contains("50 checkpoints match"), "{out}");
     let (ok, out) = headless(&["--game", "skirmish", "--replay", sk, "--verify"]);
     assert!(!ok && out.contains("in the replay, unset here"), "{out}");
     std::fs::remove_dir_all(&dir).ok();

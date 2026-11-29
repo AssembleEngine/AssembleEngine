@@ -1,41 +1,70 @@
-//! Skirmish: two allyteams on a nav map, defined by content.
+//! Skirmish: two allyteams of foxes on a nav map, defined by content.
 //!
 //! The bases are the map's first two start points (`MapStart`, from a map
 //! package). Game parameter: bits 0..24 = 0 (the map spawns no units of
 //! its own); bits 24..40 = the map's side in metres, used only on a map
 //! without start points (bases then sit 15% in from opposite corners);
-//! bits 40..48 = tanks each allyteam starts with (0: [`START_TANKS`]);
-//! bits 48..56 = extra tanks allyteam 0 starts with (a handicap). A map
+//! bits 40..48 = units each allyteam starts with (0: [`START_UNITS`]);
+//! bits 48..56 = extra units allyteam 0 starts with (a handicap). A map
 //! package with start points needs no parameter at all.
+//!
+//! The units are three kinds of fox (`content/defs/units.json`), each on
+//! its own movement class and drawn at its own size (the model is fitted
+//! to `Body.radius`): `fox` (Scout), `big_fox` (Heavy, twice the size) and
+//! `marsh_fox` (Amphibious). Every one wears model [`MODEL`]
+//! (`content/models/fox.aemodel`) and runs a script ([`unit`]): it aims
+//! its weapon by turning its spine, neck and head at its target, recoils
+//! when it fires, flinches when hit, and on death falls on its side, smokes
+//! and is removed.
 //!
 //! Systems, in schedule order:
 //! * `map_starts` (host, tick 0): the map's start points.
 //! * `start` (tick 0): each allyteam's `factory` at its base and its
-//!   starting `tank`s in a ring around it, as `SpawnRequest`s, and the
-//!   `Match` entity (with the bases); the engine's catalogue service spawns
-//!   the defs (`content/defs/`).
+//!   starting units ([`ROSTER`]) in a ring around it, as `SpawnRequest`s,
+//!   and the `Match` entity (with the bases); the engine's catalogue
+//!   service spawns the defs (`content/defs/`).
 //! * `publish_bases`: the bases as `Base` events, every tick.
 //! * `produce`: a factory earns `income` metal a tick; when it has `cost`
-//!   it starts a unit of def `builds` and spawns it `build_ticks` later
-//!   beside itself.
-//! * `scan`: every damageable unit publishes where it is (`Presence`).
+//!   it starts a unit and spawns it `build_ticks` later beside itself,
+//!   taking its defs in turn (`builds`, `builds_2`, `builds_3`).
+//! * `scan`: every damageable unit that is not dying publishes where it is
+//!   (`Presence`).
 //! * `orders`: players' `UnitCommand`s (move, attack-move, stop; replace
 //!   or append) into each unit's `Queue`, and the queue's head into nav
 //!   orders (nav takes them next tick). A new unit first gathers at its
 //!   allyteam's rally point; an attack-move diverts to enemies within
-//!   acquisition range, then goes on. Nothing attacks on its own: players
-//!   and bots (`ae_bot`) send the attacks.
-//! * `fire` → `armor` → `apply`: a weapon off cooldown targets the nearest
-//!   enemy in range (`DamageRequest`); armor reduces each request
-//!   (`Damage`, at least 1); damage lowers health, and a unit at 0 is
+//!   acquisition range, then goes on. Nothing moves to attack on its own:
+//!   players and bots (`ae_bot`) send the attacks.
+//! * `face`: a fox turns toward where it moves, or, standing, toward its
+//!   target ([`TURN_RATE`]); it runs (`Run`, by the metre) while it moves
+//!   and idles (`Survey`) while it stands.
+//! * `acquire`: a fox takes the nearest enemy in weapon range as its
+//!   target (`Aim`) and asks weapon 0 to point from its aim-from bone at
+//!   the target's chest, on a new target and every [`AIM_EVERY`] ticks
+//!   (posting `AIM`); losing it posts [`LOST`].
+//! * `scripts`: every fox's script and death (`resume_with_death`).
+//! * `host(anim)`: the engine advances the channels.
+//! * `fire` → `armor` → `apply` → `react`: a weapon off cooldown whose
+//!   aim the script has answered shoots its target (`DamageRequest`, a
+//!   muzzle flash at the fire-from bone, `FIRED`); armor reduces each
+//!   request (`Damage`, at least 1); damage lowers health; a hit fox shows
+//!   an impact at its chest and gets `HIT`, and one at 0 health is killed
+//!   into its death script (`life::kill`), while a building at 0 is
 //!   despawned. Each step is a stream the next reads, in event order, so
 //!   the result never depends on how many workers emitted.
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
+//! * `host(fx)`: the effects sink, last.
 
+use ae_sdk::abi::name_id;
+use ae_sdk::aim::{Orientation, Weapons};
+use ae_sdk::anim::{self, Anim, Axis, aim_angle, deg};
 use ae_sdk::catalog::{SpawnRequest, def_id};
+use ae_sdk::fx::Effect;
+use ae_sdk::life::{self, Dying, Fate};
 use ae_sdk::nav::{ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavAgent, Team, mode};
+use ae_sdk::script::{self, Callins, Either, Script, ScriptAlloc, Unit, callin, join, race};
 use ae_sdk::{Component, Entity, Run, Spawn, despawn, emit, schedule, system};
 
 ae_sdk::movement_classes![
@@ -95,6 +124,18 @@ ae_sdk::movement_classes![
 // created by the catalogue service).
 ae_sdk::use_catalog!();
 
+/// Script slots: entity indices below this. A slot is one unit's script
+/// and death (176 bytes: 2.75 MiB in all). A long bot match stays under
+/// index 1000.
+pub const SLOTS: u32 = 1 << 14;
+ae_sdk::script_slots!(SLOTS, with_death(unit, death));
+
+#[global_allocator]
+static ALLOC: ScriptAlloc = ScriptAlloc;
+
+/// The units' model (`content/models/fox.aemodel`).
+pub const MODEL: &str = "fox";
+
 /// Hit points.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
@@ -138,13 +179,27 @@ pub struct Weapon {
     pub cooldown: u32,
 }
 
+/// A unit's target: the nearest enemy in weapon range (`Entity(0)`:
+/// none) and where it was this tick.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Aim {
+    pub target: Entity,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// A factory with its own economy.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 pub struct Factory {
-    /// The def it builds.
+    /// The defs it builds, in turn (0: none).
     #[field(view = "los")]
     pub builds: u64,
+    #[field(view = "los")]
+    pub builds_2: u64,
+    #[field(view = "los")]
+    pub builds_3: u64,
     #[field(view = "owner")]
     pub metal: u32,
     #[field(view = "owner")]
@@ -156,7 +211,9 @@ pub struct Factory {
     /// Ticks into the unit being built (0: idle).
     #[field(view = "owner")]
     pub progress: u32,
-    pub reserved: u32,
+    /// Which of its defs it builds next (0, 1, 2).
+    #[field(view = "owner")]
+    pub next: u32,
 }
 
 /// A unit's command queue: up to [`QUEUE`] commands (`kind`, `x`, `y`;
@@ -262,7 +319,7 @@ pub const DRAW: u32 = u32::MAX - 1;
 pub struct Presence {
     pub entity: Entity,
     pub ally: u32,
-    pub reserved: u32,
+    pub radius: f32,
     pub x: f32,
     pub y: f32,
 }
@@ -296,8 +353,43 @@ pub struct FactoryCount {
 
 pub const ALLIES: u32 = 2;
 
-/// Tanks each allyteam starts with when the parameter does not say.
-pub const START_TANKS: u64 = 6;
+/// Units each allyteam starts with when the parameter does not say.
+pub const START_UNITS: u64 = 6;
+/// The starting units' defs, in turn around the ring.
+pub const ROSTER: [&str; 6] = ["fox", "fox", "big_fox", "fox", "marsh_fox", "big_fox"];
+
+/// The callin `acquire` posts when a unit's target is gone.
+pub const LOST: u32 = callin::GAME;
+/// Ticks between aim requests at the same target.
+pub const AIM_EVERY: u64 = 10;
+/// How fast a unit turns its body, radians a second.
+pub const TURN_RATE: f32 = core::f32::consts::PI;
+/// Speeds (metres a second) at which a standing unit starts running, and
+/// a running one stops.
+pub const RUN_FROM: f32 = 1.0;
+pub const STAND_BELOW: f32 = 0.4;
+/// `Run` clip seconds per metre, times the radius.
+pub const RUN_PER_METRE: f32 = 0.6;
+/// The death script's cap, milliseconds.
+pub const CAP_MS: u32 = 8000;
+/// How long a fallen unit lies before it is removed, milliseconds.
+pub const LIE_MS: u32 = 3000;
+/// Effects, by name in the client's catalogue.
+pub const FLASH: &str = "flash";
+pub const SMOKE: &str = "smoke";
+pub const FIRE: &str = "fire";
+pub const SPARKS: &str = "sparks";
+/// Effect scales per metre of a unit's radius (the catalogue's effects
+/// are sized for a small vehicle's explosion at scale 1): the muzzle flash
+/// [`FLASH_OFFSET`] ahead of the fire-from bone, the impact at a hit
+/// unit's chest, and the smoke of a fallen one.
+pub const FLASH_SCALE: f32 = 0.05;
+pub const FLASH_OFFSET: f32 = 0.3;
+pub const IMPACT_FIRE_SCALE: f32 = 0.1;
+pub const IMPACT_SPARKS_SCALE: f32 = 0.15;
+pub const SMOKE_SCALE: f32 = 0.15;
+
+const DT: f32 = 1.0 / 30.0;
 
 /// The bases: the map's first two start points; on a map without them
 /// (the generated maps), 15% in from opposite corners of a map whose side
@@ -336,18 +428,18 @@ fn start(run: &Run) {
             base_y: at.map(|b| b.1),
         })
         .submit();
-    let tanks = match (run.param() >> 40) & 0xFF {
-        0 => START_TANKS,
+    let units = match (run.param() >> 40) & 0xFF {
+        0 => START_UNITS,
         n => n,
     };
     for ally in 0..ALLIES {
-        let tanks = tanks + if ally == 0 { (run.param() >> 48) & 0xFF } else { 0 };
+        let units = units + if ally == 0 { (run.param() >> 48) & 0xFF } else { 0 };
         let (bx, by) = at[ally as usize];
         spawn("factory", ally, bx, by);
-        for i in 0..tanks {
-            let a = i as f32 / tanks.max(1) as f32 * core::f32::consts::TAU;
+        for i in 0..units {
+            let a = i as f32 / units.max(1) as f32 * core::f32::consts::TAU;
             let (c, s) = cos_sin(a);
-            spawn("tank", ally, bx + 90.0 * c, by + 90.0 * s);
+            spawn(ROSTER[i as usize % ROSTER.len()], ally, bx + 90.0 * c, by + 90.0 * s);
         }
     }
 }
@@ -381,9 +473,15 @@ fn produce(run: &Run) {
             }
         } else if f.progress >= f.build_ticks {
             f.progress = 0;
+            let defs = [f.builds, f.builds_2, f.builds_3];
+            // The next def it has, in turn.
+            let Some(k) = (0..3).map(|k| (f.next as usize + k) % 3).find(|&k| defs[k] != 0) else {
+                continue;
+            };
+            f.next = (k as u32 + 1) % 3;
             let b = bodies[i];
             emit(&SpawnRequest {
-                def: f.builds,
+                def: defs[k],
                 ally: teams[i].ally,
                 reserved: 0,
                 x: b.x + b.radius + 12.0,
@@ -421,20 +519,25 @@ fn rally_point(bases: &[Base], ally: u32) -> Option<(f32, f32)> {
 }
 
 /// Nav order groups of one tick: orders to the same point share a group
-/// (one flow field); a group id is never reused (tick in the high bits).
+/// (one flow field), whichever row range gives them (`orders` runs once a
+/// range, so the id is the point's, not a count kept by the call): a hash
+/// of the tick and the point's bits, in 62 bits (a stop's point is NaN, so
+/// never a move's).
 struct Groups {
     tick: u64,
-    points: Vec<(u32, u32)>,
 }
 
 impl Groups {
     fn of(&mut self, x: f32, y: f32) -> u64 {
-        let key = (x.to_bits(), y.to_bits());
-        let k = self.points.iter().position(|&p| p == key).unwrap_or_else(|| {
-            self.points.push(key);
-            self.points.len() - 1
-        });
-        1u64 << 62 | self.tick << 16 | k as u64
+        let mix = |mut h: u64| {
+            h ^= h >> 33;
+            h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+            h ^= h >> 33;
+            h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+            h ^ (h >> 33)
+        };
+        let h = mix(mix(self.tick) ^ ((x.to_bits() as u64) << 32 | y.to_bits() as u64));
+        1u64 << 62 | h >> 2
     }
 }
 
@@ -468,13 +571,14 @@ fn push(q: &mut Queue, kind: u32, x: f32, y: f32) {
 ///   own); with none left it goes on to its point.
 ///
 /// Runs after `scan` (this tick's `Presence`); nav takes its orders next
-/// tick.
+/// tick. A dying unit takes no orders.
 #[system(
     serial,
     read(Team, Body, NavAgent, Weapon),
     write(Queue),
     reads_events(UnitCommand, Presence, Base),
-    emits(MoveOrder)
+    emits(MoveOrder),
+    without(Dying)
 )]
 fn orders(run: &Run) {
     let (teams, bodies, agents, weapons, queues, ids) = (
@@ -496,10 +600,7 @@ fn orders(run: &Run) {
     let all = run.events::<UnitCommand>();
     let seen = run.events::<Presence>();
     let bases = run.events::<Base>();
-    let mut groups = Groups {
-        tick,
-        points: Vec::new(),
-    };
+    let mut groups = Groups { tick };
     for i in run.rows() {
         let (q, e, ally, b) = (&mut queues[i], ids[i], teams[i].ally, bodies[i]);
         if q.state == state::NEW
@@ -585,102 +686,388 @@ fn orders(run: &Run) {
     }
 }
 
-#[system(serial, read(Team, Body, Health), emits(Presence))]
+#[system(serial, read(Team, Body, Health), emits(Presence), without(Dying))]
 fn scan(run: &Run) {
     let (teams, bodies, ids) = (run.read::<Team>(), run.read::<Body>(), run.entities());
     for i in run.rows() {
         emit(&Presence {
             entity: ids[i],
             ally: teams[i].ally,
-            reserved: 0,
+            radius: bodies[i].radius,
             x: bodies[i].x,
             y: bodies[i].y,
         });
     }
 }
 
+/// The model's clips and bones the game uses.
+#[derive(Clone, Copy)]
+struct Names {
+    survey: u16,
+    run: u16,
+    head: u16,
+    neck: u16,
+    spine2: u16,
+    spine: u16,
+    root: u16,
+}
+
+fn names(model: u64) -> Option<Names> {
+    Some(Names {
+        survey: anim::clip(model, "Survey")?,
+        run: anim::clip(model, "Run")?,
+        head: anim::bone(model, "b_Head_05")?,
+        neck: anim::bone(model, "b_Neck_04")?,
+        spine2: anim::bone(model, "b_Spine02_03")?,
+        spine: anim::bone(model, "b_Spine01_02")?,
+        root: anim::bone(model, "b_Root_00")?,
+    })
+}
+
+/// [`names`] of the rows' models, looked up once per model in a run (the
+/// defs all name [`MODEL`]).
+struct NameCache(Option<(u64, Option<Names>)>);
+
+impl NameCache {
+    fn of(&mut self, model: u64) -> Option<Names> {
+        match self.0 {
+            Some((m, n)) if m == model => n,
+            _ => {
+                let n = names(model);
+                self.0 = Some((model, n));
+                n
+            }
+        }
+    }
+}
+
+fn wrap(a: f32) -> f32 {
+    use core::f32::consts::{PI, TAU};
+    if a > PI {
+        a - TAU
+    } else if a < -PI {
+        a + TAU
+    } else {
+        a
+    }
+}
+
+/// `o` turned about up toward ground direction `(dx, dy)`, by at most
+/// `step` radians.
+fn turn_toward(o: Orientation, dx: f32, dy: f32, step: f32) -> Orientation {
+    if dx == 0.0 && dy == 0.0 {
+        return o;
+    }
+    let f = o.to_world([1.0, 0.0, 0.0]);
+    let heading = libm::atan2f(f[2], f[0]);
+    let d = wrap(libm::atan2f(dy, dx) - heading);
+    if d.abs() < 1e-4 {
+        return o;
+    }
+    let h = heading + d.clamp(-step, step);
+    Orientation::along(libm::cosf(h), libm::sinf(h))
+}
+
+/// Facing and gait: a moving unit turns toward its velocity, a standing
+/// one toward its target; it runs while it moves and idles while it
+/// stands. A new clip takes back the bones the script turned (`play`), so
+/// a unit that has a target is asked to aim again.
+#[system(read(Body, Aim), write(Orientation, Anim, Weapons, Callins), without(Dying))]
+fn face(run: &Run) {
+    let (bodies, aims, orientations, anims, weapons, posts) = (
+        run.read::<Body>(),
+        run.read::<Aim>(),
+        run.write::<Orientation>(),
+        run.write::<Anim>(),
+        run.write::<Weapons>(),
+        run.write::<Callins>(),
+    );
+    let mut cache = NameCache(None);
+    for i in run.rows() {
+        let (b, aim, o) = (bodies[i], aims[i], &mut orientations[i]);
+        // A def's `Orientation` is all zeros: upright, facing +x.
+        if o.rot == [0.0; 4] {
+            *o = Orientation::IDENTITY;
+        }
+        let speed2 = b.vx * b.vx + b.vy * b.vy;
+        if speed2 > STAND_BELOW * STAND_BELOW {
+            *o = turn_toward(*o, b.vx, b.vy, TURN_RATE * DT);
+        } else if aim.target != Entity(0) {
+            *o = turn_toward(*o, aim.x - b.x, aim.y - b.y, TURN_RATE * DT);
+        }
+        let a = &mut anims[i];
+        let Some(n) = cache.of(a.model) else { continue };
+        let running = a.playing(0) == n.run;
+        let clip = if !running && speed2 > RUN_FROM * RUN_FROM {
+            n.run
+        } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || a.playing(0) == 0 {
+            n.survey
+        } else {
+            continue;
+        };
+        if clip == n.run {
+            a.play(0, n.run).per_metre(RUN_PER_METRE / b.radius).blend_in(200);
+        } else {
+            a.play(0, n.survey).blend_in(300);
+        }
+        if aim.target != Entity(0) {
+            let w = &mut weapons[i];
+            w.ask(0, w.dir(0));
+            posts[i].post(callin::AIM);
+        }
+    }
+}
+
+/// Each armed unit's target: the nearest enemy in weapon range. On a new
+/// target, and every [`AIM_EVERY`] ticks (staggered by entity), weapon 0
+/// is asked to point from the aim-from bone at the target's chest (its
+/// `b_Spine02_03` if it has a model, else half its radius up) and `AIM`
+/// is posted; a target lost posts [`LOST`].
 #[system(
     serial,
-    read(Team, Body),
-    write(Weapon),
+    read(Team, Body, Weapon, Anim, Orientation),
+    write(Aim, Weapons, Callins),
+    get(Body, Anim, Orientation),
     reads_events(Presence),
-    emits(DamageRequest)
+    without(Dying)
 )]
-fn fire(run: &Run) {
-    let (teams, bodies, weapons) = (run.read::<Team>(), run.read::<Body>(), run.write::<Weapon>());
+fn acquire(run: &Run) {
+    let (teams, bodies, weapon, anims, orientations, aims, weapons, posts, ids) = (
+        run.read::<Team>(),
+        run.read::<Body>(),
+        run.read::<Weapon>(),
+        run.read::<Anim>(),
+        run.read::<Orientation>(),
+        run.write::<Aim>(),
+        run.write::<Weapons>(),
+        run.write::<Callins>(),
+        run.entities(),
+    );
     let seen = run.events::<Presence>();
+    let tick = run.tick();
+    let mut cache = NameCache(None);
     for i in run.rows() {
-        let w = &mut weapons[i];
-        if w.cooldown > 0 {
-            w.cooldown -= 1;
-            continue;
-        }
-        let (me, b) = (teams[i].ally, bodies[i]);
-        let r2 = w.range * w.range;
+        let (me, b, r) = (teams[i].ally, bodies[i], weapon[i].range);
         // The nearest enemy in range; ties keep the first seen.
-        let mut best: Option<(f32, Entity)> = None;
+        let mut best: Option<(f32, Presence)> = None;
         for p in seen {
             if p.ally == me {
                 continue;
             }
             let (dx, dy) = (p.x - b.x, p.y - b.y);
             let d2 = dx * dx + dy * dy;
-            if d2 <= r2 && best.is_none_or(|(bd, _)| d2 < bd) {
-                best = Some((d2, p.entity));
+            if d2 <= r * r && best.is_none_or(|(bd, _)| d2 < bd) {
+                best = Some((d2, *p));
             }
         }
-        if let Some((_, target)) = best {
-            emit(&DamageRequest {
-                target,
-                amount: w.damage,
-                ally: me,
-            });
-            w.cooldown = w.reload;
+        let aim = &mut aims[i];
+        let Some((_, p)) = best else {
+            if aim.target != Entity(0) {
+                *aim = Aim {
+                    target: Entity(0),
+                    x: 0.0,
+                    y: 0.0,
+                };
+                posts[i].post(LOST);
+            }
+            continue;
+        };
+        let new = aim.target != p.entity;
+        *aim = Aim {
+            target: p.entity,
+            x: p.x,
+            y: p.y,
+        };
+        if !new && !(ids[i].0 + tick).is_multiple_of(AIM_EVERY) {
+            continue;
         }
+        let chest = match (
+            run.get_of::<Anim>(p.entity),
+            run.get_of::<Body>(p.entity),
+            run.get_of::<Orientation>(p.entity),
+        ) {
+            (Some(a), Some(tb), Some(to)) => match cache.of(a.model) {
+                Some(n) => a.bone_world(n.spine2, &tb, &to).pos,
+                None => [p.x, p.radius * 0.5, p.y],
+            },
+            _ => [p.x, p.radius * 0.5, p.y],
+        };
+        let w = &mut weapons[i];
+        let from = anims[i].bone_world(w.aim_from[0], &b, &orientations[i]).pos;
+        w.ask(0, [chest[0] - from[0], chest[1] - from[1], chest[2] - from[2]]);
+        posts[i].post(callin::AIM);
     }
 }
 
+/// Every unit's script and, once it is killed, its death.
+#[system(read(Body, Orientation), write(Script, Callins, Anim, Weapons), emits(Effect))]
+fn scripts(run: &Run) {
+    script::resume_with_death(run, unit, death, CAP_MS);
+}
+
+/// A weapon off cooldown, with a target and its aim answered by the
+/// script, fires: a `DamageRequest`, a muzzle flash, and `FIRED`.
+#[system(
+    serial,
+    read(Team, Body, Anim, Orientation, Weapons, Aim),
+    write(Weapon, Callins),
+    emits(DamageRequest, Effect),
+    without(Dying)
+)]
+fn fire(run: &Run) {
+    let (teams, bodies, anims, orientations, aimed, aims, weapons, posts, ids) = (
+        run.read::<Team>(),
+        run.read::<Body>(),
+        run.read::<Anim>(),
+        run.read::<Orientation>(),
+        run.read::<Weapons>(),
+        run.read::<Aim>(),
+        run.write::<Weapon>(),
+        run.write::<Callins>(),
+        run.entities(),
+    );
+    for i in run.rows() {
+        let w = &mut weapons[i];
+        if w.cooldown > 0 {
+            w.cooldown -= 1;
+            continue;
+        }
+        let target = aims[i].target;
+        if target == Entity(0) || !aimed[i].is_aimed(0) {
+            continue;
+        }
+        emit(&DamageRequest {
+            target,
+            amount: w.damage,
+            ally: teams[i].ally,
+        });
+        w.cooldown = w.reload;
+        let r = bodies[i].radius;
+        anims[i].effect_at(
+            ids[i],
+            run.tick(),
+            aimed[i].fire_from[0],
+            [FLASH_OFFSET * r, 0.0, 0.0],
+            &bodies[i],
+            &orientations[i],
+            name_id(FLASH),
+            2,
+            FLASH_SCALE * r,
+        );
+        posts[i].post(callin::FIRED);
+    }
+}
+
+/// Each request on one of this range's rows, reduced by its armor. (A
+/// system runs once per row range, serial or not, so it emits only for its
+/// own rows; a request for a unit without `Armor` is dropped.)
 #[system(serial, read(Armor), reads_events(DamageRequest), emits(Damage))]
 fn armor(run: &Run) {
     let (armors, ids) = (run.read::<Armor>(), run.entities());
-    let mut by_entity: Vec<(u64, u32)> = run.rows().map(|i| (ids[i].0, armors[i].value)).collect();
-    by_entity.sort_unstable();
-    for r in run.events::<DamageRequest>() {
-        let a = by_entity
-            .binary_search_by_key(&r.target.0, |e| e.0)
-            .map_or(0, |k| by_entity[k].1);
-        emit(&Damage {
-            target: r.target,
-            amount: r.amount.saturating_sub(a).max(1),
-            ally: r.ally,
-        });
+    let requests = run.events::<DamageRequest>();
+    let mut by_target: Vec<(u64, usize)> = requests.iter().enumerate().map(|(k, r)| (r.target.0, k)).collect();
+    by_target.sort_unstable();
+    for i in run.rows() {
+        let e = ids[i].0;
+        let from = by_target.partition_point(|t| t.0 < e);
+        for &(_, k) in by_target[from..].iter().take_while(|t| t.0 == e) {
+            let r = requests[k];
+            emit(&Damage {
+                target: r.target,
+                amount: r.amount.saturating_sub(armors[i].value).max(1),
+                ally: r.ally,
+            });
+        }
     }
 }
 
-#[system(serial, read(Team), write(Health), reads_events(Damage))]
-fn apply(run: &Run) {
-    let (teams, health, ids) = (run.read::<Team>(), run.write::<Health>(), run.entities());
+/// This tick's damage: `(target, shooter's allyteam, amount)`, sorted.
+fn hits(run: &Run) -> Vec<(u64, u32, u32)> {
     let mut hits: Vec<(u64, u32, u32)> = run
         .events::<Damage>()
         .iter()
         .map(|d| (d.target.0, d.ally, d.amount))
         .collect();
     hits.sort_unstable();
+    hits
+}
+
+/// The damage `e` takes from enemies of `ally` this tick.
+fn taken(hits: &[(u64, u32, u32)], e: u64, ally: u32) -> u32 {
+    let from = hits.partition_point(|h| h.0 < e);
+    hits[from..]
+        .iter()
+        .take_while(|h| h.0 == e)
+        .filter(|h| h.1 != ally)
+        .map(|h| h.2)
+        .fold(0, u32::saturating_add)
+}
+
+/// Damage lowers health; a unit without a script (a building) at 0 is
+/// despawned (a scripted one is killed by `react`).
+#[system(serial, read(Team), write(Health), get(Script), reads_events(Damage))]
+fn apply(run: &Run) {
+    let (teams, health, ids) = (run.read::<Team>(), run.write::<Health>(), run.entities());
+    let hits = hits(run);
     for i in run.rows() {
-        let e = ids[i].0;
-        let from = hits.partition_point(|h| h.0 < e);
-        let total: u32 = hits[from..]
-            .iter()
-            .take_while(|h| h.0 == e)
-            .filter(|h| h.1 != teams[i].ally)
-            .map(|h| h.2)
-            .fold(0, u32::saturating_add);
+        let total = taken(&hits, ids[i].0, teams[i].ally);
         if total == 0 {
             continue;
         }
         health[i].hp = health[i].hp.saturating_sub(total);
-        if health[i].hp == 0 {
+        if health[i].hp == 0 && run.get_of::<Script>(ids[i]).is_none() {
             despawn(ids[i]);
+        }
+    }
+}
+
+/// A scripted unit hit this tick: an impact (fire and sparks) at its
+/// chest and `HIT`; at 0 health it is killed (`life::kill`: its death
+/// script runs).
+#[system(
+    serial,
+    read(Team, Health, Body, Anim, Orientation),
+    write(Callins),
+    get(Dying),
+    reads_events(Damage),
+    emits(Effect),
+    without(Dying)
+)]
+fn react(run: &Run) {
+    let (teams, health, bodies, anims, orientations, posts, ids) = (
+        run.read::<Team>(),
+        run.read::<Health>(),
+        run.read::<Body>(),
+        run.read::<Anim>(),
+        run.read::<Orientation>(),
+        run.write::<Callins>(),
+        run.entities(),
+    );
+    let hits = hits(run);
+    let mut cache = NameCache(None);
+    for i in run.rows() {
+        if taken(&hits, ids[i].0, teams[i].ally) == 0 {
+            continue;
+        }
+        let r = bodies[i].radius;
+        if let Some(n) = cache.of(anims[i].model) {
+            for (effect, count, scale) in [(FIRE, 6, IMPACT_FIRE_SCALE), (SPARKS, 12, IMPACT_SPARKS_SCALE)] {
+                anims[i].effect_at(
+                    ids[i],
+                    run.tick(),
+                    n.spine2,
+                    [0.0; 3],
+                    &bodies[i],
+                    &orientations[i],
+                    name_id(effect),
+                    count,
+                    scale * r,
+                );
+            }
+        }
+        posts[i].post(callin::HIT);
+        if health[i].hp == 0 {
+            life::kill(ids[i], &mut posts[i], run.tick(), 0);
         }
     }
 }
@@ -711,7 +1098,14 @@ fn judge(run: &Run) {
         if m.winner != NO_WINNER || run.tick() == 0 {
             continue;
         }
-        let lost: Vec<u32> = counts.iter().filter(|c| c.count == 0).map(|c| c.ally).collect();
+        // One count per allyteam from each of `census`'s row ranges.
+        let mut total = [0u32; ALLIES as usize];
+        for c in counts {
+            if let Some(t) = total.get_mut(c.ally as usize) {
+                *t += c.count;
+            }
+        }
+        let lost: Vec<u32> = (0..ALLIES).filter(|&a| total[a as usize] == 0).collect();
         match lost.len() {
             0 => {}
             1 => m.winner = (lost[0] + 1) % ALLIES,
@@ -721,6 +1115,155 @@ fn judge(run: &Run) {
             m.ended_at = run.tick();
         }
     }
+}
+
+/// The callins a unit's script wakes for.
+const WAKE: u32 = callin::AIM | callin::FIRED | callin::HIT | LOST;
+
+fn names_of(u: Unit) -> Names {
+    let model = u.get::<Anim>().model;
+    names(model).unwrap_or_else(|| panic!("model {model:#x} lacks a clip or bone the script uses (is it {MODEL}?)"))
+}
+
+/// `wait`, or the first callin of [`WAKE`] (its bits; 0: `wait` ended).
+async fn or_callin(u: Unit, wait: impl Future<Output = ()>) -> u32 {
+    match race(wait, u.callin(WAKE)).await {
+        Either::Left(()) => 0,
+        Either::Right(k) => k,
+    }
+}
+
+/// A unit's script (the gait is `face`'s): it aims weapon 0 when asked,
+/// recoils when it fires, flinches when hit while not aiming, and gives
+/// its spine, neck and head back to the clips when its target is lost.
+async fn unit(u: Unit) {
+    let n = names_of(u);
+    // Aimed from the body (a stable origin), fired from the head (the
+    // muzzle): the head's forward follows the spine-to-target line.
+    u.update(|w: &mut Weapons| {
+        w.aim_from[0] = n.spine2;
+        w.fire_from[0] = n.head;
+    });
+    let mut next = 0;
+    loop {
+        let c = match core::mem::take(&mut next) {
+            0 => u.callin(WAKE).await,
+            c => c,
+        };
+        if c & callin::FIRED != 0 {
+            // The kick: the head up and back; the next aim turns it again.
+            u.update(|a: &mut Anim| {
+                a.turn_by(n.head, Axis::RIGHT, deg(-6.0), deg(720.0)).ramp(deg(3600.0));
+            });
+        }
+        if c & callin::HIT != 0 && !u.get::<Anim>().is_manual(n.spine2) {
+            next |= flinch(u, n).await;
+        }
+        if c & LOST != 0 {
+            next |= relax(u, n).await;
+        }
+        if u.get::<Weapons>().wants_aim(0) {
+            next |= aim(u, n).await;
+        }
+    }
+}
+
+/// The head jerked up and back, then given back to the clips.
+async fn flinch(u: Unit, n: Names) -> u32 {
+    u.update(|a: &mut Anim| {
+        a.turn_by(n.head, Axis::RIGHT, deg(-15.0), deg(720.0)).ramp(deg(3600.0));
+    });
+    let k = or_callin(u, u.turned(n.head)).await;
+    if k != 0 {
+        return k;
+    }
+    u.update(|a: &mut Anim| {
+        a.turn_by(n.head, Axis::RIGHT, deg(15.0), deg(240.0)).ramp(deg(1200.0));
+    });
+    let k = or_callin(u, u.turned(n.head)).await;
+    if k == 0 {
+        u.update(|a: &mut Anim| a.release(n.head));
+    }
+    k
+}
+
+/// The aim bones turned back to rest, then given back to the clips
+/// (unless a callin comes first: its bits).
+async fn relax(u: Unit, n: Names) -> u32 {
+    u.update(|a: &mut Anim| {
+        for bone in [n.spine2, n.neck, n.head] {
+            if a.is_manual(bone) {
+                a.turn(bone, Axis::UP, 0.0, deg(180.0)).ramp(deg(720.0));
+            }
+        }
+    });
+    let k = or_callin(u, async {
+        join(u.turned(n.spine2), join(u.turned(n.neck), u.turned(n.head))).await;
+    })
+    .await;
+    if k == 0 {
+        u.update(|a: &mut Anim| {
+            for bone in [n.spine2, n.neck, n.head] {
+                a.release(bone);
+            }
+        });
+    }
+    k
+}
+
+/// Answer weapon 0's requests: the spine about up, then the neck, then the
+/// head toward the asked direction; a new request retargets the turn in
+/// progress. Returns the callins other than `AIM` that came meanwhile; a
+/// [`LOST`] ends it.
+async fn aim(u: Unit, n: Names) -> u32 {
+    let mut other = 0;
+    while u.get::<Weapons>().wants_aim(0) {
+        for bone in [n.spine2, n.neck, n.head] {
+            loop {
+                let d = u.to_unit(u.get::<Weapons>().dir(0));
+                u.update(|a: &mut Anim| {
+                    if bone == n.spine2 {
+                        let yaw = aim_angle(Axis::UP, Axis::FORWARD, a.dir_in(bone, d));
+                        a.turn(bone, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
+                    } else {
+                        let d = a.dir_in(bone, d);
+                        a.turn_toward(bone, Axis::FORWARD, d, deg(720.0)).ramp(deg(3600.0));
+                    }
+                });
+                let k = or_callin(u, u.turned(bone)).await;
+                other |= k & !callin::AIM;
+                if k & LOST != 0 {
+                    return other;
+                }
+                if k == 0 {
+                    break;
+                }
+            }
+        }
+        // Answer the newest request: the head points along it to within
+        // the tick's target motion.
+        u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));
+    }
+    other
+}
+
+/// The death: the aim bones back to the clips, `Survey` once, a fall on
+/// its side, smoke where the spine lies, a while lying there; then
+/// `Fate::Remove` despawns it.
+async fn death(u: Unit) -> Fate {
+    let n = names_of(u);
+    let r = u.get::<Body>().radius;
+    u.update(|a: &mut Anim| {
+        for bone in [n.spine2, n.neck, n.head] {
+            a.release(bone);
+        }
+        a.play(0, n.survey).once().blend_in(200);
+        a.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
+    });
+    u.turned(n.root).await;
+    u.effect_at(n.spine, [0.0, 0.2 * r, 0.0], name_id(SMOKE), 8, SMOKE_SCALE * r);
+    u.sleep(LIE_MS).await;
+    Fate::Remove
 }
 
 schedule!(
@@ -733,9 +1276,15 @@ schedule!(
     host(spatial),
     scan,
     orders,
+    face,
+    acquire,
+    scripts,
+    host(anim),
     fire,
     armor,
     apply,
+    react,
     census,
-    judge
+    judge,
+    host(fx)
 );

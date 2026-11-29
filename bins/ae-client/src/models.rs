@@ -132,6 +132,36 @@ pub fn fox_with_light() -> Result<ClassModel> {
     Ok(fox)
 }
 
+/// Content model `name` (`models/<name>.aemodel`, with its rig file
+/// beside it) in the stack `mounts` for each of `classes`, or nothing if
+/// the content has no such model.
+pub fn from_content(mounts: &[PathBuf], name: &str, classes: &[u32]) -> Result<Vec<ClassModel>> {
+    let mut vfs = ae_vfs::Vfs::new();
+    for m in mounts {
+        vfs.mount(m)?;
+    }
+    let file = format!("models/{name}.aemodel");
+    if !vfs.exists(&file) {
+        return Ok(Vec::new());
+    }
+    let model = Arc::new(Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?);
+    let rig_file = format!("models/{name}.rig.json");
+    let rig = if vfs.exists(&rig_file) {
+        Some(vfs.read(&rig_file)?)
+    } else {
+        None
+    };
+    Ok(classes
+        .iter()
+        .map(|&c| ClassModel {
+            class: Some(c),
+            name: name.to_string(),
+            model: model.clone(),
+            rig: rig.clone(),
+        })
+        .collect())
+}
+
 /// `target/models/<stem>.aemodel`, converted when missing or older than
 /// the glTF.
 fn converted(gltf: &Path) -> Result<PathBuf> {

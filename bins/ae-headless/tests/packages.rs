@@ -113,7 +113,7 @@ fn a_skirmish_from_archives_alone() {
         .and_then(|r| r.split_whitespace().next())
         .unwrap();
     assert_eq!(
-        total, "5bdc31cf5379b7760c4b88f1e82fe5e4",
+        total, "d820df2f1094500b919f02ce4745c908",
         "the archive's golden bot match:\n{from_archive}"
     );
 
