@@ -830,42 +830,12 @@ impl Sim {
                 self.capture.columns.resize_with(F_ROTATION_SNAP, Vec::new);
                 self.capture.columns.push(snap.rows(&self.capture.entities));
             }
-            // The `Anim` rows borrowed from the world, by entity.
-            let mut anims: Vec<(u64, &Anim)> = Vec::new();
-            if self.streamer.poser.is_some() {
-                for (ids, bytes) in self.rt.chunks(&self.world, "Anim")? {
-                    anyhow::ensure!(
-                        bytes.len() == ids.len() * size_of::<Anim>()
-                            && bytes.as_ptr().align_offset(align_of::<Anim>()) == 0,
-                        "the `Anim` column is not `Anim`s"
-                    );
-                    // SAFETY: plain data, aligned, a row per id.
-                    let rows = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<Anim>(), ids.len()) };
-                    anims.extend(ids.iter().copied().zip(rows));
-                }
-                // Tables hold rows in entity order while nothing has moved
-                // between them.
-                if !anims.is_sorted_by_key(|a| a.0) {
-                    anims.sort_unstable_by_key(|a| a.0);
-                }
-            }
-            // The `Orientation` rows borrowed from the world, by entity.
-            let mut orientations: Vec<(u64, &Orientation)> = Vec::new();
-            if self.has_orientation {
-                for (ids, bytes) in self.rt.chunks(&self.world, "Orientation")? {
-                    anyhow::ensure!(
-                        bytes.len() == ids.len() * size_of::<Orientation>()
-                            && bytes.as_ptr().align_offset(align_of::<Orientation>()) == 0,
-                        "the `Orientation` column is not `Orientation`s"
-                    );
-                    // SAFETY: plain data, aligned, a row per id.
-                    let rows = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<Orientation>(), ids.len()) };
-                    orientations.extend(ids.iter().copied().zip(rows));
-                }
-                if !orientations.is_sorted_by_key(|a| a.0) {
-                    orientations.sort_unstable_by_key(|a| a.0);
-                }
-            }
+            let (anims, orientations) = anim_rows(
+                &self.rt,
+                &self.world,
+                self.streamer.poser.is_some(),
+                self.has_orientation,
+            )?;
             self.read_ms = t0.elapsed().as_secs_f64() * 1e3;
             let stream = self
                 .streamer
@@ -922,11 +892,41 @@ impl Sim {
                 }
             })
             .collect();
-        // The observer path keeps the velocity's turn: `Orientation` is not
-        // a viewed field.
+        // The units the observer sees (its own and enemies in sight) are
+        // posed and faced from their channels and `Orientation`, matched to
+        // their view ids through the observer's entities; blips keep the
+        // velocity's turn.
+        let t3 = Instant::now();
+        let v = self.view.as_ref().expect("observer");
+        let mut by_id: Vec<(u64, u64)> = v.observer[0].known().iter().map(|&(e, id)| (id as u64, e)).collect();
+        by_id.sort_unstable();
+        let (anims, orientations) = anim_rows(
+            &self.rt,
+            &self.world,
+            self.streamer.poser.is_some(),
+            self.has_orientation,
+        )?;
+        let (mut posed, mut faced) = (Vec::new(), Vec::new());
+        for row in rows
+            .iter()
+            .filter(|r| matches!(r.state, RowState::Own | RowState::Seen))
+        {
+            let Ok(k) = by_id.binary_search_by_key(&row.key, |p| p.0) else {
+                continue;
+            };
+            let e = by_id[k].1;
+            if let Ok(i) = anims.binary_search_by_key(&e, |a| a.0) {
+                posed.push((row.key, anims[i].1));
+            }
+            if let Ok(i) = orientations.binary_search_by_key(&e, |a| a.0) {
+                faced.push((row.key, orientations[i].1));
+            }
+        }
+        self.read_ms = t3.elapsed().as_secs_f64() * 1e3;
         let stream = self
             .streamer
-            .stream_rows(self.capture.tick, &rows, &[], &[], Instant::now(), tick_seconds);
+            .stream_rows(self.capture.tick, &rows, &posed, &faced, Instant::now(), tick_seconds);
+        self.pose_ms = t3.elapsed().as_secs_f64() * 1e3;
         // After the rows: the last tick's line of sight decides, then
         // this one's is kept.
         self.emit_effects(&dying);
@@ -1074,6 +1074,51 @@ impl Sim {
 }
 
 /// Row `r`'s nav profile (0 without the field).
+/// The `Anim` rows (with a poser) and the `Orientation` rows borrowed
+/// from the world, each ascending by entity.
+#[allow(clippy::type_complexity)]
+fn anim_rows<'w>(
+    rt: &'w Runtime,
+    world: &'w World,
+    posed: bool,
+    oriented: bool,
+) -> Result<(Vec<(u64, &'w Anim)>, Vec<(u64, &'w Orientation)>)> {
+    let mut anims: Vec<(u64, &Anim)> = Vec::new();
+    if posed {
+        for (ids, bytes) in rt.chunks(world, "Anim")? {
+            anyhow::ensure!(
+                bytes.len() == ids.len() * size_of::<Anim>() && bytes.as_ptr().align_offset(align_of::<Anim>()) == 0,
+                "the `Anim` column is not `Anim`s"
+            );
+            // SAFETY: plain data, aligned, a row per id.
+            let rows = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<Anim>(), ids.len()) };
+            anims.extend(ids.iter().copied().zip(rows));
+        }
+        // Tables hold rows in entity order while nothing has moved
+        // between them.
+        if !anims.is_sorted_by_key(|a| a.0) {
+            anims.sort_unstable_by_key(|a| a.0);
+        }
+    }
+    let mut orientations: Vec<(u64, &Orientation)> = Vec::new();
+    if oriented {
+        for (ids, bytes) in rt.chunks(world, "Orientation")? {
+            anyhow::ensure!(
+                bytes.len() == ids.len() * size_of::<Orientation>()
+                    && bytes.as_ptr().align_offset(align_of::<Orientation>()) == 0,
+                "the `Orientation` column is not `Orientation`s"
+            );
+            // SAFETY: plain data, aligned, a row per id.
+            let rows = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<Orientation>(), ids.len()) };
+            orientations.extend(ids.iter().copied().zip(rows));
+        }
+        if !orientations.is_sorted_by_key(|a| a.0) {
+            orientations.sort_unstable_by_key(|a| a.0);
+        }
+    }
+    Ok((anims, orientations))
+}
+
 fn profile(c: &Capture, r: usize) -> u32 {
     capture_word(c, F_PROFILE, r)
 }

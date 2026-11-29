@@ -274,6 +274,12 @@ impl Observer {
         self.known.iter().find(|(_, v)| *v == id).map(|(e, _)| *e)
     }
 
+    /// Every entity in view and its view id, ascending by entity (as
+    /// [`Self::entity_of`], for trusted engine code; not for ghosts).
+    pub fn known(&self) -> &[(u64, ViewId)] {
+        &self.known
+    }
+
     /// The wobble of a blip: (dx, dy) world units.
     pub fn wobble(&self, spec: &ViewSpec, id: ViewId, tick: u64) -> (f32, f32) {
         let period = spec.wobble_ticks as u64;

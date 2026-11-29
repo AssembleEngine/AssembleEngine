@@ -1401,8 +1401,8 @@ async fn aim(u: Unit, n: Names) -> u32 {
 }
 
 /// The death: the aim bones back to the clips, `Survey` once, a fall on
-/// its side, smoke where the spine lies, a while lying there; then
-/// `Fate::Remove` despawns it.
+/// its side, its pose held, smoke where the spine lies, a while lying
+/// still; then `Fate::Remove` despawns it.
 async fn death(u: Unit) -> Fate {
     let n = names_of(u);
     let r = u.get::<Body>().radius;
@@ -1414,6 +1414,10 @@ async fn death(u: Unit) -> Fate {
         a.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
     });
     u.turned(n.root).await;
+    // Down: the pose holds while it lies.
+    u.update(|a: &mut Anim| {
+        a.layer(0).speed(0.0);
+    });
     u.effect_at(n.spine, [0.0, 0.2 * r, 0.0], name_id(SMOKE), 8, SMOKE_SCALE * r);
     u.sleep(LIE_MS).await;
     Fate::Remove

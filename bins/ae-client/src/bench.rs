@@ -234,6 +234,11 @@ struct Scene {
 /// Frames a tick in the `live` scenes (a 30 Hz sim at 60 frames a second).
 const LIVE_FRAMES: usize = 2;
 
+/// The game parameter of `live-fox`: 5,000 foxes a side with the bases on a
+/// 1,600 m square, so by tick 300 allyteam 1's charge has met allyteam 0's
+/// disc around (900, 900): every tick foxes aim, fire, flinch and fall.
+const BATTLE_PARAM: u64 = 1600 << 24 | 5000 << 40;
+
 /// The passes the offscreen graph adds to copy the image to the host
 /// (`TerrainOutput::Readback`): left out of `gpu_total`, since their time
 /// follows the host bus (±25% between runs), but reported on their own with
@@ -264,7 +269,7 @@ const CLOSE: [f32; 5] = [BASE, BASE, 500.0, 0.4, 0.6];
 
 const COAST: Scene = Scene {
     name: "water-overview",
-    about: "coast and river mouth from the overview camera, 500 foxes a side at the coast's start points",
+    about: "coast and river mouth from the overview camera (500 foxes a side at the coast's start points, out of view)",
     map: MapKind::Coast,
     map_cells: 768,
     units: 1_000,
@@ -456,12 +461,12 @@ const SCENES: [Scene; 22] = [
     },
     Scene {
         name: "live-fox",
-        about: "as army-fox, the sim running: a tick every second frame, its animation records packed and uploaded",
+        about: "the battle: 5,000 foxes a side, the bases closer, allyteam 1's charge meeting allyteam 0's disc (about 8.7k in view, 1.2k enemies in sight); the sim running, a tick every second frame, its animation records packed and uploaded",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: ARMY,
+        camera: [900.0, 900.0, 1400.0, 0.4, 0.85],
         path: Path::Fixed,
         explosions: 0,
         spread: 600.0,
@@ -592,6 +597,9 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
         o.observer = Some(0);
         if let Some(models) = fox.filter(|_| scene.fox) {
             o.models = models;
+        }
+        if scene.name == "live-fox" {
+            o.param = Some(BATTLE_PARAM);
         }
     }
     o.particles_full = b.particles_full;
@@ -1023,14 +1031,22 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         report.info("anim_writes", p.writes, "");
     }
     if scene.live {
-        anyhow::ensure!(!live_pose.is_empty() && !upload_ms.is_empty(), "no live ticks measured");
+        anyhow::ensure!(!live_pose.is_empty(), "no live ticks measured");
         report.time_with_tolerance("cpu_anim_pack", ns(&mut live_pose), CPU_TOLERANCE);
         report.time_with_tolerance("cpu_anim_pack_read", ns(&mut live_read), CPU_TOLERANCE);
         report.time_with_tolerance("cpu_anim_pack_poser", ns(&mut live_poser), CPU_TOLERANCE);
         report.time_with_tolerance("cpu_anim_publish", ns(&mut live_publish), CPU_TOLERANCE);
-        report.time_with_tolerance("cpu_anim_upload", ns(&mut upload_ms), CPU_TOLERANCE);
+        // Frames that uploaded cells (none while no channel changed).
+        if !upload_ms.is_empty() {
+            report.time_with_tolerance("cpu_anim_upload", ns(&mut upload_ms), CPU_TOLERANCE);
+        }
         report.info("anim_writes", median(&mut live_writes), "");
-        report.info("anim_cells_uploaded", median(&mut uploaded), "");
+        report.info("anim_uploads", upload_ms.len() as u64, "");
+        report.info(
+            "anim_cells_uploaded",
+            if uploaded.is_empty() { 0 } else { median(&mut uploaded) },
+            "",
+        );
     }
     let counted: Vec<bool> = names.iter().map(|n| !READBACK_PASSES.contains(&n.as_str())).collect();
     let passes: Vec<(&String, Sample)> = names
