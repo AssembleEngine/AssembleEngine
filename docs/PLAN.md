@@ -6637,16 +6637,70 @@ on its own movement class and drawn at its own size, since the renderer fits the
 - Not done:
   - A selected fox is drawn as the selection class's dart.
   - Foxes swim through water as on land.
-  - The other games still exist (see TODO).
+
+## One game: Skirmish (2026-11-29)
+
+`games/skirmish` is the only game. `crossing`, `scripted`, `puppet` and `duel` moved to
+`archive/games/`, with the tests that only they could run under `archive/tests/`. `archive/` is
+excluded from the workspace and from `tools/fmt.sh`. `sandbox`, `alloc` and `coro` stay as the sim's
+test guests.
+
+- Craters. A killed fox sets its cell to the map's starting ground less 2 dm a metre of its radius
+  (`TerrainEdit` with `HEIGHT`), so repeated deaths on one cell never dig deeper. The starting
+  ground comes from a new query, `nav:ground` (`ae_abi::query::NAV_GROUND`, SDK
+  `ae_sdk::nav::start_ground`): `NavPlugin` answers it from its map, generated once on the first
+  query, so it stays a pure function of content. In the bot match 155 cells end up below the map's
+  ground after 210 kills. The golden moved again on purpose: allyteam 0 wins at tick 10,622, digest
+  `92508e19025de9f143ffee765f20fa60`, the same in dev and release and at 4, 1 and 2 workers.
+- Tests moved onto Skirmish:
+  - `capture.rs`: 200 foxes a side with the bases on a 500 m square, so the armies start in range.
+    Capturing every tick for 2,000 ticks leaves the digest unchanged through deaths, removals and
+    the factories' first units, 4 of them on recycled indices. The craters reach the ground feed
+    only inside its rectangle, and only lower.
+  - `input.rs`: `UnitCommand` moves for the 40 foxes at the front of a disc. Junk commands (an
+    unknown stream, `TerrainEdit` from a player, a short `UnitCommand`) are dropped.
+  - `view.rs`: the discs start at the edge of sight (a 700 m square), so `Seen` rows appear. Only the
+    factories carry radar and they have no `NavAgent`, so the blips are checked in a second view
+    over `Health`: about 265 blips a side, none showing health. The removal half (500 m square,
+    2,000 ticks) has 78 units removed, 4 new ones on recycled indices with a new generation, and
+    only live units captured.
+  - `lockstep.rs` and `replay.rs`: 200 and 300 foxes a side. `ae-headless --script orders` now sends
+    `UnitCommand` moves to units with a `Queue` instead of raw `MoveOrder`s to every body.
+  - `anim.rs` keeps the two tests that need no game.
+  - The client's selection and vision hand-off tests run Skirmish on the land map.
+  - `death_gpu.rs` is now a skirmish death: two foxes against one, the camera from the map's corner.
+    29 flashes are drawn where the sim puts them (the centroid now takes the flash's white core,
+    95% of the brightest, so a pale factory beside it does not pull it off). The fallen fox lies
+    still from its smoke at tick 155 to its removal at 245; 51 px change at the removal, and no
+    vanish burst goes out.
+- The client. Skirmish is the default game. Its setup (content, two teams, the content fox for
+  looks 1–3 and 5–7) is `skirmish_defaults`, shared with the bench. A bug showed up here and is
+  fixed: the renderer's unit capacity was `--units`, so the factories and every produced unit past
+  it were never drawn (the death test drew 3 of 5). `SimOptions::unit_capacity` is now both sides'
+  starting foxes from the parameter, the 2 factories and `PRODUCTION_ROOM` (8,192).
+- The GPU bench scenes take their units from Skirmish: `--units 10000` (5,000 a side), observer 0,
+  so allyteam 1's bot attacks while allyteam 0's disc stands around its base at (3072, 3072). The
+  army, battle, lights and `-fox` cameras moved there. A capture of the army-fox framing shows all
+  5,001 units in view, with no validation messages. `live-puppet` (the puppet game) and
+  `water-fleet` (ships and submarines) are gone. Twenty baselines no longer describe their scenes
+  and were removed; `cliffs` and the three `scar-*` scenes keep theirs.
+- Archived, with nothing in their place: the nav-vs-pathsim parity test (`crossing.rs`); the
+  coast submarines diving in the client stream; the scripted foxes' one-tick heading snap; the
+  `scripted` game's walk-and-stand and `Bounds` test; `duel.rs` and `scripts.rs` (their aim,
+  sleep and slot checks live on in `skirmish.rs` and `coroutines.rs`).
+- Found, not fixed: `MoveOrder` is a command stream for every game (`ae_sdk::nav`), so a Skirmish
+  player can send one past the game's queue, and nav treats a malformed one (group 0) as an error
+  that stops the tick on every peer.
 
 ## TODO (open, not a priority now)
 
-- **One game: Skirmish.** Move `games/{crossing,scripted,puppet,duel}` to `archive/` (asked
-  2026-11-29), with the tests, client paths and benches that use only them; `sandbox`, `alloc`
-  and `coro` stay as the sim's test guests. Retarget the client's default (game, map) and the
-  crossing-based tests (`view`, `input`, `capture`, `lockstep`, `replay`) at Skirmish. Drop the
-  nav-vs-pathsim parity test (`crossing.rs`) and the 50k-unit headless command. The fox GPU benches
-  come back on the 10,000-fox Skirmish, re-measured with the user's consent.
+- **Re-measure the GPU baselines** of the scenes Skirmish now fills (army, battle, lights,
+  overview, orbit, close, palette, scorched, the `-fox` and `water-*` scenes), with the user's
+  consent.
+- **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own
+  commands, or have nav drop a malformed order instead of stopping the tick.
+- **Craters and the renderer.** A repair's ground update covers the rectangle of all its edits, so
+  scattered deaths make one wide update; measure what a 10,000-fox battle costs there.
 - **Measure the unit placement and overlay changes.** `near-fox` at `m7` against `afe4e62`
   (6.63 ms) and `5fb47ed` (7.65 ms), and the windowed 10k-Fox fps, with the
   user's consent. If the size's per-vertex cost shows, the cull could store

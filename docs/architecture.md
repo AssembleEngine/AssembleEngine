@@ -134,19 +134,28 @@ into conflict edges, then greedily packs systems into layers. Consecutive system
 never conflict, so they can run at once. Order *inside* a layer is still fixed (`position`), because
 that is what keys the commands and events; the parallel speedup never changes the bytes.
 
-A real schedule, from `games/crossing`:
+A real schedule, from `games/skirmish`:
 
 ```
-schedule!(host(nav_spawn), orders, quake, reorder, zones, host(nav),
-          host(spatial), crowding, churn, landed)
+schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(nav),
+          host(spatial), scan, orders, face, acquire, scripts, host(anim), fire, armor, apply,
+          react, census, judge, host(fx))
 ```
 
-`orders` and `reorder` both read `Goal` and both emit `MoveOrder` — and emitting a stream counts as a
-write, so they are deliberately kept in separate layers; their output is still ordered by the merge
-key. `quake` emits a `TerrainEdit` that `landed` consumes after the nav has repaired it. `crowding`
-is `staggered(4)` and `after(spatial)`, so it is row-filtered by entity index and sees this tick's
-index. `host(nav)` and `host(spatial)` sit in the list like any other system; only their body is Rust
-instead of WASM.
+`ae-headless` prints the 14 layers it packs into:
+
+```
+map_starts publish_bases | start | produce | catalog_spawn | nav census | spatial scan face judge
+  | orders acquire | scripts | anim | fire | armor | apply | react | fx
+```
+
+`start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
+neither and shares the first. `orders` and `acquire` read the `Presence` stream `scan` emits, and
+`acquire` writes `Weapons` and `Callins` as `face` does, so both come a layer later. `fire`,
+`armor`, `apply` and `react` each read the stream the one before emits (`DamageRequest`, `Damage`),
+so they take a layer each, and their output is still ordered by the merge key. `host(nav)`,
+`host(spatial)`, `host(anim)` and `host(fx)` sit in the list like any other system; only their body
+is Rust instead of WASM.
 
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
 thread-count input to a system; merged command order by key; events in key order; native jobs
@@ -590,7 +599,7 @@ rows below.
  GUESTS (not workspace members; built for wasm by the tools)
    sdk/ae-sdk + ae-sdk-macros      sim modules
    sdk/ae-render-sdk               render modules
-   games/sandbox  games/crossing  games/skirmish  games/alloc   render/default  render/post
+   games/skirmish  games/sandbox  games/alloc  games/coro   render/default  render/post
 ```
 
 Two rules keep this from tangling:
@@ -667,7 +676,7 @@ Two rules keep this from tangling:
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
 | the render module contract | `crates/ae_render_abi/src/`, `ae_render/src/module.rs` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
-| what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/puppet`, `games/duel` |
+| what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
 | a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_ecs/src/flecs_backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
 | effects at joints (`Effect`, the `fx` sink, bursts) | `sdk/ae-sdk/src/fx.rs`, `crates/ae_services/src/fx.rs`, `bins/ae-client/src/sim.rs` |

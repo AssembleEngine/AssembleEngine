@@ -49,7 +49,7 @@ cargo test -p ae_sim --test sandbox -- some_test_name    # one test
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # GPU tests (see below)
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate frame-graph .dot goldens
 cargo run --release -p ae-client                         # window: Skirmish
-cargo build --release -p ae-headless && ./target/release/ae-headless --game sandbox --units 50000 --ticks 3000 --workers 1,2,4,8,16 --digest
+cargo build --release -p ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest   # 5,000 foxes a side
 ```
 
 - **Test runs are slow; run them sparingly.** While working, run only the affected tests, filtered
@@ -74,8 +74,9 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game sand
     stop other work and commit the machine to the benchmark. Without that, postpone all
     measurements to the last stage of the task. This applies to subagents too: pass it along in
     their prompts.
-  - `ae-tool bench …` writes records under `bench/results/<label>/`. The client's GPU benchmarks
-    are archived (`archive/`) until Skirmish has new ones.
+  - `ae-tool bench …` writes records under `bench/results/<label>/`. The client's GPU scenes
+    (`ae-client --bench`) take their units from Skirmish; the baselines of the scenes with units are
+    to be re-measured (with consent) after the move from the crossing and scripted games.
   - Only `bench/results/baseline/` is committed.
   - A bench run never compares runs. Judge regressions with
     `ae-tool bench-diff <base> <head>`, which exits 1 on a regression.

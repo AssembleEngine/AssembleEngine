@@ -43,7 +43,8 @@ M3 (rendering) has started: the frame graph has depth attachments and ordered wr
 drawing into one target), `ae_render` holds the lifted Vulkan executor and render thread, GPU tests run
 offscreen with zero validation messages, and `ae-client` shows the crossing map's terrain (GPU-refined
 CBT/LEB from map-rendering, coloured by the nav materials, water as a depth tint) with RTS camera
-controls, and 10k units of the crossing game on it: the sim runs at 30 Hz on its own thread, an
+controls, and 10k units of the crossing game on it (Skirmish's foxes now; the crossing game is in
+`archive/`): the sim runs at 30 Hz on its own thread, an
 end-of-tick capture of `Body`/`NavAgent` feeds an instance stream, and the GPU culls and draws them
 (interpolated between ticks, ships on the water) while the render thread runs at ~2,500 fps without
 waiting for the sim. The frame graph can come from a render module (WASM): it wires engine library
@@ -75,8 +76,8 @@ instead of a fireball. Use
 M7's analytic surface and `refract` adds the shaded seabed and submerged hulls. A device that
 lacks a required rich image format or usage falls back to `m7`. O toggles water in the client,
 and `--no-water` starts without it. The native graph, `render/default` and
-`render/default.graph.json` support these tiers. On the coast, Crossing's submarines dive and
-surface as they sail. With `--teams 2 --observer 0`, Y cycles the observer.
+`render/default.graph.json` support these tiers. On the coast, Crossing's submarines (now in
+`archive/`) dived and surfaced as they sailed. With an observer, Y cycles it.
 A map package's optional `water` object sets
 absorption, the shallow and deep colours, wind, swell, foam, caustics and the submerged-unit aids,
 with defaults that reproduce today's frame. The M16 port of the prototype's
@@ -117,8 +118,9 @@ rig file beside the model (`Fox.rig.json`: upper and lower bodies). Units have a
 `Orientation` (a quaternion, drawn with tilt), systems can read other units' components (`get`),
 effects at a bone go through the `Effect` stream and an `fx` sink to the client's particles, and a
 killed unit (`Dying`, excluded by `without(Dying)` from spatial queries and nav) runs its death
-script under a time cap. `games/duel` is the test game (walk, stop, run, a two-step aim while
-running, three shots that hit and kill the target, its death). Details: [docs/PLAN.md](docs/PLAN.md) "M14" and "M14 step 6".
+script under a time cap. `games/duel` was the test game (walk, stop, run, a two-step aim while
+running, three shots that hit and kill the target, its death); it is in `archive/` now, and
+Skirmish's foxes carry the aim, fire and death. Details: [docs/PLAN.md](docs/PLAN.md) "M14" and "M14 step 6".
 
 M15 (bindless resources) is done. The library passes read their images,
 samplers, buffers and storage images from one global descriptor set per frame slot
@@ -165,8 +167,8 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_sim` | Runtime: schema, layered schedule, worker crew, host systems, deferred commands and events keyed `{system, range, seq}`, digest, end-of-tick field captures | new; schedule and digest from ecs_sim |
 | `crates/ae_services` | Engine services as host systems: `nav_spawn` + `nav` (the nav service over `Body`/`NavAgent` rows, `MoveOrder`/`OrderPoint` events as group commands, `TerrainEdit` events as terrain patches), `spatial` (index for guest queries) | new |
 | `sdk/ae-sdk`, `sdk/ae-sdk-macros` | Guest SDK: `#[derive(Component)]`, `#[system(...)]`, `schedule!` (with `host(..)` entries), typed columns, commands, events, spatial queries; engine components and `movement_classes!` in `ae_sdk::nav` (feature `nav`) | new |
-| `games/sandbox` | The M1 exit workload (built for wasm32 by the tools; not a workspace member) | new |
-| `games/crossing` | The M2 exit workload: orders of every kind, neighbour counts and terrain edits in WASM, the units moved by the nav host system | new |
+| `games/sandbox`, `games/alloc`, `games/coro` | The sim's test guests: the M1 exit workload, the guest heap, unit coroutines (built for wasm32 by the tools; not workspace members) | new |
+| `archive/` | The retired games (`crossing`, `scripted`, `puppet`, `duel`) and the tests that only they ran; not built or formatted | new |
 | `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
@@ -181,7 +183,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `sdk/ae-ui-sdk`, `ui-modules/` | Game UI module API, and Skirmish's module for its HUD and intelligence panel | new |
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); adaptive terrain (`terrain`); GPU-culled unit instances (`units`); the pass library, render module host and fullscreen programs with SPIR-V reflection (`library`, `module`, `fullscreen`); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
-| `bins/ae-client` | Window plus render thread and sim thread: the crossing map's terrain and units with camera controls, or offscreen captures | new |
+| `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
 | `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render module contract and program table (no deps, builds for WASM) | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `RenderModule` trait, `render_module!` exports | new |
 | `render/default`, `render/post` | Render modules: the engine's scene graph from WASM; the same with a colour grade and a vignette (built for `wasm32-unknown-unknown`; not workspace members) | new |
@@ -200,7 +202,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 - `glslc` (shaderc) to build `ae_render`; SDL3 and a Vulkan 1.3 driver to run `ae-client` and the GPU
   tests, which also need `VK_LAYER_KHRONOS_validation`. The SPIR-V gate pins the compiler it was
   recorded with (2026.4 here); another supported glslc builds, but its binary hashes are compared
-  advisorily unless `AE_STRICT_SPIRV=1`. `ae-client` builds the crossing game on first
+  advisorily unless `AE_STRICT_SPIRV=1`. `ae-client` builds the skirmish game on first
   use, like `ae-headless` (the wasm target above); `--units 0` runs it without the sim.
 - Optional: `wasmtime` CLI to run the nav golden test as WASM; the Tracy profiler GUI for `--features tracy`.
 
@@ -291,18 +293,16 @@ cargo run --release -p spike_parallel_guest --bin multi_module   # two separatel
 
 # Sim (M1)
 cargo build --release -p ae-headless
-./target/release/ae-headless --game sandbox --units 50000 --ticks 3000 --workers 1,2,4,8,16 --digest
-./target/release/ae-headless --game sandbox --units 50000 --ticks 600 --workers 1,8 --param-hi 500   # stress churn
 ./target/release/ae-headless --game sandbox --units 10000 --ticks 300 --workers 1 --fuel            # guest fuel per system
-# Nav inside the sim (M2): 10k units on the water map; --compare also runs the standalone service
-./target/release/ae-headless --game crossing --nav water --units 10000 --ticks 600 --workers 1,2,4,8 --compare
+# Skirmish with 5,000 foxes a side (--param-hi: map side 2,048 m >> 8 | foxes a side << 8)
+./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest
 ./target/release/ae-tool bench sim-dispatch --threads 16 --no-save
 
 # Determinism
 cargo test --release -p ae_sim --test parallel_commands -- --nocapture   # 1..8 workers, same world
 cargo test -p ae_sim --test sandbox                                      # whole runtime, pinned digest
 cargo test --release -p ae_sim --test guest_alloc -- --nocapture         # guest heap from parallel systems
-cargo test --release -p ae_services --test crossing -- --nocapture       # nav in the sim = standalone nav
+cargo test --release -p ae_services --test skirmish -- --nocapture       # the bot match golden, 10,000 foxes aiming
 cargo test -p ae_nav --test golden                                       # bit-equal to the pathsim prototype
 cargo test -p ae_nav --test reference_sim --test service_vs_reference    # whole sim and service equal pathsim
 cargo test --release -p ae_nav --test water                              # movement classes on water maps
@@ -315,10 +315,10 @@ cargo run --release -p ae_nav --bin navbench -- --quick                  # paths
 
 # Rendering (needs a Vulkan 1.3 GPU)
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1         # offscreen, validation must stay silent
-cargo run --release -p ae-client                                         # water crossing map + 10k units (WASD, wheel, right-drag)
+cargo run --release -p ae-client                                         # Skirmish on the water crossing map, 5,000 foxes a side (WASD, wheel, right-drag)
 cargo run --release -p ae-client -- --map land --capture land.ppm        # 300 sim ticks, then an offscreen frame + GPU ms per pass
-cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 # coastal water
-cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 --camera 4816,2800,22,0.1,-1,57.5 # look up from underwater
+cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 # coastal water, foxes at the coast's start points
+cargo run --release -p ae-client -- --map coast --map-cells 768 --units 0 --camera 4816,2800,22,0.1,-1,57.5 # look up from underwater
 cargo test -p ae-client --test water_visibility -- --ignored --test-threads=1 # observer, waves, hulls and particle layers
 cargo run --release -p ae-client -- --units 0                            # terrain only
 cargo run --release -p ae-client -- --render-module post                 # graph from render/post; edit it while running (N: vignette)
@@ -326,16 +326,15 @@ cargo run --release -p ae-client -- --tileset desert                     # anoth
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map text --hdr off                  # Parley text on screen and on a tilted plane
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
-cargo run --release -p ae-client -- --game skirmish                     # 10,000 foxes; factories from a minute in; they aim, fire, fall and are removed (X: an explosion under the mouse cursor)
+cargo run --release -p ae-client -- --map land --map-cells 256          # 10,000 foxes close up; factories from a minute in; they aim, fire, fall, leave craters and are removed (X: an explosion under the mouse cursor)
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
-cargo run --release -p ae-client -- --quake 60                           # the crossing game's quake at tick 60: rock, then raised ground, on screen
 cargo run --release -p ae-client -- --probe-display                      # the display's HDR state and the surface's colour spaces, then exit
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
 cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
 cargo run --release -p ae-client -- --hdr hdr10 --paper-white 203 --peak 361   # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)
 cargo run --release -p ae-client -- --render-module post --hdr auto      # a module declares the HDR tail too (N: vignette)
 cargo test -p ae_render --test module                                    # render modules without a GPU
-cargo test --release -p ae_services --test capture                       # capturing every tick (and the ground feed) leaves the digest unchanged
+cargo test --release -p ae_services --test capture                       # capturing every tick (and the craters' ground feed) leaves the digest unchanged
 AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   # resize/minimize cycle
 ```
 
