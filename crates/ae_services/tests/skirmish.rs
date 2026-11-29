@@ -33,7 +33,7 @@ use ae_sdk::anim::Anim;
 use ae_services::anim::AnimPlugin;
 use ae_services::catalog::CatalogPlugin;
 use ae_services::fx::{FxFeed, FxPlugin};
-use ae_services::nav::{Map, NavPlugin};
+use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_services::view::ViewPipeline;
 use ae_sim::input::TickBundle;
@@ -88,11 +88,24 @@ impl Game {
     }
 
     fn runtime(&self, cfg: RuntimeConfig, fx: Option<Arc<FxFeed>>) -> Result<Runtime> {
+        self.runtime_with_ground(cfg, fx, None)
+    }
+
+    /// With nav publishing its landed ground changes to `ground`.
+    fn runtime_with_ground(
+        &self,
+        cfg: RuntimeConfig,
+        fx: Option<Arc<FxFeed>>,
+        ground: Option<Arc<GroundFeed>>,
+    ) -> Result<Runtime> {
         Runtime::with_hosts(
             &self.wasm,
             cfg,
             vec![
-                Arc::new(self.nav.clone()),
+                Arc::new(NavPlugin {
+                    ground,
+                    ..self.nav.clone()
+                }),
                 Arc::new(SpatialPlugin::square(self.nav.extent(), 64.0)),
                 Arc::new(CatalogPlugin::new(self.catalog.clone())),
                 Arc::new(self.anim.clone()),
@@ -112,6 +125,8 @@ struct Watched {
     /// Units seen dying, and of those, seen gone again.
     killed: u64,
     removed: u64,
+    /// Craters landed: cells below the map's starting ground at the end.
+    craters: u64,
     /// Unit-ticks (sampled) idling and running, and flashes of units
     /// already dying.
     idle: u64,
@@ -241,9 +256,13 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             ..RuntimeConfig::default()
         };
         let feed = Arc::new(FxFeed::default());
-        let mut rt = game.runtime(cfg, Some(feed.clone()))?;
+        let ground = Arc::new(GroundFeed::default());
+        let mut rt = game.runtime_with_ground(cfg, Some(feed.clone()), Some(ground.clone()))?;
         let mut world = rt.world_for(param, workers)?;
         let bots = SkirmishBot::pair(&rt)?;
+        let start = ae_nav::scenario::land_crossing_terrain((EXTENT / 8) as i32);
+        // The latest landed ground (`GroundFeed::take` empties the feed).
+        let mut landed = None;
         // Attack-moves engage: unit-ticks chasing and holding, and returns
         // from either to heading on.
         let (mut engaged, mut states) = ([0u64; 3], BTreeMap::<u64, u32>::new());
@@ -307,8 +326,14 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                     }
                 }
             }
+            if let Some(g) = ground.take() {
+                landed = Some(g.terrain);
+            }
             let m: [u32; 4] = decode(&rt.rows(&world, "Match")?[0].1);
             if m[0] != u32::MAX && world.tick > m[2] as u64 + 30 {
+                if let Some(t) = &landed {
+                    seen.craters = t.height.iter().zip(&start.height).filter(|(a, b)| a < b).count() as u64;
+                }
                 ensure!(
                     engaged.iter().all(|&n| n > 0),
                     "chase, hold and resume unit-ticks: {engaged:?}"
@@ -333,6 +358,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         seen.killed > 0 && seen.smokes > 0 && seen.removed > 0 && seen.shot_while_dying == 0,
         "foxes killed into their death, smoked and removed, none shooting while dying: {seen:?}"
     );
+    ensure!(
+        seen.craters > 0 && seen.craters <= seen.killed,
+        "killed foxes left craters (one cell each at most): {seen:?}"
+    );
     for workers in [1, 2] {
         ensure!(
             decisive(workers)? == (winner, at, d, seen),
@@ -340,7 +369,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (0, 11111, 0xdf96_60db_e857_32a6_5580_64e6_05fe_7a42),
+        (winner, at, d) == (0, 10622, 0x9250_8e19_025d_e9f1_43ff_ee76_5f20_fa60),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(

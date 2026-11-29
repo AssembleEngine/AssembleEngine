@@ -36,6 +36,7 @@ use ae_abi::engine::{
     BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, ORDER_POINT, SENSOR, TEAM, TERRAIN_CHANGED,
     TERRAIN_EDIT,
 };
+use ae_abi::{name_id, query};
 use ae_ecs::Access;
 use ae_nav::math::WorldPos;
 use ae_nav::nav::{MovementProfile, min_clearance_cells, profiles_for, water_profiles};
@@ -88,6 +89,9 @@ pub struct NavPlugin {
     pub terrain: Option<Arc<ae_nav::terrain::Terrain>>,
     /// The map's start points (world units), emitted by `map_starts`.
     pub starts: Vec<[f32; 2]>,
+    /// The map's terrain as it starts, made on the first `nav:ground`
+    /// query (shared by the clones).
+    pub start: Arc<std::sync::OnceLock<Arc<ae_nav::terrain::Terrain>>>,
 }
 
 /// Line-of-sight radius per movement class of the crossing maps (scout,
@@ -162,6 +166,7 @@ impl NavPlugin {
                 Map::Coast => scenario::coast_starts(map_cells),
                 _ => Vec::new(),
             },
+            start: Default::default(),
         }
     }
 
@@ -174,7 +179,19 @@ impl NavPlugin {
             teams: 0,
             terrain: Some(terrain),
             starts,
+            start: Default::default(),
         }
+    }
+
+    /// The map's terrain as it starts: content (the map kind and size, or
+    /// the loaded terrain), so `nav:ground` is a pure function of it.
+    pub fn start_terrain(&self) -> &ae_nav::terrain::Terrain {
+        self.start.get_or_init(|| match self.map {
+            Map::WaterCrossing => Arc::new(scenario::water_crossing_terrain(self.map_cells)),
+            Map::LandCrossing => Arc::new(scenario::land_crossing_terrain(self.map_cells)),
+            Map::Coast => Arc::new(scenario::coast_terrain(self.map_cells)),
+            Map::Loaded => self.terrain.clone().expect("Map::Loaded without a terrain"),
+        })
     }
 
     /// The allyteam of each of the map's units from their spawn x: units
@@ -309,6 +326,30 @@ impl HostPlugin for NavPlugin {
                 self.profiles(schema).map(drop)
             }
         }
+    }
+
+    fn queries(&self) -> Vec<u64> {
+        vec![name_id(query::NAV_GROUND)]
+    }
+
+    fn query(&self, op: u64, input: &[u8], out: &mut [u8]) -> Result<usize> {
+        ensure!(op == name_id(query::NAV_GROUND), "query {op:#x} is not nav's");
+        ensure!(
+            input.len() == 8 && out.len() >= 4,
+            "nav:ground: {} bytes in, {} out",
+            input.len(),
+            out.len()
+        );
+        let at = |k: usize| i32::from_le_bytes(input[k..k + 4].try_into().unwrap());
+        let (x, y) = (at(0), at(4));
+        let t = self.start_terrain();
+        let (w, h) = (t.geom.cells_x, t.geom.cells_y);
+        ensure!(
+            (0..w).contains(&x) && (0..h).contains(&y),
+            "nav:ground: cell ({x}, {y}) off the {w} by {h} map"
+        );
+        out[..4].copy_from_slice(&(t.height[(y * w + x) as usize] as i32).to_le_bytes());
+        Ok(4)
     }
 
     fn instantiate(&self, init: &HostInit, schema: &Schema, names: &[&str]) -> Result<Vec<Box<dyn HostSystem>>> {

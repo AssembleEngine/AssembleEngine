@@ -54,7 +54,9 @@
 //!   request (`Damage`, at least 1); damage lowers health; a hit fox shows
 //!   an impact at its chest and gets `HIT`, and one at 0 health is killed
 //!   into its death script (`life::kill`), while a building at 0 is
-//!   despawned. Each step is a stream the next reads, in event order, so
+//!   despawned; a killed fox leaves a crater in its cell (the map's
+//!   ground lowered by [`CRATER_DM_PER_M`] a metre of its radius, through
+//!   nav's terrain edits). Each step is a stream the next reads, in event order, so
 //!   the result never depends on how many workers emitted.
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
@@ -67,7 +69,10 @@ use ae_sdk::anim::{self, Anim, Axis, aim_angle, deg};
 use ae_sdk::catalog::{SpawnRequest, def_id};
 use ae_sdk::fx::Effect;
 use ae_sdk::life::{self, Dying, Fate};
-use ae_sdk::nav::{ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavAgent, Team, mode};
+use ae_sdk::nav::{
+    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavAgent, Team, TerrainEdit, mode, start_ground,
+    terrain,
+};
 use ae_sdk::script::{self, Callins, Either, Script, ScriptAlloc, Unit, callin, join, race};
 use ae_sdk::{Component, Entity, Run, Spawn, despawn, emit, schedule, system};
 
@@ -391,6 +396,8 @@ pub const RUN_PER_METRE: f32 = 0.6;
 pub const CAP_MS: u32 = 8000;
 /// How long a fallen unit lies before it is removed, milliseconds.
 pub const LIE_MS: u32 = 3000;
+/// A killed unit's crater depth, decimetres a metre of its radius.
+pub const CRATER_DM_PER_M: f32 = 2.0;
 /// Effects, by name in the client's catalogue.
 pub const FLASH: &str = "flash";
 pub const SMOKE: &str = "smoke";
@@ -1139,16 +1146,34 @@ fn apply(run: &Run) {
     }
 }
 
+/// The crater a killed unit leaves: its cell, [`CRATER_DM_PER_M`]
+/// decimetres a metre of its radius below the map's ground there (never
+/// deeper, however often units die on it).
+fn crater(b: Body) -> TerrainEdit {
+    let (x, y) = ((b.x / CELL_SIZE) as i32, (b.y / CELL_SIZE) as i32);
+    let depth = (b.radius * CRATER_DM_PER_M) as i32;
+    TerrainEdit {
+        x0: x,
+        y0: y,
+        x1: x,
+        y1: y,
+        set: terrain::HEIGHT,
+        blocked: 0,
+        height: (start_ground(x, y) - depth).max(0),
+        cost: 0,
+    }
+}
+
 /// A scripted unit hit this tick: an impact (fire and sparks) at its
 /// chest and `HIT`; at 0 health it is killed (`life::kill`: its death
-/// script runs).
+/// script runs) and leaves a [`crater`].
 #[system(
     serial,
     read(Team, Health, Body, Anim, Orientation),
     write(Callins),
     get(Dying),
     reads_events(Damage),
-    emits(Effect),
+    emits(Effect, TerrainEdit),
     without(Dying)
 )]
 fn react(run: &Run) {
@@ -1186,6 +1211,7 @@ fn react(run: &Run) {
         posts[i].post(callin::HIT);
         if health[i].hp == 0 {
             life::kill(ids[i], &mut posts[i], run.tick(), 0);
+            emit(&crater(bodies[i]));
         }
     }
 }

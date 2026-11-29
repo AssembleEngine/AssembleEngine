@@ -456,4 +456,8 @@ pub mod query {
     /// `f32`; height above the unit's ground point) and its rotation from
     /// the unit's frame at rest to the world (4 × `f32`).
     pub const ANIM_BONE_WORLD: &str = "anim:bone_world";
+    /// The map's ground height at a cell as the map starts (content: no
+    /// `TerrainEdit` counts). Input: the cell's x and y (2 × `i32`);
+    /// output: the height in decimetres (`i32`). A cell off the map traps.
+    pub const NAV_GROUND: &str = "nav:ground";
 }
