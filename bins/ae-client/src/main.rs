@@ -98,8 +98,10 @@
 //! (see `bench.rs`; `--bench list` names them).
 //!
 //! `--game skirmish` plays the skirmish game (`games/skirmish`, its content
-//! from `--content`, default `games/skirmish/content`; `--param` overrides
-//! the game parameter) as allyteam 0 against allyteam 1's bot
+//! from `--content`, default `games/skirmish/content`; each side starts with
+//! half of `--units` foxes, factories building more from a minute in;
+//! `--param` overrides the game parameter) as allyteam 0 against allyteam
+//! 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
 //! other): left click selects your units near the clicked ground (white),
 //! right click moves them there, ctrl+right click attack-moves, and with

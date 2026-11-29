@@ -7,12 +7,16 @@
 //!
 //! Game parameter: bits 0..32 the unit count (a quarter more join at tick
 //! [`WAVE`]); bit 32 [`BAD_READ`], bit 33 [`BAD_DROP`]: break the heap rule
-//! (a `Vec` kept across an `await`, then read and forgotten, or dropped).
+//! (a `Vec` kept across an `await`, then read and forgotten, or dropped);
+//! bit 34 [`CHURN`]: at tick [`CHURN_AT`] every unit on an entity index
+//! divisible by 4 is despawned mid-script, so the wave's units can land on
+//! slots that still hold a stale future.
 //!
 //! Systems, in schedule order:
 //! * `start`: the units (tick 0 and [`WAVE`]), each with a `Script` and a
 //!   `Counter`.
 //! * `scripts`: `ae_sdk::script::resume` over the units.
+//! * `churn` ([`CHURN`] only): the despawns of tick [`CHURN_AT`].
 //! * `fade`: sparks (spawned by scripts) despawned [`SPARK_TICKS`] after
 //!   they were made.
 
@@ -32,6 +36,9 @@ pub const WAVE: u64 = 40;
 pub const SPARK_TICKS: u64 = 4;
 pub const BAD_READ: u64 = 1 << 32;
 pub const BAD_DROP: u64 = 1 << 33;
+pub const CHURN: u64 = 1 << 34;
+/// Before [`WAVE`], while every script is still running.
+pub const CHURN_AT: u64 = 20;
 
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
@@ -139,6 +146,19 @@ fn scripts(run: &Run) {
     script::resume(run, unit);
 }
 
+#[system(read(Counter))]
+fn churn(run: &Run) {
+    if run.param() & CHURN == 0 || run.tick() != CHURN_AT {
+        return;
+    }
+    let ids = run.entities();
+    for i in run.rows() {
+        if ids[i].index().is_multiple_of(4) {
+            ae_sdk::despawn(ids[i]);
+        }
+    }
+}
+
 #[system(read(Spark))]
 fn fade(run: &Run) {
     let (sparks, ids) = (run.read::<Spark>(), run.entities());
@@ -149,4 +169,4 @@ fn fade(run: &Run) {
     }
 }
 
-schedule!(start, scripts, fade);
+schedule!(start, scripts, churn, fade);

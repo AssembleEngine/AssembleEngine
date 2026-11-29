@@ -3,12 +3,13 @@
 //! crossing`, the land crossing map exported with `ae-tool map-export`) in
 //! one zip, as `ae-tool pack --module skirmish --with maps/crossing` makes.
 //! * Played from that file alone (no `--game`, `--nav`, library or game
-//!   parameter: the bases are the map's start points), a whole bot match
-//!   (6,500 ticks; it is decided at 6,457) ends in the same state as the
-//!   same match from the game's source, its content directory and the
-//!   generated land map: every digest part is equal but the event store's
-//!   (which also holds the map's start points). Its total digest is pinned:
-//!   the bot-vs-bot golden of the archive-defined game.
+//!   parameter: the bases are the map's start points), 6,500 ticks of the
+//!   game (no commands: `ae-headless` runs its bots only when it records
+//!   or connects) end in the same state as the same run from the game's
+//!   source, its content directory and the generated land map: every
+//!   digest part is equal but the event store's (which also holds the
+//!   map's start points). Its total digest is pinned: the golden of the
+//!   archive-defined game.
 //! * As two packages (game, map) in a library: a recording names them, and
 //!   a replay finds them by name and verifies, and refuses without one.
 //! * The committed map package is what `map-export` makes of the generated
@@ -67,7 +68,7 @@ fn a_skirmish_from_archives_alone() {
     let rec = lib.join("match.aerep");
     let rec = rec.to_str().unwrap();
 
-    // From source the map side and starting tanks come in the parameter;
+    // From source the map side and starting foxes come in the parameter;
     // from the archive, the map's start points and the game's defaults.
     let param_hi = (2048u64 >> 8 | 6 << 8).to_string();
     let common = [
@@ -113,8 +114,8 @@ fn a_skirmish_from_archives_alone() {
         .and_then(|r| r.split_whitespace().next())
         .unwrap();
     assert_eq!(
-        total, "d820df2f1094500b919f02ce4745c908",
-        "the archive's golden bot match:\n{from_archive}"
+        total, "b61eea7123f67a29bb530677854cff76",
+        "the archive's golden run:\n{from_archive}"
     );
 
     // Two packages in a library: recorded, replayed by name.

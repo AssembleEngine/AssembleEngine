@@ -3,10 +3,12 @@
 //! The bases are the map's first two start points (`MapStart`, from a map
 //! package). Game parameter: bits 0..24 = 0 (the map spawns no units of
 //! its own); bits 24..40 = the map's side in metres, used only on a map
-//! without start points (bases then sit 15% in from opposite corners);
-//! bits 40..48 = units each allyteam starts with (0: [`START_UNITS`]);
-//! bits 48..56 = extra units allyteam 0 starts with (a handicap). A map
-//! package with start points needs no parameter at all.
+//! without start points (bases then sit 15% in from opposite corners, or
+//! further in where the starting units would not fit);
+//! bits 40..56 = units each allyteam starts with (0: [`START_UNITS`]);
+//! bits 56..64 = allyteam 1's starting units instead, when not 0. A map
+//! package with start points needs no parameter at all. The client starts
+//! 5,000 a side (its `--units`, 10,000 by default).
 //!
 //! The units are three kinds of fox (`content/defs/units.json`), each on
 //! its own movement class and drawn at its own size (the model is fitted
@@ -20,19 +22,21 @@
 //! Systems, in schedule order:
 //! * `map_starts` (host, tick 0): the map's start points.
 //! * `start` (tick 0): each allyteam's `factory` at its base and its
-//!   starting units ([`ROSTER`]) in a ring around it, as `SpawnRequest`s,
-//!   and the `Match` entity (with the bases); the engine's catalogue
-//!   service spawns the defs (`content/defs/`).
+//!   starting units ([`ROSTER`]) in a disc around it ([`place`]), as
+//!   `SpawnRequest`s, and the `Match` entity (with the bases); the
+//!   engine's catalogue service spawns the defs (`content/defs/`). The
+//!   starting units hold their places until ordered.
 //! * `publish_bases`: the bases as `Base` events, every tick.
-//! * `produce`: a factory earns `income` metal a tick; when it has `cost`
+//! * `produce`: from its `start_tick` (content: 1,800, a minute in), a
+//!   factory earns `income` metal a tick; when it has `cost`
 //!   it starts a unit and spawns it `build_ticks` later beside itself,
 //!   taking its defs in turn (`builds`, `builds_2`, `builds_3`).
 //! * `scan`: every damageable unit that is not dying publishes where it is
 //!   (`Presence`).
 //! * `orders`: players' `UnitCommand`s (move, attack-move, stop; replace
 //!   or append) into each unit's `Queue`, and the queue's head into nav
-//!   orders (nav takes them next tick). A new unit first gathers at its
-//!   allyteam's rally point; an attack-move diverts to enemies within
+//!   orders (nav takes them next tick). A unit from the factory first gathers
+//!   at its allyteam's rally point; an attack-move diverts to enemies within
 //!   acquisition range, then goes on. Nothing moves to attack on its own:
 //!   players and bots (`ae_bot`) send the attacks.
 //! * `face`: a fox turns toward where it moves, or, standing, toward its
@@ -125,9 +129,9 @@ ae_sdk::movement_classes![
 ae_sdk::use_catalog!();
 
 /// Script slots: entity indices below this. A slot is one unit's script
-/// and death (176 bytes: 2.75 MiB in all). A long bot match stays under
-/// index 1000.
-pub const SLOTS: u32 = 1 << 14;
+/// and death (176 bytes: 5.5 MiB in all). A long bot match stays under
+/// index 1000; one that starts with 10,000 foxes, under 11,000.
+pub const SLOTS: u32 = 1 << 15;
 ae_sdk::script_slots!(SLOTS, with_death(unit, death));
 
 #[global_allocator]
@@ -214,6 +218,11 @@ pub struct Factory {
     /// Which of its defs it builds next (0, 1, 2).
     #[field(view = "owner")]
     pub next: u32,
+    /// The tick it starts earning metal (the match opens with its
+    /// starting units alone).
+    #[field(view = "owner")]
+    pub start_tick: u32,
+    pub reserved: u32,
 }
 
 /// A unit's command queue: up to [`QUEUE`] commands (`kind`, `x`, `y`;
@@ -283,6 +292,9 @@ pub struct UnitCommand {
 pub const ACQUIRE: f32 = 1.5;
 /// How far in front of its base (toward the enemy) a new unit gathers, metres.
 pub const RALLY: f32 = 220.0;
+/// Units that first show up before this tick are the starting units: they
+/// stay where `start` put them rather than rally.
+pub const START_TICKS: u64 = 30;
 
 /// The match: the winning allyteam (`NO_WINNER` until decided) and when,
 /// and where each allyteam's base is (every player knows).
@@ -364,6 +376,11 @@ pub const LOST: u32 = callin::GAME;
 pub const AIM_EVERY: u64 = 10;
 /// How fast a unit turns its body, radians a second.
 pub const TURN_RATE: f32 = core::f32::consts::PI;
+/// How close the head must point along an aim request for the script to
+/// answer it: the cosine of 2°.
+pub const AIM_COS: f32 = 0.999_391_2;
+/// A body turn in one tick past this (radians, 1°) asks the aim again.
+pub const RESOLVE_TURN: f32 = core::f32::consts::PI / 180.0;
 /// Speeds (metres a second) at which a standing unit starts running, and
 /// a running one stops.
 pub const RUN_FROM: f32 = 1.0;
@@ -394,13 +411,45 @@ const DT: f32 = 1.0 / 30.0;
 /// The bases: the map's first two start points; on a map without them
 /// (the generated maps), 15% in from opposite corners of a map whose side
 /// in metres is in the parameter.
-fn bases(run: &Run, starts: &[MapStart]) -> [(f32, f32); ALLIES as usize] {
+/// Where the parameter does not say otherwise, the bases move in from the
+/// corners until a disc of `reach` metres around each fits on the map.
+fn bases(run: &Run, starts: &[MapStart], reach: [f32; ALLIES as usize]) -> [(f32, f32); ALLIES as usize] {
     let at = |i: u32| starts.iter().find(|s| s.index == i).map(|s| (s.x, s.y));
     if let (Some(a), Some(b)) = (at(0), at(1)) {
         return [a, b];
     }
     let e = ((run.param() >> 24) & 0xFFFF) as f32;
-    [(e * 0.15, e * 0.15), (e * 0.85, e * 0.85)]
+    let fit = |c: f32, r: f32| c.max(r).min(e - r).max(e * 0.15).min(e * 0.85);
+    [
+        (fit(e * 0.15, reach[0]), fit(e * 0.15, reach[0])),
+        (fit(e * 0.85, reach[1]), fit(e * 0.85, reach[1])),
+    ]
+}
+
+/// Starting units' spacing: each has about this many square metres.
+pub const PLACE_AREA: f32 = 144.0;
+/// The clear ring around the factory, metres.
+pub const PLACE_HOLE: f32 = 40.0;
+
+/// Starting unit `i`'s offset from its base: a sunflower disc (golden-angle
+/// turns, radius growing with the square root of the count), each unit
+/// about [`PLACE_AREA`] square metres, leaving the factory [`PLACE_HOLE`]
+/// metres clear.
+pub fn place(i: u64) -> (f32, f32) {
+    const GOLDEN: f32 = 2.399_963;
+    let c = libm::sqrtf(PLACE_AREA / core::f32::consts::PI);
+    let skip = (PLACE_HOLE / c) * (PLACE_HOLE / c);
+    let r = c * libm::sqrtf(i as f32 + skip);
+    let turns = i as f32 * GOLDEN / core::f32::consts::TAU;
+    let a = (turns - libm::floorf(turns)) * core::f32::consts::TAU;
+    let (cos, sin) = cos_sin(a);
+    (r * cos, r * sin)
+}
+
+/// How far [`place`] reaches for `units` units, with a margin.
+fn reach(units: u64) -> f32 {
+    let (x, y) = place(units.saturating_sub(1));
+    libm::sqrtf(x * x + y * y) + 30.0
 }
 
 fn spawn(def: &str, ally: u32, x: f32, y: f32) {
@@ -418,7 +467,18 @@ fn start(run: &Run) {
     if run.tick() != 0 {
         return;
     }
-    let at = bases(run, run.events::<MapStart>());
+    let units = match (run.param() >> 40) & 0xFFFF {
+        0 => START_UNITS,
+        n => n,
+    };
+    let count = [
+        units,
+        match run.param() >> 56 {
+            0 => units,
+            n => n,
+        },
+    ];
+    let at = bases(run, run.events::<MapStart>(), count.map(reach));
     Spawn::new()
         .with(&Match {
             winner: NO_WINNER,
@@ -428,18 +488,12 @@ fn start(run: &Run) {
             base_y: at.map(|b| b.1),
         })
         .submit();
-    let units = match (run.param() >> 40) & 0xFF {
-        0 => START_UNITS,
-        n => n,
-    };
     for ally in 0..ALLIES {
-        let units = units + if ally == 0 { (run.param() >> 48) & 0xFF } else { 0 };
         let (bx, by) = at[ally as usize];
         spawn("factory", ally, bx, by);
-        for i in 0..units {
-            let a = i as f32 / units.max(1) as f32 * core::f32::consts::TAU;
-            let (c, s) = cos_sin(a);
-            spawn(ROSTER[i as usize % ROSTER.len()], ally, bx + 90.0 * c, by + 90.0 * s);
+        for i in 0..count[ally as usize] {
+            let (dx, dy) = place(i);
+            spawn(ROSTER[i as usize % ROSTER.len()], ally, bx + dx, by + dy);
         }
     }
 }
@@ -465,6 +519,9 @@ fn produce(run: &Run) {
     let (teams, bodies, factories) = (run.read::<Team>(), run.read::<Body>(), run.write::<Factory>());
     for i in run.rows() {
         let f = &mut factories[i];
+        if run.tick() < f.start_tick as u64 {
+            continue;
+        }
         f.metal = f.metal.saturating_add(f.income);
         if f.progress == 0 {
             if f.metal >= f.cost {
@@ -601,9 +658,14 @@ fn orders(run: &Run) {
     let seen = run.events::<Presence>();
     let bases = run.events::<Base>();
     let mut groups = Groups { tick };
+    // Built when the first attack-move looks.
+    let mut near: Option<Near> = None;
     for i in run.rows() {
         let (q, e, ally, b) = (&mut queues[i], ids[i], teams[i].ally, bodies[i]);
-        if q.state == state::NEW
+        if q.state == state::NEW && tick < START_TICKS {
+            // A starting unit: it holds its place.
+            q.state = state::IDLE;
+        } else if q.state == state::NEW
             && let Some((x, y)) = rally_point(bases, ally)
         {
             push(q, command::MOVE, x, y);
@@ -645,17 +707,9 @@ fn orders(run: &Run) {
         if kind == command::ATTACK && (e.0 + tick).is_multiple_of(8) {
             let w = weapons[i];
             let reach = w.range * ACQUIRE;
-            let mut best: Option<(f32, Presence)> = None;
-            for p in seen {
-                if p.ally == ally {
-                    continue;
-                }
-                let (dx, dy) = (p.x - b.x, p.y - b.y);
-                let d2 = dx * dx + dy * dy;
-                if d2 <= reach * reach && best.is_none_or(|(bd, _)| d2 < bd) {
-                    best = Some((d2, *p));
-                }
-            }
+            let best = near
+                .get_or_insert_with(|| Near::new(seen))
+                .nearest_enemy(ally, b.x, b.y, reach);
             match best {
                 Some((d2, p)) if d2 <= (w.range * 0.9) * (w.range * 0.9) => {
                     if q.state != state::HOLD {
@@ -683,6 +737,71 @@ fn orders(run: &Run) {
             (q.state, q.target, q.since, q.ox, q.oy) = (state::HEADING, Entity(0), tick, hx, hy);
             emit(&MoveOrder::move_to(e, hx, hy, groups.of(hx, hy)));
         }
+    }
+}
+
+/// Side of [`Near`]'s cells, metres.
+const NEAR_CELL: f32 = 64.0;
+
+/// This tick's `Presence`s by allyteam and [`NEAR_CELL`] cell, for the
+/// nearest-enemy searches: the same answer as checking every one in event
+/// order (the nearest; of equals, the first seen), at a cost that follows
+/// how many are near rather than how many there are.
+struct Near<'a> {
+    seen: &'a [Presence],
+    /// ([`Near::key`], index into `seen`), ascending: a row of cells is
+    /// one run.
+    cells: Vec<(u64, u32)>,
+}
+
+impl<'a> Near<'a> {
+    fn new(seen: &'a [Presence]) -> Self {
+        let mut cells: Vec<(u64, u32)> = seen
+            .iter()
+            .enumerate()
+            .map(|(k, p)| (Self::key(p.ally, Self::cell(p.x), Self::cell(p.y)), k as u32))
+            .collect();
+        cells.sort_unstable();
+        Near { seen, cells }
+    }
+
+    fn cell(v: f32) -> u32 {
+        // Offset so that the order of cells is the order of coordinates
+        // (20 bits: ±33,000 km).
+        ((libm::floorf(v / NEAR_CELL) as i32).wrapping_add(1 << 19) as u32) & 0xF_FFFF
+    }
+
+    fn key(ally: u32, cx: u32, cy: u32) -> u64 {
+        (ally as u64) << 40 | (cy as u64) << 20 | cx as u64
+    }
+
+    /// The nearest `Presence` of another allyteam than `me` within `r` of
+    /// `(x, y)`, with its squared distance.
+    fn nearest_enemy(&self, me: u32, x: f32, y: f32, r: f32) -> Option<(f32, Presence)> {
+        // Padded: a point the distance test takes is always in a cell
+        // searched, whatever the rounding.
+        let pad = r * 1.001 + 0.01;
+        let (x0, x1) = (Self::cell(x - pad), Self::cell(x + pad));
+        let (y0, y1) = (Self::cell(y - pad), Self::cell(y + pad));
+        let mut best: Option<(f32, u32)> = None;
+        for ally in (0..ALLIES).filter(|&a| a != me) {
+            for cy in y0..=y1 {
+                let (lo, hi) = (Self::key(ally, x0, cy), Self::key(ally, x1, cy));
+                let from = self.cells.partition_point(|c| c.0 < lo);
+                for &(k, j) in &self.cells[from..] {
+                    if k > hi {
+                        break;
+                    }
+                    let p = &self.seen[j as usize];
+                    let (dx, dy) = (p.x - x, p.y - y);
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= r * r && best.is_none_or(|(bd, bj)| d2 < bd || (d2 == bd && j < bj)) {
+                        best = Some((d2, j));
+                    }
+                }
+            }
+        }
+        best.map(|(d2, j)| (d2, self.seen[j as usize]))
     }
 }
 
@@ -753,25 +872,28 @@ fn wrap(a: f32) -> f32 {
 }
 
 /// `o` turned about up toward ground direction `(dx, dy)`, by at most
-/// `step` radians.
-fn turn_toward(o: Orientation, dx: f32, dy: f32, step: f32) -> Orientation {
+/// `step` radians, and how far it turned.
+fn turn_toward(o: Orientation, dx: f32, dy: f32, step: f32) -> (Orientation, f32) {
     if dx == 0.0 && dy == 0.0 {
-        return o;
+        return (o, 0.0);
     }
     let f = o.to_world([1.0, 0.0, 0.0]);
     let heading = libm::atan2f(f[2], f[0]);
     let d = wrap(libm::atan2f(dy, dx) - heading);
     if d.abs() < 1e-4 {
-        return o;
+        return (o, 0.0);
     }
-    let h = heading + d.clamp(-step, step);
-    Orientation::along(libm::cosf(h), libm::sinf(h))
+    let turn = d.clamp(-step, step);
+    let h = heading + turn;
+    (Orientation::along(libm::cosf(h), libm::sinf(h)), turn.abs())
 }
 
 /// Facing and gait: a moving unit turns toward its velocity, a standing
 /// one toward its target; it runs while it moves and idles while it
-/// stands. A new clip takes back the bones the script turned (`play`), so
-/// a unit that has a target is asked to aim again.
+/// stands. A new clip takes back the bones the script turned (`play`), and
+/// a body turning faster than [`RESOLVE_TURN`] carries the aim chain off
+/// its solve, so then a unit that has a target is asked to aim again: it
+/// answers (and fires) once its body has settled.
 #[system(read(Body, Aim), write(Orientation, Anim, Weapons, Callins), without(Dying))]
 fn face(run: &Run) {
     let (bodies, aims, orientations, anims, weapons, posts) = (
@@ -790,25 +912,31 @@ fn face(run: &Run) {
             *o = Orientation::IDENTITY;
         }
         let speed2 = b.vx * b.vx + b.vy * b.vy;
+        let mut turned = 0.0;
         if speed2 > STAND_BELOW * STAND_BELOW {
-            *o = turn_toward(*o, b.vx, b.vy, TURN_RATE * DT);
+            (*o, turned) = turn_toward(*o, b.vx, b.vy, TURN_RATE * DT);
         } else if aim.target != Entity(0) {
-            *o = turn_toward(*o, aim.x - b.x, aim.y - b.y, TURN_RATE * DT);
+            (*o, turned) = turn_toward(*o, aim.x - b.x, aim.y - b.y, TURN_RATE * DT);
         }
         let a = &mut anims[i];
         let Some(n) = cache.of(a.model) else { continue };
         let running = a.playing(0) == n.run;
         let clip = if !running && speed2 > RUN_FROM * RUN_FROM {
-            n.run
+            Some(n.run)
         } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || a.playing(0) == 0 {
-            n.survey
+            Some(n.survey)
         } else {
-            continue;
+            None
         };
-        if clip == n.run {
-            a.play(0, n.run).per_metre(RUN_PER_METRE / b.radius).blend_in(200);
-        } else {
-            a.play(0, n.survey).blend_in(300);
+        match clip {
+            Some(c) if c == n.run => {
+                a.play(0, n.run).per_metre(RUN_PER_METRE / b.radius).blend_in(200);
+            }
+            Some(_) => {
+                a.play(0, n.survey).blend_in(300);
+            }
+            None if turned <= RESOLVE_TURN => continue,
+            None => {}
         }
         if aim.target != Entity(0) {
             let w = &mut weapons[i];
@@ -843,23 +971,13 @@ fn acquire(run: &Run) {
         run.write::<Callins>(),
         run.entities(),
     );
-    let seen = run.events::<Presence>();
+    let near = Near::new(run.events::<Presence>());
     let tick = run.tick();
     let mut cache = NameCache(None);
     for i in run.rows() {
         let (me, b, r) = (teams[i].ally, bodies[i], weapon[i].range);
         // The nearest enemy in range; ties keep the first seen.
-        let mut best: Option<(f32, Presence)> = None;
-        for p in seen {
-            if p.ally == me {
-                continue;
-            }
-            let (dx, dy) = (p.x - b.x, p.y - b.y);
-            let d2 = dx * dx + dy * dy;
-            if d2 <= r * r && best.is_none_or(|(bd, _)| d2 < bd) {
-                best = Some((d2, *p));
-            }
-        }
+        let best = near.nearest_enemy(me, b.x, b.y, r);
         let aim = &mut aims[i];
         let Some((_, p)) = best else {
             if aim.target != Entity(0) {
@@ -1240,8 +1358,17 @@ async fn aim(u: Unit, n: Names) -> u32 {
                 }
             }
         }
-        // Answer the newest request: the head points along it to within
-        // the tick's target motion.
+        // The idle clip and the body carry the chain while it turns:
+        // answer the newest request once the head points along it, else go
+        // round the chain again.
+        let (a, w) = (u.get::<Anim>(), u.get::<Weapons>());
+        let f = a
+            .bone_world(n.head, &u.get::<Body>(), &u.get::<Orientation>())
+            .dir(Axis::FORWARD);
+        let d = w.dir(0);
+        if f[0] * d[0] + f[1] * d[1] + f[2] * d[2] < AIM_COS {
+            continue;
+        }
         u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));
     }
     other

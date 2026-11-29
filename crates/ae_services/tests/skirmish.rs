@@ -10,13 +10,19 @@
 //! * They are views' `Own` rows for their allyteam (the gap M4 left for
 //!   game-spawned units is closed); the other base is far out of sight.
 //! * The world is the same at 1 and 2 workers.
-//! * Two bots play a whole match (`ae_bot::SkirmishBot`): units gather at
-//!   their rally points, the bots attack-move waves at the enemy base, and
-//!   the match ends with a winner at a pinned tick and digest (the golden),
-//!   the same at 1, 2 and 4 workers over small row ranges. On the way the foxes run and idle, every
-//!   shot leaves a muzzle flash at the shooter's head, a fox at 0 health
-//!   is killed into its death script (`Dying`, never shooting again) and
-//!   removed when the script ends.
+//! * Two bots play a whole match (`ae_bot::SkirmishBot`): the starting
+//!   foxes hold their places, the factories start a minute in and their
+//!   foxes gather at the rally points, the bots attack-move waves at the
+//!   enemy base, and the match ends with a winner at a pinned tick and
+//!   digest (the golden), the same at 1, 2 and 4 workers over small row
+//!   ranges. On the way the foxes run and idle, every shot leaves a muzzle
+//!   flash at the shooter's head, a fox at 0 health is killed into its
+//!   death script (`Dying`, never shooting again) and removed when the
+//!   script ends.
+//! * Ten thousand foxes stand in their disc while a few enemies circle it:
+//!   answered aims point where they were asked, fallen foxes lie for the
+//!   death script's sleep in ticks, the entity indices stay inside the
+//!   script slots, the same at 4 and 1 workers.
 //!
 //! One runtime at a time: the column arena is process-wide.
 
@@ -245,7 +251,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         // Units seen dying, and whether they are gone since.
         let mut dying: BTreeMap<u64, bool> = BTreeMap::new();
         let (flash, smoke, fire) = (name_id("flash"), name_id("smoke"), name_id("fire"));
-        for _ in 0..12000 {
+        for _ in 0..20000 {
             let mut bundle = TickBundle::new(world.tick);
             for b in &bots {
                 b.commands(&rt, &world, &mut bundle.commands)?;
@@ -334,7 +340,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (1, 8404, 0x2ce7_3add_3292_8988_ea54_eaaf_24dc_3784),
+        (winner, at, d) == (0, 11111, 0xdf96_60db_e857_32a6_5580_64e6_05fe_7a42),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -345,8 +351,8 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     Ok(())
 }
 
-/// `UnitCommand`s into a fox's `Queue`: a move replaces the rally order,
-/// appended commands queue behind it, the head is popped on arrival, and a
+/// `UnitCommand`s into a fox's `Queue`: a starting fox holds its place
+/// until a move, appended commands queue behind it, the head is popped on arrival, and a
 /// stop clears the queue.
 #[test]
 fn unit_commands_queue_and_advance() -> Result<()> {
@@ -377,8 +383,8 @@ fn unit_commands_queue_and_advance() -> Result<()> {
     let fox = rt.rows(&world, "Queue")?[0].0;
     let (len, state, _) = queue(&rt, &world, fox)?;
     ensure!(
-        len == 1 && state == 2,
-        "a new fox heads for its rally point: len {len}, state {state}"
+        len == 0 && state == 1,
+        "a starting fox holds its place: len {len}, state {state}"
     );
     let command = |kind: u32, append: bool, x: f32, y: f32| ae_bot::unit_command(0, stream, fox, kind, append, x, y);
     let (bx, by) = ae_bot::bases(&rt, &world)?.unwrap()[0];
@@ -433,5 +439,211 @@ fn the_content_fox_is_the_converted_khronos_fox() -> Result<()> {
         std::fs::read(content.join("fox.rig.json"))? == std::fs::read(source.with_extension("rig.json"))?,
         "the content's fox.rig.json differs from Fox.rig.json"
     );
+    Ok(())
+}
+
+/// Allyteam 0's foxes of the many-fox match, and allyteam 1's few that
+/// circle them.
+const MANY: u64 = 10_000;
+const CIRCLING: u64 = 120;
+/// The many-fox match's map side for the bases (inside the 2,048 m map,
+/// so the circling foxes start near the disc).
+const MANY_SIDE: u64 = 1600;
+const MANY_TICKS: u64 = 600;
+/// `games/skirmish`'s `LIE_MS` at 30 Hz: a fallen fox's smoke goes up as
+/// it starts to lie, and it is removed `ceil(3000 × 30 / 1000)` ticks later.
+const LIE_TICKS: u64 = 90;
+/// How far an answered aim's head may point off the asked direction: the
+/// script answers within 2° (`AIM_COS`), and the clips advance after it in
+/// the same tick (measured: 4.1° at worst, 0.4° on average).
+const ANSWERED_AIM_BOUND: f32 = 5.0;
+
+/// What the many-fox match showed.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Many {
+    digest: u128,
+    answered: u64,
+    /// Largest and mean error of an answered aim, degrees.
+    worst: f32,
+    mean: f32,
+    flashes: u64,
+    killed: u64,
+    /// Fallen foxes removed, and of those, removed exactly `LIE_TICKS`
+    /// after their smoke.
+    removed: u64,
+    lay_right: u64,
+    /// The highest entity index (the script slots).
+    top_index: u32,
+}
+
+/// How far the head points from `dir`, degrees.
+fn head_off(
+    rig: &ae_model::anim::Rig,
+    head: u16,
+    a: &Anim,
+    b: &ae_sdk::nav::Body,
+    o: &ae_sdk::aim::Orientation,
+    dir: [f32; 3],
+) -> f32 {
+    use ae_services::anim::{channels, place};
+    let (p, q) = rig.bone_frame(&channels(a), head);
+    let (_, rot) = place(o.rot, [b.x, b.y, b.radius / rig.footprint()], p, q);
+    let f = ae_model::anim::qrot(rot, [1.0, 0.0, 0.0]);
+    let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+    ((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / n)
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+}
+
+/// Ten thousand foxes standing in their disc while a few enemies circle
+/// it on move orders (`UnitCommand` every 45 ticks to a point 30° on
+/// around the disc, 100 m out): the foxes in range take them as targets,
+/// aim and fire, the circling ones fire back and die. Checked:
+/// * every answered aim's head points along the asked direction, within
+///   the measured bound, from the rig, channels and orientation in the
+///   world (computed here, not by the game);
+/// * every fallen fox lies `LIE_TICKS` from its smoke to its removal (the
+///   death script's `sleep(LIE_MS)` in ticks);
+/// * the entity indices stay below the game's script slots;
+/// * the world, the aims and the deaths are the same at 4 and 1 workers.
+#[test]
+fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
+    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let game = Game::new()?;
+    let rig = game.anim.rig(name_id("fox")).expect("the fox rig").clone();
+    let head = rig.bone("b_Head_05").unwrap();
+    let param = MANY_SIDE << 24 | MANY << 40 | CIRCLING << 56;
+    let smoke = name_id("smoke");
+    let flash = name_id("flash");
+    let run = |workers: usize| -> Result<Many> {
+        let cfg = RuntimeConfig {
+            max_workers: 4,
+            ..RuntimeConfig::default()
+        };
+        let feed = Arc::new(FxFeed::default());
+        let mut rt = game.runtime(cfg, Some(feed.clone()))?;
+        let stream = rt
+            .schema
+            .components
+            .iter()
+            .find(|c| c.name == "UnitCommand")
+            .unwrap()
+            .id;
+        let mut world = rt.world_for(param, workers)?;
+        let mut out = Many::default();
+        let mut aimed: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut smoked: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut errors = 0.0f64;
+        for _ in 0..MANY_TICKS {
+            let mut bundle = TickBundle::new(world.tick);
+            if world.tick.is_multiple_of(45)
+                && let Some(bases) = ae_bot::bases(&rt, &world)?
+            {
+                let (cx, cy) = bases[0];
+                let queues: BTreeSet<u64> = rt.rows(&world, "Queue")?.into_iter().map(|r| r.0).collect();
+                let teams: BTreeMap<u64, u32> = rt
+                    .rows(&world, "Team")?
+                    .into_iter()
+                    .map(|(e, b)| (e, decode(&b)))
+                    .collect();
+                for (e, b) in rt.rows(&world, "Body")? {
+                    if teams.get(&e) != Some(&1) || !queues.contains(&e) {
+                        continue;
+                    }
+                    let body: ae_sdk::nav::Body = decode(&b);
+                    let a = (body.y - cy).atan2(body.x - cx) + 30f32.to_radians();
+                    // 100 m outside the disc's edge.
+                    let r = 678.0 + 100.0;
+                    bundle.commands.push(ae_bot::unit_command(
+                        1,
+                        stream,
+                        e,
+                        ae_bot::MOVE,
+                        false,
+                        cx + r * a.cos(),
+                        cy + r * a.sin(),
+                    ));
+                }
+            }
+            rt.tick_with(&mut world, workers, &bundle)?;
+            let tick = world.tick;
+            for f in feed.take() {
+                if f.effect == smoke {
+                    smoked.insert(f.entity.0, tick);
+                } else if f.effect == flash {
+                    out.flashes += 1;
+                }
+            }
+            let weapons: Vec<(u64, ae_sdk::aim::Weapons)> = rt
+                .rows(&world, "Weapons")?
+                .into_iter()
+                .map(|(e, b)| (e, decode(&b)))
+                .collect();
+            let answered: Vec<(u64, ae_sdk::aim::Weapons)> = weapons
+                .into_iter()
+                .filter(|(e, w)| w.is_aimed(0) && aimed.insert(*e, w.aimed[0]) != Some(w.aimed[0]))
+                .collect();
+            if !answered.is_empty() {
+                let of =
+                    |name: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(&world, name)?.into_iter().collect()) };
+                let (anims, bodies, orientations) = (of("Anim")?, of("Body")?, of("Orientation")?);
+                for (e, w) in &answered {
+                    let err = head_off(
+                        &rig,
+                        head,
+                        &decode(&anims[e]),
+                        &decode(&bodies[e]),
+                        &decode(&orientations[e]),
+                        w.dir(0),
+                    );
+                    out.answered += 1;
+                    out.worst = out.worst.max(err);
+                    errors += err as f64;
+                }
+            }
+            let dying: BTreeSet<u64> = rt.rows(&world, "Dying")?.into_iter().map(|r| r.0).collect();
+            let alive: BTreeSet<u64> = rt.rows(&world, "Body")?.into_iter().map(|r| r.0).collect();
+            smoked.retain(|e, at| {
+                if alive.contains(e) {
+                    return true;
+                }
+                out.removed += 1;
+                out.lay_right += (tick - *at == LIE_TICKS) as u64;
+                false
+            });
+            out.killed = out.killed.max(dying.len() as u64 + out.removed);
+            if let Some(&e) = alive.last() {
+                out.top_index = out
+                    .top_index
+                    .max(alive.iter().map(|&e| e as u32).max().unwrap_or(e as u32));
+            }
+        }
+        out.mean = (errors / out.answered.max(1) as f64) as f32;
+        out.digest = rt.digest(&world)?.total;
+        Ok(out)
+    };
+    let four = run(4)?;
+    println!("{MANY} foxes, {CIRCLING} circling: {four:?}");
+    ensure!(
+        four.answered > 1000 && four.flashes > 500,
+        "the foxes aimed and fired at the circling ones: {four:?}"
+    );
+    ensure!(
+        four.worst < ANSWERED_AIM_BOUND,
+        "an answered aim points {:.2}° off the asked direction (bound {ANSWERED_AIM_BOUND}°)",
+        four.worst
+    );
+    ensure!(
+        four.removed > 20 && four.lay_right == four.removed,
+        "fallen foxes lie {LIE_TICKS} ticks after their smoke: {four:?}"
+    );
+    ensure!(
+        four.top_index < 1 << 15,
+        "entity index {} past the script slots",
+        four.top_index
+    );
+    let one = run(1)?;
+    ensure!(one == four, "1 worker differs from 4:\n{one:?}\n{four:?}");
     Ok(())
 }

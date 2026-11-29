@@ -106,7 +106,9 @@ fn record_replay_and_bisect() {
     let content = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
     let sk = dir.join("skirmish.aerep");
     let sk = sk.to_str().unwrap();
-    let param_hi = (2048u64 >> 8 | 6 << 8).to_string();
+    // 16 starting foxes a side: both bots' first waves go before the
+    // factories start (a minute in).
+    let param_hi = (2048u64 >> 8 | 16 << 8).to_string();
     let world = [
         "--game",
         "skirmish",
@@ -144,7 +146,7 @@ fn record_replay_and_bisect() {
         .and_then(|l| l.rsplit(' ').next())
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
-    assert!(ok && commands >= 8 + 16, "{out}");
+    assert!(ok && commands >= 16 + 16, "{out}");
     let (ok, out) = headless(&[
         "--game",
         "skirmish",

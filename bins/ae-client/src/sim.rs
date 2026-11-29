@@ -261,10 +261,11 @@ impl SimOptions {
     }
 
     /// The game parameter: `--param`, or the game's default (crossing:
-    /// unit count and quake tick; skirmish: the map side and 8 tanks each).
+    /// unit count and quake tick; skirmish: the map side and half of
+    /// `--units` foxes a side, at most 65,535).
     pub fn param(&self) -> u64 {
         self.param.unwrap_or(if self.skirmish() {
-            (self.map_cells as u64 * 8) << 24 | 8 << 40
+            (self.map_cells as u64 * 8) << 24 | (self.units as u64 / 2).min(0xFFFF) << 40
         } else {
             self.units as u64 | (self.quake as u64) << 24
         })

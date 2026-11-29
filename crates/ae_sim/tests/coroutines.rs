@@ -11,6 +11,10 @@
 //! * every script ran all its rounds and finished; no heap block came back
 //!   wrong.
 //!
+//! Then units despawned mid-script (`CHURN`) and the wave's new units on
+//! their entity indices: each new script starts clean in a slot that held
+//! a stale future and runs to its end, the same at any worker count.
+//!
 //! Then the heap rule, broken on purpose: a `Vec` kept across an `await`
 //! reads back as poison (`script-checks`), and dropping it traps.
 //!
@@ -27,6 +31,7 @@ const TICKS: u64 = 200;
 const SNAPSHOTS: [u64; 2] = [30, 80];
 const BAD_READ: u64 = 1 << 32;
 const BAD_DROP: u64 = 1 << 33;
+const CHURN: u64 = 1 << 34;
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
@@ -44,6 +49,10 @@ struct Outcome {
     bad: u64,
     /// Bytes of a future (the largest).
     size: u32,
+    /// Units on a recycled entity index divisible by 4 (a later generation,
+    /// the entity's high half): with `CHURN`, where a unit was despawned
+    /// mid-script.
+    reused: usize,
 }
 
 fn inspect(rt: &Runtime, w: &World) -> Result<Outcome> {
@@ -62,6 +71,10 @@ fn inspect(rt: &Runtime, w: &World) -> Result<Outcome> {
         size: scripts.iter().map(|(_, b)| u32_at(b, 16)).max().unwrap_or(0),
         rounds: counters.iter().map(|(_, b)| u32_at(b, 40) as u64).sum(),
         bad: counters.iter().map(|(_, b)| u32_at(b, 44) as u64).sum(),
+        reused: scripts
+            .iter()
+            .filter(|(e, _)| (*e as u32).is_multiple_of(4) && (e >> 32) != 0)
+            .count(),
     })
 }
 
@@ -154,6 +167,34 @@ fn coroutines_resume_anywhere_with_the_same_result() -> Result<()> {
                     "{w} workers: polls or rounds differ from {bw} workers"
                 );
             }
+        }
+    }
+
+    // Units despawned mid-script, new ones on their indices: every new
+    // script starts clean in its old slot (the stale future dropped) and
+    // runs to its end, the same at any worker count.
+    let mut churned: Option<(u128, u64, u64)> = None;
+    for &w in &[max, 1] {
+        let r = run(&mut rt, w, UNITS | CHURN, TICKS)?;
+        let reused = r.reused;
+        let gone = (UNITS + UNITS / 4) as usize - r.units;
+        eprintln!(
+            "churn, {w} worker(s): digest {:016x}; {gone} despawned at tick 20, {reused} new units on their indices, {} of {} done",
+            r.digest as u64, r.done, r.units
+        );
+        ensure!(gone > 0 && reused > 0, "{w} workers: the churn reused no slot");
+        ensure!(
+            r.done == r.units && r.bad == 0,
+            "{w} workers: {} of {} scripts finished after the churn",
+            r.done,
+            r.units
+        );
+        match churned {
+            None => churned = Some((r.digest, r.polls, r.rounds)),
+            Some(b) => ensure!(
+                (r.digest, r.polls, r.rounds) == b,
+                "churn: {w} workers differ from {max}"
+            ),
         }
     }
 
