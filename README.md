@@ -170,7 +170,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
-| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are three scripted Foxes (sizes and movement classes) that aim before they fire and die by script | new |
+| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are three scripted Foxes (sizes and movement classes) that aim before they fire and die by script; a match can start with 10,000 of them (the client's default) | new |
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `games/alloc` | Guest heap allocation probe for `tests/guest_alloc.rs` | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |
@@ -326,7 +326,7 @@ cargo run --release -p ae-client -- --tileset desert                     # anoth
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map text --hdr off                  # Parley text on screen and on a tilted plane
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
-cargo run --release -p ae-client -- --game skirmish                     # foxes fighting: they aim, fire, fall and are removed (X: an explosion under the mouse cursor)
+cargo run --release -p ae-client -- --game skirmish                     # 10,000 foxes; factories from a minute in; they aim, fire, fall and are removed (X: an explosion under the mouse cursor)
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
 cargo run --release -p ae-client -- --quake 60                           # the crossing game's quake at tick 60: rock, then raised ground, on screen
 cargo run --release -p ae-client -- --probe-display                      # the display's HDR state and the surface's colour spaces, then exit

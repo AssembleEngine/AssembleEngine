@@ -6563,8 +6563,12 @@ on its own movement class and drawn at its own size, since the renderer fits the
 | `marsh_fox` | Amphibious | 3.5 m | 260 | 4 | 34, 180 m, 18 ticks |
 
 - The factory builds its three defs in turn (`Factory.builds`, `builds_2`, `builds_3`; the
-  catalogue cannot set arrays). Each allyteam starts with six units of the roster
-  `fox, fox, big_fox, fox, marsh_fox, big_fox`.
+  catalogue cannot set arrays), from its `start_tick` (content: 1,800, a minute in). Each allyteam
+  starts with the parameter's units (bits 40..56, default six; bits 56..64 give allyteam 1 its
+  own count) of the roster `fox, fox, big_fox, fox, marsh_fox, big_fox`, in a sunflower disc
+  around the factory (`place`: about 144 m² a unit, 40 m clear around the factory). On a map
+  without start points the bases move in from 15% until the discs fit. Starting units hold their
+  places until ordered; only the factory's units go to the rally point.
 - The model is content: `content/models/fox.aemodel` and `fox.rig.json`, the Khronos Fox converted
   by `ae-tool model convert`. `the_content_fox_is_the_converted_khronos_fox` fails when a format or
   converter change makes it stale. `ae-client --game skirmish` draws it for looks 1 to 3 (own and
@@ -6574,14 +6578,18 @@ on its own movement class and drawn at its own size, since the renderer fits the
 - New systems:
   - `face` turns a unit toward its velocity, or, while it stands, toward its target, at up to π
     rad/s (libm `atan2f`/`cosf`/`sinf`). It plays `Run` by the metre (0.6 s per metre of radius)
-    above 1 m/s and `Survey` below 0.4 m/s. A new clip takes back the bones the script turned, so
-    a unit with a target is asked to aim again.
-  - `acquire` takes the nearest enemy in weapon range as the target. On a new target, and every
+    above 1 m/s and `Survey` below 0.4 m/s. A new clip takes back the bones the script turned, and
+    a body turn of more than 1° in a tick carries the chain off its solve, so then a unit with a
+    target is asked to aim again.
+  - `acquire` takes the nearest enemy in weapon range as the target. It and `orders` search a
+    grid of the tick's `Presence`s (64 m cells by allyteam, rebuilt per call) and give the same
+    answer as the old scan of every one (the nearest; of equals, the first seen). On a new target, and every
     10 ticks, it asks weapon 0 to point from `b_Spine02_03` at the target's chest: the target's own
     `b_Spine02_03` through `bone_world`, or half the radius up for a building. It posts `LOST`
     (`callin::GAME`) when the target goes.
-  - `scripts` (`resume_with_death`, 16384 slots of 176 bytes) runs each unit's script: Duel's aim
-    chain (spine about up, neck, head), a recoil on `FIRED`, a head flinch on `HIT` while not
+  - `scripts` (`resume_with_death`, 32,768 slots of 176 bytes) runs each unit's script: Duel's aim
+    chain (spine about up, neck, head), answered only once the head points within 2° of the
+    request by `bone_world` (else the chain goes round again), a recoil on `FIRED`, a head flinch on `HIT` while not
     aiming, and the bones handed back to the clips on `LOST`. Every wait races the unit's callins,
     so none is dropped mid-turn.
   - The death plays `Survey` once, turns the root 90° about forward, smokes at the spine, lies for
@@ -6600,14 +6608,32 @@ on its own movement class and drawn at its own size, since the renderer fits the
   - `orders` numbered nav groups per call, so two ranges could hand out one group id for different
     points, which nav refuses. The id is now a 62-bit hash of the tick and the point's bits.
 - Goldens, re-pinned on purpose:
-  - The bot match runs over 16-row ranges, `parallel_min_rows` 1, at 4, 1 and 2 workers. Allyteam 1
-    wins at tick 8,404, digest `2ce73add32928988ea54eaaf24dc3784`, the same in dev and release. On
-    the way, 1,425 shots and 1,256 impacts; 194 foxes are killed into their death and 193 removed
-    by the end; none fires while dying.
-  - The archive game's 6,500-tick digest is `d820df2f1094500b919f02ce4745c908`. `ae-headless`
-    runs no bots outside `--record` and `--connect`, so that run is the factories' production, not
-    a decided match.
-  - `replay.rs` records 1,500 ticks of Skirmish (33 commands, both bots' first waves).
+  - The bot match runs over 16-row ranges, `parallel_min_rows` 1, at 4, 1 and 2 workers. Allyteam 0
+    wins at tick 11,111, digest `df9660dbe85732a6558064e605fe7a42`, the same in dev and release.
+    On the way, 1,628 shots and 1,460 impacts; 233 foxes are killed into their death and 230
+    removed by the end; none fires while dying.
+  - The archive game's 6,500-tick digest is `b61eea7123f67a29bb530677854cff76`. `ae-headless`
+    runs no bots outside `--record` and `--connect`, so that run has no commands.
+  - `replay.rs` records 1,500 ticks of Skirmish with 16 foxes a side, so both bots' first waves
+    go before the factories start.
+- Ten thousand foxes (`ten_thousand_foxes_aim_at_circling_enemies`): allyteam 0 starts with 10,000
+  foxes in a disc of 678 m radius, allyteam 1 with 120 that the test moves round the
+  disc 100 m out, a new `UnitCommand` every 45 ticks. In 600 ticks (release, 4 and 1 workers
+  equal):
+  - 2,094 aims answered, measured in the test from the rig, channels and orientation: the head
+    points 0.4° off the asked direction on average, 4.1° at worst (bound 5°). Before the 2° answer
+    check and the turn re-ask, the worst was 30.7°: the idle clip and the turning body carried the
+    chain while it turned.
+  - 689 shots; 110 foxes killed, 100 removed, each exactly 90 ticks after its smoke (`sleep(3000)`
+    at 30 Hz).
+  - The highest entity index is 10,625, inside the 32,768 script slots.
+  - A 4,500-tick headless bot match at 5,000 a side (`--param-hi` `8 | 5000 << 8`) recorded at 2
+    workers verifies at 4 (150 checkpoints).
+- `coroutines.rs` took over the slot-reuse check from `puppet`: with `CHURN`, `games/coro`
+  despawns every unit on an index divisible by 4 at tick 20, mid-script; 468 of the wave's units
+  land on those indices, and every script still finishes, the same at 8 and 1 workers. Skirmish
+  cannot cover it: it removes a fox only after its death script has finished.
+- `ae-client --game skirmish` starts half of `--units` (default 10,000) a side.
 - Not done:
   - A selected fox is drawn as the selection class's dart.
   - Foxes swim through water as on land.
@@ -6615,12 +6641,12 @@ on its own movement class and drawn at its own size, since the renderer fits the
 
 ## TODO (open, not a priority now)
 
-- **One game: Skirmish.** Retire `games/{sandbox,crossing,scripted,puppet,duel,alloc,coro}`
-  (asked 2026-11-29). Skirmish should start with about 10,000 foxes, the client's render workload
-  in place of crossing's, and the fox GPU benches with it. The SDK's script checks (sleep tick
-  math, aim error) should move onto those foxes, with moving enemies spawned around them for the
-  aim. Still to settle: whether the nav-vs-pathsim parity and script slot-reuse checks keep a
-  small fixture guest; whether the 50k-unit headless workload goes.
+- **One game: Skirmish.** Move `games/{crossing,scripted,puppet,duel}` to `archive/` (asked
+  2026-11-29), with the tests, client paths and benches that use only them; `sandbox`, `alloc`
+  and `coro` stay as the sim's test guests. Retarget the client's default (game, map) and the
+  crossing-based tests (`view`, `input`, `capture`, `lockstep`, `replay`) at Skirmish. Drop the
+  nav-vs-pathsim parity test (`crossing.rs`) and the 50k-unit headless command. The fox GPU benches
+  come back on the 10,000-fox Skirmish, re-measured with the user's consent.
 - **Measure the unit placement and overlay changes.** `near-fox` at `m7` against `afe4e62`
   (6.63 ms) and `5fb47ed` (7.65 ms), and the windowed 10k-Fox fps, with the
   user's consent. If the size's per-vertex cost shows, the cull could store
