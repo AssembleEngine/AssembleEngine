@@ -8,7 +8,7 @@
 //! bits 40..56 = units each allyteam starts with (0: [`START_UNITS`]);
 //! bits 56..64 = allyteam 1's starting units instead, when not 0. A map
 //! package with start points needs no parameter at all. The client starts
-//! 5,000 a side (its `--units`, 10,000 by default).
+//! 10,000 a side (its `--units`).
 //!
 //! The units are three kinds of fox (`content/defs/units.json`), each on
 //! its own movement class and drawn at its own size (the model is fitted

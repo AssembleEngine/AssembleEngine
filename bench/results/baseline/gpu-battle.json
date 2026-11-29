@@ -1,38 +1,38 @@
 {
   "suite": "gpu-battle",
-  "commit": "6a254e3-dirty",
+  "commit": "d02aafe-dirty",
   "machine": "rtx3060ti",
   "records": [
     {
       "metric": "gpu_total",
       "kind": "time",
-      "value": 1331679.9823442125,
+      "value": 1390399.972886371,
       "unit": "ns",
-      "spread": 0.2630239671914467
+      "spread": 0.26477825968021523
     },
     {
       "metric": "pass/units reset",
       "kind": "time",
-      "value": 1056.0000082477927,
+      "value": 1023.9999974146485,
       "unit": "ns",
-      "spread": 0.06060608065002082,
-      "tolerance": 1.9393939242464782
+      "spread": 0.06250002131628213,
+      "tolerance": 2.0000000050495146
     },
     {
       "metric": "pass/units cull",
       "kind": "time",
-      "value": 6175.999995321035,
+      "value": 7263.9998979866505,
       "unit": "ns",
-      "spread": 0.12953368500713158,
-      "tolerance": 0.33160621786780664
+      "spread": 0.11894274116161851,
+      "tolerance": 0.2819383299506434
     },
     {
       "metric": "pass/exposure clear",
       "kind": "time",
-      "value": 2240.000059828162,
+      "value": 2176.000038161874,
       "unit": "ns",
-      "spread": 0.3714285313365612,
-      "tolerance": 0.9142856898660568
+      "spread": 0.38235290341198536,
+      "tolerance": 0.9411764540822348
     },
     {
       "metric": "pass/units pose",
@@ -45,16 +45,16 @@
     {
       "metric": "pass/terrain lod",
       "kind": "time",
-      "value": 229471.99642658234,
+      "value": 230335.995554924,
       "unit": "ns",
-      "spread": 0.0662390366506154
+      "spread": 0.006946362326797837
     },
     {
       "metric": "pass/shadow pages",
       "kind": "time",
-      "value": 28640.00014960766,
+      "value": 33440.001308918,
       "unit": "ns",
-      "spread": 0.035754201861435464
+      "spread": 0.03349285388195509
     },
     {
       "metric": "pass/units count",
@@ -75,23 +75,23 @@
     {
       "metric": "pass/shadows",
       "kind": "time",
-      "value": 22112.000733613968,
+      "value": 38208.0003619194,
       "unit": "ns",
-      "spread": 0.03762666062407708
+      "spread": 0.022613042298931532
     },
     {
       "metric": "pass/lights",
       "kind": "time",
-      "value": 60543.99907588959,
+      "value": 60479.99858856201,
       "unit": "ns",
-      "spread": 0.054439792480456134
+      "spread": 0.056613757852182846
     },
     {
       "metric": "pass/particles sim",
       "kind": "time",
-      "value": 72255.99884986877,
+      "value": 71423.99996519089,
       "unit": "ns",
-      "spread": 0.12001780566704434
+      "spread": 0.11917559592700759
     },
     {
       "metric": "pass/particle shadows",
@@ -105,14 +105,14 @@
       "kind": "time",
       "value": 552959.9785804749,
       "unit": "ns",
-      "spread": 0.07962970009363889
+      "spread": 0.08333332435066926
     },
     {
       "metric": "pass/units",
       "kind": "time",
-      "value": 117760.00261306763,
+      "value": 150527.99880504608,
       "unit": "ns",
-      "spread": 0.07826083105353333
+      "spread": 1.1224489230246246
     },
     {
       "metric": "pass/water",
@@ -125,16 +125,16 @@
     {
       "metric": "pass/particles",
       "kind": "time",
-      "value": 128000.00607967377,
+      "value": 129023.99897575378,
       "unit": "ns",
-      "spread": 0.7279999208375849
+      "spread": 0.7142857307844845
     },
     {
       "metric": "pass/exposure meter",
       "kind": "time",
-      "value": 25599.999353289604,
+      "value": 27648.000046610832,
       "unit": "ns",
-      "spread": 0.15999998544808441
+      "spread": 0.11111114853887655
     },
     {
       "metric": "pass/exposure adapt",
@@ -171,25 +171,25 @@
     {
       "metric": "pass/tonemap",
       "kind": "time",
-      "value": 17408.00030529499,
+      "value": 18432.000651955605,
       "unit": "ns",
-      "spread": 0.11764709658801463,
-      "tolerance": 0.11764705676027935
+      "spread": 0.05555557239804944,
+      "tolerance": 0.11111110718101622
     },
     {
       "metric": "pass/copy",
       "kind": "time",
-      "value": 148064.0023946762,
+      "value": 150048.00260066986,
       "unit": "ns",
-      "spread": 0.24335426276318994,
+      "spread": 0.24376201083841773,
       "tolerance": 0.5
     },
     {
       "metric": "pass/host read",
       "kind": "time",
-      "value": 7168.000098317862,
+      "value": 7807.999849319458,
       "unit": "ns",
-      "spread": 0.23214286758348496,
+      "spread": 0.23770494345268767,
       "tolerance": 0.5
     },
     {
@@ -202,17 +202,17 @@
     {
       "metric": "cpu_frame",
       "kind": "time",
-      "value": 204927.05633544904,
+      "value": 202214.93824005133,
       "unit": "ns",
-      "spread": 0.2926948468079132,
+      "spread": 0.25468883556212396,
       "tolerance": 0.5
     },
     {
       "metric": "cpu_record",
       "kind": "time",
-      "value": 99853.00153493881,
+      "value": 99751.99401378632,
       "unit": "ns",
-      "spread": 0.3981052739496508,
+      "spread": 0.40320989244041483,
       "tolerance": 0.5
     },
     {
@@ -253,7 +253,7 @@
     {
       "metric": "units_visible",
       "kind": "info",
-      "value": 4789.0,
+      "value": 8137.0,
       "unit": "",
       "spread": 0.0
     },

@@ -43,7 +43,7 @@
 //!
 //! Units come from the skirmish game (`games/skirmish` and its content) run
 //! headless to tick 300 (once per map, shared by its scenes), as
-//! `--capture` does: half of the scene's units a side, seen by allyteam 0,
+//! `--capture` does: the scene's units a side, seen by allyteam 0,
 //! so only allyteam 1 has a bot (its foxes set off toward allyteam 0's
 //! base at once) and allyteam 0's foxes still stand in their disc around
 //! its base, under the army camera. A scene with
@@ -234,10 +234,11 @@ struct Scene {
 /// Frames a tick in the `live` scenes (a 30 Hz sim at 60 frames a second).
 const LIVE_FRAMES: usize = 2;
 
-/// The game parameter of `live-fox`: 5,000 foxes a side with the bases on a
-/// 1,600 m square, so by tick 300 allyteam 1's charge has met allyteam 0's
-/// disc around (900, 900): every tick foxes aim, fire, flinch and fall.
-const BATTLE_PARAM: u64 = 1600 << 24 | 5000 << 40;
+/// The game parameter of `live-fox`: 10,000 foxes a side with the bases on a
+/// 2,400 m square, so the two discs start 35 m apart and by tick 300 fight
+/// along their edges around (1200, 1200): every tick foxes aim, fire,
+/// flinch and fall.
+const BATTLE_PARAM: u64 = 2400 << 24 | 10_000 << 40;
 
 /// The passes the offscreen graph adds to copy the image to the host
 /// (`TerrainOutput::Readback`): left out of `gpu_total`, since their time
@@ -262,14 +263,14 @@ const SMALL_PASS_NS: f64 = 2_048.0;
 const WARMUP_SECONDS: f32 = 1.0;
 
 /// Allyteam 0's base on the 2560-cell maps (15% in), the centre of its
-/// disc of 5,000 foxes (about 480 m in radius).
+/// disc of 10,000 foxes (about 680 m in radius).
 const BASE: f32 = 3072.0;
-const ARMY: [f32; 5] = [BASE, BASE, 1400.0, 0.4, 0.85];
+const ARMY: [f32; 5] = [BASE, BASE, 1700.0, 0.4, 0.85];
 const CLOSE: [f32; 5] = [BASE, BASE, 500.0, 0.4, 0.6];
 
 const COAST: Scene = Scene {
     name: "water-overview",
-    about: "coast and river mouth from the overview camera (500 foxes a side at the coast's start points, out of view)",
+    about: "coast and river mouth from the overview camera (1,000 foxes a side at the coast's start points, out of view)",
     map: MapKind::Coast,
     map_cells: 768,
     units: 1_000,
@@ -333,7 +334,7 @@ const SCENES: [Scene; 22] = [
     },
     Scene {
         name: "army",
-        about: "water crossing map, allyteam 0's disc of 5,000 units from above (10k in the match), temperate",
+        about: "water crossing map, allyteam 0's disc of 10,000 units from above (20k in the match), temperate",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
@@ -429,7 +430,7 @@ const SCENES: [Scene; 22] = [
     },
     Scene {
         name: "army-fox",
-        about: "as army, the 5,000 Foxes (1,728 vertices, 24 joints) animated by the sim",
+        about: "as army, the 10,000 Foxes (1,728 vertices, 24 joints) animated by the sim",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
@@ -461,12 +462,12 @@ const SCENES: [Scene; 22] = [
     },
     Scene {
         name: "live-fox",
-        about: "the battle: 5,000 foxes a side, the bases closer, allyteam 1's charge meeting allyteam 0's disc (about 8.7k in view, 1.2k enemies in sight); the sim running, a tick every second frame, its animation records packed and uploaded",
+        about: "the battle: 10,000 foxes a side, the bases closer, the two discs meeting; the sim running, a tick every second frame, its animation records packed and uploaded",
         map: MapKind::Water,
         map_cells: 2560,
         units: 10_000,
         tileset: Some("temperate"),
-        camera: [900.0, 900.0, 1400.0, 0.4, 0.85],
+        camera: [1200.0, 1200.0, 1800.0, 0.4, 0.85],
         path: Path::Fixed,
         explosions: 0,
         spread: 600.0,

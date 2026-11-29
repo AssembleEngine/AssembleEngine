@@ -42,7 +42,7 @@
 //!
 //! On the crossing maps the sim runs beside the renderer: the skirmish game
 //! (`games/skirmish`, built on first use; `--game NAME` for a test guest)
-//! with half of `--units` (default 10000, 0 for none) foxes a side on the
+//! with `--units` (default 10000, 0 for none) foxes a side on the
 //! same map, `--workers` sim workers, ticked at 30 Hz on its own thread.
 //! Units are drawn by look (the content's Fox for the foxes, a dart for the
 //! factory; enemies tinted red), interpolated between ticks; the observer's
@@ -98,7 +98,7 @@
 //! (see `bench.rs`; `--bench list` names them).
 //!
 //! The skirmish game (its content from `--content`, default
-//! `games/skirmish/content`; each side starts with half of `--units` foxes,
+//! `games/skirmish/content`; each side starts with `--units` foxes,
 //! factories building more from a minute in; `--param` overrides the game
 //! parameter) is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each

@@ -6633,7 +6633,7 @@ on its own movement class and drawn at its own size, since the renderer fits the
   despawns every unit on an index divisible by 4 at tick 20, mid-script; 468 of the wave's units
   land on those indices, and every script still finishes, the same at 8 and 1 workers. Skirmish
   cannot cover it: it removes a fox only after its death script has finished.
-- `ae-client --game skirmish` starts half of `--units` (default 10,000) a side.
+- `ae-client --game skirmish` started half of `--units` (default 10,000) a side (later `--units` a side).
 - Not done:
   - A selected fox is drawn as the selection class's dart.
   - Foxes swim through water as on land.
@@ -6696,26 +6696,29 @@ test guests.
   caught a fallen fox still playing its idle clip on its side: the death now holds the pose once
   down (`speed(0)`). The bot match golden moved for it: allyteam 0 at tick 10,622, digest
   `a97fe53b7be51a3b1cf1fcd38eee41a8` (dev and release).
+- `ae-client --units N` is the foxes a side (default 10,000, so 20,000 in the match); it was the
+  match total, which left 5,000 of the player's own in view.
 - GPU baselines re-measured (RTX 3060 Ti, `AE_BENCH_MACHINE=rtx3060ti`, 2026-11-29, the machine
-  otherwise idle). `live-fox` is now a battle: the bases on a 1,600 m square for the game, so by
-  tick 300 allyteam 1's charge has met allyteam 0's disc; about 11,400 animation cells are written
-  and uploaded a tick (a standing or marching disc writes none). Median GPU total and render-thread
-  CPU per frame:
+  otherwise idle), 10,000 foxes a side, the army camera at 1,700 m so the whole disc is in view.
+  `live-fox` is a battle: the bases on a 2,400 m square for the game, so the discs start 35 m apart
+  and by tick 300 fight along their edges; about 22,500 animation cells are written and uploaded
+  a tick (a standing or marching disc writes none, only the first poses). Median GPU total and
+  render-thread CPU per frame:
 
   | scene | GPU ms | CPU ms | units visible |
   |---|---|---|---|
-  | army | 0.66 | 0.13 | 5,001 |
-  | army-fox | 2.69 | 0.17 | 5,001 |
-  | army-model-lights | 3.74 | 0.19 | 5,001 |
-  | near-fox | 2.45 | 0.18 | 3,883 |
-  | live-fox | 3.53 | 0.43 | 8,592 |
-  | battle | 1.33 | 0.20 | 4,789 |
-  | lights-200 / 1000 / 4000 | 0.81 / 1.10 / 2.28 | 0.14 / 0.16 / 0.25 | 4,789 |
-  | lights-low | 1.38 | 0.17 | 4,146 |
-  | orbit | 0.89 | 0.13 | 4,821 |
-  | overview | 0.72 | 0.13 | 0 |
+  | army | 0.71 | 0.13 | 10,001 |
+  | army-fox | 4.89 | 0.19 | 10,001 |
+  | army-model-lights | 7.22 | 0.20 | 10,001 |
+  | near-fox | 3.67 | 0.18 | 5,934 |
+  | live-fox | 6.31 | 0.50 | 16,391 |
+  | battle | 1.39 | 0.20 | 8,137 |
+  | lights-200 / 1000 / 4000 | 0.86 / 1.16 / 2.41 | 0.14 / 0.16 / 0.26 | 8,137 |
+  | lights-low | 1.44 | 0.16 | 6,263 |
+  | orbit | 0.91 | 0.13 | 8,568 |
+  | overview | 0.75 | 0.13 | 0 |
   | close / palette / scorched | 0.54 / 0.37 / 6.68 | 0.10 / 0.09 / 0.21 | 0 |
-  | water-overview / close / under | 1.28 / 1.16 / 0.92 | 0.25 / 0.24 / 0.23 | 0 |
+  | water-overview / close / under | 1.28 / 1.16 / 0.92 | 0.24 / 0.24 / 0.23 | 0 |
 - Found, not fixed: `MoveOrder` is a command stream for every game (`ae_sdk::nav`), so a Skirmish
   player can send one past the game's queue, and nav treats a malformed one (group 0) as an error
   that stops the tick on every peer.
