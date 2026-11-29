@@ -75,8 +75,7 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     measurements to the last stage of the task. This applies to subagents too: pass it along in
     their prompts.
   - `ae-tool bench …` writes records under `bench/results/<label>/`. The client's GPU scenes
-    (`ae-client --bench`) take their units from Skirmish; the baselines of the scenes with units are
-    to be re-measured (with consent) after the move from the crossing and scripted games.
+    (`ae-client --bench`) take their units from Skirmish (`live-fox` is a battle).
   - Only `bench/results/baseline/` is committed.
   - A bench run never compares runs. Judge regressions with
     `ae-tool bench-diff <base> <head>`, which exits 1 on a regression.

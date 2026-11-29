@@ -6688,15 +6688,40 @@ test guests.
   coast submarines diving in the client stream; the scripted foxes' one-tick heading snap; the
   `scripted` game's walk-and-stand and `Bounds` test; `duel.rs` and `scripts.rs` (their aim,
   sleep and slot checks live on in `skirmish.rs` and `coroutines.rs`).
+- Found after the move: with an observer (the client's default for Skirmish) the stream passed no
+  `Anim` or `Orientation` rows, so the client drew every fox at its rest pose, facing its velocity:
+  no idle, run, aim or fall on screen. The observer path now poses and faces the units the
+  observer sees (its own and enemies in sight), matched to their view ids through the observer's
+  entities (`Observer::known`); blips keep the velocity's turn. With that drawn, the GPU death test
+  caught a fallen fox still playing its idle clip on its side: the death now holds the pose once
+  down (`speed(0)`). The bot match golden moved for it: allyteam 0 at tick 10,622, digest
+  `a97fe53b7be51a3b1cf1fcd38eee41a8` (dev and release).
+- GPU baselines re-measured (RTX 3060 Ti, `AE_BENCH_MACHINE=rtx3060ti`, 2026-11-29, the machine
+  otherwise idle). `live-fox` is now a battle: the bases on a 1,600 m square for the game, so by
+  tick 300 allyteam 1's charge has met allyteam 0's disc; about 11,400 animation cells are written
+  and uploaded a tick (a standing or marching disc writes none). Median GPU total and render-thread
+  CPU per frame:
+
+  | scene | GPU ms | CPU ms | units visible |
+  |---|---|---|---|
+  | army | 0.66 | 0.13 | 5,001 |
+  | army-fox | 2.69 | 0.17 | 5,001 |
+  | army-model-lights | 3.74 | 0.19 | 5,001 |
+  | near-fox | 2.45 | 0.18 | 3,883 |
+  | live-fox | 3.53 | 0.43 | 8,592 |
+  | battle | 1.33 | 0.20 | 4,789 |
+  | lights-200 / 1000 / 4000 | 0.81 / 1.10 / 2.28 | 0.14 / 0.16 / 0.25 | 4,789 |
+  | lights-low | 1.38 | 0.17 | 4,146 |
+  | orbit | 0.89 | 0.13 | 4,821 |
+  | overview | 0.72 | 0.13 | 0 |
+  | close / palette / scorched | 0.54 / 0.37 / 6.68 | 0.10 / 0.09 / 0.21 | 0 |
+  | water-overview / close / under | 1.28 / 1.16 / 0.92 | 0.25 / 0.24 / 0.23 | 0 |
 - Found, not fixed: `MoveOrder` is a command stream for every game (`ae_sdk::nav`), so a Skirmish
   player can send one past the game's queue, and nav treats a malformed one (group 0) as an error
   that stops the tick on every peer.
 
 ## TODO (open, not a priority now)
 
-- **Re-measure the GPU baselines** of the scenes Skirmish now fills (army, battle, lights,
-  overview, orbit, close, palette, scorched, the `-fox` and `water-*` scenes), with the user's
-  consent.
 - **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own
   commands, or have nav drop a malformed order instead of stopping the tick.
 - **Craters and the renderer.** A repair's ground update covers the rectangle of all its edits, so
