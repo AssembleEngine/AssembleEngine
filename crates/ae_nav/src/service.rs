@@ -2182,16 +2182,8 @@ impl NavService {
         rec.slots = slot_by_id.into_values().collect();
         rec.slots.sort_by_key(|s| s.unit_id);
         self.commands.insert(payload.id, rec);
+        // Trimmed to `HISTORY_LIMIT` by `update_command_statuses`.
         self.command_order.push_back(payload.id);
-        while self.command_order.len() > HISTORY_LIMIT {
-            let old = *self.command_order.front().unwrap();
-            if self.units.iter().any(|u| u.command_id == Some(old)) {
-                break;
-            }
-            self.command_order.pop_front();
-            self.commands.remove(&old);
-            self.command_received_at.remove(&old);
-        }
     }
 
     // ----- job scheduling ---------------------------------------------------
@@ -3689,6 +3681,29 @@ impl NavService {
             c.active_units = cohort_active.get(&c.id).copied().unwrap_or(0);
         }
         self.cohorts.retain(|_, c| c.active_units > 0);
+        // The history: every command a unit still follows, and of the rest
+        // the latest, `HISTORY_LIMIT` in all where the live ones leave room.
+        // Oldest finished ones go first, past live ones (a battle keeps its
+        // first attack-move live while thousands of chases come and go).
+        if self.command_order.len() > HISTORY_LIMIT {
+            let mut over = self.command_order.len() - HISTORY_LIMIT;
+            let (commands, received) = (&mut self.commands, &mut self.command_received_at);
+            self.command_order.retain(|id| {
+                if over == 0 || tallies.contains_key(id) {
+                    return true;
+                }
+                over -= 1;
+                commands.remove(id);
+                received.remove(id);
+                false
+            });
+        }
+        // Each kept command's cohorts that are still in use.
+        for id in &self.command_order {
+            if let Some(rec) = self.commands.get_mut(id) {
+                rec.cohort_ids.retain(|c| self.cohorts.contains_key(c));
+            }
+        }
         let ids: Vec<u64> = self.command_order.iter().copied().collect();
         for id in ids {
             let Some(rec) = self.commands.get_mut(&id) else {
@@ -4120,6 +4135,11 @@ impl NavService {
         for h in free {
             let _ = self.dropper.send(h);
         }
+    }
+
+    /// Commands in the history (see `HISTORY_LIMIT`).
+    pub fn command_history_len(&self) -> usize {
+        self.command_order.len()
     }
 
     /// Replaced hierarchies not yet freed (still held elsewhere).

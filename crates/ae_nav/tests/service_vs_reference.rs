@@ -308,3 +308,49 @@ fn replaced_hierarchies_are_freed_without_snapshots() {
         "{most} replaced hierarchies held at once over {landed} repairs"
     );
 }
+
+/// The command history stays bounded while its oldest command is still
+/// followed: the finished commands behind it go (a battle's first
+/// attack-move stays live while its chasers' commands come and go).
+#[test]
+fn command_history_stays_bounded_behind_a_live_command() {
+    use ae_nav::service::HISTORY_LIMIT;
+    let (mut nav, mut cols) = setup(1);
+    let cell = nav.cfg.cell_size;
+    let ids: Vec<u32> = cols.entity.iter().map(|e| nav.local_id(*e).unwrap()).collect();
+    let (last, rest) = ids.split_last().unwrap();
+    let mut most = 0;
+    nav.in_pool(|nav| {
+        for t in 1..=200u64 {
+            let payload = if t == 1 {
+                CommandPayload {
+                    id: 1,
+                    unit_ids: rest.to_vec(),
+                    kind: CommandKind::MoveTo,
+                    requested_point: at(cell, 420.0, 468.0),
+                    corridor_tolerance_world: 48.0,
+                }
+            } else {
+                // The last unit, re-commanded every tick.
+                CommandPayload {
+                    id: t,
+                    unit_ids: vec![*last],
+                    kind: CommandKind::MoveTo,
+                    requested_point: at(cell, 100.0 + (t % 7) as f32, 100.0),
+                    corridor_tolerance_world: 48.0,
+                }
+            };
+            nav.queue_command_at(payload);
+            cols.step(nav);
+            most = most.max(nav.command_history_len());
+        }
+    });
+    assert!(
+        nav.units.iter().any(|u| u.command_id == Some(1)),
+        "the first command is still followed"
+    );
+    assert!(
+        most <= HISTORY_LIMIT + 1,
+        "{most} commands in the history (limit {HISTORY_LIMIT})"
+    );
+}
