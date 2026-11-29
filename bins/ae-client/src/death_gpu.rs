@@ -100,6 +100,7 @@ fn scene(particles: bool) -> Result<Scene> {
         // Allyteam 0's view (everything here is in its sight), drawn by
         // look; allyteam 1's bot waits for more units.
         observer: Some(0),
+        own_bot: false,
         game: "skirmish".into(),
         mounts: vec![content.clone()],
         param: Some(PARAM),

@@ -76,6 +76,9 @@ pub struct SimOptions {
     /// Draw the world as this allyteam sees it (needs teams): its view
     /// table and its vision on the terrain. `None`: everything.
     pub observer: Option<u32>,
+    /// Skirmish: a bot plays the observer's allyteam too (`--battle`); the
+    /// other allyteams always have one.
+    pub own_bot: bool,
     /// `games/<game>`: `crossing`, `skirmish` or `scripted`.
     pub game: String,
     /// The game's content: package sources and content directories, in
@@ -536,7 +539,7 @@ impl Sim {
         let (bots, unit_command) = if o.skirmish() {
             let bots = ae_bot::SkirmishBot::pair(&rt)?
                 .into_iter()
-                .filter(|b| o.observer != Some(b.ally))
+                .filter(|b| o.own_bot || o.observer != Some(b.ally))
                 .collect();
             (
                 bots,

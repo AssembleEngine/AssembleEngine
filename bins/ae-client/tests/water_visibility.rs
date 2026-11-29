@@ -51,6 +51,7 @@ fn options(wasm: Arc<Vec<u8>>, param: u64) -> sim::SimOptions {
         quake: 0,
         teams: 2,
         observer: Some(0),
+        own_bot: false,
         game: "water-visibility".into(),
         mounts: vec![],
         param: Some(param),

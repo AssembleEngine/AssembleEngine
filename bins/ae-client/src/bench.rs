@@ -594,7 +594,7 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     };
     if o.units > 0 {
         // Seen by allyteam 0: only allyteam 1 has a bot.
-        super::skirmish_defaults(&mut o, false)?;
+        super::skirmish_defaults(&mut o, false, true)?;
         o.observer = Some(0);
         if let Some(models) = fox.filter(|_| scene.fox) {
             o.models = models;

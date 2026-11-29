@@ -102,7 +102,10 @@
 //! factories building more from a minute in; `--param` overrides the game
 //! parameter) is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
-//! other): left click selects your units near the clicked ground (white),
+//! other; `--battle` lays the bases on a [`BATTLE_SIDE`]-metre square with
+//! the camera on both armies and both bots playing, as `--observer all`
+//! unless `--observer K` keeps a player's view, whose side a bot then plays
+//! too): left click selects your units near the clicked ground (white),
 //! right click moves them there, ctrl+right click attack-moves, and with
 //! shift either is queued after their current commands. New units gather
 //! at your rally point in front of the base.
@@ -278,6 +281,9 @@ struct Options {
     teams: u32,
     /// The allyteam whose view is drawn (`None`: everything).
     observer: Option<u32>,
+    /// `--battle`: a bot plays the observer's allyteam too (with
+    /// `--observer K`; with `all` both bots play anyway).
+    own_bot: bool,
     /// `games/<game>`: `skirmish` (default), or a test guest.
     game: String,
     content: Option<String>,
@@ -339,6 +345,7 @@ impl Default for Options {
             record_threads: 1,
             teams: 0,
             observer: None,
+            own_bot: false,
             game: "skirmish".into(),
             content: None,
             param: None,
@@ -358,12 +365,13 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
     let mut o = Options::default();
     let mut observer_given = false;
+    let mut battle = false;
     // `--ev100` alone is a manual exposure; with `--auto-exposure` (either
     // order) it is the reference the scene is stored at.
     let (mut ev100_given, mut auto_given) = (false, false);
@@ -632,6 +640,7 @@ fn parse() -> Result<Options> {
             "--packages" => o.package_dirs.push(value("--packages", &mut args)?),
             "--content" => o.content = Some(value("--content", &mut args)?),
             "--param" => o.param = Some(value("--param", &mut args)?.parse().context("--param")?),
+            "--battle" => battle = true,
             "--model" => o.models.push(models::parse_arg(&value("--model", &mut args)?)?),
             "--observer" => {
                 observer_given = true;
@@ -698,8 +707,15 @@ fn parse() -> Result<Options> {
             }
         );
     }
+    if battle && !observer_given {
+        // Both armies in view, both bots playing.
+        observer_given = true;
+        o.observer = None;
+    }
     if o.game == "skirmish" {
-        skirmish_defaults(&mut o, true)?;
+        // `--observer all` draws every unit in its own look (no enemy tint).
+        let enemy_looks = !(observer_given && o.observer.is_none());
+        skirmish_defaults(&mut o, true, enemy_looks)?;
     }
     if !game_package
         && let Some(content) = &o.content
@@ -712,6 +728,20 @@ fn parse() -> Result<Options> {
     }
     if !game_package && o.wasm.is_none() && o.game_ui.is_none() {
         o.game_ui = hud::Source::from_source_game(&o.game)?;
+    }
+    if battle {
+        anyhow::ensure!(
+            o.game == "skirmish" && o.param.is_none(),
+            "--battle sets the skirmish game's parameter"
+        );
+        let side = o.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
+        anyhow::ensure!(
+            side >= BATTLE_SIDE as f32,
+            "--battle needs a map of at least {BATTLE_SIDE} m (this one is {side} m)"
+        );
+        o.param = Some(BATTLE_SIDE << 24 | (o.units as u64).min(0xFFFF) << 40);
+        o.own_bot = true;
+        o.camera.get_or_insert(BATTLE_CAMERA);
     }
     if o.teams > 0 && !observer_given {
         o.observer = Some(0);
@@ -735,8 +765,9 @@ fn parse() -> Result<Options> {
 /// The skirmish game's setup: two allyteams, its content
 /// (`games/skirmish/content` unless packages or `--content` give it), and,
 /// with `models` and no `--model`, the content's fox for the foxes' looks
-/// (1 to 3), own and enemy (4 later); the factory (0) keeps its box.
-fn skirmish_defaults(o: &mut Options, models: bool) -> Result<()> {
+/// (1 to 3), own and, with `enemy_looks`, enemy (4 later); the factory (0)
+/// keeps its box.
+fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result<()> {
     o.teams = o.teams.max(2);
     if o.content.is_none() && o.mounts.is_empty() {
         o.content = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into());
@@ -748,12 +779,22 @@ fn skirmish_defaults(o: &mut Options, models: bool) -> Result<()> {
             .cloned()
             .chain(o.content.iter().map(Into::into))
             .collect();
-        o.models = models::from_content(&mounts, "fox", &FOX_LOOKS)?;
+        let looks = if enemy_looks { &FOX_LOOKS[..] } else { &FOX_LOOKS[..3] };
+        o.models = models::from_content(&mounts, "fox", looks)?;
     }
     Ok(())
 }
 
-/// The skirmish looks drawn with the fox: own 1 to 3, enemy 5 to 7.
+/// `--battle`: the side of the square the skirmish bases are laid on,
+/// metres. Two 10,000-fox discs start about 1.7 km apart and meet about
+/// 30 s in.
+const BATTLE_SIDE: u64 = 3600;
+/// `--battle`'s camera (`--camera X,Z,DIST,YAW,PITCH`): over the middle of
+/// the square, both bases in view.
+const BATTLE_CAMERA: [f32; 5] = [1800.0, 1800.0, 3600.0, 3.54, 0.95];
+
+/// The skirmish looks drawn with the fox: own 1 to 3, enemy 5 to 7 (with
+/// an observer).
 const FOX_LOOKS: [u32; 6] = [1, 2, 3, 5, 6, 7];
 
 /// Half the cores, 1 to 8: the nav service's pool and the sim workers
@@ -792,6 +833,7 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         quake: o.quake,
         teams: o.teams,
         observer: o.observer,
+        own_bot: o.own_bot,
         game: o.game.clone(),
         mounts,
         param: o.param,
@@ -2173,6 +2215,7 @@ mod tests {
             quake: 0,
             teams: 2,
             observer: Some(0),
+            own_bot: false,
             game: "skirmish".into(),
             mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
             param: None,
@@ -2269,6 +2312,7 @@ mod tests {
             quake: 0,
             teams: 2,
             observer: Some(0),
+            own_bot: false,
             game: "skirmish".into(),
             mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
             param: None,
