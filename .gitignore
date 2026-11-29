@@ -4,3 +4,5 @@
 *.dot
 # The frame graph golden plans are test data.
 !crates/ae_render/tests/golden/*.dot
+# Guest build output (games, render modules).
+**/target/
