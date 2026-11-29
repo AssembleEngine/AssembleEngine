@@ -63,6 +63,9 @@ use std::time::Instant;
 
 pub const SNAPSHOT_CONTACT_LIMIT: usize = 512;
 pub const HISTORY_LIMIT: usize = 64;
+/// First-move latency samples kept for [`NavRuntimeStats::command_latency`]:
+/// the latest ones (a battle's attack-moves make thousands of commands).
+pub const LATENCY_SAMPLES: usize = 1024;
 /// Deterministic per-tick work quotas (counts, never wall-clock time).
 pub const FIELD_JOBS_PER_TICK: usize = 96;
 /// Destination contexts built per tick. They are built synchronously, in
@@ -675,6 +678,8 @@ pub struct NavService {
     nav: NavRuntimeStats,
     latency_ticks: Vec<u64>,
     latency_ms: Vec<f64>,
+    /// A latency sample came in since the summary.
+    latency_dirty: bool,
     last_terrain_edit_tick: Option<u64>,
     /// Union of edited cells not yet reflected in `hierarchy`.
     pending_rect: Option<(i32, i32, i32, i32)>,
@@ -791,6 +796,7 @@ impl NavService {
             },
             latency_ticks: Vec::new(),
             latency_ms: Vec::new(),
+            latency_dirty: false,
             last_terrain_edit_tick: None,
             pending_rect: None,
             last_snapshot: None,
@@ -3546,6 +3552,7 @@ impl NavService {
                             rec.first_move_wall_ms = Some(ms);
                             self.latency_ticks.push(tick.saturating_sub(rec.commit_tick));
                             self.latency_ms.push(ms);
+                            self.latency_dirty = true;
                         }
                     }
                 }
@@ -3619,6 +3626,28 @@ impl NavService {
                 }
             }
         }
+    }
+
+    /// [`NavRuntimeStats::command_latency`] from the kept samples.
+    fn summarize_latency(&mut self) {
+        let mut lt = self.latency_ticks.clone();
+        lt.sort_unstable();
+        let mut lm = self.latency_ms.clone();
+        lm.sort_by(|a, b| a.total_cmp(b));
+        self.nav.command_latency = if lt.is_empty() {
+            LatencySummary::default()
+        } else {
+            let at = |n: usize, p: f64| (((n - 1) as f64) * p).round() as usize;
+            LatencySummary {
+                samples: lt.len() as u32,
+                median_ticks: lt[at(lt.len(), 0.5)] as f64,
+                p95_ticks: lt[at(lt.len(), 0.95)] as f64,
+                worst_ticks: *lt.last().unwrap(),
+                median_ms: lm[at(lm.len(), 0.5)],
+                p95_ms: lm[at(lm.len(), 0.95)],
+                worst_ms: *lm.last().unwrap(),
+            }
+        };
     }
 
     fn update_command_statuses(&mut self) {
@@ -3709,25 +3738,15 @@ impl NavService {
                 CommandStatus::Executing
             };
         }
-        // Latency summary and gauges (instrumentation only).
-        let mut lt = self.latency_ticks.clone();
-        lt.sort_unstable();
-        let mut lm = self.latency_ms.clone();
-        lm.sort_by(|a, b| a.total_cmp(b));
-        self.nav.command_latency = if lt.is_empty() {
-            LatencySummary::default()
-        } else {
-            let at = |n: usize, p: f64| (((n - 1) as f64) * p).round() as usize;
-            LatencySummary {
-                samples: lt.len() as u32,
-                median_ticks: lt[at(lt.len(), 0.5)] as f64,
-                p95_ticks: lt[at(lt.len(), 0.95)] as f64,
-                worst_ticks: *lt.last().unwrap(),
-                median_ms: lm[at(lm.len(), 0.5)],
-                p95_ms: lm[at(lm.len(), 0.95)],
-                worst_ms: *lm.last().unwrap(),
-            }
-        };
+        // Latency summary and gauges (instrumentation only): over the latest
+        // samples, recomputed when one came in.
+        if self.latency_dirty {
+            self.latency_dirty = false;
+            let n = self.latency_ticks.len().saturating_sub(LATENCY_SAMPLES);
+            self.latency_ticks.drain(..n);
+            self.latency_ms.drain(..n);
+            self.summarize_latency();
+        }
         // Cohort stages in use, in parallel over ranges of units.
         let (all, cohorts) = (&self.units, &self.cohorts);
         let parts = self.par.ranges(all.len(), |a, b| {
