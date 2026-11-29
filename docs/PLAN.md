@@ -6723,12 +6723,72 @@ test guests.
   player can send one past the game's queue, and nav treats a malformed one (group 0) as an error
   that stops the tick on every peer.
 
+## The 10,000-a-side battle (2026-11-30)
+
+The battle parameter of the previous section (`live-fox`'s 2,400 m square, run in the window) showed
+two discs jammed into each other, little fighting, and a sim falling behind. Headless runs of
+the same battle on a 3,600 m square found four causes, fixed in this order. Each run was 2,400
+ticks (80 s), both bots, 4 workers, in a 6 GB cgroup, on the 24-core development machine with
+nothing else running. Times are per tick, averaged over 150 ticks.
+
+- **A nav leak** (`49dfe26`). `install_hierarchy` parks the hierarchy a repair replaces, and
+  only `publish_snapshot` freed them, which the sim's nav plugin never runs. Every crater repair
+  kept a whole hierarchy and terrain of the 20 km map. A 10,000-a-side battle ran the 31 GB
+  machine out of memory within a minute and took the editor down. They are now freed every
+  tick (`free_retired_hierarchies`); the run holds 0.4 to 1.0 GB.
+  `replaced_hierarchies_are_freed_without_snapshots` checks it.
+- **Per-range sorts in the game** (`395acee`). A system runs once per row range, serial or
+  not, so `orders` and `acquire` each sorted all 20,000 `Presence` events once per range,
+  about 40 sorts a tick. `sort_seen` (no rows, so once a tick) now emits `Seen`, the
+  presences sorted by allyteam and cell with their emission index. `Near` searches that slice
+  directly. The lookups were checked equal to the old ones over the whole golden match. Game
+  systems went from 17 to 7 ms a tick on the march.
+- **Crater repairs** (`395acee`). Each crater was its own nav repair, every few ticks in a
+  battle (578 in 80 s), and each repair drops nav's destination contexts. Chasers waited on
+  rebuilt fields: nav's jobs phase reached 7 ms and few foxes engaged. `craters` now lands the
+  kills of the last `CRATER_EVERY` (60) ticks as one batch: 23 repairs, jobs under 1 ms. In the
+  same 80 s about 2,500 to 3,000 a side fall, where before about 750 did.
+- **The nav command history** (`7210fb3`). The trim after each new command stopped at the
+  oldest command while a unit still followed it. In a battle that is the first attack-move, so
+  every chaser's command stayed, and the status loop walked all of them every tick: 0.1 to
+  10 ms over the 80 s. `update_command_statuses` now drops the oldest commands no unit follows,
+  past live ones, and prunes reclaimed cohort ids. Statuses stays at about 1 ms.
+  `command_history_stays_bounded_behind_a_live_command` checks it. Also bounded: the first-move
+  latency samples (the latest 1,024, `021cd64`).
+
+The battle tick at 4 workers, after all four: about 19 ms marching (game 7, nav 10, of it
+avoidance 5.5) and 30 to 33 ms in the fight (game about 12.5, nav about 16.5), flat over the
+run. Before: 28 ms marching and 37 ms in the fight, rising to 42 ms. In the client
+(`--battle`, 12 workers) the capture reports 18.6 ms a tick at tick 1,500.
+
+The skirmish golden was re-pinned on purpose. The new stream moves the digest with the schema,
+the crater batches move it with when craters land, and the history trim moves the hashed
+command records. Allyteam 0 still wins at tick 10,622, with 212 killed, 156 crater cells and
+the same chase and hold counts. The digest is `4850c066288ed56c3b4a4298fec05e00`. The archive
+game's packages digest is `c98030431a82d1d98bdf26fc68f7f6c2`.
+
+- `ae-client --battle`: the skirmish bases on a 3,600 m square (`BATTLE_SIDE`) with `--units`
+  foxes a side. The discs start about 1.7 km apart and meet about 30 s in, along a long front.
+  It watches as `--observer all` with both bots playing, the camera over the middle. With
+  `--observer K` it keeps that player's view (fog included) and a bot plays that side too
+  (`SimOptions::own_bot`).
+- `--observer all` with Skirmish failed at start: there are no enemy-tinted classes without an
+  observer, and the fox was asked for looks 5 to 7. It now loads the own looks only.
+
 ## TODO (open, not a priority now)
 
 - **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own
   commands, or have nav drop a malformed order instead of stopping the tick.
-- **Craters and the renderer.** A repair's ground update covers the rectangle of all its edits, so
-  scattered deaths make one wide update; measure what a 10,000-fox battle costs there.
+- **Craters and the renderer.** A repair's ground update covers the rectangle of all its edits, and
+  a crater batch (`CRATER_EVERY`) spreads over a whole front, so each makes one wide update;
+  measure what a 10,000-fox battle costs there.
+- **Nav in a battle.** At 4 workers the fight's tick is 30 to 33 ms. Local avoidance is the
+  largest nav phase (about 5.5 ms, `Grid::nearest`). Each chaser gets its own move order to its
+  target's exact position, re-sent when the target moves 32 m, so hundreds of single-unit
+  commands, cohorts and fields run at once; sharing destinations would cut that.
+  `NavPlugin::used_groups` keeps every group id ever used (66,000 after 80 s).
+- **`--observer all` looks.** Without an observer the stream classes units by nav profile, not
+  `Look`, and has no enemy tint, so both armies are drawn alike.
 - **Measure the unit placement and overlay changes.** `near-fox` at `m7` against `afe4e62`
   (6.63 ms) and `5fb47ed` (7.65 ms), and the windowed 10k-Fox fps, with the
   user's consent. If the size's per-vertex cost shows, the cull could store
