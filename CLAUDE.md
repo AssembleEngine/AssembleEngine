@@ -48,15 +48,21 @@ cargo test -p ae_sim --test sandbox                      # one integration test 
 cargo test -p ae_sim --test sandbox -- some_test_name    # one test
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # GPU tests (see below)
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate frame-graph .dot goldens
-cargo run --release -p ae-client                         # window: crossing map + 10k units
+cargo run --release -p ae-client                         # window: Skirmish
 cargo build --release -p ae-headless && ./target/release/ae-headless --game sandbox --units 50000 --ticks 3000 --workers 1,2,4,8,16 --digest
 ```
 
+- **Test runs are slow; run them sparingly.** While working, run only the affected tests, filtered
+  by name. Run the full suites (workspace, GPU, client, captures) at most once per change, after
+  review fixes are in. After a failure or a small later fix, rerun only the failed or affected
+  tests, and say which results predate the edit. This applies to subagents too.
 - The dev profile is `opt-level = 1`. Determinism and nav tests that the README runs with `--release`
   are much slower without it.
 - **GPU tests** are `#[ignore]`d. Without `--ignored` they are skipped. Without
   `--test-threads=1` many of them fail spuriously. Set `AE_TEST_CAPTURE_DIR=<dir>` to save their
   frames as PPM. The validation layer must report zero messages.
+- **One game.** `games/skirmish` is the game. The others are in `archive/`, which is not built or
+  formatted. `games/sandbox`, `alloc` and `coro` are the sim's test guests.
 - **Guests are not workspace members.** `games/*`, `render/default`, `render/post`, the spike guests
   and `crates/ae_sim/tests/guest` each have their own manifest. Tools and tests build them through
   `ae_sim::build::game(name)` / `build_guest`. The output goes to `target/game-guests`, and
@@ -68,9 +74,10 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game sand
     stop other work and commit the machine to the benchmark. Without that, postpone all
     measurements to the last stage of the task. This applies to subagents too: pass it along in
     their prompts.
-  - `ae-tool bench …` and `ae-client --bench …` write records under `bench/results/<label>/`.
+  - `ae-tool bench …` writes records under `bench/results/<label>/`. The client's GPU benchmarks
+    are archived (`archive/`) until Skirmish has new ones.
   - Only `bench/results/baseline/` is committed.
-  - `ae-client --bench` never compares runs. Judge regressions with
+  - A bench run never compares runs. Judge regressions with
     `ae-tool bench-diff <base> <head>`, which exits 1 on a regression.
   - Set `AE_BENCH_MACHINE` so wall times are compared only within one machine.
 - The pinned toolchain (`rust-toolchain.toml`, channel 1.98.1) formats and lints: `tools/fmt.sh`
@@ -84,6 +91,17 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game sand
 
 ## Architecture rules that constrain changes
 
+- **The only reasons to put something in the engine** (`docs/PLAN.md` § What belongs in the
+  engine):
+  - it is heavy CPU work, such as CPU-side terrain manipulation, collision queries or pathfinding
+    (native Rust is about 2x faster than WASM);
+  - it is omnipresent and universally useful, such as the glTF and texture loaders, fonts and the UI
+    renderer.
+
+  Everything else is game code. Lights and particles are game code although universally useful: they
+  have no heavy CPU work, and a game needs its own pipeline and full control over them. A game adds
+  lights as it sees fit, and particles are wholly the game's. The engine still holds both until M18
+  stage 6 moves them; do not extend that engine side.
 - **Only the sim's columns are authoritative.** Views, render state, UI and bots are derived from
   them and may be stale or filtered. Nothing on the render or client side may feed back into the sim
   except through `TickBundle` commands.
