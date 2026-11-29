@@ -1,0 +1,38 @@
+<rml>
+<head>
+    <title>Intelligence</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+</head>
+<body data-model="hud">
+    <div class="panel top-right" id="intel">
+        <h1>Intelligence</h1>
+        <div class="tabs">
+            <button id="tab-sensors" data-class-selected="tab == 'sensors'" data-event-click="show_tab('sensors')">Sensors</button>
+            <button id="tab-roster" data-class-selected="tab == 'roster'" data-event-click="show_tab('roster')">Roster</button>
+            <button id="close-intel" data-event-click="close_intel()">Close</button>
+        </div>
+        <p data-if="!feed">Observer feed unavailable</p>
+        <div data-if="feed &amp;&amp; tab == 'sensors'">
+            <h2>CONTACT COVERAGE</h2>
+            <p>Confirmed positions · {{own + seen}}</p>
+            <progress max="100" data-attr-value="confirmed_pct"/>
+            <p>Radar only · {{radar}}</p>
+            <progress max="100" data-attr-value="radar_pct"/>
+            <p>Last known · {{ghosts}}</p>
+        </div>
+        <div data-if="feed &amp;&amp; tab == 'roster'">
+            <h2>OBSERVER ROSTER</h2>
+            <button id="filter" data-event-click="cycle_filter()">Filter · {{filter}}</button>
+            <div class="row" data-if="paged">
+                <button id="previous" data-event-click="page(-1)">Previous</button>
+                <button id="next" data-event-click="page(1)">Next</button>
+            </div>
+            <p>{{page_label}}</p>
+            <p data-if="matches == 0">No contacts in this filter</p>
+            <!-- Bindings go on a child: views on the repeated element itself can
+                 run before the loop drops rows that no longer exist. -->
+            <div data-for="contact : roster"><p class="contact" data-class-own="contact.own">#{{contact.id}}  ·  {{contact.status}}</p></div>
+        </div>
+    </div>
+</body>
+</rml>

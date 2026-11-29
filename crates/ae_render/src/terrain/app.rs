@@ -47,6 +47,7 @@ use crate::module::{ModuleFrame, RenderModule};
 use crate::particles::{ParticleFrame, ParticleRenderer, ParticlesSetup};
 use crate::thread::{RenderApp, TargetInfo};
 use crate::tonemap::{ToneParams, Tonemap};
+use crate::ui::UiRenderer;
 use crate::units::{UnitFrame, UnitRenderer, UnitsSetup};
 use crate::water::{
     WaterFeed,
@@ -273,6 +274,7 @@ pub const NATIVE: u32 = u32::MAX;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PassWork {
+    Ui,
     /// Graph-owned buffers of the mirrored cull and draw.
     Reflection {
         pass: LibraryPass,
@@ -518,6 +520,8 @@ pub struct TerrainApp {
     view: Arc<Mutex<TerrainView>>,
     stats: Arc<Mutex<FrameStats>>,
     output: TerrainOutput,
+    ui_feed: Option<ae_ui::Feed>,
+    ui: Option<UiRenderer>,
     renderer: Option<TerrainRenderer>,
     units: Option<UnitsSetup>,
     tileset: Option<Arc<Tileset>>,
@@ -655,6 +659,8 @@ impl TerrainApp {
             view: Arc::new(Mutex::new(view)),
             stats: Arc::default(),
             output,
+            ui_feed: None,
+            ui: None,
             renderer: None,
             units: None,
             tileset: None,
@@ -858,6 +864,12 @@ impl TerrainApp {
     /// BT.2020 for scRGB).
     pub fn with_display_gamut(mut self, gamut: Gamut) -> Self {
         self.display_gamut = Some(gamut);
+        self
+    }
+
+    /// Composite the latest RmlUi snapshot before present or readback.
+    pub fn with_ui(mut self, feed: ae_ui::Feed) -> Self {
+        self.ui_feed = Some(feed);
         self
     }
 
@@ -1426,7 +1438,10 @@ impl RenderApp for TerrainApp {
                 let change = self.prepare_water_data(Self::water_needs(&graph), &env, bindless)?;
                 let wired = self
                     .wire(graph, &env, |p| Ok((NATIVE, Some(p.name()))))
-                    .and_then(|(graph, wiring)| {
+                    .and_then(|(mut graph, wiring)| {
+                        if self.ui_feed.is_some() {
+                            insert_ui_pass(&mut graph, &env, self.output, self.gpu.as_deref())?;
+                        }
                         self.prepare_water_pipelines(wiring.water_tiers, bindless)?;
                         Ok((graph, wiring))
                     });
@@ -1465,6 +1480,9 @@ impl RenderApp for TerrainApp {
 
     fn prepare(&mut self, bindless: &mut crate::bindless::Bindless, slot: usize) -> Result<()> {
         self.apply_edits()?;
+        if let Some(ui) = &mut self.ui {
+            ui.prepare(bindless, slot, self.extent)?;
+        }
 
         if self.hdr.is_some() && self.encoding.uses_display() {
             self.levels = self.hdr_settings().levels(self.encoding);
@@ -1881,6 +1899,7 @@ impl RenderApp for TerrainApp {
     }
 
     fn destroy(&mut self, gpu: &Arc<GpuDevice>) {
+        self.ui = None;
         self.destroy_module_programs(gpu);
         // The registry owns the sampler; this is only the handle recording
         // passes use.
@@ -1931,6 +1950,9 @@ impl TerrainApp {
     fn retire_handles(&mut self, bindless: &mut crate::bindless::Bindless) {
         if let Some(handle) = self.sampler_handle.take() {
             bindless.retire_sampler(handle);
+        }
+        if let Some(ui) = self.ui.as_mut() {
+            ui.retire(bindless);
         }
         // The post chain too: retarget's full path destroys it without a
         // retire of its own. A program's retire is idempotent, so create's
@@ -2012,6 +2034,21 @@ impl TerrainApp {
             output
         };
         self.tonemap = Some(Tonemap::new(gpu, bindless, tonemap_out, frames_in_flight).context("tonemap")?);
+        let ui_gamut = if self.encoding.uses_display() {
+            self.working.gamut()
+        } else {
+            Gamut::Bt709
+        };
+        if let Some(old) = self.ui.as_mut() {
+            old.retire(bindless);
+        }
+        self.ui = None;
+        self.ui = self
+            .ui_feed
+            .as_ref()
+            .map(|feed| UiRenderer::new(gpu, bindless, feed.clone(), tonemap_out, ui_gamut, frames_in_flight))
+            .transpose()
+            .context("UI compositor")?;
         self.encode = if self.encoding.uses_display() {
             Some(Encode::new(gpu, bindless, self.encoding, output, frames_in_flight).context("encode")?)
         } else {
@@ -2125,6 +2162,7 @@ impl TerrainApp {
     /// thread or several.
     fn scene_recorder(&self) -> SceneRecorder<'_> {
         SceneRecorder {
+            ui: self.ui.as_ref(),
             renderer: self.renderer.as_ref(),
             units: self.unit_renderer.as_ref(),
             particles: self.particle_renderer.as_ref(),
@@ -2146,8 +2184,73 @@ impl TerrainApp {
     }
 }
 
+/// The UI loads the composed SDR target or the linear HDR display image,
+/// with its clip mask ([`crate::ui::MASK_NAME`]) beside it.
+fn insert_ui_pass(
+    graph: &mut FrameGraph<ScenePass>,
+    env: &LibraryEnv,
+    output: TerrainOutput,
+    gpu: Option<&GpuDevice>,
+) -> Result<()> {
+    let encoding = env.encoding;
+    let (index, target, scope) = graph
+        .passes
+        .iter()
+        .enumerate()
+        .find_map(|(index, pass)| {
+            let target = match (&pass.record.work, encoding.uses_display(), output) {
+                (PassWork::Encode { display }, true, _) => *display,
+                (PassWork::Readback { image, .. }, false, TerrainOutput::Readback) => *image,
+                (_, false, TerrainOutput::Present) if pass.kind == PassKind::Present => {
+                    pass.intents
+                        .iter()
+                        .find(|intent| intent.role == Role::Present)?
+                        .resource
+                }
+                _ => return None,
+            };
+            Some((index, target, pass.scope))
+        })
+        .context("UI needs a present, readback or HDR encode pass")?;
+    anyhow::ensure!(
+        graph.resources.iter().all(|r| r.name != crate::ui::MASK_NAME),
+        "the graph declares {}, which the UI pass owns",
+        crate::ui::MASK_NAME
+    );
+    let format = crate::ui::mask_format(gpu.context("UI pass before the device")?)?;
+    // The target's own size: the attachments share one render area.
+    let (width, height) = match graph.resources[target.index()].desc {
+        ResourceDesc::Image(image) => (image.width, image.height),
+        ResourceDesc::Buffer(_) => (env.extent.width, env.extent.height),
+    };
+    let mask = graph.image(
+        crate::ui::MASK_NAME,
+        ImageDesc::depth_2d(format, width, height, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT),
+        ResourceClass::Transient,
+    );
+    graph.set_scope(mask, scope);
+    let payload = ScenePass {
+        program: NATIVE,
+        work: PassWork::Ui,
+    };
+    graph
+        .pass("ui", PassKind::Graphics, payload)
+        .scope(scope)
+        .color(target, LoadOp::Load)
+        .depth(mask, LoadOp::Clear);
+    let ui = graph.passes.pop().unwrap();
+    graph.passes.insert(index, ui);
+    for root in &mut graph.roots {
+        if root.index() >= index {
+            root.0 += 1;
+        }
+    }
+    Ok(())
+}
+
 /// [`TerrainApp`]'s recording state, without the module's WASM instance.
 struct SceneRecorder<'a> {
+    ui: Option<&'a UiRenderer>,
     renderer: Option<&'a TerrainRenderer>,
     units: Option<&'a UnitRenderer>,
     particles: Option<&'a ParticleRenderer>,
@@ -2441,6 +2544,7 @@ impl SharedRecorder<ScenePass> for SceneRecorder<'_> {
                     self.sampler_index,
                 )?
             }
+            PassWork::Ui => self.ui.context("UI compositor")?.record(ctx),
             PassWork::Encode { display } => {
                 self.encode
                     .context("encode not created")?
@@ -3278,7 +3382,7 @@ impl TerrainApp {
         let change = self.prepare_water_data(Self::water_needs(&graph), env, bindless)?;
         let gpu = self.gpu.clone().context("not created")?;
         let result = (|| -> Result<ModuleGraph> {
-            let (graph, wiring) = self.wire(graph, env, |&payload| {
+            let (mut graph, wiring) = self.wire(graph, env, |&payload| {
                 let program = programs.get(payload as usize).with_context(|| {
                     format!("payload {payload} names no program (the table has {})", programs.len())
                 })?;
@@ -3287,6 +3391,10 @@ impl TerrainApp {
                     Program::Fullscreen { .. } => Ok((payload, None)),
                 }
             })?;
+            if self.ui_feed.is_some() {
+                insert_ui_pass(&mut graph, env, self.output, self.gpu.as_deref())?;
+                ae_framegraph::bake(&graph, ae_framegraph::BakeOptions::default()).context("frame graph with UI")?;
+            }
             self.prepare_water_pipelines(wiring.water_tiers, bindless)?;
             // Build each fullscreen program for the one pass that runs it (its
             // descriptor sets are per frame slot, rewritten when the pass

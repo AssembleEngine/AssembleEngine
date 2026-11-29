@@ -655,6 +655,7 @@ Two rules keep this from tangling:
 | a native service | `crates/ae_services/src/*.rs` + its crate |
 | what is hashed / saved | `crates/ae_sim/src/digest.rs`, `schema.rs` |
 | what an observer may see | `crates/ae_view/src/lib.rs`, `ae_services/src/view.rs` |
+| a game's UI documents, its UI module, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `ui-modules/skirmish`, `bins/ae-client/src/{hud,input}.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp`, `crates/ae_render/src/ui.rs` and `shaders/ui*` (the UI pass) |
 | a render pass | `crates/ae_render/src/library.rs`, `executor.rs` |
 | the water (surface, settings, the baked shore field and caustics, and the M16 stack's design and survey) | `crates/ae_render/shaders/water.*`, `crates/ae_render/src/{water,terrain/renderer.rs}`, `docs/water.md` |
 | a resource's descriptor or handle | `crates/ae_render/src/bindless.rs`, `shaders/bindless.glsl` (the push table), `executor.rs` (`Binding`) |
@@ -674,8 +675,7 @@ Two rules keep this from tangling:
 
 ## Not built yet
 
-Named here so the diagrams are not read as promises: RmlUi UI and the widget sandbox (M8),
-`ae-editor` with the inspector/archetype/schedule views, the second navigation hierarchy level,
+Remaining work includes `ae-editor` with the inspector/archetype/schedule views, the second navigation hierarchy level,
 async compute and runtime multi-module sims, querying the
 compositor's colour-management target primaries (an own `wp_color_management` client on SDL's
 `wl_display`, or the EDID from sysfs; the display gamut is a setting for now), and the per-worker

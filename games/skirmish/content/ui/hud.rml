@@ -1,0 +1,18 @@
+<rml>
+<head>
+    <title>Skirmish HUD</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+</head>
+<body data-model="hud">
+    <div class="panel top-left" id="hud">
+        <h1><img class="emblem" src="images/emblem.png"/>Skirmish</h1>
+        <h2>MATCH TIME</h2>
+        <p class="metric" id="clock">{{clock}}</p>
+        <p data-if="feed">{{own}} friendly units</p>
+        <p data-if="feed">{{seen}} in sight  ·  {{radar}} radar contacts</p>
+        <p data-if="feed" id="selected">{{selected}} selected</p>
+        <p data-if="!feed">Observer feed unavailable</p>
+        <button id="toggle-intel" data-event-click="toggle_intel()">{{intel_open ? 'Hide intelligence' : 'Show intelligence'}}</button>
+    </div>
+</body>
+</rml>

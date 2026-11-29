@@ -76,6 +76,28 @@ pub(crate) fn graphics_pipeline_with_front_face(
     desc: &GraphicsDesc<'_>,
     dynamic_front_face: bool,
 ) -> Result<vk::Pipeline> {
+    build_graphics(device, desc, dynamic_front_face, None)
+}
+
+/// A UI pipeline over a stencil attachment (the clip mask): no depth test,
+/// the stencil test, its ops and reference set per draw (core dynamic state
+/// in Vulkan 1.3). `color` false writes only the mask. `desc.depth` is
+/// ignored.
+pub(crate) fn ui_pipeline(
+    device: &ash::Device,
+    desc: &GraphicsDesc<'_>,
+    stencil_format: vk::Format,
+    color: bool,
+) -> Result<vk::Pipeline> {
+    build_graphics(device, desc, false, Some((stencil_format, color)))
+}
+
+fn build_graphics(
+    device: &ash::Device,
+    desc: &GraphicsDesc<'_>,
+    dynamic_front_face: bool,
+    stencil: Option<(vk::Format, bool)>,
+) -> Result<vk::Pipeline> {
     let vertex = shader_module(device, desc.vertex)?;
     let fragment = shader_module(device, desc.fragment)?;
     let stages = [
@@ -134,7 +156,9 @@ pub(crate) fn graphics_pipeline_with_front_face(
             } else {
                 vk::BlendOp::ADD
             })
-            .color_write_mask(if blend == Blend::PremultipliedRgb {
+            .color_write_mask(if stencil.is_some_and(|(_, color)| !color) {
+                vk::ColorComponentFlags::empty()
+            } else if blend == Blend::PremultipliedRgb {
                 vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B
             } else {
                 vk::ColorComponentFlags::RGBA
@@ -159,11 +183,36 @@ pub(crate) fn graphics_pipeline_with_front_face(
         vk::DynamicState::SCISSOR,
         vk::DynamicState::FRONT_FACE,
     ];
-    let dynamic = vk::PipelineDynamicStateCreateInfo::default()
-        .dynamic_states(&dynamic_states[..2 + usize::from(dynamic_front_face)]);
+    let stencil_states = [
+        vk::DynamicState::VIEWPORT,
+        vk::DynamicState::SCISSOR,
+        vk::DynamicState::STENCIL_TEST_ENABLE,
+        vk::DynamicState::STENCIL_OP,
+        vk::DynamicState::STENCIL_REFERENCE,
+    ];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(if stencil.is_some() {
+        &stencil_states
+    } else {
+        &dynamic_states[..2 + usize::from(dynamic_front_face)]
+    });
     let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(desc.color_formats);
-    let depth_stencil = match desc.depth {
-        Some(depth) => {
+    let depth_stencil = match (stencil, desc.depth) {
+        (Some((format, _)), _) => {
+            rendering = rendering.stencil_attachment_format(format);
+            // The executor binds a depth-stencil image as both attachments.
+            if format != vk::Format::S8_UINT {
+                rendering = rendering.depth_attachment_format(format);
+            }
+            let face = vk::StencilOpState::default()
+                .compare_mask(0xff)
+                .write_mask(0xff)
+                .compare_op(vk::CompareOp::ALWAYS);
+            vk::PipelineDepthStencilStateCreateInfo::default()
+                .stencil_test_enable(true)
+                .front(face)
+                .back(face)
+        }
+        (None, Some(depth)) => {
             rendering = rendering.depth_attachment_format(depth.format);
             if ae_framegraph::has_stencil(depth.format) {
                 rendering = rendering.stencil_attachment_format(depth.format);
@@ -173,7 +222,7 @@ pub(crate) fn graphics_pipeline_with_front_face(
                 .depth_write_enable(depth.write)
                 .depth_compare_op(depth.compare)
         }
-        None => vk::PipelineDepthStencilStateCreateInfo::default(),
+        (None, None) => vk::PipelineDepthStencilStateCreateInfo::default(),
     };
     let info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&stages)

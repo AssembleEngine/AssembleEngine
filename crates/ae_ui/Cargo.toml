@@ -1,0 +1,23 @@
+[package]
+name = "ae_ui"
+description = "RmlUi documents and data models over a C ABI, with AssembleEngine text layout and the game UI module runtime."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ae_text.workspace = true
+ae-ui-sdk.workspace = true
+ae_view.workspace = true
+ae_vfs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasmtime.workspace = true
+anyhow.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+
+[build-dependencies]
+cmake = "0.1"
+
+[dev-dependencies]
+wat = "1"

@@ -177,6 +177,8 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim | pathsim (`reference` unchanged; service carved from it) |
 | `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams | new |
 | `crates/ae_framegraph` | Frame graph declare/bake/barriers (colour, depth, several writers per resource), plus the declaration decoder | ecs_sim `frame_graph` |
+| `crates/ae_ui` | RmlUi documents and data models over a C ABI, the game UI module runtime, and the engine text backend | new |
+| `sdk/ae-ui-sdk`, `ui-modules/` | Game UI module API, and Skirmish's module for its HUD and intelligence panel | new |
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); adaptive terrain (`terrain`); GPU-culled unit instances (`units`); the pass library, render module host and fullscreen programs with SPIR-V reflection (`library`, `module`, `fullscreen`); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: the crossing map's terrain and units with camera controls, or offscreen captures | new |
@@ -185,16 +187,16 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `render/default`, `render/post` | Render modules: the engine's scene graph from WASM; the same with a colour grade and a vignette (built for `wasm32-unknown-unknown`; not workspace members) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-module FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
-| `vendor/` | flecs and its build crate | ecs_sim `vendor/` |
+| `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
 ## Requirements
 
 - Rust 1.98.1, pinned by `rust-toolchain.toml` (rustup installs the channel, `rustfmt`, `clippy` and
   both wasm targets on first use: `wasm32-wasip1-threads` for sim guests and `wasm32-unknown-unknown`
   for render modules).
-- A C compiler (flecs is built from source).
+- A C compiler for Flecs. Renderer builds also need CMake 3.16+ and a C++17 compiler for RmlUi.
 - `glslc` (shaderc) to build `ae_render`; SDL3 and a Vulkan 1.3 driver to run `ae-client` and the GPU
   tests, which also need `VK_LAYER_KHRONOS_validation`. The SPIR-V gate pins the compiler it was
   recorded with (2026.4 here); another supported glslc builds, but its binary hashes are compared
@@ -352,6 +354,90 @@ The text map uses MSDF for HUD text and the tilted nameplate. Scroll to zoom the
 cargo run --release -p ae-client -- --map text --hdr off
 ```
 
+A game defines its client UI in RML documents and RCSS styles under its package's `ui/`
+directory, plus one UI module, declared with `"ui_module": "ui/module.wasm"` in its
+`manifest.json`. RmlUi reads documents, style sheets and templates through the package and
+refuses any path outside `ui/`. The module, built with [`ae-ui-sdk`](sdk/ae-ui-sdk/src/lib.rs),
+exports `init()` and `update(view, events)`:
+
+- `init()` declares data models: typed fields (bool, int, float, string, structs and lists)
+  and the names of event callbacks. Documents bind them with RmlUi data bindings such as
+  `{{clock}}`, `data-if`, `data-for` and `data-class-*`.
+- `update(view, events)` receives `Started`, `View { tick }` for each published observer view,
+  `Ui { name, args }` when markup calls a callback (`data-event-click="page(1)"`), `Changed`
+  when a two-way binding (`data-value`, `data-checked`) writes a field, and `Failed` for a
+  refused command. It returns `Open`, `Close`, `Show`, `Hide` and `Set` commands, applied in
+  order. A `Set` that does not match the declared type is refused. `Claim` takes mouse buttons
+  (and the wheel) from the world, and `Select` sets the player's selection by view row id.
+
+The module reads only the selected observer's filtered view. Switching observers starts it
+again from `init()`. A click, drag or wheel turn that starts on an element with `pointer-events: auto`, a panel
+background included, never reaches the world. A focused text field takes the keyboard until
+Escape or a click on the map. RmlUi's default is `auto`, so a document's `body`
+sets `pointer-events: none` unless it means to cover the whole screen. The `ui/` namespace is excluded from the synced
+content hash.
+
+Try the Skirmish HUD from the repository root.
+
+```sh
+cargo run --release -p ae-client -- --game skirmish
+```
+
+The left panel shows match time and friendly and visible contact counts. In **Intelligence**,
+**Sensors** charts the confirmed and radar-only shares of the observer's tracked contacts.
+**Roster** lists them eight to a page with **Previous** and **Next**, and **Filter** cycles
+between all, friendly, and opposition contacts. **Close** and **Hide intelligence** hide the
+panel; **Show intelligence** shows it again. `I` does the same as the button. The left button
+belongs to the module: a click selects the nearest own unit, a drag selects own units in the box
+it draws, and Shift adds to the selection; the panel counts the selected units. The right button
+still orders the selection to the ground point (Ctrl attack-moves, Shift queues), and the right or
+middle drag still turns the camera. Launch with `--observer 1` to see the other team's view.
+
+Skirmish's documents are [`games/skirmish/content/ui/`](games/skirmish/content/ui/) and its
+module is the [`ae-skirmish-ui`](ui-modules/skirmish/src/lib.rs) crate, named in
+[`games/skirmish/client-ui.json`](games/skirmish/client-ui.json). The client builds the crate
+when it launches the game from source. Capture the HUD offscreen with the same command.
+
+```sh
+cargo run --release -p ae-client -- --game skirmish --map land --map-cells 256 \
+  --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
+```
+
+While the client is open, edit a document, style sheet, image or font under `ui/`. The windowed
+client notices the change within half a second and reloads the open documents in place: each keeps
+its stacking and its shown or hidden state, and the data models keep their values. Rebuild the
+module into the same target directory and it starts again from its declaration, which resets the
+models. A module that fails to compile or declare keeps the running one, and its documents still
+reload.
+
+```sh
+CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --target wasm32-unknown-unknown \
+    --target-dir target/ui-modules -p ae-skirmish-ui
+```
+
+For a distributable game, pack the documents with the built module:
+`ae-tool pack games/skirmish/content OUT --module skirmish --ui-module MODULE.wasm` adds it as
+`ui/module.wasm` and declares `ui_module`.
+
+The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 256 MiB of linear
+memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
+the client. The module also gets the input no panel took (pointer, buttons, wheel, keys while
+no text field has focus, focus loss and the viewport size), in drawable pixels and in order with
+the markup events. A module can claim buttons and the wheel, which the world then never sees, and
+reads where each view row stands on the screen to pick units. Its selection goes to the sim, which
+keeps only the observer's own units. Games without a UI module, or whose module claims nothing,
+keep the client's left-click selection. Not built yet: a selection outline and other overlays
+drawn from module lists, and font effects, gradients and filters
+(see the
+[game UI design](docs/PLAN.md#game-ui-design) and the
+[game client interaction design](docs/PLAN.md#game-client-interaction-design)).
+The host imports supply observer views and bounded client-local message inboxes. The Vulkan pass
+composites solid geometry, package images (PNG or JPEG under `ui/`, up to 4096 pixels a side) and
+the existing Parley, Fontique and Glyphux MSDF text after scene post-processing and before HDR
+encoding. It draws through the global bindless set, and a stencil clip mask clips rounded and
+transformed `overflow: hidden` boxes. Fonts in `ui/fonts/` (`.ttf`, `.otf`, `.ttc`) are
+registered when the UI starts, so documents can name their families.
+
 To measure the MSDF renderer or check Vulkan readback, pass a regular outline font.
 
 ```sh
@@ -370,7 +456,7 @@ WASD / arrows pan, the wheel zooms, right- or middle-drag orbits and tilts, Q/E 
 Page Up/Page Down raise and lower the orbit point (Home returns it to the ground), shift moves faster; `+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail,
 T wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera, V v-sync, N render
 module flag 0, M tileset, B blend weights, O water, H shadows, Z bloom, X explosion under the mouse, **U HDR/SDR**,
-Esc quits.
+Esc quits (or, while a UI text field has focus, leaves it).
 
 `--capture` always writes the SDR readback (the offscreen path), so a capture shows neither the HDR
 encoding nor the display's levels.

@@ -1,0 +1,10 @@
+[package]
+name = "ae-ui-sdk"
+description = "Guest interface for AssembleEngine game UI modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

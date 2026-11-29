@@ -1,0 +1,11 @@
+<rml>
+<head>
+    <title>Skirmish selection</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+</head>
+<body data-model="hud">
+    <div id="drag-box" data-if="dragging"
+         data-style-left="box_left + 'px'" data-style-top="box_top + 'px'"
+         data-style-width="box_width + 'px'" data-style-height="box_height + 'px'"></div>
+</body>
+</rml>

@@ -20,10 +20,10 @@ architecture and the milestone order. Four prototypes supply most of the hard pa
 | Netcode | Deterministic lockstep. A copy layer feeds each local context a filtered/degraded subset (fog, radar wobble); filtering runs on every client. |
 | ECS | Patched flecs behind a narrow seam; guests and ABI never see flecs. Custom ECS stays a later swap. |
 | Host language | Rust. Guests: any WASM language, Rust SDK first. |
-| Trust | Game sim + render modules trusted (speed first). UI widgets and AIs untrusted (strict sandbox, filtered data only). |
+| Trust | Game sim, render and UI modules trusted (speed first). AIs untrusted (strict sandbox, filtered data only). Revised 2026-11-26: the game's UI module moved from untrusted to trusted. |
 | Frame graph | The render WASM module declares topology (overturns `ecs_sim/docs/TASK-frame-graph.md` §4.5). Topology at init/on change, data per frame. |
 | Sim modules | One linked sim module per game in v1; M0 spike tests several modules over one memory. |
-| UI | RmlUi over FFI (RML/RCSS documents + data models), driven by untrusted widget modules. |
+| UI | RmlUi over FFI. Games author RML/RCSS documents and handle their events in one UI module per game; the engine owns the RmlUi core, input and rendering. See [Game UI design](#game-ui-design). |
 | Body math | f32 under strict rules; cross-platform golden-hash check in M0, fixed-point only if it fails. |
 
 Assumed defaults (change if wrong): tick rate is per-game data, default 30 Hz; aarch64 as a determinism
@@ -58,7 +58,8 @@ save, net encode; the schema knows which fields are floats) and forbid reading f
 | Sim game module | trusted, N instances over one shared memory | sim columns in place + native services | yes |
 | View-rule module (optional) | trusted | captured rows | no (deterministic) |
 | Render module | trusted, private memory | view streams, camera | no |
-| UI widget / AI | untrusted, capped, allowlisted imports | view tables only | no |
+| Game UI module | trusted, private memory, one per game | view tables only | no |
+| AI | untrusted, capped, allowlisted imports | view tables only | no |
 
 Untrusted modules affect the game only by emitting player commands through the normal input path, so they
 cannot desync it.
@@ -149,8 +150,11 @@ Interpolation: previous + latest transforms uploaded per instance, lerped in the
   `src/draw.cpp:189-610` pass order + shaders; M16), cascaded shadows, fog of war (sensor grid → texture),
   decals, GPU particles, post, UI.
 - Models: glTF converted offline to one bone-based format (M11: bones and joints; pieces are joints at weight 1), drawn in two GPU layouts (rigid: one joint per vertex; skinned: four), GPU-driven; piece animation = sim WASM writing `PieceTransform` columns. Superseded in part (2026-11-16): glTF loaded directly, no `.aemodel` (Later improvements, "glTF loaded at run time"); animation by unit scripts and a CPU pose fast path (M14), not `PieceTransform` columns.
-- UI: RmlUi behind a C FFI crate, rendered in a frame graph pass; untrusted widget modules drive documents
-  and data models through a validated API and read only view tables.
+- UI: RmlUi behind a C FFI crate, rendered in a frame graph pass. The game ships RML documents, RCSS
+  styles, images and fonts under `ui/` and one UI module that declares data models, reacts to events
+  from the markup and reads only view tables. Its `ui/` files are client content. See the
+  [game UI design](#game-ui-design) and the
+  [game client interaction design](#game-client-interaction-design) for input, overlays and commands.
 
 #### Terrain appearance — reusable material tilesets (MrBob's proposal)
 
@@ -182,12 +186,12 @@ texture set for every map.
 ### Content, session, networking
 
 - `ae_vfs`: layered directories + archives, manifest (`name`, `version`, `depends`, `kind`), per-file hashes →
-  synced content root (widgets/skins excluded).
+  synced content root (the client-only `ui/` namespace and skins excluded).
 - `ae_catalog`: data files → schema-validated prefabs (`DefId`); explicit `extends`; economy/armour are just game components.
 - `.aemap`: one archive (height, gameplay type/material masks, water field, start positions, metadata).
   Terrain colour and normal detail come from shared material tilesets, not per-map textures. `ae_map`
   bakes nav grids, render error pyramid, shore travel-time field from it.
-- Hot reload: render module, shaders, widgets always; catalogue at tick boundary (dev/single-player);
+- Hot reload: render module, shaders, UI documents, styles and the UI module always; catalogue at tick boundary (dev/single-player);
   sim module when schema-compatible.
 - `ae_net`: relay-paced lockstep (`TickBundle{tick, commands}`), adaptive input delay, QUIC (`quinn`),
   schema-versioned commands with 64-bit ids; handshake checks engine, module, schema, content hashes.
@@ -302,7 +306,498 @@ wholesale, `vkflecs-baseline/src/render_graph.rs`, RedAlert C++ host code.
 | **M5** Lockstep + replay | `ae_net`, `ae-relay`, replay verify, desync bisect, cross-platform CI | 4 clients with injected latency/loss in sync 30 min; replay digests equal on Linux + Windows; injected desync localised |
 | **M6** Content + mini-game | VFS, catalogue, `.aemap`, command queues, factories, economy as components, damage reductions | playable 2-faction skirmish defined only by an archive; bot-vs-bot headless golden digest |
 | **M17** Formatting + lints (done) | rustfmt with `max_width = 120`, a pinned toolchain, one mechanical reformat, clippy warnings fixed, a tracked pre-commit hook that gates both | `tools/fmt.sh --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; a commit that breaks either is refused; pinned digests unchanged |
-| Later | **M11** glTF models + skinning · **M12** lights + HDR scene target (medium) · **M13** HDR output (lower) · **M14** unit scripts (done) · **M15** fully bindless resources (done) · **M16** RedAlert-graphics survey and port (water first, done) — see "Planned milestones M11–M16" · M7 water + shadows + particles + decals · M8 RmlUi + widget sandbox · M9 AI hosting + save/load + snapshot late-join · M10 tooling, second nav level, async compute, runtime multi-module sim | |
+| **M8** RmlUi + game UI | First cut built: a widget sandbox with guest-declared panels, read-only observer views, widget hot reload and MSDF composition. Revised (2026-11-26) to game-authored RML/RCSS, declared data models and markup events in one UI module per game; see [Game UI design](#game-ui-design) | The Skirmish HUD and intelligence panel run from the package's RML in the client and in captures. Panels block world input. Paths outside `ui/` and invalid model changes are refused. Document and style edits reload while the client runs. |
+| Later | **M11** glTF models + skinning · **M12** lights + HDR scene target (medium) · **M13** HDR output (lower) · **M14** unit scripts (done) · **M15** fully bindless resources (done) · **M16** RedAlert-graphics survey and port (water first, done) — see "Planned milestones M11–M16" · M7 water + shadows + particles + decals · M9 AI hosting + save/load + snapshot late-join · M10 tooling, second nav level, async compute, runtime multi-module sim | |
+
+### Game UI design
+
+Decided with the user (2026-11-26): games define their UI as they like. A game writes its documents
+in RML and RCSS and decides how the UI reacts to events. The engine owns the RmlUi core, input
+routing, text and all rendering. The game's UI code is trusted like its sim and render modules. The
+boundaries that remain stop outside exploits and enforce the view filter. They do not limit what the
+game author can build.
+This replaces the M8 first cut, whose fixed widget kit was built for untrusted widgets.
+
+#### Ownership
+
+| Owner | Responsibility |
+| --- | --- |
+| Engine | RmlUi runtime and the C++ shim (`ae_ui`), the file interface, fonts and MSDF text, textures, the frame-graph UI pass, the input router, hot reload, the filtered observer view |
+| Game package | `.rml` documents, `.rcss` styles, templates, images and fonts under `ui/`, the data models those documents bind, and one UI module that handles their events |
+
+What still holds:
+
+- RmlUi reads files only through the VFS, inside the game's `ui/` namespace. Paths are checked as
+  `check_ui_module_path` does today: no absolute paths, no `..`, no reads outside the package.
+- The UI module never receives RmlUi pointers or element handles, as guests never see flecs. It
+  talks to the engine over a versioned ABI of declarations, events and commands.
+- The UI module reads only the observer's filtered view tables, so it cannot show what the
+  observer must not see.
+- Fuel and memory limits stay on the UI module, sized as guards against bugs. A runaway loop or a
+  leak must not freeze or exhaust the client. They are not a security boundary.
+
+#### Package layout
+
+```
+games/skirmish/
+  manifest.json        "ui_module": "ui/module.wasm"
+  ui/module.wasm       the game's one UI module
+  ui/hud.rml           documents
+  ui/intel.rml
+  ui/style.rcss        styles and templates, linked from the documents
+  ui/templates/window.rml
+  ui/images/*.png
+  ui/fonts/*.ttf
+```
+
+`ui_module` replaces both `ui_controller` and `ui_widget` in the manifest. A game has at most one.
+The `ui/` namespace stays out of the synced content hash.
+
+#### Documents and files
+
+The stub `FileInterface` becomes one backed by the VFS, rooted at the package's `ui/` directory
+and bounded in file size. Documents can then `<link>` stylesheets, use `<template>`, `@import`
+styles and load `<img>` sources from the package. The UI module opens documents by path and shows,
+hides or closes them. Several documents can be open at once; RmlUi keeps their order and
+`z-index`. The engine opens no document on its own: the module's first update opens what the game
+starts with.
+
+#### Data models
+
+The UI module declares its data models once, at start: each model's name, its fields and their
+types (bool, integer, float, string, structs, and arrays of either), and the names of its event
+callbacks. The engine builds them with RmlUi's `DataModelConstructor` and keeps the values on the
+host side. Markup binds them with RmlUi's data bindings: `{{ }}`, `data-if`, `data-for`,
+`data-class-*`, `data-style-*`, `data-attr-*`, `data-value` and `data-checked`. The two-way bindings
+write the host-held value and queue a change event for the module. The module changes values by
+field path or replaces whole arrays. The engine applies a change only when the value differs and dirties
+only the variables it touched.
+
+The first encoding is JSON, as the M8 ABI uses today. A binary encoding comes only if a measurement
+shows the cost.
+
+#### Events from markup
+
+Markup says which events it emits, with RmlUi data events:
+
+```html
+<button data-event-click="build('barracks')">Barracks</button>
+<input type="range" data-event-change="volume(ev.value)"/>
+```
+
+Each declared callback name is bound with `BindEventCallback`. When RmlUi calls it, the engine
+queues `Event::Ui { document, model, name, args }` for the module, with the arguments converted
+from RmlUi variants. The game names its events and their arguments, so the M8 scheme of host-made
+action IDs, `Click { id, button }` and numbered message topics goes away. Event parameters such as
+the mouse button, modifiers and an input's value reach the markup through `ev.*`.
+
+#### The UI module
+
+One instance per game, with private memory and the observer view imports of the M8 sandbox.
+
+| Export | Role |
+| --- | --- |
+| `ae_ui_version` | ABI version; a mismatch is refused |
+| `ae_ui_init` | Returns the declaration: data models, their fields and event callbacks |
+| `ae_ui_update` | Reads a batch of events from the inbox and returns ordered commands |
+
+Events in the batch: UI events from markup, view publication and observer reset, document load and
+failure results, and later the input, query and gameplay events of the
+[interaction design](#game-client-interaction-design). Commands: open, show, hide and close a
+document, and model changes. Overlays and command intents join them in later slices. The host calls
+`ae_ui_update` when a view is published and when events are pending. It validates the commands
+against the declaration and reports a failed command back to the module as an event.
+
+A changed observer drops the module instance, its data models and its open documents, then starts
+them again for the new observer, as the M8 session does today.
+
+#### Input
+
+SDL events reach RmlUi as they happen: pointer move, button down and up, wheel, keys and text
+input, with modifiers and in drawable pixels. RmlUi's `Process*` calls report whether the UI used
+an event, so any element with `pointer-events: auto`, a panel background included, blocks clicks,
+wheel and drags from reaching the world. Hover and `:active` styles follow the real pointer. A
+focused text field takes the keyboard. Unclaimed events go on to the module and the camera. The
+interaction design's first slice, the shared input router, delivers this.
+
+#### Rendering
+
+The UI pass, MSDF text and premultiplied composition stay. Added:
+
+- `LoadTexture` decodes package images through the VFS and uploads them. `GenerateTexture` serves
+  RmlUi's own generated images.
+- Clip masks, so rounded and transformed elements clip correctly.
+- Package fonts, registered with `ae_text` so parley can shape them.
+- Later, when a game needs them: font effects (shadow, outline), gradients and filters.
+
+The atlas resets itself when it fills, instead of failing every redraw until the next reload.
+
+#### Hot reload
+
+A changed `.rml`, `.rcss`, template or image clears RmlUi's style sheet and template caches and
+reopens the open documents. The data models live on the host, so the UI keeps its values. A changed
+UI module starts a new instance from `ae_ui_init` and resets the models. A rejected reload keeps the
+previous documents or module.
+
+#### Progress
+
+The M8 first cut on `game-client-ui` built `ae_ui` with vendored RmlUi 6.3, the C++ shim, a parley
+font engine on the MSDF atlas, and a frame-graph UI pass before present, readback or HDR encode. On
+top of it sat a widget sandbox: several Wasm widgets per game that declared panels from six item
+kinds at four corner anchors, composed by the host with its own `widget.rcss`, and a controller
+module that loaded and messaged them.
+
+Slices 1 and 2 replace the widget sandbox (2026-11-26):
+
+- **Package files.** `ui_module` in the manifest names the module. RmlUi's file interface reads
+  through the package (directory, archive, or for a game in this checkout its `content/` directory
+  with the module from Cargo's output). Every path, including ones RmlUi joins from `<link href>`,
+  must pass `ae_vfs::check_ui_path`, and a directory read refuses links that resolve outside `ui/`.
+  Files are capped at 16 MiB. `ae-tool pack --ui-module` adds the module; `ui/` stays out of the
+  synced content hash, so a pack with and without the UI hash the same.
+- **Data models.** `ae_ui_init` returns the declaration. Values live in a Rust tree (`model.rs`)
+  that one custom `Rml::VariableDefinition` per shape (scalar, list, struct) reads through C
+  callbacks; RmlUi resolves every access from the bound top-level variable, so replacing a value
+  never leaves RmlUi holding a stale pointer. `Set` checks the value against the declared type and
+  dirties only a changed top-level variable. Names RmlUi reserves (`ev`, `it`, `size`, ...) are
+  refused.
+- **Events.** `data-event-*` callbacks queue `Event::Ui` with the document and arguments; RmlUi
+  parses every number literal as a double, so integral values reach the module as JSON integers.
+  Two-way bindings queue one `Changed` per top-level variable. A refused command logs why and
+  queues `Failed`. The host runs up to four module rounds per frame.
+- **Skirmish.** `ui/hud.rml`, `ui/intel.rml` and `ui/skirmish.rcss` in its content directory, and
+  the `ae-skirmish-ui` crate. The intelligence panel is shown and hidden instead of reloaded; the
+  roster is a `data-for` list, eight contacts a page.
+- **Redraw.** The UI renders again only when a command changed a value or a document, on hover
+  changes, on a click an element took, and on resize.
+- **Input, slice 3 (2026-11-26).** The window pump (`ae_render::window`) reports SDL input in
+  order as `Input` events: motion, button down and up, wheel, key down and up with RmlUi key
+  numbers and modifier bits, text, pointer leave and focus loss, at window fractions so they map
+  onto drawable pixels at any pixel density. The client's router (`bins/ae-client/src/input.rs`)
+  hands each one to RmlUi first and builds the world's clicks, drag, wheel and toggle keys from
+  what is left:
+  - A button belongs to whoever took its press until release. A press RmlUi takes (an element
+    other than the root under the pointer, so a panel background counts and a
+    `pointer-events: none` body does not) gives the world no click and no drag, even if it ends
+    over the map. A drag that starts on the map stays the camera's over a panel. Every release
+    reaches RmlUi, so its active state resets.
+  - A wheel turn over an element is the UI's. RmlUi scrolls instantly, because the UI does not
+    redraw every frame.
+  - A click is a press whose pointer never got 6 window units from where it went down, so a
+    shaky press is still a click and a drag that returns to its start is not.
+  - A focused text field or text area takes keys and text: toggles, Escape-to-quit and the held
+    movement keys are off, and SDL text input (and an IME) is on only then. Escape leaves the
+    field; a press on the world, or hiding or closing its document, takes focus from it.
+  - Focus loss releases every held button in RmlUi and forgets the world's presses.
+- **Reload, slice 5 (2026-11-26).** The windowed client checks the module and every file under
+  `ui/` (or the archive) every 400 ms. On a change it hashes the module bytes:
+  - The same bytes as the module last started or tried, with that module running: the open
+    documents reload in place (`Context::reload`, the bridge's `ae_ui_reload`). RmlUi's style
+    sheet and template caches are cleared, every open document loads again, each is stacked as it
+    is now (a click pulls a document to the front, so this is not the opening order) and shown or
+    hidden as before, and the old ones close. The data models are untouched, so the new documents
+    bind the current values. Focus and scroll positions are lost. If a document cannot be read,
+    the new copies close and the open documents stay; RmlUi loads malformed markup and styles as
+    far as it can, with warnings, so only a missing or unreadable document fails. File textures
+    are released, so an edited image is read again.
+  - Other bytes, or a stopped module: the module starts again from `ae_ui_init` and the models
+    reset. A module that fails to compile, start or pass declaration validation keeps the running
+    UI (all three happen before the context is reset), and the documents then reload as above.
+    Its hash counts as tried, so later style edits reload without trying it again.
+  - Fonts: the set of `ui/fonts/` files is hashed by path and bytes. When it changes, the text
+    system starts from the system fonts alone (`Context::clear_fonts`) with a fresh glyph atlas,
+    and the current files register, so a removed or replaced face is gone.
+  - A failed image load gets a texture handle with no image, whose draws are skipped. RmlUi keeps
+    a load that returned 0 failed until shutdown, but forgets a handle when textures are
+    released, so an image that was missing is read on the next reload.
+  - A two-way binding that writes back an unchanged value, as a checkbox does when its document
+    binds, raises no `Changed` event.
+- **Atlas.** A full glyph atlas starts over once and lays out again, instead of failing every
+  redraw until a document reload.
+- **Images, clip masks and fonts, slice 4 (2026-11-26).**
+  - The UI pass (`crates/ae_render/src/ui.rs`, `shaders/ui_common.glsl`) is on the global set:
+    each slot's vertices are one slotted storage buffer, and the MSDF atlas and every image are
+    sampled handles with one shared linear sampler, chosen per draw by an 80-byte push block. It
+    owns no descriptor set or pipeline layout, so `tests/bindless_only` passes again; it had
+    failed since the first RmlUi commit.
+  - `LoadTexture` reads a package image through the UI file interface (so the `ui/` path rule
+    and the 16 MiB cap apply) and the `image` crate decodes PNG or JPEG, at most 4096 pixels a
+    side, which every Vulkan 1.3 device supports. `GenerateTexture` takes RmlUi's own pixels.
+    Images keep straight alpha, upload as sRGB, and are premultiplied in linear light in the
+    shader. A frame lists the images its draws use; an image keeps its `Arc` while RmlUi holds the
+    texture, so it is uploaded once. When no frame slot draws one any more, its handle is retired
+    and the image destroyed once every slot has waited for its frames. A package reload releases
+    RmlUi's file textures, which it otherwise caches by path, so an edited image is read again.
+  - Clip masks are a stencil counter, as in RmlUi's GL3 backend: the bridge sends each triangle
+    list as paint (with the counter value to test, or none) or as a mask write (set, set inverse,
+    intersect). The UI pass has its own transient attachment, `ui.mask` (D24S8, else D32S8, else
+    D16S8, as the device supports), cleared each frame and sized to the target; a graph that
+    declares a resource of that name is refused. Rounded `overflow: hidden` boxes and transformed
+    clipping use it; plain rectangles still use the scissor.
+  - Package fonts: every `ui/fonts/*.ttf`, `.otf` and `.ttc` (32 MiB each at most) is registered
+    with `ae_text` when the UI module starts, so documents name its families. The same bytes
+    register once per client. A file that is not a font is reported and skipped.
+  - Skirmish shows an emblem from `ui/images/emblem.png` in its HUD title.
+  - RmlUi learns a document's path for image sources when its `<head>` closes: in a document
+    without a head, `src="images/x.png"` resolves from the package root and is refused.
+
+Verified: `ae_ui` tests (module runtime limits, model validation, refused paths, rendered bindings,
+markup events, a two-way checkbox, a text field typed into through `data-value` with a backspace,
+wheel over a panel and over the bare body, a press released off its button, and a hidden
+document's field losing focus); router unit tests for capture in both directions, a shaky click, a press judged at its own position after earlier motion,
+the wheel, keyboard focus and Escape, and focus loss; a table test of SDL keys and modifiers
+against RmlUi's numbers; the client test that drives the Skirmish module through
+clicks on its documents, including a click where its hidden panel was, which reaches the world;
+a right-drag and a wheel turn that start on a Skirmish panel background and never reach the
+world, while the same over the map do; and a reload test on a package directory, where an edited document reloads and a module declaring
+a reserved name leaves the UI running. A 1280×720 offscreen capture from source and from a packed
+archive shows both panels, each with zero validation messages.
+
+Slice 4 verified (2026-11-26): an `ae_ui` test that a rounded `overflow: hidden` box sets a clip
+mask that its child tests, that a package image reaches the frame with straight alpha and keeps
+its `Arc` across renders and is read again after a reset, and that an image over 4096 pixels and
+a path outside `ui/` are refused;
+an `ae_ui` test that a package font is used by its family name, with DejaVu Sans Mono renamed in
+memory to a family no system has (eight `i` measure 96 px against the proportional fallback);
+the GPU test `ui_clips_rounded_boxes_and_draws_images_and_text`, where a pixel inside the box's
+scissor but outside its 40 px corner stays the white body (it is red with the stencil test
+turned off), a half-alpha sRGB image over white reads 205 (196 if premultiplied twice, 224 if
+blended as sRGB codes), MSDF text draws, an image replaced by another and then an empty feed give
+their sampled handles back, and validation reports nothing; the client's reload test with a font
+in `ui/fonts/`; and 1280×720 Skirmish captures from source and from a packed archive with the
+emblem and both rounded panels, each with zero validation messages.
+
+Slice 5 verified (2026-11-26): an `ae_ui` test that reloads three documents after a style edit
+and an added image, where a value set before and a value a checkbox wrote survive, the edited
+width applies, the image that was missing is read, a hidden document stays hidden, the stacking
+after a click is kept (a reload in opening order fails it), binding raises no event, and a
+reload with a document gone keeps every open document; the font test, where clearing the package
+fonts falls back and registering again restores the monospace width; the client's reload test
+with the Skirmish module, where `intel_open` stays false (only a click sets it) across a markup,
+a style and a font edit, the hidden panel stays hidden, a removed font is unregistered, a style
+edit applies while a rejected module is on disk, and a changed module resets the value; and the
+windowed client with validation on, where an edit to `skirmish.rcss` and its revert while it ran
+logged two document reloads, with 2,139 frames in 16 s and zero validation messages.
+
+- **Unclaimed input to the module, UI ABI version 3 (2026-11-26).** The router hands the hud
+  (`Panels::unclaimed`) every pointer move and each press, release, wheel turn and key no panel
+  took; the hud queues them as module events in drawable pixels:
+  - `viewport` (after `started` and on every resize), `pointer` with `over_ui` (an element other
+    than the root is under it, RmlUi's `IsMouseInteracting`), `pointer_left`, `button` (a press
+    no element took and its release wherever it lands, with `click` by the router's 6-unit rule),
+    `wheel` (only when no element took it), `key` (while no text field has focus, in RmlUi's
+    `KeyIdentifier` numbering, with `ae_ui_sdk::key` constants; a release only after a press the
+    module saw, so a key held while a field takes focus still releases) and `focus_lost`.
+  - Order: before each input event the hud moves the markup events raised so far into the batch,
+    so a button's `ui` event comes before the key pressed after it. Consecutive pointer moves
+    coalesce into the last. At most 512 input events go in one batch; more are dropped and
+    reported.
+  - The module observes this input; the world still gets the same clicks, drags, wheel and keys
+    (Escape still quits). Letting the module capture the pointer or claim input is the
+    interaction design's later slices.
+  - `VERSION` is 3 and a module of another version is refused, because a version 2 module drops
+    every batch with an event it does not know.
+  - Skirmish toggles its intelligence panel with `I` (no Ctrl, Alt or Meta), as its button does.
+
+Unclaimed input verified (2026-11-26): a router test of what the module gets, in order (a press
+taken by a panel sends nothing, a world press released over a panel sends both halves, a wheel
+over a panel nothing, a key held while a field takes focus its release, a key pressed in the
+field nothing, then pointer leave and focus loss); a module test that a version 2 module is
+refused and one that pins the JSON of every input event; a client test with the Skirmish module
+at 1600×900 drawable pixels, where positions come in pixels, two moves coalesce, `over_ui`
+follows the panel, the button's `toggle_intel` comes before the `I` press after it, and `I`
+toggles the panel through the module; and the windowed client, 698 frames in 6 s with zero
+validation messages.
+
+- **Claims, screen positions and module selection, UI ABI version 4 (2026-11-26).**
+  - `claim { buttons, wheel }` takes those buttons' presses no element takes, and the wheel
+    steps, from the world. The router (`Panels::claims`) tracks a claimed press like a world
+    press, but it adds no world click or drag. The module still gets both halves, with `click`.
+    The claim applies from the next batch. A press stays with whoever had it until release,
+    even if the claim changes meanwhile. A module restart (`Claims::generation`, bumped in
+    `Hud::stop`, so also on an observer change or a module edit) ends a claimed press without
+    its release, and so does focus loss.
+  - `View::screen(row)` (import `view_screen`): where the row stands in drawable pixels. The
+    hud projects the table's `Body.x`/`y` at the ground height through the frame's camera
+    (`hud::Camera`, the matrix `ground_at` inverts), at the view's tick. Units draw
+    interpolated, so a moving one can be up to a tick ahead of its position. The camera is the
+    previous frame's: the hud runs before this frame's pan, zoom and orbit apply. It is computed
+    when the module runs and kept while the table, camera and extent are unchanged.
+  - `select { ids }` becomes `UiInput::Choose`, stamped with `UiView::epoch` (observer changes
+    so far, since view ids restart with a new observer). The sim drops a choice from another
+    epoch and keeps only ids that are `Own` in its current table. The selection drives the
+    existing highlight class and the right-click move path. `UiInput` is no longer `Copy`.
+  - Skirmish claims the left button:
+    - a click selects the nearest own unit within 24 px;
+    - a drag of 6 px or more selects own units in the box, which `ui/select.rml` draws (opened
+      first, so below the panels) through `data-style-*` bindings;
+    - Shift adds, and a click on empty ground clears.
+
+    The selection drops units no longer own in the view, and the HUD shows the count. The
+    client's 120-unit ground-radius left click remains for games without a module or claim.
+
+Claims and selection verified (2026-11-26):
+- a router test: a claimed click and right drag give no world click, drag or zoom, and the
+  module gets both halves; a press a panel takes is not claimed; a claim dropped mid-press
+  keeps the press the module's; a restart and a focus loss each end a claimed press, and the
+  next press is the world's;
+- a module test of the `view_screen` import and one that pins the JSON of `claim` and `select`;
+- a client test that ground points on a coast map, projected through `hud_camera` (yaw 0.7,
+  pitch 0.6, 1600×900), come back within a cell through `ground_at`, the click path (with the
+  screen's y flipped it fails);
+- a sim test (crossing, observer 0): a choice keeps the two own ids and drops an unknown and a
+  foreign one, the two units stream with the highlight class, an observer switch clears the
+  selection, and a choice from the old epoch is dropped;
+- a client test with the Skirmish module, a camera mapping world to pixels at 800×450 and four
+  rows. A drag shows the box at its exact rect and picks the two own units under it, not the
+  enemy between them, with no world click or drag. Clicks pick 11, Shift adds 7, empty ground
+  clears. A right click is still a world click. An observer change mid-press ends the press,
+  and the new module claims again and stamps epoch 1. Without the claim reaching the router,
+  the test fails;
+- the windowed client, 694 frames in 6 s, and a 1280×720 capture showing "0 selected", each
+  with zero validation messages. Neither run had mouse input.
+
+Not built yet:
+- a selection outline from the renderer's per-frame unit placement, ground rings, and other
+  overlays through validated draw lists (the selection is still the highlight class, and the
+  drag box is the game's markup);
+- screen-to-ground and placement queries;
+- the module's command intents (right-click orders are still the client's);
+- claims on keys;
+- focus and scroll positions across a reload; font effects, gradients, filters and render-to-texture
+(`SaveLayerAsTexture`, `CompileShader`), which RmlUi's default interface leaves empty. The UI redraws on a change, a tick, hover, a press or typing, not every
+frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
+attribute binding on a `data-for` element itself can run before the loop drops rows that no longer
+exist and logs a warning; bindings on a child do not.
+
+#### Implementation slices
+
+1. **Documents from the package** (done). The VFS file interface, `ui_module`, one module with open, show,
+   hide and close. Port the Skirmish HUD to `ui/hud.rml` and a stylesheet. Verify that paths
+   outside `ui/` and oversized files are refused, and that a capture shows the same HUD.
+2. **Data models and data events** (done). The declaration in `ae_ui_init`, model changes, event
+   callbacks. Port the intelligence panel, with its roster as a `data-for` list. Verify that
+   unknown fields, wrong types and undeclared callbacks are rejected, and that a click in the
+   document reaches the module with its arguments.
+3. **Input router** (done). Real button, wheel, key and text events into RmlUi, and consumption by panels.
+   This is slice 1 of the interaction design. Verify that a click or wheel turn over a panel
+   background never reaches the world.
+4. **Images, clip masks and package fonts** (done). Verify an icon and a clipped rounded panel in a GPU
+   capture with zero validation messages.
+5. **Hot reload of documents and styles** (done), keeping model values. Verify a style edit while the
+   client runs.
+
+### Game client interaction design
+
+The game's UI module is the entry point for client interaction. It owns selection policy,
+pointer modes, command bindings, build previews, document lifetimes, and presentation of game events.
+The engine supplies a filtered observer snapshot, an ordered event stream, queries against that
+snapshot, and draw and command submission backends. The simulation still owns the rules and the
+resulting world state. The package's `ui_module` entry point is the bootstrap.
+
+The [game UI design](#game-ui-design) is the starting point: one module per game that opens
+documents, declares data models and handles events from the markup. The design below extends that
+module's event batch and command list. The M8 widget ABI is replaced, not kept beside it.
+
+#### Data and scheduling
+
+Run the UI module on the client input thread with bounded callbacks. A callback receives one
+immutable observer snapshot and a batch of events. It returns ordered requests and local presentation
+changes. The host validates them before handing work to the renderer or the input queue. Render
+workers read published snapshots independently of UI module execution.
+
+```mermaid
+flowchart LR
+    SDL[SDL events] --> Router[Input router]
+    Router --> RmlUi
+    Router --> Module[Game UI module]
+    RmlUi -->|Markup events| Module
+    View[Filtered observer snapshot] --> Module
+    Module -->|Documents and model changes| RmlUi
+    Module -->|Overlay lists| Renderer
+    Module -->|Player intents| Admission[Command admission]
+    Admission -->|TickBundle| Sim[Authoritative simulation]
+    Sim --> View
+```
+
+| Surface | Proposed contract |
+| --- | --- |
+| Observer snapshot | Epoch, tick, visible row IDs and presence masks, and schema field descriptors for opted-in data. Include a camera and viewport stamp for screen-dependent queries. |
+| Events | Pointer move, enter and leave, button down and up, wheel, key actions and focus loss. Add viewport changes, view publication and reset, document results and markup events, query results, and client-visible gameplay events. |
+| Document requests | Open, show, hide and close documents and change data models, as in the game UI design. The module decides which documents take part in an interaction. |
+| Queries | Screen-to-ground, point and rectangle picks from the visible view, and bounded placement preview queries. Results carry the request ID and the module generation and the view and camera stamps used to answer. |
+| Draw requests | Replace or clear a module-owned overlay layer using typed primitives. Retained layers let the renderer update projection and interpolation between module updates. |
+| Command intents | Submit a declared player command with observer references and typed arguments. Return a local request ID and an admission result. Expose actual gameplay outcomes separately through filtered sim events. |
+
+SDL and RmlUi share one ordered input stream. Provide positions in drawable pixels with the
+viewport extent and include button state and modifiers. Coalesce pointer motion within a batch while
+preserving its order relative to presses, releases and focus changes. RmlUi claims interactive HUD
+input first. The module receives the markup's events and can observe whether a pointer event was
+consumed. Gameplay input uses the unclaimed events. The module can capture a pointer for a
+drag-select or placement gesture. Capture ends on release, focus loss, reload or observer change.
+A game can bind Escape to cancel a mode. OS close requests retain system handling.
+
+Use an observer epoch plus a `ViewId` for references crossing the interface. World coordinates and
+placement queries name the source view and camera. A new observer epoch clears pending requests,
+module state and data models, pointer capture and overlay layers. Reload retires the previous
+module generation and its pending callbacks. Queries use public map data and
+the observer's filtered entities. A placement preview can say that terrain or visible occupancy
+blocks a footprint, or that placement is uncertain in unexplored or obscured space. Keep gameplay
+events opt-in and filter them at observation time by audience and field visibility, using the same
+rules as view rows. Deliver them on the local event stream with tick and sequence metadata.
+
+#### Rendering and authority
+
+Start with a bounded draw list for screen rectangles and labels, ground lines and rings, footprints,
+unit highlights and preview meshes. A highlight carries view references and style. A preview mesh
+carries a package asset reference and transform. The engine resolves these references and validates
+counts, dimensions, coordinates and styles. The game chooses what to draw, and the renderer owns
+pipelines, depth, clipping and resource lifetime.
+
+Resolve a highlight against the visible instance stream for the same observer epoch. Reuse the
+renderer’s per-frame unit placement for the selection mask so the outline follows the interpolated,
+posed model. Composite the mask edge with explicit scene occlusion after tonemapping and before
+HDR encoding. Ground overlays and previews use the scene depth and an explicit water policy.
+Screen-space drag boxes can sit above the world overlays and below the HUD. Radar contacts and
+ghosts can use their permitted position markers. Their rendering follows the filtered row's
+visibility and geometry, including when the source unit disappears from sight.
+
+Keep selection, command hover and placement mode in module memory. To issue an order, submit an
+intent against a game-declared command schema. The schema identifies actor and target references
+and plain arguments such as a position, facing or definition ID. The host validates the local
+player, allowed command type, payload shape, observer epoch and actor control. Trusted code resolves
+the admitted `ViewId` fields into simulation entity IDs and sends the ordinary `TickBundle` command
+through the current input path. The sim checks game rules deterministically when it applies that
+bundle, including ownership, resources, technology and final occupancy. Lockstep and replay
+continue to use the existing command format. Admission means the command was queued. Placement
+success or rejection comes from the game's filtered result.
+
+For example, Skirmish can enter a build mode from a markup event, raycast the pointer onto the
+map, and choose grid snapping and rotation. It draws a footprint and a translucent model from the
+preview result. A click submits the game-defined build intent. Its sim handles resources, spatial
+conflicts, and construction, and a visibility-scoped result updates the module. The same
+interface lets another game use movement arrows, attack targets or a different construction model.
+
+#### Implementation slices
+
+1. Add the versioned event batch and a shared input router. Verify pointer capture, UI click
+   consumption, high-DPI coordinates, focus loss, and ordering of motion and button events.
+   The router is built (game UI slice 3, `bins/ae-client/src/input.rs`), and the input the panels
+   leave reaches the module as UI ABI version 3 events. Pointer capture is a claim the module
+   makes ahead of the press (version 4), since the module runs after the batch is routed.
+2. Publish epoch-stamped view references for picks and overlays. Move Skirmish selection policy
+   into the UI module, then draw a selection outline and a drag rectangle through validated lists.
+   Use the existing selection and camera paths as fallback for games without the new module
+   exports. Verify that occlusion, interpolation, and observer switches keep overlays consistent.
+   Part 1 is built (version 4): epoch-stamped selections, screen positions for picks, and Skirmish's
+   selection policy and drag box in its module and markup. The outline and validated draw
+   lists are not built.
+3. Add typed command intents over existing command streams. Convert Skirmish move and attack-move
+   first, with a local route preview. Verify stale and foreign references are rejected and an
+   equivalent command log yields the same replay digest.
+4. Add footprint and preview-mesh primitives, the bounded placement query, and filtered sim result
+   events. Exercise a build from pointer motion through commit, including a conflict after preview.
+   Check that a hidden blocker stays undisclosed and that cancelling the preview changes no sim state.
 
 ### M17 — Formatting, lints and the commit gate (done)
 
@@ -5520,7 +6015,7 @@ set at index 2 next to their old sets. How handles reach a shader:
   (the hash differs); a rebake rebuilds both. Step B measured the old check at ~3% of
   `cpu_frame`; no benchmark was run for this change.
 - `tests/bindless_only` also lists `text.rs` and its two MSDF shaders, which own a small fixed
-  set by design.
+  set by design. The game UI pass (`ui.rs`) is on the global set since game UI slice 4.
 - Tests: `cargo test --workspace`, `tools/fmt.sh --check` and clippy are clean. The four affected
   GPU tests pass: `graph_handles_survive_resize_and_rebake` (now with a rename),
   `a_per_pass_program_fails_at_load`, `a_program_samples_64_images` and

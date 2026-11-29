@@ -1,0 +1,102 @@
+/* Skirmish's client UI. RmlUi has no default style sheet, so block
+   elements are declared here. */
+body, div, h1, h2, p {
+    display: block;
+}
+body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    font-family: sans-serif;
+    font-size: 15px;
+    color: #edf5f6;
+    /* Only panels take the pointer; the rest of the screen is the world. */
+    pointer-events: none;
+}
+.panel {
+    position: absolute;
+    width: 255px;
+    max-height: 70vh;
+    overflow: hidden;
+    padding: 15px 16px;
+    background-color: #101b24f2;
+    border: 1px #426173;
+    border-top: 2px #73cfca;
+    border-radius: 5px;
+    pointer-events: auto;
+}
+.top-left { top: 20px; left: 20px; }
+.top-right { top: 20px; right: 20px; }
+h1 {
+    font-size: 21px;
+    font-weight: bold;
+    margin: 0 0 8px;
+}
+.emblem {
+    width: 24px;
+    height: 24px;
+    margin-right: 8px;
+    vertical-align: middle;
+}
+h2 {
+    color: #88d6ce;
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 0.6px;
+    margin: 9px 0 5px;
+}
+p {
+    color: #c1d5df;
+    margin: 0 0 4px;
+}
+.metric {
+    color: #f1fbfa;
+    font-size: 29px;
+    font-weight: bold;
+    margin: 1px 0 5px;
+}
+button {
+    display: block;
+    color: #edf5f6;
+    background-color: #213747;
+    margin-top: 6px;
+    padding: 4px 9px;
+    border: 1px #426173;
+    border-radius: 3px;
+}
+button:hover { background-color: #365b6e; }
+button:active { background-color: #4a7a8f; }
+.tabs button {
+    display: inline-block;
+    margin: 2px 4px 2px 0;
+    font-size: 14px;
+}
+.tabs button.selected {
+    background-color: #2f5868;
+    border-color: #73cfca;
+}
+.row button {
+    display: inline-block;
+    margin-right: 4px;
+}
+progress {
+    display: block;
+    width: 100%;
+    height: 6px;
+    background-color: #263c49;
+    margin: 0 0 8px;
+}
+progress fill { background-color: #73cfca; }
+.contact {
+    margin: 0;
+    padding: 2px 0;
+    color: #c1d5df;
+}
+.contact.own { color: #9be3a6; }
+/* The drag-select box (select.rml), below the panels. */
+#drag-box {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px #9ef0e4;
+    background-color: #73cfca2e;
+}

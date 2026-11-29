@@ -12,13 +12,13 @@
 //! overrides what it builds on). The manifest itself is package metadata:
 //! it is not a content file and not part of the content hash.
 //!
-//! [`Vfs::content_hash`] hashes every visible file (path and bytes, in path
-//! order): two machines with the same hash build the same game, and replay
-//! and lockstep headers carry it so different content is refused by name
-//! instead of desyncing.
+//! [`Vfs::content_hash`] hashes synced files (path and bytes, in path order).
+//! The `ui/` namespace is client content. Replay and lockstep headers carry
+//! the synced hash so clients can detect different gameplay content.
 
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,6 +28,10 @@ pub use zip::Archive;
 
 /// A package's metadata file, at its root.
 pub const MANIFEST: &str = "manifest.json";
+/// Client-only content under this prefix is excluded from the synced hash.
+pub const UI_PREFIX: &str = "ui/";
+/// Path used by the packer when adding a game's UI module.
+pub const DEFAULT_UI_MODULE: &str = "ui/module.wasm";
 
 #[derive(Clone, Debug)]
 enum Mount {
@@ -36,14 +40,26 @@ enum Mount {
 }
 
 impl Mount {
-    fn read(&self, path: &str) -> Option<Result<Vec<u8>>> {
+    fn read(&self, path: &str, limit: usize) -> Option<Result<Vec<u8>>> {
         match self {
             Mount::Dir(dir) => {
                 let file = dir.join(path);
-                file.is_file()
-                    .then(|| std::fs::read(&file).with_context(|| format!("read {}", file.display())))
+                file.is_file().then(|| {
+                    let read = || -> Result<Vec<u8>> {
+                        if limit == usize::MAX {
+                            return Ok(std::fs::read(&file)?);
+                        }
+                        let mut bytes = Vec::new();
+                        std::fs::File::open(&file)?
+                            .take((limit as u64).saturating_add(1))
+                            .read_to_end(&mut bytes)?;
+                        ensure!(bytes.len() <= limit, "file exceeds the {limit}-byte limit");
+                        Ok(bytes)
+                    };
+                    read().with_context(|| format!("read {}", file.display()))
+                })
             }
-            Mount::Archive(a) => a.read(path),
+            Mount::Archive(a) => a.read_limited(path, limit),
         }
     }
 
@@ -80,6 +96,24 @@ fn check_path(path: &str) -> Result<()> {
         path.split('/').all(|p| !p.is_empty() && p != "." && p != ".."),
         "content path {path:?} has an empty, `.` or `..` part"
     );
+    Ok(())
+}
+
+/// Validate a package-relative path in the client-only `ui/` namespace.
+pub fn check_ui_path(path: &str) -> Result<()> {
+    check_path(path)?;
+    ensure!(
+        path.starts_with(UI_PREFIX) && !path.chars().any(char::is_control),
+        "UI path {:?} must be inside ui/",
+        path.escape_debug().to_string()
+    );
+    Ok(())
+}
+
+/// Validate a package-relative path to a client UI module.
+pub fn check_ui_module_path(path: &str) -> Result<()> {
+    check_ui_path(path)?;
+    ensure!(path.ends_with(".wasm"), "UI module path must be a ui/*.wasm path");
     Ok(())
 }
 
@@ -123,10 +157,15 @@ impl Vfs {
 
     /// The bytes of `path` from the topmost mount that has it.
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.read_limited(path, usize::MAX)
+    }
+
+    /// Read a file with a bound on its uncompressed size.
+    pub fn read_limited(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
         check_path(path)?;
         ensure!(path != MANIFEST, "{MANIFEST} is package metadata, not content");
         for m in self.mounts.iter().rev() {
-            if let Some(r) = m.read(path) {
+            if let Some(r) = m.read(path, limit) {
                 return r;
             }
         }
@@ -164,10 +203,13 @@ impl Vfs {
             .collect())
     }
 
-    /// xxh3-128 over every visible file's path and bytes, in path order.
+    /// xxh3-128 over visible synced files, excluding the client-only UI namespace.
     pub fn content_hash(&self) -> Result<u128> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         for p in self.files()? {
+            if p.starts_with(UI_PREFIX) {
+                continue;
+            }
             let bytes = self.read(&p)?;
             h.update(&(p.len() as u64).to_le_bytes());
             h.update(p.as_bytes());
@@ -226,6 +268,10 @@ pub struct Manifest {
     /// Package names, each optionally `name@version` (that exact version).
     #[serde(default)]
     pub depends: Vec<String>,
+    /// The game's client UI module, a `ui/*.wasm` path. Its documents,
+    /// styles and images live beside it under `ui/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_module: Option<String>,
 }
 
 pub const KINDS: [&str; 4] = ["game", "map", "mod", "library"];
@@ -250,6 +296,10 @@ impl Manifest {
             m.name,
             m.kind
         );
+        if let Some(entry) = &m.ui_module {
+            ensure!(m.kind == "game", "only game packages may declare a UI entry point");
+            check_ui_module_path(entry)?;
+        }
         for d in &m.depends {
             let (n, v) = d.split_once('@').unwrap_or((d, "x"));
             ensure!(ok(n) && ok(v), "package {} depends on {d:?}", m.name);
@@ -498,6 +548,55 @@ mod tests {
         for d in [base, moded] {
             std::fs::remove_dir_all(d).ok();
         }
+    }
+
+    #[test]
+    fn a_game_ui_module_is_bounded_and_excluded_from_the_synced_hash() -> Result<()> {
+        let manifest = r#"{"name":"sample","version":"1","kind":"game","ui_module":"ui/demo.wasm"}"#;
+        let base = dir("game-ui", &[(MANIFEST, manifest), ("module.wasm", "sim")]);
+        let game = Package::open(&base)?;
+        let entry = game.manifest.ui_module.as_deref().unwrap();
+        let mut v = Vfs::new();
+        v.mount(&base)?;
+        let hash = v.content_hash()?;
+
+        std::fs::create_dir_all(base.join("ui"))?;
+        std::fs::write(base.join(entry), "widget")?;
+        assert_eq!(v.read_limited(entry, 6)?, b"widget");
+        assert!(v.read_limited(entry, 5).is_err());
+        assert_eq!(v.content_hash()?, hash);
+
+        let archive = base.with_extension("aegame");
+        let mut files = dir_files(&base)?;
+        files.insert(entry.into(), vec![0; 1024]);
+        std::fs::write(&archive, zip::write(&files)?)?;
+        let mut packed = Vfs::new();
+        packed.mount(&archive)?;
+        assert!(packed.read_limited(entry, 6).is_err());
+        assert_eq!(packed.content_hash()?, hash);
+
+        for wrong in [
+            manifest.replace(r#""game""#, r#""map""#),
+            manifest.replace("ui/demo.wasm", "ui/../module.wasm"),
+            manifest.replace("ui/demo.wasm", "module.wasm"),
+            manifest.replace("ui/demo.wasm", "ui/demo.rml"),
+        ] {
+            assert!(Manifest::parse(&wrong).is_err());
+        }
+        for bad in [
+            "ui/../module.wasm",
+            "defs/unit.json",
+            "ui/a\nb.rml",
+            "/ui/x.rml",
+            "ui//x.rml",
+        ] {
+            assert!(check_ui_path(bad).is_err(), "{bad}");
+        }
+        check_ui_path("ui/images/icon.png")?;
+
+        std::fs::remove_dir_all(base)?;
+        std::fs::remove_file(archive)?;
+        Ok(())
     }
 
     fn manifest(name: &str, kind: &str, depends: &[&str]) -> String {

@@ -15822,3 +15822,146 @@ fn water_quality_draws_and_resizes_with_the_surface_enabled_and_disabled() {
     }
     assert_clean(&gpu);
 }
+
+/// The UI pass on the global set: a rounded `overflow: hidden` box clips
+/// its child through the stencil clip mask (a scissor alone would paint the
+/// corner), a package image with half alpha composites in linear light, and
+/// MSDF text samples the atlas. Rendered by RmlUi over a white body, read
+/// back from the SDR target.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU, the validation layer and installed sans-serif fonts"]
+fn ui_clips_rounded_boxes_and_draws_images_and_text() {
+    use ae_render::terrain::app::{TerrainApp, TerrainOutput, TerrainSource};
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::renderer::TerrainInfo;
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_ui::{Command, Context, Declaration};
+
+    const DOCUMENT: &str = r#"
+        <rml><head><style>
+            body { display: block; width: 100%; height: 100%; margin: 0; background-color: #ffffff;
+                font-family: sans-serif; }
+            div, p { display: block; }
+            #round { position: absolute; left: 40px; top: 40px; width: 120px; height: 120px;
+                border-radius: 40px; overflow: hidden; }
+            #fill { width: 100%; height: 100%; background-color: #ff0000; }
+            img { position: absolute; left: 200px; top: 40px; width: 64px; height: 64px; }
+            p { position: absolute; left: 40px; top: 175px; margin: 0; color: #000000; font-size: 40px; }
+        </style></head>
+        <body>
+            <div id="round"><div id="fill"/></div>
+            <img src="images/half.png"/>
+            <p>MMMM</p>
+        </body></rml>"#;
+    // sRGB 128 at alpha 128 everywhere, so filtering cannot change it.
+    let half = {
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([128, 128, 255, 128]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let other = {
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let mut ui = Context::new(Box::new(move |path| match path {
+        "ui/ui.rml" => Ok(DOCUMENT.as_bytes().to_vec()),
+        // RmlUi learns a document's path for its image sources when the
+        // head closes.
+        "ui/other.rml" => Ok(br#"<rml><head/><body><img src="images/other.png"/></body></rml>"#.to_vec()),
+        "ui/images/half.png" => Ok(half.clone()),
+        "ui/images/other.png" => Ok(other.clone()),
+        _ => anyhow::bail!("missing {path}"),
+    }))
+    .unwrap();
+    ui.declare(&Declaration::default()).unwrap();
+    ui.apply(&Command::open("ui/ui.rml")).unwrap();
+    let feed = ae_ui::Feed::default();
+    let publish = |ui: &mut Context| {
+        let frame = ui.render([extent.width, extent.height]).unwrap();
+        *feed.lock().unwrap() = Some(Arc::new(frame));
+    };
+    publish(&mut ui);
+
+    let gpu = gpu();
+    let cells = (16usize, 16usize);
+    let (heightmap, scale, offset) = Heightmap::from_cells(cells, |_, _| 0.0, None);
+    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let mut app = TerrainApp::new(source, TerrainOutput::Readback).with_ui(feed.clone());
+    app.create_offscreen(&gpu, extent).unwrap();
+    let target = TargetInfo {
+        extent,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        frames_in_flight: 2,
+        profile: false,
+        bake: BakeOptions::default(),
+        record_threads: 1,
+    };
+    let mut headless = Headless::new(&gpu, &mut app, target, config).unwrap();
+    headless.frames(&mut app, 6).unwrap();
+    headless.wait().unwrap();
+    let pixels = app.readback().unwrap();
+    let live = headless.stats().bindless_live;
+    if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+        let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+        ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(format!("{dir}/ui.ppm"), ppm).unwrap();
+    }
+
+    // Another document with another image: the first image's handle and
+    // image go once no slot draws it, so the sampled count stays.
+    ui.apply(&Command::close("ui/ui.rml")).unwrap();
+    ui.apply(&Command::open("ui/other.rml")).unwrap();
+    publish(&mut ui);
+    headless.frames(&mut app, 6).unwrap();
+    headless.wait().unwrap();
+    assert_eq!(headless.stats().bindless_live, live, "one image replaced another");
+    // No frame: the atlas and the image go back too.
+    *feed.lock().unwrap() = None;
+    headless.frames(&mut app, 6).unwrap();
+    headless.wait().unwrap();
+    let after = headless.stats().bindless_live;
+    assert_eq!(after[0] + 2, live[0], "sampled handles {live:?} -> {after:?}");
+    headless.finish().unwrap();
+    ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+    let rgb = |x: usize, y: usize| -> [i32; 3] {
+        let i = (y * extent.width as usize + x) * 4;
+        [pixels[i] as i32, pixels[i + 1] as i32, pixels[i + 2] as i32]
+    };
+    let near = |got: [i32; 3], want: [i32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3);
+
+    // Inside the box's scissor but outside its 40 px corner: the mask keeps
+    // the child out. The middle and an edge's midpoint are the child's.
+    assert!(near(rgb(46, 46), [255, 255, 255]), "corner {:?}", rgb(46, 46));
+    assert!(near(rgb(153, 153), [255, 255, 255]), "corner {:?}", rgb(153, 153));
+    assert!(near(rgb(100, 100), [255, 0, 0]), "middle {:?}", rgb(100, 100));
+    assert!(near(rgb(42, 100), [255, 0, 0]), "edge {:?}", rgb(42, 100));
+    // Over white, linear light: 1 - a + c * a with c = 0.2158 (sRGB 128)
+    // and a = 128/255 gives 0.6063, sRGB 205; blue stays 255.
+    // Premultiplying twice would give 196, blending sRGB codes 224.
+    assert!(near(rgb(232, 72), [205, 205, 255]), "image {:?}", rgb(232, 72));
+    // The text is black ink somewhere on its line, and white around it.
+    let ink = (180..220)
+        .flat_map(|y| (40..200).map(move |x| (x, y)))
+        .filter(|&(x, y)| rgb(x, y)[0] < 60)
+        .count();
+    assert!(ink > 200, "text pixels {ink}");
+    assert!(near(rgb(300, 230), [255, 255, 255]), "body {:?}", rgb(300, 230));
+    assert_clean(&gpu);
+}

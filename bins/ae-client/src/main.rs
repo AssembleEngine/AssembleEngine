@@ -129,6 +129,8 @@
 
 mod bench;
 mod ground;
+mod hud;
+mod input;
 mod models;
 mod poser;
 mod sim;
@@ -146,7 +148,7 @@ use ae_render::terrain::renderer::{FrameStats, TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
 use ae_render::units::{UnitFeed, UnitsSetup};
-use ae_render::window::{SdlWindow, keys};
+use ae_render::window::{HeldKeys, SdlWindow, keys};
 use ae_services::nav::{GroundFeed, Map};
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
@@ -200,6 +202,7 @@ struct Options {
     camera_focus: Option<f32>,
     seconds: Option<f32>,
     exercise: bool,
+    game_ui: Option<hud::Source>,
     present: PresentPolicy,
     frames_in_flight: usize,
     /// Render offscreen without a window and write this PPM file.
@@ -299,6 +302,7 @@ impl Default for Options {
             camera_focus: None,
             seconds: None,
             exercise: false,
+            game_ui: None,
             present: PresentPolicy::Fifo,
             frames_in_flight: 2,
             capture: None,
@@ -658,12 +662,15 @@ fn parse() -> Result<Options> {
     if o.water_quality == WaterQuality::Off {
         o.water = false;
     }
+    let mut game_package = false;
     if !o.packages.is_empty() {
         let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount_packages(&packages)?;
         if let Some(game) = packages.iter().rev().find(|p| p.manifest.kind == "game") {
+            game_package = true;
             o.game = game.manifest.name.clone();
+            o.game_ui = hud::Source::from_game(game);
         }
         if vfs.exists("module.wasm") {
             o.wasm = Some(Arc::new(vfs.read("module.wasm")?));
@@ -695,6 +702,18 @@ fn parse() -> Result<Options> {
         if o.content.is_none() && o.mounts.is_empty() {
             o.content = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into());
         }
+    }
+    if !game_package
+        && let Some(content) = &o.content
+        && std::path::Path::new(content).join(ae_vfs::MANIFEST).is_file()
+    {
+        let game = ae_vfs::Package::open(content)?;
+        if game.manifest.kind == "game" && game.manifest.name == o.game {
+            o.game_ui = hud::Source::from_game(&game);
+        }
+    }
+    if !game_package && o.wasm.is_none() && o.game_ui.is_none() {
+        o.game_ui = hud::Source::from_source_game(&o.game)?;
     }
     if o.teams > 0 && !observer_given {
         o.observer = Some(0);
@@ -1080,7 +1099,12 @@ fn steer(
     sim_speed: &sim::SimSpeed,
     water_volume: bool,
 ) {
-    let held = window.held();
+    // A focused UI text field takes the movement keys too.
+    let held = if events.typing {
+        HeldKeys::default()
+    } else {
+        window.held()
+    };
     view.underwater_camera = water_volume && source.info.water_level.is_some();
     let camera = &mut view.camera;
     let speed = camera.distance * if held.fast { 2.5 } else { 0.9 } * dt;
@@ -1238,6 +1262,13 @@ fn scatter_lights(app: TerrainApp, n: u32) -> TerrainApp {
     }))
 }
 
+fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
+    o.game_ui
+        .as_ref()
+        .map(|source| hud::Hud::new(source, watch))
+        .transpose()
+}
+
 fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
     use ae_render::device::{GpuDevice, GpuInstance};
     use ae_render::executor::ExecutorConfig;
@@ -1249,6 +1280,8 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     if let Some(name) = &o.render_module {
         app = app.with_module(ae_render::module::build(name)?);
     }
+    let mut hud = game_hud(o, false)?;
+    let mut ui_view = None;
     let mut sim_note = String::new();
     let mut live = None;
     if let Some(s) = sim_options(o) {
@@ -1286,7 +1319,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         let t = Instant::now();
         let stream = sim.stream(0.0)?;
         let streamed = t.elapsed();
-        if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (sim.view_counts(), sim.view_ms()) {
+        let counts = sim.view_counts();
+        if hud.is_some() {
+            ui_view = sim.ui_view();
+        }
+        if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (counts, sim.view_ms()) {
             eprintln!(
                 "observer {}: {own} own, {seen} seen, {blip} blips, {ghost} ghosts; capture + coverage {c:.3} ms, view {b:.3} ms, rows + stream {r:.3} ms",
                 s.observer.unwrap_or(0)
@@ -1337,6 +1374,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         width: 1280,
         height: 720,
     };
+    let ui_extent = [extent.width, extent.height];
+    if let Some(hud) = &mut hud {
+        hud.update(ui_extent, ui_view, None);
+        app = app.with_ui(hud.feed());
+    }
     app.create_offscreen(&gpu, extent)?;
     let target = TargetInfo {
         extent,
@@ -1358,7 +1400,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
             for tick in 0..(seconds / TICK).round() as u32 {
                 if let Some((sim, feed)) = live.as_mut() {
                     sim.tick()?;
-                    feed.publish(Arc::new(sim.stream(TICK)?));
+                    let stream = sim.stream(TICK)?;
+                    if let Some(hud) = &mut hud {
+                        hud.update(ui_extent, sim.ui_view(), None);
+                    }
+                    feed.publish(Arc::new(stream));
                 }
                 for half in 0..2 {
                     app.view().lock().unwrap().time = Some((tick as f32 + half as f32 * 0.5) * TICK);
@@ -1502,6 +1548,11 @@ fn run(o: Options) -> Result<ExitCode> {
     let sim_speed = sim::SimSpeed::default();
     let mut vsync = o.present == PresentPolicy::Fifo;
     let text_zoom = (o.map == MapKind::Text).then(TextZoom::default);
+    let mut hud = if source.is_some() { game_hud(&o, true)? } else { None };
+    let ui_view = hud.as_ref().map(|_| sim::UiViewFeed::default());
+    if let Some(hud) = &mut hud {
+        hud.update(window.pixel_size().into(), None, None);
+    }
     let mut thread = match &source {
         None => {
             let app = text_zoom.clone().map(DemoApp::with_text).unwrap_or_default();
@@ -1518,6 +1569,9 @@ fn run(o: Options) -> Result<ExitCode> {
                 &o,
             );
             app = app.with_hdr(hdr_settings.clone());
+            if let Some(hud) = &hud {
+                app = app.with_ui(hud.feed());
+            }
             effects_feed = feed;
             if let Some(s) = sim_options(&o) {
                 let feed = Arc::new(UnitFeed::default());
@@ -1544,6 +1598,7 @@ fn run(o: Options) -> Result<ExitCode> {
                     effects_feed.clone(),
                     ui.clone(),
                     sim_speed.clone(),
+                    ui_view.clone(),
                 ));
             }
             if let Some(name) = &o.render_module {
@@ -1582,8 +1637,26 @@ fn run(o: Options) -> Result<ExitCode> {
     // SDL's HDR properties arrive with the compositor's surface description
     // after the event: read them until the SDR white level is there.
     let mut hdr_settle: Option<Instant> = None;
+    let mut router = input::Router::default();
     loop {
-        let events = window.pump();
+        let mut events = window.pump();
+        // The game UI takes its share of the input first; `events` keeps the world's.
+        if let (Some(hud), Some(feed)) = (&mut hud, &ui_view) {
+            let view = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let camera = terrain.as_ref().zip(source.as_ref()).map(|((view, _), source)| {
+                let view = *view.lock().unwrap_or_else(|p| p.into_inner());
+                hud_camera(&view, source, window.pixel_size())
+            });
+            hud.update(window.pixel_size().into(), view, camera);
+            hud.input(&mut router, &mut events);
+            let choices = hud.take_choices();
+            if !choices.is_empty() {
+                ui.lock().unwrap_or_else(|p| p.into_inner()).extend(choices);
+            }
+        } else {
+            router.route(&mut events, &mut ());
+        }
+        window.set_text_input(events.typing);
         if let Some(zoom) = text_zoom.as_ref().filter(|_| events.wheel != 0.0) {
             zoom.scroll(events.wheel);
         }
@@ -1879,6 +1952,18 @@ fn run(o: Options) -> Result<ExitCode> {
     })
 }
 
+/// The game UI's camera for screen positions: the same projection
+/// [`ground_at`] inverts.
+fn hud_camera(view: &TerrainView, source: &Arc<TerrainSource>, (w, h): (u32, u32)) -> hud::Camera {
+    let camera = view.resolved_camera(source);
+    let eye = view.eye(source);
+    let source = source.clone();
+    hud::Camera {
+        matrix: camera.proj(w as f32 / h.max(1) as f32) * camera.view(eye),
+        ground: Arc::new(move |x, y| source.height_at(Vec2::new(x, y))),
+    }
+}
+
 /// The terrain point under a click (`x`, `y` as fractions of the window):
 /// the camera ray through it, marched over the heightmap, the crossing
 /// bisected. `None` if the ray misses the map.
@@ -2091,6 +2176,100 @@ mod tests {
         }
         assert!(reversals >= options.units, "one full walk/stand cycle");
         Ok(())
+    }
+
+    /// A game UI module's selection keeps only the observer's own units in
+    /// the current view, and one made before an observer change is dropped.
+    #[test]
+    fn a_module_selection_keeps_own_units_and_its_observer_epoch() {
+        let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let o = sim::SimOptions {
+            map: Map::Coast,
+            map_cells: 256,
+            units: 8,
+            workers: 1,
+            quake: 0,
+            teams: 2,
+            observer: Some(0),
+            game: "crossing".into(),
+            mounts: Vec::new(),
+            param: None,
+            wasm: None,
+            loaded_map: None,
+            models: Vec::new(),
+        };
+        let mut s = sim::Sim::new(&o, None).expect("the sim");
+        s.tick().expect("a tick");
+        s.stream(1.0 / 30.0).expect("a stream");
+        let view = s.ui_view().expect("an observer view");
+        assert!(view.position.is_some(), "positions are viewed");
+        let t = &view.table;
+        let own: Vec<u32> = (0..t.len())
+            .filter(|&r| t.state[r] == ae_view::RowState::Own)
+            .map(|r| t.ids[r])
+            .collect();
+        let other = (0..t.len())
+            .find(|&r| t.state[r] != ae_view::RowState::Own)
+            .map(|r| t.ids[r]);
+        assert!(own.len() >= 2, "own rows: {own:?}");
+        let mut ids = vec![own[0], own[1], 999_999];
+        ids.extend(other);
+        let choose = |epoch, ids: &[u32]| sim::UiInput::Choose { epoch, ids: ids.into() };
+        s.tick_with(&[choose(view.epoch, &ids)]).expect("a tick");
+        assert_eq!(s.selected(), [own[0], own[1]], "a foreign or unknown id is dropped");
+        // Highlighted in the stream: the selected class.
+        let stream = s.stream(1.0 / 30.0).expect("a stream");
+        let highlight = stream.columns[ae_render::units::ATTR_CLASS]
+            .iter()
+            .filter(|&&class| class == 2 * o.own_classes().len() as u32 + 1)
+            .count();
+        assert_eq!(highlight, 2);
+
+        s.switch_observer(1).expect("observer 1");
+        assert!(s.selected().is_empty(), "an observer change clears the selection");
+        s.tick_with(&[choose(view.epoch, &own)]).expect("a tick");
+        assert!(s.selected().is_empty(), "a selection from the old observer is dropped");
+    }
+
+    /// The game UI's screen positions agree with the click path: a ground
+    /// point projected through [`hud_camera`] and turned back by
+    /// [`ground_at`] lands where it started.
+    #[test]
+    fn the_hud_camera_projects_what_a_click_picks() {
+        let terrain = ae_nav::scenario::coast_terrain(256);
+        let (heightmap, scale, offset, water) = nav_heightmap(&terrain, 1.0);
+        let pyramid = build_pyramid(&heightmap, scale, offset);
+        let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
+        let cell = terrain.geom.cell_size;
+        let source = Arc::new(TerrainSource {
+            heightmap,
+            pyramid,
+            info,
+            materials: Some(terrain.material.clone()),
+        });
+        let app = TerrainApp::new(source.clone(), TerrainOutput::Readback);
+        let mut view = *app.view().lock().unwrap();
+        let (w, h) = source.info.extent();
+        view.camera.target = Vec2::new(w * 0.5, h * 0.5);
+        view.camera.yaw = 0.7;
+        view.camera.pitch = 0.6;
+        view.camera.distance = w * 0.4;
+        let extent = (1600, 900);
+        let camera = hud_camera(&view, &source, extent);
+        let mut checked = 0;
+        for (dx, dy) in [(0.0, 0.0), (-0.08, 0.05), (0.1, -0.06), (0.04, 0.09)] {
+            let point = Vec2::new(w * (0.5 + dx), h * (0.5 + dy));
+            let clip = camera.matrix * glam::Vec4::new(point.x, (camera.ground)(point.x, point.y), point.y, 1.0);
+            assert!(clip.w > 0.0, "{point} is in front of the camera");
+            let [x, y] = [clip.x / clip.w * 0.5 + 0.5, clip.y / clip.w * 0.5 + 0.5];
+            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                continue;
+            }
+            let back = ground_at(&view, &source, extent, x, y).expect("the ray hits the map");
+            assert!(back.distance(point) < cell, "{point} came back as {back}");
+            checked += 1;
+        }
+        assert!(checked >= 3, "only {checked} points were on screen");
     }
 
     /// The observer's vision hand-off (M16.1): a real sim publishes its

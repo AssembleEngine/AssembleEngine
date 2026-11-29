@@ -42,6 +42,7 @@ pub mod terrain;
 pub mod text;
 pub mod thread;
 pub mod tonemap;
+mod ui;
 pub mod units;
 pub mod upload;
 pub mod water;

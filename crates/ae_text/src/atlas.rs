@@ -14,6 +14,18 @@ use skrifa::{
 };
 use std::{collections::HashMap, ops::Range};
 
+/// No room is left for another glyph. A caller can start a fresh atlas.
+#[derive(Clone, Copy, Debug)]
+pub struct AtlasFull;
+
+impl std::fmt::Display for AtlasFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MSDF atlas is full")
+    }
+}
+
+impl std::error::Error for AtlasFull {}
+
 const TEXELS_PER_EM: f64 = 32.0;
 const RANGE: f64 = 4.0;
 const MARGIN: f64 = RANGE / 2.0 + 1.0;
@@ -56,6 +68,7 @@ struct Packing {
     x: u32,
     y: u32,
     row_height: u32,
+    revision: u64,
     rgba: Vec<u8>,
 }
 
@@ -73,7 +86,9 @@ impl Packing {
         };
         let right = x + width;
         let bottom = y + height;
-        ensure!(bottom <= self.limit, "MSDF atlas is full");
+        if bottom > self.limit {
+            return Err(AtlasFull.into());
+        }
         self.rgba
             .resize(self.rgba.len().max((self.limit * bottom * 4) as usize), 0);
         // The outer texel centers are beyond the field's range. Keep all
@@ -97,6 +112,7 @@ impl Packing {
             }
         }
         (self.x, self.y, self.row_height) = (right, y, row_height.max(height));
+        self.revision += 1;
         Ok([x, y, right, bottom].map(|coordinate| coordinate as f32))
     }
 }
@@ -214,6 +230,7 @@ impl Atlas {
             x: 0,
             y: 0,
             row_height: 0,
+            revision: 0,
             rgba: Vec::new(),
         };
         let [left, top, right, bottom] = packing.add(&Bitmap::from_data(3, 3, vec![1.0; 27]))?;
@@ -230,6 +247,11 @@ impl Atlas {
         [self.packing.limit, self.packing.y + self.packing.row_height]
     }
 
+    /// Changes when texels are added, even within the existing dimensions.
+    pub fn revision(&self) -> u64 {
+        self.packing.revision
+    }
+
     pub fn rgba(&self) -> &[u8] {
         &self.packing.rgba
     }
@@ -242,7 +264,7 @@ impl Atlas {
     /// drawn behind them. A failed append leaves previously completed ranges usable.
     pub fn append(&mut self, layout: &Layout, shadow: Option<Shadow>) -> Result<Range<u32>> {
         let start = self.quads.len();
-        let foreground = self.prepare(layout)?;
+        let foreground = self.prepare_quads(layout)?;
         let end = start + foreground.len() * if shadow.is_some() { 2 } else { 1 };
         let range = u32::try_from(start)?..u32::try_from(end)?;
         if let Some(shadow) = shadow {
@@ -260,7 +282,8 @@ impl Atlas {
         Ok(range)
     }
 
-    fn prepare(&mut self, layout: &Layout) -> Result<Vec<Quad>> {
+    /// Pack missing glyphs and return quads without storing a draw range.
+    pub fn prepare_quads(&mut self, layout: &Layout) -> Result<Vec<Quad>> {
         let mut quads = Vec::new();
         for item in layout.lines().flat_map(|line| line.items()) {
             let PositionedLayoutItem::GlyphRun(glyph_run) = item else {

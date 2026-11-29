@@ -28,7 +28,11 @@ fn sdl_error() -> String {
 }
 
 /// What the event pump saw since the last call.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+///
+/// `pump` fills the window fields and `inputs`. The world fields (`wheel`,
+/// `drag`, `pressed`, `clicks`, `typing`) start empty: a router fills them
+/// from the inputs the game UI did not take (`ae-client`'s `input::Router`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowEvents {
     pub quit: bool,
     /// The drawable size changed (pixels).
@@ -37,19 +41,76 @@ pub struct WindowEvents {
     /// Visible again (restored, shown, exposed, resized, focused), after
     /// the last minimize in this batch.
     pub restored: bool,
+    /// SDL's HDR state for the window changed (`SDL_EVENT_WINDOW_HDR_STATE_CHANGED`).
+    pub hdr_changed: bool,
+    /// The window moved to another display, or the display list changed.
+    pub display_changed: bool,
+    /// Pointer, button, wheel, key and text input, in the order SDL saw it.
+    pub inputs: Vec<Input>,
     /// Mouse wheel steps (positive: away from the user).
     pub wheel: f32,
-    /// Mouse motion in pixels while the right or middle button is held.
+    /// Mouse motion in window units while the right or middle button is held.
     pub drag: (f32, f32),
     /// Keys pressed in this batch (`keys::*` bits).
     pub pressed: u32,
     /// Mouse clicks (released within a few pixels of where pressed, so
     /// not a drag), in order; at most four per batch.
     pub clicks: [Option<Click>; 4],
-    /// SDL's HDR state for the window changed (`SDL_EVENT_WINDOW_HDR_STATE_CHANGED`).
-    pub hdr_changed: bool,
-    /// The window moved to another display, or the display list changed.
-    pub display_changed: bool,
+    /// A UI text field has the keyboard: movement keys and toggles are off.
+    pub typing: bool,
+}
+
+/// One input event. Positions are fractions of the window (0..1 from the
+/// top-left), so they map onto drawable pixels at any pixel density.
+/// `mods` holds [`mods`] bits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    /// The pointer moved; `dx`, `dy` in window units.
+    Motion { x: f32, y: f32, dx: f32, dy: f32, mods: u8 },
+    /// `button` in SDL numbering ([`Click::LEFT`], 2 middle, [`Click::RIGHT`]).
+    Button {
+        button: u8,
+        down: bool,
+        x: f32,
+        y: f32,
+        mods: u8,
+    },
+    /// Wheel steps at the pointer; `dy` positive away from the user.
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: u8 },
+    /// `key` is numbered as RmlUi's `KeyIdentifier` ([`ui_keys`]); `toggle`
+    /// is the key's [`keys`] bit, or 0.
+    Key {
+        key: u8,
+        toggle: u32,
+        down: bool,
+        repeat: bool,
+        mods: u8,
+    },
+    /// Text typed while text input is on ([`SdlWindow::set_text_input`]).
+    Text(String),
+    /// The pointer left the window.
+    Left,
+    /// The window lost keyboard focus; buttons and keys held now are lost.
+    FocusLost,
+}
+
+/// Modifier bits in [`Input`], numbered as RmlUi's `KeyModifier`.
+pub mod mods {
+    pub const CTRL: u8 = 1 << 0;
+    pub const SHIFT: u8 = 1 << 1;
+    pub const ALT: u8 = 1 << 2;
+    pub const META: u8 = 1 << 3;
+    pub const CAPS_LOCK: u8 = 1 << 4;
+    pub const NUM_LOCK: u8 = 1 << 5;
+}
+
+/// Key numbers in [`Input::Key`] that callers test for.
+pub mod ui_keys {
+    pub const UNKNOWN: u8 = 0;
+    pub const A: u8 = 12;
+    pub const W: u8 = 34;
+    pub const RETURN: u8 = 72;
+    pub const ESCAPE: u8 = 81;
 }
 
 /// A click: the button (`LEFT`, `RIGHT`, ...) and where, as fractions of
@@ -66,6 +127,7 @@ pub struct Click {
 
 impl Click {
     pub const LEFT: u8 = 1;
+    pub const MIDDLE: u8 = 2;
     pub const RIGHT: u8 = 3;
 }
 
@@ -143,8 +205,8 @@ pub struct SdlWindow {
     window: *mut sdl::SDL_Window,
     /// Print window events (AE_RENDER_TRACE_EVENTS=1).
     trace: bool,
-    /// Where each mouse button went down (to tell clicks from drags).
-    pressed_at: [Option<(f32, f32)>; 8],
+    /// SDL text input is on.
+    text_input: bool,
     _not_send: std::marker::PhantomData<*mut ()>,
 }
 
@@ -170,7 +232,7 @@ impl SdlWindow {
             Ok(Self {
                 window,
                 trace: std::env::var("AE_RENDER_TRACE_EVENTS").is_ok_and(|raw| raw.trim() == "1"),
-                pressed_at: [None; 8],
+                text_input: false,
                 _not_send: std::marker::PhantomData,
             })
         }
@@ -180,6 +242,14 @@ impl SdlWindow {
         let (mut width, mut height) = (0, 0);
         unsafe { sdl::SDL_GetWindowSizeInPixels(self.window, &mut width, &mut height) };
         (width.max(0) as u32, height.max(0) as u32)
+    }
+
+    /// The window size in window units (SDL's logical size, the units of
+    /// motion deltas).
+    pub fn size(&self) -> (f32, f32) {
+        let (mut width, mut height) = (0, 0);
+        unsafe { sdl::SDL_GetWindowSize(self.window, &mut width, &mut height) };
+        (width.max(1) as f32, height.max(1) as f32)
     }
 
     /// The mouse cursor's position as fractions of the window (0..1 from the
@@ -248,10 +318,27 @@ impl SdlWindow {
         }
     }
 
+    /// Turn SDL text input (and an IME, where there is one) on or off. On
+    /// while a UI text field has focus, so other typing stays plain keys.
+    pub fn set_text_input(&mut self, on: bool) {
+        if on != self.text_input {
+            self.text_input = on;
+            unsafe {
+                if on {
+                    sdl::SDL_StartTextInput(self.window);
+                } else {
+                    sdl::SDL_StopTextInput(self.window);
+                }
+            }
+        }
+    }
+
     /// Drain pending events without blocking.
     pub fn pump(&mut self) -> WindowEvents {
         let mut events = WindowEvents::default();
         let mut event = std::mem::MaybeUninit::<sdl::SDL_Event>::zeroed();
+        let (width, height) = self.size();
+        let mods = || modifiers(unsafe { sdl::SDL_GetModState() });
         unsafe {
             while sdl::SDL_PollEvent(event.as_mut_ptr()) {
                 let event = event.assume_init_ref();
@@ -262,69 +349,49 @@ impl SdlWindow {
                         event.r#type, event.window.data1, event.window.data2
                     );
                 }
-                let escape = kind == sdl::SDL_EVENT_KEY_DOWN && event.key.key == sdl::SDLK_ESCAPE;
-                if kind == sdl::SDL_EVENT_QUIT || kind == sdl::SDL_EVENT_WINDOW_CLOSE_REQUESTED || escape {
+                if kind == sdl::SDL_EVENT_QUIT || kind == sdl::SDL_EVENT_WINDOW_CLOSE_REQUESTED {
                     events.quit = true;
-                } else if kind == sdl::SDL_EVENT_KEY_DOWN && !event.key.repeat {
-                    let key = event.key.key;
-                    events.pressed |= match key {
-                        sdl::SDLK_T => keys::T,
-                        sdl::SDLK_L => keys::L,
-                        sdl::SDLK_G => keys::G,
-                        sdl::SDLK_C => keys::C,
-                        sdl::SDLK_P => keys::P,
-                        sdl::SDLK_V => keys::V,
-                        sdl::SDLK_M => keys::M,
-                        sdl::SDLK_B => keys::B,
-                        sdl::SDLK_N => keys::N,
-                        sdl::SDLK_O => keys::O,
-                        sdl::SDLK_Y => keys::Y,
-                        sdl::SDLK_F6 => keys::F6,
-                        sdl::SDLK_F7 => keys::F7,
-                        sdl::SDLK_F9 => keys::F9,
-                        sdl::SDLK_H => keys::H,
-                        sdl::SDLK_X => keys::X,
-                        sdl::SDLK_PAUSE => keys::PAUSE,
-                        sdl::SDLK_Z => keys::Z,
-                        sdl::SDLK_U => keys::U,
-                        sdl::SDLK_EQUALS | sdl::SDLK_PLUS | sdl::SDLK_KP_PLUS => keys::PLUS,
-                        sdl::SDLK_MINUS | sdl::SDLK_KP_MINUS => keys::MINUS,
-                        sdl::SDLK_LEFTBRACKET => keys::LBRACKET,
-                        sdl::SDLK_RIGHTBRACKET => keys::RBRACKET,
-                        _ => 0,
-                    };
-                } else if kind == sdl::SDL_EVENT_MOUSE_BUTTON_DOWN {
-                    let b = event.button.button as usize;
-                    if b < self.pressed_at.len() {
-                        self.pressed_at[b] = Some((event.button.x, event.button.y));
+                } else if kind == sdl::SDL_EVENT_KEY_DOWN || kind == sdl::SDL_EVENT_KEY_UP {
+                    events.inputs.push(Input::Key {
+                        key: ui_key(event.key.key),
+                        toggle: toggle(event.key.key),
+                        down: event.key.down,
+                        repeat: event.key.repeat,
+                        mods: modifiers(event.key.r#mod),
+                    });
+                } else if kind == sdl::SDL_EVENT_TEXT_INPUT {
+                    if !event.text.text.is_null() {
+                        let text = CStr::from_ptr(event.text.text).to_string_lossy().into_owned();
+                        events.inputs.push(Input::Text(text));
                     }
-                } else if kind == sdl::SDL_EVENT_MOUSE_BUTTON_UP {
-                    let b = event.button.button as usize;
-                    if let Some(Some((x0, y0))) = self.pressed_at.get_mut(b).map(Option::take) {
-                        let (x, y) = (event.button.x, event.button.y);
-                        if (x - x0).abs() + (y - y0).abs() < 6.0 {
-                            let (mut w, mut h) = (0, 0);
-                            sdl::SDL_GetWindowSize(self.window, &mut w, &mut h);
-                            if let Some(slot) = events.clicks.iter_mut().find(|c| c.is_none()) {
-                                let m = sdl::SDL_GetModState();
-                                let (shift, ctrl) = (m.0 & sdl::SDL_KMOD_SHIFT.0 != 0, m.0 & sdl::SDL_KMOD_CTRL.0 != 0);
-                                *slot = Some(Click {
-                                    button: b as u8,
-                                    x: x / w.max(1) as f32,
-                                    y: y / h.max(1) as f32,
-                                    shift,
-                                    ctrl,
-                                });
-                            }
-                        }
-                    }
+                } else if kind == sdl::SDL_EVENT_MOUSE_BUTTON_DOWN || kind == sdl::SDL_EVENT_MOUSE_BUTTON_UP {
+                    events.inputs.push(Input::Button {
+                        button: event.button.button,
+                        down: event.button.down,
+                        x: event.button.x / width,
+                        y: event.button.y / height,
+                        mods: mods(),
+                    });
                 } else if kind == sdl::SDL_EVENT_MOUSE_WHEEL {
-                    events.wheel += event.wheel.y;
+                    events.inputs.push(Input::Wheel {
+                        x: event.wheel.mouse_x / width,
+                        y: event.wheel.mouse_y / height,
+                        dx: event.wheel.x,
+                        dy: event.wheel.y,
+                        mods: mods(),
+                    });
                 } else if kind == sdl::SDL_EVENT_MOUSE_MOTION {
-                    if event.motion.state & (sdl::SDL_BUTTON_RMASK | sdl::SDL_BUTTON_MMASK) != 0 {
-                        events.drag.0 += event.motion.xrel;
-                        events.drag.1 += event.motion.yrel;
-                    }
+                    events.inputs.push(Input::Motion {
+                        x: event.motion.x / width,
+                        y: event.motion.y / height,
+                        dx: event.motion.xrel,
+                        dy: event.motion.yrel,
+                        mods: mods(),
+                    });
+                } else if kind == sdl::SDL_EVENT_WINDOW_MOUSE_LEAVE {
+                    events.inputs.push(Input::Left);
+                } else if kind == sdl::SDL_EVENT_WINDOW_FOCUS_LOST {
+                    events.inputs.push(Input::FocusLost);
                 } else if kind == sdl::SDL_EVENT_WINDOW_HDR_STATE_CHANGED {
                     events.hdr_changed = true;
                 } else if kind == sdl::SDL_EVENT_WINDOW_DISPLAY_CHANGED
@@ -358,6 +425,117 @@ impl SdlWindow {
     }
 }
 
+fn modifiers(state: sdl::SDL_Keymod) -> u8 {
+    let held = |mask: sdl::SDL_Keymod| state.0 & mask.0 != 0;
+    let mut bits = 0;
+    for (mask, bit) in [
+        (sdl::SDL_KMOD_CTRL, mods::CTRL),
+        (sdl::SDL_KMOD_SHIFT, mods::SHIFT),
+        (sdl::SDL_KMOD_ALT, mods::ALT),
+        (sdl::SDL_KMOD_GUI, mods::META),
+        (sdl::SDL_KMOD_CAPS, mods::CAPS_LOCK),
+        (sdl::SDL_KMOD_NUM, mods::NUM_LOCK),
+    ] {
+        if held(mask) {
+            bits |= bit;
+        }
+    }
+    bits
+}
+
+/// The [`keys`] bit of a toggle key, or 0.
+fn toggle(key: sdl::SDL_Keycode) -> u32 {
+    match key {
+        sdl::SDLK_T => keys::T,
+        sdl::SDLK_L => keys::L,
+        sdl::SDLK_G => keys::G,
+        sdl::SDLK_C => keys::C,
+        sdl::SDLK_P => keys::P,
+        sdl::SDLK_V => keys::V,
+        sdl::SDLK_M => keys::M,
+        sdl::SDLK_B => keys::B,
+        sdl::SDLK_N => keys::N,
+        sdl::SDLK_O => keys::O,
+        sdl::SDLK_Y => keys::Y,
+        sdl::SDLK_F6 => keys::F6,
+        sdl::SDLK_F7 => keys::F7,
+        sdl::SDLK_F9 => keys::F9,
+        sdl::SDLK_H => keys::H,
+        sdl::SDLK_X => keys::X,
+        sdl::SDLK_PAUSE => keys::PAUSE,
+        sdl::SDLK_Z => keys::Z,
+        sdl::SDLK_U => keys::U,
+        sdl::SDLK_EQUALS | sdl::SDLK_PLUS | sdl::SDLK_KP_PLUS => keys::PLUS,
+        sdl::SDLK_MINUS | sdl::SDLK_KP_MINUS => keys::MINUS,
+        sdl::SDLK_LEFTBRACKET => keys::LBRACKET,
+        sdl::SDLK_RIGHTBRACKET => keys::RBRACKET,
+        _ => 0,
+    }
+}
+
+/// An SDL key in RmlUi's `KeyIdentifier` numbering, after RmlUi's own SDL
+/// backend (`RmlSDL::ConvertKey`).
+fn ui_key(key: sdl::SDL_Keycode) -> u8 {
+    let code = key.0;
+    let offset = |first: sdl::SDL_Keycode, base: u8| base + (code - first.0) as u8;
+    match key {
+        _ if (sdl::SDLK_A.0..=sdl::SDLK_Z.0).contains(&code) => offset(sdl::SDLK_A, ui_keys::A),
+        _ if (sdl::SDLK_0.0..=sdl::SDLK_9.0).contains(&code) => offset(sdl::SDLK_0, 2),
+        _ if (sdl::SDLK_KP_1.0..=sdl::SDLK_KP_9.0).contains(&code) => offset(sdl::SDLK_KP_1, 52),
+        _ if (sdl::SDLK_F1.0..=sdl::SDLK_F12.0).contains(&code) => offset(sdl::SDLK_F1, 107),
+        _ if (sdl::SDLK_F13.0..=sdl::SDLK_F15.0).contains(&code) => offset(sdl::SDLK_F13, 119),
+        sdl::SDLK_SPACE => 1,
+        sdl::SDLK_SEMICOLON => 38,
+        sdl::SDLK_PLUS | sdl::SDLK_EQUALS => 39,
+        sdl::SDLK_COMMA => 40,
+        sdl::SDLK_MINUS => 41,
+        sdl::SDLK_PERIOD => 42,
+        sdl::SDLK_SLASH => 43,
+        sdl::SDLK_GRAVE => 44,
+        sdl::SDLK_LEFTBRACKET => 45,
+        sdl::SDLK_BACKSLASH => 46,
+        sdl::SDLK_RIGHTBRACKET => 47,
+        sdl::SDLK_APOSTROPHE | sdl::SDLK_DBLAPOSTROPHE => 48,
+        sdl::SDLK_KP_0 => 51,
+        sdl::SDLK_KP_ENTER => 61,
+        sdl::SDLK_KP_MULTIPLY => 62,
+        sdl::SDLK_KP_PLUS => 63,
+        sdl::SDLK_KP_MINUS => 65,
+        sdl::SDLK_KP_PERIOD => 66,
+        sdl::SDLK_KP_DIVIDE => 67,
+        sdl::SDLK_KP_EQUALS => 68,
+        sdl::SDLK_BACKSPACE => 69,
+        sdl::SDLK_TAB => 70,
+        sdl::SDLK_CLEAR => 71,
+        sdl::SDLK_RETURN => ui_keys::RETURN,
+        sdl::SDLK_PAUSE => 73,
+        sdl::SDLK_CAPSLOCK => 74,
+        sdl::SDLK_ESCAPE => ui_keys::ESCAPE,
+        sdl::SDLK_PAGEUP => 86,
+        sdl::SDLK_PAGEDOWN => 87,
+        sdl::SDLK_END => 88,
+        sdl::SDLK_HOME => 89,
+        sdl::SDLK_LEFT => 90,
+        sdl::SDLK_UP => 91,
+        sdl::SDLK_RIGHT => 92,
+        sdl::SDLK_DOWN => 93,
+        sdl::SDLK_INSERT => 98,
+        sdl::SDLK_DELETE => 99,
+        sdl::SDLK_HELP => 100,
+        sdl::SDLK_NUMLOCKCLEAR => 131,
+        sdl::SDLK_SCROLLLOCK => 132,
+        sdl::SDLK_LSHIFT => 138,
+        sdl::SDLK_RSHIFT => 139,
+        sdl::SDLK_LCTRL => 140,
+        sdl::SDLK_RCTRL => 141,
+        sdl::SDLK_LALT => 142,
+        sdl::SDLK_RALT => 143,
+        sdl::SDLK_LGUI => 175,
+        sdl::SDLK_RGUI => 176,
+        _ => ui_keys::UNKNOWN,
+    }
+}
+
 impl SurfaceSource for SdlWindow {
     fn instance_extensions(&self) -> Result<Vec<*const c_char>> {
         let mut count = 0u32;
@@ -386,5 +564,38 @@ impl Drop for SdlWindow {
             sdl::SDL_DestroyWindow(self.window);
             sdl::SDL_Quit();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdl_keys_and_modifiers_map_to_rmlui_numbers() {
+        for (key, id) in [
+            (sdl::SDLK_A, 12),
+            (sdl::SDLK_Z, 37),
+            (sdl::SDLK_0, 2),
+            (sdl::SDLK_9, 11),
+            (sdl::SDLK_KP_0, 51),
+            (sdl::SDLK_KP_1, 52),
+            (sdl::SDLK_KP_9, 60),
+            (sdl::SDLK_F1, 107),
+            (sdl::SDLK_F12, 118),
+            (sdl::SDLK_F13, 119),
+            (sdl::SDLK_ESCAPE, ui_keys::ESCAPE),
+            (sdl::SDLK_RETURN, ui_keys::RETURN),
+            (sdl::SDLK_BACKSPACE, 69),
+            (sdl::SDLK_LEFT, 90),
+            (sdl::SDLK_RGUI, 176),
+            (sdl::SDLK_CAPSLOCK, 74),
+        ] {
+            assert_eq!(ui_key(key), id, "keycode {:#x}", key.0);
+        }
+        assert_eq!(toggle(sdl::SDLK_T), keys::T);
+        assert_eq!(toggle(sdl::SDLK_W), 0);
+        let state = sdl::SDL_Keymod(sdl::SDL_KMOD_LCTRL.0 | sdl::SDL_KMOD_RSHIFT.0 | sdl::SDL_KMOD_CAPS.0);
+        assert_eq!(modifiers(state), mods::CTRL | mods::SHIFT | mods::CAPS_LOCK);
     }
 }
