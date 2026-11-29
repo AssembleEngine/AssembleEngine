@@ -56,7 +56,8 @@
 //!   into its death script (`life::kill`), while a building at 0 is
 //!   despawned; a killed fox leaves a crater in its cell (the map's
 //!   ground lowered by [`CRATER_DM_PER_M`] a metre of its radius, through
-//!   nav's terrain edits). Each step is a stream the next reads, in event order, so
+//!   nav's terrain edits), landed in batches every [`CRATER_EVERY`] ticks
+//!   (`craters`). Each step is a stream the next reads, in event order, so
 //!   the result never depends on how many workers emitted.
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
@@ -341,6 +342,24 @@ pub struct Presence {
     pub y: f32,
 }
 
+/// This tick's [`Presence`]s in [`Near`]'s order: by allyteam and cell
+/// (`key`), then as `scan` emitted them (`seq`, the `Presence`'s index).
+/// `sort_seen` sorts them once a tick; the readers run once a row range
+/// and would each sort them again.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event)]
+pub struct Seen {
+    pub key: u64,
+    pub entity: Entity,
+    pub ally: u32,
+    pub radius: f32,
+    pub x: f32,
+    pub y: f32,
+    pub seq: u32,
+    pub reserved: u32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 #[component(event)]
@@ -398,6 +417,11 @@ pub const CAP_MS: u32 = 8000;
 pub const LIE_MS: u32 = 3000;
 /// A killed unit's crater depth, decimetres a metre of its radius.
 pub const CRATER_DM_PER_M: f32 = 2.0;
+/// Ticks between crater batches: each batch is one nav repair (a repair
+/// drops nav's destination contexts), not one a death. Shorter than a
+/// fallen unit lies, so every one is still there for its batch.
+pub const CRATER_EVERY: u64 = 60;
+const _: () = assert!(CRATER_EVERY * 1000 < LIE_MS as u64 * 30);
 /// Effects, by name in the client's catalogue.
 pub const FLASH: &str = "flash";
 pub const SMOKE: &str = "smoke";
@@ -640,7 +664,7 @@ fn push(q: &mut Queue, kind: u32, x: f32, y: f32) {
     serial,
     read(Team, Body, NavAgent, Weapon),
     write(Queue),
-    reads_events(UnitCommand, Presence, Base),
+    reads_events(UnitCommand, Seen, Base),
     emits(MoveOrder),
     without(Dying)
 )]
@@ -662,7 +686,7 @@ fn orders(run: &Run) {
         .collect();
     cmds.sort_unstable();
     let all = run.events::<UnitCommand>();
-    let seen = run.events::<Presence>();
+    let seen = run.events::<Seen>();
     let bases = run.events::<Base>();
     let mut groups = Groups { tick };
     // Built when the first attack-move looks.
@@ -750,26 +774,19 @@ fn orders(run: &Run) {
 /// Side of [`Near`]'s cells, metres.
 const NEAR_CELL: f32 = 64.0;
 
-/// This tick's `Presence`s by allyteam and [`NEAR_CELL`] cell, for the
-/// nearest-enemy searches: the same answer as checking every one in event
-/// order (the nearest; of equals, the first seen), at a cost that follows
-/// how many are near rather than how many there are.
+/// This tick's `Presence`s by allyteam and [`NEAR_CELL`] cell ([`Seen`],
+/// sorted once a tick), for the nearest-enemy searches: the same answer as
+/// checking every one in event order (the nearest; of equals, the first
+/// seen), at a cost that follows how many are near rather than how many
+/// there are.
 struct Near<'a> {
-    seen: &'a [Presence],
-    /// ([`Near::key`], index into `seen`), ascending: a row of cells is
-    /// one run.
-    cells: Vec<(u64, u32)>,
+    /// Ascending by ([`Near::key`], `seq`): a row of cells is one run.
+    seen: &'a [Seen],
 }
 
 impl<'a> Near<'a> {
-    fn new(seen: &'a [Presence]) -> Self {
-        let mut cells: Vec<(u64, u32)> = seen
-            .iter()
-            .enumerate()
-            .map(|(k, p)| (Self::key(p.ally, Self::cell(p.x), Self::cell(p.y)), k as u32))
-            .collect();
-        cells.sort_unstable();
-        Near { seen, cells }
+    fn new(seen: &'a [Seen]) -> Self {
+        Near { seen }
     }
 
     fn cell(v: f32) -> u32 {
@@ -784,31 +801,32 @@ impl<'a> Near<'a> {
 
     /// The nearest `Presence` of another allyteam than `me` within `r` of
     /// `(x, y)`, with its squared distance.
-    fn nearest_enemy(&self, me: u32, x: f32, y: f32, r: f32) -> Option<(f32, Presence)> {
+    fn nearest_enemy(&self, me: u32, x: f32, y: f32, r: f32) -> Option<(f32, Seen)> {
         // Padded: a point the distance test takes is always in a cell
         // searched, whatever the rounding.
         let pad = r * 1.001 + 0.01;
         let (x0, x1) = (Self::cell(x - pad), Self::cell(x + pad));
         let (y0, y1) = (Self::cell(y - pad), Self::cell(y + pad));
-        let mut best: Option<(f32, u32)> = None;
+        // (squared distance, seq, index).
+        let mut best: Option<(f32, u32, usize)> = None;
         for ally in (0..ALLIES).filter(|&a| a != me) {
             for cy in y0..=y1 {
                 let (lo, hi) = (Self::key(ally, x0, cy), Self::key(ally, x1, cy));
-                let from = self.cells.partition_point(|c| c.0 < lo);
-                for &(k, j) in &self.cells[from..] {
-                    if k > hi {
+                let from = self.seen.partition_point(|p| p.key < lo);
+                for (at, p) in self.seen[from..].iter().enumerate() {
+                    if p.key > hi {
                         break;
                     }
-                    let p = &self.seen[j as usize];
                     let (dx, dy) = (p.x - x, p.y - y);
                     let d2 = dx * dx + dy * dy;
-                    if d2 <= r * r && best.is_none_or(|(bd, bj)| d2 < bd || (d2 == bd && j < bj)) {
-                        best = Some((d2, j));
+                    // Of equals, the first `scan` emitted.
+                    if d2 <= r * r && best.is_none_or(|(bd, bseq, _)| d2 < bd || (d2 == bd && p.seq < bseq)) {
+                        best = Some((d2, p.seq, from + at));
                     }
                 }
             }
         }
-        best.map(|(d2, j)| (d2, self.seen[j as usize]))
+        best.map(|(d2, _, at)| (d2, self.seen[at]))
     }
 }
 
@@ -822,6 +840,32 @@ fn scan(run: &Run) {
             radius: bodies[i].radius,
             x: bodies[i].x,
             y: bodies[i].y,
+        });
+    }
+}
+
+/// [`Seen`]: this tick's `Presence`s sorted once (a system without rows
+/// runs once a tick).
+#[system(reads_events(Presence), emits(Seen))]
+fn sort_seen(run: &Run) {
+    let seen = run.events::<Presence>();
+    let mut order: Vec<(u64, u32)> = seen
+        .iter()
+        .enumerate()
+        .map(|(k, p)| (Near::key(p.ally, Near::cell(p.x), Near::cell(p.y)), k as u32))
+        .collect();
+    order.sort_unstable();
+    for (key, k) in order {
+        let p = seen[k as usize];
+        emit(&Seen {
+            key,
+            entity: p.entity,
+            ally: p.ally,
+            radius: p.radius,
+            x: p.x,
+            y: p.y,
+            seq: k,
+            reserved: 0,
         });
     }
 }
@@ -963,7 +1007,7 @@ fn face(run: &Run) {
     read(Team, Body, Weapon, Anim, Orientation),
     write(Aim, Weapons, Callins),
     get(Body, Anim, Orientation),
-    reads_events(Presence),
+    reads_events(Seen),
     without(Dying)
 )]
 fn acquire(run: &Run) {
@@ -978,7 +1022,7 @@ fn acquire(run: &Run) {
         run.write::<Callins>(),
         run.entities(),
     );
-    let near = Near::new(run.events::<Presence>());
+    let near = Near::new(run.events::<Seen>());
     let tick = run.tick();
     let mut cache = NameCache(None);
     for i in run.rows() {
@@ -1166,14 +1210,14 @@ fn crater(b: Body) -> TerrainEdit {
 
 /// A scripted unit hit this tick: an impact (fire and sparks) at its
 /// chest and `HIT`; at 0 health it is killed (`life::kill`: its death
-/// script runs) and leaves a [`crater`].
+/// script runs), and `craters` gives it its [`crater`].
 #[system(
     serial,
     read(Team, Health, Body, Anim, Orientation),
     write(Callins),
     get(Dying),
     reads_events(Damage),
-    emits(Effect, TerrainEdit),
+    emits(Effect),
     without(Dying)
 )]
 fn react(run: &Run) {
@@ -1211,6 +1255,23 @@ fn react(run: &Run) {
         posts[i].post(callin::HIT);
         if health[i].hp == 0 {
             life::kill(ids[i], &mut posts[i], run.tick(), 0);
+        }
+    }
+}
+
+/// Every [`CRATER_EVERY`] ticks, the [`crater`]s of the units killed in the
+/// ticks since the last batch (a kill's `Dying` is there from the next
+/// tick, so each kill is in exactly one batch).
+#[system(serial, read(Dying, Body), emits(TerrainEdit))]
+fn craters(run: &Run) {
+    let tick = run.tick();
+    if !tick.is_multiple_of(CRATER_EVERY) {
+        return;
+    }
+    let (dying, bodies) = (run.read::<Dying>(), run.read::<Body>());
+    for i in run.rows() {
+        let at = dying[i].killed_at;
+        if at < tick && at + CRATER_EVERY >= tick {
             emit(&crater(bodies[i]));
         }
     }
@@ -1432,6 +1493,7 @@ schedule!(
     host(nav),
     host(spatial),
     scan,
+    sort_seen,
     orders,
     face,
     acquire,
@@ -1441,6 +1503,7 @@ schedule!(
     armor,
     apply,
     react,
+    craters,
     census,
     judge,
     host(fx)

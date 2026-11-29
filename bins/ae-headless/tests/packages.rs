@@ -114,7 +114,7 @@ fn a_skirmish_from_archives_alone() {
         .and_then(|r| r.split_whitespace().next())
         .unwrap();
     assert_eq!(
-        total, "b61eea7123f67a29bb530677854cff76",
+        total, "c98030431a82d1d98bdf26fc68f7f6c2",
         "the archive's golden run:\n{from_archive}"
     );
 
