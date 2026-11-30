@@ -163,6 +163,12 @@ impl SceneModule for Scene {
                 units_of,
             )
         });
+        g.add_pass(
+            lights
+                .store_pass()
+                .executes(|s: &mut Scene, r| s.lights.record_store(r)),
+        );
+        g.add_pass(lights.list_pass().executes(|s: &mut Scene, r| s.lights.record_list(r)));
         let mut pass = lights.pass();
         if let Some(u) = &units {
             pass = u.light_reads(pass);

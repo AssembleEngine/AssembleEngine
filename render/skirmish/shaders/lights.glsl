@@ -59,6 +59,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Light
     vec4 slicing;     // x: first slice's far depth; y: slices per log unit of depth; z, w: viewport size (px)
     uvec4 model;      // x: the host's lights (where the units' model lights append at); y: the units' rows; z, w: unused
     vec4 photometry;  // x: the cull cutoff (lux): bounds = sqrt(intensity / x)
+    vec4 planes[6];   // the view's planes (xyz . p + w >= 0 inside): the bounds drop a light outside one
 } ae_LightFrame[];
 #define lf ae_LightFrame[AE_BUF(AE_LIGHT_BASE)]
 

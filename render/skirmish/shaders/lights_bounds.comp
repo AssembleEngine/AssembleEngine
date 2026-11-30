@@ -3,8 +3,9 @@
 // its tiles and slices (lights.glsl lightBounds). The tiles bound the
 // corners of its bounding sphere's box as projected (all of them when the
 // box reaches behind the eye); the slices its sphere's view depths. A
-// light with no range or colour, or wholly behind the near plane or off
-// the screen, gets 0 and lights nothing.
+// light with no range or colour (an empty slot of the store), with its
+// sphere outside a plane of the view, or wholly behind the near plane or
+// off the screen, gets 0 and lights nothing.
 #include "lights_cull.glsl"
 
 void main() {
@@ -20,7 +21,12 @@ void main() {
     uvec2 bounds = uvec2(0u);
     float z = toView(l.position).z;
     float near = lf.camPos.w;
-    if (radius > 0.0 && any(notEqual(l.color, vec3(0.0))) && z + radius > near) {
+    bool inside = true;
+    for (uint k = 0u; k < 6u; ++k) {
+        vec4 q = lf.planes[k];
+        inside = inside && q.x * l.position.x + q.y * l.position.y + q.z * l.position.z + q.w >= -radius;
+    }
+    if (inside && radius > 0.0 && any(notEqual(l.color, vec3(0.0))) && z + radius > near) {
         vec2 size = lf.slicing.zw;
         vec2 lo = vec2(0.0), hi = size;
         bool behind = false;
