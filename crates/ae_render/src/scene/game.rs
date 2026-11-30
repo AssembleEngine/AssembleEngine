@@ -46,6 +46,10 @@ pub struct GameInputs {
     /// Readback: time steps 1/60 s a frame (deterministic captures).
     pub readback: bool,
     started: Instant,
+    /// The pause: when it began, and how long the pauses so far lasted
+    /// (the clocks skip them on resume, as master's did).
+    paused_at: Option<Instant>,
+    paused_for: std::time::Duration,
     last: Option<Instant>,
     frames: u64,
     ground_changed: bool,
@@ -70,6 +74,8 @@ impl GameInputs {
             flags: 0,
             readback,
             started: Instant::now(),
+            paused_at: None,
+            paused_for: std::time::Duration::ZERO,
             last: None,
             frames: 0,
             ground_changed: false,
@@ -145,6 +151,14 @@ impl EngineInputs for GameInputs {
 }
 
 impl EngineSide for GameInputs {
+    /// The view's switches that are declare-time settings (the decals'
+    /// relief and debug view): a change redeclares.
+    fn revision(&self) -> u64 {
+        let view = self.view.lock().unwrap_or_else(|p| p.into_inner());
+        let r = view.decal_relief;
+        r.mode as u64 | (r.overlap_mode as u64) << 8 | (view.decal_debug as u64) << 16
+    }
+
     fn create(&mut self, gpu: &Arc<GpuDevice>, bindless: &mut Bindless, frames: usize) -> Result<()> {
         self.set.clear();
         self.ground.create(gpu, bindless, &mut self.set)?;
@@ -215,11 +229,19 @@ impl EngineSide for GameInputs {
                 self.reflection_scale,
             )
         });
-        let decals = self
-            .decals
-            .as_ref()
-            .map(super::decals::Decals::settings)
-            .unwrap_or_default();
+        let decals = self.decals.as_ref().map_or(String::new(), |d| {
+            // The view's relief and debug view (keys switch them) come
+            // before the client's options, so they win.
+            let view = self.view.lock().unwrap_or_else(|p| p.into_inner());
+            let r = view.decal_relief;
+            format!(
+                "{}decals.relief={}\ndecals.debug={}\ndecals.overlap={}\n",
+                d.settings(),
+                r.mode as u32,
+                view.decal_debug as u32,
+                r.overlap_mode as u32
+            )
+        });
         format!(
             "{}{units}{vision}{water}{decals}{}",
             self.ground.settings(),
@@ -234,10 +256,21 @@ impl EngineSide for GameInputs {
         slot: usize,
         extent: vk::Extent2D,
     ) -> Result<FrameData> {
+        // Freeze the clocks at the frame the pause begins; afterwards the
+        // wall clock skips the paused interval, so resuming neither jumps
+        // nor replays it.
+        let paused = self.view.lock().unwrap_or_else(|p| p.into_inner()).paused;
+        let wall_now = Instant::now();
+        if paused {
+            self.paused_at.get_or_insert(wall_now);
+        } else if let Some(at) = self.paused_at.take() {
+            self.paused_for += wall_now.saturating_duration_since(at);
+        }
+        let frame_now = self.paused_at.unwrap_or(wall_now);
         let counts = self
             .units
             .as_mut()
-            .map(|u| u.prepare(slot, Instant::now(), self.refract))
+            .map(|u| u.prepare(slot, frame_now, self.refract))
             .unwrap_or_default();
         self.ground_changed |= self.ground.apply_edits(gpu)?;
         if let Some(feed) = &self.vision
@@ -268,7 +301,9 @@ impl EngineSide for GameInputs {
             if self.readback {
                 self.frames as f32 / 60.0
             } else {
-                self.started.elapsed().as_secs_f32()
+                frame_now
+                    .saturating_duration_since(self.started + self.paused_for)
+                    .as_secs_f32()
             }
         });
         if !view.paused {

@@ -58,6 +58,8 @@ struct Key {
     format: vk::Format,
     revision: u64,
     generation: u64,
+    /// The display levels' bits (a new headroom or override redeclares).
+    levels: [u32; 2],
 }
 
 pub struct SceneApp {
@@ -77,6 +79,10 @@ pub struct SceneApp {
     /// The last error the module caused (it keeps its last good graph).
     pub status: Arc<Mutex<Option<String>>>,
     frames: u64,
+    /// The window's HDR settings and the `--display-gamut` override: a
+    /// presenting app's output follows the swapchain's colour space.
+    hdr: Option<Arc<Mutex<crate::encode::HdrSettings>>>,
+    display_gamut: Option<crate::colorspace::Gamut>,
 }
 
 impl SceneApp {
@@ -96,6 +102,32 @@ impl SceneApp {
             reload: Arc::new(Mutex::new(None)),
             status: Arc::new(Mutex::new(None)),
             frames: 0,
+            hdr: None,
+            display_gamut: None,
+        }
+    }
+
+    /// Present with the window's HDR settings (the levels follow them) and
+    /// an output gamut override (`None`: the encoding's default).
+    pub fn with_hdr(
+        mut self,
+        settings: Arc<Mutex<crate::encode::HdrSettings>>,
+        display_gamut: Option<crate::colorspace::Gamut>,
+    ) -> Self {
+        self.hdr = Some(settings);
+        self.display_gamut = display_gamut;
+        self
+    }
+
+    /// A presenting app's levels from the window's HDR settings.
+    fn follow_hdr(&mut self) {
+        if let Some(h) = &self.hdr
+            && self.tail.spec.encoding.uses_display()
+        {
+            self.tail.spec.levels = h
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .levels(self.tail.spec.encoding);
         }
     }
 
@@ -140,6 +172,17 @@ impl RenderApp for SceneApp {
         frames_in_flight: usize,
     ) -> Result<()> {
         self.gpu = Some(gpu.clone());
+        // Presenting, the output follows the swapchain's colour space:
+        // HDR10, scRGB or SDR (master's `TerrainApp` did the same).
+        if self.tail.output == Output::Present {
+            let encoding = target.target().encoding();
+            self.tail.spec.encoding = encoding;
+            self.tail.spec.gamut = self.display_gamut.unwrap_or_else(|| encoding.default_gamut());
+            if !encoding.uses_display() {
+                self.tail.spec.levels = crate::encode::DisplayLevels::FLAT;
+            }
+            self.follow_hdr();
+        }
         let format = match self.tail.output {
             Output::Present => target.format,
             Output::Readback => self.tail.spec.encoding.readback_format(),
@@ -180,11 +223,14 @@ impl RenderApp for SceneApp {
             unsafe { gpu.device.device_wait_idle() }?;
             self.tail.create_offscreen(&gpu, target.extent)?;
         }
+        self.follow_hdr();
+        let l = self.tail.spec.levels;
         let key = Key {
             extent: target.extent,
             format: target.format,
             revision: self.inputs.revision(),
             generation: self.generation,
+            levels: [l.paper_white.to_bits(), l.peak.to_bits()],
         };
         if let Some((k, graph, backbuffer)) = &self.cached
             && *k == key
@@ -217,6 +263,42 @@ impl RenderApp for SceneApp {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The swapchain's format or colour space changed (HDR on or off): only
+    /// the tail depends on it. The module redeclares for the new format;
+    /// its state, the engine's inputs and their handles stay.
+    fn retarget(
+        &mut self,
+        gpu: &Arc<GpuDevice>,
+        bindless: &mut Bindless,
+        target: TargetInfo,
+        frames_in_flight: usize,
+    ) -> Result<bool> {
+        if self.tail.output != Output::Present || self.scene.is_none() {
+            self.destroy(gpu);
+            self.create(gpu, bindless, target, frames_in_flight)?;
+            return Ok(true);
+        }
+        self.tail.retire(bindless);
+        self.tail.destroy(gpu);
+        let encoding = target.target().encoding();
+        self.tail.spec.encoding = encoding;
+        self.tail.spec.gamut = self.display_gamut.unwrap_or_else(|| encoding.default_gamut());
+        if !encoding.uses_display() {
+            self.tail.spec.levels = crate::encode::DisplayLevels::FLAT;
+        }
+        self.follow_hdr();
+        self.tail
+            .create(gpu, bindless, target.format, frames_in_flight, self.ui.clone())?;
+        self.cached = None;
+        // Presenting, the tail binds no externals: every layout stays.
+        Ok(false)
+    }
+
+    fn hdr_metadata(&self) -> Option<(crate::encode::DisplayLevels, crate::colorspace::Gamut)> {
+        let s = self.tail.spec;
+        s.encoding.uses_display().then_some((s.levels, s.gamut))
     }
 
     fn on_rebake(&mut self, indices: &BTreeMap<String, [Option<u32>; 3]>) -> Result<()> {

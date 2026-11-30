@@ -342,6 +342,61 @@ impl Encode {
     }
 }
 
+/// The window's HDR settings, kept up to date by the main thread (M13 stage
+/// 5): the user's overrides and SDL's headroom. The reference and the
+/// derived peak come from the encoding the swapchain's colour space selects.
+#[derive(Clone, Copy, Debug)]
+pub struct HdrSettings {
+    /// `--paper-white` (nits); `None` is the encoding's reference.
+    pub paper_white: Option<f32>,
+    /// `--peak` (nits of the signal, the same frame as the paper white);
+    /// `None` is the paper white times SDL's headroom.
+    pub peak: Option<f32>,
+    /// SDL's headroom above SDR white (1.0 when not HDR).
+    pub headroom: f32,
+    /// SDL's peak for the display in the panel's nits (`SDR white ×
+    /// headroom`, the compositor's advertised maximum; 0 when SDL reports
+    /// none). For the log only: the signal's peak is relative to the
+    /// signal's reference, see [`Self::levels`].
+    pub display_peak: f32,
+}
+
+impl Default for HdrSettings {
+    fn default() -> Self {
+        Self {
+            paper_white: None,
+            peak: None,
+            headroom: 1.0,
+            display_peak: 0.0,
+        }
+    }
+}
+
+impl HdrSettings {
+    /// The levels for `encoding` (the swapchain's), in the signal's nits.
+    /// The paper white is the WSI's measured reference (203 nits for both PQ
+    /// and scRGB here) unless overridden; the peak is the paper white times
+    /// SDL's headroom.
+    pub fn levels(&self, encoding: OutputEncoding) -> DisplayLevels {
+        let reference = match encoding {
+            OutputEncoding::Hdr10Pq => HDR10_REFERENCE_NITS,
+            OutputEncoding::ScRgb => SCRGB_REFERENCE_NITS,
+            OutputEncoding::Sdr => SCRGB_REFERENCE_NITS,
+        };
+        let paper_white = self.paper_white.unwrap_or(reference).max(1.0);
+        // The compositor maps the signal's reference white onto its own
+        // (KWin 6.8's `ColorDescription::toOther` scales by
+        // `other.referenceLuminance() / referenceLuminance()`): signal 203
+        // shows at the desktop's 248 here. So the signal's peak is the
+        // headroom over the signal's paper white (203 × 1.778 = 361, which
+        // shows at 441), not SDL's absolute 441: that would land at 539 and
+        // KWin's perceptual tonemapper would compress it again on top of
+        // the curve's shoulder.
+        let peak = self.peak.unwrap_or(paper_white * self.headroom).max(paper_white);
+        DisplayLevels { paper_white, peak }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
