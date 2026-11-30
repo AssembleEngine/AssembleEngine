@@ -331,14 +331,14 @@ volume pass), `params.rs` (`WaterParams` from `water.*` settings, `UnderwaterFra
 terrain's `terrain_refract_owner` draw over `engine.water.seabed`, the units' `SUB` variants and
 `units water overlay`, `SUB` casters. `--water-quality refract` matches master outside the HUD.
 
-Waves (next): master's `water/waves.rs` (patch from the camera's focus; `water emit` copies the
-staged sources into `water.particles`, `water splat` and `water churn` draw them additively
-into the raw and churn images, `water blur` (compute, 32-texel tiles) writes the filtered
-`water.waves` from the raw image and the analytic swell; push words: the patch in `words2[0..3]`,
-swell and map constants in image slots 2..14), `mesh.rs` (`water lod`: the conforming mesh's
-CBT, depth 16, over the wave image), `shore.rs` (`shore bake`: a jump flood into the R16F
-shore field after a ground change, `FRAME_GROUND_CHANGED`), `detail.rs` (static map, ripple
-frames, foam: CPU-made, engine inputs `engine.water.detail.*`). With no wake or impact sources
-(missing data) the waves are the swell alone. Then the riding variants: units, casters, mirror,
-volume and underwater `_waves`/`WATER_MESH` shaders, the surfaces `water_mesh*.frag` over
-`water_mesh.vert`.
+Waves (done, `c754bfa`): `waves.rs` (patch, emit/splat/churn/blur, the mesh LOD, the shore
+bake), the surfaces' `water_mesh*` variants, the underwater and volume `_waves` variants, units,
+casters and mirror riding the waves; the detail textures are engine inputs
+(`engine.water.static`, `.ripples`, `.foam`). `--map water --units 40 --water-quality full`
+matches master outside the HUD. The wave sources (wakes, impacts) are on the missing-data list.
+
+Next: particles (master's `particles.rs`, every blend, the coloured shadows, under water) and
+decals (`decals.rs`, `decals_relief.rs`; the atlas and cone maps are engine inputs), both tested
+on module-made data (a fixed burst, fixed scorch marks) since their gatherers are gone. Then
+the client's switch to `SceneApp` for good (the HUD, the window, `--battle`, bench scenes), the
+deletions, tests and goldens.
