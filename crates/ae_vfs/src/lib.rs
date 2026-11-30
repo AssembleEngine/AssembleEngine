@@ -32,6 +32,11 @@ pub const MANIFEST: &str = "manifest.json";
 pub const UI_PREFIX: &str = "ui/";
 /// Path used by the packer when adding a game's UI module.
 pub const DEFAULT_UI_MODULE: &str = "ui/module.wasm";
+/// A game's render module lives under this prefix; client-only, so it is
+/// excluded from the synced hash too.
+pub const RENDER_PREFIX: &str = "render/";
+/// Path used by the packer when adding a game's render module.
+pub const DEFAULT_RENDER_MODULE: &str = "render/module.wasm";
 
 #[derive(Clone, Debug)]
 enum Mount {
@@ -105,6 +110,18 @@ pub fn check_ui_path(path: &str) -> Result<()> {
     ensure!(
         path.starts_with(UI_PREFIX) && !path.chars().any(char::is_control),
         "UI path {:?} must be inside ui/",
+        path.escape_debug().to_string()
+    );
+    Ok(())
+}
+
+/// Validate a package-relative path to a game's render module
+/// (`render/*.wasm`).
+pub fn check_render_module_path(path: &str) -> Result<()> {
+    check_path(path)?;
+    ensure!(
+        path.starts_with(RENDER_PREFIX) && path.ends_with(".wasm") && !path.chars().any(char::is_control),
+        "render module path {:?} must be a render/*.wasm path",
         path.escape_debug().to_string()
     );
     Ok(())
@@ -203,11 +220,12 @@ impl Vfs {
             .collect())
     }
 
-    /// xxh3-128 over visible synced files, excluding the client-only UI namespace.
+    /// xxh3-128 over visible synced files, excluding the client-only UI and
+    /// render namespaces.
     pub fn content_hash(&self) -> Result<u128> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         for p in self.files()? {
-            if p.starts_with(UI_PREFIX) {
+            if p.starts_with(UI_PREFIX) || p.starts_with(RENDER_PREFIX) {
                 continue;
             }
             let bytes = self.read(&p)?;
@@ -272,6 +290,10 @@ pub struct Manifest {
     /// styles and images live beside it under `ui/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_module: Option<String>,
+    /// The game's render module, a `render/*.wasm` path: the client draws
+    /// the scene with it (`--render-module` overrides it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_module: Option<String>,
 }
 
 pub const KINDS: [&str; 4] = ["game", "map", "mod", "library"];
@@ -299,6 +321,10 @@ impl Manifest {
         if let Some(entry) = &m.ui_module {
             ensure!(m.kind == "game", "only game packages may declare a UI entry point");
             check_ui_module_path(entry)?;
+        }
+        if let Some(entry) = &m.render_module {
+            ensure!(m.kind == "game", "only game packages may declare a render module");
+            check_render_module_path(entry)?;
         }
         for d in &m.depends {
             let (n, v) = d.split_once('@').unwrap_or((d, "x"));
@@ -548,6 +574,33 @@ mod tests {
         for d in [base, moded] {
             std::fs::remove_dir_all(d).ok();
         }
+    }
+
+    /// A game's render module is a `render/*.wasm` path of a game package,
+    /// and like the UI it is client-only: it does not change the synced hash.
+    #[test]
+    fn a_game_render_module_is_checked_and_excluded_from_the_synced_hash() -> Result<()> {
+        let manifest = r#"{"name":"sample","version":"1","kind":"game","render_module":"render/scene.wasm"}"#;
+        let base = dir("game-render", &[(MANIFEST, manifest), ("module.wasm", "sim")]);
+        let game = Package::open(&base)?;
+        let entry = game.manifest.render_module.as_deref().unwrap();
+        let mut v = Vfs::new();
+        v.mount(&base)?;
+        let hash = v.content_hash()?;
+        std::fs::create_dir_all(base.join("render"))?;
+        std::fs::write(base.join(entry), "scene")?;
+        assert_eq!(v.read(entry)?, b"scene");
+        assert_eq!(v.content_hash()?, hash);
+        for wrong in [
+            manifest.replace(r#""game""#, r#""map""#),
+            manifest.replace("render/scene.wasm", "render/../module.wasm"),
+            manifest.replace("render/scene.wasm", "scene.wasm"),
+            manifest.replace("render/scene.wasm", "render/scene.json"),
+        ] {
+            assert!(Manifest::parse(&wrong).is_err(), "{wrong}");
+        }
+        std::fs::remove_dir_all(base)?;
+        Ok(())
     }
 
     #[test]

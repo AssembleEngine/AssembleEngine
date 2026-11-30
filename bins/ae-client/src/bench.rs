@@ -897,7 +897,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         working: o.working_space,
         gamut: b.output.default_gamut(),
     };
-    let module = ae_render::module::build(o.render_module.as_deref().unwrap_or("skirmish"))?;
+    let (_, module) = crate::render_module(&o)?;
     let mut app = SceneApp::new(
         module,
         Tail::new(Output::Readback, spec),

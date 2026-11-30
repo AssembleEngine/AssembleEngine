@@ -6,7 +6,7 @@
 //! ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
 //! ae-tool navbench [--scaling ...]   # runs ae_nav's navbench binary
 //! ae-tool catalog-fmt FILE...          # rewrite catalogue files in canonical form
-//! ae-tool pack DIR OUT [--module GAME] [--ui-module FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
+//! ae-tool pack DIR OUT [--module GAME] [--ui-module FILE.wasm] [--render-module NAME|FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
 //! ae-tool map-export land|water CELLS DIR [NAME]  # a generated map as a map package
 //! ae-tool unpack-list FILE             # an archive's files and content hash
 //! ae-tool model convert IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
@@ -34,7 +34,7 @@ const USAGE: &str = "usage:
   ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
   ae-tool navbench [navbench arguments, e.g. --scaling]
   ae-tool catalog-fmt FILE...
-  ae-tool pack DIR OUT [--module GAME] [--ui-module FILE.wasm] [--with DIR]...
+  ae-tool pack DIR OUT [--module GAME] [--ui-module FILE.wasm] [--render-module NAME|FILE.wasm] [--with DIR]...
   ae-tool map-export land|water CELLS DIR [NAME]
   ae-tool unpack-list FILE
   ae-tool model convert IN.gltf|IN.glb OUT.aemodel
@@ -434,17 +434,22 @@ fn bench_diff(args: &[String]) -> Result<ExitCode> {
 /// content, such as a map, in the same archive.
 fn pack(args: &[String]) -> Result<()> {
     let [dir, out, rest @ ..] = args else {
-        anyhow::bail!("usage: ae-tool pack DIR OUT [--module GAME] [--ui-module FILE.wasm] [--with DIR]...")
+        anyhow::bail!(
+            "usage: ae-tool pack DIR OUT [--module GAME] [--ui-module FILE.wasm] [--render-module NAME|FILE.wasm] [--with DIR]..."
+        )
     };
-    let (mut module, mut ui_module, mut with) = (None, None, Vec::new());
+    let (mut module, mut ui_module, mut render_module, mut with) = (None, None, None, Vec::new());
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let v = it.next().with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--module" => module = Some(v),
             "--ui-module" => ui_module = Some(v),
+            "--render-module" => render_module = Some(v),
             "--with" => with.push(v),
-            f => anyhow::bail!("unknown pack option {f} (--module GAME, --ui-module FILE.wasm, --with DIR)"),
+            f => anyhow::bail!(
+                "unknown pack option {f} (--module GAME, --ui-module FILE.wasm, --render-module NAME|FILE.wasm, --with DIR)"
+            ),
         }
     }
     let mut p = ae_vfs::Package::open(dir)?;
@@ -482,6 +487,30 @@ fn pack(args: &[String]) -> Result<()> {
         files.insert(
             ae_vfs::MANIFEST.into(),
             format!("{}\n", serde_json::to_string_pretty(&p.manifest)?).into_bytes(),
+        );
+    }
+    // The game's render module: an in-repo one (`render/<NAME>`, built) or a
+    // `.wasm` file, under the manifest's `render_module` path.
+    if let Some(name) = render_module {
+        anyhow::ensure!(p.manifest.kind == "game", "--render-module requires a game package");
+        let entry = p
+            .manifest
+            .render_module
+            .get_or_insert_with(|| ae_vfs::DEFAULT_RENDER_MODULE.into());
+        anyhow::ensure!(!files.contains_key(entry), "{dir} already provides {entry}");
+        files.insert(entry.clone(), ae_render::module::build(name)?);
+        files.insert(
+            ae_vfs::MANIFEST.into(),
+            format!("{}\n", serde_json::to_string_pretty(&p.manifest)?).into_bytes(),
+        );
+    }
+    if let Some(entry) = &p.manifest.render_module {
+        let bytes = files
+            .get(entry)
+            .with_context(|| format!("{dir} declares a missing render module {entry}"))?;
+        anyhow::ensure!(
+            bytes.starts_with(b"\0asm\x01\0\0\0"),
+            "{entry} must be a WebAssembly module"
         );
     }
     if let Some(entry) = &p.manifest.ui_module {
@@ -561,6 +590,7 @@ fn map_export(args: &[String]) -> Result<()> {
         kind: "map".into(),
         depends: Vec::new(),
         ui_module: None,
+        render_module: None,
     };
     files.insert(
         ae_vfs::MANIFEST.into(),

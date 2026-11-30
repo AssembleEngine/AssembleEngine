@@ -221,7 +221,10 @@ struct Options {
     workers: usize,
     /// Sim ticks before a capture.
     ticks: u64,
+    /// `--render-module NAME|FILE.wasm`: overrides the game's.
     render_module: Option<String>,
+    /// The game package's render module (its manifest's `render_module`).
+    package_render: Option<Arc<Vec<u8>>>,
     quake: u8,
     /// Start in the tileset's blend-weight view.
     weights: bool,
@@ -324,6 +327,7 @@ impl Default for Options {
             workers: default_workers(),
             ticks: 300,
             render_module: None,
+            package_render: None,
             quake: 0,
             tileset: Some("temperate".into()),
             tileset_size: 512,
@@ -682,6 +686,9 @@ fn parse() -> Result<Options> {
             game_package = true;
             o.game = game.manifest.name.clone();
             o.game_ui = hud::Source::from_game(game);
+            if let Some(entry) = &game.manifest.render_module {
+                o.package_render = Some(Arc::new(vfs.read(entry)?));
+            }
         }
         if vfs.exists("module.wasm") {
             o.wasm = Some(Arc::new(vfs.read("module.wasm")?));
@@ -1031,6 +1038,35 @@ fn water_params(look: Option<ae_map::WaterLook>) -> ae_render::water::WaterParam
         sub_keep: look.sub_keep,
         sub_tint_max: look.sub_tint_max,
         outline: look.outline,
+    }
+}
+
+/// The scene's render module: `--render-module` (an in-repo `render/NAME`,
+/// or a `.wasm` file), else the game package's (its manifest's
+/// `render_module`), else the checkout's `render/<game>`. With the name a
+/// watcher rebuilds it from (`None`: the package's bytes).
+fn render_module(o: &Options) -> Result<(Option<String>, Vec<u8>)> {
+    if let Some(name) = &o.render_module {
+        return Ok((Some(name.clone()), ae_render::module::build(name)?));
+    }
+    if let Some(bytes) = &o.package_render {
+        return Ok((None, bytes.as_ref().clone()));
+    }
+    let wasm = ae_render::module::build(&o.game).with_context(|| {
+        format!(
+            "the game's render module (render/{}; --render-module names another)",
+            o.game
+        )
+    })?;
+    Ok((Some(o.game.clone()), wasm))
+}
+
+/// What the window's title calls the render module.
+fn module_label(o: &Options) -> String {
+    match (&o.render_module, &o.package_render) {
+        (Some(name), _) => name.clone(),
+        (None, Some(_)) => format!("{} (package)", o.game),
+        (None, None) => o.game.clone(),
     }
 }
 
@@ -1387,7 +1423,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         working: o.working_space,
         gamut: ae_render::colorspace::Gamut::Bt709,
     };
-    let module = ae_render::module::build(o.render_module.as_deref().unwrap_or("skirmish"))?;
+    let (_, module) = render_module(o)?;
     let view = inputs.view.clone();
     let mut app = SceneApp::new(
         module,
@@ -1578,8 +1614,7 @@ fn run(o: Options) -> Result<ExitCode> {
             ));
         }
         let terrain = inputs.view.clone();
-        let name = o.render_module.clone().unwrap_or_else(|| "skirmish".into());
-        let wasm = ae_render::module::build(&name)?;
+        let (name, wasm) = render_module(&o)?;
         let spec = OutputSpec {
             encoding: ae_render::encode::OutputEncoding::Sdr,
             levels: ae_render::encode::DisplayLevels::FLAT,
@@ -1596,8 +1631,10 @@ fn run(o: Options) -> Result<ExitCode> {
         if let Some(hud) = &hud {
             app = app.with_ui(hud.feed());
         }
+        // A module built from source is rebuilt and swapped in when its
+        // sources change; a package's is not watched.
         let module = (
-            watch::ModuleWatch::start(name, wasm, app.reload.clone()),
+            name.map(|name| watch::ModuleWatch::start(name, wasm, app.reload.clone())),
             app.status.clone(),
         );
         (GpuRenderThread::start(&window, app, config)?, terrain, module)
@@ -1828,7 +1865,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 module_errors += 1;
             }
             last_module_error = error;
-            let detail = format!("{detail} | module {}", o.render_module.as_deref().unwrap_or("skirmish"));
+            let detail = format!("{detail} | module {}", module_label(&o));
             let detail = detail + if sim_speed.paused() { " | paused" } else { "" };
             let detail = detail
                 + if render.present_mode == "FIFO" {
