@@ -1,5 +1,10 @@
 # Terrain decal relief
 
+> Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
+> pipelines and shaders this page describes are Skirmish's render module (`render/skirmish`); the
+> engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from
+> before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
+
 `ae-client --decal-relief off|normal|rcsm` selects the initial technique.
 **F6** cycles the modes in a running client. Normal mapping is the default.
 **F9** cycles the RCSM overlap policy. The window title shows the active relief mode and debug view.

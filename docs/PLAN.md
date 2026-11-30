@@ -6775,6 +6775,12 @@ game's packages digest is `c98030431a82d1d98bdf26fc68f7f6c2`.
 - `--observer all` with Skirmish failed at start: there are no enemy-tinted classes without an
   observer, and the fox was asked for looks 5 to 7. It now loads the own looks only.
 
+## Game-side rendering (2026-11-30)
+
+Skirmish's render module (`render/skirmish`, render contract version 5) draws the whole scene;
+the engine keeps the tail, the loaders and the map's CPU work. The plan, its progress, the
+missing-data list and the open decisions: [docs/GAME_RENDERING.md](GAME_RENDERING.md).
+
 ## TODO (open, not a priority now)
 
 - **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own

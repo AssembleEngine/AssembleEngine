@@ -45,7 +45,7 @@ describes structure.
                                     │ instance streams, camera, UI data
 ┌───────────────────────────────────▾──────────────────────────────────────┐
 │ RENDER         ae_framegraph + ae_render — Vulkan 1.3, own thread        │
-│ (~free-run)    render module declares topology; host bakes and executes  │
+│ (~free-run)    the game's render module draws; the host bakes, executes  │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -194,22 +194,27 @@ the first world.
 ## L2 — one frame
 
 ```
- render module (WASM)                       host (ae_render)
- ────────────────────                       ────────────────
- rg_declare(desc) ────▸ ae_render_abi ────▸ module.rs
-                                            validate against the schema
-                                            reflect SPIR-V, check bindings
+ render module (WASM, render/skirmish)      host (ae_render::scene)
+ ─────────────────────────────────────      ───────────────────────
+ declare(target, settings) ──▸ ae_render_abi ──▸ ModuleScene::describe
+   graph: resources (Transient, State,          decode the graph, check every
+   Upload, Engine inputs), passes with          resource's class, refuse tail names
+   roles; the module table: pipelines,          append the tail (UI, encode,
+   samplers, assets, clears                     present or readback)
+                                                build pipelines, samplers, State and
+                                                Upload resources, load assets
                                             │
-                                            ▼  once, or when the source changes
+                                            ▼  on load, reload, resize, display change
                                             ae_framegraph
-                                             declare → bake → barriers
-                                             rebake only when signature() changes
+                                             bake → barriers; rebake only when signature() changes
                                             │
                                             ▼  every frame
-                                            executor
-                                             module.frame(FrameInput) gives pass enables,
-                                             uniforms and draw-stream params
-                                             one command buffer per pass, recorded on N threads
+ frame(FrameData) ◂──────────────────────── camera, time, tick, extent, flags
+   update(): uploads, what runs             engine inputs refreshed (unit stream,
+   each pass's callback records             vision, ground edits)
+   its commands (Recorder)  ──▸ commands ──▸ replay.rs checks each command against the
+                                             pass's declared accesses, then records it;
+                                             a pass that recorded nothing is skipped
                                             │
                                             ▼
                                             frames in flight → submit → present
@@ -218,128 +223,91 @@ the first world.
                                               Vulkan 1.3 GPU
 ```
 
-The split is the point: **topology is declared once** (or when it changes), **data is per frame**.
-A graph can come from a render module (`--render-module post`), a data file
-(`render/post.graph.json`), or engine code, and can be swapped while running.
+The split is the point: **topology is declared once** (or when it changes), **commands are per
+frame**. The game's module draws the whole scene; the engine keeps the device, the graph's bake and
+execution, the tail, the loaders and the CPU work on the map (`docs/GAME_RENDERING.md` § The
+boundary). The client loads `render/skirmish`, or the module `--render-module` names, and swaps it
+while running when its sources change; a module that fails to declare or traps keeps the last good
+graph.
 
-The host requests water tiers on wet scenes through the v3 declaration flags. Graph files
-use the corresponding `water_reflect`, `water_refract`, `water_waves` and `water_volume`
-conditions. A tier's library passes and resources form one contract. Volume requires
-refraction. The app derives water effect ownership from the library passes kept by the graph
-bake. A module that ignores the extra flags can keep drawing the M7 surface. The client requests full quality
-on wet maps. Before declaration, the host checks the requested formats, image usages, sample
-counts and extents for the target. It requests M7 when a rich requirement is unavailable.
+What the module gets from the engine are `Engine` inputs (`engine.ground.*`, `engine.units.*`,
+`engine.models.*`, `engine.decals.*`, `engine.water.*`, `engine.vision`, `engine.tileset.*`),
+described and bound by the host. Its own data comes as `key=value` settings at declare time (the
+client's render options: water tiers, particle blend, decal relief, tone) and as uploads each
+frame.
 
-The volume pass reads the composited HDR scene, scene depth, refraction and the displacement
-patch when present. It reconstructs the near-plane ray origin to grade the transition by pixel.
-The water surface shades its underside with water-to-air Fresnel. In-scatter and absorption from
-the map's water parameters finish the image in `water.volume.out`. The exposure meter and
-tonemap sample that image when the pass is present.
-
-### The pass library
-
-Render modules wire these; the engine owns their implementations.
-
-| Pass | Kind | Reads | Writes |
-|---|---|---|---|
-| `terrain.lod` | compute | heightfield, error pyramid, camera | `terrain.leaves`, `terrain.indirect` |
-| `terrain.draw` | graphics | leaves, indirect, tilesets | colour 1, depth (write) |
-| `units.reset` | transfer | — | `units.indirect` (reset) |
-| `units.cull` | compute | `units.instances`, camera; with reflection the mirror frame and terrain pyramid | `units.visible` (the lists, then every row's placement record), `units.indirect` (with refraction, blips and ghosts under the water overlay's commands); with reflection also `units.visible_reflect`, `units.indirect_reflect` |
-| `units.draw` | graphics | instances, visible, indirect | colour 1, depth (write) |
-| `units.count` | transfer | `units.indirect` | `units.counts` |
-| `shadows.prepare` | compute | caster bounds, camera frustum, terrain min/max pyramid, page history | page table, dirty page clears and compacted shadow model lists |
-| `shadows.draw` | graphics | caster lists and poses, page table | reverse-Z depth in the dirty pages of `shadows.map` |
-| `shadows.particles` | graphics | particle state, keys, indirect | `shadows.color` (optical depth) |
-| `water.draw` | graphics | depth (read), water tier inputs, sky and fog | scene and glow |
-| `water.volume` | graphics | scene, depth, refraction, optional displacement | `water.volume.out` |
-| `particles.sim` | compute | — | state, keys, indirect |
-| `particles.draw` | graphics | state, keys, indirect, depth | colour (half-res + upsample) |
-| `post.tonemap` | graphics | the scene, the bloom, the exposure image | the target (SDR, mapped from the working space to BT.709) or the display (HDR, in the working space) |
-| `post.encode` | graphics | the display (HDR only) | the target: the output gamut compressed if narrower, then PQ in BT.2020 or scRGB |
-| `readback.copy` | transfer | an image | `readback.buffer` |
-| `host.read` / `present` | transfer / present | — | — |
+A frame of Skirmish with every water tier, in the baked order (`tests/golden/`,
+`ae-tool render-graph`): shore bake, units reset and cull, the waves (emit, splat, churn, blur),
+water lod, shadow pages and shadows, terrain lod, the reflection's cull, the light list, particles
+sim and particle shadows, the reflection (terrain, units), terrain, units, underwater water and
+particles, water, the units' water overlay, particles (depth, draw, composite), water volume,
+exposure meter and adapt, bloom (downsample, blur x, blur y), tonemap; then the tail: encode, UI,
+present.
 
 ### The output chain
 
-An SDR graph ends at the target: `post.tonemap` maps the scene (and bloom, exposure) from the
-working space to BT.709 and writes the 8-bit sRGB image. An HDR graph adds the display
-intermediate and the encode:
+The module's graph ends by writing `display` (RGBA16F, linear light in units of paper white, in the
+working space, up to peak / paper white): Skirmish's tonemap writes it. The tail does the rest:
 
 ```
-scene (RGBA16F, scene light) ─▸ post.tonemap ─▸ display (RGBA16F, linear light in units of
-                                               paper white, in the working space, up to
-                                               peak / paper white)
-                                                  │
-                                   module passes that change colour on the display
-                                   (post's grade, its multiplying vignette; the UI will
-                                   write it too)
-                                                  │
-                                                  ▼
-                                            post.encode ─▸ target (A2B10G10R10 PQ in BT.2020,
-                                                            or RGBA16F scRGB)
+display ─▸ [ui composites into display, HDR] ─▸ encode ─▸ target ─▸ [ui, SDR] ─▸ present | readback
 ```
 
-Only `post.encode` maps the display to the target: it compresses out-of-gamut colour toward the
-achromatic axis when the output gamut is narrower than the working space, re-expresses it in the
-container's primaries, and stops values at the display's peak before writing PQ or scRGB. The
-levels (`DisplayLevels {paper_white, peak}`) are signal nits, relative to the reference the
-swapchain's image description carries (203 on Wayland), and the client applies them to the
-`vkSetHdrMetadataEXT` call after every recreate.
+Only `encode` maps the display to the target: SDR goes to BT.709 (compressed when the working space
+is wider) into the sRGB attachment; HDR compresses out-of-gamut colour toward the achromatic axis
+when the output gamut is narrower, re-expresses it in the container's primaries, and stops values
+at the display's peak before writing PQ (A2B10G10R10, BT.2020) or scRGB (RGBA16F). The levels
+(`DisplayLevels {paper_white, peak}`) are signal nits, relative to the reference the swapchain's
+image description carries (203 on Wayland), and the client applies them to the
+`vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
+the tail; the module redeclares for the new display spec.
 
-### The render module ABI (contract version 4)
+### The render contract (version 5)
 
-`ae_render_declare` reads a `DeclareInput` the host writes at `ae_render_declare_input`: the
-target's size/format and scene flags, and the output's display spec — the encoding (`Sdr`,
-`Hdr10Pq`, `ScRgb`), the levels, the working space and the output gamut. A module built for
-contract 1 is refused at load by number, and so is version 2 now that its per-pass fullscreen
-form is gone. The display rule follows from the encoding: an HDR
-module declares `display` (`display_spec()`), has `post.tonemap` write it, runs its colour
-passes on it and ends in `post.encode`; an SDR module has neither and lets `post.tonemap` write
-the target. `library::check_graph` enforces that on module graphs and names the encoding and the
-missing or extra pass. A module stays loaded across a swapchain pair change and redeclares for
-the new display spec.
-
-A module's fullscreen programs read the global bindless set: their `std140` block and sampled
-images are reached through a 16-byte push block, not per-pass descriptors. Contract version 4
-dropped the per-pass form; a version-3 module that still declares it fails when the program is
-built, naming the binding.
+`ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
+`DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
+(`ae_render_abi::table`) and the index table's size; the host fills the index table with the
+global bindless indices of the graph's resources after each bake. `frame` reads `FrameData` and
+returns the command words and the uploads (`ae_render_abi::commands`). Resource classes:
+`Transient` (the graph's, may alias), `State` (kept from frame to frame, zeroed when made),
+`Upload` (written by the module from its CPU side, one copy per frame in flight) and `Engine`.
+Shaders use the bindless form (`sdk/ae-render-sdk/shaders/bindless.glsl`): the global set and a
+128-byte push block.
 
 ### Draw sources are data
 
 ```
  ViewTable column ──field→attribute map──▸ InstanceStream ──▸ upload
                                                 │
-                                    units.cull on the GPU
+                     engine.units.instances (the module's input)
+                                                │
+                                    the module's units cull on the GPU
                                                 │
                                     indirect draw, LOD by distance
 ```
 
-No per-unit host work per frame: the capture publishes a column, the upload copies it, the compute
-pass culls and writes the indirect arguments. Transforms arrive as previous + latest and are
+No per-unit host work per frame: the capture publishes a column, the engine copies it into the
+instance input, the module's compute pass culls and writes the indirect arguments. Transforms arrive as previous + latest and are
 interpolated in the shader.
 
 ### Render-side subsystems
 
 ```
-terrain (ae_render::terrain)
-  heightmap ─▸ CBT/LEB subdivision ─▸ leaf buffer ─▸ draw
-  error pyramid ── patched in place on GroundUpdate (no rebake)
-  material tilesets: layers × (albedo, normal), projection by orientation,
-  two-level blend: geometry normals for the broad transitions,
-  normal-map detail to break up the boundary
+engine (ae_render)
+  terrain: heightmap, error pyramid (patched in place on GroundUpdate), hill shadows,
+           material tilesets (loaded and mipped), edits from the ground feed
+  units:   instance stream, model sets and their animation tables
+  decals:  the atlas (Recoil's scars or the generated scorch mark), its relief cones
+  water:   the caustic web, detail textures, the map's water look as settings
 
-units (ae_render::units)
-  instance stream · GPU cull · indirect draw · interpolation
-
-shadows (ae_render::shadow)
-  heightfield → exact terrain shadow at any distance
-  units → virtual shadow map with cached pages in nested light clipmaps
-  particles → coloured optical depth
-
-particles / decals
-  GPU simulation + back-to-front sort, half-res composite
-  decals sample the terrain height and wrap over cliff edges
+Skirmish's module (render/skirmish)
+  terrain:   CBT/LEB subdivision ─▸ leaf buffer ─▸ draw, tileset blending, fog of war
+  units:     GPU cull, posing, darts and models, the water's reflection and overlay
+  shadows:   heightfield shadow at any distance; units into a virtual shadow map with
+             cached pages in nested clipmaps; particles as coloured optical depth
+  water:     M7, reflect, refract, waves (wave particles, shore bake), underwater volume
+  particles: GPU simulation, sort, seven blends; decals over the terrain; lights and clusters
+  post:      exposure, bloom, tonemap to display
 ```
 
 ---
@@ -599,7 +567,7 @@ rows below.
  GUESTS (not workspace members; built for wasm by the tools)
    sdk/ae-sdk + ae-sdk-macros      sim modules
    sdk/ae-render-sdk               render modules
-   games/skirmish  games/sandbox  games/alloc  games/coro   render/default  render/post
+   games/skirmish  games/sandbox  games/alloc  games/coro   render/skirmish
 ```
 
 Two rules keep this from tangling:
@@ -607,7 +575,7 @@ Two rules keep this from tangling:
 - `ae_sim` does not depend on `ae_services`. Services depend on `ae_sim` and plug in through
   `ae_sim::host::HostPlugin`.
 - `ae_render` does not depend on `ae_sim` or `ae_view`. The client wires them together, so the
-  renderer can run with no sim at all (`--units 0`, `--map demo`, GPU tests).
+  renderer can run with no sim at all (`--units 0`, GPU tests).
 
 ---
 
@@ -665,21 +633,23 @@ Two rules keep this from tangling:
 | what is hashed / saved | `crates/ae_sim/src/digest.rs`, `schema.rs` |
 | what an observer may see | `crates/ae_view/src/lib.rs`, `ae_services/src/view.rs` |
 | a game's UI documents, its UI module, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `ui-modules/skirmish`, `bins/ae-client/src/{hud,input}.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp`, `crates/ae_render/src/ui.rs` and `shaders/ui*` (the UI pass) |
-| a render pass | `crates/ae_render/src/library.rs`, `executor.rs` |
-| the water (surface, settings, the baked shore field and caustics, and the M16 stack's design and survey) | `crates/ae_render/shaders/water.*`, `crates/ae_render/src/{water,terrain/renderer.rs}`, `docs/water.md` |
+| a scene pass (terrain, units, shadows, water, particles, decals, lights, post) | `render/skirmish/src/*.rs` and `shaders/`; the engine side of the contract in `crates/ae_render/src/scene/` (`mod.rs`, `replay.rs`, `pipelines.rs`), `executor.rs` |
+| an engine input the module reads (`engine.*`) | `crates/ae_render/src/scene/{ground,units,decals,game}.rs` |
+| the engine's tail (UI, encode, present, readback) | `crates/ae_render/src/scene/tail.rs`, `encode.rs`, `ui.rs` |
+| the water (surface, settings, the baked shore field and caustics, and the M16 stack's design and survey) | `render/skirmish/src/{water,waves,reflect,params}.rs`, `render/skirmish/shaders/water*`, `crates/ae_render/src/water/` (the CPU textures), `docs/water.md` |
 | a resource's descriptor or handle | `crates/ae_render/src/bindless.rs`, `shaders/bindless.glsl` (the push table), `executor.rs` (`Binding`) |
-| how the output reaches the display (colour space, HDR) | `crates/ae_render/src/swapchain.rs`, `display.rs`, `library.rs` |
+| how the output reaches the display (colour space, HDR) | `crates/ae_render/src/swapchain.rs`, `display.rs`, `scene/app.rs` |
 | the working space, the gamut map and its compression | `crates/ae_render/src/colorspace.rs`, `encode.rs` |
-| the exposure and bloom tail (`post.tonemap`, no curve), the display intermediate and the encode | `crates/ae_render/src/tonemap.rs`, `encode.rs`, `library.rs` |
+| the exposure and bloom (`tonemap`, no curve), the display intermediate and the encode | `render/skirmish/src/post.rs`, `crates/ae_render/src/encode.rs` |
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
-| a particle effect's look, or the gamut an authored colour is in | `assets/effects.json` (parsed by `crates/ae_render/src/particles.rs`), `colorspace.rs` |
+| a particle effect's look, or the gamut an authored colour is in | `render/skirmish/src/effects.rs`, `render/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract | `crates/ae_render_abi/src/`, `ae_render/src/module.rs` |
+| the render module contract (version 5) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
 | a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_ecs/src/flecs_backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
-| effects at joints (`Effect`, the `fx` sink, bursts) | `sdk/ae-sdk/src/fx.rs`, `crates/ae_services/src/fx.rs`, `bins/ae-client/src/sim.rs` |
+| effects at joints (`Effect`, the `fx` sink; nothing draws them yet: `docs/GAME_RENDERING.md` § Missing data) | `sdk/ae-sdk/src/fx.rs`, `crates/ae_services/src/fx.rs`, `bins/ae-client/src/sim.rs` |
 | a model's joint masks (its rig file) | `crates/ae_model/src/anim.rs` (`Rig::apply_rig_file`), `assets/models/khronos/Fox/Fox.rig.json` |
 
 ## Not built yet

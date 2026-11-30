@@ -2,7 +2,7 @@
 
 An RTS-first game engine: a deterministic lockstep simulation on an ECS, with game logic in WASM modules
 that run on many cores at once, native services (navigation, spatial queries, sensors) behind batch
-APIs, and a frame-graph renderer whose topology a WASM render module declares.
+APIs, and a frame-graph renderer whose scene a game's WASM render module draws.
 
 The architecture and roadmap are in [docs/PLAN.md](docs/PLAN.md); [docs/architecture.md](docs/architecture.md)
 draws the same structure level by level. Spike results and measured numbers
@@ -47,18 +47,17 @@ controls, and 10k units of the crossing game on it (Skirmish's foxes now; the cr
 `archive/`): the sim runs at 30 Hz on its own thread, an
 end-of-tick capture of `Body`/`NavAgent` feeds an instance stream, and the GPU culls and draws them
 (interpolated between ticks, ships on the water) while the render thread runs at ~2,500 fps without
-waiting for the sim. The frame graph can come from a render module (WASM): it wires engine library
-passes (terrain, units) and its own fullscreen shaders (reflected and checked against the declared
-passes), and is swapped while running when its sources change (`ae-client --render-module post`). The
-render ABI (contract version 4) carries the output's display spec, so a module declares the same HDR
-tail as the native graph (`--render-module post --hdr auto`).
+waiting for the sim. The scene is drawn by the game's render module (WASM, `render/skirmish`, render
+contract version 5): it declares the frame graph, its pipelines and a callback per pass that records
+the pass's commands, and is swapped while running when its sources change (`--render-module`). The
+engine keeps the tail (the UI, the HDR or SDR encode, present or readback), the loaders and the CPU
+work on the map ([docs/GAME_RENDERING.md](docs/GAME_RENDERING.md)).
 Terrain edits the sim makes reach the render heightfield (`ae-client --quake 60`): the nav service
 publishes landed ground changes, and the renderer patches its textures and error pyramid in place.
 Terrain is dressed by material tilesets (reusable surface layers, projected by orientation and
 height-blended; procedural `temperate` and `desert` sets for now, [docs/tilesets.md](docs/tilesets.md)).
 `ae-client --bench all` measures fixed scenes on the GPU for `bench-diff`; `--record-threads N` records
-render passes on several threads (one command buffer per pass); a frame graph can also come from a
-data file (`--render-module render/post.graph.json`). M3 is complete.
+render passes on several threads (one command buffer per pass). M3 is complete.
 
 M4 (copy layer and fog): `ae_sensors` stamps per-allyteam line-of-sight and radar grids, `ae_view`
 builds each observer's view table by the fields' view classes (`#[field(view = ...)]`), and
@@ -75,8 +74,9 @@ instead of a fireball. Use
 `--water-reflection half|full` for the reflection's resolution. `reflect` adds planar reflection to
 M7's analytic surface and `refract` adds the shaded seabed and submerged hulls. A device that
 lacks a required rich image format or usage falls back to `m7`. O toggles water in the client,
-and `--no-water` starts without it. The native graph, `render/default` and
-`render/default.graph.json` support these tiers. On the coast, Crossing's submarines (now in
+and `--no-water` starts without it. Skirmish's render module draws every tier; the wakes, impact
+rings and shell splashes wait on data the module does not get yet (the missing-data list in
+[docs/GAME_RENDERING.md](docs/GAME_RENDERING.md)). On the coast, Crossing's submarines (now in
 `archive/`) dived and surfaced as they sailed. With an observer, Y cycles it.
 A map package's optional `water` object sets
 absorption, the shallow and deep colours, wind, swell, foam, caustics and the submerged-unit aids,
@@ -122,7 +122,7 @@ script under a time cap. `games/duel` was the test game (walk, stop, run, a two-
 running, three shots that hit and kill the target, its death); it is in `archive/` now, and
 Skirmish's foxes carry the aim, fire and death. Details: [docs/PLAN.md](docs/PLAN.md) "M14" and "M14 step 6".
 
-M15 (bindless resources) is done. The library passes read their images,
+M15 (bindless resources) is done. Every pass reads its images,
 samplers, buffers and storage images from one global descriptor set per frame slot
 (`crates/ae_render/src/bindless.rs`, `shaders/bindless.glsl`):
 - Images and samplers come from a 128-byte push table.
@@ -182,14 +182,14 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_ui` | RmlUi documents and data models over a C ABI, the game UI module runtime, and the engine text backend | new |
 | `sdk/ae-ui-sdk`, `ui-modules/` | Game UI module API, and Skirmish's module for its HUD and intelligence panel | new |
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
-| `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); adaptive terrain (`terrain`); GPU-culled unit instances (`units`); the pass library, render module host and fullscreen programs with SPIR-V reflection (`library`, `module`, `fullscreen`); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
+| `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); the scene host (`scene`: the render module's graph, commands and engine inputs, and the tail: UI, encode, present or readback); the map's CPU side (`terrain`: heights, error pyramid, hill shadows, edits, tilesets); loaders (models, decal atlas); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
-| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render module contract and program table (no deps, builds for WASM) | new |
-| `sdk/ae-render-sdk` | Guest SDK for render modules: `RenderModule` trait, `render_module!` exports | new |
-| `render/default`, `render/post` | Render modules: the engine's scene graph from WASM; the same with a colour grade and a vignette (built for `wasm32-unknown-unknown`; not workspace members) | new |
+| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 5: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
+| `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
+| `render/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-unknown-unknown`; not a workspace member) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-module FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-module FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
@@ -262,8 +262,8 @@ and platform, ~560-590 MB each; a *hit* that restores under ~100 MB is a dead en
 that failed before it built anything — delete that key (`docs/PLAN.md` § TODO).
 The SPIR-V hash gate stays advisory there, because the runners' `glslc` is not the pinned 2026.4.
 
-Not built yet: a GPU runner (`ae_render --test gpu -- --ignored --test-threads=1`,
-`ae-client --test water_visibility`), clippy on the wasm guest crates, `ae-headless` digest and
+Not built yet: a GPU runner (`ae_render --test gpu`, `--test skirmish` and `--test scene`, each
+`-- --ignored --test-threads=1`), clippy on the wasm guest crates, `ae-headless` digest and
 `--replay --verify` jobs of their own, and a nightly wall-time bench on one machine
 (`docs/PLAN.md` § TODO).
 
@@ -314,27 +314,26 @@ cargo run --release -p ae_nav --bin navbench -- --quick                  # paths
 ./target/release/ae-tool navbench --scaling                              # same binary, worker scaling (build navbench first)
 
 # Rendering (needs a Vulkan 1.3 GPU)
-cargo test -p ae_render --test gpu -- --ignored --test-threads=1         # offscreen, validation must stay silent
+cargo test -p ae_render --test gpu -- --ignored --test-threads=1         # the engine: executor, bindless, encode, text; validation must stay silent
+cargo test -p ae_render --test skirmish -- --ignored --test-threads=1    # the scene on Skirmish's render module
+cargo test -p ae_render --test golden                                    # the module's baked plans (.dot); AE_UPDATE_GOLDEN=1 re-pins
+./target/release/ae-tool render-graph --map water --out water.dot        # the plan as .dot without a GPU (AE_RENDER_TRACE=1 in the client: with GPU times)
 cargo run --release -p ae-client                                         # Skirmish on the water crossing map, 10,000 foxes a side (WASD, wheel, right-drag)
 cargo run --release -p ae-client -- --map land --capture land.ppm        # 300 sim ticks, then an offscreen frame + GPU ms per pass
 cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 # coastal water, foxes at the coast's start points
 cargo run --release -p ae-client -- --map coast --map-cells 768 --units 0 --camera 4816,2800,22,0.1,-1,57.5 # look up from underwater
-cargo test -p ae-client --test water_visibility -- --ignored --test-threads=1 # observer, waves, hulls and particle layers
 cargo run --release -p ae-client -- --units 0                            # terrain only
-cargo run --release -p ae-client -- --render-module post                 # graph from render/post; edit it while running (N: vignette)
+cargo run --release -p ae-client -- --render-module skirmish             # the scene module, rebuilt and swapped in while running when its sources change
 cargo run --release -p ae-client -- --tileset desert                     # another surface library on the same map (M: palette, B: blend weights)
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
-cargo run --release -p ae-client -- --map text --hdr off                  # Parley text on screen and on a tilted plane
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
-cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed (X: an explosion under the mouse cursor)
+cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
 cargo run --release -p ae-client -- --probe-display                      # the display's HDR state and the surface's colour spaces, then exit
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
 cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
 cargo run --release -p ae-client -- --hdr hdr10 --paper-white 203 --peak 361   # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)
-cargo run --release -p ae-client -- --render-module post --hdr auto      # a module declares the HDR tail too (N: vignette)
-cargo test -p ae_render --test module                                    # render modules without a GPU
 cargo test --release -p ae_services --test capture                       # capturing every tick (and the craters' ground feed) leaves the digest unchanged
 AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   # resize/minimize cycle
 ```
@@ -342,13 +341,12 @@ AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   
 Set `AE_BENCH_MACHINE` on a dedicated benchmark machine so wall times are only ever compared against
 results from the same machine; deterministic counters are compared everywhere.
 
-The text demo uses installed fonts. On Linux, the default font discovery build uses Fontconfig.
+Text uses installed fonts. On Linux, the default font discovery build uses Fontconfig.
 Application code can register bundled fonts through `ae_text::TextSystem::fonts`, retain a Parley
 layout for measurement or rewrapping, and append it to a glyph atlas for drawing. The optional
 `ae_text/complex-scripts` feature enables dictionary-based line breaking. The Vulkan renderer
-uploads an immutable atlas and accepts either a screen transform or a world-plane projection.
-
-The text map uses MSDF for HUD text and the tilted nameplate. Scroll to zoom the nameplate.
+uploads an immutable atlas and accepts either a screen transform or a world-plane projection
+(`parley_text_renders_in_screen_and_world_space` in `ae_render`'s GPU tests draws both, in MSDF).
 
 ```sh
 cargo run --release -p ae-client -- --map text --hdr off

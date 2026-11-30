@@ -1,5 +1,10 @@
 # Hybrid animation — GPU clip playback, CPU aim/fire, on-demand bounds
 
+> Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
+> pipelines and shaders this page describes are Skirmish's render module (`render/skirmish`); the
+> engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from
+> before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
+
 Status: design, 2026-11-17. Phase 3 (GPU clip evaluation, `182ecd4`) and the bounds callout
 (`b612a7e`, §8; the render cull still uses its static sphere) are implemented; phases 0–2 and
 4–6 are not (see `docs/PLAN.md`, M14 progress). Numbers marked **measured** come from

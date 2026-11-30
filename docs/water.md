@@ -1,5 +1,10 @@
 # Water (M16)
 
+> Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
+> pipelines and shaders this page describes are Skirmish's render module (`render/skirmish`); the
+> engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from
+> before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
+
 M16 ports the water stack of `~/RedAlert-graphics` (the C++/Vulkan reconstruction of Red
 Alert 3's look) into the frame graph. This document is the survey the port starts from:
 the prototype's passes, resources, parameters and published costs, captures of the
@@ -281,12 +286,13 @@ explored and ghost history for the new observer.
 ```sh
 cargo run -p ae-client -- --map coast --map-cells 768 --units 200 \
   --water-quality full --camera 4820,2520,550,0.4,0.54
-cargo test -p ae-client --test water_visibility --locked -- --ignored --test-threads=1
+cargo test -p ae_render --test skirmish -- --ignored --test-threads=1 refraction
 ```
 
-Add `--teams 2 --observer 0` to exercise sonar and observer switching. The client
-visibility test compares both named water images byte-for-byte with the target unit
-removed, then checks the positive sonar and ownership cases.
+Add `--teams 2 --observer 0` to exercise sonar and observer switching. The client's
+visibility tests (`water_visibility`) ran on the native app and went with it; on the module,
+`refraction_frames_draw_blips_and_ghosts_over_the_water_only` checks that blips and ghosts stay
+out of the refraction copy.
 
 ## Surface dynamics (M16.15–M16.18)
 

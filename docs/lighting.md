@@ -1,5 +1,10 @@
 # Photometric lighting (M12)
 
+> Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
+> pipelines and shaders this page describes are Skirmish's render module (`render/skirmish`); the
+> engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from
+> before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
+
 The renderer works in physical units: diffuse and GGX speculars consume the
 same direct-light inputs. The scene is stored at the camera's reference
 exposure; automatic exposure meters it on the GPU and the tonemap applies the

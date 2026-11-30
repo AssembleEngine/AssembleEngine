@@ -1,5 +1,10 @@
 # Terrain material tilesets
 
+> Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
+> pipelines and shaders this page describes are Skirmish's render module (`render/skirmish`); the
+> engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from
+> before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
+
 How AssembleEngine colours terrain: reusable, per-environment surface libraries instead of
 per-map colour and normal textures (MrBob's proposal, `docs/PLAN.md` "Terrain appearance").
 This document is the M3 validation write-up the proposal asks for:

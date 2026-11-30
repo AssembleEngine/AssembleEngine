@@ -17,7 +17,9 @@ AssembleEngine is an RTS-first engine. It has three parts:
 
 - a deterministic lockstep sim on an ECS (flecs, vendored),
 - game logic in WASM modules that run on many workers over one shared memory,
-- a Vulkan 1.3 frame-graph renderer whose topology a WASM render module declares.
+- a Vulkan 1.3 frame-graph renderer; the game's WASM render module (`render/skirmish`) draws the
+  scene, and the engine keeps the tail (UI, encode, present), the loaders and the map's CPU work
+  (`docs/GAME_RENDERING.md`).
 
 Where to look:
 
@@ -46,8 +48,9 @@ cargo clippy --workspace --all-targets -- -D warnings    # the lint gate
 ae-tool hooks install                                    # once per clone: git config core.hooksPath .githooks
 cargo test -p ae_sim --test sandbox                      # one integration test file
 cargo test -p ae_sim --test sandbox -- some_test_name    # one test
-cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # GPU tests (see below)
-AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate frame-graph .dot goldens
+cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # engine GPU tests (see below)
+cargo test -p ae_render --test skirmish -- --ignored --test-threads=1   # scene GPU tests on the module
+AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate the module's .dot goldens
 cargo run --release -p ae-client                         # window: Skirmish
 cargo build --release -p ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest   # 5,000 foxes a side
 ```
@@ -63,11 +66,12 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   frames as PPM. The validation layer must report zero messages.
 - **One game.** `games/skirmish` is the game. The others are in `archive/`, which is not built or
   formatted. `games/sandbox`, `alloc` and `coro` are the sim's test guests.
-- **Guests are not workspace members.** `games/*`, `render/default`, `render/post`, the spike guests
-  and `crates/ae_sim/tests/guest` each have their own manifest. Tools and tests build them through
-  `ae_sim::build::game(name)` / `build_guest`. The output goes to `target/game-guests`, and
-  `RUSTFLAGS` is cleared for that build. `--game X` means `games/X` (crate `ae_game_X`), or a path
-  ending in `.wasm`.
+- **Guests are not workspace members.** `games/*`, `render/skirmish`, `crates/ae_render/tests/scene_module`,
+  the spike guests and `crates/ae_sim/tests/guest` each have their own manifest. Tools and tests
+  build sim guests through `ae_sim::build::game(name)` / `build_guest` (output in
+  `target/game-guests`, `RUSTFLAGS` cleared for that build) and render modules through
+  `ae_render::module::build` (output in `target/render-modules`). `--game X` means `games/X`
+  (crate `ae_game_X`), or a path ending in `.wasm`.
 - **Benchmarks:**
   - **Every performance measurement or benchmark MUST have the user's explicit consent first.** The
     user may be running something else in parallel, which makes timings inconclusive. Ask them to
@@ -99,9 +103,9 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     renderer.
 
   Everything else is game code. Lights and particles are game code although universally useful: they
-  have no heavy CPU work, and a game needs its own pipeline and full control over them. A game adds
-  lights as it sees fit, and particles are wholly the game's. The engine still holds both until M18
-  stage 6 moves them; do not extend that engine side.
+  have no heavy CPU work, and a game needs its own pipeline and full control over them. The whole
+  scene's rendering is the game's (`render/skirmish`); do not add scene passes, pipelines or
+  shaders to `crates/ae_render` (`docs/GAME_RENDERING.md` § The boundary).
 - **Only the sim's columns are authoritative.** Views, render state, UI and bots are derived from
   them and may be stale or filtered. Nothing on the render or client side may feed back into the sim
   except through `TickBundle` commands.

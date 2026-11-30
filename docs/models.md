@@ -1,5 +1,10 @@
 # Models (M11)
 
+> Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
+> pipelines and shaders this page describes are Skirmish's render module (`render/skirmish`); the
+> engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from
+> before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
+
 One model format for everything the engine draws besides terrain, water and particles: a skinned
 model. glTF 2.0 is converted offline; the runtime reads only the engine format.
 

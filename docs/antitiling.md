@@ -1,5 +1,10 @@
 # Anti-tiling
 
+> Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
+> pipelines and shaders this page describes are Skirmish's render module (`render/skirmish`); the
+> engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from
+> before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
+
 Implemented for the terrain's material tilesets: `layerTexel` in
 `crates/ae_render/shaders/terrain.frag`, the `Tileset::anti_tiling` degree and the
 per-layer `directional` flag in `crates/ae_render/src/terrain/tileset.rs`, defaults and costs in
