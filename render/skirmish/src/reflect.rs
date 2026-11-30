@@ -250,8 +250,8 @@ impl Reflection {
             }
             let pass = lights.reads(received.sampled_shadows(terrain.ground_reads(pass, gs)), fs);
             g.add_pass(pass.executes(move |m: &mut M, r| {
-                let (x, _, u) = get(m);
-                if let Some(u) = u {
+                let (x, t, u) = get(m);
+                if let (Some(u), true) = (u, t.water_drawn()) {
                     x.record_units(r, u)
                 }
             }));

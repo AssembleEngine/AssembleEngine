@@ -254,7 +254,17 @@ pub struct App {
     decals: Option<DecalsSetup>,
     /// More `key=value` lines for the module.
     pub settings: String,
+    probe: Option<Probe>,
     app: Option<SceneApp>,
+}
+
+/// A copy of one of the module's images (mip 0, layer 0) after the frame,
+/// as master's tests read a target before the surface sampled it.
+struct Probe {
+    name: String,
+    gpu: Option<Arc<GpuDevice>>,
+    buffer: Option<OwnedBuffer>,
+    id: Option<ResourceId>,
 }
 
 impl App {
@@ -283,6 +293,7 @@ impl App {
             particles: false,
             decals: None,
             settings: String::new(),
+            probe: None,
             app: None,
         }
     }
@@ -447,6 +458,23 @@ impl App {
     }
 
     /// The water tiers asked for.
+    /// Copy the module's image `name` to the host after each frame
+    /// ([`Self::probed`]).
+    pub fn with_probe(mut self, name: &str) -> Self {
+        self.probe = Some(Probe {
+            name: name.into(),
+            gpu: None,
+            buffer: None,
+            id: None,
+        });
+        self
+    }
+
+    /// The probed image's texels, tightly packed.
+    pub fn probed(&mut self) -> Option<Vec<u8>> {
+        self.probe.as_mut()?.buffer.as_mut()?.mapped().map(|d| d.to_vec())
+    }
+
     pub fn water_tiers(&self) -> WaterTiers {
         self.tiers
     }
@@ -549,6 +577,9 @@ impl RenderApp for App {
         frames: usize,
     ) -> Result<()> {
         self.build()?;
+        if let Some(p) = self.probe.as_mut() {
+            p.gpu = Some(gpu.clone());
+        }
         self.inner().create(gpu, bindless, target, frames)
     }
 
@@ -571,7 +602,74 @@ impl RenderApp for App {
         target: TargetInfo,
         bindless: &mut Bindless,
     ) -> Result<(FrameGraph<GamePass>, Option<ResourceId>)> {
-        self.inner().declare(target, bindless)
+        let (mut graph, backbuffer) = self.inner().declare(target, bindless)?;
+        if let Some(probe) = self.probe.as_mut() {
+            use ae_framegraph::{PassKind, ResourceDesc, Role};
+            use ae_render::scene::tail::TailPass;
+            let image = graph
+                .resources
+                .iter()
+                .position(|r| r.name == probe.name)
+                .map(|i| ResourceId(i as u32))
+                .ok_or_else(|| anyhow::anyhow!("no image {}", probe.name))?;
+            let ResourceDesc::Image(desc) = &mut graph.resources[image.index()].desc else {
+                anyhow::bail!("{} is a buffer", probe.name);
+            };
+            desc.usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+            let texel = match desc.format {
+                vk::Format::R16G16B16A16_SFLOAT => 8,
+                vk::Format::R32G32B32A32_SFLOAT => 16,
+                vk::Format::R16G16_SFLOAT => 4,
+                f => {
+                    assert!(
+                        matches!(
+                            f,
+                            vk::Format::R8G8B8A8_UNORM
+                                | vk::Format::R8G8B8A8_SRGB
+                                | vk::Format::B10G11R11_UFLOAT_PACK32
+                                | vk::Format::R32_SFLOAT
+                        ),
+                        "probe format {f:?}"
+                    );
+                    4
+                }
+            };
+            let size = u64::from(desc.width) * u64::from(desc.height) * texel;
+            let gpu = probe.gpu.clone().expect("created");
+            if probe.buffer.as_ref().is_none_or(|b| b.size != size) {
+                if let Some(mut b) = probe.buffer.take() {
+                    gpu.wait_idle();
+                    b.destroy(&gpu);
+                }
+                let desc = BufferDesc {
+                    size,
+                    usage: vk::BufferUsageFlags::TRANSFER_DST,
+                };
+                probe.buffer = Some(OwnedBuffer::new(&gpu, desc, MemoryLocation::GpuToCpu, "probe")?);
+            }
+            let buffer = graph.buffer(
+                "probe",
+                BufferDesc {
+                    size,
+                    usage: vk::BufferUsageFlags::TRANSFER_DST,
+                },
+                ResourceClass::External,
+            );
+            graph
+                .pass(
+                    "probe copy",
+                    PassKind::Transfer,
+                    GamePass::Tail(TailPass::Readback { image, buffer }),
+                )
+                .access(image, Role::TransferSrc)
+                .discard(buffer, Role::TransferDst);
+            graph
+                .pass("probe read", PassKind::Transfer, GamePass::Tail(TailPass::HostRead))
+                .access(buffer, Role::HostRead)
+                .root();
+            probe.id = Some(buffer);
+        }
+        Ok((graph, backbuffer))
     }
 
     fn on_rebake(&mut self, indices: &std::collections::BTreeMap<String, [Option<u32>; 3]>) -> Result<()> {
@@ -583,6 +681,18 @@ impl RenderApp for App {
     }
 
     fn external(&self, resource: ResourceId, slot: usize) -> Option<Binding> {
+        if let Some(p) = &self.probe
+            && p.id == Some(resource)
+        {
+            let b = p.buffer.as_ref()?;
+            return Some(Binding::Buffer(ae_render::executor::BufferBinding {
+                buffer: b.buffer,
+                offset: 0,
+                size: b.size,
+                identity: 0x5052_4f42,
+                storage: None,
+            }));
+        }
         self.app.as_ref()?.external(resource, slot)
     }
 
@@ -597,6 +707,9 @@ impl RenderApp for App {
     fn destroy(&mut self, gpu: &Arc<GpuDevice>) {
         if let Some(app) = self.app.as_mut() {
             app.destroy(gpu);
+        }
+        if let Some(mut b) = self.probe.as_mut().and_then(|p| p.buffer.take()) {
+            b.destroy(gpu);
         }
     }
 }
@@ -9545,4 +9658,602 @@ fn volume_test_source() -> Arc<TerrainSource> {
         info,
         materials: None,
     })
+}
+
+struct RefractionProbe {
+    color: Vec<u8>,
+    surface: Vec<u8>,
+}
+
+struct WaterDart {
+    depth: f32,
+    radius: f32,
+    /// The row's `ATTR_VIEW` (`RowState`: 0 own, 2 blip, 3 ghost).
+    view: u32,
+    /// Drawn as a red box model, not a dart.
+    model: bool,
+}
+
+/// A red box, one unit radius wide, with one bone.
+fn red_box_model() -> Arc<ae_model::Model> {
+    let identity = glam::Mat4::IDENTITY.to_cols_array();
+    let mut model = ae_model::Model {
+        bones: vec![ae_model::Bone {
+            name: "root".into(),
+            parent: None,
+            rest: identity,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }],
+        joints: vec![ae_model::Joint {
+            bone: 0,
+            inverse_bind: identity,
+        }],
+        materials: vec![ae_model::Material {
+            name: "red".into(),
+            base_color: [1.0, 0.005, 0.004, 1.0],
+            metallic: 0.0,
+            roughness: 0.8,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    model_box(&mut model, [-0.5, 0.0, -0.5], [0.5, 0.6, 0.5], 0);
+    model.bounds = ae_model::Bounds {
+        min: [-0.5, 0.0, -0.5],
+        max: [0.5, 0.6, 0.5],
+    };
+    model.validate().unwrap();
+    Arc::new(model)
+}
+
+fn refraction_probe(
+    gpu: &Arc<GpuDevice>,
+    depth: f32,
+    water: ae_render::water::WaterParams,
+    dart: Option<WaterDart>,
+    shadows: bool,
+) -> RefractionProbe {
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::units::{InstanceStream, UnitClass, UnitFeed};
+
+    let (heightmap, scale, offset) = Heightmap::from_cells((32, 32), |_, _| -depth, None);
+    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, offset, Some(0.0));
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let mut app = App::new(source)
+        .with_water()
+        .with_water_tiers(WaterTiers {
+            refract: true,
+            ..Default::default()
+        })
+        .with_water_params(water)
+        .with_probe("water.refraction");
+    if let Some(dart) = dart {
+        let feed = Arc::new(UnitFeed::default());
+        let xy = 64.0f32.to_bits();
+        let columns = [
+            xy,
+            xy,
+            xy,
+            xy,
+            0,
+            0,
+            0,
+            1.0f32.to_bits(),
+            0,
+            0,
+            0,
+            1.0f32.to_bits(),
+            dart.radius.to_bits(),
+            0,
+            ae_render::units::NO_POSE,
+            dart.depth.to_bits(),
+            dart.view,
+        ]
+        .map(|word| vec![word]);
+        feed.publish(Arc::new(InstanceStream {
+            columns,
+            tick: 1,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            anim: Default::default(),
+        }));
+        app = app.with_units(UnitsSetup {
+            feed,
+            capacity: 4,
+            classes: vec![UnitClass {
+                color: [1.0, 0.005, 0.004],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: true,
+            }],
+            min_pixels: 0.0,
+            models: if dart.model {
+                vec![Some(red_box_model())]
+            } else {
+                Vec::new()
+            },
+            rigs: Vec::new(),
+        });
+    }
+    if shadows {
+        app = app.with_shadows();
+    }
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = glam::Vec2::splat(64.0);
+        view.camera.distance = 62.0;
+        view.camera.pitch = 0.8;
+        view.camera.yaw = 0.0;
+        view.time = Some(0.0);
+        view.fog = false;
+    }
+    let target = target(192, 144);
+    let mut executor = Executor::new(gpu.clone(), config()).unwrap();
+    app.create(gpu, executor.bindless_mut(), target, 2).unwrap();
+    let (graph, _) = app.declare(target, executor.bindless_mut()).unwrap();
+    executor.set_graph(graph).unwrap();
+    app.on_rebake(&executor.graph_indices()).unwrap();
+    for _ in 0..4 {
+        let token = executor.begin_frame().unwrap();
+        app.prepare(executor.bindless_mut(), token.slot).unwrap();
+        let externals = (0..executor.graph().resources.len() as u32)
+            .map(|index| app.external(ResourceId(index), token.slot))
+            .collect::<Vec<_>>();
+        executor
+            .execute(token, app.recorder(), &|id| externals[id.index()], &[], &[])
+            .unwrap();
+        executor.wait(token).unwrap();
+    }
+    let color = app.probed().unwrap();
+    let surface = app.readback().unwrap();
+    drop(executor);
+    RenderApp::destroy(&mut app, gpu);
+    RefractionProbe { color, surface }
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn refractive_water_reconstructs_seabed_depth_and_matches_absorption() {
+    use ae_render::water::WaterParams;
+    let gpu = gpu();
+    let absorption = [0.035_f32, 0.075, 0.16];
+    let plain = WaterParams {
+        absorption: [0.0; 3],
+        caustics: 0.0,
+        ..Default::default()
+    };
+    let tint = WaterParams { absorption, ..plain };
+    let exposure = ae_render::tonemap::ToneParams::default().exposure();
+    for depth in [1.0_f32, 4.0, 16.0] {
+        let scene = refraction_probe(&gpu, depth, plain, None, false);
+        let refracted = refraction_probe(&gpu, depth, tint, None, false);
+        let deep_mix = 1.0 - (-depth * absorption.iter().sum::<f32>() * 0.1).exp();
+        let mut count = 0;
+        for (base, actual) in scene
+            .color
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(refracted.color.as_chunks::<8>().0)
+        {
+            if base[6..8] != [0, 0x3c] {
+                continue;
+            }
+            assert_eq!(actual[6..8], [0, 0x3c]);
+            let base = scrgb_pixel(base, 0);
+            let actual = scrgb_pixel(actual, 0);
+            for i in 0..3 {
+                let t = (-depth * tint.absorption[i]).exp();
+                let scatter = tint.shallow[i] + deep_mix * (tint.deep[i] - tint.shallow[i]);
+                let want = base[i] * t + (1.0 - t) * scatter * exposure;
+                // Half-float readback and the reverse-Z world reconstruction.
+                assert!(
+                    (actual[i] - want).abs() <= want * 0.004 + 0.001,
+                    "{depth} m channel {i}: {} vs {want}",
+                    actual[i]
+                );
+            }
+            count += 1;
+        }
+        assert!(count > 8000, "only {count} seabed samples");
+        assert_ne!(
+            scene.surface, refracted.surface,
+            "the surface must consume the underwater result"
+        );
+    }
+    assert_eq!(gpu.instance.counters.errors(), 0);
+    assert_eq!(gpu.instance.counters.warnings(), 0);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn refractive_water_masks_above_water_hulls_and_shadows_caustics() {
+    use ae_render::water::WaterParams;
+    let gpu = gpu();
+    let plain = WaterParams {
+        caustics: 0.0,
+        ..Default::default()
+    };
+    // A coarse web (a 33 m tile): the underwater pass fades out threads
+    // finer than a few pixels, and the probe looks from RTS height.
+    let web = WaterParams {
+        caustics: 0.03,
+        ..plain
+    };
+    let hull = || {
+        Some(WaterDart {
+            depth: 0.0,
+            radius: 8.0,
+            view: 0,
+            model: false,
+        })
+    };
+    let open = refraction_probe(&gpu, 4.0, plain, hull(), false);
+    let open_caustics = refraction_probe(&gpu, 4.0, web, hull(), false);
+    let shadow = refraction_probe(&gpu, 4.0, plain, hull(), true);
+    let shadow_caustics = refraction_probe(&gpu, 4.0, web, hull(), true);
+    let absent = refraction_probe(&gpu, 4.0, web, None, true);
+    let mut masked = 0;
+    let mut brightened = 0;
+    let mut suppressed = 0;
+    for i in (0..open.color.len()).step_by(8) {
+        if open.color[i + 6..i + 8] == [0, 0] && absent.color[i + 6..i + 8] == [0, 0x3c] {
+            assert_eq!(
+                open_caustics.color[i..i + 8],
+                [0; 8],
+                "above-water geometry enters the copy"
+            );
+            masked += 1;
+        }
+        let y = |data: &RefractionProbe| y709(scrgb_pixel(&data.color, i));
+        let lit_caustics = y(&open_caustics) - y(&open);
+        if lit_caustics > 0.008 {
+            brightened += 1;
+            if y(&shadow) > 0.0
+                && y(&shadow) < y(&open) * 0.9
+                && (y(&shadow_caustics) - y(&shadow)).abs() < lit_caustics * 0.2
+            {
+                suppressed += 1;
+            }
+        }
+    }
+    assert!(
+        masked > 30 && brightened > 100 && suppressed > 5,
+        "masked {masked}, lit {brightened}, suppressed {suppressed}"
+    );
+    assert_eq!(gpu.instance.counters.errors(), 0);
+    assert_eq!(gpu.instance.counters.warnings(), 0);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn refraction_frames_draw_blips_and_ghosts_over_the_water_only() {
+    use ae_render::water::WaterParams;
+    let gpu = gpu();
+    let plain = WaterParams {
+        caustics: 0.0,
+        ..Default::default()
+    };
+    let hull = |view, model| {
+        Some(WaterDart {
+            depth: 0.0,
+            radius: 8.0,
+            view,
+            model,
+        })
+    };
+    let absent = refraction_probe(&gpu, 4.0, plain, None, false);
+    let red = |p: &RefractionProbe| {
+        p.surface
+            .chunks(4)
+            .filter(|c| c[0] > 60 && u32::from(c[0]) > 3 * u32::from(c[1]))
+            .count()
+    };
+    assert_eq!(red(&absent), 0);
+    // The SUB cull puts an Own row in the scene's list and a blip or ghost
+    // in the water overlay's (the darts' and the models' commands): each
+    // draws once, on the surface, and the count report has it either way.
+    for (view, model, what) in [
+        (0, false, "own dart"),
+        (2, false, "blip dart"),
+        (3, false, "ghost dart"),
+        (0, true, "own model"),
+        (2, true, "blip model"),
+        (3, true, "ghost model"),
+    ] {
+        let probe = refraction_probe(&gpu, 4.0, plain, hull(view, model), false);
+        assert!(red(&probe) > 50, "{what}: {} red pixels", red(&probe));
+        if view != 0 {
+            assert!(probe.color == absent.color, "{what} enters the refraction copy");
+        }
+    }
+    assert_eq!(gpu.instance.counters.errors(), 0);
+    assert_eq!(gpu.instance.counters.warnings(), 0);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn submerged_dart_keeps_paint_and_gets_only_the_requested_outline() {
+    use ae_render::water::WaterParams;
+    let gpu = gpu();
+    let no_tint = WaterParams {
+        caustics: 0.0,
+        absorption: [0.0; 3],
+        ..Default::default()
+    };
+    let tint = WaterParams {
+        absorption: [0.1, 0.2, 0.5],
+        shallow: [0.0; 3],
+        deep: [0.0; 3],
+        sub_keep: 0.6,
+        sub_tint: 4.0,
+        sub_tint_max: 3.0,
+        ..no_tint
+    };
+    let sub = || {
+        Some(WaterDart {
+            depth: 4.0,
+            radius: 2.6,
+            view: 0,
+            model: false,
+        })
+    };
+    let base = refraction_probe(&gpu, 10.0, no_tint, sub(), false);
+    let painted = refraction_probe(&gpu, 10.0, tint, sub(), false);
+    let outlined_tint = WaterParams {
+        outline: true,
+        ..no_tint
+    };
+    let outlined = refraction_probe(&gpu, 10.0, outlined_tint, sub(), false);
+    let mut sub_pixels = 0;
+    let mut edge_pixels = 0;
+    for i in (0..base.color.len()).step_by(8) {
+        let b = scrgb_pixel(&base.color, i);
+        let p = scrgb_pixel(&painted.color, i);
+        if b[0] > 4.0 * b[1] && b[0] > 0.08 {
+            sub_pixels += 1;
+            for j in 0..3 {
+                let want = b[j] * (-tint.absorption[j] * 3.0).exp().max(0.6);
+                assert!(
+                    (p[j] - want).abs() < 0.002 + want * 0.004,
+                    "channel {j}: {} vs {want}",
+                    p[j]
+                );
+            }
+        }
+        if outlined.color[i..i + 8] != base.color[i..i + 8] {
+            edge_pixels += 1;
+        }
+    }
+    assert!(
+        sub_pixels > 12 && edge_pixels > 3 && edge_pixels < sub_pixels,
+        "{sub_pixels} hull pixels, {edge_pixels} edge pixels"
+    );
+    assert_eq!(gpu.instance.counters.errors(), 0);
+    assert_eq!(gpu.instance.counters.warnings(), 0);
+}
+
+/// The coast's reflection target before the surface samples it. Draws a
+/// tower, and three darts that can be hidden independently by view state
+/// or the water plane.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn coast_planar_reflection_is_clipped_and_observer_safe() {
+    use ae_model::{Bone, Bounds, Joint, Material, Model};
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::view::lod_view;
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use glam::{Mat4, Vec2, Vec3};
+
+    let gpu = gpu();
+    let terrain = ae_nav::scenario::coast_terrain(512);
+    let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
+    let (heightmap, scale, offset) =
+        Heightmap::from_cells(cells, |x, z| terrain.ground_height(z * cells.0 + x) as f32 * 0.1, None);
+    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let level = terrain.water_level as f32 * 0.1;
+    let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, Some(level));
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: Some(terrain.material),
+    });
+    let identity = Mat4::IDENTITY.to_cols_array();
+    let mut tower = Model {
+        bones: vec![Bone {
+            name: "root".into(),
+            parent: None,
+            rest: identity,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }],
+        joints: vec![Joint {
+            bone: 0,
+            inverse_bind: identity,
+        }],
+        materials: vec![Material {
+            base_color: [1.0, 0.001, 0.001, 1.0],
+            ..Default::default()
+        }],
+        bounds: Bounds {
+            min: [-0.35, 0.0, -0.35],
+            max: [0.35, 1.6, 0.35],
+        },
+        ..Default::default()
+    };
+    model_box(&mut tower, [-0.35, 0.0, -0.35], [0.35, 1.6, 0.35], 0);
+    tower.validate().unwrap();
+    let feed = Arc::new(UnitFeed::default());
+    let mut app = App::new(source.clone())
+        .with_probe("water.reflection")
+        .with_water()
+        .with_water_tiers(WaterTiers {
+            reflect: true,
+            ..Default::default()
+        })
+        .with_units(UnitsSetup {
+            feed: feed.clone(),
+            capacity: 16,
+            classes: vec![
+                UnitClass {
+                    color: [1.0, 0.001, 0.001],
+                    gamut: ae_render::colorspace::Gamut::Bt709,
+                    floats: true,
+                };
+                2
+            ],
+            min_pixels: 1.0,
+            models: vec![Some(Arc::new(tower)), None],
+            rigs: Vec::new(),
+        });
+    let extent = vk::Extent2D {
+        width: 321,
+        height: 241,
+    };
+    let (rw, rh) = (extent.width.div_ceil(2), extent.height.div_ceil(2));
+    let view = app.view();
+    let (center, camera) = {
+        let mut view = view.lock().unwrap();
+        view.camera.target = Vec2::new(4096.0 * 0.56, 4096.0 * 0.5);
+        view.camera.yaw = 0.0;
+        view.camera.pitch = 0.52;
+        view.camera.distance = 530.0;
+        view.fog = false;
+        view.time = Some(0.0);
+        (view.camera.target, view.camera)
+    };
+    let offsets = [-136.0, -49.0, 42.0, 135.0];
+    let radius = 23.0f32;
+    let publish = |tick, filtered| {
+        let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+        for (i, dx) in offsets.into_iter().enumerate() {
+            let x = center.x + dx;
+            let z = center.y;
+            let words: [u32; ATTRIBUTE_COUNT] = [
+                x.to_bits(),
+                z.to_bits(),
+                x.to_bits(),
+                z.to_bits(),
+                0,
+                0,
+                0,
+                1.0f32.to_bits(),
+                0,
+                0,
+                0,
+                1.0f32.to_bits(),
+                radius.to_bits(),
+                u32::from(i != 0),
+                ae_render::units::NO_POSE,
+                if filtered && i == 3 { 55.0f32.to_bits() } else { 0 },
+                if filtered { [0, 2, 3, 1][i] } else { 0 },
+            ];
+            for (column, word) in columns.iter_mut().zip(words) {
+                column.push(word);
+            }
+        }
+        feed.publish(Arc::new(InstanceStream {
+            tick,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns,
+            anim: AnimWrites::default(),
+        }));
+    };
+
+    app.create_offscreen(&gpu, extent).unwrap();
+    let target = TargetInfo {
+        extent,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let mut executor = Executor::new(gpu.clone(), config()).unwrap();
+    app.create(&gpu, executor.bindless_mut(), target, 2).unwrap();
+    let (graph, _) = app.declare(target, executor.bindless_mut()).unwrap();
+    assert!(app.water_tiers().reflect);
+    executor.set_graph(graph).unwrap();
+    app.on_rebake(&executor.graph_indices()).unwrap();
+    let (all, filtered, off) = {
+        let mut render = || {
+            let mut last = None;
+            for _ in 0..6 {
+                let token = executor.begin_frame().unwrap();
+                app.prepare(executor.bindless_mut(), token.slot).unwrap();
+                let externals = (0..executor.graph().resources.len() as u32)
+                    .map(|index| app.external(ResourceId(index), token.slot))
+                    .collect::<Vec<_>>();
+                executor
+                    .execute(token, app.recorder(), &|id| externals[id.index()], &[], &[])
+                    .unwrap();
+                last = Some(token);
+            }
+            executor.wait(last.unwrap()).unwrap();
+            (app.probed().unwrap(), app.readback().unwrap())
+        };
+        publish(1, false);
+        render();
+        view.lock().unwrap().frozen = Some(lod_view(&source, &camera, extent.width, extent.height));
+        let (all, surface_all) = render();
+        publish(2, true);
+        let (filtered, surface_filtered) = render();
+        assert_ne!(surface_all, surface_filtered, "water samples the reflected geometry");
+        view.lock().unwrap().water = false;
+        let (off, _) = render();
+        (all, filtered, off)
+    };
+    assert!(
+        off.iter().all(|&byte| byte == 0),
+        "the water toggle skips the mirror draws"
+    );
+
+    let project = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let red_pixels = |image: &[u8], x: f32, height: f32| {
+        let p = project * Vec3::new(x, level - height, center.y).extend(1.0);
+        let cx = ((p.x / p.w * 0.5 + 0.5) * rw as f32) as i32;
+        let cy = ((p.y / p.w * 0.5 + 0.5) * rh as f32) as i32;
+        assert!((7..rw as i32 - 7).contains(&cx) && (7..rh as i32 - 7).contains(&cy));
+        (cy - 7..=cy + 7)
+            .flat_map(|y| (cx - 7..=cx + 7).map(move |x| (y * rw as i32 + x) as usize * 8))
+            .filter(|&i| {
+                let [r, g, b] = scrgb_pixel(image, i);
+                r > 0.004 && r > 3.0 * g.max(b)
+            })
+            .count()
+    };
+    for (i, dx) in offsets.into_iter().enumerate() {
+        let height = if i == 0 { radius * 0.8 } else { radius * 0.3 };
+        let (unfiltered, visible) = (
+            red_pixels(&all, center.x + dx, height),
+            red_pixels(&filtered, center.x + dx, height),
+        );
+        assert!(
+            unfiltered >= 2,
+            "row {i} appears at its mirrored position ({unfiltered} red pixels)"
+        );
+        if i == 0 {
+            assert_eq!(visible, unfiltered, "Own tower stays in the mirror");
+        } else {
+            assert_eq!(visible, 0, "blip, ghost and submerged row are absent ({i})");
+        }
+    }
+    assert!(
+        filtered.as_chunks::<8>().0.contains(&[0; 8]),
+        "sky keeps the clear value"
+    );
+    gpu.wait_idle();
+    drop(executor);
+    RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
 }

@@ -411,6 +411,16 @@ Moved out of the files to delete (`1383551`): `terrain/view.rs` (the source, edi
 `TerrainView::new`, the fog of war's feed) and `terrain/info.rs` (`TerrainInfo`, `TerrainUpdate`,
 `VisionGrid`, `LodView`, `Wireframe`, `frustum_planes`); the old modules re-export them.
 
+The scene tests on the module (`614e0be`..): `crates/ae_render/tests/skirmish.rs` holds a
+harness (`App`: a `TerrainSource`, `GameInputs`, settings and `SceneApp`, with the builders of
+master's `TerrainApp`) and 53 scene tests of `gpu.rs` ported to it, their pixel invariants kept.
+`App::with_probe(name)` copies one of the module's images to the host after each frame (as master's
+tests copied `water.refraction` and `water.reflection`). Not ported: `units_pose_models`,
+`units_cull_matches_the_cpu_reference`, `mirror_cull_drops_units_whose_reflection_misses_the_water`
+and `lights_clusters_match_the_unculled_reference` (their invariants are GPU readbacks of counts
+and lists: the missing-data list below), `surface_refraction_grows_with_depth_*` (a probe of an
+engine water shader function), the v4 module tests and the native graph's own.
+
 Next, in order:
 
 1. The GPU tests on the module: a harness in `crates/ae_render/tests/skirmish.rs` (a
