@@ -52,8 +52,9 @@ struct Images {
     normals: OwnedImage,
     noise: OwnedImage,
     table: OwnedBuffer,
-    /// On a map with water: the seabed's layers and the caustic web.
-    water: Option<(OwnedImage, OwnedImage)>,
+    /// On a map with water: the seabed's layers, the caustic web, and the
+    /// surface's detail (static map, ripple frames, foam).
+    water: Option<[OwnedImage; 5]>,
 }
 
 pub struct Ground {
@@ -280,9 +281,31 @@ impl Ground {
                     vk::ImageViewType::TYPE_2D,
                     "water caustics",
                 )?;
+                use crate::water::detail;
+                let t = detail::texels();
+                let mipped = |size: u32, layers: &[&[u8]], view, name: &str| {
+                    upload::image_mipped(gpu, detail::FORMAT, size, size, layers, MipFilter::Average, view, name)
+                };
+                let still = mipped(
+                    detail::STATIC_SIZE,
+                    &[&t.static_map],
+                    vk::ImageViewType::TYPE_2D,
+                    "water static map",
+                )?;
+                let frames: Vec<&[u8]> = t.ripples.iter().map(Vec::as_slice).collect();
+                let ripples = mipped(
+                    detail::RIPPLE_SIZE,
+                    &frames,
+                    vk::ImageViewType::TYPE_2D_ARRAY,
+                    "water ripples",
+                )?;
+                let foam = mipped(detail::FOAM_SIZE, &[&t.foam], vk::ImageViewType::TYPE_2D, "water foam")?;
                 set.image(bindless, "engine.water.seabed", &seabed, Sampled::Array)?;
                 set.image(bindless, "engine.water.caustics", &caustics, Sampled::Float)?;
-                Some((seabed, caustics))
+                set.image(bindless, "engine.water.static", &still, Sampled::Float)?;
+                set.image(bindless, "engine.water.ripples", &ripples, Sampled::Array)?;
+                set.image(bindless, "engine.water.foam", &foam, Sampled::Float)?;
+                Some([seabed, caustics, still, ripples, foam])
             }
             None => None,
         };
@@ -366,8 +389,7 @@ fn destroy(gpu: &GpuDevice, i: &mut Images) {
         image.destroy(gpu);
     }
     i.table.destroy(gpu);
-    if let Some((mut a, mut b)) = i.water.take() {
-        a.destroy(gpu);
-        b.destroy(gpu);
+    for mut image in i.water.take().into_iter().flatten() {
+        image.destroy(gpu);
     }
 }

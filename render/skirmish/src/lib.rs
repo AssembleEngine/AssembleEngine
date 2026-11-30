@@ -24,11 +24,17 @@ mod shadows;
 mod terrain;
 mod units;
 mod water;
+mod waves;
 
+use ae_render_abi_flags::*;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::vk;
 use settings::Config;
-use terrain::{DEPTH_FORMAT, GLOW_FORMAT, SCENE_FORMAT};
+use terrain::{DEPTH_FORMAT, GLOW_FORMAT, SCENE_FORMAT, Targets};
+
+mod ae_render_abi_flags {
+    pub use ae_render_sdk::abi::module::debug;
+}
 
 struct Scene {
     config: Config,
@@ -36,6 +42,7 @@ struct Scene {
     shadows: Option<shadows::Shadows>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
+    waves: Option<waves::Waves>,
     water: Option<water::Water>,
     reflection: Option<reflect::Reflection>,
     post: post::Post,
@@ -44,6 +51,10 @@ struct Scene {
 /// The water and the terrain it draws over (its callbacks' view).
 fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
     (s.water.as_ref().expect("water"), &s.terrain)
+}
+
+fn units_of(s: &mut Scene) -> &mut units::Units {
+    s.units.as_mut().expect("units")
 }
 
 impl SceneModule for Scene {
@@ -68,13 +79,52 @@ impl SceneModule for Scene {
         );
         let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, color), Class::Transient);
         let display = g.image(DISPLAY_NAME, display_spec(w, h), Class::Transient);
+        let targets = Targets { scene, glow, depth };
         let ground = terrain::GroundInputs::declare(g);
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
         let received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let samplers = terrain::Samplers::declare(g);
         let lights = lights::Lights::declare(g, Vec::new());
         let refract = c.water && (c.tiers.refract || c.tiers.volume);
+        let reflect_tier = c.water && c.tiers.reflect;
         let refraction = refract.then(|| water::Refraction::declare(g, w, h));
+        // The sky behind the terrain: its radiance, stored exposed like the
+        // scene.
+        let sky = lighting::sky_radiance(c.working);
+        let e = lighting::exposure(c.ev100);
+        let clear = [sky[0] * e, sky[1] * e, sky[2] * e, 1.0];
+        // The terrain's LOD first; on a wet map its frame block carries the
+        // mirror, then (with refraction) the underwater constants.
+        let frame_tail = if c.water {
+            size_of::<reflect::MirrorFrame>()
+                + if refract {
+                    size_of::<params::UnderwaterFrame>()
+                } else {
+                    0
+                }
+        } else {
+            0
+        };
+        let terrain = terrain::Terrain::declare(
+            g,
+            &c,
+            targets,
+            ground,
+            received,
+            lights.buffers,
+            samplers,
+            clear,
+            frame_tail,
+            refraction.map(|r| r.seabed),
+            |s: &mut Scene| &mut s.terrain,
+        );
+        // The waves, the mesh and the shore field.
+        let waves = (c.water && c.tiers.waves).then(|| {
+            waves::Waves::declare(g, &c, &terrain, ground, samplers, |s: &mut Scene| {
+                (s.waves.as_ref().expect("waves"), &s.terrain)
+            })
+        });
+        let wave_images = waves.as_ref().map(|w| w.images);
         // The units' poses and cull, before anything draws them; the
         // lights' pass appends their model lights.
         let units = c.units.then(|| {
@@ -85,9 +135,10 @@ impl SceneModule for Scene {
                 received,
                 samplers,
                 lights.buffers,
-                c.water && c.tiers.reflect,
+                reflect_tier,
                 refract,
-                |s: &mut Scene| s.units.as_mut().expect("units"),
+                wave_images.map(|w| w.waves),
+                units_of,
             )
         });
         let mut pass = lights.pass();
@@ -105,38 +156,10 @@ impl SceneModule for Scene {
             })),
             _ => None,
         };
-        // The sky behind the terrain: its radiance, stored exposed like the
-        // scene.
-        let sky = lighting::sky_radiance(c.working);
-        let e = lighting::exposure(c.ev100);
-        let clear = [sky[0] * e, sky[1] * e, sky[2] * e, 1.0];
-        let terrain = terrain::Terrain::declare(
-            g,
-            &c,
-            terrain::Targets { scene, glow, depth },
-            ground,
-            received,
-            lights.buffers,
-            samplers,
-            clear,
-            // On a wet map the block carries the mirror, then (with
-            // refraction) the underwater constants.
-            if c.water {
-                size_of::<reflect::MirrorFrame>()
-                    + if refract {
-                        size_of::<params::UnderwaterFrame>()
-                    } else {
-                        0
-                    }
-            } else {
-                0
-            },
-            refraction.map(|r| r.seabed),
-            |s: &mut Scene| &mut s.terrain,
-        );
+        terrain.declare_draw(g, targets, lights.buffers, clear, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
-        let reflection = (c.water && c.tiers.reflect).then(|| {
+        let reflection = reflect_tier.then(|| {
             reflect::Reflection::declare(
                 g,
                 w,
@@ -151,13 +174,10 @@ impl SceneModule for Scene {
             )
         });
         if let Some(u) = &units {
-            u.declare_draw(g, terrain::Targets { scene, glow, depth }, |s: &mut Scene| {
-                s.units.as_mut().expect("units")
-            });
+            u.declare_draw(g, targets, units_of);
         }
-        let targets = terrain::Targets { scene, glow, depth };
         if let Some(rf) = refraction {
-            water::Water::declare_underwater(g, &terrain, targets, rf, received, clear, water_of);
+            water::Water::declare_underwater(g, &terrain, targets, rf, received, clear, wave_images, water_of);
         }
         let mut water = c.water.then(|| {
             water::Water::declare(
@@ -169,11 +189,12 @@ impl SceneModule for Scene {
                 reflection.as_ref().map(|r| r.color),
                 refraction,
                 c.tiers.volume,
+                wave_images,
                 water_of,
             )
         });
         if let (Some(u), true) = (&units, refract) {
-            u.declare_overlay(g, targets, |s: &mut Scene| s.units.as_mut().expect("units"));
+            u.declare_overlay(g, targets, units_of);
         }
         let post_scene = match (water.as_mut(), c.tiers.volume) {
             (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of).unwrap_or(scene),
@@ -192,6 +213,7 @@ impl SceneModule for Scene {
             shadows,
             lights,
             terrain,
+            waves,
             water,
             reflection,
             post,
@@ -200,7 +222,7 @@ impl SceneModule for Scene {
 
     fn update(&mut self, f: &FrameData, ix: &Indices<'_>, up: &mut Uploads) {
         let c = &self.config;
-        let casting = self.shadows.is_some() && f.flags & ae_render_sdk::abi::module::debug::SHADOWS != 0;
+        let casting = self.shadows.is_some() && f.flags & debug::SHADOWS != 0;
         let unit_shadow = if casting {
             shadows::frame_cascades(f, false).uniforms()
         } else {
@@ -209,21 +231,17 @@ impl SceneModule for Scene {
         if let Some(s) = self.shadows.as_mut() {
             s.update(casting);
         }
+        let water_drawn = self.water.is_some() && f.flags & debug::WATER != 0;
         let ubo = frame::build(
             c,
             f,
             &frame::Extras {
                 max_depth: self.terrain.max_depth,
                 vision: c.vision,
-                water_drawn: self.water.is_some() && f.flags & ae_render_sdk::abi::module::debug::WATER != 0,
+                water_drawn,
                 unit_shadow,
             },
         );
-        if let Some(u) = self.units.as_mut() {
-            u.update(c, f, ix, unit_shadow, up);
-            (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
-        }
-        self.lights.update(c, f, ix, up);
         let mut tail = Vec::new();
         if let (true, Some(level)) = (c.water, c.ground.water_level) {
             tail.extend_from_slice(program::bytes_of(&reflect::MirrorFrame::of(f, level)));
@@ -233,9 +251,29 @@ impl SceneModule for Scene {
             }
         }
         self.terrain.update(f, ix, &ubo, &tail, up);
-        let vision = c
-            .vision
-            .filter(|_| f.flags & ae_render_sdk::abi::module::debug::VISION != 0);
+        // The waves' patch, which the hulls, the casters, the mirror and the
+        // water read this frame.
+        let ride = match self.waves.as_mut() {
+            Some(wv) => {
+                wv.update(c, f, ix, &self.terrain, up);
+                Some((wv.patch, ix.sampled(wv.images.waves)))
+            }
+            None => None,
+        };
+        if let Some(u) = self.units.as_mut() {
+            u.ride = ride;
+            u.update(c, f, ix, unit_shadow, up);
+            (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
+        }
+        if let Some(wt) = self.water.as_mut() {
+            wt.ride = ride;
+            wt.surface_push = self
+                .waves
+                .as_ref()
+                .map(|wv| wv.surface_push(self.terrain.push_block(), ix));
+        }
+        self.lights.update(c, f, ix, up);
+        let vision = c.vision.filter(|_| f.flags & debug::VISION != 0);
         self.post.update(c, f, ix, vision, up);
     }
 }

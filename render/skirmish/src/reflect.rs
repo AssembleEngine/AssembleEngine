@@ -244,7 +244,10 @@ impl Reflection {
                 .uniform(u.table, gs)
                 .color(color, LoadOp::Load)
                 .depth(depth, LoadOp::Load);
-            let pass = u.model_draw_reads(pass);
+            let mut pass = u.model_draw_reads(pass);
+            if let Some(waves) = u.waves {
+                pass = pass.sampled(waves, vs);
+            }
             let pass = lights.reads(received.sampled_shadows(terrain.ground_reads(pass, gs)), fs);
             g.add_pass(pass.executes(move |m: &mut M, r| {
                 let (x, _, u) = get(m);
@@ -311,6 +314,10 @@ impl Reflection {
             return;
         };
         let mut push = u.push_block();
+        if let Some((patch, image)) = u.ride {
+            patch.push(&mut push);
+            push.image(14, image);
+        }
         push.words[2] = r.storage_buffer(mirror.visible);
         push.words[3] = r.storage_buffer(mirror.indirect);
         u.record_mirror(r, push, mirror.indirect, *darts, *models);

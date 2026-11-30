@@ -125,6 +125,11 @@ pub struct Units {
     pub shape: Shape,
     /// The water refracts: the SUB variants, and the overlay after it.
     pub refract: bool,
+    /// The waves the hulls ride, their riding pipelines, and this frame's
+    /// patch (push words) with the wave image's index.
+    pub waves: Option<ImageId>,
+    riding: Option<[PipelineId; 3]>,
+    pub ride: Option<(crate::waves::Patch, u32)>,
     /// The water's reflection's lists, filled by the same cull.
     pub mirror: Option<crate::reflect::UnitMirror>,
     pub frame: BufferId,
@@ -162,6 +167,7 @@ impl Units {
         lights: LightBuffers,
         reflect: bool,
         refract: bool,
+        waves: Option<ImageId>,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) -> Self {
         let shape = Shape::new(env);
@@ -278,6 +284,49 @@ impl Units {
         } else {
             raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"))
         };
+        // Floating hulls ride the waves in the camera's draw (the overlay
+        // keeps the SUB draw).
+        let riding = waves.map(|_| {
+            let (d, o, m) = if refract {
+                (
+                    raster(
+                        g,
+                        "units darts riding",
+                        spirv!("units_wave_sub.vert"),
+                        spirv!("units_sub.frag"),
+                    ),
+                    raster(
+                        g,
+                        "units models riding",
+                        spirv!("units_models_wave_sub.vert"),
+                        spirv!("units_models_opaque_sub.frag"),
+                    ),
+                    raster(
+                        g,
+                        "units models masked riding",
+                        spirv!("units_models_wave_sub.vert"),
+                        spirv!("units_models_masked_sub.frag"),
+                    ),
+                )
+            } else {
+                (
+                    raster(g, "units darts riding", spirv!("units_wave.vert"), spirv!("units.frag")),
+                    raster(
+                        g,
+                        "units models riding",
+                        spirv!("units_models_wave.vert"),
+                        spirv!("units_models_opaque.frag"),
+                    ),
+                    raster(
+                        g,
+                        "units models masked riding",
+                        spirv!("units_models_wave.vert"),
+                        spirv!("units_models_masked.frag"),
+                    ),
+                )
+            };
+            [d, o, m]
+        });
         let cs = ShaderStage::Compute;
         let mirror = reflect.then(|| {
             let indirect_bytes = shape.models.map_or(32, |m| m.template);
@@ -369,6 +418,9 @@ impl Units {
         Self {
             shape,
             refract,
+            waves,
+            riding,
+            ride: None,
             mirror,
             frame,
             table,
@@ -495,6 +547,9 @@ impl Units {
             .color(targets.glow, LoadOp::Load)
             .depth(targets.depth, LoadOp::Load);
         pass = self.model_draw_reads(pass);
+        if let (Some(waves), false) = (self.waves, overlay) {
+            pass = pass.sampled(waves, vs);
+        }
         let pass = self.ground.sampled_heights(pass, gs);
         let pass = self.received.sampled_shadows(pass);
         let pass = self.lights.reads(pass, ShaderStage::Fragment);
@@ -717,15 +772,24 @@ impl Units {
         };
         let mut push = self.push;
         push.words[0] = u32::from(overlay);
-        r.bind(self.darts);
+        let riding = self.riding.filter(|_| !overlay);
+        if let (Some(_), Some((patch, image))) = (riding, self.ride) {
+            patch.push(&mut push);
+            push.image(14, image);
+        }
+        r.bind(riding.map_or(self.darts, |p| p[0]));
         r.push(&push);
         r.draw_indirect(self.indirect, base, 1, 0);
         let (Some(mi), Some(shape)) = (&self.models, self.shape.models) else {
             return;
         };
+        let (opaque_pipeline, masked_pipeline) = match riding {
+            Some([_, o, m]) => (o, m),
+            None => (mi.opaque, mi.masked),
+        };
         r.index_buffer(mi.indices, 0, true);
         let (opaque, total) = (shape.opaque, shape.commands);
-        for (pipeline, first, count) in [(mi.opaque, 0, opaque), (mi.masked, opaque, total - opaque)] {
+        for (pipeline, first, count) in [(opaque_pipeline, 0, opaque), (masked_pipeline, opaque, total - opaque)] {
             if count == 0 {
                 continue;
             }

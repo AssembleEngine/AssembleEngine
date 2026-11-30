@@ -75,7 +75,7 @@ impl Received {
             },
             decal_atlas: one(g, "decals.atlas", vk::FORMAT_R8G8B8A8_SRGB, 2),
             decal_surface: one(g, "decals.surface", vk::FORMAT_R8G8B8A8_UNORM, 2),
-            decal_normals: one(g, "decals.normals", 81, 2),
+            decal_normals: one(g, "decals.normals", 78, 2), // R16G16_SNORM
             decal_cones: one(g, "decals.cones", vk::FORMAT_R32G32B32A32_SFLOAT, 2),
             vision: if vision {
                 g.engine_buffer("engine.vision")
@@ -378,23 +378,6 @@ impl Terrain {
                 .sampled(lod, ShaderStage::Compute)
                 .executes(move |m: &mut M, r| get(m).record_lod(r)),
         );
-        let gs = ShaderStage::Graphics;
-        let pass = Pass::raster("terrain")
-            .read(leaves, ShaderStage::Vertex)
-            .indirect(indirect)
-            .vertex(vb)
-            .index(ib)
-            .uniform(frame, gs)
-            .uniform(table, gs)
-            .color_clear(targets.scene, clear)
-            .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0])
-            .depth_clear(targets.depth, 0.0);
-        let pass = match seabed {
-            Some(image) => pass.sampled(image, ShaderStage::Fragment),
-            None => pass,
-        };
-        let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
         Self {
             max_depth,
             frame,
@@ -423,6 +406,44 @@ impl Terrain {
             index_count: idx.len() as u32,
             init: Some((cbt, vertices, idx)),
         }
+    }
+
+    /// The draw (master's `terrain`), after everything that writes what it
+    /// samples (the shadow pool).
+    pub fn declare_draw<M: 'static>(
+        &self,
+        g: &mut Graph<M>,
+        targets: Targets,
+        lights: LightBuffers,
+        clear: [f32; 4],
+        get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
+    ) {
+        let (leaves, indirect, vb, ib, frame, table) = (
+            self.leaves,
+            self.indirect,
+            self.vertices,
+            self.indices,
+            self.frame,
+            self.table,
+        );
+        let (ground, received, seabed) = (self.ground, self.received, self.seabed);
+        let gs = ShaderStage::Graphics;
+        let pass = Pass::raster("terrain")
+            .read(leaves, ShaderStage::Vertex)
+            .indirect(indirect)
+            .vertex(vb)
+            .index(ib)
+            .uniform(frame, gs)
+            .uniform(table, gs)
+            .color_clear(targets.scene, clear)
+            .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0])
+            .depth_clear(targets.depth, 0.0);
+        let pass = match seabed {
+            Some(image) => pass.sampled(image, ShaderStage::Fragment),
+            None => pass,
+        };
+        let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
     }
 
     /// The leaves' buffer size (the mirror's cull writes as many).

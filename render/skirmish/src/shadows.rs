@@ -273,6 +273,9 @@ impl Shadows {
             .uniform(units.frame, gs)
             .uniform(units.table, gs);
         draw = units.model_draw_reads(draw);
+        if let Some(waves) = units.waves {
+            draw = draw.sampled(waves, vs);
+        }
         draw = draw.image_read_write(maps.map, ShaderStage::Fragment);
         g.add_pass(draw.executes(move |m: &mut M, r| {
             let (s, u) = get(m);
@@ -341,6 +344,10 @@ impl Shadows {
             r.scissor(0, 0, side, side);
             r.bind(self.dart);
             let mut push = u.push_block();
+            if let Some((patch, image)) = u.ride {
+                patch.push(&mut push);
+                push.image(14, image);
+            }
             push.words = [k, 0, map, 0];
             r.push(&push);
             r.draw(UNIT_VERTICES, rows);

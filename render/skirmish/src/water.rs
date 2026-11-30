@@ -14,6 +14,7 @@
 
 use crate::lights::LightBuffers;
 use crate::terrain::{DEPTH_FORMAT, GLOW_FORMAT, Received, SCENE_FORMAT, Targets, Terrain};
+use crate::waves::{Patch, WaveImages};
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
@@ -102,6 +103,11 @@ pub struct Water {
     refraction: Option<(Refraction, PipelineId)>,
     volume: Option<(ImageId, PipelineId)>,
     targets: Targets,
+    waves: Option<WaveImages>,
+    /// This frame's: the waves' patch and image index, and the meshed
+    /// surface's push block (`Waves::surface_push`).
+    pub ride: Option<(Patch, u32)>,
+    pub surface_push: Option<Push>,
 }
 
 impl Water {
@@ -113,9 +119,13 @@ impl Water {
         refraction: Refraction,
         received: Received,
         clear: [f32; 4],
+        waves: Option<WaveImages>,
         get: impl Fn(&mut M) -> (&Water, &Terrain) + Copy + 'static,
     ) {
-        let underwater = fullscreen(g, "water underwater", spirv!("water_underwater.frag"));
+        let underwater = match waves {
+            Some(_) => fullscreen(g, "water underwater", spirv!("water_underwater_waves.frag")),
+            None => fullscreen(g, "water underwater", spirv!("water_underwater.frag")),
+        };
         let (gs, fs) = (ShaderStage::Graphics, ShaderStage::Fragment);
         let pass = Pass::raster("water underwater")
             .color_clear(refraction.color, clear)
@@ -124,6 +134,10 @@ impl Water {
             .sampled(refraction.caustics, fs)
             .uniform(terrain.frame, gs)
             .uniform(terrain.table, gs);
+        let pass = match waves {
+            Some(wv) => pass.sampled(wv.waves, fs),
+            None => pass,
+        };
         let pass = received.sampled_shadows(terrain.ground_reads(pass, gs));
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let (w, t) = get(m);
@@ -134,6 +148,10 @@ impl Water {
             push.image(12, r.sampled(w.targets.scene))
                 .image(13, r.sampled(w.targets.depth))
                 .image(14, r.sampled(refraction.caustics));
+            if let Some((patch, image)) = w.ride {
+                patch.push(&mut push);
+                push.image(15, image);
+            }
             r.bind(underwater);
             r.push(&push);
             r.draw(3, 1);
@@ -151,16 +169,30 @@ impl Water {
         reflection: Option<ImageId>,
         refraction: Option<Refraction>,
         volume: bool,
+        waves: Option<WaveImages>,
         get: impl Fn(&mut M) -> (&Water, &Terrain) + Copy + 'static,
     ) -> Self {
         let vertex = spirv!("water.vert");
-        let surface = match (reflection.is_some(), refraction.is_some(), volume) {
-            (false, false, _) => surface_pipeline(g, "water", vertex, spirv!("water.frag")),
-            (true, false, _) => surface_pipeline(g, "water reflect", vertex, spirv!("water_reflect.frag")),
-            (false, true, false) => surface_pipeline(g, "water refract", vertex, spirv!("water_refract.frag")),
-            (true, true, false) => surface_pipeline(g, "water full", vertex, spirv!("water_full.frag")),
-            (false, true, true) => surface_pipeline(g, "water rich refract", vertex, spirv!("water_rich_refract.frag")),
-            (true, true, true) => surface_pipeline(g, "water rich full", vertex, spirv!("water_rich_full.frag")),
+        let mesh = spirv!("water_mesh.vert");
+        let surface = match (waves.is_some(), reflection.is_some(), refraction.is_some(), volume) {
+            (true, false, false, _) => surface_pipeline(g, "water mesh", mesh, spirv!("water_mesh.frag")),
+            (true, true, false, _) => {
+                surface_pipeline(g, "water mesh reflect", mesh, spirv!("water_mesh_reflect.frag"))
+            }
+            (true, false, true, false) => {
+                surface_pipeline(g, "water mesh refract", mesh, spirv!("water_mesh_refract.frag"))
+            }
+            (true, true, true, false) => surface_pipeline(g, "water mesh full", mesh, spirv!("water_mesh_full.frag")),
+            (true, false, true, true) => surface_pipeline(
+                g,
+                "water mesh rich refract",
+                mesh,
+                spirv!("water_mesh_rich_refract.frag"),
+            ),
+            (true, true, true, true) => {
+                surface_pipeline(g, "water mesh rich full", mesh, spirv!("water_mesh_rich_full.frag"))
+            }
+            (false, ..) => Self::flat_surface(g, vertex, reflection.is_some(), refraction.is_some(), volume),
         };
         let (gs, fs) = (ShaderStage::Graphics, ShaderStage::Fragment);
         let mut pass = Pass::raster("water")
@@ -175,6 +207,17 @@ impl Water {
         if let Some(rf) = refraction {
             pass = pass.sampled(rf.color, fs);
         }
+        if let Some(wv) = waves {
+            pass = pass
+                .sampled(wv.waves, gs)
+                .read(wv.leaves, ShaderStage::Vertex)
+                .indirect(wv.indirect)
+                .sampled(wv.churn, fs)
+                .sampled(wv.shore, fs)
+                .sampled(wv.still, fs)
+                .sampled(wv.ripples, fs)
+                .sampled(wv.foam, fs);
+        }
         let pass = terrain.ground_reads(pass, gs);
         let pass = lights.reads(received.sampled_all(pass), fs);
         g.add_pass(pass.executes(move |m: &mut M, r| {
@@ -182,7 +225,7 @@ impl Water {
             if !t.water_drawn() {
                 return;
             }
-            let mut push = t.push_block();
+            let mut push = w.surface_push.unwrap_or_else(|| t.push_block());
             if let Some(image) = w.reflection {
                 push.image(12, r.sampled(image));
             }
@@ -191,7 +234,10 @@ impl Water {
             }
             r.bind(w.surface);
             r.push(&push);
-            r.draw(6, 1);
+            match w.waves {
+                Some(wv) => r.draw_indirect(wv.indirect, 3 * 4, 1, 0),
+                None => r.draw(6, 1),
+            }
         }));
         let refraction = refraction.map(|rf| (rf, surface));
         Self {
@@ -200,6 +246,26 @@ impl Water {
             refraction,
             volume: None,
             targets,
+            waves,
+            ride: None,
+            surface_push: None,
+        }
+    }
+
+    fn flat_surface<M>(
+        g: &mut Graph<M>,
+        vertex: &'static [u8],
+        reflect: bool,
+        refract: bool,
+        volume: bool,
+    ) -> PipelineId {
+        match (reflect, refract, volume) {
+            (false, false, _) => surface_pipeline(g, "water", vertex, spirv!("water.frag")),
+            (true, false, _) => surface_pipeline(g, "water reflect", vertex, spirv!("water_reflect.frag")),
+            (false, true, false) => surface_pipeline(g, "water refract", vertex, spirv!("water_refract.frag")),
+            (true, true, false) => surface_pipeline(g, "water full", vertex, spirv!("water_full.frag")),
+            (false, true, true) => surface_pipeline(g, "water rich refract", vertex, spirv!("water_rich_refract.frag")),
+            (true, true, true) => surface_pipeline(g, "water rich full", vertex, spirv!("water_rich_full.frag")),
         }
     }
 
@@ -224,16 +290,22 @@ impl Water {
             ),
             Class::Transient,
         );
-        let pipeline = fullscreen(g, "water volume", spirv!("water_volume.frag"));
+        let pipeline = match self.waves {
+            Some(_) => fullscreen(g, "water volume", spirv!("water_volume_waves.frag")),
+            None => fullscreen(g, "water volume", spirv!("water_volume.frag")),
+        };
         let (gs, fs) = (ShaderStage::Graphics, ShaderStage::Fragment);
         let t = self.targets;
-        let pass = Pass::raster("water volume")
+        let mut pass = Pass::raster("water volume")
             .sampled(t.scene, fs)
             .sampled(t.depth, fs)
             .sampled(rf.color, fs)
             .color(output, LoadOp::DontCare)
             .uniform(terrain.frame, gs)
             .uniform(terrain.table, gs);
+        if let Some(wv) = self.waves {
+            pass = pass.sampled(wv.waves, fs);
+        }
         let pass = terrain.ground_reads(pass, gs);
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let (w, t) = get(m);
@@ -242,6 +314,10 @@ impl Water {
             push.image(12, r.sampled(w.targets.scene))
                 .image(13, r.sampled(w.targets.depth))
                 .image(14, r.sampled(rf.color));
+            if let Some((patch, image)) = w.ride {
+                patch.push(&mut push);
+                push.image(15, image);
+            }
             r.bind(pipeline);
             r.push(&push);
             r.draw(3, 1);

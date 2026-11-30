@@ -37,7 +37,7 @@ pub const RIPPLE_FRAMES: u32 = 64;
 pub const RIPPLE_LOOP: f32 = 12.0;
 /// The foam texture's side.
 pub const FOAM_SIZE: u32 = 512;
-const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+pub(crate) const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// Metres per ripple tile: one over the surface's octave scale.
 const RIPPLE_TILE: f32 = 1.0 / 0.021;
 
@@ -247,13 +247,13 @@ fn foam(size: u32) -> Vec<u8> {
         .collect()
 }
 
-struct Texels {
-    static_map: Vec<u8>,
-    ripples: Vec<Vec<u8>>,
-    foam: Vec<u8>,
+pub(crate) struct Texels {
+    pub(crate) static_map: Vec<u8>,
+    pub(crate) ripples: Vec<Vec<u8>>,
+    pub(crate) foam: Vec<u8>,
 }
 
-fn texels() -> &'static Texels {
+pub(crate) fn texels() -> &'static Texels {
     static TEXELS: OnceLock<Texels> = OnceLock::new();
     TEXELS.get_or_init(|| {
         let (static_map, rms) = static_map(STATIC_SIZE);
