@@ -363,13 +363,11 @@ impl Lights {
         let view = mat(&f.view);
         let axes = [view.row(0).truncate(), view.row(1).truncate(), -view.row(2).truncate()];
         let near = f.clip[0];
-        // The map's height band bounds the slices.
+        // The map's heights, with room above for the units, the particles
+        // and the lights over them (master's band).
         let (lo, hi) = (
-            c.ground
-                .height_offset
-                .min(c.ground.water_level.unwrap_or(f32::INFINITY))
-                - 1.0,
-            c.ground.height_offset + c.ground.height_scale + 1.0,
+            c.ground.height_offset,
+            c.ground.height_offset + c.ground.height_scale + 80.0,
         );
         let depths = depth_range(view_proj, eye, axes[2], near, lo, hi);
         let ev100 = if c.auto_exposure {
