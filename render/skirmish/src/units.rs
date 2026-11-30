@@ -121,10 +121,23 @@ struct ModelInputs {
     masked: PipelineId,
 }
 
+/// The pipelines of the units while the water refracts.
+#[derive(Clone, Copy)]
+struct Sub {
+    cull: PipelineId,
+    darts: PipelineId,
+    models: Option<[PipelineId; 2]>,
+    append: Option<PipelineId>,
+    riding: Option<[PipelineId; 3]>,
+}
+
 pub struct Units {
     pub shape: Shape,
     /// The water refracts: the SUB variants, and the overlay after it.
     pub refract: bool,
+    /// This frame refracts (the water is drawn).
+    refracting: bool,
+    sub: Option<Sub>,
     /// The waves the hulls ride, their riding pipelines, and this frame's
     /// patch (push words) with the wave image's index.
     pub waves: Option<ImageId>,
@@ -272,60 +285,83 @@ impl Units {
         let cull = compute(
             g,
             "units cull",
-            match (models.is_some(), refract) {
-                (true, true) => spirv!("units_models_cull_sub.comp"),
-                (true, false) => spirv!("units_models_cull.comp"),
-                (false, true) => spirv!("units_cull_sub.comp"),
-                (false, false) => spirv!("units_cull.comp"),
+            match models.is_some() {
+                true => spirv!("units_models_cull.comp"),
+                false => spirv!("units_cull.comp"),
             },
         );
-        let darts = if refract {
-            raster(g, "units darts", spirv!("units_sub.vert"), spirv!("units_sub.frag"))
-        } else {
-            raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"))
-        };
+        let darts = raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"));
         // Floating hulls ride the waves in the camera's draw (the overlay
         // keeps the SUB draw).
         let riding = waves.map(|_| {
-            let (d, o, m) = if refract {
-                (
+            [
+                raster(g, "units darts riding", spirv!("units_wave.vert"), spirv!("units.frag")),
+                raster(
+                    g,
+                    "units models riding",
+                    spirv!("units_models_wave.vert"),
+                    spirv!("units_models_opaque.frag"),
+                ),
+                raster(
+                    g,
+                    "units models masked riding",
+                    spirv!("units_models_wave.vert"),
+                    spirv!("units_models_masked.frag"),
+                ),
+            ]
+        });
+        // With refraction, while the water is drawn: the SUB cull splits
+        // blips and ghosts off to the overlay, and submerged rows sit at
+        // their depth (master's `UnitRefraction`).
+        let sub = refract.then(|| Sub {
+            cull: compute(
+                g,
+                "units cull sub",
+                match models.is_some() {
+                    true => spirv!("units_models_cull_sub.comp"),
+                    false => spirv!("units_cull_sub.comp"),
+                },
+            ),
+            darts: raster(g, "units darts sub", spirv!("units_sub.vert"), spirv!("units_sub.frag")),
+            models: models.map(|_| {
+                [
                     raster(
                         g,
-                        "units darts riding",
+                        "units models sub",
+                        spirv!("units_models_sub.vert"),
+                        spirv!("units_models_opaque_sub.frag"),
+                    ),
+                    raster(
+                        g,
+                        "units models masked sub",
+                        spirv!("units_models_sub.vert"),
+                        spirv!("units_models_masked_sub.frag"),
+                    ),
+                ]
+            }),
+            append: models.map(|_| compute(g, "units lights sub", spirv!("units_lights_sub.comp"))),
+            riding: waves.map(|_| {
+                [
+                    raster(
+                        g,
+                        "units darts riding sub",
                         spirv!("units_wave_sub.vert"),
                         spirv!("units_sub.frag"),
                     ),
                     raster(
                         g,
-                        "units models riding",
+                        "units models riding sub",
                         spirv!("units_models_wave_sub.vert"),
                         spirv!("units_models_opaque_sub.frag"),
                     ),
                     raster(
                         g,
-                        "units models masked riding",
+                        "units models masked riding sub",
                         spirv!("units_models_wave_sub.vert"),
                         spirv!("units_models_masked_sub.frag"),
                     ),
-                )
-            } else {
-                (
-                    raster(g, "units darts riding", spirv!("units_wave.vert"), spirv!("units.frag")),
-                    raster(
-                        g,
-                        "units models riding",
-                        spirv!("units_models_wave.vert"),
-                        spirv!("units_models_opaque.frag"),
-                    ),
-                    raster(
-                        g,
-                        "units models masked riding",
-                        spirv!("units_models_wave.vert"),
-                        spirv!("units_models_masked.frag"),
-                    ),
-                )
-            };
-            [d, o, m]
+                ]
+            }),
         });
         let cs = ShaderStage::Compute;
         let mirror = reflect.then(|| {
@@ -418,6 +454,8 @@ impl Units {
         Self {
             shape,
             refract,
+            refracting: false,
+            sub,
             waves,
             riding,
             ride: None,
@@ -568,6 +606,10 @@ impl Units {
         let [jobs, writes, lights, _] = f.reserved[0];
         (self.jobs, self.writes, self.light_total) = (jobs, writes, lights);
         self.fresh = f.flags & FRAME_STATE_FRESH != 0;
+        // Master refracted only while the water was drawn.
+        self.refracting = self.sub.is_some()
+            && c.ground.water_level.is_some()
+            && f.flags & ae_render_sdk::abi::module::debug::WATER != 0;
         if self.fresh && self.models.is_none() {
             let words = [UNIT_VERTICES, 0, 0, 0, UNIT_VERTICES, 0, 0, 0];
             up.write_pod(self.indirect, 0, &words);
@@ -699,7 +741,7 @@ impl Units {
             return false;
         }
         r.barrier(Barrier::compute());
-        r.bind(mi.append);
+        r.bind(self.active().and_then(|s| s.append).unwrap_or(mi.append));
         r.push(&self.with_words([0; 4]));
         r.dispatch(self.rows.div_ceil(64), 1, 1);
         true
@@ -719,7 +761,7 @@ impl Units {
             Some(m) => [0, 1, r.storage_buffer(m.visible), r.storage_buffer(m.indirect)],
             None => [0; 4],
         };
-        r.bind(self.cull);
+        r.bind(self.active().map_or(self.cull, |s| s.cull));
         r.push(&self.with_words(words));
         r.dispatch(self.rows.div_ceil(64), 1, 1);
     }
@@ -763,7 +805,23 @@ impl Units {
         }
     }
 
+    /// The SUB pipelines, while this frame refracts.
+    fn active(&self) -> Option<&Sub> {
+        self.sub.as_ref().filter(|_| self.refracting)
+    }
+
+    /// This frame refracts: the SUB cull split the lists and submerged rows
+    /// sit at their depth (the shadow casters follow).
+    pub fn refracting(&self) -> bool {
+        self.refracting
+    }
+
     fn record_draw(&self, r: &mut Recorder<'_>, overlay: bool) {
+        let sub = self.active();
+        // Without refraction this frame there is no overlay list.
+        if overlay && sub.is_none() {
+            return;
+        }
         // The overlay's commands follow the camera's and the cascades'.
         let base = if overlay {
             DART_COMMAND_BYTES + COMMAND_BYTES * self.shape.models.map_or(0, |m| m.commands as u64) * 4
@@ -772,20 +830,25 @@ impl Units {
         };
         let mut push = self.push;
         push.words[0] = u32::from(overlay);
-        let riding = self.riding.filter(|_| !overlay);
+        let riding = match sub {
+            Some(s) => s.riding,
+            None => self.riding,
+        }
+        .filter(|_| !overlay);
         if let (Some(_), Some((patch, image))) = (riding, self.ride) {
             patch.push(&mut push);
             push.image(14, image);
         }
-        r.bind(riding.map_or(self.darts, |p| p[0]));
+        let darts = sub.map_or(self.darts, |s| s.darts);
+        r.bind(riding.map_or(darts, |p| p[0]));
         r.push(&push);
         r.draw_indirect(self.indirect, base, 1, 0);
         let (Some(mi), Some(shape)) = (&self.models, self.shape.models) else {
             return;
         };
-        let (opaque_pipeline, masked_pipeline) = match riding {
-            Some([_, o, m]) => (o, m),
-            None => (mi.opaque, mi.masked),
+        let (opaque_pipeline, masked_pipeline) = match (riding, sub.and_then(|s| s.models)) {
+            (Some([_, o, m]), _) | (None, Some([o, m])) => (o, m),
+            (None, None) => (mi.opaque, mi.masked),
         };
         r.index_buffer(mi.indices, 0, true);
         let (opaque, total) = (shape.opaque, shape.commands);

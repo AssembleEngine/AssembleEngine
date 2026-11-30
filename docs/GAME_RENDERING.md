@@ -330,6 +330,10 @@ Refraction and volume (done, `70f803c`): `water.rs` (underwater view, refract/fu
 volume pass), `params.rs` (`WaterParams` from `water.*` settings, `UnderwaterFrame`), the
 terrain's `terrain_refract_owner` draw over `engine.water.seabed`, the units' `SUB` variants and
 `units water overlay`, `SUB` casters. `--water-quality refract` matches master outside the HUD.
+As on master, the refract variants (the terrain's owner draw, the units' `SUB` cull, draws, model
+lights and casters) are used only while the water is drawn; with the water switched off the
+plain pipelines draw and the overlay records nothing (`water_quality_draws_and_resizes_*`).
+Casters ride the waves with the full tier (`units_shadow_wave*`), as master's `wave_casters` did.
 
 Waves (done, `c754bfa`): `waves.rs` (patch, emit/splat/churn/blur, the mesh LOD, the shore
 bake), the surfaces' `water_mesh*` variants, the underwater and volume `_waves` variants, units,

@@ -163,6 +163,13 @@ impl Maps {
     }
 }
 
+/// The unit shadow casters of one variant.
+#[derive(Clone, Copy)]
+struct Casters {
+    dart: PipelineId,
+    model: Option<[PipelineId; 2]>,
+}
+
 pub struct Shadows {
     maps: Maps,
     cache: BufferId,
@@ -171,8 +178,10 @@ pub struct Shadows {
     allocate: PipelineId,
     clear: PipelineId,
     cull: Option<PipelineId>,
-    dart: PipelineId,
-    model: Option<[PipelineId; 2]>,
+    /// The casters, `[plain, SUB]`.
+    casters: [Casters; 2],
+    /// The casters riding the waves, `[plain, SUB]`.
+    riding: Option<[Casters; 2]>,
     casting: bool,
 }
 
@@ -227,28 +236,82 @@ impl Shadows {
                 extra: Extra::default(),
             })
         };
-        let dart = caster(
+        // Each set: [plain, SUB] (submerged rows cast from their depth while
+        // the water refracts), and riding the waves when the hulls do.
+        let set = |g: &mut Graph<M>, names: [&'static str; 3], code: [(&'static [u8], &'static [u8]); 3]| {
+            let dart = caster(g, names[0], code[0].0, code[0].1);
+            let model = models.then(|| {
+                [
+                    caster(g, names[1], code[1].0, code[1].1),
+                    caster(g, names[2], code[2].0, code[2].1),
+                ]
+            });
+            Casters { dart, model }
+        };
+        let plain = set(
             g,
-            "shadow darts",
-            spirv!("units_shadow.vert"),
-            spirv!("units_shadow.frag"),
-        );
-        let model = models.then(|| {
+            ["shadow darts", "shadow models", "shadow models masked"],
             [
-                caster(
-                    g,
-                    "shadow models",
-                    spirv!("units_models_shadow.vert"),
-                    spirv!("units_shadow.frag"),
-                ),
-                caster(
-                    g,
-                    "shadow models masked",
+                (spirv!("units_shadow.vert"), spirv!("units_shadow.frag")),
+                (spirv!("units_models_shadow.vert"), spirv!("units_shadow.frag")),
+                (
                     spirv!("units_models_shadow_masked.vert"),
                     spirv!("units_models_shadow_masked.frag"),
                 ),
-            ]
+            ],
+        );
+        let sub = units.refract.then(|| {
+            set(
+                g,
+                ["shadow darts sub", "shadow models sub", "shadow models masked sub"],
+                [
+                    (spirv!("units_shadow_sub.vert"), spirv!("units_shadow.frag")),
+                    (spirv!("units_models_shadow_sub.vert"), spirv!("units_shadow.frag")),
+                    (
+                        spirv!("units_models_shadow_masked_sub.vert"),
+                        spirv!("units_models_shadow_masked.frag"),
+                    ),
+                ],
+            )
         });
+        let riding = units.waves.map(|_| {
+            let plain = set(
+                g,
+                [
+                    "shadow darts riding",
+                    "shadow models riding",
+                    "shadow models masked riding",
+                ],
+                [
+                    (spirv!("units_shadow_wave.vert"), spirv!("units_shadow.frag")),
+                    (spirv!("units_models_shadow_wave.vert"), spirv!("units_shadow.frag")),
+                    (
+                        spirv!("units_models_shadow_masked_wave.vert"),
+                        spirv!("units_models_shadow_masked.frag"),
+                    ),
+                ],
+            );
+            let sub = units.refract.then(|| {
+                set(
+                    g,
+                    [
+                        "shadow darts riding sub",
+                        "shadow models riding sub",
+                        "shadow models masked riding sub",
+                    ],
+                    [
+                        (spirv!("units_shadow_wave_sub.vert"), spirv!("units_shadow.frag")),
+                        (spirv!("units_models_shadow_wave_sub.vert"), spirv!("units_shadow.frag")),
+                        (
+                            spirv!("units_models_shadow_masked_wave_sub.vert"),
+                            spirv!("units_models_shadow_masked.frag"),
+                        ),
+                    ],
+                )
+            });
+            [plain, sub.unwrap_or(plain)]
+        });
+        let casters = [plain, sub.unwrap_or(plain)];
         let cs = ShaderStage::Compute;
         let mut pages = Pass::compute("shadow pages")
             .read(units.instances, cs)
@@ -289,8 +352,8 @@ impl Shadows {
             allocate,
             clear,
             cull,
-            dart,
-            model,
+            casters,
+            riding,
             casting: false,
         }
     }
@@ -339,19 +402,22 @@ impl Shadows {
             r.index_buffer(indices, 0, true);
         }
         let side = CASCADE_TEXELS;
+        let sub = usize::from(u.refracting());
+        let ride = self.riding.zip(u.ride);
+        let casters = ride.map_or(self.casters[sub], |(c, _)| c[sub]);
         for k in 0..CASCADES as u32 {
             r.viewport(0.0, 0.0, side as f32, side as f32);
             r.scissor(0, 0, side, side);
-            r.bind(self.dart);
+            r.bind(casters.dart);
             let mut push = u.push_block();
-            if let Some((patch, image)) = u.ride {
+            if let Some((_, (patch, image))) = ride {
                 patch.push(&mut push);
                 push.image(14, image);
             }
             push.words = [k, 0, map, 0];
             r.push(&push);
             r.draw(UNIT_VERTICES, rows);
-            if let (Some(shape), Some([opaque, masked])) = (models, self.model) {
+            if let (Some(shape), Some([opaque, masked])) = (models, casters.model) {
                 let total = shape.commands;
                 let cascade = DART_COMMAND_BYTES + (k + 1) as u64 * total as u64 * COMMAND_BYTES;
                 for (pipeline, first, count) in

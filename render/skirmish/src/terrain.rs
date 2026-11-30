@@ -242,6 +242,9 @@ pub struct Terrain {
     draw: PipelineId,
     /// The draw with decals, one per relief mode (with decals).
     decal_draws: Option<[PipelineId; crate::decals::RELIEF_MODES]>,
+    /// The refract-owner draws (with the seabed), used while the water is
+    /// drawn.
+    owner: Option<(PipelineId, Option<[PipelineId; crate::decals::RELIEF_MODES]>)>,
     /// This frame's relief mode when decals may be on screen.
     pub decals_live: Option<u32>,
     wire: PipelineId,
@@ -379,10 +382,29 @@ impl Terrain {
                     },
                 })
             };
+        // The draw and, with decals, one per relief mode.
+        let set = |g: &mut Graph<M>, names: [&'static str; 4], fragment: &'static [u8]| {
+            let draw = raster(g, names[0], fragment, false, None);
+            let decals = c
+                .decals
+                .then(|| [0, 1, 2].map(|mode| raster(g, names[1 + mode as usize], fragment, false, Some(mode))));
+            (draw, decals)
+        };
+        let (draw, decal_draws) = set(
+            g,
+            [
+                "terrain",
+                "terrain decals",
+                "terrain decals normal",
+                "terrain decals rcsm",
+            ],
+            spirv!("terrain.frag"),
+        );
         // With refraction the terrain owns the sea floor's look (the seabed
-        // layers in image 12).
-        let (names, fragment): ([&'static str; 4], &'static [u8]) = match seabed {
-            Some(_) => (
+        // layers in image 12) while the water is drawn.
+        let owner = seabed.map(|_| {
+            set(
+                g,
                 [
                     "terrain refract",
                     "terrain refract decals",
@@ -390,21 +412,8 @@ impl Terrain {
                     "terrain refract decals rcsm",
                 ],
                 spirv!("terrain_refract_owner.frag"),
-            ),
-            None => (
-                [
-                    "terrain",
-                    "terrain decals",
-                    "terrain decals normal",
-                    "terrain decals rcsm",
-                ],
-                spirv!("terrain.frag"),
-            ),
-        };
-        let draw = raster(g, names[0], fragment, false, None);
-        let decal_draws = c
-            .decals
-            .then(|| [0, 1, 2].map(|mode| raster(g, names[1 + mode as usize], fragment, false, Some(mode))));
+            )
+        });
         let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true, None);
         let rw = Role::StorageBufferReadWrite(ShaderStage::Compute);
         let lod = Pass::compute("terrain lod")
@@ -436,6 +445,7 @@ impl Terrain {
             reduce,
             draw,
             decal_draws,
+            owner,
             decals_live: None,
             wire,
             ground,
@@ -667,13 +677,14 @@ impl Terrain {
     }
 
     fn record_draw(&self, r: &mut Recorder<'_>) {
-        let draw = self
-            .decal_draws
+        let owner = self.owner.filter(|_| self.water);
+        let (draw, decal_draws) = owner.unwrap_or((self.draw, self.decal_draws));
+        let draw = decal_draws
             .zip(self.decals_live)
-            .map_or(self.draw, |(p, mode)| p[mode as usize]);
+            .map_or(draw, |(p, mode)| p[mode as usize]);
         r.bind(draw);
         let mut push = self.push;
-        if let Some(seabed) = self.seabed {
+        if let (Some(seabed), Some(_)) = (self.seabed, owner) {
             push.image(12, r.sampled(seabed));
         }
         r.push(&push);

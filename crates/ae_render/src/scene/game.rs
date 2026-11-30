@@ -250,7 +250,10 @@ impl EngineSide for GameInputs {
         // Freeze the clocks at the frame the pause begins; afterwards the
         // wall clock skips the paused interval, so resuming neither jumps
         // nor replays it.
-        let paused = self.view.lock().unwrap_or_else(|p| p.into_inner()).paused;
+        let (paused, water) = {
+            let view = self.view.lock().unwrap_or_else(|p| p.into_inner());
+            (view.paused, view.water)
+        };
         let wall_now = Instant::now();
         if paused {
             self.paused_at.get_or_insert(wall_now);
@@ -261,7 +264,7 @@ impl EngineSide for GameInputs {
         let counts = self
             .units
             .as_mut()
-            .map(|u| u.prepare(slot, frame_now, self.refract))
+            .map(|u| u.prepare(slot, frame_now, self.refract && water))
             .unwrap_or_default();
         self.ground_changed |= self.ground.apply_edits(gpu)?;
         if let Some(feed) = &self.vision

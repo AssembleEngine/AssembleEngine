@@ -28,6 +28,7 @@ use ae_render::units::{ATTR_POSE, ATTR_VIEW, ATTR_WATER, ATTRIBUTE_COUNT, UnitsS
 use anyhow::Result;
 use ash::vk;
 use gpu_allocator::MemoryLocation;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The module's effect catalogue (`render/skirmish/src/effects.rs`, the
@@ -238,7 +239,9 @@ pub struct App {
     view: Arc<Mutex<TerrainView>>,
     edits: Arc<Mutex<TerrainEdits>>,
     units: Option<UnitsSetup>,
-    water: Option<WaterTiers>,
+    /// The water is drawn (`with_water`), with these tiers.
+    water: bool,
+    tiers: WaterTiers,
     water_params: Option<ae_render::water::WaterParams>,
     reflection_scale: u32,
     shadows: bool,
@@ -262,7 +265,8 @@ impl App {
             view: Arc::new(Mutex::new(view)),
             edits: Arc::new(Mutex::new(TerrainEdits::default())),
             units: None,
-            water: None,
+            water: false,
+            tiers: WaterTiers::default(),
             water_params: None,
             reflection_scale: 2,
             shadows: false,
@@ -288,14 +292,14 @@ impl App {
         self
     }
 
-    /// The water's surface at the plain tier (`with_water_tiers` adds more).
+    /// The water's surface (at the tiers `with_water_tiers` asks for).
     pub fn with_water(mut self) -> Self {
-        self.water.get_or_insert_with(WaterTiers::default);
+        self.water = true;
         self
     }
 
     pub fn with_water_tiers(mut self, tiers: WaterTiers) -> Self {
-        self.water = Some(tiers);
+        self.tiers = tiers;
         self
     }
 
@@ -442,6 +446,11 @@ impl App {
         self
     }
 
+    /// The water tiers asked for.
+    pub fn water_tiers(&self) -> WaterTiers {
+        self.tiers
+    }
+
     pub fn view(&self) -> Arc<Mutex<TerrainView>> {
         self.view.clone()
     }
@@ -475,8 +484,8 @@ impl App {
         if self.shadows {
             inputs = inputs.with_shadows();
         }
-        if let Some(tiers) = self.water {
-            inputs = inputs.with_water(tiers);
+        if self.water {
+            inputs = inputs.with_water(self.tiers);
             inputs.water_params = self.water_params;
             inputs.reflection_scale = self.reflection_scale;
         }
@@ -8996,4 +9005,544 @@ fn decal_normals_follow_the_footprint_and_compose() {
     let expected = glam::Quat::from_rotation_arc(Vec3::Y, terrain) * u.normalize();
     assert!(normals[0].distance(expected) < 0.02, "{} vs {expected}", normals[0]);
     assert_clean(&gpu);
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+/// `device | driver`, the key `tests/data/m16_baseline.txt` sections use.
+/// The driver is `VkPhysicalDeviceProperties::driverVersion` as the driver
+/// reports it (hexadecimal: vendor-specific encodings decode differently).
+fn m16_device_key(gpu: &GpuDevice) -> String {
+    let properties = unsafe { gpu.instance.instance.get_physical_device_properties(gpu.physical) };
+    format!("{} | {:#010x}", gpu.device_name, properties.driver_version)
+}
+
+/// The pinned hashes: device key -> fixture -> hash.
+fn m16_pinned() -> &'static BTreeMap<String, BTreeMap<String, u64>> {
+    static PARSED: OnceLock<BTreeMap<String, BTreeMap<String, u64>>> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+        let mut key = String::new();
+        for line in M16_PINNED.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("# ") {
+                key = rest.trim().to_string();
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let (name, hash) = line
+                .split_once(' ')
+                .unwrap_or_else(|| panic!("m16_baseline.txt: line without a hash: {line:?}"));
+            assert!(!key.is_empty(), "m16_baseline.txt: {name} before a device line");
+            let hash = u64::from_str_radix(hash, 16).unwrap_or_else(|_| panic!("bad hash {hash:?}"));
+            out.entry(key.clone()).or_default().insert(name.to_string(), hash);
+        }
+        out
+    })
+}
+
+/// One pre-M16 fixture's frame: [`M16_EXTENT`], a fixed camera and time on
+/// the crossing maps (the land crossing when `wet` is false, the water
+/// crossing otherwise), their units, and, with `observer`, the observer's
+/// looks (own, enemy, blip and selection/ghost) so a blip's shadow is in
+/// frame.
+fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> Vec<u8> {
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::{TerrainInfo, VisionGrid};
+    use ae_render::terrain::view::{TerrainSource, VisionFeed, VisionFrame};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+
+    let terrain = if wet {
+        ae_nav::scenario::water_crossing_terrain(512)
+    } else {
+        ae_nav::scenario::land_crossing_terrain(512)
+    };
+    let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
+    let (heightmap, scale, offset) =
+        Heightmap::from_cells(cells, |x, y| terrain.ground_height(y * cells.0 + x) as f32 * 0.1, None);
+    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let level = terrain.has_water().then_some(terrain.water_level as f32 * 0.1);
+    let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, level);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: Some(terrain.material.clone()),
+    });
+    let side = terrain.geom.world_width();
+    // The water crossing's big lake; the land crossing's middle.
+    let target = if wet {
+        glam::Vec2::new(side * 0.52, side * 0.63)
+    } else {
+        glam::Vec2::new(side * 0.5, side * 0.5)
+    };
+    // The looks: three plain classes, or the observer's own, enemy, blip
+    // and selection classes (the client's order and count for two real
+    // classes).
+    let colors: Vec<[f32; 3]> = if observer {
+        vec![
+            [0.95, 0.75, 0.10],
+            [0.80, 0.12, 0.08],
+            [0.88, 0.55, 0.14],
+            [0.55, 0.20, 0.10],
+            [0.6, 0.6, 0.6],
+            [1.0, 1.0, 1.0],
+        ]
+    } else {
+        vec![[1.0, 0.8, 0.1], [0.9, 0.9, 0.95], [0.8, 0.1, 0.1]]
+    };
+    let classes: Vec<UnitClass> = colors
+        .iter()
+        .enumerate()
+        .map(|(i, &color)| UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color,
+            floats: i % 2 == 1,
+        })
+        .collect();
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for i in 0..400u32 {
+        let (x, y) = (
+            target.x - 665.0 + (i % 20) as f32 * 70.0,
+            target.y - 665.0 + (i / 20) as f32 * 70.0,
+        );
+        let class = i % classes.len() as u32;
+        for (a, word) in [
+            x.to_bits(),
+            y.to_bits(),
+            x.to_bits(),
+            y.to_bits(),
+            0.0f32.to_bits(),
+            (-0.5f32 / (1.25f32).sqrt()).to_bits(),
+            0.0f32.to_bits(),
+            (1.0f32 / (1.25f32).sqrt()).to_bits(),
+            0.0f32.to_bits(),
+            (-0.5f32 / (1.25f32).sqrt()).to_bits(),
+            0.0f32.to_bits(),
+            (1.0f32 / (1.25f32).sqrt()).to_bits(),
+            6.0f32.to_bits(),
+            class,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            columns[a].push(word);
+        }
+        columns[ATTR_VIEW].push(match (observer, class) {
+            (true, 2 | 3) => 1, // Seen.
+            (true, 4) => 2,     // Blip.
+            _ => 0,             // Own or unfiltered.
+        });
+    }
+    let feed = Arc::new(UnitFeed::default());
+    feed.publish(Arc::new(InstanceStream {
+        tick: 1,
+        published: std::time::Instant::now(),
+        tick_seconds: 0.0,
+        sim_seconds: 0.0,
+        columns: at_rest(columns),
+        anim: AnimWrites::default(),
+    }));
+    let mut app = App::new(source).with_water().with_shadows().with_units(UnitsSetup {
+        feed,
+        capacity: 512,
+        classes,
+        min_pixels: 5.0,
+        models: Vec::new(),
+        rigs: Vec::new(),
+    });
+    if observer {
+        // The observer's vision, as the client attaches it: a fixed feed of
+        // line of sight and explored cells, so the water's fog-of-war branch
+        // is in frame (the lake straddles the sight boundary and the river
+        // beyond it is never seen). A regression that draws every water
+        // pixel as seen changes the frame.
+        let grid = VisionGrid {
+            width: 32,
+            height: 32,
+            cell_size: side / 32.0,
+        };
+        let (stride, words) = (grid.stride(), grid.words());
+        let (mut los, mut explored) = (vec![0u64; words], vec![0u64; words]);
+        for row in 0..grid.height as usize {
+            for col in 0..grid.width as usize {
+                let bit = 1u64 << (col % 64);
+                if col < 17 {
+                    los[row * stride + col / 64] |= bit;
+                }
+                if col < 19 {
+                    explored[row * stride + col / 64] |= bit;
+                }
+            }
+        }
+        let feed = Arc::new(VisionFeed::new(grid));
+        feed.publish(Arc::new(VisionFrame { tick: 1, los, explored }));
+        app = app.with_vision(feed);
+    }
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = target;
+        view.camera.pitch = 0.6;
+        view.camera.distance = 1600.0;
+        // A fixed heading, so the frame does not depend on the default.
+        view.camera.yaw = 0.35;
+        view.water = surface;
+    }
+    app.create_offscreen(gpu, M16_EXTENT).unwrap();
+    let target = TargetInfo {
+        extent: M16_EXTENT,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        frames_in_flight: 2,
+        profile: false,
+        bake: BakeOptions::default(),
+        record_threads: 1,
+    };
+    run_headless(gpu, &mut app, target, M16_FRAMES, config).unwrap();
+    let pixels = app.readback().unwrap();
+    assert_clean(gpu);
+    ae_render::thread::RenderApp::destroy(&mut app, gpu);
+    pixels
+}
+
+/// Render `name`'s fixture and compare its frame hash with the pinned one,
+/// or print the hashes and skip on an unknown device.
+fn m16_check(gpu: &Arc<GpuDevice>, name: &str, water: bool, observer: bool, surface: bool) {
+    let key = m16_device_key(gpu);
+    let pinned = m16_pinned();
+    let pixels = m16_frame(gpu, water, observer, surface);
+    let hash = fnv(&pixels);
+    let Some(section) = pinned.get(&key) else {
+        eprintln!(
+            "M16 baseline skipped on an unknown device; paste into tests/data/m16_baseline.txt:\n\
+             # {key}\ndry {dry:016x}\nwet {wet:016x}\nobserver {observer:016x}\noff {off:016x}",
+            dry = fnv(&m16_frame(gpu, false, false, true)),
+            wet = fnv(&m16_frame(gpu, true, false, true)),
+            observer = fnv(&m16_frame(gpu, true, true, true)),
+            off = fnv(&m16_frame(gpu, true, false, false)),
+        );
+        return;
+    };
+    let Some(&want) = section.get(name) else {
+        panic!("tests/data/m16_baseline.txt has no {name} for {key}");
+    };
+    assert_eq!(
+        hash, want,
+        "the {name} frame changed ({hash:016x}, pinned {want:016x}). Frames change only in a \
+         commit whose message gives the reason, which also re-pins this hash."
+    );
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn m16_baseline_dry_frame_is_unchanged() {
+    m16_check(&gpu(), "dry", false, false, true);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn m16_baseline_wet_frame_is_unchanged() {
+    m16_check(&gpu(), "wet", true, false, true);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn m16_baseline_observer_frame_is_unchanged() {
+    m16_check(&gpu(), "observer", true, true, true);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn m16_baseline_water_off_frame_is_unchanged() {
+    m16_check(&gpu(), "off", true, false, false);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn water_volume_shows_snells_window_and_crosses_the_near_plane_smoothly() {
+    use ae_render::scene::game::WaterTiers;
+
+    use ae_render::thread::{Headless, RenderApp, TargetInfo};
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let source = volume_test_source();
+    let extent = vk::Extent2D {
+        width: 161,
+        height: 161,
+    };
+    let target = TargetInfo {
+        extent,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        profile: false,
+        record_threads: 2,
+        ..Default::default()
+    };
+    let full = WaterTiers {
+        reflect: true,
+        refract: true,
+        waves: true,
+        volume: true,
+    };
+    let init = |tiers| {
+        let mut app = App::new(source.clone()).with_water().with_water_tiers(tiers);
+        let view = app.view();
+        {
+            let mut v = view.lock().unwrap();
+            v.time = Some(0.0);
+            v.fog = false;
+            v.camera.target = Vec2::splat(256.0);
+            v.camera.yaw = 0.0;
+            v.camera.distance = 28.0;
+        }
+        let headless = Headless::new(&gpu, &mut app, target, config).unwrap();
+        (app, headless)
+    };
+    let (mut app, mut headless) = init(full);
+    let (mut surface_only, mut reference) = init(WaterTiers { volume: false, ..full });
+    let place = |app: &App, eye_height, pitch, fov_y| {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.pitch = pitch;
+        view.camera.fov_y = fov_y;
+        view.camera_focus = Some(eye_height - view.camera.offset_dir().y * view.camera.distance);
+    };
+
+    place(&app, 4.0, 0.6, 0.8);
+    place(&surface_only, 4.0, 0.6, 0.8);
+    headless.frames(&mut app, 8).unwrap();
+    reference.frames(&mut surface_only, 8).unwrap();
+    headless.wait().unwrap();
+    reference.wait().unwrap();
+    assert!(
+        app.readback() == surface_only.readback(),
+        "above-water output must be byte-identical"
+    );
+
+    place(&app, -3.0, -1.5, 2.16);
+    place(&surface_only, -3.0, -1.5, 2.16);
+    headless.frames(&mut app, 6).unwrap();
+    reference.frames(&mut surface_only, 6).unwrap();
+    headless.wait().unwrap();
+    reference.wait().unwrap();
+    let below = app.readback().unwrap();
+    let sky = surface_only.readback().unwrap();
+    let pixel = |x, y| ((y * extent.width + x) * 4) as usize;
+    let center = pixel(extent.width / 2, extent.height / 2);
+    let sky_color = &sky[center..center + 3];
+    assert!(sky.as_chunks::<4>().0.iter().filter(|p| &p[..3] == sky_color).count() > below.len() / 8);
+    assert!(
+        below.as_chunks::<4>().0.iter().all(|p| &p[..3] != sky_color),
+        "no clear sky below the water"
+    );
+    let center_color = &below[center..center + 3];
+    let outside = &below[0..3];
+    assert!(
+        center_color[1] >= outside[1] + 20,
+        "Snell's window {center_color:?}, internal reflection {outside:?}"
+    );
+    assert!(
+        outside[2] > outside[0],
+        "water in-scatter outside the window {outside:?}"
+    );
+
+    let mut previous: Option<Vec<u8>> = None;
+    // Per step: the channels that changed by more than 48/255, and where.
+    let mut max_step = (0, 0, 0, 0);
+    for step in 0..=16 {
+        place(&app, 2.0 - step as f32 * 0.25, -0.37, 0.8);
+        headless.frames(&mut app, 2).unwrap();
+        headless.wait().unwrap();
+        let frame = app.readback().unwrap();
+        if let Some(previous) = previous {
+            let jumps: Vec<usize> = frame
+                .iter()
+                .zip(previous)
+                .enumerate()
+                .filter(|(_, (a, b))| a.abs_diff(*b) > 48)
+                .map(|(i, _)| i / 4 / extent.width as usize)
+                .collect();
+            if jumps.len() > max_step.0 {
+                let rows = (jumps.iter().min().copied(), jumps.iter().max().copied());
+                max_step = (jumps.len(), step, rows.0.unwrap_or(0), rows.1.unwrap_or(0));
+            }
+        }
+        previous = Some(frame);
+    }
+    RenderApp::destroy(&mut app, &gpu);
+    RenderApp::destroy(&mut surface_only, &gpu);
+    drop((headless, reference));
+    assert_clean(&gpu);
+    // A 25 cm step moves the waterline's band across the near plane (the
+    // full tier's swell and static octaves make the surface at the eye
+    // wavy, so the band is a few rows deep), but never pops the frame: at
+    // most 2% of the channels change by more than 48/255.
+    let budget = (extent.width * extent.height * 4) as usize / 50;
+    assert!(
+        max_step.0 <= budget,
+        "largest 25 cm step changed {} channels by more than 48 (step, rows): {max_step:?}",
+        max_step.0
+    );
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn water_quality_draws_and_resizes_with_the_surface_enabled_and_disabled() {
+    use ae_framegraph::ResourceId;
+    use ae_render::scene::game::WaterTiers;
+
+    use ae_render::thread::{RenderApp, TargetInfo};
+
+    let gpu = gpu();
+    let source = volume_test_source();
+    let mut off = [Vec::new(), Vec::new()];
+    for (water, tiers) in [
+        (false, WaterTiers::default()),
+        (true, WaterTiers::default()),
+        (
+            true,
+            WaterTiers {
+                reflect: true,
+                ..Default::default()
+            },
+        ),
+        (
+            true,
+            WaterTiers {
+                refract: true,
+                ..Default::default()
+            },
+        ),
+        (
+            true,
+            WaterTiers {
+                reflect: true,
+                refract: true,
+                waves: true,
+                volume: false,
+            },
+        ),
+        (
+            true,
+            WaterTiers {
+                reflect: true,
+                refract: true,
+                waves: true,
+                volume: true,
+            },
+        ),
+    ] {
+        let mut app = App::new(source.clone()).with_water_tiers(tiers);
+        if water {
+            app = app.with_water();
+        }
+        let view = app.view();
+        view.lock().unwrap().time = Some(0.0);
+        let mut executor = Executor::new(
+            gpu.clone(),
+            ExecutorConfig {
+                profile: false,
+                record_threads: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (index, (width, height)) in [(96, 72), (117, 81)].into_iter().enumerate() {
+            let target = TargetInfo {
+                extent: vk::Extent2D { width, height },
+                format: vk::Format::R8G8B8A8_SRGB,
+                color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            };
+            if index == 0 {
+                app.create(&gpu, executor.bindless_mut(), target, 2).unwrap();
+            } else {
+                assert!(app.retarget(&gpu, executor.bindless_mut(), target, 2).unwrap());
+                executor.forget_external_states();
+            }
+            app.create_offscreen(&gpu, target.extent).unwrap();
+            let (graph, _) = app.declare(target, executor.bindless_mut()).unwrap();
+            assert_eq!(app.water_tiers(), tiers);
+            executor.set_graph(graph).unwrap();
+            // The scene app learns its graph's indices after a bake (the
+            // render thread and `Headless` pass them on).
+            app.on_rebake(&executor.graph_indices()).unwrap();
+            let mut render = |enabled| {
+                view.lock().unwrap().water = enabled;
+                for _ in 0..6 {
+                    let token = executor.begin_frame().unwrap();
+                    app.prepare(executor.bindless_mut(), token.slot).unwrap();
+                    let bindings = (0..executor.graph().resources.len() as u32)
+                        .map(|id| app.external(ResourceId(id), token.slot))
+                        .collect::<Vec<_>>();
+                    executor
+                        .execute(token, app.recorder(), &|id| bindings[id.index()], &[], &[])
+                        .unwrap();
+                    executor.wait(token).unwrap();
+                }
+                app.readback().unwrap()
+            };
+            let enabled = render(water);
+            assert_eq!(enabled.len(), (width * height * 4) as usize);
+            if water {
+                let disabled = render(false);
+                assert!(
+                    disabled == off[index],
+                    "{tiers:?} after water switch at {width}×{height}"
+                );
+                assert!(enabled != disabled, "{tiers:?} draws the surface at {width}×{height}");
+            } else {
+                off[index] = enabled;
+            }
+        }
+        RenderApp::destroy(&mut app, &gpu);
+    }
+    assert_clean(&gpu);
+}
+
+/// The pinned hashes, as committed.
+const M16_PINNED: &str = include_str!("data/m16_baseline.txt");
+
+/// The baseline fixtures' extent (M16.1: 320x180).
+const M16_EXTENT: vk::Extent2D = vk::Extent2D {
+    width: 320,
+    height: 180,
+};
+
+/// Frames drawn per fixture: at 1/60 s each, the last is a fixed animation
+/// time (8/60 s) with the water, decals and particles all moving.
+const M16_FRAMES: usize = 8;
+
+fn volume_test_source() -> Arc<TerrainSource> {
+    use TerrainSource;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+
+    let (heightmap, scale, offset) = Heightmap::from_cells((64, 64), |_, _| -24.0, None);
+    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, Some(0.0));
+    Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    })
 }
