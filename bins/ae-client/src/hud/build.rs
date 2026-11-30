@@ -78,8 +78,12 @@ impl Build {
             .arg(self.target_dir())
             .args(["-p", &self.package])
             .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
+            // A UI module takes every optimisation a render module does
+            // (its floats need not be exact): WASM SIMD and LTO.
+            .env("CARGO_PROFILE_RELEASE_LTO", "true")
+            .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
             .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .env("CARGO_ENCODED_RUSTFLAGS", ae_render::module::MODULE_RUSTFLAGS)
             .status()
             .context("build the game's UI module")?;
         ensure!(status.success(), "game UI module build failed");

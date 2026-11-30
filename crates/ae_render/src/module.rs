@@ -65,8 +65,9 @@ pub fn engine() -> Engine {
 
 pub const MODULE_TARGET: &str = "wasm32-unknown-unknown";
 
-/// The flags every render module is built with (`CARGO_ENCODED_RUSTFLAGS`;
-/// the caller's own flags are not passed on): 128-bit WASM SIMD.
+/// The flags every render module, and the client's UI modules, are built
+/// with (`CARGO_ENCODED_RUSTFLAGS`; the caller's own flags are not passed
+/// on): 128-bit WASM SIMD.
 pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128";
 
 fn repo_root() -> PathBuf {
