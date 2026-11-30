@@ -1345,13 +1345,13 @@ fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
 
 /// A capture through Skirmish's scene module (`--scene`): the ground and the
 /// camera so far; the units, water and effects follow the move.
-fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<ExitCode> {
+fn capture_scene(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
     use ae_render::device::{GpuDevice, GpuInstance};
     use ae_render::executor::ExecutorConfig;
     use ae_render::scene::game::GameInputs;
     use ae_render::scene::ground::Ground;
     use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
-    use ae_render::thread::{RenderApp, TargetInfo, run_headless};
+    use ae_render::thread::{Headless, RenderApp, TargetInfo, run_headless};
     let instance = Arc::new(GpuInstance::new(&[], None)?);
     let gpu = Arc::new(GpuDevice::new(instance.clone(), None)?);
     // The view (camera and switches) as the native app sets it up.
@@ -1371,19 +1371,59 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
             })));
         inputs.reflection_scale = o.reflection_scale;
     }
-    // The sim's units: ticked, then one stream published (as `capture`).
+    // The sim's units: ticked, then one stream published; its terrain
+    // edits (craters) applied as the render thread applies them.
+    let mut hud = game_hud(o, false)?;
+    let mut ui_view = None;
+    let mut sim_note = String::new();
     let mut live = None;
     if let Some(s) = sim_options(o) {
-        let mut sim = sim::Sim::new(&s, None)?;
+        let started = Instant::now();
+        let ground = Arc::new(GroundFeed::default());
+        let mut sim = sim::Sim::new(&s, Some(ground.clone()))?;
         if let Some(vision) = observer_vision(&s) {
             sim = sim.with_vision(vision.clone());
             inputs = inputs.with_vision(vision);
         }
+        let built = started.elapsed();
         for _ in 0..o.ticks {
             sim.tick()?;
         }
+        let ticked = started.elapsed() - built;
+        if let (Some(update), Some(mut shown)) = (ground.take(), nav) {
+            let mut editor = TerrainEditor::new(&source);
+            if let Some((u, tiles)) = ground::edit(&mut editor, &mut shown, &update, o.relief) {
+                eprintln!(
+                    "terrain version {}: {tiles} changed tiles in cells {:?}, {} bytes to upload",
+                    u.version,
+                    update.cells,
+                    u.bytes()
+                );
+                inputs.ground.edits.lock().unwrap().pending.push(u);
+            }
+        }
+        let t = Instant::now();
+        let stream = sim.stream(0.0)?;
+        let streamed = t.elapsed();
+        if hud.is_some() {
+            ui_view = sim.ui_view();
+        }
+        if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (sim.view_counts(), sim.view_ms()) {
+            eprintln!(
+                "observer {}: {own} own, {seen} seen, {blip} blips, {ghost} ghosts; capture + coverage {c:.3} ms, view {b:.3} ms, rows + stream {r:.3} ms",
+                s.observer.unwrap_or(0)
+            );
+        }
+        sim_note = format!(
+            "; sim: {} units at tick {}, world {:.2} s, {:.2} ms/tick, stream {:.3} ms",
+            stream.len(),
+            stream.tick,
+            built.as_secs_f32(),
+            ticked.as_secs_f64() * 1e3 / o.ticks.max(1) as f64,
+            streamed.as_secs_f64() * 1e3
+        );
         let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(sim.stream(0.0)?));
+        feed.publish(Arc::new(stream));
         inputs = inputs.with_units(units_setup(&s, feed.clone())?);
         live = Some((sim, feed));
     }
@@ -1454,7 +1494,8 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
         working: o.working_space,
         gamut: ae_render::colorspace::Gamut::Bt709,
     };
-    let module = ae_render::module::build("skirmish")?;
+    let module = ae_render::module::build(o.render_module.as_deref().unwrap_or("skirmish"))?;
+    let view = inputs.view.clone();
     let mut app = SceneApp::new(
         module,
         Tail::new(Output::Readback, spec),
@@ -1465,6 +1506,11 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
         width: 1280,
         height: 720,
     };
+    let ui_extent = [extent.width, extent.height];
+    if let Some(hud) = &mut hud {
+        hud.update(ui_extent, ui_view, None);
+        app = app.with_ui(hud.feed());
+    }
     let target = TargetInfo {
         extent,
         format: ash::vk::Format::R8G8B8A8_SRGB,
@@ -1473,10 +1519,35 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
     let config = ExecutorConfig {
         frames_in_flight: o.frames_in_flight,
         profile: true,
-        record_threads: 1,
+        record_threads: o.record_threads,
         ..ExecutorConfig::default()
     };
-    let executor = run_headless(&gpu, &mut app, target, o.capture_frames as usize, config)?;
+    // `--capture-seconds`: the sim runs on, a stream every tick and two
+    // frames per tick, the clocks pinned to the ticks.
+    let executor = match o.capture_seconds {
+        Some(seconds) => {
+            const TICK: f32 = 1.0 / 30.0;
+            view.lock().unwrap().time = Some(0.0);
+            let mut headless = Headless::new(&gpu, &mut app, target, config)?;
+            headless.frames(&mut app, o.capture_frames as usize)?;
+            for tick in 0..(seconds / TICK).round() as u32 {
+                if let Some((sim, feed)) = live.as_mut() {
+                    sim.tick()?;
+                    let stream = sim.stream(TICK)?;
+                    if let Some(hud) = &mut hud {
+                        hud.update(ui_extent, sim.ui_view(), None);
+                    }
+                    feed.publish(Arc::new(stream));
+                }
+                for half in 0..2 {
+                    view.lock().unwrap().time = Some((tick as f32 + half as f32 * 0.5) * TICK);
+                    headless.frames(&mut app, 1)?;
+                }
+            }
+            headless.finish()?
+        }
+        None => run_headless(&gpu, &mut app, target, o.capture_frames as usize, config)?,
+    };
     drop(live);
     let pixels = app.readback().context("no readback")?;
     let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
@@ -1493,7 +1564,7 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
         .map(|(n, ms)| format!("{n} {ms:.3}"))
         .collect();
     eprintln!(
-        "wrote {path} through the scene module; GPU ms per pass: {}; validation: {errors} errors, {warnings} warnings",
+        "wrote {path} through the scene module; GPU ms per pass: {}{sim_note}; validation: {errors} errors, {warnings} warnings",
         times.join(", ")
     );
     Ok(if errors + warnings > 0 {
@@ -1505,7 +1576,7 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
 
 fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
     if o.scene {
-        return capture_scene(source, o, path);
+        return capture_scene(source, nav, o, path);
     }
     use ae_render::device::{GpuDevice, GpuInstance};
     use ae_render::executor::ExecutorConfig;
