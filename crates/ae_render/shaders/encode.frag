@@ -18,7 +18,7 @@
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Encode {
-    vec4 levels;     // x: paper white nits, y: peak nits, z: 1 scRGB / 0 HDR10,
+    vec4 levels;     // x: paper white nits, y: peak nits, z: 2 SDR / 1 scRGB / 0 HDR10,
                      // w: 1 when the output gamut is narrower than the working space
     mat3 toOutput;   // the working space to the output gamut
     mat3 toContainer; // the output gamut to BT.2020 (HDR10) or BT.709 (scRGB)
@@ -43,16 +43,26 @@ vec3 pq(vec3 nits) {
 void main() {
     // The display is sampled 1:1: the texel under this pixel, unfiltered.
     vec3 v = texelFetch(display, ivec2(gl_FragCoord.xy), 0).rgb;
+    // SDR (the game's display into an sRGB target): BT.709, compressed into
+    // it from a wider working space, and the attachment's format encodes and
+    // saturates at paper white, as master's SDR tonemap wrote it.
+    bool sdr = e.levels.z > 1.5;
     // The tone curve's shoulder ends at the display's peak; values at or past
     // it are the peak (the curve's asymptote is a few percent above its
     // peak anchor).
-    v = min(v, vec3(e.levels.y / e.levels.x));
+    if (!sdr) {
+        v = min(v, vec3(e.levels.y / e.levels.x));
+    }
     vec3 o = e.toOutput * v;
     // Wide content on a narrower display: compress toward the achromatic
     // axis (not clip). In gamut it is returned unchanged.
     if (e.levels.w > 0.5) {
         // The compression keeps the output gamut's luminance.
         o = aeGamutCompress(o, e.luma.xyz);
+    }
+    if (sdr) {
+        color = vec4(o, 1.0);
+        return;
     }
     vec3 w = e.toContainer * o;
     // The display's peak is a limit in the container's channels too: a gamut

@@ -642,6 +642,23 @@ impl<R> Executor<R> {
         })
     }
 
+    /// Every graph resource's bindless indices, by name.
+    pub fn graph_indices(&self) -> BTreeMap<String, [Option<u32>; 3]> {
+        self.graph_handles
+            .iter()
+            .map(|(name, h)| {
+                (
+                    name.clone(),
+                    [
+                        h.sampled.map(|h| h.index),
+                        h.storage.map(|h| h.index),
+                        h.buffer.map(|h| h.index),
+                    ],
+                )
+            })
+            .collect()
+    }
+
     fn release_physical(&mut self) {
         for slot in &mut self.slots {
             for mut physical in slot.physical.drain(..) {

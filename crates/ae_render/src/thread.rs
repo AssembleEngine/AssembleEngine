@@ -90,7 +90,9 @@ pub trait RenderApp: Send + 'static {
     ) -> Result<(FrameGraph<Self::Pass>, Option<ResourceId>)>;
 
     /// The plan was rebaked (physical resources replaced; device idle).
-    fn on_rebake(&mut self) -> Result<()> {
+    /// `indices` are the graph's own resources' bindless indices by name
+    /// (`[sampled, storage image, storage buffer]`).
+    fn on_rebake(&mut self, _indices: &std::collections::BTreeMap<String, [Option<u32>; 3]>) -> Result<()> {
         Ok(())
     }
 
@@ -438,7 +440,7 @@ fn render_main<A: RenderApp>(
 
             let (graph, backbuffer) = app.declare(target, executor.bindless_mut())?;
             if executor.set_graph(graph)? {
-                app.on_rebake()?;
+                app.on_rebake(&executor.graph_indices())?;
                 if trace {
                     dump_plan(&executor, &[], true);
                 }
@@ -594,7 +596,7 @@ impl<P: Sync> Headless<P> {
             let (graph, backbuffer) = app.declare(self.target, self.executor.bindless_mut())?;
             anyhow::ensure!(backbuffer.is_none(), "headless graphs have no backbuffer");
             if self.executor.set_graph(graph)? {
-                app.on_rebake()?;
+                app.on_rebake(&self.executor.graph_indices())?;
             }
             let token = self.executor.begin_frame()?;
             app.frame_stats(&self.executor.stats());

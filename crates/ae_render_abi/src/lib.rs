@@ -25,7 +25,9 @@
 //! in order. `payload` is opaque to the graph: the render module's own pass
 //! handle, returned to it when the pass is recorded.
 
+pub mod commands;
 pub mod module;
+pub mod table;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AERG");
 pub const VERSION: u32 = 1;
@@ -65,8 +67,17 @@ macro_rules! wire_enum {
 }
 
 wire_enum!(
-    /// Who owns a resource's contents and allocation.
-    Class { Transient = 0, Persistent = 1, External = 2, Backbuffer = 3 }
+    /// Who owns a resource's contents and allocation. `State`, `Upload` and
+    /// `Engine` are render contract version 5's: the host keeps them and
+    /// binds them to the graph as external resources.
+    ///
+    /// * `State`: one copy kept from frame to frame (not one per frame in
+    ///   flight), written by the module's passes; zeroed when created.
+    /// * `Upload`: written from the module's memory each frame (one copy per
+    ///   frame in flight, host-visible), read by its passes.
+    /// * `Engine`: an engine input, by name (`engine.frame`,
+    ///   `engine.heightmap`, ...); read-only, its description is the engine's.
+    Class { Transient = 0, Persistent = 1, External = 2, Backbuffer = 3, State = 4, Upload = 5, Engine = 6 }
 );
 wire_enum!(PassKind { Graphics = 0, Compute = 1, Transfer = 2, Present = 3 });
 wire_enum!(ShaderStage { Vertex = 0, Fragment = 1, Graphics = 2, Compute = 3 });
@@ -398,4 +409,23 @@ impl PassWriter<'_> {
     pub fn id(self) -> PassRef {
         PassRef(self.index as u32)
     }
+}
+
+/// The wire class of every resource of a graph declaration, in order
+/// (`None` for bytes too short to hold the resources the header counts).
+/// The host reads the version-5 classes ([`Class::State`], [`Class::Upload`],
+/// [`Class::Engine`]) here: the graph decoder binds all three as external.
+pub fn resource_classes(bytes: &[u8]) -> Option<Vec<Option<Class>>> {
+    let word = |i: usize| {
+        bytes
+            .get(i * 4..i * 4 + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let count = word(4)? as usize;
+    if count > MAX_RESOURCES {
+        return None;
+    }
+    (0..count)
+        .map(|i| word(HEADER_WORDS + i * RESOURCE_WORDS + 1).map(Class::from_wire))
+        .collect()
 }

@@ -36,6 +36,7 @@ pub mod models;
 pub mod module;
 pub mod particles;
 pub mod pipeline;
+pub mod scene;
 pub mod shadow;
 pub mod swapchain;
 pub mod terrain;

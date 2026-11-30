@@ -765,6 +765,11 @@ impl Bindless {
     /// 128-byte [`Push`] block in every stage. Passes bind with it and never
     /// destroy it; [`Self::destroy`] does. Since every pass's layout is this
     /// one, a pipeline switch keeps set 0 and the push block valid.
+    /// The frames in flight the set has one copy of each slotted entry for.
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
     pub fn pipeline_layout(&self) -> vk::PipelineLayout {
         self.pipeline_layout
     }

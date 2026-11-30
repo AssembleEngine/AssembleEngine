@@ -264,11 +264,10 @@ impl Encode {
     pub fn new(
         gpu: &GpuDevice,
         bindless: &mut Bindless,
-        encoding: OutputEncoding,
+        _encoding: OutputEncoding,
         format: vk::Format,
         frames_in_flight: usize,
     ) -> Result<Self> {
-        anyhow::ensure!(encoding.uses_display(), "an SDR output has no post.encode pass");
         Ok(Self {
             program: BindlessProgram::new(
                 gpu,
@@ -300,7 +299,11 @@ impl Encode {
         let words: [f32; 4] = [
             levels.paper_white,
             levels.peak,
-            if encoding == OutputEncoding::ScRgb { 1.0 } else { 0.0 },
+            match encoding {
+                OutputEncoding::Sdr => 2.0,
+                OutputEncoding::ScRgb => 1.0,
+                OutputEncoding::Hdr10Pq => 0.0,
+            },
             if compress { 1.0 } else { 0.0 },
         ];
         let to_output = colorspace::matrix(working.gamut(), gamut);

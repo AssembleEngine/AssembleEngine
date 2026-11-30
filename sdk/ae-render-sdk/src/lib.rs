@@ -109,6 +109,34 @@ pub mod vk {
     pub const USAGE_STORAGE: u32 = 0x8;
     pub const USAGE_COLOR_ATTACHMENT: u32 = 0x10;
     pub const USAGE_DEPTH_STENCIL_ATTACHMENT: u32 = 0x20;
+    pub const FORMAT_R32_UINT: u32 = 98;
+    pub const FORMAT_R32_SFLOAT: u32 = 100;
+    pub const FORMAT_R16_SFLOAT: u32 = 76;
+    pub const FORMAT_R16G16_SFLOAT: u32 = 83;
+    pub const FORMAT_R32G32B32A32_SFLOAT: u32 = 109;
+    pub const FORMAT_B10G11R11_UFLOAT_PACK32: u32 = 122;
+    pub const FORMAT_D32_SFLOAT_S8_UINT: u32 = 130;
+    pub const BUFFER_TRANSFER_SRC: u32 = 0x1;
+    pub const BUFFER_TRANSFER_DST: u32 = 0x2;
+    pub const BUFFER_UNIFORM: u32 = 0x10;
+    pub const BUFFER_STORAGE: u32 = 0x20;
+    pub const BUFFER_INDEX: u32 = 0x40;
+    pub const BUFFER_VERTEX: u32 = 0x80;
+    pub const BUFFER_INDIRECT: u32 = 0x100;
+}
+
+pub mod scene;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod build;
+
+/// A shader the module's build script compiled ([`build::Shaders`]), as
+/// bytes: `spirv!("terrain.vert")`.
+#[macro_export]
+macro_rules! spirv {
+    ($name:expr) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"))
+    };
 }
 
 /// The target and the output's display spec a declaration is for: what the

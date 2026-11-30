@@ -1,0 +1,11 @@
+#version 460
+// Adds one to the State counter each frame: it survives frames only when
+// the host keeps one copy (not one per frame in flight).
+#include "bindless.glsl"
+layout(set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Counter {
+    uint value[];
+} counters[];
+layout(local_size_x = 1) in;
+void main() {
+    atomicAdd(counters[ae.words.x].value[0], 1u);
+}

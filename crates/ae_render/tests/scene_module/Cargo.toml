@@ -1,0 +1,21 @@
+[package]
+name = "ae_render_scene_test"
+description = "A tiny scene module for the render contract's GPU tests: State, Upload and Transient resources, a skipped pass, the display."
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ae-render-sdk = { path = "../../../../sdk/ae-render-sdk" }
+
+[build-dependencies]
+ae-render-sdk = { path = "../../../../sdk/ae-render-sdk" }
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+
+[workspace]

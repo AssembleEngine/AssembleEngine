@@ -4,7 +4,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=shaders");
-    println!("cargo:rerun-if-changed=../../crates/ae_render/shaders/bindless.glsl");
+    println!("cargo:rerun-if-changed=../../sdk/ae-render-sdk/shaders/bindless.glsl");
     println!("cargo:rerun-if-changed=../../crates/ae_render/shaders/program.glsl");
     let out = std::env::var("OUT_DIR").unwrap();
     let glslc = std::env::var("GLSLC").unwrap_or_else(|_| "glslc".into());
@@ -24,6 +24,8 @@ fn main() {
                 "-Werror",
                 "-I",
                 "../../crates/ae_render/shaders",
+                "-I",
+                "../../sdk/ae-render-sdk/shaders",
             ])
             .arg(&path)
             .arg("-o")

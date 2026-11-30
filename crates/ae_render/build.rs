@@ -15,6 +15,9 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=shaders");
+    // The global set's shader side is the SDK's (`bindless.glsl`), shared
+    // with every scene module.
+    println!("cargo:rerun-if-changed=../../sdk/ae-render-sdk/shaders");
     // The compiler is an input too: a different `GLSLC` must recompile and
     // restamp the list, not reuse a warm build's.
     println!("cargo:rerun-if-env-changed=GLSLC");
@@ -177,7 +180,15 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         let target = Path::new(&out).join(format!("{name}.spv"));
         let mut command = Command::new(&glslc);
-        command.args(["--target-env=vulkan1.3", "-O", "-Werror", "-I", "shaders"]);
+        command.args([
+            "--target-env=vulkan1.3",
+            "-O",
+            "-Werror",
+            "-I",
+            "shaders",
+            "-I",
+            "../../sdk/ae-render-sdk/shaders",
+        ]);
         if let Some(define) = define {
             command.args(define.split(',').map(|name| format!("-D{name}")));
         }

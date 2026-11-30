@@ -598,6 +598,163 @@ impl ProgramTable {
     }
 }
 
+// ---- Render contract version 5 ----
+//
+// A game's render module declares its whole scene: a frame graph that ends
+// by writing `display` ([`display_spec`], RGBA16F, linear light in units of
+// paper white, in the working space), the module table beside it
+// ([`crate::table`]: pipelines, samplers, assets, clears), and an index
+// table the host fills with the global bindless indices after each bake.
+// Each frame the host writes [`FrameData`] and calls `frame`, which returns
+// the frame's commands and uploads ([`crate::commands`]). The engine
+// appends its tail to the graph (the UI, the output's encoding, present or
+// readback); a graph that declares a `Backbuffer` or names a tail resource
+// is refused.
+//
+// | Export | Signature | Called |
+// |---|---|---|
+// | `memory` | memory | |
+// | [`EXPORT_VERSION`] | `() -> u32` ([`CONTRACT_VERSION`]) | at load |
+// | [`EXPORT_DECLARE_INPUT`] | `() -> u32` | at load: where the host writes [`DeclareInput`] and the settings |
+// | [`EXPORT_DECLARE`] | `() -> u32` | at load, on reload, resize or a display change: the address of [`DeclareOutput`], 0 to decline |
+// | [`EXPORT_INPUT`] | `() -> u32` | at load: where the host writes [`FrameData`] |
+// | [`EXPORT_FRAME`] | `() -> u32` | once per frame: the address of [`FrameOutput`] |
+//
+// The declare input area is [`DECLARE_AREA_BYTES`]: [`DeclareInput`] at 0,
+// then at [`SETTINGS_OFFSET`] a `u32` length and that many bytes of UTF-8
+// settings (`key=value` lines; their meaning is the module's: the client's
+// render options).
+
+/// The render contract a game's scene module is built for.
+pub const CONTRACT_VERSION: u32 = 5;
+pub const DECLARE_AREA_BYTES: usize = 4096;
+pub const SETTINGS_OFFSET: usize = 64;
+pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
+
+/// The image a version-5 graph ends by writing (the engine's tail reads it).
+pub const TAIL_INPUT: &str = DISPLAY_NAME;
+
+/// What `declare` returns the address of (version 5).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeclareOutput {
+    pub graph: u32,
+    pub graph_len: u32,
+    pub table: u32,
+    pub table_len: u32,
+    /// Where the host writes the indices ([`crate::table::IndexTable`]),
+    /// and its length in words.
+    pub indices: u32,
+    pub index_words: u32,
+    pub reserved: [u32; 2],
+}
+
+/// What `frame` returns the address of (version 5): the command words and
+/// the upload records ([`crate::commands::UPLOAD_WORDS`] words each).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameOutput {
+    pub commands: u32,
+    pub command_words: u32,
+    pub uploads: u32,
+    pub upload_count: u32,
+}
+
+/// [`FrameData::flags`]: the module's `State` resources were created (or
+/// recreated) for this frame and hold zeros.
+pub const FRAME_STATE_FRESH: u32 = 1 << 0;
+/// [`FrameData::flags`]: the ground changed since the last frame (a terrain
+/// edit reached the heightmap): bakes over it rerun.
+pub const FRAME_GROUND_CHANGED: u32 = 1 << 1;
+/// The bits from here up are the client's debug switches (keys), passed
+/// through; their meaning is the module's.
+pub const FRAME_DEBUG_SHIFT: u32 = 16;
+
+/// What the host writes before each version-5 `frame` (`#[repr(C)]`, 512
+/// bytes). The camera is the engine's (the client moves it); everything a
+/// pass derives from it is the module's.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameData {
+    pub width: u32,
+    pub height: u32,
+    pub frame: u64,
+    /// [`FRAME_STATE_FRESH`], [`FRAME_GROUND_CHANGED`], debug switches.
+    pub flags: u32,
+    /// The number of rows of the instance stream (`engine.units`).
+    pub units: u32,
+    /// The sim tick of the latest capture, and the interpolation between
+    /// the last two (0..1).
+    pub tick: u32,
+    pub alpha: f32,
+    /// Seconds since the module was loaded, and since the last frame.
+    pub time: f32,
+    pub dt: f32,
+    /// The ground: heightmap texels, metres per texel, its height scale.
+    pub ground_width: u32,
+    pub ground_height: u32,
+    pub ground_spacing: f32,
+    /// Bumped by every ground change.
+    pub ground_revision: u32,
+    pub pad: [u32; 2],
+    /// Column-major, Vulkan clip space, reverse-Z.
+    pub view: [f32; 16],
+    pub proj: [f32; 16],
+    pub view_proj: [f32; 16],
+    pub inv_view_proj: [f32; 16],
+    /// The eye (xyz) and the vertical field of view in radians (w).
+    pub eye: [f32; 4],
+    /// The point the camera orbits (xyz), its distance (w).
+    pub focus: [f32; 4],
+    /// Near plane, far plane (0: infinite), aspect, pad.
+    pub clip: [f32; 4],
+    pub reserved: [[u32; 4]; 9],
+}
+
+pub const FRAME_DATA_BYTES: usize = 512;
+const _: () = assert!(size_of::<FrameData>() == FRAME_DATA_BYTES);
+
+impl Default for FrameData {
+    fn default() -> Self {
+        // Safety: repr(C), only integers and floats; zero is valid for all.
+        unsafe { core::mem::zeroed() }
+    }
+}
+
+impl FrameData {
+    pub fn to_bytes(&self) -> [u8; FRAME_DATA_BYTES] {
+        // Safety: repr(C), u32/u64/f32 fields laid out without padding
+        // (the u64 sits at offset 8).
+        unsafe { core::mem::transmute_copy(self) }
+    }
+
+    pub fn from_bytes(bytes: &[u8; FRAME_DATA_BYTES]) -> Self {
+        // Safety: as above; every bit pattern is valid.
+        unsafe { core::mem::transmute_copy(bytes) }
+    }
+}
+
+#[cfg(test)]
+mod v5_tests {
+    use super::*;
+
+    #[test]
+    fn frame_data_round_trips_and_keeps_its_offsets() {
+        let mut d = FrameData {
+            width: 3,
+            frame: 1 << 40,
+            alpha: 0.25,
+            ..FrameData::default()
+        };
+        d.view_proj[5] = -2.0;
+        d.eye = [1.0, 2.0, 3.0, 0.8];
+        assert_eq!(FrameData::from_bytes(&d.to_bytes()), d);
+        assert_eq!(core::mem::offset_of!(FrameData, view), 64);
+        assert_eq!(core::mem::offset_of!(FrameData, eye), 320);
+        assert_eq!(size_of::<DeclareOutput>(), 32);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

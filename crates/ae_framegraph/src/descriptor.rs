@@ -211,7 +211,9 @@ pub fn decode(bytes: &[u8]) -> Result<FrameGraph<u32>, DescriptorError> {
         })? {
             abi::Class::Transient => ResourceClass::Transient,
             abi::Class::Persistent => ResourceClass::Persistent,
-            abi::Class::External => ResourceClass::External,
+            abi::Class::External | abi::Class::State | abi::Class::Upload | abi::Class::Engine => {
+                ResourceClass::External
+            }
             abi::Class::Backbuffer => ResourceClass::Backbuffer,
         };
         let desc = match r(0) {

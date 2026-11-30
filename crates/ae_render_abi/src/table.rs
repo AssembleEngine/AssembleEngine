@@ -1,0 +1,661 @@
+//! The module table (render contract version 5): what a game's render
+//! module declares beside its frame graph. Pipelines (each pass's shaders and
+//! fixed state), samplers, the content assets the engine loads for it, and
+//! the clear values of its attachments.
+//!
+//! # Wire format (version 1)
+//!
+//! Little-endian `u32` words. Header: `magic, version, pipelines, samplers,
+//! assets, clears, blob bytes`. Then the records, each of a fixed size and
+//! in that order, then the blob (names, paths, SPIR-V; 4-byte aligned).
+//!
+//! | Record | Words | Content |
+//! |---|---|---|
+//! | pipeline | [`PIPELINE_WORDS`] | kind, name, two shaders, raster state, depth, up to four colour attachments, flags |
+//! | sampler | [`SAMPLER_WORDS`] | filters, address modes, comparison, anisotropy, LOD range, border |
+//! | asset | [`ASSET_WORDS`] | kind, path, flags |
+//! | clear | [`CLEAR_WORDS`] | pass, resource, four values |
+//!
+//! After every bake the host writes the global bindless indices into the
+//! index table the module handed it with `declare` ([`IndexTable`]):
+//! [`RESOURCE_INDEX_WORDS`] per graph resource, one per sampler,
+//! [`ASSET_INDEX_WORDS`] per asset. [`NO_INDEX`] marks an index the
+//! resource does not have (a buffer has no sampled image).
+
+pub const TABLE_MAGIC: u32 = u32::from_le_bytes(*b"AEMT");
+pub const TABLE_VERSION: u32 = 1;
+pub const TABLE_HEADER_WORDS: usize = 7;
+pub const PIPELINE_WORDS: usize = 32;
+pub const SAMPLER_WORDS: usize = 12;
+pub const ASSET_WORDS: usize = 4;
+pub const CLEAR_WORDS: usize = 6;
+pub const MAX_PIPELINES: usize = 1024;
+pub const MAX_SAMPLERS: usize = 32;
+pub const MAX_ASSETS: usize = 1024;
+pub const MAX_CLEARS: usize = 4096;
+pub const MAX_TABLE_BLOB: usize = 32 << 20;
+pub const MAX_COLORS: usize = 4;
+
+/// The index of a resource, sampler or asset that has none of that kind.
+pub const NO_INDEX: u32 = u32::MAX;
+/// Per graph resource: sampled image, storage image, storage buffer,
+/// uniform buffer.
+pub const RESOURCE_INDEX_WORDS: usize = 4;
+/// Per asset: see [`AssetKind`].
+pub const ASSET_INDEX_WORDS: usize = 4;
+
+pub const PIPELINE_GRAPHICS: u32 = 0;
+pub const PIPELINE_COMPUTE: u32 = 1;
+
+/// Pipeline flags.
+pub const PIPELINE_DYNAMIC_FRONT_FACE: u32 = 1 << 0;
+/// A compute pipeline whose subgroups are pinned to 32 lanes (all of them
+/// full); the host refuses it on a device that cannot.
+pub const PIPELINE_SUBGROUP_32: u32 = 1 << 1;
+pub const PIPELINE_DEPTH_CLAMP: u32 = 1 << 2;
+
+/// `VkPrimitiveTopology`, `VkPolygonMode`, `VkCullModeFlags` and
+/// `VkCompareOp` travel as raw Vulkan values.
+pub mod vk {
+    pub const TOPOLOGY_POINT_LIST: u32 = 0;
+    pub const TOPOLOGY_LINE_LIST: u32 = 1;
+    pub const TOPOLOGY_TRIANGLE_LIST: u32 = 3;
+    pub const TOPOLOGY_TRIANGLE_STRIP: u32 = 4;
+    pub const POLYGON_FILL: u32 = 0;
+    pub const POLYGON_LINE: u32 = 1;
+    pub const CULL_NONE: u32 = 0;
+    pub const CULL_FRONT: u32 = 1;
+    pub const CULL_BACK: u32 = 2;
+    pub const COMPARE_NEVER: u32 = 0;
+    pub const COMPARE_LESS: u32 = 1;
+    pub const COMPARE_EQUAL: u32 = 2;
+    pub const COMPARE_LESS_OR_EQUAL: u32 = 3;
+    pub const COMPARE_GREATER: u32 = 4;
+    pub const COMPARE_NOT_EQUAL: u32 = 5;
+    pub const COMPARE_GREATER_OR_EQUAL: u32 = 6;
+    pub const COMPARE_ALWAYS: u32 = 7;
+    pub const FILTER_NEAREST: u32 = 0;
+    pub const FILTER_LINEAR: u32 = 1;
+    pub const MIPMAP_NEAREST: u32 = 0;
+    pub const MIPMAP_LINEAR: u32 = 1;
+    pub const ADDRESS_REPEAT: u32 = 0;
+    pub const ADDRESS_MIRRORED_REPEAT: u32 = 1;
+    pub const ADDRESS_CLAMP_TO_EDGE: u32 = 2;
+    pub const ADDRESS_CLAMP_TO_BORDER: u32 = 3;
+    pub const BORDER_FLOAT_TRANSPARENT_BLACK: u32 = 0;
+    pub const BORDER_FLOAT_OPAQUE_BLACK: u32 = 2;
+    pub const BORDER_FLOAT_OPAQUE_WHITE: u32 = 4;
+}
+
+/// How a colour attachment's output blends with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum Blend {
+    /// Overwrite.
+    #[default]
+    Off = 0,
+    /// `src × a + dst × (1 − a)`.
+    Straight = 1,
+    /// `src + dst × (1 − a)`.
+    Premultiplied = 2,
+    /// Premultiplied over RGB, the attachment's alpha unchanged.
+    PremultipliedRgb = 3,
+    /// `src + dst`.
+    Additive = 4,
+    /// Colour `src + dst`, alpha `max(src, dst)`.
+    AdditiveMaxAlpha = 5,
+    /// `max(src, dst)`.
+    Max = 6,
+}
+
+impl Blend {
+    pub fn from_wire(value: u32) -> Option<Self> {
+        use Blend::*;
+        Some(match value {
+            0 => Off,
+            1 => Straight,
+            2 => Premultiplied,
+            3 => PremultipliedRgb,
+            4 => Additive,
+            5 => AdditiveMaxAlpha,
+            6 => Max,
+            _ => return None,
+        })
+    }
+}
+
+/// One colour attachment of a graphics pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorTarget {
+    /// `VkFormat`.
+    pub format: u32,
+    pub blend: Blend,
+    /// `VkColorComponentFlags` (RGBA = 0xf).
+    pub write_mask: u32,
+}
+
+impl ColorTarget {
+    pub fn new(format: u32, blend: Blend) -> Self {
+        Self {
+            format,
+            blend,
+            write_mask: 0xf,
+        }
+    }
+}
+
+/// Depth test and write of a graphics pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepthTarget {
+    /// `VkFormat`; a combined depth-stencil format also sets the stencil
+    /// attachment's format.
+    pub format: u32,
+    pub test: bool,
+    pub write: bool,
+    pub compare: u32,
+}
+
+/// A pipeline as the module declares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pipeline<'a> {
+    Graphics {
+        name: &'a str,
+        vertex: &'a [u8],
+        /// Empty: no fragment stage (depth only).
+        fragment: &'a [u8],
+        topology: u32,
+        polygon: u32,
+        cull: u32,
+        depth: Option<DepthTarget>,
+        colors: Vec<ColorTarget>,
+        flags: u32,
+    },
+    Compute {
+        name: &'a str,
+        code: &'a [u8],
+        flags: u32,
+    },
+}
+
+impl Pipeline<'_> {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Graphics { name, .. } | Self::Compute { name, .. } => name,
+        }
+    }
+}
+
+/// A sampler as the module declares it (raw Vulkan values).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sampler {
+    pub mag: u32,
+    pub min: u32,
+    pub mipmap: u32,
+    pub address: [u32; 3],
+    /// A comparison sampler's `VkCompareOp`, `None` for a plain one.
+    pub compare: Option<u32>,
+    /// 0 or 1: off.
+    pub anisotropy: f32,
+    pub min_lod: f32,
+    pub max_lod: f32,
+    pub border: u32,
+}
+
+impl Sampler {
+    pub fn linear(address: u32) -> Self {
+        Self {
+            mag: vk::FILTER_LINEAR,
+            min: vk::FILTER_LINEAR,
+            mipmap: vk::MIPMAP_LINEAR,
+            address: [address; 3],
+            compare: None,
+            anisotropy: 0.0,
+            min_lod: 0.0,
+            max_lod: 1000.0,
+            border: vk::BORDER_FLOAT_TRANSPARENT_BLACK,
+        }
+    }
+
+    pub fn nearest(address: u32) -> Self {
+        Self {
+            mag: vk::FILTER_NEAREST,
+            min: vk::FILTER_NEAREST,
+            mipmap: vk::MIPMAP_NEAREST,
+            ..Self::linear(address)
+        }
+    }
+}
+
+/// What a content asset is, and what its [`ASSET_INDEX_WORDS`] indices are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum AssetKind {
+    /// A 2D texture with its mips (KTX2 or PNG): `[sampled, width, height, mips]`.
+    Texture = 0,
+    /// A texture array, one layer per file of a directory, sorted by name:
+    /// `[sampled array, width, height, layers]`.
+    TextureArray = 1,
+}
+
+impl AssetKind {
+    pub fn from_wire(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Texture),
+            1 => Some(Self::TextureArray),
+            _ => None,
+        }
+    }
+}
+
+/// Asset flags.
+pub const ASSET_SRGB: u32 = 1 << 0;
+/// Missing is not an error: the indices stay [`NO_INDEX`].
+pub const ASSET_OPTIONAL: u32 = 1 << 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asset<'a> {
+    pub kind: AssetKind,
+    /// A content path (`textures/scar.ktx2`), resolved by the engine's
+    /// package file system.
+    pub path: &'a str,
+    pub flags: u32,
+}
+
+/// A clear value for one attachment of one pass: four floats for a colour
+/// attachment, depth and stencil (as a float) for a depth attachment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clear {
+    pub pass: u32,
+    pub resource: u32,
+    pub value: [f32; 4],
+}
+
+/// Writes a module table.
+#[derive(Default)]
+pub struct TableBuilder {
+    pipelines: Vec<[u32; PIPELINE_WORDS]>,
+    samplers: Vec<[u32; SAMPLER_WORDS]>,
+    assets: Vec<[u32; ASSET_WORDS]>,
+    clears: Vec<[u32; CLEAR_WORDS]>,
+    blob: Vec<u8>,
+}
+
+impl TableBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn put(&mut self, bytes: &[u8]) -> (u32, u32) {
+        while !self.blob.len().is_multiple_of(4) {
+            self.blob.push(0);
+        }
+        let offset = self.blob.len() as u32;
+        self.blob.extend_from_slice(bytes);
+        (offset, bytes.len() as u32)
+    }
+
+    /// Add a pipeline; returns its index (what `bind` takes).
+    pub fn pipeline(&mut self, p: &Pipeline<'_>) -> u32 {
+        let mut w = [0u32; PIPELINE_WORDS];
+        match p {
+            Pipeline::Graphics {
+                name,
+                vertex,
+                fragment,
+                topology,
+                polygon,
+                cull,
+                depth,
+                colors,
+                flags,
+            } => {
+                assert!(
+                    colors.len() <= MAX_COLORS,
+                    "pipeline {name}: more than {MAX_COLORS} colours"
+                );
+                let (no, nl) = self.put(name.as_bytes());
+                let (vo, vl) = self.put(vertex);
+                let (fo, fl) = self.put(fragment);
+                w[..10].copy_from_slice(&[PIPELINE_GRAPHICS, no, nl, vo, vl, fo, fl, *topology, *polygon, *cull]);
+                if let Some(d) = depth {
+                    w[10..14].copy_from_slice(&[d.format, d.test as u32, d.write as u32, d.compare]);
+                }
+                w[14] = colors.len() as u32;
+                for (i, c) in colors.iter().enumerate() {
+                    w[15 + 3 * i..18 + 3 * i].copy_from_slice(&[c.format, c.blend as u32, c.write_mask]);
+                }
+                w[27] = *flags;
+            }
+            Pipeline::Compute { name, code, flags } => {
+                let (no, nl) = self.put(name.as_bytes());
+                let (co, cl) = self.put(code);
+                w[..5].copy_from_slice(&[PIPELINE_COMPUTE, no, nl, co, cl]);
+                w[27] = *flags;
+            }
+        }
+        self.pipelines.push(w);
+        self.pipelines.len() as u32 - 1
+    }
+
+    /// Add a sampler; returns its index in the index table's sampler part.
+    pub fn sampler(&mut self, s: &Sampler) -> u32 {
+        let w = [
+            s.mag,
+            s.min,
+            s.mipmap,
+            s.address[0],
+            s.address[1],
+            s.address[2],
+            s.compare.is_some() as u32,
+            s.compare.unwrap_or(0),
+            s.anisotropy.to_bits(),
+            s.min_lod.to_bits(),
+            s.max_lod.to_bits(),
+            s.border,
+        ];
+        self.samplers.push(w);
+        self.samplers.len() as u32 - 1
+    }
+
+    pub fn asset(&mut self, a: &Asset<'_>) -> u32 {
+        let (po, pl) = self.put(a.path.as_bytes());
+        self.assets.push([a.kind as u32, po, pl, a.flags]);
+        self.assets.len() as u32 - 1
+    }
+
+    pub fn clear(&mut self, c: &Clear) {
+        let v = c.value.map(f32::to_bits);
+        self.clears.push([c.pass, c.resource, v[0], v[1], v[2], v[3]]);
+    }
+
+    pub fn sampler_count(&self) -> usize {
+        self.samplers.len()
+    }
+
+    pub fn asset_count(&self) -> usize {
+        self.assets.len()
+    }
+
+    pub fn finish(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut put = |w: u32| out.extend_from_slice(&w.to_le_bytes());
+        for w in [
+            TABLE_MAGIC,
+            TABLE_VERSION,
+            self.pipelines.len() as u32,
+            self.samplers.len() as u32,
+            self.assets.len() as u32,
+            self.clears.len() as u32,
+            self.blob.len() as u32,
+        ] {
+            put(w);
+        }
+        for w in self.pipelines.iter().flatten() {
+            put(*w);
+        }
+        for w in self.samplers.iter().flatten() {
+            put(*w);
+        }
+        for w in self.assets.iter().flatten() {
+            put(*w);
+        }
+        for w in self.clears.iter().flatten() {
+            put(*w);
+        }
+        out.extend_from_slice(&self.blob);
+        out
+    }
+}
+
+/// A decoded module table, borrowing the bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table<'a> {
+    pub pipelines: Vec<Pipeline<'a>>,
+    pub samplers: Vec<Sampler>,
+    pub assets: Vec<Asset<'a>>,
+    pub clears: Vec<Clear>,
+}
+
+impl<'a> Table<'a> {
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, String> {
+        let word = |i: usize| -> Result<u32, String> {
+            bytes
+                .get(i * 4..i * 4 + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .ok_or_else(|| format!("module table truncated at word {i}"))
+        };
+        if word(0)? != TABLE_MAGIC {
+            return Err("not a module table (bad magic)".into());
+        }
+        if word(1)? != TABLE_VERSION {
+            return Err(format!(
+                "module table version {} (this host reads {TABLE_VERSION})",
+                word(1)?
+            ));
+        }
+        let [np, ns, na, nc, blob_len] = [2, 3, 4, 5, 6].map(|i| word(i).unwrap_or(u32::MAX) as usize);
+        if np > MAX_PIPELINES || ns > MAX_SAMPLERS || na > MAX_ASSETS || nc > MAX_CLEARS || blob_len > MAX_TABLE_BLOB {
+            return Err(format!(
+                "module table too large: {np} pipelines, {ns} samplers, {na} assets, {nc} clears, {blob_len} blob bytes"
+            ));
+        }
+        let at_samplers = TABLE_HEADER_WORDS + np * PIPELINE_WORDS;
+        let at_assets = at_samplers + ns * SAMPLER_WORDS;
+        let at_clears = at_assets + na * ASSET_WORDS;
+        let blob_start = (at_clears + nc * CLEAR_WORDS) * 4;
+        if bytes.len() != blob_start + blob_len {
+            return Err(format!(
+                "module table is {} bytes; its header says {}",
+                bytes.len(),
+                blob_start + blob_len
+            ));
+        }
+        let blob = &bytes[blob_start..];
+        let slice = |offset: u32, len: u32, what: &str| -> Result<&'a [u8], String> {
+            blob.get(offset as usize..offset as usize + len as usize)
+                .ok_or_else(|| format!("{what} out of bounds"))
+        };
+        let text = |offset: u32, len: u32, what: &str| -> Result<&'a str, String> {
+            core::str::from_utf8(slice(offset, len, what)?).map_err(|_| format!("{what} is not UTF-8"))
+        };
+        let mut pipelines = Vec::with_capacity(np);
+        for i in 0..np {
+            let w = |k: usize| word(TABLE_HEADER_WORDS + i * PIPELINE_WORDS + k);
+            let name = text(w(1)?, w(2)?, &format!("pipeline {i}: name"))?;
+            let what = |s: &str| format!("pipeline {name}: {s}");
+            pipelines.push(match w(0)? {
+                PIPELINE_GRAPHICS => {
+                    let count = w(14)? as usize;
+                    if count > MAX_COLORS {
+                        return Err(what("more than four colour attachments"));
+                    }
+                    let mut colors = Vec::with_capacity(count);
+                    for c in 0..count {
+                        colors.push(ColorTarget {
+                            format: w(15 + 3 * c)?,
+                            blend: Blend::from_wire(w(16 + 3 * c)?).ok_or_else(|| what("unknown blend"))?,
+                            write_mask: w(17 + 3 * c)?,
+                        });
+                    }
+                    let depth = (w(10)? != 0).then_some(DepthTarget {
+                        format: w(10)?,
+                        test: w(11)? != 0,
+                        write: w(12)? != 0,
+                        compare: w(13)?,
+                    });
+                    Pipeline::Graphics {
+                        name,
+                        vertex: slice(w(3)?, w(4)?, &what("vertex shader"))?,
+                        fragment: slice(w(5)?, w(6)?, &what("fragment shader"))?,
+                        topology: w(7)?,
+                        polygon: w(8)?,
+                        cull: w(9)?,
+                        depth,
+                        colors,
+                        flags: w(27)?,
+                    }
+                }
+                PIPELINE_COMPUTE => Pipeline::Compute {
+                    name,
+                    code: slice(w(3)?, w(4)?, &what("compute shader"))?,
+                    flags: w(27)?,
+                },
+                kind => return Err(what(&format!("unknown kind {kind}"))),
+            });
+        }
+        let mut samplers = Vec::with_capacity(ns);
+        for i in 0..ns {
+            let w = |k: usize| word(at_samplers + i * SAMPLER_WORDS + k);
+            samplers.push(Sampler {
+                mag: w(0)?,
+                min: w(1)?,
+                mipmap: w(2)?,
+                address: [w(3)?, w(4)?, w(5)?],
+                compare: (w(6)? != 0).then_some(w(7)?),
+                anisotropy: f32::from_bits(w(8)?),
+                min_lod: f32::from_bits(w(9)?),
+                max_lod: f32::from_bits(w(10)?),
+                border: w(11)?,
+            });
+        }
+        let mut assets = Vec::with_capacity(na);
+        for i in 0..na {
+            let w = |k: usize| word(at_assets + i * ASSET_WORDS + k);
+            assets.push(Asset {
+                kind: AssetKind::from_wire(w(0)?).ok_or_else(|| format!("asset {i}: unknown kind"))?,
+                path: text(w(1)?, w(2)?, &format!("asset {i}: path"))?,
+                flags: w(3)?,
+            });
+        }
+        let mut clears = Vec::with_capacity(nc);
+        for i in 0..nc {
+            let w = |k: usize| word(at_clears + i * CLEAR_WORDS + k);
+            clears.push(Clear {
+                pass: w(0)?,
+                resource: w(1)?,
+                value: [w(2)?, w(3)?, w(4)?, w(5)?].map(f32::from_bits),
+            });
+        }
+        Ok(Self {
+            pipelines,
+            samplers,
+            assets,
+            clears,
+        })
+    }
+}
+
+/// The index table's layout for a declaration: where each part starts, in
+/// words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexTable {
+    pub resources: usize,
+    pub samplers: usize,
+    pub assets: usize,
+}
+
+impl IndexTable {
+    pub fn words(&self) -> usize {
+        self.resources * RESOURCE_INDEX_WORDS + self.samplers + self.assets * ASSET_INDEX_WORDS
+    }
+
+    pub fn resource(&self, index: usize) -> usize {
+        index * RESOURCE_INDEX_WORDS
+    }
+
+    pub fn sampler(&self, index: usize) -> usize {
+        self.resources * RESOURCE_INDEX_WORDS + index
+    }
+
+    pub fn asset(&self, index: usize) -> usize {
+        self.resources * RESOURCE_INDEX_WORDS + self.samplers + index * ASSET_INDEX_WORDS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> TableBuilder {
+        let mut t = TableBuilder::new();
+        let spirv = [0x0723_0203u32.to_le_bytes(), [1, 2, 3, 4]].concat();
+        t.pipeline(&Pipeline::Graphics {
+            name: "terrain",
+            vertex: &spirv,
+            fragment: &spirv[..4],
+            topology: vk::TOPOLOGY_TRIANGLE_LIST,
+            polygon: vk::POLYGON_LINE,
+            cull: vk::CULL_NONE,
+            depth: Some(DepthTarget {
+                format: 126,
+                test: true,
+                write: true,
+                compare: vk::COMPARE_GREATER,
+            }),
+            colors: vec![ColorTarget::new(97, Blend::Off), ColorTarget::new(122, Blend::Additive)],
+            flags: PIPELINE_DYNAMIC_FRONT_FACE,
+        });
+        t.pipeline(&Pipeline::Compute {
+            name: "lod",
+            code: &spirv,
+            flags: PIPELINE_SUBGROUP_32,
+        });
+        t.sampler(&Sampler {
+            compare: Some(vk::COMPARE_GREATER),
+            ..Sampler::linear(vk::ADDRESS_CLAMP_TO_EDGE)
+        });
+        t.asset(&Asset {
+            kind: AssetKind::TextureArray,
+            path: "textures/scars",
+            flags: ASSET_OPTIONAL,
+        });
+        t.clear(&Clear {
+            pass: 3,
+            resource: 1,
+            value: [0.5, 0.0, 0.0, 1.0],
+        });
+        t
+    }
+
+    #[test]
+    fn module_tables_round_trip_and_reject_damage() {
+        let bytes = table().finish();
+        let t = Table::decode(&bytes).unwrap();
+        assert_eq!(t.pipelines.len(), 2);
+        assert_eq!(t.pipelines[0].name(), "terrain");
+        let Pipeline::Graphics {
+            colors, depth, polygon, ..
+        } = &t.pipelines[0]
+        else {
+            panic!("graphics")
+        };
+        assert_eq!(colors[1], ColorTarget::new(122, Blend::Additive));
+        assert_eq!(depth.unwrap().compare, vk::COMPARE_GREATER);
+        assert_eq!(*polygon, vk::POLYGON_LINE);
+        assert_eq!(t.samplers[0].compare, Some(vk::COMPARE_GREATER));
+        assert_eq!(t.assets[0].path, "textures/scars");
+        assert_eq!(t.clears[0].value, [0.5, 0.0, 0.0, 1.0]);
+        for n in 0..bytes.len() {
+            assert!(Table::decode(&bytes[..n]).is_err(), "truncated to {n}");
+        }
+        let mut bad = bytes.clone();
+        bad[0] ^= 1;
+        assert!(Table::decode(&bad).is_err());
+        let mut bad = bytes.clone();
+        bad[TABLE_HEADER_WORDS * 4 + 16 * 4] = 9; // pipeline 0's first blend
+        assert!(Table::decode(&bad).unwrap_err().contains("unknown blend"));
+        let mut bad = bytes;
+        bad[TABLE_HEADER_WORDS * 4 + 4] = 200; // pipeline 0's name offset
+        assert!(Table::decode(&bad).unwrap_err().contains("out of bounds"));
+    }
+
+    #[test]
+    fn the_index_table_puts_samplers_after_resources_and_assets_last() {
+        let t = IndexTable {
+            resources: 3,
+            samplers: 2,
+            assets: 2,
+        };
+        assert_eq!((t.resource(2), t.sampler(1), t.asset(1), t.words()), (8, 13, 18, 22));
+    }
+}
