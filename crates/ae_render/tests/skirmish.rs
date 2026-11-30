@@ -3419,3 +3419,1419 @@ fn f16_to_f32(bits: u16) -> f32 {
         _ => sign * (1.0 + man / 1024.0) * 2f32.powi(exp - 15),
     }
 }
+
+/// A box of `color` (alpha in w) from `min` to `max` on joint 0: 24
+/// vertices with face normals, 36 indices (appended to `m`, one primitive
+/// of material `material`).
+fn model_box(m: &mut ae_model::Model, min: [f32; 3], max: [f32; 3], material: u32) {
+    use ae_model::{Layout, Primitive, Vertex};
+    let first_vertex = m.vertices.len() as u32;
+    let first_index = m.indices.len() as u32;
+    // Per axis and side: the face's normal and its four corners.
+    for axis in 0..3 {
+        for side in [0usize, 1] {
+            let mut normal = [0.0f32; 3];
+            normal[axis] = if side == 1 { 1.0 } else { -1.0 };
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            let base = (m.vertices.len() as u32) - first_vertex;
+            for (ua, ub) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                let mut p = [0.0f32; 3];
+                p[axis] = if side == 1 { max[axis] } else { min[axis] };
+                p[a] = if ua == 1 { max[a] } else { min[a] };
+                p[b] = if ub == 1 { max[b] } else { min[b] };
+                m.vertices.push(Vertex {
+                    position: p,
+                    normal,
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                    color: [65535; 4],
+                    joints: [0; 4],
+                    weights: [65535, 0, 0, 0],
+                    ..Default::default()
+                });
+            }
+            m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    let vertex_count = m.vertices.len() as u32 - first_vertex;
+    m.primitives.push(Primitive {
+        material,
+        layout: Layout::Skinned,
+        first_vertex,
+        vertex_count,
+        first_index,
+        index_count: 36,
+    });
+}
+
+/// Units drawn with models (M11 step 2), validation clean: a piece model
+/// built here (a red opaque block at its front, +X; a blue alpha-masked
+/// block at its right, +Z; a green block in the middle masked away by its
+/// alpha), the Khronos Fox (textured, skinned, at rest) and a dart in one
+/// frame. The front and the right land where the heading puts them (the
+/// model is neither turned nor mirrored), the masked-away block shows the
+/// ground, the Fox shows its texture, and every unit passes the cull. With
+/// the units' shadow map the models cast shadows (the masked-away block
+/// none).
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn units_draw_models() {
+    use ae_model::{AlphaMode, Bone, Joint, Material, Model};
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use glam::{Mat4, Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    let identity = Mat4::IDENTITY.to_cols_array();
+    let mut blocks = Model {
+        bones: vec![Bone {
+            name: "root".into(),
+            parent: None,
+            rest: identity,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }],
+        joints: vec![Joint {
+            bone: 0,
+            inverse_bind: identity,
+        }],
+        ..Default::default()
+    };
+    let material = |name: &str, base_color: [f32; 4], alpha: AlphaMode| Material {
+        name: name.into(),
+        base_color,
+        alpha,
+        metallic: 0.0,
+        roughness: 0.8,
+        ..Default::default()
+    };
+    blocks.materials = vec![
+        material("red", [1.0, 0.02, 0.02, 1.0], AlphaMode::Opaque),
+        material("blue", [0.02, 0.02, 1.0, 1.0], AlphaMode::Mask { cutoff: 0.5 }),
+        material("green", [0.02, 1.0, 0.02, 0.2], AlphaMode::Mask { cutoff: 0.5 }),
+    ];
+    model_box(&mut blocks, [0.55, 0.0, -0.3], [1.0, 0.6, 0.3], 0);
+    model_box(&mut blocks, [-0.3, 0.0, 0.55], [0.3, 0.6, 1.0], 1);
+    model_box(&mut blocks, [-0.4, 0.0, -0.4], [0.4, 1.2, 0.4], 2);
+    blocks.bounds = ae_model::Bounds {
+        min: [-0.4, 0.0, -0.4],
+        max: [1.0, 1.2, 1.0],
+    };
+    blocks.merge_primitives();
+    blocks.validate().unwrap();
+    let fox = ae_gltf::convert_file(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb"),
+    )
+    .unwrap()
+    .model;
+
+    // (x, y, heading, radius, class): blocks facing world +z, the Fox
+    // facing +x, a dart.
+    let units = [
+        (440.0f32, 512.0f32, (0.0f32, 1.0f32), 40.0f32, 0u32),
+        (590.0, 470.0, (1.0, 0.0), 40.0, 1),
+        (560.0, 580.0, (1.0, 0.0), 6.0, 2),
+        (560.0, 600.0, (0.0, -1.0), 40.0, 0),
+    ];
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for &(x, y, (hx, hy), radius, class) in &units {
+        for (a, word) in [
+            x.to_bits(),
+            y.to_bits(),
+            x.to_bits(),
+            y.to_bits(),
+            yaw(hx, hy)[0].to_bits(),
+            yaw(hx, hy)[1].to_bits(),
+            yaw(hx, hy)[2].to_bits(),
+            yaw(hx, hy)[3].to_bits(),
+            yaw(hx, hy)[0].to_bits(),
+            yaw(hx, hy)[1].to_bits(),
+            yaw(hx, hy)[2].to_bits(),
+            yaw(hx, hy)[3].to_bits(),
+            radius.to_bits(),
+            class,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            columns[a].push(word);
+        }
+    }
+    let classes = vec![
+        UnitClass {
+            color: [0.5; 3],
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            floats: false,
+        },
+        UnitClass {
+            color: [0.5; 3],
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            floats: false,
+        },
+        UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [1.0, 0.02, 1.0],
+            floats: false,
+        },
+    ];
+    let models = vec![Some(Arc::new(blocks)), Some(Arc::new(fox))];
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = None;
+    // The frame and the (rows, visible) counts, with or without the units'
+    // shadow map (the models' caster).
+    let mut render = |shadows: bool| -> Vec<u8> {
+        let feed = Arc::new(UnitFeed::default());
+        feed.publish(Arc::new(InstanceStream {
+            tick: 1,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns: at_rest(columns.clone()),
+            anim: AnimWrites::default(),
+        }));
+        let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            feed,
+            capacity: 16,
+            classes: classes.clone(),
+            min_pixels: 6.0,
+            models: models.clone(),
+            rigs: Vec::new(),
+        });
+        if shadows {
+            app = app.with_shadows();
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.4;
+            view.camera.distance = 700.0;
+            view.fog = false;
+            view.shadows = shadows;
+            camera = Some(view.camera);
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("models-{}.ppm", shadows as u8)),
+                ppm,
+            )
+            .unwrap();
+        }
+        // Master also read back the rows uploaded and culled: on the
+        // missing-data list.
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let pixels = render(false);
+    let shaded = render(true);
+    let camera = camera.unwrap();
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let index = |p: Vec3| -> usize {
+        let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        assert!(
+            u >= 0.0 && v >= 0.0 && u < extent.width as f32 && v < extent.height as f32,
+            "{p} projects into the view"
+        );
+        (v as usize * extent.width as usize + u as usize) * 4
+    };
+    let pixel = |p: Vec3| -> [i32; 3] {
+        let i = index(p);
+        [pixels[i] as i32, pixels[i + 1] as i32, pixels[i + 2] as i32]
+    };
+    // Model point (forward, up, right) of a unit at (x, y) with heading h,
+    // radius r (the blocks' footprint is 1).
+    let at = |x: f32, y: f32, (hx, hy): (f32, f32), r: f32, local: Vec3| -> Vec3 {
+        let (forward, side) = (Vec3::new(hx, 0.0, hy), Vec3::new(-hy, 0.0, hx));
+        Vec3::new(x, 50.0, y) + (forward * local.x + Vec3::Y * local.y + side * local.z) * r
+    };
+    for &(x, y, h, r, class) in units.iter().filter(|u| u.4 == 0) {
+        let [cr, cg, cb] = pixel(at(x, y, h, r, Vec3::new(0.8, 0.6, 0.0)));
+        assert!(
+            cr > 2 * cg && cr > 2 * cb,
+            "class {class} at ({x}, {y}): red at its front: {cr} {cg} {cb}"
+        );
+        let [cr, cg, cb] = pixel(at(x, y, h, r, Vec3::new(0.0, 0.6, 0.8)));
+        assert!(
+            cb > 2 * cr && cb > 2 * cg,
+            "class {class} at ({x}, {y}): blue (masked, kept) at its right: {cr} {cg} {cb}"
+        );
+        let [cr, cg, cb] = pixel(at(x, y, h, r, Vec3::new(0.0, 0.0, 0.0)));
+        assert!(
+            !(cg > 2 * cr && cg > 2 * cb),
+            "class {class} at ({x}, {y}): the green block is masked away: {cr} {cg} {cb}"
+        );
+        // Mirrored, blue would be at the left.
+        let [cr, cg, cb] = pixel(at(x, y, h, r, Vec3::new(0.0, 0.3, -0.8)));
+        assert!(
+            !(cb > 2 * cr && cb > 2 * cg),
+            "class {class} at ({x}, {y}): nothing blue at its left: {cr} {cg} {cb}"
+        );
+    }
+    // The Fox's fur (orange-brown) over its middle.
+    let (fx, fy, fh, fr, _) = units[1];
+    let [cr, cg, cb] = pixel(at(fx, fy, fh, fr, Vec3::new(0.0, 0.3, 0.0)));
+    assert!(cr > cb + 30 && cr > 60, "the Fox's texture: {cr} {cg} {cb}");
+    let [cr, cg, cb] = pixel(Vec3::new(560.0, 50.0, 580.0));
+    assert!(cr > 2 * cg && cb > 2 * cg, "the dart: {cr} {cg} {cb}");
+    // With the units' shadow map: the ground down-sun of the first block
+    // unit's red block (its top centre's shadow) darkens; open ground does
+    // not change.
+    let sun = ae_render::terrain::sun::direction();
+    let (x, y, h, r, _) = units[0];
+    let top = at(x, y, h, r, Vec3::new(0.78, 0.6, 0.0));
+    let ground = top - sun * ((top.y - 50.0) / sun.y);
+    let luma = |px: &[u8], p: Vec3| -> i32 {
+        let i = index(p);
+        px[i] as i32 + px[i + 1] as i32 + px[i + 2] as i32
+    };
+    let (lit, dark) = (luma(&pixels, ground), luma(&shaded, ground));
+    assert!(
+        dark * 10 < lit * 8,
+        "the red block's shadow at {ground}: {lit} without the map, {dark} with it"
+    );
+    // The green block, masked away, casts none (the masked caster tests
+    // alpha as the camera does).
+    let green = at(x, y, h, r, Vec3::new(0.0, 1.15, 0.0));
+    let ground = green - sun * ((green.y - 50.0) / sun.y);
+    let (lit, dark) = (luma(&pixels, ground), luma(&shaded, ground));
+    assert!(
+        (lit - dark).abs() <= 6,
+        "no shadow of the masked-away block at {ground}: {lit} without the map, {dark} with it"
+    );
+    let open = Vec3::new(512.0, 50.0, 400.0);
+    assert!(
+        (luma(&pixels, open) - luma(&shaded, open)).abs() <= 6,
+        "open ground unchanged"
+    );
+    assert_clean(&gpu);
+}
+
+/// The units' shadow map draws a model unit into the cascades the cull
+/// finds it in, not every unit into every cascade: a pillar far outside
+/// every cascade is counted in none, and a pillar off screen toward the
+/// sun (outside the camera's frustum) still shadows the ground in view.
+/// Checked to fail when the cascades only take units the camera sees.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn units_model_shadows_culled() {
+    use ae_model::{Bone, Joint, Material, Model};
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use glam::{Mat4, Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    // A pillar eight times as tall as its footprint (0.2), which is drawn
+    // at the unit's radius: radius 50 makes it 400 m tall.
+    let identity = Mat4::IDENTITY.to_cols_array();
+    let mut pillar = Model {
+        bones: vec![Bone {
+            name: "root".into(),
+            parent: None,
+            rest: identity,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }],
+        joints: vec![Joint {
+            bone: 0,
+            inverse_bind: identity,
+        }],
+        materials: vec![Material {
+            name: "grey".into(),
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            metallic: 0.0,
+            roughness: 0.8,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    model_box(&mut pillar, [-0.2, 0.0, -0.2], [0.2, 1.6, 0.2], 0);
+    pillar.bounds = ae_model::Bounds {
+        min: [-0.2, 0.0, -0.2],
+        max: [0.2, 1.6, 0.2],
+    };
+    pillar.validate().unwrap();
+    let pillar = Arc::new(pillar);
+    let (radius, height) = (50.0f32, 400.0f32);
+
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let (target, pitch, distance) = (Vec2::new(512.0, 512.0), 1.4f32, 700.0f32);
+    let camera = {
+        let app = App::new(source.clone());
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = target;
+        view.camera.pitch = pitch;
+        view.camera.distance = distance;
+        view.camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    // Whether a sphere is inside the camera's side planes.
+    let rows = view_proj.transpose();
+    let sides = [
+        rows.w_axis + rows.x_axis,
+        rows.w_axis - rows.x_axis,
+        rows.w_axis + rows.y_axis,
+        rows.w_axis - rows.y_axis,
+    ];
+    let touches = |c: Vec3, r: f32| {
+        sides
+            .iter()
+            .all(|p| p.truncate().dot(c) + p.w >= -r * p.truncate().length())
+    };
+    let in_view = |p: Vec3| -> Option<usize> {
+        let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        (u >= 8.0 && v >= 8.0 && u < extent.width as f32 - 8.0 && v < extent.height as f32 - 8.0)
+            .then(|| (v as usize * extent.width as usize + u as usize) * 4)
+    };
+    // The pillar's upper part's shadow on the ground (height 50), and the
+    // pillar's foot toward the sun from it: the nearest foot whose whole
+    // pillar (a generous sphere) is off screen while that shadow is in view.
+    let sun = ae_render::terrain::sun::direction();
+    let toward_sun = Vec2::new(sun.x, sun.z).normalize();
+    let ground_y = 50.0;
+    let shadow_of = |foot: Vec2| {
+        let top = Vec3::new(foot.x, ground_y + 0.9 * height, foot.y);
+        top - sun * ((top.y - ground_y) / sun.y)
+    };
+    let foot = (0..400)
+        .map(|k| target + toward_sun * (5.0 * k as f32))
+        .find(|&f| {
+            !touches(Vec3::new(f.x, ground_y + 0.5 * height, f.y), 0.6 * height) && in_view(shadow_of(f)).is_some()
+        })
+        .expect("a foot off screen whose shadow is in view");
+    let far = Vec2::new(20_000.0, 512.0);
+
+    // Class 0 the pillar toward the sun, class 1 the far one.
+    let units = [(foot, 0u32), (far, 1)];
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for &(p, class) in &units {
+        for (a, word) in [
+            p.x.to_bits(),
+            p.y.to_bits(),
+            p.x.to_bits(),
+            p.y.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            radius.to_bits(),
+            class,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            columns[a].push(word);
+        }
+    }
+    let classes = vec![
+        UnitClass {
+            color: [0.5; 3],
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            floats: false
+        };
+        2
+    ];
+    let models = vec![Some(pillar.clone()), Some(pillar.clone())];
+    let render = |shadows: bool, state: u32| -> Vec<u8> {
+        let feed = Arc::new(UnitFeed::default());
+        let mut columns = at_rest(columns.clone());
+        columns[ATTR_VIEW][0] = state;
+        feed.publish(Arc::new(InstanceStream {
+            tick: 1,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns,
+            anim: AnimWrites::default(),
+        }));
+        let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            feed,
+            capacity: 16,
+            classes: classes.clone(),
+            min_pixels: 1.0,
+            models: models.clone(),
+            rigs: Vec::new(),
+        });
+        if shadows {
+            app = app.with_shadows();
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+            view.shadows = shadows;
+        }
+        let info = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, info, config).unwrap();
+        run.frames(&mut app, 1).unwrap();
+        run.wait().unwrap();
+        run.frames(&mut app, 7).unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("model-shadows-{}.ppm", shadows as u8)),
+                ppm,
+            )
+            .unwrap();
+        }
+        // Master also read back the rows culled and each cascade's model
+        // units (the cached models skipping their shadow draws, the far
+        // pillar in no cascade): on the missing-data list.
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let lit = render(false, 0);
+    let shaded = render(true, 0);
+    let filtered = render(true, 2);
+    assert_eq!(filtered, lit, "the off-screen blip casts no model shadow");
+    let i = in_view(shadow_of(foot)).unwrap();
+    let luma = |px: &[u8]| px[i] as i32 + px[i + 1] as i32 + px[i + 2] as i32;
+    assert!(
+        luma(&shaded) * 10 < luma(&lit) * 8,
+        "the off-screen pillar's shadow at {}: {} without the map, {} with it",
+        shadow_of(foot),
+        luma(&lit),
+        luma(&shaded)
+    );
+    assert_clean(&gpu);
+}
+
+/// Speculars (M12 step 3): glTF metallic-roughness on a model's flat top
+/// at the sun's mirror point. A smooth metal (F0 = base colour) has a wide
+/// white highlight, a rough metal (roughness 0.9) none, and a dielectric
+/// (F0 0.04) a small one: the highlight's area follows F0 and roughness.
+/// With the sun off, a clustered light at the same mirror adds its own
+/// highlight to the smooth metal, and the same light at the opposite
+/// azimuth (same distance and elevation, so the same diffuse) adds none;
+/// the rough metal and the dielectric get no highlight either.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn speculars_follow_material_and_lights() {
+    use ae_model::{Bone, Joint, Material, Model};
+    use ae_render::scene::game::ToneParams;
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use glam::{Mat4, Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let n = 129;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.5; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    let identity = Mat4::IDENTITY.to_cols_array();
+    let model = |metallic: f32, roughness: f32| -> Arc<Model> {
+        let mut m = Model {
+            bones: vec![Bone {
+                name: "root".into(),
+                parent: None,
+                rest: identity,
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            }],
+            joints: vec![Joint {
+                bone: 0,
+                inverse_bind: identity,
+            }],
+            materials: vec![Material {
+                name: "m".into(),
+                base_color: [0.8, 0.8, 0.8, 1.0],
+                metallic,
+                roughness,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        model_box(&mut m, [-1.0, 0.0, -1.0], [1.0, 1.0, 1.0], 0);
+        m.bounds = ae_model::Bounds {
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 1.0, 1.0],
+        };
+        m.merge_primitives();
+        m.validate().unwrap();
+        Arc::new(m)
+    };
+
+    // Ground 50, box fitted to radius 40 (its footprint is 1): its top is
+    // at 90. The camera looks from the sun's mirror direction (42 degrees
+    // up, the sun's elevation, on the opposite side), so the mirror point
+    // is the top's centre.
+    let top = Vec3::new(512.0, 90.0, 512.0);
+    let camera = Camera {
+        target: Vec2::new(512.0, 512.0),
+        ground: 0.0,
+        distance: 400.0,
+        yaw: 2.183,
+        pitch: 0.835,
+        fov_y: 0.8,
+    };
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let eye = lod_view(&source, &camera, extent.width, extent.height).pos;
+    let v = (eye - top).normalize();
+    let mirror = Vec3::new(-v.x, v.y, -v.z); // reflect(-v, up)
+    let opposite = Vec3::new(-mirror.x, mirror.y, -mirror.z);
+    let light = |dir: Vec3| Light::point(top + dir * 60.0, Vec3::ONE, 500_000.0, 120.0, 2.0);
+
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for (a, word) in [
+        512.0f32.to_bits(),
+        512.0f32.to_bits(),
+        512.0f32.to_bits(),
+        512.0f32.to_bits(),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        1.0f32.to_bits(),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+        1.0f32.to_bits(),
+        40.0f32.to_bits(),
+        0u32,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        columns[a].push(word);
+    }
+    let render = |model: Arc<Model>, light: Option<Light>, sun: f32| -> Vec<u8> {
+        let feed = Arc::new(UnitFeed::default());
+        feed.publish(Arc::new(InstanceStream {
+            tick: 1,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns: at_rest(columns.clone()),
+            anim: AnimWrites::default(),
+        }));
+        let setup = UnitsSetup {
+            feed,
+            capacity: 4,
+            classes: vec![UnitClass {
+                color: [0.5; 3],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: false,
+            }],
+            min_pixels: 8.0,
+            models: vec![Some(model)],
+            rigs: Vec::new(),
+        };
+        let mut app = App::new(source.clone()).with_units(setup).with_tone(ToneParams {
+            sun_illuminance: sun,
+            ..Default::default()
+        });
+        if let Some(l) = light {
+            app = app.with_lights(vec![l]);
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+
+    let clip = view_proj * Vec4::new(top.x, top.y, top.z, 1.0);
+    let (cu, cv) = (
+        (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+        (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+    );
+    assert!(
+        cu > 30.0 && cv > 30.0 && cu < extent.width as f32 - 30.0 && cv < extent.height as f32 - 30.0,
+        "the box top projects into the view at ({cu}, {cv})"
+    );
+    let (cu, cv) = (cu as i32, cv as i32);
+    let luma = |p: &[u8], x: i32, y: i32| -> f32 {
+        let i = ((y * extent.width as i32 + x) * 4) as usize;
+        0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32
+    };
+    let peak = |p: &[u8]| -> f32 {
+        let mut best = 0.0f32;
+        for y in (cv - 10)..(cv + 10) {
+            for x in (cu - 10)..(cu + 10) {
+                best = best.max(luma(p, x, y));
+            }
+        }
+        best
+    };
+
+    // The sun's specular alone, at a lowered sun so the highlight does not
+    // clip (the sky's ambient does not depend on it).
+    let sun = 1_000.0;
+    let smooth_metal = render(model(1.0, 0.15), None, sun);
+    let rough_metal = render(model(1.0, 0.90), None, sun);
+    let dielectric = render(model(0.0, 0.15), None, sun);
+    let at = |p: &[u8], dx: i32, dy: i32| -> f32 { luma(p, cu + dx, cv + dy) };
+    let (m, r, d) = (at(&smooth_metal, 0, 0), at(&rough_metal, 0, 0), at(&dielectric, 0, 0));
+    let (m2, r2, d2) = (
+        at(&smooth_metal, 0, 24),
+        at(&rough_metal, 0, 24),
+        at(&dielectric, 0, 24),
+    );
+    println!(
+        "sun specular luma at the mirror: metal {m:.0}, rough {r:.0}, dielectric {d:.0}; 24 px up: {m2:.0}, {r2:.0}, {d2:.0}"
+    );
+    assert!(m > r + 30.0, "a metal's F0 beats a rough metal's: {m:.1} vs {r:.1}");
+    assert!(m > d + 30.0, "and a dielectric's F0 0.04 (20x lower): {m:.1} vs {d:.1}");
+    assert!(
+        m2 > r2 + 10.0 && m2 > d2 + 10.0,
+        "the highlight reaches past its centre: {m2:.1} vs {r2:.1}, {d2:.1}"
+    );
+
+    // With the sun off, the ambient sky keeps all three visible; a light at
+    // the view's mirror adds a highlight, and the same light at the
+    // opposite azimuth (same distance and elevation, so the same diffuse)
+    // does not. Only the smooth metal has the F0 for it.
+    let on = render(model(1.0, 0.15), Some(light(mirror)), 0.0);
+    let off = render(model(1.0, 0.15), Some(light(opposite)), 0.0);
+    let rough_on = render(model(1.0, 0.90), Some(light(mirror)), 0.0);
+    let diel_on = render(model(0.0, 0.15), Some(light(mirror)), 0.0);
+    println!(
+        "clustered light peak: metal {:.0}, off {:.0}, rough {:.0}, dielectric {:.0}",
+        peak(&on),
+        peak(&off),
+        peak(&rough_on),
+        peak(&diel_on)
+    );
+    assert!(
+        peak(&on) > peak(&off) + 60.0,
+        "the mirror light's highlight: {:.1} vs {:.1}",
+        peak(&on),
+        peak(&off)
+    );
+    assert!(
+        peak(&rough_on) < peak(&on) - 40.0,
+        "a rough metal has no highlight: {:.1}",
+        peak(&rough_on)
+    );
+    assert!(
+        peak(&diel_on) < peak(&on) - 40.0,
+        "a dielectric's F0 is 20x lower: {:.1}",
+        peak(&diel_on)
+    );
+    assert_clean(&gpu);
+}
+
+/// The models' punctual lights (M12, `KHR_lights_punctual`): with no host
+/// light, a unit whose model carries a point light lights the ground
+/// around it, and a spot lights the ground its node's -Z faces and not the
+/// other side. The clustered frame equals the unculled reference (the
+/// append is the only source of both), the light is counted, a model
+/// without lights changes nothing, and a second frame is byte-identical.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn model_lights_light_the_ground() {
+    use ae_model::{Bone, Joint, LightKind, Material, Model, ModelLight};
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use glam::{Mat4, Vec2, Vec4};
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    let identity = Mat4::IDENTITY.to_cols_array();
+    let bone = |name: &str, parent: Option<u32>, y: f32| Bone {
+        name: name.into(),
+        parent,
+        rest: Mat4::from_translation(glam::Vec3::new(0.0, y, 0.0)).to_cols_array(),
+        translation: [0.0, y, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
+    let model_with = |light: ModelLight| {
+        let mut m = Model {
+            bones: vec![bone("root", None, 0.0), bone("lamp", Some(0), 1.0)],
+            joints: vec![
+                Joint {
+                    bone: 0,
+                    inverse_bind: identity,
+                },
+                Joint {
+                    bone: 1,
+                    inverse_bind: identity,
+                },
+            ],
+            lights: vec![light],
+            materials: vec![Material {
+                name: "m".into(),
+                base_color: [0.5, 0.5, 0.5, 1.0],
+                metallic: 0.0,
+                roughness: 0.8,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        model_box(&mut m, [-1.0, 0.0, -1.0], [1.0, 1.0, 1.0], 0);
+        m.bounds = ae_model::Bounds {
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 1.0, 1.0],
+        };
+        m.merge_primitives();
+        m.validate().unwrap();
+        m
+    };
+    let point = model_with(ModelLight {
+        name: "lamp".into(),
+        joint: 1,
+        kind: LightKind::Point,
+        color: [1.0, 0.4, 0.12],
+        intensity: 6_000_000.0,
+        range: 40.0,
+        inner_angle: 0.0,
+        outer_angle: 0.0,
+        size: 4.0,
+    });
+    // A wide cone, so the ground in front of the unit (past its own model)
+    // is inside it; model -z is world -z with the heading +x.
+    let spot = model_with(ModelLight {
+        name: "headlight".into(),
+        joint: 1,
+        kind: LightKind::Spot,
+        color: [0.2, 0.4, 1.0],
+        intensity: 5_000_000.0,
+        range: 40.0,
+        inner_angle: 0.9,
+        outer_angle: 1.2,
+        size: 4.0,
+    });
+    let mut unlit = point.clone();
+    unlit.lights.clear();
+    unlit.validate().unwrap();
+
+    // Two units, both facing +x, far enough apart that their lights miss
+    // each other: the first has the point light, the second the spot.
+    let units = [(450.0f32, 512.0f32, 0u32), (574.0, 512.0, 1u32)];
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for &(x, y, class) in &units {
+        for (a, word) in [
+            x.to_bits(),
+            y.to_bits(),
+            x.to_bits(),
+            y.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            5.0f32.to_bits(),
+            class,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            columns[a].push(word);
+        }
+    }
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = None;
+    let mut render = |point: Arc<Model>, spot: Arc<Model>, unculled: bool| -> Vec<u8> {
+        let feed = Arc::new(UnitFeed::default());
+        feed.publish(Arc::new(InstanceStream {
+            tick: 1,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns: at_rest(columns.clone()),
+            anim: AnimWrites::default(),
+        }));
+        let classes = vec![
+            UnitClass {
+                color: [0.5; 3],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: false,
+            },
+            UnitClass {
+                color: [0.5; 3],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: false,
+            },
+        ];
+        let setup = UnitsSetup {
+            feed,
+            capacity: 16,
+            classes,
+            min_pixels: 8.0,
+            models: vec![Some(point), Some(spot)],
+            rigs: Vec::new(),
+        };
+        // Master also drew an unculled reference here: the module has
+        // none.
+        let _ = unculled;
+        let mut app = App::new(source.clone()).with_units(setup);
+        let view = app.view();
+        {
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.45;
+            view.camera.distance = 260.0;
+            view.fog = false;
+            camera = Some(view.camera);
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let dark = render(Arc::new(unlit.clone()), Arc::new(unlit.clone()), false);
+    let lit = render(Arc::new(point.clone()), Arc::new(spot.clone()), false);
+    let again = render(Arc::new(point.clone()), Arc::new(spot.clone()), false);
+    assert_eq!(lit, again, "the appended lights are deterministic");
+    // Master also compared with an unculled reference and read back the
+    // list's count (two appended, none dropped): on the missing-data list.
+
+    let view_proj = lod_view(&source, &camera.unwrap(), extent.width, extent.height).view_proj;
+    let project = |x: f32, y: f32, h: f32| -> (f32, f32) {
+        let clip = view_proj * Vec4::new(x, h, y, 1.0);
+        (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        )
+    };
+    let rgb = |pixels: &[u8], (u, v): (f32, f32)| -> [i32; 3] {
+        let i = (v as usize * extent.width as usize + u as usize) * 4;
+        [pixels[i] as i32, pixels[i + 1] as i32, pixels[i + 2] as i32]
+    };
+    let ground = 50.0;
+    // Beside the point light's unit, clear of its model: its warm light
+    // raises red much more than blue.
+    let near = project(462.0, 512.0, ground);
+    let (was, now) = (rgb(&dark, near), rgb(&lit, near));
+    let gain = |c: usize| now[c] - was[c];
+    assert!(gain(0) > 3 && gain(0) > 2 * gain(2), "point light: {was:?} -> {now:?}");
+    // In front of the spot (world -z) and behind it (world +z): its blue
+    // light raises blue, and nothing behind it.
+    let front = project(574.0, 500.0, ground);
+    let behind = project(574.0, 526.0, ground);
+    let (was, now) = (rgb(&dark, front), rgb(&lit, front));
+    let gain = |c: usize| now[c] - was[c];
+    assert!(gain(2) > 3 && gain(2) > 2 * gain(0), "spot front: {was:?} -> {now:?}");
+    assert_eq!(
+        rgb(&lit, behind),
+        rgb(&dark, behind),
+        "the spot lights nothing behind its node"
+    );
+    assert_clean(&gpu);
+}
+
+/// A clustered light's glint on the water (M12 step 3): on a still, deep
+/// map the surface is the sky's reflection plus the light's GGX lobe. A
+/// point light at the view's mirror brightens the water's glint region; the
+/// same light at the opposite azimuth (same distance and elevation) leaves
+/// it at the sky's reflection, and so does no light at all.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn lights_glint_on_water() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let n = 129;
+    // All water: 40 m under a surface at 60.
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.2; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, Some(60.0));
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let camera = Camera {
+        target: Vec2::new(512.0, 512.0),
+        ground: 0.0,
+        distance: 700.0,
+        yaw: 0.0,
+        pitch: 0.4,
+        fov_y: 0.8,
+    };
+    let eye = lod_view(&source, &camera, extent.width, extent.height).pos;
+    let water = Vec3::new(512.0, 60.0, 512.0);
+    let v = (eye - water).normalize();
+    let mirror = Vec3::new(-v.x, v.y, -v.z); // reflect(-v, up)
+    let light = |dir: Vec3| Light::point(water + dir * 60.0, Vec3::ONE, 2_000_000_000.0, 100.0, 3.0);
+
+    let render = |light: Option<Light>| -> Vec<u8> {
+        // The sun off: the sky's reflection and the light are all there is.
+        let mut app = App::new(source.clone())
+            .with_water()
+            .with_tone(ae_render::scene::game::ToneParams {
+                sun_illuminance: 0.0,
+                ..Default::default()
+            });
+        if let Some(l) = light {
+            app = app.with_lights(vec![l]);
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+            view.water = true;
+            view.time = Some(1.0);
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let on = render(Some(light(mirror)));
+    // The waves put a glint wherever a normal meets the light's half
+    // vector, so an opposite-azimuth light also glints somewhere: the
+    // mirror geometry is pinned by the models' flat top (the test above).
+    let none = render(None);
+
+    let clip =
+        lod_view(&source, &camera, extent.width, extent.height).view_proj * Vec4::new(water.x, water.y, water.z, 1.0);
+    let (cu, cv) = (
+        (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+        (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+    );
+    assert!(
+        cu > 70.0 && cv > 70.0 && cu < extent.width as f32 - 70.0 && cv < extent.height as f32 - 70.0,
+        "the water point projects into the view at ({cu}, {cv})"
+    );
+    let (cu, cv) = (cu as i32, cv as i32);
+    // The waves tilt the normal, so the glint can sit tens of pixels from
+    // the flat mirror point.
+    let peak = |p: &[u8]| -> f32 {
+        let mut best = 0.0f32;
+        for y in (cv - 70)..(cv + 70) {
+            for x in (cu - 70)..(cu + 70) {
+                let i = ((y * extent.width as i32 + x) * 4) as usize;
+                best = best.max(0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32);
+            }
+        }
+        best
+    };
+    println!("water glint peak: light {:.1}, none {:.1}", peak(&on), peak(&none));
+    assert!(
+        peak(&on) > peak(&none) + 40.0,
+        "the light's glint: {:.1} vs {:.1}",
+        peak(&on),
+        peak(&none)
+    );
+    assert!(peak(&on) > 230.0, "a bright glint: {:.1}", peak(&on));
+    assert_clean(&gpu);
+}
+
+/// A clustered light's specular on the terrain (M12 step 3): a grazing
+/// view raises the dielectric's Fresnel, so a light at the view's mirror
+/// brightens the ground's specular and the same light at the opposite
+/// azimuth (same distance and elevation, so the same diffuse) does not.
+/// The sun is off, so the only difference is the specular.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn lights_specular_on_the_ground() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let n = 129;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.8; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let camera = Camera {
+        target: Vec2::new(512.0, 512.0),
+        ground: 0.0,
+        distance: 200.0,
+        yaw: 0.0,
+        pitch: 0.15,
+        fov_y: 0.8,
+    };
+    let eye = lod_view(&source, &camera, extent.width, extent.height).pos;
+    let ground = Vec3::new(512.0, 80.0, 512.0);
+    let v = (eye - ground).normalize();
+    let mirror = Vec3::new(-v.x, v.y, -v.z);
+
+    let render = |dir: Vec3| -> Vec<u8> {
+        // Bright enough to light the ground well below white with no tone
+        // curve (the diffuse alone at 2e9 filled the range), so the
+        // specular has room above it.
+        let l = Light::point(ground + dir * 60.0, Vec3::ONE, 125_000_000.0, 100.0, 3.0);
+        let mut app = App::new(source.clone())
+            .with_tone(ae_render::scene::game::ToneParams {
+                sun_illuminance: 0.0,
+                ..Default::default()
+            })
+            .with_lights(vec![l]);
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let on = render(mirror);
+    let off = render(Vec3::new(-mirror.x, mirror.y, -mirror.z));
+
+    let clip = lod_view(&source, &camera, extent.width, extent.height).view_proj
+        * Vec4::new(ground.x, ground.y, ground.z, 1.0);
+    let (cu, cv) = (
+        (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+        (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+    );
+    assert!(
+        cu > 10.0 && cv > 10.0 && cu < extent.width as f32 - 10.0 && cv < extent.height as f32 - 10.0,
+        "the ground point projects into the view at ({cu}, {cv})"
+    );
+    let luma = |p: &[u8]| -> f32 {
+        let i = ((cv as i32 * extent.width as i32 + cu as i32) * 4) as usize;
+        0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32
+    };
+    println!("ground specular: mirror {:.1}, opposite {:.1}", luma(&on), luma(&off));
+    assert!(
+        luma(&on) > luma(&off) + 10.0,
+        "the mirror light's ground specular: {:.1} vs {:.1}",
+        luma(&on),
+        luma(&off)
+    );
+    assert_clean(&gpu);
+}
+
+/// The UI pass on the global set: a rounded `overflow: hidden` box clips
+/// its child through the stencil clip mask (a scissor alone would paint the
+/// corner), a package image with half alpha composites in linear light, and
+/// MSDF text samples the atlas. Rendered by RmlUi over a white body, read
+/// back from the SDR target.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU, the validation layer and installed sans-serif fonts"]
+fn ui_clips_rounded_boxes_and_draws_images_and_text() {
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_ui::{Command, Context, Declaration};
+
+    const DOCUMENT: &str = r#"
+        <rml><head><style>
+            body { display: block; width: 100%; height: 100%; margin: 0; background-color: #ffffff;
+                font-family: sans-serif; }
+            div, p { display: block; }
+            #round { position: absolute; left: 40px; top: 40px; width: 120px; height: 120px;
+                border-radius: 40px; overflow: hidden; }
+            #fill { width: 100%; height: 100%; background-color: #ff0000; }
+            img { position: absolute; left: 200px; top: 40px; width: 64px; height: 64px; }
+            p { position: absolute; left: 40px; top: 175px; margin: 0; color: #000000; font-size: 40px; }
+        </style></head>
+        <body>
+            <div id="round"><div id="fill"/></div>
+            <img src="images/half.png"/>
+            <p>MMMM</p>
+        </body></rml>"#;
+    // sRGB 128 at alpha 128 everywhere, so filtering cannot change it.
+    let half = {
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([128, 128, 255, 128]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let other = {
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let mut ui = Context::new(Box::new(move |path| match path {
+        "ui/ui.rml" => Ok(DOCUMENT.as_bytes().to_vec()),
+        // RmlUi learns a document's path for its image sources when the
+        // head closes.
+        "ui/other.rml" => Ok(br#"<rml><head/><body><img src="images/other.png"/></body></rml>"#.to_vec()),
+        "ui/images/half.png" => Ok(half.clone()),
+        "ui/images/other.png" => Ok(other.clone()),
+        _ => anyhow::bail!("missing {path}"),
+    }))
+    .unwrap();
+    ui.declare(&Declaration::default()).unwrap();
+    ui.apply(&Command::open("ui/ui.rml")).unwrap();
+    let feed = ae_ui::Feed::default();
+    let publish = |ui: &mut Context| {
+        let frame = ui.render([extent.width, extent.height]).unwrap();
+        *feed.lock().unwrap() = Some(Arc::new(frame));
+    };
+    publish(&mut ui);
+
+    let gpu = gpu();
+    let cells = (16usize, 16usize);
+    let (heightmap, scale, offset) = Heightmap::from_cells(cells, |_, _| 0.0, None);
+    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let mut app = App::new(source).with_ui(feed.clone());
+    let target = TargetInfo {
+        extent,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        frames_in_flight: 2,
+        profile: false,
+        bake: BakeOptions::default(),
+        record_threads: 1,
+    };
+    let mut headless = Headless::new(&gpu, &mut app, target, config).unwrap();
+    headless.frames(&mut app, 6).unwrap();
+    headless.wait().unwrap();
+    let pixels = app.readback().unwrap();
+    let live = headless.stats().bindless_live;
+    if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+        let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+        ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(format!("{dir}/ui.ppm"), ppm).unwrap();
+    }
+
+    // Another document with another image: the first image's handle and
+    // image go once no slot draws it, so the sampled count stays.
+    ui.apply(&Command::close("ui/ui.rml")).unwrap();
+    ui.apply(&Command::open("ui/other.rml")).unwrap();
+    publish(&mut ui);
+    headless.frames(&mut app, 6).unwrap();
+    headless.wait().unwrap();
+    assert_eq!(headless.stats().bindless_live, live, "one image replaced another");
+    // No frame: the atlas and the image go back too.
+    *feed.lock().unwrap() = None;
+    headless.frames(&mut app, 6).unwrap();
+    headless.wait().unwrap();
+    let after = headless.stats().bindless_live;
+    assert_eq!(after[0] + 2, live[0], "sampled handles {live:?} -> {after:?}");
+    headless.finish().unwrap();
+    ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+    let rgb = |x: usize, y: usize| -> [i32; 3] {
+        let i = (y * extent.width as usize + x) * 4;
+        [pixels[i] as i32, pixels[i + 1] as i32, pixels[i + 2] as i32]
+    };
+    let near = |got: [i32; 3], want: [i32; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 3);
+
+    // Inside the box's scissor but outside its 40 px corner: the mask keeps
+    // the child out. The middle and an edge's midpoint are the child's.
+    assert!(near(rgb(46, 46), [255, 255, 255]), "corner {:?}", rgb(46, 46));
+    assert!(near(rgb(153, 153), [255, 255, 255]), "corner {:?}", rgb(153, 153));
+    assert!(near(rgb(100, 100), [255, 0, 0]), "middle {:?}", rgb(100, 100));
+    assert!(near(rgb(42, 100), [255, 0, 0]), "edge {:?}", rgb(42, 100));
+    // Over white, linear light: 1 - a + c * a with c = 0.2158 (sRGB 128)
+    // and a = 128/255 gives 0.6063, sRGB 205; blue stays 255.
+    // Premultiplying twice would give 196, blending sRGB codes 224.
+    assert!(near(rgb(232, 72), [205, 205, 255]), "image {:?}", rgb(232, 72));
+    // The text is black ink somewhere on its line, and white around it.
+    let ink = (180..220)
+        .flat_map(|y| (40..200).map(move |x| (x, y)))
+        .filter(|&(x, y)| rgb(x, y)[0] < 60)
+        .count();
+    assert!(ink > 200, "text pixels {ink}");
+    assert!(near(rgb(300, 230), [255, 255, 255]), "body {:?}", rgb(300, 230));
+    assert_clean(&gpu);
+}

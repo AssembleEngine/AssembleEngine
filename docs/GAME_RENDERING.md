@@ -438,3 +438,5 @@ Next, in order:
 | Scorch marks (unit deaths, shells) | client `Effects` → `DecalFeed` | scars under `particles.explode`'s explosions only |
 | Terrain, units and lights counts readbacks (the window title's leaves and drawn, the bench's `leaves`, `drawn`, `units_visible`, `units_cascade*`, `water_triangles`, `lights`, `anim_*` uploads) | `HostRead` passes, `TerrainApp` stats | not shown or reported |
 | `--exercise`'s explosions every second | client → `ParticleFeed` | none (the resizes still run) |
+| GPU readbacks the scene tests checked: the units' rows culled, each cascade's model units, the skinning palettes (master's `units_pose_models` compared them with the sim's poses: not ported), the light list's count | `TerrainApp::last_unit_counts`, `last_unit_cascade_counts`, `last_unit_poses`, `light_stats` | the tests keep their pixel checks only |
+| An unculled lights reference (every light at every pixel) | `TerrainApp::with_unculled_lights` | none: `model_lights_light_the_ground` checks determinism only |
