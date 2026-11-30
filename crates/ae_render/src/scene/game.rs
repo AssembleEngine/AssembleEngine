@@ -10,8 +10,8 @@ use super::inputs::InputSet;
 use crate::bindless::Bindless;
 use crate::device::GpuDevice;
 use crate::executor::Binding;
-use crate::terrain::app::TerrainView;
-use crate::terrain::renderer::Wireframe;
+use crate::terrain::info::Wireframe;
+use crate::terrain::view::TerrainView;
 use ae_framegraph::ResourceDesc;
 use ae_render_abi::module::{self as m, FrameData, debug};
 use anyhow::Result;
@@ -26,7 +26,7 @@ pub struct GameInputs {
     pub decals: Option<super::decals::Decals>,
     /// The fog of war: the feed, each slot's planes (line of sight, then
     /// explored) and the tick each slot holds.
-    vision: Option<Arc<crate::terrain::app::VisionFeed>>,
+    vision: Option<Arc<crate::terrain::view::VisionFeed>>,
     vision_bufs: Vec<crate::memory::OwnedBuffer>,
     vision_written: Vec<Option<u64>>,
     /// The module draws refraction (the model lights then skip the rows
@@ -126,7 +126,7 @@ impl GameInputs {
     }
 
     /// The fog of war from an observer's vision feed (`engine.vision`).
-    pub fn with_vision(mut self, feed: Arc<crate::terrain::app::VisionFeed>) -> Self {
+    pub fn with_vision(mut self, feed: Arc<crate::terrain::view::VisionFeed>) -> Self {
         self.vision = Some(feed);
         self
     }

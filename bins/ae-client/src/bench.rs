@@ -80,7 +80,7 @@ use ae_render::device::{GpuDevice, GpuInstance};
 use ae_render::encode::{DisplayLevels, OutputEncoding};
 use ae_render::executor::ExecutorConfig;
 use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
-use ae_render::terrain::app::TerrainSource;
+use ae_render::terrain::view::TerrainSource;
 use ae_render::thread::{Headless, RenderApp, TargetInfo};
 use ae_render::units::{AnimWrites, InstanceStream, UnitFeed};
 use anyhow::{Context, Result, bail};
@@ -1104,7 +1104,7 @@ mod water_scenes {
                     let (source, _) = crate::terrain_source(&o).unwrap();
                     let source = Arc::new(source);
                     let app = TerrainApp::new(source.clone(), TerrainOutput::Readback);
-                    place_camera(&app, o.camera, o.camera_focus);
+                    place_camera(&mut app.view().lock().unwrap(), o.camera, o.camera_focus);
                     let camera = app.view().lock().unwrap().resolved_camera(&source);
                     let eye = camera.eye(|xz| source.height_at(xz));
                     let depth = source.info.water_level.unwrap() - eye.y;

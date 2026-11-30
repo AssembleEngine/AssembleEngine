@@ -148,7 +148,7 @@ use ae_render::swapchain::{HdrRequest, PresentPolicy};
 use ae_render::terrain::app::{HdrSettings, TerrainApp, TerrainOutput, TerrainSource, TerrainView, VisionFeed};
 use ae_render::terrain::edit::TerrainEditor;
 use ae_render::terrain::heightmap::{Heightmap, build_pyramid, generate};
-use ae_render::terrain::renderer::{TerrainInfo, Wireframe};
+use ae_render::terrain::info::{TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
 use ae_render::units::{UnitFeed, UnitsSetup};
@@ -1311,10 +1311,8 @@ fn orbit_height(focus: Option<f32>, ground: f32, climb: f32) -> Option<f32> {
 }
 
 /// Apply `--camera`.
-fn place_camera(app: &TerrainApp, camera: Option<[f32; 5]>, focus: Option<f32>) {
+fn place_camera(view: &mut TerrainView, camera: Option<[f32; 5]>, focus: Option<f32>) {
     if let Some([x, z, distance, yaw, pitch]) = camera {
-        let view = app.view();
-        let mut view = view.lock().unwrap();
         view.camera.target = Vec2::new(x, z);
         view.camera.distance = distance;
         view.camera.yaw = yaw;
@@ -1351,10 +1349,12 @@ fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
 fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Result<ae_render::scene::game::GameInputs> {
     use ae_render::scene::game::GameInputs;
     use ae_render::scene::ground::Ground;
-    // The view (camera and switches) as the native app sets it up.
-    let look = with_look(TerrainApp::new(source.clone(), TerrainOutput::Readback), None, o);
-    place_camera(&look, o.camera, o.camera_focus);
-    let view = look.view();
+    // The view: the defaults (every switch on), the weights' debug view,
+    // the camera.
+    let mut view = TerrainView::new(&source);
+    view.weights = o.weights;
+    place_camera(&mut view, o.camera, o.camera_focus);
+    let view = Arc::new(Mutex::new(view));
     let ground = Ground::new(source.clone(), tileset(o)?, o.shadows);
     let mut inputs = GameInputs::new(ground, view, readback).with_working_space(o.working_space);
     if o.shadows {
@@ -1679,7 +1679,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         app = app.with_units(units_setup(&s, feed.clone())?);
         live = Some((sim, feed));
     }
-    place_camera(&app, o.camera, o.camera_focus);
+    place_camera(&mut app.view().lock().unwrap(), o.camera, o.camera_focus);
     app = scatter_lights(app, o.lights);
     if let Some(feed) = &effects_feed {
         let target = app.view().lock().unwrap().camera.target;

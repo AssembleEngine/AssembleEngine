@@ -9,9 +9,9 @@
 //! ([`TerrainApp::terrain_edits`](ae_render::terrain::app::TerrainApp::terrain_edits)).
 
 use ae_nav::terrain::{SharedTerrain, Terrain};
-use ae_render::terrain::app::{TerrainEdits, TerrainSource};
 use ae_render::terrain::edit::TerrainEditor;
-use ae_render::terrain::renderer::TerrainUpdate;
+use ae_render::terrain::info::TerrainUpdate;
+use ae_render::terrain::view::{TerrainEdits, TerrainSource};
 use ae_services::nav::{GroundFeed, GroundUpdate};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
