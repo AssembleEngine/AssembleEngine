@@ -169,6 +169,75 @@ fn code(spirv: &'static [u8]) -> &'static [u8] {
     spirv
 }
 
+/// Bursts from the settings (`particles.bursts=x,y,z,ground,effect,count,
+/// scale,seed;...`), set off on the first frame.
+fn parse_bursts(text: &str) -> Vec<Burst> {
+    text.split(';')
+        .filter_map(|b| {
+            let v: Vec<&str> = b.split(',').map(str::trim).collect();
+            let f = |i: usize| v.get(i)?.parse::<f32>().ok();
+            let u = |i: usize| v.get(i)?.parse::<u32>().ok();
+            (v.len() == 8).then_some(())?;
+            Some(Burst {
+                pos: [f(0)?, f(1)?, f(2)?],
+                ground: u(3)? != 0,
+                effect: u(4)?,
+                count: u(5)?,
+                scale: f(6)?,
+                seed: u(7)?,
+            })
+        })
+        .collect()
+}
+
+/// A catalogue from the settings (`particles.effects=...;...`), each effect
+/// its gamut (0 BT.709, 1 P3, 2 BT.2020), colours at start and end (4
+/// each), size, life, speed (2 each), up, spread, gravity, drag, emissive
+/// (0, 1), emission (2), cover, fade-in, and optionally its light: colour
+/// (3), intensity, range, size, height, life, flicker.
+fn parse_effects(text: &str) -> Vec<EffectDef> {
+    use crate::colorspace::Gamut;
+    use crate::effects::EffectLight;
+    text.split(';')
+        .filter_map(|e| {
+            let v: Vec<f32> = e.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if v.len() != 24 && v.len() != 33 {
+                return None;
+            }
+            let four = |i: usize| [v[i], v[i + 1], v[i + 2], v[i + 3]];
+            Some(EffectDef {
+                gamut: match v[0] as u32 {
+                    1 => Gamut::P3,
+                    2 => Gamut::Bt2020,
+                    _ => Gamut::Bt709,
+                },
+                color_start: four(1),
+                color_end: four(5),
+                size: [v[9], v[10]],
+                life: [v[11], v[12]],
+                speed: [v[13], v[14]],
+                up: v[15],
+                spread: v[16],
+                gravity: v[17],
+                drag: v[18],
+                emissive: v[19] != 0.0,
+                emission: [v[20], v[21]],
+                cover: v[22],
+                fade_in: v[23],
+                light: (v.len() == 33).then(|| EffectLight {
+                    color: [v[24], v[25], v[26]],
+                    intensity: v[27],
+                    range: v[28],
+                    size: v[29],
+                    height: v[30],
+                    life: v[31],
+                    flicker: v[32],
+                }),
+            })
+        })
+        .collect()
+}
+
 /// The `n`th site of a stream of explosions over a square of side
 /// `spread` around `target`, seeded as master's GPU bench (`emit`).
 pub fn stream_site(target: Vec2, n: u32, spread: f32) -> ([f32; 2], f32, u32) {
@@ -403,8 +472,13 @@ impl Particles {
         let capacity = env
             .setting_or("particles.capacity", MAX_CAPACITY)
             .clamp(1, MAX_CAPACITY);
-        let effects: Vec<EffectDef> = EFFECTS
+        // The catalogue, or the settings' own (`particles.effects`, tests).
+        let catalogue = env
+            .setting("particles.effects")
+            .map_or_else(|| EFFECTS.to_vec(), parse_effects);
+        let effects: Vec<EffectDef> = catalogue
             .iter()
+            .take(MAX_EFFECTS)
             .map(|def| {
                 let colour = |c4: [f32; 4]| {
                     let w = c.working.from_gamut(def.gamut, [c4[0], c4[1], c4[2]]);
@@ -663,7 +737,7 @@ impl Particles {
             targets,
             half,
             packets,
-            pending: Vec::new(),
+            pending: parse_bursts(env.setting("particles.bursts").unwrap_or_default()),
             head: 0,
             last_time: None,
             sim_time: 0.0,

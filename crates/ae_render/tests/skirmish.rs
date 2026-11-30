@@ -10,12 +10,13 @@
 //! Ignored by default (a Vulkan 1.3 GPU and the validation layer):
 //! `cargo test -p ae_render --test skirmish -- --ignored --test-threads=1`.
 
-use ae_framegraph::{BakeOptions, FrameGraph, ResourceId};
+use ae_framegraph::{BakeOptions, BufferDesc, FrameGraph, ImageDesc, ResourceClass, ResourceId};
 use ae_render::bindless::Bindless;
 use ae_render::colorspace::{Gamut, WorkingSpace};
 use ae_render::device::{GpuDevice, GpuInstance};
 use ae_render::encode::{DisplayLevels, OutputEncoding};
-use ae_render::executor::{Binding, ExecutorConfig, Recorder};
+use ae_render::executor::{Binding, Executor, ExecutorConfig, Recorder};
+use ae_render::memory::{OwnedBuffer, OwnedImage};
 use ae_render::scene::game::{GameInputs, ToneParams, WaterTiers};
 use ae_render::scene::ground::Ground;
 use ae_render::scene::{GamePass, NoAssets, Output, OutputSpec, SceneApp, Tail};
@@ -26,7 +27,78 @@ use ae_render::thread::{RenderApp, TargetInfo};
 use ae_render::units::{ATTR_POSE, ATTR_VIEW, ATTR_WATER, ATTRIBUTE_COUNT, UnitsSetup};
 use anyhow::Result;
 use ash::vk;
+use gpu_allocator::MemoryLocation;
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// The module's effect catalogue (`render/skirmish/src/effects.rs`, the
+/// one copy), for the tests that start from it.
+mod colorspace {
+    pub use ae_render::colorspace::Gamut;
+}
+#[path = "../../../render/skirmish/src/effects.rs"]
+#[allow(dead_code)]
+mod effects;
+use effects::{EFFECTS, EffectDef, effect};
+
+fn default_effects() -> Vec<EffectDef> {
+    EFFECTS.to_vec()
+}
+
+/// `count` particles of `effect` at `pos` (the module's `Burst`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Burst {
+    pub pos: [f32; 3],
+    pub ground: bool,
+    pub effect: u32,
+    pub count: u32,
+    pub scale: f32,
+    pub seed: u32,
+}
+
+/// An explosion: a flash, fire, sparks and smoke (the module's).
+fn explosion(pos: [f32; 3], ground: bool, scale: f32, seed: u32) -> [Burst; 4] {
+    let n = |base: f32| (base * scale.clamp(0.5, 4.0)).round() as u32;
+    let burst = |effect, count, seed| Burst {
+        pos,
+        ground,
+        effect,
+        count,
+        scale,
+        seed,
+    };
+    [
+        burst(effect::FLASH, 2, seed),
+        burst(effect::FIRE, n(24.0), seed ^ 0x9e37_79b9),
+        burst(effect::SPARKS, n(40.0), seed ^ 0x7f4a_7c15),
+        burst(effect::SMOKE, n(20.0), seed ^ 0x2545_f491),
+    ]
+}
+
+/// The module's particle blends (`particles.blend`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParticleBlend {
+    Sorted,
+    Moments,
+    Reference,
+    Volume,
+    Slices,
+    Froxels,
+    Packets,
+}
+
+impl ParticleBlend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sorted => "sorted",
+            Self::Moments => "moments",
+            Self::Reference => "reference",
+            Self::Volume => "volume",
+            Self::Slices => "slices",
+            Self::Froxels => "froxels",
+            Self::Packets => "packets",
+        }
+    }
+}
 
 fn gpu() -> Arc<GpuDevice> {
     let instance = Arc::new(GpuInstance::new(&[], Some(true)).expect("Vulkan instance"));
@@ -172,6 +244,68 @@ impl App {
             })
             .collect();
         self.settings += &format!("lights.points={}\n", list.join(";"));
+        self
+    }
+
+    /// Particles from `bursts` (set off on the first frame) with the
+    /// catalogue `effects`, at full resolution when `downscale` is 1, by
+    /// `blend` (the module's `particles.*` settings; 1024 of them).
+    pub fn with_particle_setup(
+        mut self,
+        bursts: &[Burst],
+        effects: &[EffectDef],
+        downscale: u32,
+        blend: ParticleBlend,
+    ) -> Self {
+        use ae_render::colorspace::Gamut;
+        let bursts: Vec<String> = bursts
+            .iter()
+            .map(|b| {
+                format!(
+                    "{},{},{},{},{},{},{},{}",
+                    b.pos[0],
+                    b.pos[1],
+                    b.pos[2],
+                    u8::from(b.ground),
+                    b.effect,
+                    b.count,
+                    b.scale,
+                    b.seed
+                )
+            })
+            .collect();
+        let effects: Vec<String> = effects
+            .iter()
+            .map(|e| {
+                let gamut = match e.gamut {
+                    Gamut::Bt709 => 0,
+                    Gamut::P3 => 1,
+                    Gamut::Bt2020 => 2,
+                };
+                let mut v: Vec<f32> = vec![gamut as f32];
+                v.extend(e.color_start);
+                v.extend(e.color_end);
+                v.extend(e.size);
+                v.extend(e.life);
+                v.extend(e.speed);
+                v.extend([e.up, e.spread, e.gravity, e.drag, f32::from(u8::from(e.emissive))]);
+                v.extend(e.emission);
+                v.extend([e.cover, e.fade_in]);
+                if let Some(l) = e.light {
+                    v.extend(l.color);
+                    v.extend([l.intensity, l.range, l.size, l.height, l.life, l.flicker]);
+                }
+                v.iter().map(f32::to_string).collect::<Vec<_>>().join(",")
+            })
+            .collect();
+        self.particles = true;
+        self.settings += &format!(
+            "particles.capacity=1024\nparticles.full={}\nparticles.blend={}\nparticles.bursts={}\nparticles.effects={}\n",
+            u8::from(downscale == 1),
+            blend.name(),
+            bursts.join(";"),
+            effects.join(";")
+        );
         self
     }
 
@@ -4834,4 +4968,2158 @@ fn ui_clips_rounded_boxes_and_draws_images_and_text() {
     assert!(ink > 200, "text pixels {ink}");
     assert!(near(rgb(300, 230), [255, 255, 255]), "body {:?}", rgb(300, 230));
     assert_clean(&gpu);
+}
+
+/// The scene with `particles` (bursts, catalogue, downscale, blend) after 8
+/// frames, no bloom (master's `render_particles`).
+fn render_particles(
+    gpu: &Arc<GpuDevice>,
+    source: &Arc<TerrainSource>,
+    camera: ae_render::terrain::camera::Camera,
+    extent: vk::Extent2D,
+    particles: Option<(&[Burst], Vec<EffectDef>, u32, ParticleBlend)>,
+) -> Vec<u8> {
+    render_particles_lit(
+        gpu,
+        source,
+        camera,
+        extent,
+        particles,
+        &[],
+        ToneParams {
+            bloom: 0.0,
+            ..Default::default()
+        },
+    )
+}
+
+/// [`render_particles`] with fixed lights and a tone.
+fn render_particles_lit(
+    gpu: &Arc<GpuDevice>,
+    source: &Arc<TerrainSource>,
+    camera: ae_render::terrain::camera::Camera,
+    extent: vk::Extent2D,
+    particles: Option<(&[Burst], Vec<EffectDef>, u32, ParticleBlend)>,
+    lights: &[Light],
+    tone: ToneParams,
+) -> Vec<u8> {
+    render_particles_frames(gpu, source, camera, extent, particles, lights, tone, 8)
+}
+
+/// [`render_particles_lit`] after `frames` frames (the readback clock is
+/// frame / 60 s, so the bursts are `(frames - 1) / 60` s old).
+#[allow(clippy::too_many_arguments)]
+fn render_particles_frames(
+    gpu: &Arc<GpuDevice>,
+    source: &Arc<TerrainSource>,
+    camera: ae_render::terrain::camera::Camera,
+    extent: vk::Extent2D,
+    particles: Option<(&[Burst], Vec<EffectDef>, u32, ParticleBlend)>,
+    lights: &[Light],
+    tone: ToneParams,
+    frames: usize,
+) -> Vec<u8> {
+    use ae_render::thread::Headless;
+    let mut app = App::new(source.clone()).with_lights(lights.to_vec()).with_tone(tone);
+    if let Some((bursts, effects, downscale, blend)) = particles {
+        app = app.with_particle_setup(bursts, &effects, downscale, blend);
+    }
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera = camera;
+        view.fog = false;
+    }
+    let mut run = Headless::new(gpu, &mut app, target(extent.width, extent.height), config()).unwrap();
+    run.frames(&mut app, frames).unwrap();
+    run.wait().unwrap();
+    run.finish().unwrap();
+    let pixels = app.readback().unwrap();
+    RenderApp::destroy(&mut app, gpu);
+    pixels
+}
+
+/// Particles that hold still: one colour and size over a long life.
+fn still_effect(color: [f32; 4], size: f32, emissive: bool) -> EffectDef {
+    EffectDef {
+        gamut: ae_render::colorspace::Gamut::Bt709,
+        color_start: color,
+        color_end: color,
+        size: [size, size],
+        life: [100.0, 100.0],
+        speed: [0.0, 0.0],
+        up: 0.0,
+        spread: 0.0,
+        gravity: 0.0,
+        drag: 0.0,
+        emissive,
+        // The old additive value (exposed at EV14) as cd/m²: 1 / 5.086e-5.
+        emission: if emissive { [19_660.8; 2] } else { [0.0; 2] },
+        cover: 0.0,
+        fade_in: 0.0,
+        light: None,
+    }
+}
+
+/// Particles (`particles.sim` + `particles.draw`) on flat ground, with
+/// static test effects (no motion, long lives):
+/// * A blue puff in front of a red one on the same line of sight shows
+///   blue, and the frame is byte-identical whichever was emitted first
+///   (the sort key carries depth, then slot); swapped in depth, red shows.
+/// * A puff under the ground draws nothing (the shader's own depth test).
+/// * A puff cut by the ground fades into it: along a screen column through
+///   it, no step between neighbouring pixels exceeds a quarter of its
+///   strongest contribution (no hard line).
+/// * Particles that have died, and a pool never emitted into, draw exactly
+///   as no particle renderer at all.
+/// * An explosion of the default effects changes the frame, and renders
+///   byte-identically twice (clustered depths: the slot in the key orders
+///   what the depth does not, whatever order the simulation appended in).
+///
+/// All of the above at full and at half resolution. Then a depth edge: a
+/// puff behind a plateau's rim leaves the plateau untouched at full
+/// resolution, and at half resolution the composite does not bleed it onto
+/// the plateau (a plain bilinear upsample changes 55 of its pixels), nor
+/// lose more than half of it anywhere above the rim (a gross halo).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particles_sort_blend_and_soften() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        ..camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let eye = camera.eye(|_| ground);
+    let pixel = |p: Vec3| -> (u32, u32) {
+        let clip = view_proj * p.extend(1.0);
+        (
+            ((clip.x / clip.w * 0.5 + 0.5) * extent.width as f32) as u32,
+            ((clip.y / clip.w * 0.5 + 0.5) * extent.height as f32) as u32,
+        )
+    };
+    let index = |(x, y): (u32, u32)| (y * extent.width + x) as usize * 4;
+
+    let still = |color: [f32; 4], size: f32, emissive: bool, life: f32| EffectDef {
+        gamut: ae_render::colorspace::Gamut::Bt709,
+        color_start: color,
+        color_end: color,
+        size: [size, size],
+        life: [life, life],
+        speed: [0.0, 0.0],
+        up: 0.0,
+        spread: 0.0,
+        gravity: 0.0,
+        drag: 0.0,
+        emissive,
+        // The old additive value (exposed at EV14) as cd/m²: 1 / 5.086e-5.
+        emission: if emissive { [19_660.8; 2] } else { [0.0; 2] },
+        cover: 0.0,
+        fade_in: 0.0,
+        light: None,
+    };
+    // 0 red, 1 blue, 2 a big grey puff, 3 red that dies at once.
+    let effects = vec![
+        still([0.9, 0.05, 0.05, 1.0], 12.0, false, 100.0),
+        still([0.05, 0.05, 0.9, 1.0], 12.0, false, 100.0),
+        still([0.6, 0.6, 0.6, 0.9], 40.0, false, 100.0),
+        still([0.9, 0.05, 0.05, 1.0], 12.0, false, 0.02),
+    ];
+    let one = |pos: Vec3, effect: u32| Burst {
+        pos: pos.to_array(),
+        ground: false,
+        effect,
+        count: 1,
+        scale: 1.0,
+        seed: effect,
+    };
+
+    let render_on = |source: &Arc<TerrainSource>, bursts: Option<(&[Burst], Vec<EffectDef>, u32)>| -> Vec<u8> {
+        render_particles(
+            &gpu,
+            source,
+            camera,
+            extent,
+            bursts.map(|(b, e, downscale)| (b, e, downscale, ParticleBlend::Sorted)),
+        )
+    };
+    let render = |bursts: Option<(&[Burst], Vec<EffectDef>, u32)>| render_on(&source, bursts);
+    let luma = |p: &[u8], i: usize| p[i] as f32 * 0.3 + p[i + 1] as f32 * 0.59 + p[i + 2] as f32 * 0.11;
+    let none = render(None);
+
+    for downscale in [1, 2] {
+        println!("downscale {downscale}:");
+        let empty = render(Some((&[], effects.clone(), downscale)));
+        assert_eq!(
+            none.iter().zip(&empty).filter(|(a, b)| a != b).count(),
+            0,
+            "an empty pool draws nothing"
+        );
+
+        // Two puffs 30 m apart on one line of sight, 30 m above the ground.
+        let centre = Vec3::new(128.0, 40.0, 128.0);
+        let dir = (centre - eye).normalize();
+        let (near, far) = (centre - dir * 30.0, centre + dir * 30.0);
+        let at = index(pixel(centre));
+        let blue_front_a = render(Some((&[one(far, 0), one(near, 1)], effects.clone(), downscale)));
+        let blue_front_b = render(Some((&[one(near, 1), one(far, 0)], effects.clone(), downscale)));
+        let red_front = render(Some((&[one(near, 0), one(far, 1)], effects.clone(), downscale)));
+        let differing = blue_front_a.iter().zip(&blue_front_b).filter(|(a, b)| a != b).count();
+        assert_eq!(differing, 0, "the emission order changes {differing} bytes");
+        let (b, r) = (&blue_front_a[at..at + 3], &red_front[at..at + 3]);
+        println!(
+            "  blue in front: {b:?}, red in front: {r:?}, ground: {:?}",
+            &none[at..at + 3]
+        );
+        // Under ACES the half-resolution composite's bilinear mixes some
+        // ground into the pixel; the puff still dominates.
+        assert!(b[2] as f32 > 1.5 * b[0] as f32, "blue in front shows blue: {b:?}");
+        assert!(r[0] as f32 > 1.5 * r[2] as f32, "red in front shows red: {r:?}");
+
+        // Under the ground: nothing; dead: nothing.
+        let buried = render(Some((
+            &[one(Vec3::new(128.0, ground - 20.0, 128.0), 0)],
+            effects.clone(),
+            downscale,
+        )));
+        assert_eq!(
+            none.iter().zip(&buried).filter(|(a, b)| a != b).count(),
+            0,
+            "a buried puff draws"
+        );
+        let dead = render(Some((&[one(centre, 3)], effects.clone(), downscale)));
+        assert_eq!(
+            none.iter().zip(&dead).filter(|(a, b)| a != b).count(),
+            0,
+            "a dead puff draws"
+        );
+
+        // A big puff half in the ground: its contribution along the screen
+        // column through it changes smoothly.
+        let low = Vec3::new(128.0, ground, 128.0);
+        let soft = render(Some((&[one(low, 2)], effects.clone(), downscale)));
+        let (cx, cy) = pixel(low);
+        let column: Vec<f32> = (cy.saturating_sub(60)..(cy + 60).min(extent.height))
+            .map(|y| (luma(&soft, index((cx, y))) - luma(&none, index((cx, y)))).abs())
+            .collect();
+        let strongest = column.iter().cloned().fold(0.0, f32::max);
+        let step = column.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        println!("  ground-cut puff: strongest {strongest:.1}, largest step {step:.1}");
+        assert!(strongest > 25.0, "the puff shows: {strongest}");
+        assert!(step < 0.25 * strongest, "a hard edge: step {step} of {strongest}");
+
+        // The default effects.
+        let boom = render(Some((
+            &explosion([128.0, 2.0, 128.0], true, 1.0, 7),
+            default_effects(),
+            downscale,
+        )));
+        let changed = none.iter().zip(&boom).filter(|(a, b)| a != b).count();
+        println!("  explosion: {changed} bytes changed");
+        assert!(changed > 1000, "an explosion shows: {changed} bytes");
+        // About 90 particles at clustered depths, appended by the simulation
+        // in whatever order its invocations run: the same frame every time.
+        let again = render(Some((
+            &explosion([128.0, 2.0, 128.0], true, 1.0, 7),
+            default_effects(),
+            downscale,
+        )));
+        let differing = boom.iter().zip(&again).filter(|(a, b)| a != b).count();
+        assert_eq!(differing, 0, "the same explosion twice differs in {differing} bytes");
+    }
+
+    // A depth edge: a plateau 30 m above the ground on the camera's side,
+    // its rim 10 m before the target, and a puff on the line of sight
+    // through the rim, 40 m beyond it (its sphere's front is behind every
+    // plateau pixel). At full resolution the plateau is untouched; at half
+    // resolution, the depth-aware composite must not bleed the smoke onto
+    // the plateau either, and must still show it over the ground behind.
+    let toward_eye = (Vec2::new(eye.x, eye.z) - camera.target).normalize();
+    let plateau = ground + 30.0;
+    let mut data = vec![ground / scale; n * n];
+    for (i, h) in data.iter_mut().enumerate() {
+        let p = Vec2::new((i % n) as f32 * cell, (i / n) as f32 * cell);
+        if (p - camera.target).dot(toward_eye) > 10.0 {
+            *h = plateau / scale;
+        }
+    }
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data,
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let cliff = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let rim = (camera.target + toward_eye * 10.0).extend(plateau);
+    let rim = Vec3::new(rim.x, plateau, rim.y);
+    let behind = rim + (rim - eye).normalize() * 40.0;
+    let bare = render_on(&cliff, None);
+    let full = render_on(&cliff, Some((&[one(behind, 2)], effects.clone(), 1)));
+    let half = render_on(&cliff, Some((&[one(behind, 2)], effects.clone(), 2)));
+    let (mut shown, mut bled, mut worst, mut halo, mut lost) = (0, 0, 0.0f32, 0, 0.0f32);
+    for i in (0..bare.len()).step_by(4) {
+        let (f, h) = (
+            (luma(&full, i) - luma(&bare, i)).abs(),
+            (luma(&half, i) - luma(&bare, i)).abs(),
+        );
+        if f > 20.0 {
+            shown += 1;
+            // Smoke over the ground right above the rim, lost at half
+            // resolution (a halo around the plateau).
+            if h < 0.5 * f {
+                halo += 1;
+            }
+            lost += (f - h).max(0.0);
+        }
+        // Untouched at full resolution: the plateau (and what the puff misses).
+        if f == 0.0 && h > 4.0 {
+            bled += 1;
+            worst = worst.max(h);
+        }
+    }
+    println!(
+        "depth edge: {shown} pixels show the puff at full resolution; at half, {bled} untouched pixels changed (worst {worst:.1}), {halo} lost more than half of it, lost {:.0} luma in all",
+        lost
+    );
+    assert!(shown > 200, "the puff shows above the rim: {shown}");
+    assert!(
+        bled <= 4,
+        "smoke bleeds onto the plateau at half resolution: {bled} pixels (worst {worst:.1})"
+    );
+    assert!(
+        halo <= 4,
+        "smoke leaves a halo above the rim at half resolution: {halo} pixels"
+    );
+    assert_clean(&gpu);
+}
+
+/// The tile-binned packets (mode 8 of `~/particles`) draw the same puffs as
+/// the sorted draw at both resolutions, keep the centre sort's order, and
+/// carry the per-particle glow through their own composite:
+/// * a blue puff in front of a red one shows blue at full and at half
+///   resolution;
+/// * a puff under the ground and a dead one draw nothing (byte-identical to
+///   no particle renderer);
+/// * an explosion changes the frame;
+/// * a fire in front of smoke still blooms at both resolutions.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particles_packets_both_resolutions() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::tonemap::{BLOOM_STRENGTH, ToneParams};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        ..camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let eye = camera.eye(|_| ground);
+    let index = |p: Vec3| {
+        let clip = view_proj * p.extend(1.0);
+        (((clip.y / clip.w * 0.5 + 0.5) * extent.height as f32) as usize * extent.width as usize
+            + ((clip.x / clip.w * 0.5 + 0.5) * extent.width as f32) as usize)
+            * 4
+    };
+    let still = |color: [f32; 4], size: f32, emissive: bool| -> EffectDef {
+        EffectDef {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color_start: color,
+            color_end: color,
+            size: [size, size],
+            life: [100.0, 100.0],
+            speed: [0.0, 0.0],
+            up: 0.0,
+            spread: 0.0,
+            gravity: 0.0,
+            drag: 0.0,
+            emissive,
+            emission: if emissive { [40_000.0; 2] } else { [0.0; 2] },
+            cover: 0.0,
+            fade_in: 0.0,
+            light: None,
+        }
+    };
+    let effects = vec![
+        still([0.9, 0.05, 0.05, 1.0], 12.0, false),
+        still([0.05, 0.05, 0.9, 1.0], 12.0, false),
+    ];
+    let one = |pos: Vec3, effect: u32| Burst {
+        pos: pos.to_array(),
+        ground: false,
+        effect,
+        count: 1,
+        scale: 1.0,
+        seed: effect,
+    };
+    let centre = Vec3::new(128.0, 40.0, 128.0);
+    let dir = (centre - eye).normalize();
+    let (near, far) = (centre - dir * 30.0, centre + dir * 30.0);
+    let none = render_particles(&gpu, &source, camera, extent, None);
+    let luma = |p: &[u8], i: usize| p[i] as f32 * 0.3 + p[i + 1] as f32 * 0.59 + p[i + 2] as f32 * 0.11;
+
+    for downscale in [1, 2] {
+        let render = |blend, bursts: &[Burst]| {
+            render_particles(
+                &gpu,
+                &source,
+                camera,
+                extent,
+                Some((bursts, effects.clone(), downscale, blend)),
+            )
+        };
+        let packets = render(ParticleBlend::Packets, &[one(far, 0), one(near, 1)]);
+        let sorted = render(ParticleBlend::Sorted, &[one(far, 0), one(near, 1)]);
+        let at = index(centre);
+        let (p, s) = (&packets[at..at + 3], &sorted[at..at + 3]);
+        println!("downscale {downscale}: packets {p:?}, sorted {s:?}");
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(packets.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("particles-packets-{downscale}.ppm")),
+                ppm,
+            )
+            .unwrap();
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(sorted.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("particles-sorted-{downscale}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+        assert!(
+            p[2] as f32 > 1.5 * p[0] as f32,
+            "packets show blue in front at {downscale}: {p:?}"
+        );
+        assert!(
+            s[2] as f32 > 1.5 * s[0] as f32,
+            "sorted show blue in front at {downscale}: {s:?}"
+        );
+
+        let buried = render(
+            ParticleBlend::Packets,
+            &[one(Vec3::new(128.0, ground - 20.0, 128.0), 0)],
+        );
+        assert_eq!(
+            none.iter().zip(&buried).filter(|(a, b)| a != b).count(),
+            0,
+            "a buried puff draws with the packets at {downscale}"
+        );
+        let boom = render(ParticleBlend::Packets, &explosion([128.0, 2.0, 128.0], true, 1.0, 7));
+        let changed = none.iter().zip(&boom).filter(|(a, b)| a != b).count();
+        assert!(
+            changed > 500,
+            "an explosion shows with the packets at {downscale}: {changed} bytes"
+        );
+    }
+
+    // The fire in front of the smoke, as the half-resolution glow test.
+    let fire_effect = still([1.0, 0.6, 0.2, 1.0], 6.0, true);
+    let smoke_effect = still([0.09, 0.085, 0.08, 0.8], 16.0, false);
+    let glow_effects = vec![fire_effect, smoke_effect];
+    let fire = Vec3::new(128.0, ground + 3.0, 128.0);
+    let back = (fire - eye).normalize();
+    let smoke = Vec3::new(fire.x + back.x * 3.0, ground + 3.0, fire.z + back.z * 3.0);
+    let bursts = [
+        Burst {
+            pos: fire.to_array(),
+            ground: true,
+            effect: 0,
+            count: 1,
+            scale: 1.0,
+            seed: 1,
+        },
+        Burst {
+            pos: smoke.to_array(),
+            ground: true,
+            effect: 1,
+            count: 1,
+            scale: 1.0,
+            seed: 2,
+        },
+    ];
+    let clip = view_proj * Vec4::new(fire.x, fire.y, fire.z, 1.0);
+    let (cu, cv) = (
+        ((clip.x / clip.w * 0.5 + 0.5) * extent.width as f32) as i32,
+        ((clip.y / clip.w * 0.5 + 0.5) * extent.height as f32) as i32,
+    );
+    let ring = |on: &[u8], off: &[u8]| -> f32 {
+        let luma_at = |p: &[u8], x: i32, y: i32| {
+            let i = ((y * extent.width as i32 + x) * 4) as usize;
+            luma(p, i)
+        };
+        let mut spread = 0.0f32;
+        for y in (cv - 30)..=(cv + 30) {
+            for x in (cu - 30)..=(cu + 30) {
+                let d = ((x - cu).pow(2) + (y - cv).pow(2)) as f32;
+                if ((10.0 * 10.0)..=(30.0 * 30.0)).contains(&d) {
+                    spread = spread.max(luma_at(on, x, y) - luma_at(off, x, y));
+                }
+            }
+        }
+        spread
+    };
+    for downscale in [1, 2] {
+        let render = |bloom: f32| {
+            render_particles_lit(
+                &gpu,
+                &source,
+                camera,
+                extent,
+                Some((&bursts, glow_effects.clone(), downscale, ParticleBlend::Packets)),
+                &[],
+                ToneParams {
+                    bloom,
+                    ..Default::default()
+                },
+            )
+        };
+        let (off, on) = (render(0.0), render(BLOOM_STRENGTH));
+        let glow = ring(&on, &off);
+        println!("packets downscale {downscale}: fire glow spread {glow:.1} luma");
+        assert!(
+            glow > 2.0,
+            "the packets' fire glow is missing at {downscale}: {glow:.1}"
+        );
+    }
+    assert_clean(&gpu);
+}
+
+/// A medium's light from the clustered lights arrives as illuminance: at
+/// the same distance, four times the intensity adds four times the light,
+/// well past the old 10-bit ceiling (1022) that saturated every light over
+/// about 1 000 lx.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particles_light_by_illuminance() {
+    use Light;
+    use ae_render::scene::game::ToneParams;
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        ..camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let puff = Vec3::new(128.0, 40.0, 128.0);
+    let clip = view_proj * puff.extend(1.0);
+    let at = (
+        ((clip.x / clip.w * 0.5 + 0.5) * extent.width as f32) as u32,
+        ((clip.y / clip.w * 0.5 + 0.5) * extent.height as f32) as u32,
+    );
+    let index = (at.1 * extent.width + at.0) as usize * 4;
+
+    // Opaque smoke, so the pixel is the puff's radiance alone; the sun is
+    // off and Clamp decodes the stored values linearly.
+    let effect = still_effect([0.2, 0.2, 0.2, 1.0], 12.0, false);
+    let burst = Burst {
+        pos: puff.to_array(),
+        ground: false,
+        effect: 0,
+        count: 1,
+        scale: 1.0,
+        seed: 7,
+    };
+    let tone = ToneParams {
+        ev100: 14.0,
+        sun_illuminance: 0.0,
+        bloom: 0.0,
+        auto: false,
+    };
+    // 10 m from the puff: 10 000 lx at 1e6 cd, 40 000 lx at 4e6 cd.
+    let light = |intensity: f32| Light::point(Vec3::new(128.0, 40.0, 138.0), Vec3::ONE, intensity, 0.0, 0.05);
+    let render = |lights: &[Light]| {
+        render_particles_lit(
+            &gpu,
+            &source,
+            camera,
+            extent,
+            Some((&[burst], vec![effect], 1, ParticleBlend::Sorted)),
+            lights,
+            tone,
+        )
+    };
+    let dark = render(&[]);
+    let dim = render(&[light(1.0e6)]);
+    let bright = render(&[light(4.0e6)]);
+    let decode = |p: &[u8], c: usize| {
+        let v = p[index + c] as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let add = |p: &[u8]| (0..3).map(|c| decode(p, c) - decode(&dark, c)).sum::<f32>() / 3.0;
+    let (dim, bright) = (add(&dim), add(&bright));
+    println!(
+        "clustered light on a puff: {dim:.4}, 4x: {bright:.4} (ratio {:.2})",
+        bright / dim
+    );
+    assert!(dim > 0.02, "the light lights the puff: {dim}");
+    assert!(
+        (bright / dim - 4.0).abs() < 0.2,
+        "the puff sees illuminance, not a clipped coefficient: {bright:.4} / {dim:.4}"
+    );
+    assert_clean(&gpu);
+}
+
+/// Order independence, measured (all at half resolution, against the exact
+/// reference: every fragment sorted per pixel by its sphere's front depth):
+/// * a dense cluster of smoke of several colours and sizes, with fire in
+///   it: the error of the centre sort and of the moments, per pixel the
+///   cluster covers;
+/// * two puffs of different sizes crossing in depth, one metre a frame:
+///   the largest change between consecutive frames (popping), and the
+///   error, for each method.
+/// * the same, as a volume (each fragment its sphere's chord; overlapping
+///   chords mixed as media), against the flat layers in the cluster.
+///
+/// The numbers are printed; the assertions hold what was measured: the
+/// centre sort is close to exact in the cluster, the exact per-pixel
+/// order pops about as much as the sort when the two cross (the moments,
+/// whose depth warp follows the frame's particle range, pop more: 372),
+/// and the volume does not pop; nor do the slices or the froxels, each
+/// compared with the volume (and, the froxels' blur taken out, over 8x8
+/// blocks).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particles_order_independence() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    if !gpu.fragment_stores {
+        println!("no fragmentStoresAndAtomics: no reference, skipped");
+        return;
+    }
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        ..camera
+    };
+    let eye = camera.eye(|_| ground);
+    let modes = [
+        ParticleBlend::Sorted,
+        ParticleBlend::Moments,
+        ParticleBlend::Reference,
+        ParticleBlend::Volume,
+        ParticleBlend::Slices,
+        ParticleBlend::Froxels,
+        ParticleBlend::Packets,
+    ];
+    let render = |bursts: &[Burst], effects: &[EffectDef], blend| {
+        render_particles(
+            &gpu,
+            &source,
+            camera,
+            extent,
+            Some((bursts, effects.to_vec(), 2, blend)),
+        )
+    };
+    let none = render_particles(&gpu, &source, camera, extent, None);
+    // Per pixel the reference changes: mean and largest channel error.
+    let error = |image: &[u8], reference: &[u8]| -> (f32, u8) {
+        let (mut sum, mut count, mut worst) = (0.0, 0, 0u8);
+        for i in (0..reference.len()).step_by(4) {
+            if reference[i..i + 3] != none[i..i + 3] {
+                count += 1;
+                for c in 0..3 {
+                    let e = image[i + c].abs_diff(reference[i + c]);
+                    sum += e as f32;
+                    worst = worst.max(e);
+                }
+            }
+        }
+        (sum / (3 * count.max(1)) as f32, worst)
+    };
+    // The same over blocks of a froxel column (8x8 here, at full
+    // resolution), each averaged first: the error with the columns' blur
+    // taken out (blocks the reference changes).
+    let block_error = |image: &[u8], reference: &[u8]| -> (f32, f32) {
+        let (w, h) = (extent.width as usize, extent.height as usize);
+        let (mut sum, mut count, mut worst) = (0.0, 0, 0.0f32);
+        for by in (0..h).step_by(8) {
+            for bx in (0..w).step_by(8) {
+                let (mut a, mut r, mut changed, mut n) = ([0.0f32; 3], [0.0f32; 3], false, 0.0);
+                for y in by..(by + 8).min(h) {
+                    for x in bx..(bx + 8).min(w) {
+                        let i = (y * w + x) * 4;
+                        changed |= reference[i..i + 3] != none[i..i + 3];
+                        for c in 0..3 {
+                            a[c] += image[i + c] as f32;
+                            r[c] += reference[i + c] as f32;
+                        }
+                        n += 1.0;
+                    }
+                }
+                if changed {
+                    count += 1;
+                    for c in 0..3 {
+                        let e = (a[c] - r[c]).abs() / n;
+                        sum += e;
+                        worst = worst.max(e);
+                    }
+                }
+            }
+        }
+        (sum / (3 * count.max(1)) as f32, worst)
+    };
+    let magenta = |image: &[u8]| image.chunks(4).filter(|p| p[0] > 250 && p[1] < 5 && p[2] > 250).count();
+
+    // A cluster: 48 puffs of smoke (dark, light, brown, bluish) of 8 to 30 m
+    // in a ball of 20 m, and 10 fire puffs in it.
+    let effects = vec![
+        still_effect([0.08, 0.08, 0.08, 0.75], 1.0, false),
+        still_effect([0.7, 0.7, 0.7, 0.6], 1.0, false),
+        still_effect([0.45, 0.3, 0.15, 0.7], 1.0, false),
+        still_effect([0.3, 0.4, 0.7, 0.5], 1.0, false),
+        still_effect([1.8, 0.8, 0.2, 0.9], 1.0, true),
+    ];
+    let centre = Vec3::new(128.0, 45.0, 128.0);
+    let mut state = 12345u32;
+    let mut rand = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as f32 / u32::MAX as f32
+    };
+    let mut cluster = Vec::new();
+    for k in 0..58u32 {
+        let offset = Vec3::new(rand() - 0.5, rand() - 0.5, rand() - 0.5) * 40.0;
+        let effect = if k < 48 { k % 4 } else { 4 };
+        let size = if k < 48 {
+            8.0 + 22.0 * rand()
+        } else {
+            6.0 + 6.0 * rand()
+        };
+        cluster.push(Burst {
+            pos: (centre + offset).to_array(),
+            ground: false,
+            effect,
+            count: 1,
+            scale: size,
+            seed: k,
+        });
+    }
+    let images: Vec<Vec<u8>> = modes.iter().map(|&m| render(&cluster, &effects, m)).collect();
+    let reference = &images[2];
+    assert_eq!(magenta(reference), 0, "the reference overflows its lists");
+    let covered = reference
+        .chunks(4)
+        .zip(none.chunks(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .count();
+    let (sorted_mean, sorted_worst) = error(&images[0], reference);
+    let (moments_mean, moments_worst) = error(&images[1], reference);
+    let (volume_mean, volume_worst) = error(&images[3], reference);
+    let (packets_mean, packets_worst) = error(&images[6], reference);
+    assert_eq!(magenta(&images[3]), 0, "the volume overflows its lists");
+    if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+        for (m, image) in modes.iter().zip(&images) {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(image.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("particles-cluster-{m:?}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+    }
+    for (k, m) in modes.iter().enumerate() {
+        let (mean, max) = error(&images[k], &images[3]);
+        let (bmean, bmax) = block_error(&images[k], &images[3]);
+        println!(
+            "cluster, {m:?} against the volume: mean {mean:.2} max {max}; in 8x8 blocks mean {bmean:.2} max {bmax:.1}"
+        );
+    }
+    // Measured: the slices 0.57 (max 10) from the volume; the layers 1.6.
+    let (slices_mean, slices_max) = error(&images[4], &images[3]);
+    assert!(
+        slices_mean < 1.2 && slices_max < 30,
+        "cluster, the slices against the volume: mean {slices_mean} max {slices_max}"
+    );
+    // Measured: the froxels 6.4 (max 55); 4.5 over 8x8 blocks.
+    let (froxels_mean, _) = error(&images[5], &images[3]);
+    assert!(
+        froxels_mean < 9.0,
+        "cluster, the froxels against the volume: {froxels_mean}"
+    );
+    println!(
+        "cluster ({covered} pixels): sorted mean {sorted_mean:.2} max {sorted_worst}; moments mean {moments_mean:.2} max {moments_worst}; volume (against the layers) mean {volume_mean:.2} max {volume_worst}; packets mean {packets_mean:.2} max {packets_worst}"
+    );
+    // Emitted in reverse: the order-independent methods give the same frame.
+    let reversed: Vec<Burst> = cluster.iter().rev().cloned().collect();
+    for (m, image) in modes.iter().zip(&images) {
+        let again = render(&reversed, &effects, *m);
+        let worst = again.iter().zip(image).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        println!("  {m:?} emitted in reverse: largest change {worst}");
+        // Sorted: depth-key ties fall back to the slot. Moments: float sums
+        // in another order (the additive blend rounds differently).
+        if *m != ParticleBlend::Sorted {
+            // 3 codes with no tone curve (2 under Lottes, whose shoulder
+            // halved the bright differences): float sums in another order.
+            assert!(worst <= 3, "{m:?} depends on the emission order: {worst}");
+        }
+    }
+
+    // Crossing: a red puff of 16 m and a blue one of 26 m, 3 m apart
+    // sideways, the blue one moving from 14 m in front of the red to 14 m
+    // behind it along the line of sight.
+    let effects = vec![
+        still_effect([0.9, 0.08, 0.05, 0.85], 16.0, false),
+        still_effect([0.08, 0.15, 0.9, 0.85], 26.0, false),
+    ];
+    let red = centre;
+    let dir = (red - eye).normalize();
+    let side = dir.cross(Vec3::Y).normalize() * 3.0;
+    let steps: Vec<f32> = (0..=28).map(|i| i as f32 - 14.0).collect();
+    let mut frames: Vec<Vec<Vec<u8>>> = vec![Vec::new(); modes.len()];
+    for &t in &steps {
+        let blue = red + side + dir * t;
+        let bursts = [
+            Burst {
+                pos: red.to_array(),
+                ground: false,
+                effect: 0,
+                count: 1,
+                scale: 1.0,
+                seed: 1,
+            },
+            Burst {
+                pos: blue.to_array(),
+                ground: false,
+                effect: 1,
+                count: 1,
+                scale: 1.0,
+                seed: 2,
+            },
+        ];
+        for (k, &m) in modes.iter().enumerate() {
+            frames[k].push(render(&bursts, &effects, m));
+        }
+    }
+    let pop = |frames: &[Vec<u8>]| -> (f32, usize) {
+        // The largest per-pixel channel change between consecutive frames
+        // (a red-blue swap keeps the luma), and how many pixels change by
+        // more than 40 in one frame.
+        let (mut worst, mut jumps) = (0.0f32, 0);
+        for w in frames.windows(2) {
+            for i in (0..w[0].len()).step_by(4) {
+                let d = (0..3).map(|c| w[1][i + c].abs_diff(w[0][i + c])).max().unwrap_or(0) as f32;
+                worst = worst.max(d);
+                if d > 40.0 {
+                    jumps += 1;
+                }
+            }
+        }
+        (worst, jumps)
+    };
+    // Apart (25 m in front, 25 m behind: the chords never overlap) the
+    // volume is the layers' "over", and the order shows: it keeps depth
+    // order, it is not smooth by ignoring it.
+    let apart: Vec<[Vec<u8>; 2]> = [-25.0f32, 25.0]
+        .iter()
+        .map(|&t| {
+            let bursts = [
+                Burst {
+                    pos: red.to_array(),
+                    ground: false,
+                    effect: 0,
+                    count: 1,
+                    scale: 1.0,
+                    seed: 1,
+                },
+                Burst {
+                    pos: (red + side + dir * t).to_array(),
+                    ground: false,
+                    effect: 1,
+                    count: 1,
+                    scale: 1.0,
+                    seed: 2,
+                },
+            ];
+            [
+                render(&bursts, &effects, ParticleBlend::Reference),
+                render(&bursts, &effects, ParticleBlend::Volume),
+            ]
+        })
+        .collect();
+    for (t, [layers, volume]) in [-25, 25].iter().zip(&apart) {
+        let (mean, max) = error(volume, layers);
+        println!("apart ({t} m): volume against the layers mean {mean:.2} max {max}");
+        assert!(
+            mean < 1.0 && max <= 8,
+            "apart, the volume is not the layers' over: mean {mean} max {max}"
+        );
+    }
+    let swap = apart[0][1]
+        .iter()
+        .zip(&apart[1][1])
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    println!("apart: the volume's largest change between blue in front and behind {swap}");
+    assert!(swap > 60, "the volume loses the order: {swap}");
+
+    let mut pops = Vec::new();
+    let mut against_volume = Vec::new();
+    for (k, m) in modes.iter().enumerate() {
+        let (worst, jumps) = pop(&frames[k]);
+        let errors: Vec<(f32, u8)> = frames[k].iter().zip(&frames[2]).map(|(a, r)| error(a, r)).collect();
+        let mean = errors.iter().map(|e| e.0).sum::<f32>() / errors.len() as f32;
+        let max = errors.iter().map(|e| e.1).max().unwrap_or(0);
+        let errors: Vec<(f32, u8)> = frames[k].iter().zip(&frames[3]).map(|(a, r)| error(a, r)).collect();
+        let vmean = errors.iter().map(|e| e.0).sum::<f32>() / errors.len() as f32;
+        let vmax = errors.iter().map(|e| e.1).max().unwrap_or(0);
+        against_volume.push((vmean, vmax));
+        let blocks: Vec<(f32, f32)> = frames[k]
+            .iter()
+            .zip(&frames[3])
+            .map(|(a, r)| block_error(a, r))
+            .collect();
+        let bmean = blocks.iter().map(|e| e.0).sum::<f32>() / blocks.len() as f32;
+        let bmax = blocks.iter().map(|e| e.1).fold(0.0f32, f32::max);
+        println!(
+            "crossing, {m:?}: largest frame-to-frame change {worst:.1} ({jumps} pixel-frames over 40); error against the layers mean {mean:.2} max {max}, against the volume mean {vmean:.2} max {vmax}, in 8x8 blocks mean {bmean:.2} max {bmax:.1}"
+        );
+        pops.push((worst, jumps));
+    }
+    for frame in frames.iter().take(modes.len()) {
+        assert_eq!(frame.iter().map(|f| magenta(f)).sum::<usize>(), 0);
+    }
+    // Measured: in the cluster, the centre sort is within 1.6 (mean) of the
+    // exact order, and the moments about as close.
+    assert!(
+        sorted_mean < 2.5 && moments_mean < 2.5,
+        "cluster error: sorted {sorted_mean}, moments {moments_mean}"
+    );
+    // The packets shade the centre sort's order per pixel (like the sorted
+    // draw), with the same puff and soft fade, so they are about as close
+    // to the exact order as the sorted draw. Measured: 0.75 against the
+    // sorted 0.74 (a candidate skipped by a packet, as when a saturated
+    // lane stopped classifying its rank, showed as 0.84).
+    assert!(
+        packets_mean < 3.0 && (packets_mean - sorted_mean).abs() < 0.05,
+        "cluster error, the packets against the reference: {packets_mean} (max {packets_worst}; sorted {sorted_mean})"
+    );
+    // Measured: the exact per-pixel order pops about as much as the centre
+    // sort (77 against 106 pixel-frames over 40; both 73 at worst under the
+    // ACES curve): the jump comes from blending particles as flat layers,
+    // whatever the order.
+    let (sorted_pop, reference_pop) = (pops[0], pops[2]);
+    assert!(
+        reference_pop.0 > 60.0 && reference_pop.1 * 2 > sorted_pop.1,
+        "the reference pops much less than the sort: {reference_pop:?} against {sorted_pop:?}"
+    );
+    // Measured: the volume (puffs mixed by how much of their thickness
+    // overlaps) changes by 7 at most between frames, no pixel by over 40.
+    let volume_pop = pops[3];
+    assert!(
+        volume_pop.0 < 20.0 && volume_pop.1 == 0,
+        "the volume pops: {volume_pop:?}"
+    );
+    assert!(
+        volume_mean < 3.0,
+        "a volume of separate puffs differs from their layers: {volume_mean}"
+    );
+    // Measured: the slices pop by 6, and stay within 0.19 (max 7) of the
+    // volume.
+    let (slices_pop, slices_error) = (pops[4], against_volume[4]);
+    assert!(
+        slices_pop.0 < 20.0 && slices_pop.1 == 0 && slices_error.0 < 1.0 && slices_error.1 < 30,
+        "crossing, the slices: pop {slices_pop:?}, against the volume {slices_error:?}"
+    );
+    // Measured: the froxels pop by 10, and are 5.6 (max 42) from the volume:
+    // blurred to their columns (8 pixels here), small puffs missed or caught
+    // by a column's centre ray.
+    let (froxels_pop, froxels_error) = (pops[5], against_volume[5]);
+    assert!(
+        froxels_pop.0 < 20.0 && froxels_pop.1 == 0 && froxels_error.0 < 8.0,
+        "crossing, the froxels: pop {froxels_pop:?}, against the volume {froxels_error:?}"
+    );
+    // The packets are flat layers in the centre sort's order (like the
+    // sorted draw), so they pop with the sort rather than with the volumes.
+    let (packets_pop, packets_error) = (pops[6], against_volume[6]);
+    assert!(
+        packets_pop.0 > 40.0 && packets_error.0 < 6.0,
+        "crossing, the packets: pop {packets_pop:?}, against the volume {packets_error:?}"
+    );
+
+    // Stretched: the same with a dim near puff (at a third of the pair's
+    // distance: a depth range about three to one, as the battle bench's), so
+    // the froxels' slices, spread over the frame's range, are thicker; and a
+    // puff half in the ground.
+    let mut stretched_effects = effects.clone();
+    stretched_effects.push(still_effect([0.5, 0.5, 0.5, 0.2], 30.0, false));
+    stretched_effects.push(still_effect([0.6, 0.5, 0.4, 0.7], 20.0, false));
+    let horizontal = Vec3::new(dir.x, 0.0, dir.z).normalize();
+    let near = Burst {
+        pos: (eye + (Vec3::new(128.0, ground, 128.0) - eye) * 0.35).to_array(),
+        ground: false,
+        effect: 2,
+        count: 1,
+        scale: 0.4,
+        seed: 3,
+    };
+    let buried = Burst {
+        pos: (red - side * 8.0 - horizontal * 30.0 + Vec3::Y * (ground - red.y)).to_array(),
+        ground: false,
+        effect: 3,
+        count: 1,
+        scale: 1.0,
+        seed: 4,
+    };
+    let stretched_modes = [ParticleBlend::Volume, ParticleBlend::Slices, ParticleBlend::Froxels];
+    let mut stretched: Vec<Vec<Vec<u8>>> = vec![Vec::new(); stretched_modes.len()];
+    for &t in &steps {
+        let bursts = [
+            Burst {
+                pos: red.to_array(),
+                ground: false,
+                effect: 0,
+                count: 1,
+                scale: 1.0,
+                seed: 1,
+            },
+            Burst {
+                pos: (red + side + dir * t).to_array(),
+                ground: false,
+                effect: 1,
+                count: 1,
+                scale: 1.0,
+                seed: 2,
+            },
+            near,
+            buried,
+        ];
+        for (k, &m) in stretched_modes.iter().enumerate() {
+            stretched[k].push(render(&bursts, &stretched_effects, m));
+        }
+    }
+    if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+        for (m, frames) in stretched_modes.iter().zip(&stretched) {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(frames[14].chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("particles-stretched-{m:?}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+    }
+    for (k, m) in stretched_modes.iter().enumerate() {
+        let (worst, jumps) = pop(&stretched[k]);
+        let errors: Vec<(f32, u8)> = stretched[k]
+            .iter()
+            .zip(&stretched[0])
+            .map(|(a, r)| error(a, r))
+            .collect();
+        let mean = errors.iter().map(|e| e.0).sum::<f32>() / errors.len() as f32;
+        let max = errors.iter().map(|e| e.1).max().unwrap_or(0);
+        let blocks: Vec<(f32, f32)> = stretched[k]
+            .iter()
+            .zip(&stretched[0])
+            .map(|(a, r)| block_error(a, r))
+            .collect();
+        let bmean = blocks.iter().map(|e| e.0).sum::<f32>() / blocks.len() as f32;
+        println!(
+            "stretched crossing, {m:?}: largest frame-to-frame change {worst:.1} ({jumps} pixel-frames over 40); against the volume mean {mean:.2} max {max}, in 8x8 blocks mean {bmean:.2}"
+        );
+        // Measured: the froxels pop by 10, 3.0 from the volume (as many
+        // slices or twice as many).
+        assert!(
+            worst < 20.0 && jumps == 0 && mean < 6.0,
+            "stretched crossing, {m:?}: pop {worst} ({jumps}), against the volume {mean}"
+        );
+    }
+    // The buried puff alone (no pair), against the volume, which caps it at
+    // the ground exactly.
+    let alone: Vec<Vec<u8>> = stretched_modes
+        .iter()
+        .map(|&m| render(&[near, buried], &stretched_effects, m))
+        .collect();
+    for (k, m) in stretched_modes.iter().enumerate() {
+        let (mean, max) = error(&alone[k], &alone[0]);
+        let (bmean, bmax) = block_error(&alone[k], &alone[0]);
+        println!(
+            "buried puff, {m:?} against the volume: mean {mean:.2} max {max}; in 8x8 blocks mean {bmean:.2} max {bmax:.1}"
+        );
+        // Measured: the froxels 1.4 (max 16).
+        assert!(mean < 3.0, "buried puff, {m:?} against the volume: {mean}");
+    }
+    // Apart: the froxels keep the order, stretched or not (the volume: 116).
+    for (what, extra) in [("", None), (", stretched", Some(near))] {
+        let swaps: Vec<u8> = [ParticleBlend::Volume, ParticleBlend::Froxels]
+            .iter()
+            .map(|&m| {
+                let apart: Vec<Vec<u8>> = [-25.0f32, 25.0]
+                    .iter()
+                    .map(|&t| {
+                        let mut bursts = vec![
+                            Burst {
+                                pos: red.to_array(),
+                                ground: false,
+                                effect: 0,
+                                count: 1,
+                                scale: 1.0,
+                                seed: 1,
+                            },
+                            Burst {
+                                pos: (red + side + dir * t).to_array(),
+                                ground: false,
+                                effect: 1,
+                                count: 1,
+                                scale: 1.0,
+                                seed: 2,
+                            },
+                        ];
+                        bursts.extend(extra);
+                        render(&bursts, &stretched_effects, m)
+                    })
+                    .collect();
+                apart[0]
+                    .iter()
+                    .zip(&apart[1])
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        println!(
+            "apart{what}: the largest change between blue in front and behind, volume {}, froxels {}",
+            swaps[0], swaps[1]
+        );
+        // Measured under ACES: 49 (the columns' blur lowers the peak).
+        assert!(swaps[1] > 40, "apart{what}, the froxels lose the order: {}", swaps[1]);
+    }
+    assert_clean(&gpu);
+}
+
+/// The half-resolution sorted particles keep their glow per particle: a
+/// fire in front of smoke still blooms (the smoke behind it must not mask
+/// it). The composite adds a separate half-resolution glow target instead
+/// of classifying the accumulated colour by its alpha, which lost the
+/// fire's emission wherever smoke shared the half texel.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn half_resolution_fire_in_front_of_smoke_blooms() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::tonemap::{BLOOM_STRENGTH, ToneParams};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let (n, scale, ground) = (65usize, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 120.0,
+        yaw: 0.0,
+        pitch: 0.7,
+        fov_y: 0.8,
+    };
+
+    // The fire in front of the smoke, and the smoke in front of it (the
+    // offset along the view ray flips the sort order). Both hold still:
+    // this is about the sorted glow, not the simulation.
+    let eye = lod_view(&source, &camera, extent.width, extent.height).pos;
+    let fire = Vec3::new(128.0, ground + 3.0, 128.0);
+    let back = (fire - eye).normalize();
+    let mut fire_effect = still_effect([1.0, 0.6, 0.2, 1.0], 6.0, true);
+    fire_effect.emission = [40_000.0; 2];
+    let smoke_effect = still_effect([0.09, 0.085, 0.08, 0.8], 16.0, false);
+    let effects = vec![fire_effect, smoke_effect];
+    let bursts = |toward_eye: f32| -> [Burst; 2] {
+        let smoke = Vec3::new(
+            fire.x + back.x * 3.0 * toward_eye,
+            ground + 3.0,
+            fire.z + back.z * 3.0 * toward_eye,
+        );
+        [
+            Burst {
+                pos: fire.to_array(),
+                ground: true,
+                effect: 0,
+                count: 1,
+                scale: 1.0,
+                seed: 1,
+            },
+            Burst {
+                pos: smoke.to_array(),
+                ground: true,
+                effect: 1,
+                count: 1,
+                scale: 1.0,
+                seed: 2,
+            },
+        ]
+    };
+    let behind = bursts(1.0);
+    let front = bursts(-1.0);
+
+    let render = |bursts: &[Burst], bloom: f32, downscale: u32| -> Vec<u8> {
+        render_particles_lit(
+            &gpu,
+            &source,
+            camera,
+            extent,
+            Some((bursts, effects.clone(), downscale, ParticleBlend::Sorted)),
+            &[],
+            ToneParams {
+                bloom,
+                ..Default::default()
+            },
+        )
+    };
+    let ring = |on: &[u8], off: &[u8]| -> f32 {
+        let clip =
+            lod_view(&source, &camera, extent.width, extent.height).view_proj * Vec4::new(fire.x, fire.y, fire.z, 1.0);
+        let (cu, cv) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        let (cu, cv) = (cu as i32, cv as i32);
+        let luma = |p: &[u8], x: i32, y: i32| -> f32 {
+            let i = ((y * extent.width as i32 + x) * 4) as usize;
+            0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32
+        };
+        let mut spread = 0.0f32;
+        for y in (cv - 30)..=(cv + 30) {
+            for x in (cu - 30)..=(cu + 30) {
+                let d = ((x - cu).pow(2) + (y - cv).pow(2)) as f32;
+                if ((10.0 * 10.0)..=(30.0 * 30.0)).contains(&d) {
+                    spread = spread.max(luma(on, x, y) - luma(off, x, y));
+                }
+            }
+        }
+        spread
+    };
+    let half_off = render(&behind, 0.0, 2);
+    let half_on = render(&behind, BLOOM_STRENGTH, 2);
+    let full_off = render(&behind, 0.0, 1);
+    let full_on = render(&behind, BLOOM_STRENGTH, 1);
+    let front_off = render(&front, 0.0, 2);
+    let front_on = render(&front, BLOOM_STRENGTH, 2);
+    let half = ring(&half_on, &half_off);
+    let full = ring(&full_on, &full_off);
+    let occluded = ring(&front_on, &front_off);
+    println!(
+        "particle glow: half-resolution spread {half:.1} luma; full-resolution {full:.1}; smoke in front {occluded:.1}"
+    );
+    assert!(
+        half > 2.0,
+        "the fire's glow is lost behind the smoke at half resolution: {half:.1}"
+    );
+    assert!(full > 2.0, "the full-resolution fire's glow is missing: {full:.1}");
+    assert!(
+        occluded > 0.5,
+        "smoke in front removed all of the fire's glow: {occluded:.1}"
+    );
+    assert!(
+        occluded < half * 0.9,
+        "smoke in front did not take its share: {occluded:.1} of {half:.1}"
+    );
+    assert_clean(&gpu);
+}
+
+/// The explosion's fire covers the ground: with its light off (emission 0,
+/// so only what it covers shows), the ground behind the fireball's core is
+/// mostly hidden while it burns. Purely additive fire hid nothing, so
+/// wherever SDR did not clip (an HDR display's headroom, or a fading fire)
+/// the ground and its scorch mark showed through it.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn explosion_fire_covers_the_ground() {
+    use ae_render::scene::game::ToneParams;
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let (n, scale, ground) = (65usize, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 80.0,
+        yaw: 0.0,
+        pitch: 0.9,
+        fov_y: 0.8,
+    };
+    let at = Vec3::new(128.0, 1.0, 128.0);
+    // Flash and fire only (the smoke covers by its own opacity), giving no
+    // light and lighting nothing: what is left of the ground is what they
+    // let through.
+    let mut effects = default_effects();
+    for e in [effect::FLASH, effect::FIRE] {
+        effects[e as usize].emission = [0.0; 2];
+        effects[e as usize].light = None;
+    }
+    let bursts = [effect::FLASH, effect::FIRE].map(|effect| Burst {
+        pos: at.to_array(),
+        ground: true,
+        effect,
+        count: if effect == effect::FLASH { 2 } else { 24 },
+        scale: 1.0,
+        seed: 7,
+    });
+    let tone = ToneParams {
+        bloom: 0.0,
+        ..Default::default()
+    };
+    let clip =
+        lod_view(&source, &camera, extent.width, extent.height).view_proj * Vec4::new(at.x, ground + 2.0, at.z, 1.0);
+    let (cu, cv) = (
+        ((clip.x / clip.w * 0.5 + 0.5) * extent.width as f32) as i32,
+        ((clip.y / clip.w * 0.5 + 0.5) * extent.height as f32) as i32,
+    );
+    let linear = |c: u8| -> f32 {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luma = |p: &[u8], x: i32, y: i32| -> f32 {
+        let i = ((y * extent.width as i32 + x) * 4) as usize;
+        0.2126 * linear(p[i]) + 0.7152 * linear(p[i + 1]) + 0.0722 * linear(p[i + 2])
+    };
+    // The ground's share left within `r` pixels of the burst's centre.
+    let through = |on: &[u8], off: &[u8], r: i32| -> f32 {
+        let (mut sum, mut count) = (0.0f32, 0usize);
+        for y in (cv - r)..=(cv + r) {
+            for x in (cu - r)..=(cu + r) {
+                if (x - cu).pow(2) + (y - cv).pow(2) <= r * r {
+                    sum += luma(on, x, y) / luma(off, x, y).max(1e-4);
+                    count += 1;
+                }
+            }
+        }
+        sum / count as f32
+    };
+    // At 0.6 s the fire has risen off the ground and faded (its opacity
+    // falls to 0 over its life): the scorch mark's fade-in takes over.
+    for (frames, most) in [(7usize, 0.1f32), (19, 0.2), (37, 0.9)] {
+        let bare = render_particles_frames(&gpu, &source, camera, extent, None, &[], tone, frames);
+        let shot = render_particles_frames(
+            &gpu,
+            &source,
+            camera,
+            extent,
+            Some((&bursts, effects.clone(), 2, ParticleBlend::Sorted)),
+            &[],
+            tone,
+            frames,
+        );
+        let (core, wide) = (through(&shot, &bare, 6), through(&shot, &bare, 20));
+        let age = (frames - 1) as f32 / 60.0;
+        println!("fire cover at {age:.2} s: ground through the core {core:.3}, within 20 px {wide:.3}");
+        assert!(
+            core <= most,
+            "the fire lets {core:.3} of the ground through its core at {age:.2} s"
+        );
+    }
+    assert_clean(&gpu);
+}
+
+/// The particles' coloured shadows (`shadows.particles` into
+/// `shadows.color`), on flat ground with one unit (the units' map, and so
+/// the colour target, exist only with units), still test effects:
+/// * Orange smoke 25 m up tints the ground in its shadow: green and blue
+///   drop well below red there (the sky light, not tinted, stays).
+/// * The ground away from the shadow and from the puff on screen is
+///   byte-identical to no particles.
+/// * A puff buried just under the unit and the ground, all of them nearer
+///   the sun than it although within its disc as the sun sees it, leaves
+///   the frame byte-identical to no particles (the depth in alpha).
+/// * The same puff off screen still tints its shadow in view (the casters
+///   are every live particle, not the camera's list).
+/// * The same puff emissive (fire, sparks) casts nothing.
+/// * Shadows switched off with smoke draw as no shadows at all.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particles_cast_coloured_shadows() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::sun;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 1.3,
+        ..camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let eye = camera.eye(|_| ground);
+    let pixel = |p: Vec3| -> Option<usize> {
+        let clip = view_proj * p.extend(1.0);
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        (clip.w > 0.0 && u >= 2.0 && v >= 2.0 && u < extent.width as f32 - 2.0 && v < extent.height as f32 - 2.0)
+            .then(|| (v as usize * extent.width as usize + u as usize) * 4)
+    };
+    let sun_dir = sun::direction();
+    // Distance from sphere centre `c` to the ray from `o` along `d`
+    // (infinite when the centre is behind it).
+    let ray_gap = |o: Vec3, d: Vec3, c: Vec3| {
+        let d = d.normalize();
+        let t = (c - o).dot(d);
+        if t <= 0.0 {
+            f32::INFINITY
+        } else {
+            (c - o - d * t).length()
+        }
+    };
+
+    // The unit at the target; the smoke's shadow centred 30 m from it.
+    let unit = (128.0f32, 128.0f32, 1.0f32, 0.0f32, 6.0f32);
+    let radius = 10.0f32;
+    let shadow_at = Vec3::new(150.0, ground, 150.0);
+    let smoke_at = shadow_at + sun_dir * (25.0 / sun_dir.y);
+    // Buried under the unit: its sunward surface 0.5 m under the ground.
+    let buried_at = Vec3::new(unit.0, ground - radius - 0.5, unit.1);
+    let effects = vec![
+        still_effect([1.0, 0.45, 0.1, 0.9], 2.0 * radius, false),
+        still_effect([1.0, 0.45, 0.1, 0.9], 2.0 * radius, true),
+    ];
+    let one = |pos: Vec3, effect: u32| Burst {
+        pos: pos.to_array(),
+        ground: false,
+        effect,
+        count: 1,
+        scale: 1.0,
+        seed: 3,
+    };
+
+    let render = |bursts: Option<&[Burst]>, shadows: bool, view_shadows: bool, name: &str| -> Vec<u8> {
+        let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+        let (x, z, hx, hz, r) = unit;
+        for (k, word) in [x, z, x, z]
+            .map(f32::to_bits)
+            .into_iter()
+            .chain(yaw(hx, hz).map(f32::to_bits))
+            .chain(yaw(hx, hz).map(f32::to_bits))
+            .chain([r.to_bits(), 0])
+            .enumerate()
+        {
+            columns[k].push(word);
+        }
+        let feed = Arc::new(UnitFeed::default());
+        feed.publish(Arc::new(InstanceStream {
+            tick: 1,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns: at_rest(columns),
+            anim: AnimWrites::default(),
+        }));
+        let classes = vec![UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.45, 0.45, 0.45],
+            floats: false,
+        }];
+        let mut app = App::new(source.clone())
+            .with_units(UnitsSetup {
+                feed,
+                capacity: 16,
+                classes,
+                min_pixels: 6.0,
+                models: Vec::new(),
+                rigs: Vec::new(),
+            })
+            .with_tone(ae_render::scene::game::ToneParams {
+                bloom: 0.0,
+                ..Default::default()
+            });
+        if shadows {
+            app = app.with_shadows();
+        }
+        if let Some(bursts) = bursts {
+            app = app.with_particle_setup(bursts, &effects, 2, ParticleBlend::Sorted);
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+            view.shadows = view_shadows;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("particle-shadows-{name}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let plain = render(None, true, true, "plain");
+    let smoke = render(Some(&[one(smoke_at, 0)]), true, true, "smoke");
+    let sparks = render(Some(&[one(smoke_at, 1)]), true, true, "emissive");
+    let buried = render(Some(&[one(buried_at, 0)]), true, true, "buried");
+    // Off screen, its shadow on screen: the first place up-sun of the
+    // target where no point within 1.6 radii of its centre is in view
+    // (clear of the simulation's frustum test, which keeps a sphere
+    // touching the view).
+    let up_sun = Vec3::new(sun_dir.x, 0.0, sun_dir.z).normalize();
+    let sphere: Vec<Vec3> = (0..27)
+        .filter(|&k| k != 13)
+        .map(|k| {
+            Vec3::new((k % 3) as f32 - 1.0, (k / 3 % 3) as f32 - 1.0, (k / 9) as f32 - 1.0).normalize() * 1.6 * radius
+        })
+        .collect();
+    let unseen_at = (0..400)
+        .map(|t| Vec3::new(camera.target.x, ground, camera.target.y) + up_sun * t as f32 + sun_dir * (25.0 / sun_dir.y))
+        .find(|&c| sphere.iter().all(|&d| pixel(c + d).is_none()))
+        .expect("an off-screen place");
+    let unseen = render(Some(&[one(unseen_at, 0)]), true, true, "unseen");
+    let off = render(Some(&[one(smoke_at, 0)]), true, false, "off");
+    let never = render(Some(&[one(smoke_at, 0)]), false, true, "never");
+
+    // The ground on a 0.5 m grid, away from the unit and from the puff as
+    // the camera sees it: deep in the smoke's shadow (the sun ray through
+    // its inner 40 %), or clear of it (outside 1.6 radii).
+    let (mut deep, mut clear, mut under, mut deep_unseen) = (Vec::new(), Vec::new(), 0, Vec::new());
+    let light = |p: Vec3| p - sun_dir * p.dot(sun_dir);
+    for iz in 0..=400 {
+        for ix in 0..=400 {
+            let p = Vec3::new(28.0 + ix as f32 * 0.5, ground + 0.01, 28.0 + iz as f32 * 0.5);
+            let Some(i) = pixel(p) else { continue };
+            if (Vec2::new(p.x, p.z) - Vec2::new(unit.0, unit.1)).length() < 2.0 * unit.4 {
+                continue;
+            }
+            if ray_gap(p, sun_dir, unseen_at) < 0.4 * radius {
+                deep_unseen.push(i);
+            }
+            // Within the buried puff's disc as the sun sees it.
+            if (light(p) - light(buried_at)).length() < 0.9 * radius {
+                under += 1;
+            }
+            if ray_gap(eye, p - eye, smoke_at) < 1.6 * radius {
+                continue;
+            }
+            let gap = ray_gap(p, sun_dir, smoke_at);
+            if gap < 0.4 * radius {
+                deep.push(i);
+            } else if gap > 1.6 * radius {
+                clear.push(i);
+            }
+        }
+    }
+    println!(
+        "{} ground points deep in the smoke's shadow, {} clear of it, {under} within the buried puff's disc, {} deep in the off-screen smoke's shadow",
+        deep.len(),
+        clear.len(),
+        deep_unseen.len()
+    );
+    assert!(
+        deep.len() > 200 && clear.len() > 20000 && under > 300 && deep_unseen.len() > 100,
+        "{} deep, {} clear, {under} under, {} unseen",
+        deep.len(),
+        clear.len(),
+        deep_unseen.len()
+    );
+
+    let ratio = |on: &[u8], i: usize, c: usize| on[i + c] as f32 / plain[i + c].max(1) as f32;
+    // Orange smoke: red passes, blue least (green between); in sRGB bytes,
+    // with the sky's light untinted.
+    let tinted = deep
+        .iter()
+        .filter(|&&i| {
+            ratio(&smoke, i, 2) < 0.9 * ratio(&smoke, i, 0)
+                && ratio(&smoke, i, 2) < ratio(&smoke, i, 1)
+                && ratio(&smoke, i, 1) < ratio(&smoke, i, 0)
+        })
+        .count();
+    let mean = |c: usize| deep.iter().map(|&i| ratio(&smoke, i, c)).sum::<f32>() / deep.len() as f32;
+    println!(
+        "smoke's shadow: mean ratio to no particles r {:.2} g {:.2} b {:.2}; {tinted} of {} tinted",
+        mean(0),
+        mean(1),
+        mean(2),
+        deep.len()
+    );
+    assert!(
+        tinted * 10 >= deep.len() * 9,
+        "the smoke's shadow is not tinted: {tinted} of {}",
+        deep.len()
+    );
+    assert!(
+        mean(0) > 0.95 && mean(2) < 0.85,
+        "the smoke lets red through and stops blue: r {:.2} b {:.2}",
+        mean(0),
+        mean(2)
+    );
+    let bluer = deep_unseen
+        .iter()
+        .filter(|&&i| ratio(&unseen, i, 2) < 0.9 * ratio(&unseen, i, 0))
+        .count();
+    println!("off-screen smoke: {bluer} of {} tinted", deep_unseen.len());
+    assert!(
+        bluer * 10 >= deep_unseen.len() * 9,
+        "smoke off screen does not shade the view: {bluer} of {}",
+        deep_unseen.len()
+    );
+    let changed =
+        |frame: &[u8], points: &[usize]| points.iter().filter(|&&i| frame[i..i + 3] != plain[i..i + 3]).count();
+    assert_eq!(
+        changed(&smoke, &clear),
+        0,
+        "the ground clear of the smoke's shadow changes"
+    );
+    assert_eq!(
+        changed(&sparks, &deep) + changed(&sparks, &clear),
+        0,
+        "an emissive puff casts a shadow"
+    );
+    let differing = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+    assert_eq!(
+        differing(&plain, &buried),
+        0,
+        "a puff under the ground tints what is above it"
+    );
+    assert_eq!(differing(&off, &never), 0, "shadows switched off draw as no shadows");
+    assert_clean(&gpu);
+}
+
+/// HDR output (M13 stage 2): an emitter decodes above paper white, and
+/// nothing decodes above the display's peak. A 203-nit paper white and a
+/// 441-nit peak (the reference display's): the explosion's flash is several
+/// scene units, which the curve places above 1.0 (paper white) and below
+/// peak / paper white.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn hdr_emitters_reach_above_paper_white_and_stop_at_peak() {
+    use ae_render::encode::{DisplayLevels, OutputEncoding};
+    use ae_render::scene::game::ToneParams;
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use ae_render::thread::{Headless, TargetInfo};
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let n = 65;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.1; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let levels = DisplayLevels {
+        paper_white: 203.0,
+        peak: 441.0,
+    };
+    let mut app = App::new(source.clone())
+        .with_display(OutputEncoding::Hdr10Pq, levels)
+        .with_particle_setup(
+            &explosion([128.0, 2.0, 128.0], true, 3.0, 7),
+            &default_effects(),
+            1,
+            ParticleBlend::Sorted,
+        )
+        .with_tone(ToneParams {
+            bloom: 0.0,
+            ..Default::default()
+        });
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera = Camera {
+            target: Vec2::new(128.0, 128.0),
+            ground: 0.0,
+            distance: 40.0,
+            yaw: 0.0,
+            pitch: 0.5,
+            fov_y: 0.8,
+        };
+        view.fog = false;
+    }
+    let target = TargetInfo {
+        extent,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        frames_in_flight: 2,
+        profile: false,
+        bake: BakeOptions::default(),
+        record_threads: 1,
+    };
+    let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+    // The flash lives about 0.2 s: watch the first ten frames. The brightest
+    // pixel is its core; across every frame, no channel is above the peak.
+    let mut best = (0.0f32, 0u32, 0u32);
+    let mut worst_channel = 0.0f32;
+    let mut band = false;
+    for _ in 0..10 {
+        run.frames(&mut app, 1).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        for p in 0..(extent.width * extent.height) as usize {
+            let nits = hdr10_nits(&pixels, p * 4);
+            worst_channel = worst_channel.max(nits[0].max(nits[1]).max(nits[2]));
+            let y = y2020(nits);
+            band |= y > levels.paper_white && y < levels.peak;
+            if y > best.0 {
+                best = (y, p as u32 % extent.width, p as u32 / extent.width);
+            }
+        }
+    }
+    run.finish().unwrap();
+    ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+    let (y, x, py) = best;
+    eprintln!(
+        "explosion: brightest pixel ({x}, {py}) decodes to {y:.1} nits; worst channel {worst_channel:.1}; a gradient band above paper white: {} (paper white {:.0}, peak {:.0})",
+        band, levels.paper_white, levels.peak
+    );
+    assert!(y > levels.paper_white, "the emitter is above paper white: {y}");
+    assert!(
+        band,
+        "some pixel is between paper white and the peak (a gradient, not only a clamp)"
+    );
+    assert!(
+        worst_channel <= levels.peak * 1.01,
+        "nothing is above the peak: {worst_channel}"
+    );
+    assert_clean(&gpu);
+}
+
+/// M13 stage 4: a colour authored in P3 and uploaded into the default
+/// BT.709 working space keeps its wide gamut through `post.encode`. The
+/// fire's death tint (`assets/effects.json`, tagged `p3`) has a negative
+/// blue channel in BT.709; the display intermediate keeps the colour in the
+/// working space, and only `post.encode` maps it to P3, where it decodes
+/// back as the authored colour instead of being clipped to BT.709.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn p3_authored_effect_survives_post_encode() {
+    use ae_render::colorspace::{self, Gamut, WorkingSpace};
+    use ae_render::encode::{DisplayLevels, OutputEncoding};
+
+    let gpu = gpu();
+    let extent = vk::Extent2D { width: 4, height: 4 };
+    let levels = DisplayLevels {
+        paper_white: 203.0,
+        peak: 1000.0,
+    };
+    let fire = default_effects()[effect::FIRE as usize];
+    let authored = [fire.color_end[0], fire.color_end[1], fire.color_end[2]];
+    // The upload (ParticleRenderer::new): from the effect's gamut into the
+    // working space.
+    let display = colorspace::convert(Gamut::P3, Gamut::Bt709, authored);
+    assert!(display[2] < -0.01, "the display value is outside BT.709: {display:?}");
+    let frames = encode_values(
+        &gpu,
+        OutputEncoding::Hdr10Pq,
+        extent,
+        levels,
+        WorkingSpace::Bt709,
+        Gamut::P3,
+        &[[display[0], display[1], display[2], 1.0]],
+    );
+    let nits = hdr10_nits(&frames[0], 0);
+    let p3 = colorspace::convert(Gamut::Bt2020, Gamut::P3, nits.map(|n| n / levels.paper_white));
+    let back = colorspace::convert(Gamut::P3, Gamut::Bt709, p3);
+    eprintln!(
+        "P3 fire end: authored {authored:.4?} -> display (709) {display:.4?} -> decoded P3 {p3:.4?} (709 {back:.4?})"
+    );
+    // The decoded P3 colour is the authored one within the 10-bit PQ's
+    // quantization, and it is still outside BT.709.
+    for k in 0..3 {
+        assert!(
+            (p3[k] - authored[k]).abs() < 0.02,
+            "P3 channel {k}: {} vs {}",
+            p3[k],
+            authored[k]
+        );
+    }
+    assert!(back.iter().any(|v| *v < -0.01), "still outside BT.709: {back:?}");
+    assert_clean(&gpu);
+}
+
+/// Run `post.encode` over a constant display image and return the target's
+/// bytes for each value: a hand-built graph (no scene), so the values the
+/// shader encodes are exact.
+fn encode_values(
+    gpu: &Arc<GpuDevice>,
+    encoding: ae_render::encode::OutputEncoding,
+    extent: vk::Extent2D,
+    levels: ae_render::encode::DisplayLevels,
+    working: ae_render::colorspace::WorkingSpace,
+    gamut: ae_render::colorspace::Gamut,
+    values: &[[f32; 4]],
+) -> Vec<Vec<u8>> {
+    use ae_framegraph::{FrameGraph, LoadOp, PassKind, ResourceId, Role, ShaderStage};
+    use ae_render::encode::{DISPLAY_FORMAT, Encode};
+    use ae_render::executor::{Binding, BufferBinding, ImageBinding, PassContext, Recorder};
+
+    struct Paint {
+        display: ResourceId,
+        target: ResourceId,
+        buffer: ResourceId,
+        encode: Encode,
+        sampler: u32,
+        encoding: ae_render::encode::OutputEncoding,
+        levels: ae_render::encode::DisplayLevels,
+        working: ae_render::colorspace::WorkingSpace,
+        gamut: ae_render::colorspace::Gamut,
+        value: [f32; 4],
+    }
+    impl Recorder<u8> for Paint {
+        fn clear_color(&self, _pass: &u8, resource: ResourceId) -> [f32; 4] {
+            if resource == self.display { self.value } else { [0.0; 4] }
+        }
+        fn record(&mut self, pass: &u8, ctx: &PassContext<'_>) -> anyhow::Result<()> {
+            match *pass {
+                // The fill pass draws nothing: the clear is the display's
+                // value.
+                1 => {
+                    self.encode
+                        .write(ctx.slot, self.encoding, self.levels, self.working, self.gamut);
+                    self.encode.record(ctx, ctx.image(self.display)?, self.sampler)?;
+                }
+                3 => ae_render::demo::record_readback(ctx, ctx.image(self.target)?, ctx.buffer(self.buffer)?),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    let format = encoding.readback_format();
+    let size = extent.width as u64 * extent.height as u64 * encoding.bytes_per_pixel();
+    let display_desc = ImageDesc::color_2d(
+        DISPLAY_FORMAT,
+        extent.width,
+        extent.height,
+        vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED,
+    );
+    let target_desc = ImageDesc::color_2d(
+        format,
+        extent.width,
+        extent.height,
+        vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+    );
+    let buffer_desc = BufferDesc {
+        size,
+        usage: vk::BufferUsageFlags::TRANSFER_DST,
+    };
+    let mut graph = FrameGraph::<u8>::new();
+    let display = graph.image("display", display_desc, ResourceClass::External);
+    let target = graph.image("target", target_desc, ResourceClass::External);
+    let buffer = graph.buffer("readback", buffer_desc, ResourceClass::External);
+    graph
+        .pass("fill", PassKind::Graphics, 0)
+        .color(display, LoadOp::Clear)
+        .id();
+    graph
+        .pass("encode", PassKind::Graphics, 1)
+        .sampled(display, ShaderStage::Fragment)
+        .color(target, LoadOp::DontCare)
+        .id();
+    graph
+        .pass("copy", PassKind::Transfer, 2)
+        .access(target, Role::TransferSrc)
+        .access(buffer, Role::TransferDst)
+        .id();
+    graph
+        .pass("host read", PassKind::Transfer, 3)
+        .access(buffer, Role::HostRead)
+        .root()
+        .id();
+
+    let mut image = OwnedImage::new(gpu, display_desc, "display").unwrap();
+    let mut out = OwnedImage::new(gpu, target_desc, "target").unwrap();
+    let mut readback = OwnedBuffer::new(gpu, buffer_desc, MemoryLocation::GpuToCpu, "readback").unwrap();
+    let mut executor = Executor::new(gpu.clone(), ExecutorConfig::default()).unwrap();
+    let display_handle = executor
+        .bindless_mut()
+        .sampled_2d(image.view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+        .unwrap();
+    let bindings = [
+        Binding::Image(ImageBinding {
+            initial: vk::ImageLayout::UNDEFINED,
+            image: image.image,
+            view: image.view,
+            format: display_desc.format,
+            extent,
+            range: image.range(),
+            identity: (0xBEEF << 40) | 1,
+            sampled: Some(display_handle.0.index),
+            storage: None,
+        }),
+        Binding::Image(ImageBinding {
+            initial: vk::ImageLayout::UNDEFINED,
+            image: out.image,
+            view: out.view,
+            format: target_desc.format,
+            extent,
+            range: out.range(),
+            identity: (0xBEEF << 40) | 2,
+            sampled: None,
+            storage: None,
+        }),
+        Binding::Buffer(BufferBinding {
+            buffer: readback.buffer,
+            offset: 0,
+            size,
+            identity: (0xBEEF << 40) | 3,
+            storage: None,
+        }),
+    ];
+    let sampler_info = vk::SamplerCreateInfo::default()
+        .mag_filter(vk::Filter::NEAREST)
+        .min_filter(vk::Filter::NEAREST);
+    let sampler_index = executor.bindless_mut().sampler(&sampler_info).unwrap().index;
+    let encode = Encode::new(gpu, executor.bindless_mut(), encoding, format, 2).unwrap();
+    let mut paint = Paint {
+        display,
+        target,
+        buffer,
+        encode,
+        sampler: sampler_index,
+        encoding,
+        levels,
+        working,
+        gamut,
+        value: [0.0; 4],
+    };
+    executor.set_graph(graph).unwrap();
+    let mut frames = Vec::new();
+    for value in values {
+        paint.value = *value;
+        let token = executor.begin_frame().unwrap();
+        executor
+            .execute(
+                token,
+                &mut paint,
+                &|resource| bindings.get(resource.index()).copied(),
+                &[],
+                &[],
+            )
+            .unwrap();
+        executor.wait(token).unwrap();
+        frames.push(readback.mapped().unwrap().to_vec());
+    }
+    paint.encode.destroy(gpu);
+    image.destroy(gpu);
+    out.destroy(gpu);
+    readback.destroy(gpu);
+    frames
 }
