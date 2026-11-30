@@ -47,9 +47,11 @@ controls, and 10k units of the crossing game on it (Skirmish's foxes now; the cr
 `archive/`): the sim runs at 30 Hz on its own thread, an
 end-of-tick capture of `Body`/`NavAgent` feeds an instance stream, and the GPU culls and draws them
 (interpolated between ticks, ships on the water) while the render thread runs at ~2,500 fps without
-waiting for the sim. The scene is drawn by the game's render module (WASM, `render/skirmish`, render
-contract version 5): it declares the frame graph, its pipelines and a callback per pass that records
-the pass's commands, and is swapped while running when its sources change (`--render-module`). The
+waiting for the sim. The scene and the HUD are the game's client module (one WASM, `client/skirmish`,
+render contract version 5 and UI ABI 5), run on the render thread: its scene half declares the frame
+graph, its pipelines and a callback per pass that records the pass's commands; its UI half fills the
+HUD; both share the module's state (the HUD's selection is drawn by the scene half). It is swapped
+while running when its sources change (`--client-module`). The
 engine keeps the tail (the UI, the HDR or SDR encode, present or readback), the loaders and the CPU
 work on the map ([docs/GAME_RENDERING.md](docs/GAME_RENDERING.md)).
 Terrain edits the sim makes reach the render heightfield (`ae-client --quake 60`): the nav service
@@ -179,17 +181,17 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim | pathsim (`reference` unchanged; service carved from it) |
 | `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams | new |
 | `crates/ae_framegraph` | Frame graph declare/bake/barriers (colour, depth, several writers per resource), plus the declaration decoder | ecs_sim `frame_graph` |
-| `crates/ae_ui` | RmlUi documents and data models over a C ABI, the game UI module runtime, and the engine text backend | new |
-| `sdk/ae-ui-sdk`, `ui-modules/` | Game UI module API, and Skirmish's module for its HUD and intelligence panel | new |
+| `crates/ae_ui` | RmlUi documents and data models over a C ABI, the imports and calls of a client module's UI half, and the engine text backend | new |
+| `sdk/ae-ui-sdk`, `client/` | The client module's UI API, and Skirmish's client module (`client/skirmish`: HUD, intelligence panel and scene renderer) | new |
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); the scene host (`scene`: the render module's graph, commands and engine inputs, and the tail: UI, encode, present or readback); the map's CPU side (`terrain`: heights, error pyramid, hill shadows, edits, tilesets); loaders (models, decal atlas); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
 | `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 5: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
-| `render/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-unknown-unknown`; not a workspace member) | new |
+| `client/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-unknown-unknown`; not a workspace member) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--ui-module FILE.wasm] [--render-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
@@ -323,7 +325,7 @@ cargo run --release -p ae-client -- --map land --capture land.ppm        # 300 s
 cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 # coastal water, foxes at the coast's start points
 cargo run --release -p ae-client -- --map coast --map-cells 768 --units 0 --camera 4816,2800,22,0.1,-1,57.5 # look up from underwater
 cargo run --release -p ae-client -- --units 0                            # terrain only
-cargo run --release -p ae-client -- --render-module skirmish             # the scene module, rebuilt and swapped in while running when its sources change
+cargo run --release -p ae-client -- --client-module skirmish             # the client module (HUD and scene), rebuilt and swapped in while running when its sources change
 cargo run --release -p ae-client -- --tileset desert                     # another surface library on the same map (M: palette, B: blend weights)
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
@@ -352,24 +354,27 @@ uploads an immutable atlas and accepts either a screen transform or a world-plan
 cargo run --release -p ae-client -- --map text --hdr off
 ```
 
-A game defines its client UI in RML documents and RCSS styles under its package's `ui/`
-directory, plus one UI module, declared with `"ui_module": "ui/module.wasm"` in its
-`manifest.json`. RmlUi reads documents, style sheets and templates through the package and
-refuses any path outside `ui/`. The module, built with [`ae-ui-sdk`](sdk/ae-ui-sdk/src/lib.rs),
-exports `init()` and `update(view, events)`:
+A game defines its HUD in RML documents and RCSS styles under its package's `ui/` directory,
+and its logic in the UI half of its client module, the one WASM that also renders its scene,
+declared with `"client_module": "client/module.wasm"` in its `manifest.json`. RmlUi reads
+documents, style sheets and templates through the package and refuses any path outside `ui/`. The
+UI half, built with [`ae-ui-sdk`](sdk/ae-ui-sdk/src/lib.rs), exports `init()` and
+`update(view, events)`:
 
 - `init()` declares data models: typed fields (bool, int, float, string, structs and lists)
   and the names of event callbacks. Documents bind them with RmlUi data bindings such as
   `{{clock}}`, `data-if`, `data-for` and `data-class-*`.
-- `update(view, events)` receives `Started`, `View { tick }` for each published observer view,
+- `update(view, events)` receives `Started`, `Observer { ally }` when the observer changes (the
+  rows' ids are new; the module is not restarted), `View { tick }` for each published observer view,
   `Ui { name, args }` when markup calls a callback (`data-event-click="page(1)"`), `Changed`
   when a two-way binding (`data-value`, `data-checked`) writes a field, and `Failed` for a
   refused command. It returns `Open`, `Close`, `Show`, `Hide` and `Set` commands, applied in
   order. A `Set` that does not match the declared type is refused. `Claim` takes mouse buttons
   (and the wheel) from the world, and `Select` sets the player's selection by view row id.
 
-The module reads only the selected observer's filtered view. Switching observers starts it
-again from `init()`. A click, drag or wheel turn that starts on an element with `pointer-events: auto`, a panel
+The module reads only the selected observer's filtered view. The client step runs it on the render
+thread at the top of each frame, before the scene half's `frame`: the main thread only pumps SDL
+and sends the input there over a channel. A click, drag or wheel turn that starts on an element with `pointer-events: auto`, a panel
 background included, never reaches the world. A focused text field takes the keyboard until
 Escape or a click on the map. RmlUi's default is `auto`, so a document's `body`
 sets `pointer-events: none` unless it means to cover the whole screen. The `ui/` namespace is excluded from the synced
@@ -391,9 +396,8 @@ it draws, and Shift adds to the selection; the panel counts the selected units. 
 still orders the selection to the ground point (Ctrl attack-moves, Shift queues), and the right or
 middle drag still turns the camera. Launch with `--observer 1` to see the other team's view.
 
-Skirmish's documents are [`games/skirmish/content/ui/`](games/skirmish/content/ui/) and its
-module is the [`ae-skirmish-ui`](ui-modules/skirmish/src/lib.rs) crate, named in
-[`games/skirmish/client-ui.json`](games/skirmish/client-ui.json). The client builds the crate
+Skirmish's documents are [`games/skirmish/content/ui/`](games/skirmish/content/ui/) and its UI
+half is [`client/skirmish/src/ui.rs`](client/skirmish/src/ui.rs). The client builds the module
 when it launches the game from source. Capture the HUD offscreen with the same command.
 
 ```sh
@@ -403,29 +407,24 @@ cargo run --release -p ae-client -- --game skirmish --map land --map-cells 256 \
 
 While the client is open, edit a document, style sheet, image or font under `ui/`. The windowed
 client notices the change within half a second and reloads the open documents in place: each keeps
-its stacking and its shown or hidden state, and the data models keep their values. Rebuild the
-module into the same target directory and it starts again from its declaration, which resets the
-models. A module that fails to compile or declare keeps the running one, and its documents still
-reload.
-
-```sh
-CARGO_PROFILE_RELEASE_STRIP=symbols cargo build --locked --release --target wasm32-unknown-unknown \
-    --target-dir target/ui-modules -p ae-skirmish-ui
-```
+its stacking and its shown or hidden state, and the data models keep their values. An edit of the
+module's sources rebuilds it and swaps the new instance in: the UI starts again from its
+declaration, which resets the models. A module that fails to compile or load keeps the running
+one; one whose UI declaration RmlUi refuses runs its scene with the UI stopped.
 
 For a distributable game, pack the documents with the built module:
-`ae-tool pack games/skirmish/content OUT --module skirmish --ui-module MODULE.wasm` adds it as
-`ui/module.wasm` and declares `ui_module`.
+`ae-tool pack games/skirmish/content OUT --module skirmish --client-module skirmish` adds it as
+`client/module.wasm` and declares `client_module`.
 
-The UI module is trusted game code. Wasmtime still caps it at 16 MiB of code, 256 MiB of linear
-memory and 200 million fuel units per call, so a runaway loop or leak stops the UI rather than
-the client. The module also gets the input no panel took (pointer, buttons, wheel, keys while
+The client module is trusted game code. Wasmtime caps its linear memory at 1 GiB and stops a call
+that runs 2 seconds (an epoch deadline, which unlike fuel costs the frame path almost nothing), so a
+runaway loop stops the module rather than freezing the client. The UI half also gets the input no panel took (pointer, buttons, wheel, keys while
 no text field has focus, focus loss and the viewport size), in drawable pixels and in order with
 the markup events. A module can claim buttons and the wheel, which the world then never sees, and
-reads where each view row stands on the screen to pick units. Its selection goes to the sim, which
-keeps only the observer's own units. Games without a UI module, or whose module claims nothing,
-keep the client's left-click selection. Not built yet: a selection outline and other overlays
-drawn from module lists, and font effects, gradients and filters
+reads where each view row stands on the screen to pick units. The selection stays in the client:
+the scene half draws it (selected darts white, models lightened), and a right-click order carries
+its ids to the sim, which moves only the observer's own units among them. Not built yet: a
+selection outline and other overlays, and font effects, gradients and filters
 (see the
 [game UI design](docs/PLAN.md#game-ui-design) and the
 [game client interaction design](docs/PLAN.md#game-client-interaction-design)).

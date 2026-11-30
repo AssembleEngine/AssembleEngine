@@ -1,7 +1,7 @@
 #!/bin/sh
 # Formats the whole tree: every workspace package, plus the guest crates that
 # are not workspace members (each has its own manifest and its own `[workspace]`
-# table: `games/*`, `render/*`, `spikes/parallel_guest/guest*`,
+# table: `games/*`, `client/*`, `spikes/parallel_guest/guest*`,
 # `crates/ae_sim/tests/guest`). `rustfmt.toml` and the pinned toolchain
 # (`rust-toolchain.toml`) decide the result.
 #

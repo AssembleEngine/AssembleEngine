@@ -35,7 +35,13 @@ void main() {
     outTangent = vec4(orient(unit, s.tangent.xyz), s.tangent.w);
     outUv = s.uv;
     outColor = s.color;
+    // The top bit: a unit the HUD selected (never in the reflection). It
+    // rides on the material word to keep the vertex outputs as they were.
+#ifdef MIRROR
     outMaterial = d.material;
+#else
+    outMaterial = d.material | (selectedRow(row) ? 0x80000000u : 0u);
+#endif
 #ifdef MIRROR
     gl_Position = u.mirrorProj * vec4(world, 1.0);
     gl_ClipDistance[0] = world.y - u.height.z;

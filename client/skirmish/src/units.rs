@@ -151,6 +151,8 @@ pub struct Units {
     pub visible: BufferId,
     pub indirect: BufferId,
     pub palette: BufferId,
+    /// The HUD's selection, a bit per instance row (`Upload`).
+    selected: BufferId,
     placement: u64,
     cull: PipelineId,
     darts: PipelineId,
@@ -211,6 +213,12 @@ impl Units {
             "units.frame",
             (size_of::<FrameUbo>() + crate::reflect::UNIT_MIRROR_BYTES) as u64,
             vk::BUFFER_UNIFORM,
+            Class::Upload,
+        );
+        let selected = g.buffer(
+            "units.selected",
+            4 * (capacity.div_ceil(32) + 1),
+            storage,
             Class::Upload,
         );
         let table = g.buffer(
@@ -466,6 +474,7 @@ impl Units {
             visible,
             indirect,
             palette,
+            selected,
             placement,
             cull,
             darts,
@@ -579,6 +588,7 @@ impl Units {
             .read(self.visible, vs)
             .indirect(self.indirect)
             .read(self.palette, vs)
+            .read(self.selected, vs)
             .uniform(self.frame, gs)
             .uniform(self.table, gs)
             .color(targets.scene, LoadOp::Load)
@@ -613,6 +623,13 @@ impl Units {
         if self.fresh && self.models.is_none() {
             let words = [UNIT_VERTICES, 0, 0, 0, UNIT_VERTICES, 0, 0, 0];
             up.write_pod(self.indirect, 0, &words);
+        }
+        // The HUD's selection, for this stream's rows (none while the view
+        // the HUD read is another tick's).
+        let selected = crate::selected_rows(u64::from(f.tick)).unwrap_or_default();
+        let words = (self.rows.div_ceil(32) as usize).min(selected.len());
+        if words > 0 {
+            up.write_pod(self.selected, 0, &selected[..words]);
         }
         let g = &c.ground;
         let view_proj = mat(&f.view_proj);
@@ -656,7 +673,7 @@ impl Units {
             unit_shadow,
             anim: [f.tick.wrapping_sub(1), f.alpha.to_bits(), self.writes, 0],
             photometry: c.photometry(),
-            lists: [self.placement as u32, 0, 0, 0],
+            lists: [self.placement as u32, ix.storage_buffer(self.selected), words as u32, 0],
         };
         up.write(self.frame, 0, bytes_of(&ubo));
         if self.mirror.is_some()

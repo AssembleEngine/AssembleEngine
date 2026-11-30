@@ -13,7 +13,7 @@ use crate::memory::{OwnedBuffer, OwnedImage};
 use crate::pipeline::{self, Blend, GraphicsDesc, spirv};
 use crate::upload;
 use ae_framegraph::BufferDesc;
-use ae_ui::{Clip, Feed, Fill, Frame, Image, MaskOp, Op};
+use ae_ui::{Clip, Fill, Frame, Image, MaskOp, Op};
 use anyhow::{Context as _, Result, ensure};
 use ash::vk;
 use glam::Mat3;
@@ -63,7 +63,6 @@ pub fn mask_format(gpu: &GpuDevice) -> Result<vk::Format> {
 
 pub(crate) struct UiRenderer {
     gpu: Arc<GpuDevice>,
-    feed: Feed,
     gamut: Mat3,
     buffer_limit: u64,
     frames: usize,
@@ -104,7 +103,6 @@ impl UiRenderer {
     pub(crate) fn new(
         gpu: &Arc<GpuDevice>,
         bindless: &mut Bindless,
-        feed: Feed,
         format: vk::Format,
         gamut: Gamut,
         frames: usize,
@@ -128,7 +126,6 @@ impl UiRenderer {
         })?;
         let mut ui = Self {
             gpu: gpu.clone(),
-            feed,
             gamut: Mat3::from_cols_array_2d(&colorspace::matrix(Gamut::Bt709, gamut)).transpose(),
             buffer_limit: u64::from(properties.limits.max_storage_buffer_range),
             frames,
@@ -172,7 +169,14 @@ impl UiRenderer {
         }
     }
 
-    pub(crate) fn prepare(&mut self, bindless: &mut Bindless, slot: usize, extent: vk::Extent2D) -> Result<()> {
+    /// Upload `frame` (the latest the client step made) for `slot`.
+    pub(crate) fn prepare(
+        &mut self,
+        bindless: &mut Bindless,
+        slot: usize,
+        extent: vk::Extent2D,
+        frame: Option<Arc<Frame>>,
+    ) -> Result<()> {
         // This prepare's slot has waited its fence: one more slot is past
         // any frame recorded before a retire.
         let gpu = self.gpu.clone();
@@ -183,7 +187,6 @@ impl UiRenderer {
             }
             *left > 0
         });
-        let frame = self.feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let Some(frame) = frame.filter(|f| f.extent == [extent.width, extent.height] && !f.vertices.is_empty()) else {
             let slot = &mut self.slots[slot];
             slot.frame = None;

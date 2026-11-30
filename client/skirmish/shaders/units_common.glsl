@@ -54,7 +54,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 unitShadowScale[3];  // per cascade: 1/half-size x, y, 1/depth range; w: 1 = on
     uvec4 anim;               // x: the tick drawn from (the stream's - 1); y: the fraction past it (float bits); z: animation table writes
     vec4 photometry;          // x: exposure, y: unused, z: sun lux, w: sky lux
-    uvec4 lists;              // x: the placement records' first word in each visible list (placedUnit)
+    uvec4 lists;              // x: the placement records' first word in each visible list (placedUnit); y: the selection's buffer (bindless index); z: its words (0: none selected)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).
@@ -141,6 +141,13 @@ float sunAt(vec3 p) {
 
 float attrf(uint a, uint i) { return uintBitsToFloat(inst.words[a * u.counts.y + i]); }
 uint attru(uint a, uint i) { return inst.words[a * u.counts.y + i]; }
+
+// The HUD's selection: a bit per instance row (src/units.rs), written for
+// the first u.lists.z words.
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Selected { uint bits[]; } ae_Selected[];
+bool selectedRow(uint i) {
+    return (i >> 5) < u.lists.z && (ae_Selected[u.lists.y].bits[i >> 5] & (1u << (i & 31u))) != 0u;
+}
 
 // Own and Seen rows have current positions that auxiliary passes may use.
 bool eligible(uint i) { return attru(ATTR_VIEW, i) <= VIEW_SEEN; }

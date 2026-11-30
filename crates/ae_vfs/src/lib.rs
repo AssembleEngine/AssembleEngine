@@ -28,15 +28,14 @@ pub use zip::Archive;
 
 /// A package's metadata file, at its root.
 pub const MANIFEST: &str = "manifest.json";
-/// Client-only content under this prefix is excluded from the synced hash.
+/// The HUD's documents, styles, images and fonts: client-only content,
+/// excluded from the synced hash.
 pub const UI_PREFIX: &str = "ui/";
-/// Path used by the packer when adding a game's UI module.
-pub const DEFAULT_UI_MODULE: &str = "ui/module.wasm";
-/// A game's render module lives under this prefix; client-only, so it is
-/// excluded from the synced hash too.
-pub const RENDER_PREFIX: &str = "render/";
-/// Path used by the packer when adding a game's render module.
-pub const DEFAULT_RENDER_MODULE: &str = "render/module.wasm";
+/// A game's client module (its HUD and scene, one WASM) lives under this
+/// prefix; client-only, so it is excluded from the synced hash too.
+pub const CLIENT_PREFIX: &str = "client/";
+/// Path used by the packer when adding a game's client module.
+pub const DEFAULT_CLIENT_MODULE: &str = "client/module.wasm";
 
 #[derive(Clone, Debug)]
 enum Mount {
@@ -115,22 +114,15 @@ pub fn check_ui_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a package-relative path to a game's render module
-/// (`render/*.wasm`).
-pub fn check_render_module_path(path: &str) -> Result<()> {
+/// Validate a package-relative path to a game's client module
+/// (`client/*.wasm`).
+pub fn check_client_module_path(path: &str) -> Result<()> {
     check_path(path)?;
     ensure!(
-        path.starts_with(RENDER_PREFIX) && path.ends_with(".wasm") && !path.chars().any(char::is_control),
-        "render module path {:?} must be a render/*.wasm path",
+        path.starts_with(CLIENT_PREFIX) && path.ends_with(".wasm") && !path.chars().any(char::is_control),
+        "client module path {:?} must be a client/*.wasm path",
         path.escape_debug().to_string()
     );
-    Ok(())
-}
-
-/// Validate a package-relative path to a client UI module.
-pub fn check_ui_module_path(path: &str) -> Result<()> {
-    check_ui_path(path)?;
-    ensure!(path.ends_with(".wasm"), "UI module path must be a ui/*.wasm path");
     Ok(())
 }
 
@@ -221,11 +213,11 @@ impl Vfs {
     }
 
     /// xxh3-128 over visible synced files, excluding the client-only UI and
-    /// render namespaces.
+    /// client module namespaces.
     pub fn content_hash(&self) -> Result<u128> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         for p in self.files()? {
-            if p.starts_with(UI_PREFIX) || p.starts_with(RENDER_PREFIX) {
+            if p.starts_with(UI_PREFIX) || p.starts_with(CLIENT_PREFIX) {
                 continue;
             }
             let bytes = self.read(&p)?;
@@ -286,14 +278,11 @@ pub struct Manifest {
     /// Package names, each optionally `name@version` (that exact version).
     #[serde(default)]
     pub depends: Vec<String>,
-    /// The game's client UI module, a `ui/*.wasm` path. Its documents,
-    /// styles and images live beside it under `ui/`.
+    /// The game's client module, a `client/*.wasm` path: its HUD (with
+    /// the documents under `ui/`) and its scene renderer, one WASM
+    /// (`--client-module` overrides it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_module: Option<String>,
-    /// The game's render module, a `render/*.wasm` path: the client draws
-    /// the scene with it (`--render-module` overrides it).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub render_module: Option<String>,
+    pub client_module: Option<String>,
 }
 
 pub const KINDS: [&str; 4] = ["game", "map", "mod", "library"];
@@ -318,13 +307,9 @@ impl Manifest {
             m.name,
             m.kind
         );
-        if let Some(entry) = &m.ui_module {
-            ensure!(m.kind == "game", "only game packages may declare a UI entry point");
-            check_ui_module_path(entry)?;
-        }
-        if let Some(entry) = &m.render_module {
-            ensure!(m.kind == "game", "only game packages may declare a render module");
-            check_render_module_path(entry)?;
+        if let Some(entry) = &m.client_module {
+            ensure!(m.kind == "game", "only game packages may declare a client module");
+            check_client_module_path(entry)?;
         }
         for d in &m.depends {
             let (n, v) = d.split_once('@').unwrap_or((d, "x"));
@@ -576,26 +561,27 @@ mod tests {
         }
     }
 
-    /// A game's render module is a `render/*.wasm` path of a game package,
+    /// A game's client module is a `client/*.wasm` path of a game package,
     /// and like the UI it is client-only: it does not change the synced hash.
     #[test]
-    fn a_game_render_module_is_checked_and_excluded_from_the_synced_hash() -> Result<()> {
-        let manifest = r#"{"name":"sample","version":"1","kind":"game","render_module":"render/scene.wasm"}"#;
-        let base = dir("game-render", &[(MANIFEST, manifest), ("module.wasm", "sim")]);
+    fn a_game_client_module_is_checked_and_excluded_from_the_synced_hash() -> Result<()> {
+        let manifest = r#"{"name":"sample","version":"1","kind":"game","client_module":"client/scene.wasm"}"#;
+        let base = dir("game-client", &[(MANIFEST, manifest), ("module.wasm", "sim")]);
         let game = Package::open(&base)?;
-        let entry = game.manifest.render_module.as_deref().unwrap();
+        let entry = game.manifest.client_module.as_deref().unwrap();
         let mut v = Vfs::new();
         v.mount(&base)?;
         let hash = v.content_hash()?;
-        std::fs::create_dir_all(base.join("render"))?;
+        std::fs::create_dir_all(base.join("client"))?;
         std::fs::write(base.join(entry), "scene")?;
         assert_eq!(v.read(entry)?, b"scene");
         assert_eq!(v.content_hash()?, hash);
         for wrong in [
             manifest.replace(r#""game""#, r#""map""#),
-            manifest.replace("render/scene.wasm", "render/../module.wasm"),
-            manifest.replace("render/scene.wasm", "scene.wasm"),
-            manifest.replace("render/scene.wasm", "render/scene.json"),
+            manifest.replace("client/scene.wasm", "client/../module.wasm"),
+            manifest.replace("client/scene.wasm", "scene.wasm"),
+            manifest.replace("client/scene.wasm", "client/scene.json"),
+            manifest.replace("client/scene.wasm", "ui/scene.wasm"),
         ] {
             assert!(Manifest::parse(&wrong).is_err(), "{wrong}");
         }
@@ -604,11 +590,10 @@ mod tests {
     }
 
     #[test]
-    fn a_game_ui_module_is_bounded_and_excluded_from_the_synced_hash() -> Result<()> {
-        let manifest = r#"{"name":"sample","version":"1","kind":"game","ui_module":"ui/demo.wasm"}"#;
+    fn ui_files_are_bounded_and_excluded_from_the_synced_hash() -> Result<()> {
+        let manifest = r#"{"name":"sample","version":"1","kind":"game"}"#;
         let base = dir("game-ui", &[(MANIFEST, manifest), ("module.wasm", "sim")]);
-        let game = Package::open(&base)?;
-        let entry = game.manifest.ui_module.as_deref().unwrap();
+        let entry = "ui/hud.rml";
         let mut v = Vfs::new();
         v.mount(&base)?;
         let hash = v.content_hash()?;
@@ -628,14 +613,8 @@ mod tests {
         assert!(packed.read_limited(entry, 6).is_err());
         assert_eq!(packed.content_hash()?, hash);
 
-        for wrong in [
-            manifest.replace(r#""game""#, r#""map""#),
-            manifest.replace("ui/demo.wasm", "ui/../module.wasm"),
-            manifest.replace("ui/demo.wasm", "module.wasm"),
-            manifest.replace("ui/demo.wasm", "ui/demo.rml"),
-        ] {
-            assert!(Manifest::parse(&wrong).is_err());
-        }
+        // The old UI entry point is not a manifest key.
+        assert!(Manifest::parse(r#"{"name":"s","version":"1","kind":"game","ui_module":"ui/m.wasm"}"#).is_err());
         for bad in [
             "ui/../module.wasm",
             "defs/unit.json",

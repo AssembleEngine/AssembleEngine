@@ -30,6 +30,12 @@ void main() {
     vec3 centre = place(unit, vec3(-0.25, 0.3, 0.0));
     outNormal = dot(n, (a + b + c) / 3.0 - centre) < 0.0 ? -n : n;
     outColor = u.classes[unit.cls].rgb;
+#ifndef MIRROR
+    // A selected unit is white (the HUD's selection).
+    if (selectedRow(row)) {
+        outColor = vec3(1.0);
+    }
+#endif
     outWorld = world;
 #ifdef MIRROR
     gl_Position = u.mirrorProj * vec4(world, 1.0);

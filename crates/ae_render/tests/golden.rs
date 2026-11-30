@@ -1,5 +1,5 @@
 //! Golden frame graph `.dot` output: the baked plans of Skirmish's render
-//! module (`render/skirmish`) with the engine's tail, as the client declares
+//! module (`client/skirmish`) with the engine's tail, as the client declares
 //! them (land with units, shadows, particles and decals, presenting and
 //! reading back; HDR10 and scRGB; each water tier on the water map) are
 //! compared with the files in `tests/golden/`. A change to the bake (order,
@@ -40,7 +40,7 @@ const DECALS: u32 = 4096;
 
 fn module() -> &'static [u8] {
     static WASM: OnceLock<Vec<u8>> = OnceLock::new();
-    WASM.get_or_init(|| build("skirmish").unwrap_or_else(|e| panic!("build render/skirmish: {e:#}")))
+    WASM.get_or_init(|| build("skirmish").unwrap_or_else(|e| panic!("build client/skirmish: {e:#}")))
 }
 
 /// A 256² map: rolling land, or the same sunk under a 17 m sea.

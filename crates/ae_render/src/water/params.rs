@@ -73,9 +73,9 @@ mod tests {
     #[test]
     fn defaults_are_the_m7_constants() {
         // Skirmish's render module holds the shaders and the frame block.
-        let water = include_str!("../../../../render/skirmish/shaders/water.frag");
-        let terrain = include_str!("../../../../render/skirmish/shaders/terrain.frag");
-        let renderer = include_str!("../../../../render/skirmish/src/frame.rs");
+        let water = include_str!("../../../../client/skirmish/shaders/water.frag");
+        let terrain = include_str!("../../../../client/skirmish/shaders/terrain.frag");
+        let renderer = include_str!("../../../../client/skirmish/src/frame.rs");
         let p = WaterParams::default();
         let tau = std::f32::consts::TAU;
 

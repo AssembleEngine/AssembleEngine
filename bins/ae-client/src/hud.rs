@@ -1,15 +1,17 @@
-//! The game's client UI: its documents and styles from the package's `ui/`
-//! directory, rendered by RmlUi, and its one UI module, which fills the data
-//! models and handles the events the markup raises.
-
-mod build;
+//! The game's HUD: its documents and styles from the package's `ui/`
+//! directory, laid out and drawn by the engine's RmlUi, and the UI half of
+//! the game's client module, which fills the data models and handles the
+//! events the markup raises. It runs in the client step on the render
+//! thread ([`crate::play`]), on the same module instance as the scene.
 
 use crate::input::{self, Claims, Router, Unclaimed};
-use crate::sim::{UiInput, UiView};
+use crate::sim::UiView;
+use ae_render::scene::ModuleUi;
 use ae_render::window::{Click, WindowEvents};
-use ae_ui::module::{MAX_MODULE_BYTES, Module, Sandbox, Screen};
-use ae_ui::{Button, Command, Context, Event, Feed, MAX_FILE_BYTES, MouseButton};
+use ae_ui::module::{Rows, Screen, UiRows};
+use ae_ui::{Button, Command, Context, Event, Frame, MAX_FILE_BYTES, MouseButton};
 use ae_ui_sdk::Action;
+use ae_view::ViewTable;
 use anyhow::{Context as _, Result, ensure};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -18,54 +20,46 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Where the game's `ui/` files come from.
+/// Where the game's `ui/` files come from: a package directory or
+/// archive, or a game's content directory in this checkout.
 #[derive(Clone)]
-pub struct Source {
-    location: Location,
-    /// The module's package path, such as `ui/module.wasm`.
-    module: String,
-}
-
-#[derive(Clone)]
-enum Location {
+pub enum Source {
     Directory(PathBuf),
     Archive(PathBuf),
-    /// A game in this checkout: documents from its content directory, the
-    /// module from Cargo's output.
-    Checkout(Arc<build::Build>),
 }
 
 impl Source {
+    /// A packaged game's, when it has a client module.
     pub fn from_game(game: &ae_vfs::Package) -> Option<Self> {
-        Some(Self {
-            module: game.manifest.ui_module.clone()?,
-            location: if game.source.is_dir() {
-                Location::Directory(game.source.clone())
-            } else {
-                Location::Archive(game.source.clone())
-            },
+        game.manifest.client_module.as_ref()?;
+        Some(if game.source.is_dir() {
+            Self::Directory(game.source.clone())
+        } else {
+            Self::Archive(game.source.clone())
         })
     }
 
-    pub fn from_source_game(name: &str) -> Result<Option<Self>> {
-        Ok(build::Build::for_game(name)?.map(|build| Self {
-            module: build.module.clone(),
-            location: Location::Checkout(Arc::new(build)),
-        }))
+    /// A game in this checkout (`games/<name>/content`), when it has a
+    /// `ui/` directory.
+    pub fn from_source_game(name: &str) -> Option<Self> {
+        let valid = !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte));
+        let content = ae_sim::build::repo_root().join("games").join(name).join("content");
+        (valid && content.join("ui").is_dir()).then_some(Self::Directory(content))
     }
 
     /// A file under the package's `ui/` directory, at most `limit` bytes.
     fn read(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
         ae_vfs::check_ui_path(path)?;
-        match &self.location {
-            Location::Directory(package) => read_under(package, path, limit),
-            Location::Archive(package) => {
+        match self {
+            Self::Directory(package) => read_under(package, path, limit),
+            Self::Archive(package) => {
                 let mut vfs = ae_vfs::Vfs::new();
                 vfs.mount_archive(package)?;
                 vfs.read_limited(path, limit)
             }
-            Location::Checkout(build) if path == self.module => read_file(&build.output(), limit),
-            Location::Checkout(build) => read_under(&build.content, path, limit),
         }
     }
 
@@ -81,47 +75,36 @@ impl Source {
                         .is_some_and(|e| ["ttf", "otf", "ttc"].contains(&e.to_ascii_lowercase().as_str()))
             })
         };
-        let in_dir = |root: &Path| -> Result<Vec<String>> {
-            let Ok(entries) = std::fs::read_dir(root.join(FONTS_DIR)) else {
-                return Ok(Vec::new());
-            };
-            let mut paths = Vec::new();
-            for entry in entries {
-                let name = entry?.file_name();
-                if let Some(name) = name.to_str() {
-                    paths.push(format!("{FONTS_DIR}{name}"));
+        let mut paths = match self {
+            Self::Directory(package) => {
+                let Ok(entries) = std::fs::read_dir(package.join(FONTS_DIR)) else {
+                    return Ok(Vec::new());
+                };
+                let mut paths = Vec::new();
+                for entry in entries {
+                    let name = entry?.file_name();
+                    if let Some(name) = name.to_str() {
+                        paths.push(format!("{FONTS_DIR}{name}"));
+                    }
                 }
+                paths
             }
-            Ok(paths)
-        };
-        let mut paths = match &self.location {
-            Location::Directory(package) => in_dir(package)?,
-            Location::Archive(package) => ae_vfs::zip::Archive::open(package)?
+            Self::Archive(package) => ae_vfs::zip::Archive::open(package)?
                 .paths()
                 .map(str::to_owned)
                 .collect(),
-            Location::Checkout(build) => in_dir(&build.content)?,
         };
         paths.retain(|path| is_font(path));
         paths.sort();
         Ok(paths)
     }
 
-    fn read_module(&self) -> Result<Vec<u8>> {
-        self.read(&self.module, MAX_MODULE_BYTES)
-            .with_context(|| format!("read the game UI module {}", self.module))
-    }
-
-    /// Changes when the module or any file under `ui/` changes.
+    /// Changes when any file under `ui/` changes.
     fn stamp(&self) -> u64 {
         let mut hash = DefaultHasher::new();
-        match &self.location {
-            Location::Directory(package) => stamp_tree(&package.join("ui"), &mut hash),
-            Location::Archive(package) => stamp_file(package, &mut hash),
-            Location::Checkout(build) => {
-                stamp_file(&build.output(), &mut hash);
-                stamp_tree(&build.content.join("ui"), &mut hash);
-            }
+        match self {
+            Self::Directory(package) => stamp_tree(&package.join("ui"), &mut hash),
+            Self::Archive(package) => stamp_file(package, &mut hash),
         }
         hash.finish()
     }
@@ -175,30 +158,67 @@ fn stamp_tree(dir: &Path, hash: &mut DefaultHasher) {
     }
 }
 
+/// The observer's view table as the UI module reads it.
+struct ViewRows(Arc<ViewTable>);
+
+impl UiRows for ViewRows {
+    fn tick(&self) -> u64 {
+        self.0.tick
+    }
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn row(&self, row: usize) -> Option<u64> {
+        let (id, state) = (*self.0.ids.get(row)?, *self.0.state.get(row)?);
+        Some((state as u64) << 32 | u64::from(id))
+    }
+    fn columns(&self) -> usize {
+        self.0.columns.len()
+    }
+    fn field(&self, column: usize) -> Option<u32> {
+        self.0.fields.get(column).map(|&field| field as u32)
+    }
+    fn word(&self, row: usize, column: usize) -> Option<u32> {
+        let bit = 1u32.checked_shl(column as u32)?;
+        if self.0.mask.get(row)? & bit == 0 {
+            return None;
+        }
+        self.0.columns.get(column)?.get(row).copied()
+    }
+}
+
 pub struct Hud {
     source: Source,
-    sandbox: Sandbox,
-    module: Option<Module>,
+    /// The module load the UI was started for, while its UI runs (a call
+    /// that fails stops it until the next load).
+    started: Option<u64>,
+    /// The last load tried, started or not.
+    tried: Option<u64>,
     /// Events for the module's next update, in order.
     pending: Vec<Event>,
     context: Context,
-    feed: Feed,
     view: Option<UiView>,
+    /// The view's rows as the module reads them.
+    rows: Option<(Arc<ViewTable>, Rows)>,
     extent: [u32; 2],
     watch: Option<Watch>,
     dirty: bool,
-    /// The hash of the module bytes last started, or tried: a rejected
-    /// module left on disk does not stop style edits from reloading.
-    module_hash: Option<u64>,
     /// The hash of the font files registered.
     fonts_hash: Option<u64>,
     /// What the module claimed from the world's input.
     claims: Claims,
     camera: Option<Camera>,
     /// The rows' screen positions, for this table, camera and extent.
-    screen: Option<(Arc<ae_view::ViewTable>, glam::Mat4, [u32; 2], Screen)>,
-    /// Selections for the sim, in order.
-    choices: Vec<UiInput>,
+    screen: Option<(Arc<ViewTable>, glam::Mat4, [u32; 2], Screen)>,
+    /// The module's selection, by view id, and the observer epoch it was
+    /// made in: the client's alone (orders carry it; the sim never sees
+    /// it).
+    selection: (u64, Arc<[u32]>),
+    /// Selections the module made, in order (for tests).
+    #[cfg(test)]
+    choices: Vec<(u64, Arc<[u32]>)>,
+    /// A new frame for the tail.
+    frame: Option<Arc<Frame>>,
 }
 
 /// The camera of this frame: world to clip space, and the ground height at
@@ -219,84 +239,79 @@ struct Watch {
 const ROUNDS: usize = 4;
 
 impl Hud {
+    /// The HUD over `source`'s documents; its RmlUi context is this
+    /// thread's. `watch` reloads documents, styles and fonts on a change.
     pub fn new(source: &Source, watch: bool) -> Result<Self> {
-        if let Location::Checkout(build) = &source.location {
-            build.run()?;
-        }
         let files = source.clone();
         let context = Context::new(Box::new(move |path| files.read(path, MAX_FILE_BYTES)))?;
-        let mut hud = Self {
+        Ok(Self {
             source: source.clone(),
-            sandbox: Sandbox::new()?,
-            module: None,
+            started: None,
+            tried: None,
             pending: Vec::new(),
             context,
-            feed: Feed::default(),
             view: None,
+            rows: None,
             extent: [0; 2],
             watch: watch.then(|| Watch {
                 stamp: source.stamp(),
                 next: Instant::now(),
             }),
             dirty: false,
-            module_hash: None,
             fonts_hash: None,
             claims: Claims::default(),
             camera: None,
             screen: None,
+            selection: (0, Arc::from([])),
+            #[cfg(test)]
             choices: Vec::new(),
-        };
-        hud.start()?;
-        Ok(hud)
+            frame: None,
+        })
     }
 
-    pub fn feed(&self) -> Feed {
-        self.feed.clone()
+    /// The module's selection and the observer epoch it was made in.
+    pub fn selection(&self) -> (u64, Arc<[u32]>) {
+        self.selection.clone()
     }
 
-    /// Start the module again from its declaration. A module that does not
-    /// compile or declare keeps the running UI.
-    fn start(&mut self) -> Result<()> {
-        let bytes = self.source.read_module()?;
-        self.module_hash = Some(hash(&bytes));
-        let compiled = self.sandbox.compiler().compile(&bytes)?;
-        let (module, declaration) = self.sandbox.instantiate(&compiled)?;
-        ae_ui::validate(&declaration)?;
+    /// A frame drawn since the last call.
+    pub fn take_frame(&mut self) -> Option<Arc<Frame>> {
+        self.frame.take()
+    }
+
+    /// Start the UI from the module's declaration: a module with no UI, or
+    /// one that does not declare, leaves the UI stopped.
+    fn start(&mut self, module: &mut ModuleUi<'_>) -> Result<()> {
+        self.tried = Some(module.generation());
         self.stop();
+        let Some(declaration) = module.init()? else {
+            return Ok(());
+        };
+        ae_ui::validate(&declaration)?;
         self.context.reset_atlas()?;
         self.sync_fonts();
         self.context.declare(&declaration)?;
-        self.module = Some(module);
+        self.started = Some(module.generation());
         self.pending.push(Event::Started);
         if !self.extent.contains(&0) {
             let [width, height] = self.extent;
             self.pending.push(Event::Viewport { width, height });
         }
         if let Some(view) = &self.view {
+            self.pending.push(Event::Observer { ally: view.ally });
             self.pending.push(Event::View { tick: view.table.tick });
         }
-        self.pump();
         self.dirty = true;
         Ok(())
     }
 
-    /// After a package change: a changed or stopped module starts again and
-    /// resets the models; otherwise the open documents reload and the
-    /// models keep their values. A rejected module keeps the running one,
-    /// whose documents still reload.
-    fn reload(&mut self) -> Result<&'static str> {
-        let module = self.source.read_module().map(|bytes| hash(&bytes));
-        if self.module.is_none() || module.ok() != self.module_hash {
-            match self.start() {
-                Ok(()) => return Ok("Game UI restarted"),
-                Err(error) if self.module.is_none() => return Err(error),
-                Err(error) => report("Game UI module rejected", &error),
-            }
-        }
+    /// After a package change: the open documents reload and the models
+    /// keep their values.
+    fn reload(&mut self) -> Result<()> {
         self.sync_fonts();
         self.context.reload()?;
         self.dirty = true;
-        Ok("Game UI reloaded")
+        Ok(())
     }
 
     /// Register the package's fonts when they changed, in place of the ones
@@ -334,22 +349,27 @@ impl Hud {
 
     fn stop(&mut self) {
         self.context.reset();
-        self.module = None;
+        self.started = None;
         // A restart ends the module's claims and its claimed presses.
         self.claims = Claims {
             generation: self.claims.generation + 1,
             ..Claims::default()
         };
         self.pending.clear();
+        self.selection = (self.selection.0, Arc::from([]));
         self.dirty = true;
     }
 
-    /// Selections the module made since the last call, for the sim.
-    pub fn take_choices(&mut self) -> Vec<UiInput> {
-        std::mem::take(&mut self.choices)
-    }
-
-    pub fn update(&mut self, extent: [u32; 2], view: Option<UiView>, camera: Option<Camera>) {
+    /// The frame's view, camera and extent: a new module load starts the
+    /// UI again, a new observer and a new tick are events, a package change
+    /// reloads the documents.
+    pub fn update(
+        &mut self,
+        module: &mut ModuleUi<'_>,
+        extent: [u32; 2],
+        view: Option<UiView>,
+        camera: Option<Camera>,
+    ) {
         if extent.contains(&0) {
             return;
         }
@@ -361,21 +381,21 @@ impl Hud {
         let new_tick = tick(&self.view) != tick(&view);
         self.extent = extent;
         self.view = view;
-        if resized {
-            let [width, height] = extent;
-            self.pending.push(Event::Viewport { width, height });
-        }
-
-        if changed_observer {
-            // Drop all module state and the published frame before the new
-            // observer's view reaches the UI.
-            self.stop();
-            *self.feed.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
-            if let Err(error) = self.start() {
-                report("Game UI could not start for the new observer", &error);
+        if self.tried != Some(module.generation()) {
+            if let Err(error) = self.start(module) {
+                report("Game UI could not start", &error);
             }
-        } else if new_tick && let Some(view) = &self.view {
-            self.pending.push(Event::View { tick: view.table.tick });
+        } else {
+            if resized {
+                let [width, height] = extent;
+                self.pending.push(Event::Viewport { width, height });
+            }
+            if changed_observer && let Some(view) = &self.view {
+                self.pending.push(Event::Observer { ally: view.ally });
+            }
+            if new_tick && let Some(view) = &self.view {
+                self.pending.push(Event::View { tick: view.table.tick });
+            }
         }
 
         if let Some(watch) = &mut self.watch
@@ -386,13 +406,13 @@ impl Hud {
             if stamp != watch.stamp {
                 watch.stamp = stamp;
                 match self.reload() {
-                    Ok(done) => eprintln!("{done}"),
+                    Ok(()) => eprintln!("Game UI reloaded"),
                     Err(error) => report("Game UI reload rejected", &error),
                 }
             }
         }
 
-        self.pump();
+        self.pump(module);
         if resized || self.dirty {
             self.redraw();
         }
@@ -400,7 +420,7 @@ impl Hud {
 
     /// Route this batch's input through the UI first; `events` keeps the
     /// world's share.
-    pub fn input(&mut self, router: &mut Router, events: &mut WindowEvents) {
+    pub fn input(&mut self, module: &mut ModuleUi<'_>, router: &mut Router, events: &mut WindowEvents) {
         if self.extent.contains(&0) {
             router.route(events, &mut ());
             return;
@@ -415,28 +435,50 @@ impl Hud {
         };
         router.route(events, &mut panels);
         self.dirty |= panels.dirty;
-        self.pump();
+        self.pump(module);
         if self.dirty {
             self.redraw();
         }
     }
 
-    /// Deliver pending and markup events to the module and apply its commands.
-    fn pump(&mut self) {
+    /// The view's rows as the module reads them (kept while the table is).
+    fn rows(&mut self) -> Option<Rows> {
+        let table = &self.view.as_ref()?.table;
+        if let Some((kept, rows)) = &self.rows
+            && Arc::ptr_eq(kept, table)
+        {
+            return Some(rows.clone());
+        }
+        let rows: Rows = Arc::new(ViewRows(table.clone()));
+        self.rows = Some((table.clone(), rows.clone()));
+        Some(rows)
+    }
+
+    /// Deliver pending and markup events to the module and apply its
+    /// commands; then leave the rows for the scene half's `frame`.
+    fn pump(&mut self, module: &mut ModuleUi<'_>) {
+        let rows = self.rows();
+        module.set_rows(rows.clone());
+        if self.started != Some(module.generation()) {
+            // No UI running: nothing to deliver to.
+            self.pending.clear();
+            return;
+        }
         for _ in 0..ROUNDS {
+            if self.started != Some(module.generation()) {
+                return;
+            }
             let mut events = std::mem::take(&mut self.pending);
             events.extend(self.context.take_events());
             if events.is_empty() {
                 return;
             }
-            let table = self.view.as_ref().map(|view| view.table.clone());
             let screen = self.screen();
-            let Some(module) = &mut self.module else { return };
-            let commands = match module.update(table, screen, &events) {
+            let commands = match module.update(rows.clone(), screen, &events) {
                 Ok(commands) => commands,
                 Err(error) => {
-                    report("Game UI module stopped", &error);
-                    self.module = None;
+                    report("Game UI stopped (until the module reloads)", &error);
+                    self.stop();
                     return;
                 }
             };
@@ -449,12 +491,10 @@ impl Hud {
                     }
                     Command::Select { ids } => {
                         // Made against the view the module read.
-                        if let Some(view) = &self.view {
-                            self.choices.push(UiInput::Choose {
-                                epoch: view.epoch,
-                                ids: ids.into(),
-                            });
-                        }
+                        let epoch = self.view.as_ref().map_or(self.selection.0, |view| view.epoch);
+                        self.selection = (epoch, ids.into());
+                        #[cfg(test)]
+                        self.choices.push(self.selection.clone());
                         continue;
                     }
                     command => command,
@@ -511,10 +551,11 @@ impl Hud {
         Some(screen)
     }
 
+    /// Lay the documents out and turn them into triangles for the tail.
     fn redraw(&mut self) {
         self.dirty = false;
         match self.context.render(self.extent) {
-            Ok(frame) => *self.feed.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(frame)),
+            Ok(frame) => self.frame = Some(Arc::new(frame)),
             Err(error) => report("Game UI render failed", &error),
         }
     }
@@ -529,12 +570,6 @@ fn sdl_button(button: MouseButton) -> u8 {
         MouseButton::X1 => 4,
         MouseButton::X2 => 5,
     }
-}
-
-fn hash(bytes: &[u8]) -> u64 {
-    let mut state = DefaultHasher::new();
-    bytes.hash(&mut state);
-    state.finish()
 }
 
 fn report(message: &str, error: &anyhow::Error) {
@@ -693,9 +728,65 @@ fn is_input(event: &Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ae_render::module::SceneWasm;
     use ae_render::window::Input;
     use ae_ui::Value;
     use ae_view::{RowState, ViewTable};
+    use std::sync::OnceLock;
+
+    /// Skirmish's client module, built once.
+    fn skirmish() -> &'static [u8] {
+        static WASM: OnceLock<Vec<u8>> = OnceLock::new();
+        WASM.get_or_init(|| ae_render::module::build("skirmish").expect("build client/skirmish"))
+    }
+
+    /// A HUD over its own instance of a client module, as the render
+    /// thread's client step runs it (no GPU needed).
+    struct Rig {
+        hud: Hud,
+        wasm: SceneWasm,
+        generation: u64,
+    }
+
+    impl Rig {
+        fn new(source: &Source, watch: bool) -> Result<Self> {
+            Ok(Self {
+                hud: Hud::new(source, watch)?,
+                wasm: SceneWasm::load(&ae_render::module::engine(), skirmish())?,
+                generation: 0,
+            })
+        }
+
+        /// Load another module instance, as a rebuild swaps one in.
+        fn load(&mut self, bytes: &[u8]) -> Result<()> {
+            self.wasm = SceneWasm::load(&ae_render::module::engine(), bytes)?;
+            self.generation += 1;
+            Ok(())
+        }
+
+        fn update(&mut self, extent: [u32; 2], view: Option<UiView>, camera: Option<Camera>) {
+            let mut module = ModuleUi::new(Some(&mut self.wasm), self.generation);
+            self.hud.update(&mut module, extent, view, camera);
+        }
+
+        fn input(&mut self, router: &mut Router, events: &mut WindowEvents) {
+            let mut module = ModuleUi::new(Some(&mut self.wasm), self.generation);
+            self.hud.input(&mut module, router, events);
+        }
+    }
+
+    impl std::ops::Deref for Rig {
+        type Target = Hud;
+        fn deref(&self) -> &Hud {
+            &self.hud
+        }
+    }
+
+    impl std::ops::DerefMut for Rig {
+        fn deref_mut(&mut self) -> &mut Hud {
+            &mut self.hud
+        }
+    }
 
     const INTEL: &str = "ui/intel.rml";
     const HUD: &str = "ui/hud.rml";
@@ -707,12 +798,12 @@ mod tests {
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn skirmish_ui_binds_the_view_and_handles_markup_events() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
-        let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
         for outside in ["ui/../module.wasm", "defs/units.json", "/etc/passwd"] {
             assert!(source.read(outside, 1024).is_err(), "{outside}");
         }
 
-        let mut hud = Hud::new(&source, false)?;
+        let mut hud = Rig::new(&source, false)?;
         let view = |ally, tick| {
             Some(UiView {
                 ally,
@@ -784,10 +875,11 @@ mod tests {
         assert_eq!(value(&hud, "intel_open"), true);
         click(&mut hud, INTEL, "tab-roster")?;
 
-        // A new observer starts the module again from its declaration.
+        // A new observer is an event, not a restart: the module keeps its
+        // state (the tab) and shows the new view.
         hud.update([800, 450], view(1, 120), None);
         assert_eq!(value(&hud, "clock"), "00:04");
-        assert_eq!(value(&hud, "tab"), "sensors");
+        assert_eq!(value(&hud, "tab"), "roster");
 
         // Numbers in markup calls, such as page(1), reach the module as integers.
         let many = ViewTable {
@@ -807,6 +899,9 @@ mod tests {
             None,
         );
         click(&mut hud, INTEL, "tab-roster")?;
+        // The filter kept its value over the observer change: back to all.
+        click(&mut hud, INTEL, "filter")?;
+        assert_eq!(value(&hud, "filter"), "All");
         assert_eq!(value(&hud, "page_label"), "1–8 of 12");
         click(&mut hud, INTEL, "next")?;
         assert_eq!(value(&hud, "page_label"), "9–12 of 12");
@@ -818,8 +913,8 @@ mod tests {
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn the_module_gets_unclaimed_input_in_pixels_and_in_order() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
-        let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
-        let mut hud = Hud::new(&source, false)?;
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let mut hud = Rig::new(&source, false)?;
         // Twice the window's size in pixels, as on a high-density display.
         hud.update([1600, 900], None, None);
         assert_eq!(value(&hud, "intel_open"), true);
@@ -855,8 +950,8 @@ mod tests {
         };
         let mut pending = Vec::new();
         let mut panels = Panels {
-            context: &mut hud.context,
-            extent: hud.extent,
+            context: &mut hud.hud.context,
+            extent: hud.hud.extent,
             dirty: false,
             pending: &mut pending,
             dropped: false,
@@ -914,8 +1009,8 @@ mod tests {
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
     fn skirmish_selects_with_the_left_button_it_claims() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
-        let source = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
-        let mut hud = Hud::new(&source, false)?;
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let mut hud = Rig::new(&source, false)?;
         // A camera that puts world (x, y) at the same drawable pixel at
         // 800×450.
         let camera = Camera {
@@ -967,16 +1062,10 @@ mod tests {
             dy: 30.0,
             mods: 0,
         };
-        let chosen = |hud: &mut Hud| -> Vec<Vec<u32>> {
-            hud.take_choices()
+        let chosen = |hud: &mut Rig| -> Vec<(u64, Vec<u32>)> {
+            std::mem::take(&mut hud.choices)
                 .into_iter()
-                .map(|choice| match choice {
-                    UiInput::Choose { epoch, ids } => {
-                        assert_eq!(epoch, 0);
-                        ids.to_vec()
-                    }
-                    _ => unreachable!(),
-                })
+                .map(|(epoch, ids)| (epoch, ids.to_vec()))
                 .collect()
         };
         let mut router = Router::default();
@@ -1000,14 +1089,15 @@ mod tests {
         assert_eq!((events.drag, events.clicks[0]), ((0.0, 0.0), None));
         let events = send(&mut hud, &mut router, vec![left(false, at(530.0, 320.0), 0)]);
         assert!(events.clicks[0].is_none());
-        assert_eq!(chosen(&mut hud), [vec![7, 9]]);
+        assert_eq!(chosen(&mut hud), [(0, vec![7, 9])]);
+        assert_eq!(hud.selection().1[..], [7, 9], "the client keeps the selection");
         assert_eq!(
             (value(&hud, "dragging"), value(&hud, "selected")),
             (false.into(), 2.into())
         );
 
         // A click picks the nearest own unit, Shift adds, empty ground clears.
-        let click = |hud: &mut Hud, router: &mut Router, (x, y), mods| {
+        let click = |hud: &mut Rig, router: &mut Router, (x, y), mods| {
             send(
                 hud,
                 router,
@@ -1017,7 +1107,7 @@ mod tests {
         click(&mut hud, &mut router, (702.0, 398.0), 0);
         click(&mut hud, &mut router, (508.0, 304.0), ae_render::window::mods::SHIFT);
         click(&mut hud, &mut router, (300.0, 420.0), 0);
-        assert_eq!(chosen(&mut hud), [vec![11], vec![7, 11], vec![]]);
+        assert_eq!(chosen(&mut hud), [(0, vec![11]), (0, vec![7, 11]), (0, vec![])]);
 
         // The right button is still the world's: its click orders a move.
         let events = send(
@@ -1030,47 +1120,46 @@ mod tests {
         );
         assert_eq!(events.clicks[0].map(|click| click.button), Some(Click::RIGHT));
 
-        // An observer change restarts the module mid-press: the press ends
-        // and its release picks nothing; the new module claims again.
+        // An observer change mid-press: the module drops its selection
+        // and the press, whose release picks nothing; it still claims the
+        // left button, and its next pick is made in the new epoch.
         click(&mut hud, &mut router, (500.0, 300.0), 0);
         send(&mut hud, &mut router, vec![left(true, at(480.0, 290.0), 0)]);
         hud.update([800, 450], view(1), Some(camera));
         assert_eq!(value(&hud, "selected"), 0);
         send(&mut hud, &mut router, vec![left(false, at(530.0, 320.0), 0)]);
-        assert_eq!(chosen(&mut hud), [vec![7]]);
+        assert_eq!(chosen(&mut hud), [(0, vec![7]), (1, vec![])]);
         let events = click(&mut hud, &mut router, (520.0, 310.0), 0);
-        assert!(events.clicks[0].is_none(), "the new module claims the left button");
-        assert_eq!(
-            hud.take_choices()
-                .iter()
-                .map(|choice| matches!(choice, UiInput::Choose { epoch: 1, ids } if ids[..] == [9]))
-                .collect::<Vec<_>>(),
-            [true]
-        );
+        assert!(events.clicks[0].is_none(), "the module still claims the left button");
+        assert_eq!(chosen(&mut hud), [(1, vec![9])]);
         Ok(())
     }
 
     #[test]
     #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
-    fn package_edits_reload_and_a_bad_declaration_keeps_the_running_ui() -> Result<()> {
+    fn package_edits_reload_and_a_module_load_starts_the_ui_again() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
-        // Build Skirmish's module, then run it from a package directory.
-        let built = Source::from_source_game("skirmish")?.context("Skirmish has no source UI")?;
-        let Location::Checkout(build) = &built.location else {
+        // Skirmish's documents, run from a package directory.
+        let Source::Directory(content) = Source::from_source_game("skirmish").context("Skirmish has no source UI")?
+        else {
             unreachable!()
         };
-        build.run()?;
         let package = std::env::temp_dir().join(format!("ae-client-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&package);
         std::fs::create_dir_all(package.join("ui"))?;
         std::fs::write(
             package.join(ae_vfs::MANIFEST),
-            r#"{"name":"reload","version":"1","kind":"game","ui_module":"ui/module.wasm"}"#,
+            r#"{"name":"reload","version":"1","kind":"game","client_module":"client/scene.wasm"}"#,
         )?;
-        std::fs::copy(build.output(), package.join("ui/module.wasm"))?;
         std::fs::create_dir_all(package.join("ui/images"))?;
-        for file in ["hud.rml", "intel.rml", "skirmish.rcss", "images/emblem.png"] {
-            std::fs::copy(build.content.join("ui").join(file), package.join("ui").join(file))?;
+        for file in [
+            "hud.rml",
+            "intel.rml",
+            "select.rml",
+            "skirmish.rcss",
+            "images/emblem.png",
+        ] {
+            std::fs::copy(content.join("ui").join(file), package.join("ui").join(file))?;
         }
         // A package font, when the system has one to copy.
         let font = std::fs::read("/usr/share/fonts/TTF/DejaVuSansMono.ttf").ok();
@@ -1079,18 +1168,12 @@ mod tests {
             std::fs::write(package.join("ui/fonts/mono.ttf"), font)?;
             std::fs::write(package.join("ui/fonts/notes.txt"), "not a font")?;
         }
-        let source = Source::from_game(&ae_vfs::Package::open(&package)?).context("no UI module")?;
+        let source = Source::from_game(&ae_vfs::Package::open(&package)?).context("no client module")?;
         assert_eq!(
             source.fonts()?,
             font.iter().map(|_| "ui/fonts/mono.ttf").collect::<Vec<_>>()
         );
-        let mut hud = Hud::new(&source, true)?;
-        if let Some(font) = &font {
-            assert!(
-                hud.context.add_font(font.clone())?.is_empty(),
-                "the hud registered the font"
-            );
-        }
+        let mut hud = Rig::new(&source, true)?;
         let view = Some(UiView {
             ally: 0,
             epoch: 0,
@@ -1101,19 +1184,25 @@ mod tests {
             }),
         });
         hud.update([800, 450], view.clone(), None);
+        if let Some(font) = &font {
+            assert!(
+                hud.context.add_font(font.clone())?.is_empty(),
+                "the hud registered the font"
+            );
+        }
         assert!(hud.context.element_rect(HUD, "added").is_none());
         // A value only a click sets: the module would start with it true.
         let intel = hud.context.element_rect(INTEL, "intel").context("intel panel")?;
         click(&mut hud, HUD, "toggle-intel")?;
         assert_eq!(value(&hud, "intel_open"), false);
-        let hidden = |hud: &mut Hud| !click_at(hud, [intel[0] + 4.0, intel[1] + 4.0]);
+        let hidden = |hud: &mut Rig| !click_at(hud, [intel[0] + 4.0, intel[1] + 4.0]);
         assert!(hidden(&mut hud));
 
         let rml = std::fs::read_to_string(package.join("ui/hud.rml"))?;
         let edited = rml.replace("<h1>", "<h1 id=\"added\">");
         assert_ne!(rml, edited);
         std::fs::write(package.join("ui/hud.rml"), edited)?;
-        let reload = |hud: &mut Hud| {
+        let reload = |hud: &mut Rig| {
             hud.watch.as_mut().unwrap().next = Instant::now();
             hud.update([800, 450], view.clone(), None);
         };
@@ -1124,9 +1213,9 @@ mod tests {
         assert!(hidden(&mut hud), "a hidden document stays hidden");
 
         // A style edit applies to the open documents.
-        let height = |hud: &mut Hud| hud.context.element_rect(HUD, "added").map(|[.., h]| h);
+        let height = |hud: &mut Rig| hud.context.element_rect(HUD, "added").map(|[.., h]| h);
         let style = |extra: &str| -> Result<()> {
-            let rcss = std::fs::read_to_string(build.content.join("ui/skirmish.rcss"))?;
+            let rcss = std::fs::read_to_string(content.join("ui/skirmish.rcss"))?;
             Ok(std::fs::write(package.join("ui/skirmish.rcss"), rcss + extra)?)
         };
         style("#added { height: 77px; }")?;
@@ -1144,38 +1233,35 @@ mod tests {
             );
         }
 
-        // A module whose declaration RmlUi would refuse leaves the UI running.
+        // A module load whose UI declaration RmlUi refuses stops the UI
+        // (the scene half runs on); the next good load starts it again,
+        // with the models reset.
         let bad = r#"{"models":[{"name":"hud","fields":{"ev":"int"}}]}"#;
         let wasm = wat::parse_str(format!(
             r#"(module (memory (export "memory") 1)
                  (data (i32.const 0) "{}")
-                 (func (export "ae_ui_version") (result i32) i32.const 4)
+                 (func (export "ae_ui_version") (result i32) i32.const {})
                  (func (export "ae_ui_init") (result i64) i64.const {})
-                 (func (export "ae_ui_update") (result i64) i64.const {}))"#,
+                 (func (export "ae_ui_update") (result i64) i64.const {})
+                 (func (export "ae_render_version") (result i32) i32.const {})
+                 (func (export "ae_render_declare_input") (result i32) i32.const 4096)
+                 (func (export "ae_render_input") (result i32) i32.const 8192)
+                 (func (export "ae_render_declare") (result i32) i32.const 0)
+                 (func (export "ae_render_frame") (result i32) i32.const 0))"#,
             bad.replace('"', "\\22"),
+            ae_ui_sdk::VERSION,
             (bad.len() as u64) << 32,
             (2u64 << 32) | 1024,
+            ae_render_abi::module::CONTRACT_VERSION,
         ))?;
-        std::fs::write(package.join("ui/module.wasm"), wasm)?;
+        hud.load(&wasm)?;
         reload(&mut hud);
-        assert!(hud.module.is_some());
-        assert!(hud.context.element_rect(HUD, "added").is_some());
-        assert_eq!(value(&hud, "clock"), "00:02");
-        assert_eq!(value(&hud, "intel_open"), false);
-        // With the rejected module still on disk, a style edit applies.
-        style("#added { height: 55px; }")?;
+        assert!(hud.started.is_none(), "the refused UI is stopped");
+        assert!(hud.context.element_rect(HUD, "added").is_none());
+        hud.load(skirmish())?;
         reload(&mut hud);
-        assert!(hud.module.is_some());
-        assert_eq!(height(&mut hud), Some(55.0));
-
-        // A changed module starts again and resets the models.
-        std::fs::write(package.join("ui/module.wasm"), {
-            let mut bytes = std::fs::read(build.output())?;
-            // An unknown custom section: the same module, other bytes.
-            bytes.extend_from_slice(&[0, 4, 1, b'x', 0, 0]);
-            bytes
-        })?;
-        reload(&mut hud);
+        assert!(hud.started.is_some());
+        assert_eq!(height(&mut hud), Some(77.0));
         assert_eq!(value(&hud, "intel_open"), true);
         assert!(!hidden(&mut hud));
 
@@ -1183,11 +1269,11 @@ mod tests {
         Ok(())
     }
 
-    fn value(hud: &Hud, field: &str) -> Value {
+    fn value(hud: &Rig, field: &str) -> Value {
         hud.context.get("hud", field).unwrap_or(Value::Null)
     }
 
-    fn click(hud: &mut Hud, document: &str, id: &str) -> Result<()> {
+    fn click(hud: &mut Rig, document: &str, id: &str) -> Result<()> {
         let [x, y, w, h] = hud
             .context
             .element_rect(document, id)
@@ -1198,7 +1284,7 @@ mod tests {
 
     /// Returns true when the UI took the click: an element was under it.
     /// (Skirmish claims the left button, so a world click is not a sign.)
-    fn click_at(hud: &mut Hud, at: [f32; 2]) -> bool {
+    fn click_at(hud: &mut Rig, at: [f32; 2]) -> bool {
         let at = fraction(hud, at);
         let mut router = Router::default();
         send(hud, &mut router, vec![motion(at)]);
@@ -1221,7 +1307,7 @@ mod tests {
         }
     }
 
-    fn send(hud: &mut Hud, router: &mut Router, inputs: Vec<Input>) -> WindowEvents {
+    fn send(hud: &mut Rig, router: &mut Router, inputs: Vec<Input>) -> WindowEvents {
         let mut events = WindowEvents {
             inputs,
             ..WindowEvents::default()
@@ -1230,7 +1316,7 @@ mod tests {
         events
     }
 
-    fn fraction(hud: &Hud, [x, y]: [f32; 2]) -> (f32, f32) {
+    fn fraction(hud: &Rig, [x, y]: [f32; 2]) -> (f32, f32) {
         (x / hud.extent[0] as f32, y / hud.extent[1] as f32)
     }
 

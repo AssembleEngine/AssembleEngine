@@ -1,4 +1,0 @@
-{
-  "module": "ui/module.wasm",
-  "crate": "ae-skirmish-ui"
-}

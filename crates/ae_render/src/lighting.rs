@@ -1,7 +1,7 @@
 //! The photometric defaults the client's tone options start from
 //! ([`crate::scene::game::ToneParams`]): the sun's illuminance and the
 //! camera's exposure. The scene module lights the scene in these units
-//! (`render/skirmish/src/lighting.rs`); one world unit is one metre.
+//! (`client/skirmish/src/lighting.rs`); one world unit is one metre.
 
 /// Direct-normal solar illuminance (lux).
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;

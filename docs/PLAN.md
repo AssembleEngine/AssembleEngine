@@ -1478,7 +1478,7 @@ Render modules (the M3 exit item "topology hot-reload without restart"):
   not. The program table is its own record, so the graph descriptor and its fuzz test are
   unchanged. Rust modules use `sdk/ae-render-sdk` (`RenderModule` trait, `render_module!` writes the
   exports); they build for `wasm32-unknown-unknown` (`ae_render::module::build`, output in
-  `target/render-modules`).
+  `target/client-modules`).
 - Host (`ae_render::module`, `TerrainApp::with_module`): wasmtime 45 (the workspace's), default
   config; what the module returns is copied out with bounds checks, decoded, validated, and wired
   through the library. `tests/module.rs`: the in-repo `render/default` module declares the native
@@ -6779,9 +6779,11 @@ game's packages digest is `c98030431a82d1d98bdf26fc68f7f6c2`.
 
 ## Game-side rendering (2026-11-30)
 
-Skirmish's render module (`render/skirmish`, render contract version 5) draws the whole scene;
-the engine keeps the tail, the loaders and the map's CPU work. The plan, its progress, the
-missing-data list and the open decisions: [docs/GAME_RENDERING.md](GAME_RENDERING.md).
+Skirmish's client module (`client/skirmish`: render contract version 5 and the HUD, UI ABI 5, in
+one WASM run on the render thread) draws the whole scene and fills the HUD; the engine keeps the
+tail, the loaders and the map's CPU work. The plan, its progress, the missing-data list, the open
+decisions and the merge of the UI and render modules (§ One client module):
+[docs/GAME_RENDERING.md](GAME_RENDERING.md).
 
 ## TODO (open, not a priority now)
 

@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 ae_text.workspace = true
 ae-ui-sdk.workspace = true
-ae_view.workspace = true
 ae_vfs.workspace = true
 serde.workspace = true
 serde_json.workspace = true

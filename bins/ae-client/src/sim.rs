@@ -96,17 +96,21 @@ pub struct SimOptions {
 pub enum UiInput {
     /// Cycle through the available allyteam observers.
     NextObserver,
-    /// Select the observer's own units within `radius` of `(x, y)`.
-    Select { x: f32, y: f32, radius: f32 },
-    /// The game UI module's selection, by view id, made against the view
-    /// of observer epoch `epoch` ([`UiView::epoch`]); dropped after an
-    /// observer change. Ids that are not own units in the current view are
-    /// dropped.
-    Choose { epoch: u64, ids: Arc<[u32]> },
-    /// Order the selection to `(x, y)`: in the skirmish game an
+    /// Order units `ids` (view ids, picked in the view of observer epoch
+    /// `epoch`, [`UiView::epoch`]) to `(x, y)`: in the skirmish game an
     /// attack-move with `attack`, added to each unit's queue with `append`
-    /// (other games: a plain nav move).
-    Move { x: f32, y: f32, attack: bool, append: bool },
+    /// (other games: a plain nav move). The selection itself is the client
+    /// module's and never reaches the sim; an order from before an
+    /// observer change, and ids that are not the observer's own units in
+    /// the current view, are dropped.
+    Move {
+        x: f32,
+        y: f32,
+        attack: bool,
+        append: bool,
+        epoch: u64,
+        ids: Arc<[u32]>,
+    },
 }
 
 /// What the window hands the sim thread.
@@ -298,8 +302,7 @@ impl SimOptions {
     /// the same classes): ships and hovercraft float. With an observer, the
     /// same classes again for enemies (tinted red), then one for blips
     /// (grey; their class is not known).
-    /// The own looks, then enemies tinted red, a grey blip and a white
-    /// selected look.
+    /// The own looks, then enemies tinted red and a grey blip.
     pub fn classes(&self) -> Vec<UnitClass> {
         let own = self.own_classes();
         if self.observer.is_none() {
@@ -314,18 +317,11 @@ impl SimOptions {
         own.iter()
             .copied()
             .chain(enemy)
-            .chain([
-                UnitClass {
-                    gamut: ae_render::colorspace::Gamut::Bt709,
-                    color: [0.6, 0.6, 0.6],
-                    floats: false,
-                },
-                UnitClass {
-                    gamut: ae_render::colorspace::Gamut::Bt709,
-                    color: [1.0, 1.0, 1.0],
-                    floats: false,
-                },
-            ])
+            .chain([UnitClass {
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                color: [0.6, 0.6, 0.6],
+                floats: false,
+            }])
             .collect()
     }
 
@@ -411,10 +407,25 @@ struct ViewState {
     /// Milliseconds of the last tick: capture + coverage, view build, rows
     /// + stream.
     ms: [f64; 3],
-    /// The player's selection (own units, by view id).
-    selected: std::collections::BTreeSet<u32>,
     /// Observer changes so far: view ids restart with a new observer.
     epoch: u64,
+}
+
+impl ViewState {
+    /// Of an order's `ids`, picked in the view of epoch `epoch`, the
+    /// observer's own units in the current view (none after an observer
+    /// change).
+    fn ordered(&self, epoch: u64, ids: &[u32]) -> Vec<u32> {
+        if epoch != self.epoch {
+            return Vec::new();
+        }
+        let t = &self.table;
+        let own: std::collections::BTreeSet<u32> = (0..t.len())
+            .filter(|&r| t.state[r] == RowState::Own)
+            .map(|r| t.ids[r])
+            .collect();
+        ids.iter().copied().filter(|id| own.contains(id)).collect()
+    }
 }
 
 impl Sim {
@@ -470,7 +481,7 @@ impl Sim {
             ae_sim::host::expect_component(&rt.schema, <Orientation as ae_sdk::Component>::SCHEMA).is_ok();
         let poser = (has_anim && !o.models.is_empty()).then(|| {
             let names =
-                crate::models::names_per_class(&o.models, o.classes().len(), o.observer.map(|_| o.classes().len() - 2));
+                crate::models::names_per_class(&o.models, o.classes().len(), o.observer.map(|_| o.classes().len() - 1));
             Poser::new(
                 names
                     .iter()
@@ -506,7 +517,6 @@ impl Sim {
                     table: Arc::default(),
                     fields,
                     ms: [0.0; 3],
-                    selected: Default::default(),
                     epoch: 0,
                 })
             }
@@ -584,12 +594,10 @@ impl Sim {
         })
     }
 
-    /// The selection, by view id.
+    /// The units an order of `ids` from epoch `epoch` would move.
     #[cfg(test)]
-    pub fn selected(&self) -> Vec<u32> {
-        self.view
-            .as_ref()
-            .map_or_else(Vec::new, |v| v.selected.iter().copied().collect())
+    pub fn ordered(&self, epoch: u64, ids: &[u32]) -> Vec<u32> {
+        self.view.as_ref().map_or_else(Vec::new, |v| v.ordered(epoch, ids))
     }
 
     /// Rows of each state in the last view: own, seen, blip, ghost.
@@ -606,10 +614,10 @@ impl Sim {
         self.tick_with(&[])
     }
 
-    /// One tick with the player's actions since the last: a selection
-    /// changes what is selected; a move becomes one `MoveOrder` command per
-    /// selected unit still in view (view ids resolved to entities by the
-    /// observer, here in trusted code), all in one group.
+    /// One tick with the player's actions since the last: a move becomes
+    /// one `MoveOrder` command per ordered own unit still in view (view ids
+    /// resolved to entities by the observer, here in trusted code), all in
+    /// one group.
     pub fn tick_with(&mut self, inputs: &[UiInput]) -> Result<()> {
         if inputs.iter().any(|input| matches!(input, UiInput::NextObserver))
             && let Some(view) = &self.view
@@ -622,36 +630,16 @@ impl Sim {
             for input in inputs {
                 match *input {
                     UiInput::NextObserver => {}
-                    UiInput::Choose { epoch, ref ids } => {
-                        if epoch != v.epoch {
-                            continue;
-                        }
-                        let t = &v.table;
-                        let own: std::collections::BTreeSet<u32> = (0..t.len())
-                            .filter(|&r| t.state[r] == RowState::Own)
-                            .map(|r| t.ids[r])
-                            .collect();
-                        v.selected = ids.iter().copied().filter(|id| own.contains(id)).collect();
-                        eprintln!("selected {} units", v.selected.len());
-                    }
-                    UiInput::Select { x, y, radius } => {
-                        let t = &v.table;
-                        let [fx, fy] =
-                            [v.fields[0], v.fields[1]].map(|f| t.fields.iter().position(|&c| c == f).unwrap());
-                        v.selected = (0..t.len())
-                            .filter(|&r| {
-                                t.state[r] == RowState::Own
-                                    && (f32::from_bits(t.columns[fx][r]) - x)
-                                        .hypot(f32::from_bits(t.columns[fy][r]) - y)
-                                        <= radius
-                            })
-                            .map(|r| t.ids[r])
-                            .collect();
-                        eprintln!("selected {} units", v.selected.len());
-                    }
-                    UiInput::Move { x, y, attack, append } => {
+                    UiInput::Move {
+                        x,
+                        y,
+                        attack,
+                        append,
+                        epoch,
+                        ref ids,
+                    } => {
                         let group = 1u64 << 43 | self.world.tick << 8 | ally as u64;
-                        for &id in &v.selected {
+                        for id in v.ordered(epoch, ids) {
                             let Some(e) = v.observer[0].entity_of(id) else { continue };
                             bundle.commands.push(match self.unit_command {
                                 Some(stream) => ae_bot::unit_command(
@@ -704,7 +692,6 @@ impl Sim {
         view.epoch += 1;
         view.explored.clear();
         view.table = Arc::default();
-        view.selected.clear();
         self.streamer.reset_view();
         if let Some(fx) = &self.fx {
             fx.take();
@@ -785,7 +772,6 @@ impl Sim {
                 let shown = |c: usize| t.mask[r] & (1 << c) != 0;
                 let word = |c: usize| t.columns[c][r];
                 let class = match t.state[r] {
-                    RowState::Own if v.selected.contains(&t.ids[r]) => 2 * self.classes + 1,
                     RowState::Own => word(fp),
                     _ if shown(fp) => self.classes + word(fp),
                     _ => 2 * self.classes,

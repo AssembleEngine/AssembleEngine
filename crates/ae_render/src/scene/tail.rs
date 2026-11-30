@@ -64,6 +64,9 @@ pub struct Tail {
     mask: Option<vk::Format>,
     encode: Option<Encode>,
     ui: Option<UiRenderer>,
+    /// The latest UI frame the client step made: kept until replaced,
+    /// over any re-create of the passes.
+    ui_frame: Option<Arc<ae_ui::Frame>>,
     sampler: Option<SamplerHandle>,
     offscreen: Option<Offscreen>,
     image_id: Option<ResourceId>,
@@ -84,6 +87,7 @@ impl Tail {
             mask: None,
             encode: None,
             ui: None,
+            ui_frame: None,
             sampler: None,
             offscreen: None,
             image_id: None,
@@ -107,7 +111,7 @@ impl Tail {
         bindless: &mut Bindless,
         format: vk::Format,
         frames: usize,
-        ui: Option<ae_ui::Feed>,
+        ui: bool,
     ) -> Result<()> {
         self.retire(bindless);
         self.destroy(gpu);
@@ -124,7 +128,7 @@ impl Tail {
             format
         };
         self.ui = ui
-            .map(|feed| UiRenderer::new(gpu, bindless, feed, ui_format, ui_gamut, frames))
+            .then(|| UiRenderer::new(gpu, bindless, ui_format, ui_gamut, frames))
             .transpose()
             .context("UI compositor")?;
         self.mask = match self.ui {
@@ -312,7 +316,7 @@ impl Tail {
             encode.write(slot, s.encoding, s.levels, s.working, gamut);
         }
         if let Some(ui) = self.ui.as_mut() {
-            ui.prepare(bindless, slot, extent)?;
+            ui.prepare(bindless, slot, extent, self.ui_frame.clone())?;
         }
         Ok(())
     }
@@ -371,6 +375,14 @@ impl Tail {
 
     pub fn offscreen_extent(&self) -> Option<vk::Extent2D> {
         self.offscreen.as_ref().map(|o| o.extent)
+    }
+
+    /// The UI frame to composite from the next prepare on (`None`: keep the
+    /// last one).
+    pub fn set_ui_frame(&mut self, frame: Option<Arc<ae_ui::Frame>>) {
+        if let Some(frame) = frame {
+            self.ui_frame = Some(frame);
+        }
     }
 
     pub fn retire(&mut self, bindless: &mut Bindless) {

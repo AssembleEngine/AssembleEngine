@@ -1,9 +1,9 @@
-use ae_ui::module::{Compiled, Sandbox};
+use ae_ui::module::{HasUi, Rows, UiExports, UiHost, UiRows};
 use ae_ui_sdk::{Command, Event, Type};
-use ae_view::{RowState, ViewTable};
 use anyhow::{Result, ensure};
 use std::fmt::Write as _;
 use std::sync::Arc;
+use wasmtime::{Engine, Linker, Module, Store};
 
 const DECLARATION: &str = r#"{"models":[{"name":"hud","fields":{"clock":"string","roster":{"list":{"struct":{"id":"int"}}}},"events":["pick"]}]}"#;
 const COMMANDS: &str =
@@ -18,29 +18,73 @@ fn literal(text: &str, address: u32) -> (String, u64) {
     (segment, (text.len() as u64) << 32 | u64::from(address))
 }
 
-fn compile(sandbox: &Sandbox, imports: &str, pages: u32, update: &str) -> Result<Compiled> {
+#[derive(Default)]
+struct Host(UiHost);
+
+impl HasUi for Host {
+    fn ui(&self) -> &UiHost {
+        &self.0
+    }
+    fn ui_mut(&mut self) -> &mut UiHost {
+        &mut self.0
+    }
+}
+
+/// One row (id 5, seen) with two columns, the second hidden.
+struct OneRow;
+
+impl UiRows for OneRow {
+    fn tick(&self) -> u64 {
+        37
+    }
+    fn len(&self) -> usize {
+        1
+    }
+    fn row(&self, row: usize) -> Option<u64> {
+        (row == 0).then_some(1 << 32 | 5)
+    }
+    fn columns(&self) -> usize {
+        2
+    }
+    fn field(&self, column: usize) -> Option<u32> {
+        [0, 2].get(column).copied()
+    }
+    fn word(&self, row: usize, column: usize) -> Option<u32> {
+        (row == 0 && column == 0).then_some(123)
+    }
+}
+
+fn wasm(imports: &str, update: &str, version: u32) -> Result<Vec<u8>> {
     let (declaration, declaration_ptr) = literal(DECLARATION, 0);
     let (commands, commands_ptr) = literal(COMMANDS, 1024);
-    let wasm = wat::parse_str(format!(
+    Ok(wat::parse_str(format!(
         r#"
         (module
           {imports}
-          (memory (export "memory") {pages})
+          (memory (export "memory") 1)
           {declaration}
           {commands}
-          (func (export "ae_ui_version") (result i32) i32.const 4)
+          (func (export "ae_ui_version") (result i32) i32.const {version})
           (func (export "ae_ui_init") (result i64) i64.const {declaration_ptr})
           (func (export "ae_ui_update") (result i64)
             {update}
             i64.const {commands_ptr}))
     "#
-    ))?;
-    sandbox.compiler().compile(&wasm)
+    ))?)
+}
+
+fn start(bytes: &[u8]) -> Result<(Store<Host>, Option<UiExports>)> {
+    let engine = Engine::default();
+    let mut linker = Linker::new(&engine);
+    ae_ui::module::link(&mut linker)?;
+    let mut store = Store::new(&engine, Host::default());
+    let instance = linker.instantiate(&mut store, &Module::new(&engine, bytes)?)?;
+    let ui = UiExports::find(&instance, &mut store)?;
+    Ok((store, ui))
 }
 
 #[test]
 fn declares_models_reads_masked_view_data_and_returns_commands() -> Result<()> {
-    let sandbox = Sandbox::new()?;
     let imports = r#"
       (import "ae_ui" "view_tick" (func $tick (result i64)))
       (import "ae_ui" "view_row" (func $row (param i32) (result i64)))
@@ -59,82 +103,47 @@ fn declares_models_reads_masked_view_data_and_returns_commands() -> Result<()> {
       i32.const 0 i32.const 1 call $word i64.const -1 i64.ne if unreachable end
       i32.const 0 i32.const -1 call $word i64.const -1 i64.ne if unreachable end
     "#;
-    let module = compile(&sandbox, imports, 1, update)?;
-    let (mut module, declaration) = sandbox.instantiate(&module)?;
+    let (mut store, ui) = start(&wasm(imports, update, ae_ui_sdk::VERSION)?)?;
+    let ui = ui.expect("a UI");
+    let declaration = ui.init(&mut store)?;
     let hud = &declaration.models[0];
     assert_eq!(hud.fields["clock"], Type::String);
     assert_eq!(hud.events, ["pick"]);
-    let view = Arc::new(ViewTable {
-        tick: 37,
-        ids: vec![5],
-        state: vec![RowState::Seen],
-        mask: vec![1],
-        columns: vec![vec![123], vec![456]],
-        fields: vec![0, 2],
-    });
-    // Row 0 at (12.5, 300) on the screen; a screen entry past the view's
-    // rows is not read.
+    let rows: Rows = Arc::new(OneRow);
+    // Row 0 at (12.5, 300) on the screen; a screen entry past the rows is
+    // not read.
     let screen = Arc::from([Some([12.5, 300.0]), Some([1.0, 1.0])]);
-    let commands = module.update(Some(view), Some(screen), &[Event::Started])?;
+    let commands = ui.update(&mut store, Some(rows), Some(screen), &[Event::Started])?;
     assert_eq!(commands[0], Command::open("ui/hud.rml"));
     assert_eq!(commands[1], Command::set("hud", "clock", "00:01"));
-    // No view and no events: the guest's checks trap.
-    assert!(module.update(None, None, &[]).is_err());
+    // No rows and no events: the guest's checks trap.
+    assert!(ui.update(&mut store, None, None, &[]).is_err());
     Ok(())
 }
 
 #[test]
-fn rejects_foreign_imports_and_bounds_memory_execution_and_output() -> Result<()> {
-    let sandbox = Sandbox::new()?;
-    let forbidden = compile(
-        &sandbox,
+fn rejects_foreign_imports_and_bad_output() -> Result<()> {
+    let forbidden = wasm(
         r#"(import "wasi_snapshot_preview1" "fd_write" (func))"#,
-        1,
         "",
+        ae_ui_sdk::VERSION,
     )?;
-    assert!(sandbox.instantiate(&forbidden).is_err());
-
-    let too_large = compile(&sandbox, "", 4097, "")?;
-    assert!(sandbox.instantiate(&too_large).is_err());
-    let grows = compile(
-        &sandbox,
-        "",
-        1,
-        "i32.const 4096 memory.grow i32.const -1 i32.ne if unreachable end",
-    )?;
-    let (mut grows, _) = sandbox.instantiate(&grows)?;
-    grows.update(None, None, &[])?;
-
-    let loops = compile(&sandbox, "", 1, "(loop br 0)")?;
-    let (mut loops, _) = sandbox.instantiate(&loops)?;
-    let fuel = loops.update(None, None, &[]).unwrap_err();
-    ensure!(format!("{fuel:#}").contains("fuel"), "{fuel:#}");
-
-    let bad_output = compile(&sandbox, "", 1, "i64.const 8589934591 return")?;
-    let (mut bad_output, _) = sandbox.instantiate(&bad_output)?;
-    let range = bad_output.update(None, None, &[]).unwrap_err();
-    assert!(format!("{range:#}").contains("outside memory"));
+    assert!(start(&forbidden).is_err());
+    let (mut store, ui) = start(&wasm("", "i64.const 8589934591 return", ae_ui_sdk::VERSION)?)?;
+    let range = ui.unwrap().update(&mut store, None, None, &[]).unwrap_err();
+    ensure!(format!("{range:#}").contains("outside memory"), "{range:#}");
     Ok(())
 }
 
 #[test]
-fn a_module_of_another_abi_version_is_refused() -> Result<()> {
-    let sandbox = Sandbox::new()?;
-    let wasm = wat::parse_str(
-        r#"(module (memory (export "memory") 1)
-             (func (export "ae_ui_version") (result i32) i32.const 3)
-             (func (export "ae_ui_init") (result i64) i64.const 0)
-             (func (export "ae_ui_update") (result i64) i64.const 0))"#,
-    )?;
-    let compiled = sandbox.compiler().compile(&wasm)?;
-    let error = sandbox
-        .instantiate(&compiled)
-        .err()
-        .expect("a version 2 module is refused");
+fn a_module_of_another_abi_version_is_refused_and_one_without_a_ui_has_none() -> Result<()> {
+    let error = start(&wasm("", "", 4)?).err().expect("a version 4 module is refused");
     assert!(
-        format!("{error:#}").contains("UI module ABI 3, expected 4"),
+        format!("{error:#}").contains("UI module ABI 4, expected 5"),
         "{error:#}"
     );
+    let (_, ui) = start(&wat::parse_str(r#"(module (memory (export "memory") 1))"#)?)?;
+    assert!(ui.is_none());
     Ok(())
 }
 

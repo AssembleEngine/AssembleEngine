@@ -4,11 +4,11 @@
 //! ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X]
 //!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
-//!           [--render-module NAME|FILE.wasm] [--capture FILE.ppm]
+//!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
 //!
-//! The scene is drawn by a render module: Skirmish's (`render/skirmish`), or
-//! the one `--render-module` names (`render/<NAME>`, or a `.wasm` file). Its
+//! The HUD and the scene are the game's client module: Skirmish's (`client/skirmish`), or
+//! the one `--client-module` names (`client/<NAME>`, or a `.wasm` file). Its
 //! sources (or the file) are watched: an edit rebuilds it and the running
 //! client swaps it in at the next frame, or keeps the old one and prints
 //! why. Captures (`--capture`) draw through it too.
@@ -79,7 +79,7 @@
 //! and `vkSetHdrMetadataEXT` is called after every recreate. `AE_HDR_TOGGLE_SECONDS=N`
 //! flips HDR and SDR every N seconds through the `U` key's path (a test
 //! hook: a Wayland session has no synthetic keyboard). A render module
-//! has no HDR support until M13 stage 6: with `--render-module` the client
+//! has no HDR support until M13 stage 6: with `--client-module` the client
 //! falls back to SDR and says so once.
 //!
 //! `--capture` renders 1280x720 offscreen (no window; 60 frames so the
@@ -133,6 +133,7 @@ mod ground;
 mod hud;
 mod input;
 mod models;
+mod play;
 mod poser;
 mod sim;
 mod watch;
@@ -221,10 +222,10 @@ struct Options {
     workers: usize,
     /// Sim ticks before a capture.
     ticks: u64,
-    /// `--render-module NAME|FILE.wasm`: overrides the game's.
-    render_module: Option<String>,
-    /// The game package's render module (its manifest's `render_module`).
-    package_render: Option<Arc<Vec<u8>>>,
+    /// `--client-module NAME|FILE.wasm`: overrides the game's.
+    client_module: Option<String>,
+    /// The game package's client module (its manifest's `client_module`).
+    package_client: Option<Arc<Vec<u8>>>,
     quake: u8,
     /// Start in the tileset's blend-weight view.
     weights: bool,
@@ -326,8 +327,8 @@ impl Default for Options {
             units: 10_000,
             workers: default_workers(),
             ticks: 300,
-            render_module: None,
-            package_render: None,
+            client_module: None,
+            package_client: None,
             quake: 0,
             tileset: Some("temperate".into()),
             tileset_size: 512,
@@ -376,7 +377,7 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -457,7 +458,7 @@ fn parse() -> Result<Options> {
                     .max(1)
             }
             "--ticks" => o.ticks = value("--ticks", &mut args)?.parse().context("--ticks")?,
-            "--render-module" => o.render_module = Some(value("--render-module", &mut args)?),
+            "--client-module" => o.client_module = Some(value("--client-module", &mut args)?),
             "--tileset" => {
                 let name = value("--tileset", &mut args)?;
                 o.tileset = match name.as_str() {
@@ -686,8 +687,8 @@ fn parse() -> Result<Options> {
             game_package = true;
             o.game = game.manifest.name.clone();
             o.game_ui = hud::Source::from_game(game);
-            if let Some(entry) = &game.manifest.render_module {
-                o.package_render = Some(Arc::new(vfs.read(entry)?));
+            if let Some(entry) = &game.manifest.client_module {
+                o.package_client = Some(Arc::new(vfs.read(entry)?));
             }
         }
         if vfs.exists("module.wasm") {
@@ -735,7 +736,7 @@ fn parse() -> Result<Options> {
         }
     }
     if !game_package && o.wasm.is_none() && o.game_ui.is_none() {
-        o.game_ui = hud::Source::from_source_game(&o.game)?;
+        o.game_ui = hud::Source::from_source_game(&o.game);
     }
     if battle {
         anyhow::ensure!(
@@ -865,8 +866,8 @@ fn units_setup(s: &sim::SimOptions, feed: Arc<UnitFeed>) -> Result<UnitsSetup> {
             classes.len() - 1
         );
     }
-    // With an observer the classes end with the blips' and the selection's.
-    let blip = s.observer.map(|_| classes.len() - 2);
+    // With an observer the classes end with the blips'.
+    let blip = s.observer.map(|_| classes.len() - 1);
     let models = models::per_class(&s.models, classes.len(), blip);
     // Each class's model posed by the sim's rig of that name (its clips
     // and masks), made as the sim makes it.
@@ -1041,29 +1042,29 @@ fn water_params(look: Option<ae_map::WaterLook>) -> ae_render::water::WaterParam
     }
 }
 
-/// The scene's render module: `--render-module` (an in-repo `render/NAME`,
+/// The game's client module (its HUD and scene): `--client-module` (an in-repo `client/NAME`,
 /// or a `.wasm` file), else the game package's (its manifest's
-/// `render_module`), else the checkout's `render/<game>`. With the name a
+/// `client_module`), else the checkout's `client/<game>`. With the name a
 /// watcher rebuilds it from (`None`: the package's bytes).
-fn render_module(o: &Options) -> Result<(Option<String>, Vec<u8>)> {
-    if let Some(name) = &o.render_module {
+fn client_module(o: &Options) -> Result<(Option<String>, Vec<u8>)> {
+    if let Some(name) = &o.client_module {
         return Ok((Some(name.clone()), ae_render::module::build(name)?));
     }
-    if let Some(bytes) = &o.package_render {
+    if let Some(bytes) = &o.package_client {
         return Ok((None, bytes.as_ref().clone()));
     }
     let wasm = ae_render::module::build(&o.game).with_context(|| {
         format!(
-            "the game's render module (render/{}; --render-module names another)",
+            "the game's client module (client/{}; --client-module names another)",
             o.game
         )
     })?;
     Ok((Some(o.game.clone()), wasm))
 }
 
-/// What the window's title calls the render module.
+/// What the window's title calls the client module.
 fn module_label(o: &Options) -> String {
-    match (&o.render_module, &o.package_render) {
+    match (&o.client_module, &o.package_client) {
         (Some(name), _) => name.clone(),
         (None, Some(_)) => format!("{} (package)", o.game),
         (None, None) => o.game.clone(),
@@ -1090,8 +1091,13 @@ fn exercise(window: &mut SdlWindow, started: Instant, step: &mut usize) {
 }
 
 /// Camera and switches from this frame's input.
+/// The camera and the view's toggles from the world's share of a frame's
+/// input (`held`: the movement keys held, none while typing; `(pw, ph)`:
+/// the drawable size).
+#[allow(clippy::too_many_arguments)]
 fn steer(
-    window: &SdlWindow,
+    held: HeldKeys,
+    (pw, ph): (u32, u32),
     events: &ae_render::window::WindowEvents,
     view: &mut TerrainView,
     source: &TerrainSource,
@@ -1099,12 +1105,6 @@ fn steer(
     sim_speed: &sim::SimSpeed,
     water_volume: bool,
 ) {
-    // A focused UI text field takes the movement keys too.
-    let held = if events.typing {
-        HeldKeys::default()
-    } else {
-        window.held()
-    };
     view.underwater_camera = water_volume && source.info.water_level.is_some();
     let camera = &mut view.camera;
     let speed = camera.distance * if held.fast { 2.5 } else { 0.9 } * dt;
@@ -1185,10 +1185,7 @@ fn steer(
     if events.pressed & keys::C != 0 {
         view.frozen = match view.frozen {
             Some(_) => None,
-            None => {
-                let (pw, ph) = window.pixel_size();
-                Some(view.lod_view(source, pw.max(1), ph.max(1)))
-            }
+            None => Some(view.lod_view(source, pw.max(1), ph.max(1))),
         };
     }
     if events.pressed & keys::N != 0 {
@@ -1245,13 +1242,6 @@ fn place_camera(view: &mut TerrainView, camera: Option<[f32; 5]>, focus: Option<
         view.camera.pitch = pitch;
         view.camera_focus = focus;
     }
-}
-
-fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
-    o.game_ui
-        .as_ref()
-        .map(|source| hud::Hud::new(source, watch))
-        .transpose()
 }
 
 /// The scene module's engine side for `o` (`readback`: a capture, whose
@@ -1344,8 +1334,8 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     let mut inputs = scene_inputs(source.clone(), o, true)?;
     // The sim's units: ticked, then one stream published; its terrain
     // edits (craters) applied as the render thread applies them.
-    let mut hud = game_hud(o, false)?;
-    let mut ui_view = None;
+    // The HUD's view, which the capture's client step reads.
+    let ui_view: Arc<Mutex<Option<sim::UiView>>> = Arc::default();
     let mut sim_note = String::new();
     let mut live = None;
     if let Some(s) = sim_options(o) {
@@ -1376,9 +1366,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         let t = Instant::now();
         let stream = sim.stream(0.0)?;
         let streamed = t.elapsed();
-        if hud.is_some() {
-            ui_view = sim.ui_view();
-        }
+        *ui_view.lock().unwrap() = sim.ui_view();
         if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (sim.view_counts(), sim.view_ms()) {
             eprintln!(
                 "observer {}: {own} own, {seen} seen, {blip} blips, {ghost} ghosts; capture + coverage {c:.3} ms, view {b:.3} ms, rows + stream {r:.3} ms",
@@ -1423,7 +1411,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         working: o.working_space,
         gamut: ae_render::colorspace::Gamut::Bt709,
     };
-    let (_, module) = render_module(o)?;
+    let (_, module) = client_module(o)?;
     let view = inputs.view.clone();
     let mut app = SceneApp::new(
         module,
@@ -1435,10 +1423,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         width: 1280,
         height: 720,
     };
-    let ui_extent = [extent.width, extent.height];
-    if let Some(hud) = &mut hud {
-        hud.update(ui_extent, ui_view, None);
-        app = app.with_ui(hud.feed());
+    if let Some(source) = o.game_ui.clone() {
+        let view = ui_view.clone();
+        app = app.with_client(Box::new(move || {
+            Ok(Box::new(play::Capture::new(&source, view)?) as Box<dyn ae_render::scene::ClientStep>)
+        }));
     }
     let target = TargetInfo {
         extent,
@@ -1463,9 +1452,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
                 if let Some((sim, feed)) = live.as_mut() {
                     sim.tick()?;
                     let stream = sim.stream(TICK)?;
-                    if let Some(hud) = &mut hud {
-                        hud.update(ui_extent, sim.ui_view(), None);
-                    }
+                    *ui_view.lock().unwrap() = sim.ui_view();
                     feed.publish(Arc::new(stream));
                 }
                 for half in 0..2 {
@@ -1576,12 +1563,12 @@ fn run(o: Options) -> Result<ExitCode> {
     let ui: sim::UiQueue = Arc::default();
     let sim_speed = sim::SimSpeed::default();
     let mut vsync = o.present == PresentPolicy::Fifo;
-    let mut hud = game_hud(&o, true)?;
-    let ui_view = hud.as_ref().map(|_| sim::UiViewFeed::default());
-    if let Some(hud) = &mut hud {
-        hud.update(window.pixel_size().into(), None, None);
-    }
-    // The scene through Skirmish's render module (`--render-module` names
+    let ui_view = o.game_ui.as_ref().map(|_| sim::UiViewFeed::default());
+    // Input goes to the client step on the render thread; what it asks of
+    // the window comes back.
+    let (input_tx, input_rx) = std::sync::mpsc::channel::<play::Input>();
+    let (request_tx, requests) = std::sync::mpsc::channel::<play::Request>();
+    // The scene through Skirmish's client module (`--client-module` names
     // another), its HUD, the sim's thread and the ground's.
     let (mut thread, terrain, module) = {
         use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
@@ -1614,7 +1601,7 @@ fn run(o: Options) -> Result<ExitCode> {
             ));
         }
         let terrain = inputs.view.clone();
-        let (name, wasm) = render_module(&o)?;
+        let (name, wasm) = client_module(&o)?;
         let spec = OutputSpec {
             encoding: ae_render::encode::OutputEncoding::Sdr,
             levels: ae_render::encode::DisplayLevels::FLAT,
@@ -1628,9 +1615,19 @@ fn run(o: Options) -> Result<ExitCode> {
             Box::new(NoAssets),
         )
         .with_hdr(hdr_settings.clone(), o.display_gamut);
-        if let Some(hud) = &hud {
-            app = app.with_ui(hud.feed());
-        }
+        let world = play::World {
+            terrain: terrain.clone(),
+            source: source.clone(),
+            ui: ui.clone(),
+            sim_speed: sim_speed.clone(),
+            view: ui_view.clone(),
+            water_volume: o.water && o.water_quality.tiers().volume,
+            observer: o.observer.is_some(),
+        };
+        let hud = o.game_ui.clone().map(|source| (source, true));
+        app = app.with_client(Box::new(move || {
+            Ok(Box::new(play::Play::new(input_rx, request_tx, hud, world)?) as Box<dyn ae_render::scene::ClientStep>)
+        }));
         // A module built from source is rebuilt and swapped in when its
         // sources change; a package's is not watched.
         let module = (
@@ -1647,7 +1644,6 @@ fn run(o: Options) -> Result<ExitCode> {
         MapKind::Package => "package map",
     };
     let started = Instant::now();
-    let mut last = Instant::now();
     let mut sample = (Instant::now(), 0u64);
     let mut step = 0;
     let mut module_errors = 0;
@@ -1659,36 +1655,31 @@ fn run(o: Options) -> Result<ExitCode> {
     // SDL's HDR properties arrive with the compositor's surface description
     // after the event: read them until the SDR white level is there.
     let mut hdr_settle: Option<Instant> = None;
-    let mut router = input::Router::default();
     loop {
-        let mut events = window.pump();
-        // The game UI takes its share of the input first; `events` keeps the world's.
-        if let (Some(hud), Some(feed)) = (&mut hud, &ui_view) {
-            let view = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let camera = {
-                let view = *terrain.lock().unwrap_or_else(|p| p.into_inner());
-                Some(hud_camera(&view, &source, window.pixel_size()))
-            };
-            hud.update(window.pixel_size().into(), view, camera);
-            hud.input(&mut router, &mut events);
-            let choices = hud.take_choices();
-            if !choices.is_empty() {
-                ui.lock().unwrap_or_else(|p| p.into_inner()).extend(choices);
-            }
-        } else {
-            router.route(&mut events, &mut ());
+        let events = window.pump();
+        // The window's own: resize, minimise, the HDR state.
+        thread.handle_events(&events);
+        let (quit, hdr_changed, display_changed) = (events.quit, events.hdr_changed, events.display_changed);
+        if !events.inputs.is_empty() {
+            let _ = input_tx.send(play::Input {
+                events,
+                held: window.held(),
+            });
         }
-        window.set_text_input(events.typing);
-        if events.pressed & keys::PAUSE != 0 {
-            let paused = sim_speed.toggle_pause();
-            terrain.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
-            println!("simulation {}", if paused { "paused" } else { "running" });
+        let (mut toggle_hdr, mut toggle_vsync, mut quit_asked) = (false, false, false);
+        for request in requests.try_iter() {
+            match request {
+                play::Request::Quit => quit_asked = true,
+                play::Request::ToggleHdr => toggle_hdr = true,
+                play::Request::ToggleVsync => toggle_vsync = true,
+                play::Request::TextInput(on) => window.set_text_input(on),
+            }
         }
         let hdr_toggle_due = hdr_toggle_seconds.is_some_and(|_| started.elapsed().as_secs_f32() >= next_hdr_toggle);
         if hdr_toggle_due {
             next_hdr_toggle += hdr_toggle_seconds.unwrap_or(1.0);
         }
-        if events.pressed & keys::U != 0 || hdr_toggle_due {
+        if toggle_hdr || hdr_toggle_due {
             hdr_request = if hdr_request == HdrRequest::Off {
                 o.hdr.toggled_on()
             } else {
@@ -1712,7 +1703,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 headroom,
             });
         }
-        if events.hdr_changed || events.display_changed {
+        if hdr_changed || display_changed {
             // The compositor's HDR switch or a display change: re-read SDL
             // and recreate the swapchain for the new state.
             hdr_settle = Some(Instant::now());
@@ -1743,7 +1734,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 hdr_settle = None;
             }
         }
-        if events.pressed & keys::V != 0 {
+        if toggle_vsync {
             vsync = !vsync;
             thread.set_present(if vsync {
                 PresentPolicy::Fifo
@@ -1752,58 +1743,8 @@ fn run(o: Options) -> Result<ExitCode> {
             });
             println!("vsync {}", if vsync { "on" } else { "off" });
         }
-        // Clicks: left selects own units near the ground point, right
-        // orders the selection there (ctrl: attack-move, shift: queued).
-        {
-            let view = *terrain.lock().unwrap_or_else(|p| p.into_inner());
-            for click in events.clicks.iter().flatten() {
-                let Some(at) = ground_at(&view, &source, window.pixel_size(), click.x, click.y) else {
-                    continue;
-                };
-                let input = if click.button == ae_render::window::Click::LEFT {
-                    sim::UiInput::Select {
-                        x: at.x,
-                        y: at.y,
-                        radius: 120.0,
-                    }
-                } else {
-                    sim::UiInput::Move {
-                        x: at.x,
-                        y: at.y,
-                        attack: click.ctrl,
-                        append: click.shift,
-                    }
-                };
-                ui.lock().unwrap_or_else(|p| p.into_inner()).push(input);
-            }
-        }
-        thread.handle_events(&events);
-        if events.quit || !thread.running() || o.seconds.is_some_and(|s| started.elapsed().as_secs_f32() >= s) {
+        if quit || quit_asked || !thread.running() || o.seconds.is_some_and(|s| started.elapsed().as_secs_f32() >= s) {
             break;
-        }
-        let dt = last.elapsed().as_secs_f32().min(0.1);
-        last = Instant::now();
-        {
-            let mut view = terrain.lock().unwrap_or_else(|p| p.into_inner());
-            steer(
-                &window,
-                &events,
-                &mut view,
-                &source,
-                dt,
-                &sim_speed,
-                o.water && o.water_quality.tiers().volume,
-            );
-            // Explosions (deaths, the X key, `--exercise`'s booms) were the
-            // engine's effect gatherers: on the missing-data list.
-            if events.pressed & keys::X != 0 {
-                println!("X: explosions are on the missing-data list (docs/GAME_RENDERING.md)");
-            }
-        }
-        if o.observer.is_some() && events.pressed & keys::Y != 0 {
-            ui.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(sim::UiInput::NextObserver);
         }
         if o.exercise {
             exercise(&mut window, started, &mut step);
@@ -1861,7 +1802,7 @@ fn run(o: Options) -> Result<ExitCode> {
             // The module's last error (it keeps its last good graph).
             let error = module.1.lock().unwrap_or_else(|p| p.into_inner()).clone();
             if let Some(e) = error.as_ref().filter(|e| last_module_error.as_ref() != Some(*e)) {
-                eprintln!("render module: {e}");
+                eprintln!("client module: {e}");
                 module_errors += 1;
             }
             last_module_error = error;
@@ -1902,9 +1843,9 @@ fn run(o: Options) -> Result<ExitCode> {
         }
     }
     if let Some(e) = module.1.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-        eprintln!("render module, last error: {e}");
+        eprintln!("client module, last error: {e}");
     }
-    println!("render module: {module_errors} errors");
+    println!("client module: {module_errors} errors");
     if let Some(t) = sim_thread {
         let s = t.stop().context("sim thread")?;
         if s.ready {
@@ -2124,10 +2065,10 @@ mod tests {
         }
     }
 
-    /// A game UI module's selection keeps only the observer's own units in
-    /// the current view, and one made before an observer change is dropped.
+    /// An order moves only the observer's own units in the current view,
+    /// and one picked before an observer change moves none.
     #[test]
-    fn a_module_selection_keeps_own_units_and_its_observer_epoch() {
+    fn an_order_keeps_own_units_and_its_observer_epoch() {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
@@ -2161,21 +2102,24 @@ mod tests {
         assert!(own.len() >= 2, "own rows: {own:?}");
         let mut ids = vec![own[0], own[1], 999_999];
         ids.extend(other);
-        let choose = |epoch, ids: &[u32]| sim::UiInput::Choose { epoch, ids: ids.into() };
-        s.tick_with(&[choose(view.epoch, &ids)]).expect("a tick");
-        assert_eq!(s.selected(), [own[0], own[1]], "a foreign or unknown id is dropped");
-        // Highlighted in the stream: the selected class.
+        assert_eq!(
+            s.ordered(view.epoch, &ids),
+            [own[0], own[1]],
+            "a foreign or unknown id is dropped"
+        );
+        // The stream knows nothing of a selection: no class past the blips'.
         let stream = s.stream(1.0 / 30.0).expect("a stream");
-        let highlight = stream.columns[ae_render::units::ATTR_CLASS]
-            .iter()
-            .filter(|&&class| class == 2 * o.own_classes().len() as u32 + 1)
-            .count();
-        assert_eq!(highlight, 2);
+        assert!(
+            stream.columns[ae_render::units::ATTR_CLASS]
+                .iter()
+                .all(|&class| class <= 2 * o.own_classes().len() as u32)
+        );
 
         s.switch_observer(1).expect("observer 1");
-        assert!(s.selected().is_empty(), "an observer change clears the selection");
-        s.tick_with(&[choose(view.epoch, &own)]).expect("a tick");
-        assert!(s.selected().is_empty(), "a selection from the old observer is dropped");
+        assert!(
+            s.ordered(view.epoch, &own).is_empty(),
+            "an order from the old observer is dropped"
+        );
     }
 
     /// The game UI's screen positions agree with the click path: a ground

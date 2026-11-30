@@ -39,7 +39,7 @@ use ae_render_abi::Class;
 use ae_render_abi::module::FrameData;
 use ae_render_abi::table::{self as t, Asset, IndexTable, NO_INDEX, Table};
 use anyhow::{Context as _, Result, bail, ensure};
-pub use app::{EngineSide, SceneApp};
+pub use app::{ClientStep, EngineSide, MakeClientStep, ModuleUi, SceneApp};
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 use std::collections::BTreeMap;
@@ -357,6 +357,11 @@ impl ModuleScene {
             layout: vk::PipelineLayout::null(),
             texels: BTreeMap::new(),
         }
+    }
+
+    /// The module instance (its UI half is called through it).
+    pub fn wasm(&mut self) -> &mut SceneWasm {
+        &mut self.wasm
     }
 
     pub fn load(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Self> {

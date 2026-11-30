@@ -1,0 +1,391 @@
+//! The game's client step: everything the player's input drives, run on the
+//! render thread at the top of each frame, before the scene's `frame`
+//! (`ae_render::scene::ClientStep`). The main thread only pumps SDL: it
+//! sends each batch of window events here through a channel and does what
+//! [`Request`]s ask of the window.
+//!
+//! A step takes the queued input, lets the HUD (the client module's UI half)
+//! take its share first, and acts on the rest: right clicks order the
+//! selection, the camera moves, the toggles flip. Then the UI's documents
+//! are drawn for the tail when they changed.
+
+use crate::hud::{Camera, Hud, Source};
+use crate::input::Router;
+use crate::sim::{self, SimSpeed, UiInput, UiQueue, UiViewFeed};
+use ae_render::scene::{ClientStep, ModuleUi};
+use ae_render::terrain::view::{TerrainSource, TerrainView};
+use ae_render::window::{Click, HeldKeys, WindowEvents, keys};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// One batch of window input, as the main thread saw it.
+pub struct Input {
+    pub events: WindowEvents,
+    /// The movement keys held when the batch was pumped (SDL's keyboard
+    /// state is the main thread's).
+    pub held: HeldKeys,
+}
+
+/// What a step asks of the window (main thread).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    Quit,
+    /// The U key: HDR on or off.
+    ToggleHdr,
+    /// The V key: vsync on or off.
+    ToggleVsync,
+    /// A UI text field took or left the keyboard.
+    TextInput(bool),
+}
+
+/// The world's side of the client.
+pub struct World {
+    pub terrain: Arc<Mutex<TerrainView>>,
+    pub source: Arc<TerrainSource>,
+    pub ui: UiQueue,
+    pub sim_speed: SimSpeed,
+    /// The observer's view (with a HUD).
+    pub view: Option<UiViewFeed>,
+    pub water_volume: bool,
+    pub observer: bool,
+}
+
+pub struct Play {
+    inputs: Receiver<Input>,
+    requests: Sender<Request>,
+    hud: Option<Hud>,
+    router: Router,
+    world: World,
+    held: HeldKeys,
+    typing: bool,
+    last: Instant,
+}
+
+impl Play {
+    /// Made on the render thread (the HUD's RmlUi context is this
+    /// thread's).
+    pub fn new(
+        inputs: Receiver<Input>,
+        requests: Sender<Request>,
+        hud: Option<(Source, bool)>,
+        world: World,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            inputs,
+            requests,
+            hud: hud.map(|(source, watch)| Hud::new(&source, watch)).transpose()?,
+            router: Router::default(),
+            world,
+            held: HeldKeys::default(),
+            typing: false,
+            last: Instant::now(),
+        })
+    }
+
+    /// The queued batches as one, in order.
+    fn take_input(&mut self) -> WindowEvents {
+        let mut events = WindowEvents::default();
+        for input in self.inputs.try_iter() {
+            events.inputs.extend(input.events.inputs);
+            self.held = input.held;
+        }
+        events
+    }
+
+    fn request(&self, request: Request) {
+        // The window is gone when the receiver is: nothing to ask.
+        let _ = self.requests.send(request);
+    }
+}
+
+impl ClientStep for Play {
+    fn step(&mut self, module: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+        let mut events = self.take_input();
+        let size = (extent[0], extent[1]);
+        // The game UI takes its share of the input first; `events` keeps the world's.
+        match &mut self.hud {
+            Some(hud) => {
+                let view = self
+                    .world
+                    .view
+                    .as_ref()
+                    .and_then(|feed| feed.lock().unwrap_or_else(|p| p.into_inner()).clone());
+                let camera = {
+                    let terrain = *self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
+                    Some(crate::hud_camera(&terrain, &self.world.source, size))
+                };
+                hud.update(module, extent, view, camera);
+                hud.input(module, &mut self.router, &mut events);
+            }
+            None => self.router.route(&mut events, &mut ()),
+        }
+        if events.typing != self.typing {
+            self.typing = events.typing;
+            self.request(Request::TextInput(self.typing));
+        }
+        if events.quit {
+            self.request(Request::Quit);
+        }
+        if events.pressed & keys::U != 0 {
+            self.request(Request::ToggleHdr);
+        }
+        if events.pressed & keys::V != 0 {
+            self.request(Request::ToggleVsync);
+        }
+        if events.pressed & keys::PAUSE != 0 {
+            let paused = self.world.sim_speed.toggle_pause();
+            self.world.terrain.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
+            println!("simulation {}", if paused { "paused" } else { "running" });
+        }
+        let dt = self.last.elapsed().as_secs_f32().min(0.1);
+        self.last = Instant::now();
+        {
+            let mut view = self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
+            // Right clicks order the module's selection to the ground point
+            // (ctrl: attack-move, shift: queued); the left button is the
+            // module's.
+            let (epoch, ids) = self.hud.as_ref().map_or((0, Arc::from([])), Hud::selection);
+            for click in events.clicks.iter().flatten().filter(|c| c.button == Click::RIGHT) {
+                let Some(at) = crate::ground_at(&view, &self.world.source, size, click.x, click.y) else {
+                    continue;
+                };
+                self.world
+                    .ui
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(UiInput::Move {
+                        x: at.x,
+                        y: at.y,
+                        attack: click.ctrl,
+                        append: click.shift,
+                        epoch,
+                        ids: ids.clone(),
+                    });
+            }
+            let held = if events.typing { HeldKeys::default() } else { self.held };
+            crate::steer(
+                held,
+                size,
+                &events,
+                &mut view,
+                &self.world.source,
+                dt,
+                &self.world.sim_speed,
+                self.world.water_volume,
+            );
+            // Explosions (deaths, the X key, `--exercise`'s booms) were the
+            // engine's effect gatherers: on the missing-data list.
+            if events.pressed & keys::X != 0 {
+                println!("X: explosions are on the missing-data list (docs/GAME_RENDERING.md)");
+            }
+        }
+        if self.world.observer && events.pressed & keys::Y != 0 {
+            self.world
+                .ui
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(sim::UiInput::NextObserver);
+        }
+        self.hud.as_mut().and_then(Hud::take_frame)
+    }
+}
+
+/// A capture's client step: the HUD over the view the capture sets, with no
+/// input.
+pub struct Capture {
+    hud: Hud,
+    view: Arc<Mutex<Option<sim::UiView>>>,
+}
+
+impl Capture {
+    pub fn new(source: &Source, view: Arc<Mutex<Option<sim::UiView>>>) -> anyhow::Result<Self> {
+        Ok(Self {
+            hud: Hud::new(source, false)?,
+            view,
+        })
+    }
+}
+
+impl ClientStep for Capture {
+    fn step(&mut self, module: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+        let view = self.view.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        self.hud.update(module, extent, view, None::<Camera>);
+        self.hud.take_frame()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::UiView;
+    use ae_render::module::SceneWasm;
+    use ae_render::terrain::heightmap::build_pyramid;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::window::{Input, ui_keys};
+    use ae_view::{RowState, ViewTable};
+    use std::sync::mpsc::channel;
+
+    fn source() -> Arc<TerrainSource> {
+        let terrain = ae_nav::scenario::coast_terrain(256);
+        let (heightmap, scale, offset, water) = crate::nav_heightmap(&terrain, 1.0);
+        let pyramid = build_pyramid(&heightmap, scale, offset);
+        let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
+        Arc::new(TerrainSource {
+            heightmap,
+            pyramid,
+            info,
+            materials: Some(terrain.material.clone()),
+        })
+    }
+
+    struct Rig {
+        play: Play,
+        inputs: Sender<super::Input>,
+        requests: Receiver<Request>,
+        orders: UiQueue,
+        view: UiViewFeed,
+        speed: SimSpeed,
+        wasm: Option<SceneWasm>,
+    }
+
+    impl Rig {
+        fn new(hud: Option<Source>) -> anyhow::Result<Self> {
+            let source = source();
+            let mut terrain = TerrainView::new(&source);
+            let (w, h) = source.info.extent();
+            terrain.camera.target = glam::Vec2::new(w * 0.5, h * 0.5);
+            terrain.camera.pitch = 0.9;
+            terrain.camera.distance = w * 0.3;
+            let (inputs, received) = channel();
+            let (asked, requests) = channel();
+            let (orders, view, speed) = (UiQueue::default(), UiViewFeed::default(), SimSpeed::default());
+            let world = World {
+                terrain: Arc::new(Mutex::new(terrain)),
+                source,
+                ui: orders.clone(),
+                sim_speed: speed.clone(),
+                view: Some(view.clone()),
+                water_volume: false,
+                observer: true,
+            };
+            let wasm = match hud {
+                Some(_) => Some(SceneWasm::load(
+                    &ae_render::module::engine(),
+                    &ae_render::module::build("skirmish")?,
+                )?),
+                None => None,
+            };
+            Ok(Self {
+                play: Play::new(received, asked, hud.map(|source| (source, false)), world)?,
+                inputs,
+                requests,
+                orders,
+                view,
+                speed,
+                wasm,
+            })
+        }
+
+        /// One batch of input, then one step.
+        fn step(&mut self, inputs: Vec<Input>) {
+            self.inputs
+                .send(super::Input {
+                    events: WindowEvents {
+                        inputs,
+                        ..WindowEvents::default()
+                    },
+                    held: HeldKeys::default(),
+                })
+                .unwrap();
+            let mut module = ModuleUi::new(self.wasm.as_mut(), 0);
+            self.play.step(&mut module, [1600, 900]);
+        }
+
+        fn orders(&self) -> Vec<UiInput> {
+            std::mem::take(&mut *self.orders.lock().unwrap())
+        }
+    }
+
+    fn key(key: u8, toggle: u32) -> [Input; 2] {
+        [true, false].map(|down| Input::Key {
+            key,
+            toggle,
+            down,
+            repeat: false,
+            mods: 0,
+        })
+    }
+
+    fn click(button: u8, (x, y): (f32, f32)) -> [Input; 2] {
+        [true, false].map(|down| Input::Button {
+            button,
+            down,
+            x,
+            y,
+            mods: 0,
+        })
+    }
+
+    /// Without a HUD: the window's keys come back as requests, a right click
+    /// orders (no units: nothing is selected) at the ground point, Y asks
+    /// for the next observer and pause pauses.
+    #[test]
+    fn the_step_turns_the_world_input_into_requests_and_orders() -> anyhow::Result<()> {
+        let mut rig = Rig::new(None)?;
+        rig.step([key(ui_keys::ESCAPE, 0), key(0, keys::U), key(0, keys::V)].concat());
+        assert_eq!(
+            rig.requests.try_iter().collect::<Vec<_>>(),
+            [Request::Quit, Request::ToggleHdr, Request::ToggleVsync]
+        );
+        rig.step(click(Click::RIGHT, (0.5, 0.5)).into());
+        match &rig.orders()[..] {
+            [UiInput::Move { epoch: 0, ids, .. }] => assert!(ids.is_empty()),
+            orders => panic!("one move order: {orders:?}"),
+        }
+        rig.step(click(Click::LEFT, (0.5, 0.5)).into());
+        assert!(rig.orders().is_empty(), "a left click orders nothing");
+        rig.step(key(0, keys::Y).into());
+        assert!(matches!(rig.orders()[..], [UiInput::NextObserver]));
+        rig.step(key(0, keys::PAUSE).into());
+        assert!(rig.speed.paused());
+        Ok(())
+    }
+
+    /// Through Skirmish's HUD: a left click on a unit selects it in the
+    /// module, and a right click orders it, with the epoch of the view it
+    /// was picked in. The sim never sees the selection itself.
+    #[test]
+    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    fn a_hud_selection_rides_on_the_order() -> anyhow::Result<()> {
+        let source = Source::from_source_game("skirmish").expect("Skirmish's UI");
+        let mut rig = Rig::new(Some(source))?;
+        // One own unit where the middle of the screen meets the ground.
+        let at = {
+            let terrain = *rig.play.world.terrain.lock().unwrap();
+            crate::ground_at(&terrain, &rig.play.world.source, (1600, 900), 0.5, 0.5).expect("the ground")
+        };
+        *rig.view.lock().unwrap() = Some(UiView {
+            ally: 0,
+            epoch: 3,
+            position: Some([0, 1]),
+            table: Arc::new(ViewTable {
+                tick: 30,
+                ids: vec![41],
+                state: vec![RowState::Own],
+                mask: vec![0b11],
+                columns: vec![vec![at.x.to_bits()], vec![at.y.to_bits()]],
+                fields: vec![0, 1],
+            }),
+        });
+        rig.step(Vec::new());
+        rig.step(click(Click::LEFT, (0.5, 0.5)).into());
+        assert!(rig.orders().is_empty(), "a selection is no order");
+        rig.step(click(Click::RIGHT, (0.3, 0.6)).into());
+        match &rig.orders()[..] {
+            [UiInput::Move { epoch: 3, ids, .. }] => assert_eq!(ids[..], [41]),
+            orders => panic!("one move order of unit 41: {orders:?}"),
+        }
+        Ok(())
+    }
+}

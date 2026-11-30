@@ -1,5 +1,5 @@
 //! Skirmish's scene module on the GPU: the scene tests of the engine's
-//! native renderer, ported to `render/skirmish` (`docs/GAME_RENDERING.md`).
+//! native renderer, ported to `client/skirmish` (`docs/GAME_RENDERING.md`).
 //! Each keeps its invariant; what the native renderer read back from the GPU
 //! (leaf counts, unit counts, light lists) is on the missing-data list.
 //!
@@ -36,9 +36,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 mod colorspace {
     pub use ae_render::colorspace::*;
 }
-/// The module's effect catalogue (`render/skirmish/src/effects.rs`, the
+/// The module's effect catalogue (`client/skirmish/src/effects.rs`, the
 /// one copy), for the tests that start from it.
-#[path = "../../../render/skirmish/src/effects.rs"]
+#[path = "../../../client/skirmish/src/effects.rs"]
 #[allow(dead_code)]
 mod effects;
 use effects::{EFFECTS, EffectDef, effect};
@@ -49,7 +49,7 @@ use effects::{EFFECTS, EffectDef, effect};
 mod demo;
 /// Skirmish's photometry (the module's own `lighting.rs`).
 #[allow(dead_code)]
-#[path = "../../../render/skirmish/src/lighting.rs"]
+#[path = "../../../client/skirmish/src/lighting.rs"]
 mod lighting;
 
 fn default_effects() -> Vec<EffectDef> {
@@ -243,7 +243,7 @@ fn assert_clean(gpu: &GpuDevice) {
 /// Skirmish's module, built once per test process.
 fn module() -> Vec<u8> {
     static WASM: OnceLock<Vec<u8>> = OnceLock::new();
-    WASM.get_or_init(|| ae_render::module::build("skirmish").expect("build render/skirmish"))
+    WASM.get_or_init(|| ae_render::module::build("skirmish").expect("build client/skirmish"))
         .clone()
 }
 
@@ -263,13 +263,27 @@ pub struct App {
     vision: Option<Arc<VisionFeed>>,
     tone: ToneParams,
     spec: OutputSpec,
-    ui: Option<ae_ui::Feed>,
+    ui: Option<UiFrames>,
+    /// A client step of the test's own (`with_step`).
+    step: Option<ae_render::scene::MakeClientStep>,
     particles: bool,
     decals: Option<DecalsSetup>,
     /// More `key=value` lines for the module.
     pub settings: String,
     probe: Option<Probe>,
     app: Option<SceneApp>,
+}
+
+/// UI frames a test publishes for the tail (each taken once).
+type UiFrames = Arc<std::sync::Mutex<Option<Arc<ae_ui::Frame>>>>;
+
+/// A client step that hands the tail the frame the test published last.
+struct Publish(UiFrames);
+
+impl ae_render::scene::ClientStep for Publish {
+    fn step(&mut self, _: &mut ae_render::scene::ModuleUi<'_>, _: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+        self.0.lock().unwrap().take()
+    }
 }
 
 /// A copy of one of the module's images (mip 0, layer 0) after the frame,
@@ -304,6 +318,7 @@ impl App {
                 gamut: Gamut::Bt709,
             },
             ui: None,
+            step: None,
             particles: false,
             decals: None,
             settings: String::new(),
@@ -371,8 +386,16 @@ impl App {
         self
     }
 
-    pub fn with_ui(mut self, feed: ae_ui::Feed) -> Self {
-        self.ui = Some(feed);
+    /// Run `make`'s client step each frame (it reaches the module's UI
+    /// half).
+    pub fn with_step(mut self, make: ae_render::scene::MakeClientStep) -> Self {
+        self.step = Some(make);
+        self
+    }
+
+    /// Composite the UI frames the test publishes.
+    pub fn with_ui(mut self, frames: UiFrames) -> Self {
+        self.ui = Some(frames);
         self
     }
 
@@ -568,8 +591,13 @@ impl App {
             Box::new(inputs),
             Box::new(NoAssets),
         );
-        if let Some(ui) = self.ui.clone() {
-            app = app.with_ui(ui);
+        if let Some(frames) = self.ui.clone() {
+            app = app.with_client(Box::new(move || {
+                Ok(Box::new(Publish(frames)) as Box<dyn ae_render::scene::ClientStep>)
+            }));
+        }
+        if let Some(make) = self.step.take() {
+            app = app.with_client(make);
         }
         self.app = Some(app);
         Ok(())
@@ -1477,6 +1505,237 @@ fn tileset_scene(
 /// projected position; the previous position of a moved unit (alpha 1
 /// shows the latest) shows none. A turn at a quarter tick draws the
 /// silhouette a quarter of the way around the shortest arc.
+/// The HUD's selection reaches the scene inside the one client module: a
+/// click the module's UI half takes picks a unit, and its scene half draws
+/// that unit white (a dart) or lightened halfway to white (a model, whose
+/// vertex colour is white), the others as without a selection.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn the_module_draws_the_units_its_hud_selected() {
+    use ae_model::{AlphaMode, Bone, Joint, Material, Model};
+    use ae_render::scene::{ClientStep, ModuleUi};
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_ui::module::{Rows, Screen, UiRows};
+    use ae_ui::{Event, MouseButton};
+    use glam::{Mat4, Vec2, Vec4};
+    use std::time::Instant;
+
+    /// Three own units, ids 11, 12 and 13, in the stream's row order, at
+    /// tick 7.
+    struct Three;
+    impl UiRows for Three {
+        fn tick(&self) -> u64 {
+            7
+        }
+        fn len(&self) -> usize {
+            3
+        }
+        fn row(&self, row: usize) -> Option<u64> {
+            (row < 3).then_some(11 + row as u64)
+        }
+        fn columns(&self) -> usize {
+            0
+        }
+        fn field(&self, _: usize) -> Option<u32> {
+            None
+        }
+        fn word(&self, _: usize, _: usize) -> Option<u32> {
+            None
+        }
+    }
+
+    /// With `click`, clicks on the first unit (at pixel (50, 50) as far as
+    /// the UI is told) on its first step; then leaves the rows for the
+    /// scene.
+    struct Click {
+        click: bool,
+        done: bool,
+    }
+    impl ClientStep for Click {
+        fn step(&mut self, module: &mut ModuleUi<'_>, _: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+            let rows: Rows = Arc::new(Three);
+            if self.click && !std::mem::replace(&mut self.done, true) {
+                let screen: Screen = Arc::from([Some([50.0, 50.0]), Some([200.0, 50.0]), Some([200.0, 200.0])]);
+                let button = |down, click| Event::Button {
+                    button: MouseButton::Left,
+                    down,
+                    x: 52.0,
+                    y: 49.0,
+                    mods: 0,
+                    click,
+                };
+                let commands = module
+                    .update(
+                        Some(rows.clone()),
+                        Some(screen),
+                        &[Event::Started, button(true, false), button(false, true)],
+                    )
+                    .expect("the UI half");
+                assert!(
+                    commands.contains(&ae_ui::Command::select([11])),
+                    "the module picked the first unit: {commands:?}"
+                );
+            }
+            module.set_rows(Some(rows));
+            None
+        }
+    }
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let red = UnitClass {
+        color: [1.0, 0.02, 0.02],
+        gamut: ae_render::colorspace::Gamut::Bt709,
+        floats: false,
+    };
+    // A red block: the model of every unit when `models`.
+    let identity = Mat4::IDENTITY.to_cols_array();
+    let mut block = Model {
+        bones: vec![Bone {
+            name: "root".into(),
+            parent: None,
+            rest: identity,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }],
+        joints: vec![Joint {
+            bone: 0,
+            inverse_bind: identity,
+        }],
+        ..Default::default()
+    };
+    block.materials = vec![Material {
+        name: "red".into(),
+        base_color: [1.0, 0.02, 0.02, 1.0],
+        alpha: AlphaMode::Opaque,
+        metallic: 0.0,
+        roughness: 0.8,
+        ..Default::default()
+    }];
+    model_box(&mut block, [-0.5, 0.0, -0.5], [0.5, 0.6, 0.5], 0);
+    block.bounds = ae_model::Bounds {
+        min: [-0.5, 0.0, -0.5],
+        max: [0.5, 0.6, 0.5],
+    };
+    block.merge_primitives();
+    block.validate().unwrap();
+    let block = Arc::new(block);
+
+    let units = [(560.0f32, 512.0f32), (470.0, 440.0), (512.0, 600.0)];
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for &(x, y) in &units {
+        let words = [x, y, x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 20.0].map(f32::to_bits);
+        for (a, word) in words.into_iter().chain([0]).enumerate() {
+            columns[a].push(word);
+        }
+    }
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = None;
+    // Each unit's pixel, models or darts, with the first selected or not.
+    let mut render = |models: bool, click: bool| -> Vec<[i32; 3]> {
+        let feed = Arc::new(UnitFeed::default());
+        feed.publish(Arc::new(InstanceStream {
+            tick: 7,
+            published: Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns: at_rest(columns.clone()),
+            anim: AnimWrites::default(),
+        }));
+        let setup = UnitsSetup {
+            feed,
+            capacity: 64,
+            classes: vec![red],
+            min_pixels: 28.0,
+            models: if models { vec![Some(block.clone())] } else { Vec::new() },
+            rigs: Vec::new(),
+        };
+        let mut app = App::new(source.clone()).with_units(setup).with_step(Box::new(move || {
+            Ok(Box::new(Click { click, done: false }) as Box<dyn ClientStep>)
+        }));
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.4;
+            view.camera.distance = 700.0;
+            view.fog = false;
+            camera = Some(view.camera);
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        run.finish().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            let name = format!("selected-{}{}.ppm", models as u8, click as u8);
+            std::fs::write(std::path::Path::new(&dir).join(name), ppm).unwrap();
+        }
+        let view_proj = lod_view(&source, camera.as_ref().unwrap(), extent.width, extent.height).view_proj;
+        units
+            .iter()
+            .map(|&(x, y)| {
+                let clip = view_proj * Vec4::new(x, 52.0, y, 1.0);
+                let (u, v) = (
+                    (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+                    (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+                );
+                let i = (v as usize * extent.width as usize + u as usize) * 4;
+                [pixels[i], pixels[i + 1], pixels[i + 2]].map(i32::from)
+            })
+            .collect()
+    };
+    for models in [false, true] {
+        let (plain, selected) = (render(models, false), render(models, true));
+        let what = if models { "model" } else { "dart" };
+        let [r, g, b] = plain[0];
+        assert!(r > 2 * g && r > 2 * b, "an unselected {what} is red: {r} {g} {b}");
+        let [r, g, b] = selected[0];
+        assert!(
+            r > 100 && g > plain[0][1] + 40 && b > plain[0][2] + 40,
+            "the selected {what} is lighter: {:?} -> {:?}",
+            plain[0],
+            selected[0]
+        );
+        assert_eq!(selected[1..], plain[1..], "the other {what}s are drawn as before");
+    }
+    assert_clean(&gpu);
+}
+
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn units_render_over_terrain() {
@@ -5172,7 +5431,7 @@ fn ui_clips_rounded_boxes_and_draws_images_and_text() {
     .unwrap();
     ui.declare(&Declaration::default()).unwrap();
     ui.apply(&Command::open("ui/ui.rml")).unwrap();
-    let feed = ae_ui::Feed::default();
+    let feed = UiFrames::default();
     let publish = |ui: &mut Context| {
         let frame = ui.render([extent.width, extent.height]).unwrap();
         *feed.lock().unwrap() = Some(Arc::new(frame));
@@ -5221,8 +5480,10 @@ fn ui_clips_rounded_boxes_and_draws_images_and_text() {
     headless.frames(&mut app, 6).unwrap();
     headless.wait().unwrap();
     assert_eq!(headless.stats().bindless_live, live, "one image replaced another");
-    // No frame: the atlas and the image go back too.
-    *feed.lock().unwrap() = None;
+    // An empty frame (no document open): the atlas and the image go back
+    // too.
+    ui.apply(&Command::close("ui/other.rml")).unwrap();
+    publish(&mut ui);
     headless.frames(&mut app, 6).unwrap();
     headless.wait().unwrap();
     let after = headless.stats().bindless_live;
@@ -10355,7 +10616,27 @@ fn rebuild_cycle(gpu: &Arc<GpuDevice>) {
     use ae_render::thread::{Headless, RenderApp, TargetInfo};
 
     let label = "skirmish";
-    let mut app = scene_app(gpu);
+    // A HUD frame (a magenta box at the top left), published once: the
+    // tail keeps it over every rebuild and retarget.
+    let hud = UiFrames::default();
+    {
+        use ae_ui::{Command, Context, Declaration};
+        const BOX: &str = r#"<rml><head><style>
+            body { display: block; width: 100%; height: 100%; margin: 0; }
+            div { display: block; position: absolute; left: 0; top: 0; width: 24px; height: 24px;
+                background-color: #ff00ff; }
+        </style></head><body><div/></body></rml>"#;
+        let mut ui = Context::new(Box::new(|path| match path {
+            "ui/box.rml" => Ok(BOX.as_bytes().to_vec()),
+            _ => anyhow::bail!("missing {path}"),
+        }))
+        .unwrap();
+        ui.declare(&Declaration::default()).unwrap();
+        ui.apply(&Command::open("ui/box.rml")).unwrap();
+        let frame = ui.render([SCENE_EXTENT.width, SCENE_EXTENT.height]).unwrap();
+        *hud.lock().unwrap() = Some(Arc::new(frame));
+    }
+    let mut app = scene_app(gpu).with_ui(hud);
     let target = TargetInfo {
         extent: SCENE_EXTENT,
         format: vk::Format::R8G8B8A8_SRGB,
@@ -10373,6 +10654,8 @@ fn rebuild_cycle(gpu: &Arc<GpuDevice>) {
     headless.wait().unwrap();
     let baseline = headless.stats().bindless_live;
     let first = app.readback().unwrap();
+    let corner = &first[(8 * SCENE_EXTENT.width as usize + 8) * 4..][..3];
+    assert_eq!(corner, [255, 0, 255], "{label}: the HUD's box is drawn");
     for (step, full_retarget) in (0..20).map(|step| (step, step >= 10)) {
         headless.wait().unwrap();
         if full_retarget {

@@ -12,7 +12,7 @@ pub use serde_json::{Value, json};
 /// 4 the `claim` and `select` commands and the view's screen positions. A
 /// module of another version is refused: an older one would drop every
 /// batch with an event or a command it does not know.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -166,6 +166,11 @@ pub enum Event {
     Started,
     /// The observer view was published for this tick.
     View { tick: u64 },
+    /// The observer changed to allyteam `ally` (also sent for the first).
+    /// The rows now are another observer's, with new ids: a UI drops what
+    /// it kept of the old ones, such as a selection. The module is not
+    /// restarted: its scene state stays.
+    Observer { ally: u32 },
     /// A `data-event-*` callback ran in `document`.
     Ui {
         document: String,

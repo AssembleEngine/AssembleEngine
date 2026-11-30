@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "bins/*", "sdk/*", "ui-modules/*", "spikes/parallel_guest"]
+members = ["crates/*", "bins/*", "sdk/*", "spikes/parallel_guest"]
 # The flecs build crate keeps its own manifest (see vendor/README.md).
 exclude = ["vendor", "archive", "games/sandbox", "games/alloc", "games/coro", "spikes/parallel_guest/guest", "spikes/parallel_guest/guest2", "crates/ae_sim/tests/guest"]
 

@@ -62,17 +62,17 @@ impl ModuleWatch {
                         continue;
                     }
                     seen = now;
-                    eprintln!("render module `{name}` changed; rebuilding");
+                    eprintln!("client module `{name}` changed; rebuilding");
                     match ae_render::module::build(&name) {
                         Ok(bytes) if bytes == last => {
-                            eprintln!("render module `{name}`: same bytes, nothing to reload")
+                            eprintln!("client module `{name}`: same bytes, nothing to reload")
                         }
                         Ok(bytes) => {
-                            eprintln!("render module `{name}`: {} bytes, reloading", bytes.len());
+                            eprintln!("client module `{name}`: {} bytes, reloading", bytes.len());
                             last = bytes.clone();
                             *reload.lock().unwrap_or_else(|p| p.into_inner()) = Some(bytes);
                         }
-                        Err(error) => eprintln!("render module `{name}`: {error:#}"),
+                        Err(error) => eprintln!("client module `{name}`: {error:#}"),
                     }
                 }
             })

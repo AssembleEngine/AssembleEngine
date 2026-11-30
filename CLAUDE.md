@@ -17,8 +17,9 @@ AssembleEngine is an RTS-first engine. It has three parts:
 
 - a deterministic lockstep sim on an ECS (flecs, vendored),
 - game logic in WASM modules that run on many workers over one shared memory,
-- a Vulkan 1.3 frame-graph renderer; the game's WASM render module (`render/skirmish`) draws the
-  scene, and the engine keeps the tail (UI, encode, present), the loaders and the map's CPU work
+- a Vulkan 1.3 frame-graph renderer; the game's WASM client module (`client/skirmish`: its HUD
+  and its scene, one instance on the render thread) draws the scene and fills the HUD, and the
+  engine keeps the tail (RmlUi, encode, present), the loaders and the map's CPU work
   (`docs/GAME_RENDERING.md`).
 
 Where to look:
@@ -35,7 +36,7 @@ Where to look:
 Requirements:
 
 - Rust 1.98.1, pinned by `rust-toolchain.toml` with `rustfmt`, `clippy` and both wasm targets
-  (`wasm32-wasip1-threads` for sim guests, `wasm32-unknown-unknown` for render modules).
+  (`wasm32-wasip1-threads` for sim guests, `wasm32-unknown-unknown` for client modules).
 - A C compiler, for flecs.
 - `glslc`, to build `ae_render`. Its `build.rs` compiles the shaders.
 - To run the client or the GPU tests: SDL3, a Vulkan 1.3 driver and `VK_LAYER_KHRONOS_validation`.
@@ -51,7 +52,7 @@ cargo test -p ae_sim --test sandbox -- some_test_name    # one test
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # engine GPU tests (see below)
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1   # scene GPU tests on the module
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate the module's .dot goldens
-cargo test --release --manifest-path render/skirmish/Cargo.toml --target-dir target/render-modules-host   # the module's host tests (decal list vs a full rebuild, light store)
+cargo test --release --manifest-path client/skirmish/Cargo.toml --target-dir target/client-modules-host   # the module's host tests (decal list vs a full rebuild, light store)
 cargo run --release -p ae-client                         # window: Skirmish
 cargo build --release -p ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest   # 5,000 foxes a side
 ```
@@ -67,11 +68,11 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   frames as PPM. The validation layer must report zero messages.
 - **One game.** `games/skirmish` is the game. The others are in `archive/`, which is not built or
   formatted. `games/sandbox`, `alloc` and `coro` are the sim's test guests.
-- **Guests are not workspace members.** `games/*`, `render/skirmish`, `crates/ae_render/tests/scene_module`,
+- **Guests are not workspace members.** `games/*`, `client/skirmish`, `crates/ae_render/tests/scene_module`,
   the spike guests and `crates/ae_sim/tests/guest` each have their own manifest. Tools and tests
   build sim guests through `ae_sim::build::game(name)` / `build_guest` (output in
-  `target/game-guests`, `RUSTFLAGS` cleared for that build) and render modules through
-  `ae_render::module::build` (output in `target/render-modules`). `--game X` means `games/X`
+  `target/game-guests`, `RUSTFLAGS` cleared for that build) and client modules (a game's HUD and
+  scene, one WASM) through `ae_render::module::build` (output in `target/client-modules`). `--game X` means `games/X`
   (crate `ae_game_X`), or a path ending in `.wasm`.
 - **Benchmarks:**
   - **Every performance measurement or benchmark MUST have the user's explicit consent first.** The
@@ -105,18 +106,19 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
 
   Everything else is game code. Lights and particles are game code although universally useful: they
   have no heavy CPU work, and a game needs its own pipeline and full control over them. The whole
-  scene's rendering is the game's (`render/skirmish`); do not add scene passes, pipelines or
+  scene's rendering is the game's (`client/skirmish`); do not add scene passes, pipelines or
   shaders to `crates/ae_render` (`docs/GAME_RENDERING.md` § The boundary).
 - **Only the sim's columns are authoritative.** Views, render state, UI and bots are derived from
   them and may be stale or filtered. Nothing on the render or client side may feed back into the sim
-  except through `TickBundle` commands.
+  except through `TickBundle` commands. Player state such as the selection is the client module's
+  and never reaches the sim (with lockstep, each player's differs): orders carry their unit ids.
 - **Determinism is the core invariant.**
   - A digest must be identical at any worker count and in dev and release builds.
   - Row ranges are fixed and do not depend on the worker count.
   - Commands and events merge in key order `{system, range, seq}`. A duplicate key is a hard error.
   - Systems get no clock, random or thread-count input.
   - f32 follows strict rules: no FMA, transcendentals via `libm`, NaN canonicalised. These rules
-    are the sim's only: render (and UI) modules may use any optimisation (SIMD, LTO; see
+    are the sim's only: client modules (HUD and scene) may use any optimisation (SIMD, LTO; see
     `ae_render::module::MODULE_RUSTFLAGS`).
   - flecs is built with `force_build_release` in every profile, because a debug flecs shifts entity
     ids and therefore digests.
@@ -140,8 +142,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - `ae_sim` must not depend on `ae_services`.
   - `ae_render` must not depend on `ae_sim` or `ae_view`. `ae-client` wires them together, so the
     renderer runs with no sim (`--units 0`, GPU tests).
-- **Guests never see flecs.** They talk to the engine over `ae_abi` (sim) and `ae_render_abi`
-  (render modules). Both crates have no dependencies and build for WASM.
+- **Guests never see flecs.** They talk to the engine over `ae_abi` (sim), `ae_render_abi` (a
+  client module's scene half) and `ae-ui-sdk` (its HUD half). They build for WASM.
 - **flecs edits go through patches.** Never edit `vendor/flecs-upstream/`. Changes to flecs are
   unified diffs in `vendor/patches/`, applied into `vendor/flecs_ecs_sys/src/` (see
   `vendor/README.md`). The column-allocator patch is why component columns live in guest memory.

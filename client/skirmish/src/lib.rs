@@ -1,5 +1,7 @@
-//! Skirmish's scene renderer (render contract version 5): the whole scene,
-//! declared as one frame graph that ends at `display`. The engine gives it
+//! Skirmish's client module: its HUD (`ui.rs`, through `ae-ui-sdk`) and
+//! its scene renderer (render contract version 5), one program whose
+//! halves share their state. The scene is declared as one frame graph
+//! that ends at `display`. The engine gives it
 //! the ground, the units' instance stream, the camera and the content it
 //! loads; everything drawn is declared and recorded here.
 //!
@@ -27,6 +29,7 @@ mod reflect;
 mod settings;
 mod shadows;
 mod terrain;
+mod ui;
 mod units;
 mod water;
 mod waves;
@@ -36,6 +39,18 @@ use ae_render_sdk::scene::*;
 use ae_render_sdk::vk;
 use settings::Config;
 use terrain::{DEPTH_FORMAT, GLOW_FORMAT, SCENE_FORMAT, Targets};
+
+/// The HUD's selection as one bit per instance row, for the stream of
+/// `tick` (`None`: no view of that tick; none on the host).
+fn selected_rows(tick: u64) -> Option<Vec<u32>> {
+    #[cfg(target_arch = "wasm32")]
+    return ui::selected_rows(tick);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = tick;
+        None
+    }
+}
 
 mod ae_render_abi_flags {
     pub use ae_render_sdk::abi::module::debug;

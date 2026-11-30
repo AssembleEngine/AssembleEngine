@@ -97,10 +97,6 @@ pub struct Frame {
 /// device supports 4096.
 pub const MAX_IMAGE_SIDE: u32 = 4096;
 
-/// Only the latest snapshot is needed. The UI can update independently of
-/// how many frames Vulkan has in flight.
-pub type Feed = Arc<Mutex<Option<Arc<Frame>>>>;
-
 /// Check a module's declaration without touching any context: names,
 /// counts and type nesting.
 pub fn validate(declaration: &Declaration) -> Result<()> {

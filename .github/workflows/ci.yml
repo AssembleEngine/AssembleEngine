@@ -152,16 +152,16 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($sdl)\lib\x64;$env:LIB" -Encoding ascii
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($sdl)\include;$env:INCLUDE" -Encoding ascii
 
-      - name: Build the in-repo render modules
-        # `render/<name>` are not workspace members; tests build them on demand
+      - name: Build the in-repo client modules
+        # `client/<name>` are not workspace members; tests build them on demand
         # through `ae_render::module::build`. Building them here reports a
         # module that no longer compiles as a step of its own, before the
         # 10 minute test run.
         shell: bash
         run: |
-          for manifest in render/*/Cargo.toml; do
+          for manifest in client/*/Cargo.toml; do
             cargo build --locked --release --target wasm32-unknown-unknown \
-              --manifest-path "$manifest" --target-dir target/render-modules
+              --manifest-path "$manifest" --target-dir target/client-modules
           done
 
       - name: Test

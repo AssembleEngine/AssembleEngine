@@ -2,22 +2,30 @@
 //! `declare` and `frame` exports (contract in [`ae_render_abi::module`]),
 //! and building the in-repo modules (`render/<name>`).
 //!
-//! A render module is trusted (like the sim module) but gets its own store
-//! and memory and no imports: everything it hands back is copied out of its
-//! memory with bounds checks, and the graph and program table are
-//! validated before use (`ae_framegraph::descriptor::decode`,
+//! A game's client module is one instance with two halves: the scene (the
+//! render contract) and, when it exports `ae_ui_*`, the UI
+//! ([`ae_ui::module`]), which share the module's memory and state. It is
+//! trusted (like the sim module) but gets its own store and memory and no
+//! imports beyond the UI's `ae_ui` ones: everything it hands back is copied
+//! out of its memory with bounds checks, and the graph and program table
+//! are validated before use (`ae_framegraph::descriptor::decode`,
 //! `scene::replay`). A trap is an error the caller can survive: the scene
-//! keeps its last good graph.
+//! keeps its last good graph. A call that runs [`HANG_SECONDS`] is stopped
+//! as a hang (wasmtime's epoch interruption, which costs the frame path
+//! far less than fuel), and its memory is bounded by [`MAX_MEMORY_BYTES`].
 
 use crate::colorspace::{Gamut, WorkingSpace};
 use crate::encode::{DisplayLevels, OutputEncoding};
 use ae_render_abi::module::{self as abi, DeclareInput};
+use ae_ui::module::{HasUi, Rows, Screen, UiExports, UiHost};
 use anyhow::{Context as _, Result, bail, ensure};
 use ash::vk;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
 use std::time::Instant;
-use wasmtime::{Engine, Instance, Memory, Module, Store, TypedFunc};
+use wasmtime::{Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
 
 /// What a module is asked to declare for: the target, the scene's flags and
 /// the output's display spec.
@@ -57,15 +65,57 @@ impl DeclareTarget {
     }
 }
 
-/// The wasmtime engine for render modules (default config: Cranelift,
-/// private memories).
+/// A call into a module that runs this long is a hang and is stopped.
+pub const HANG_SECONDS: u64 = 2;
+/// How often the hang guard's clock ticks.
+const EPOCH: Duration = Duration::from_millis(100);
+/// The most memory a module may grow to.
+pub const MAX_MEMORY_BYTES: usize = 1 << 30;
+
+/// The wasmtime engine for client modules (Cranelift, private memories,
+/// epoch interruption). One per process, with one thread that advances
+/// its epoch every [`EPOCH`].
 pub fn engine() -> Engine {
-    Engine::default()
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            let mut config = Config::new();
+            config.epoch_interruption(true);
+            let engine = Engine::new(&config).expect("the client modules' wasmtime engine");
+            let ticking = engine.weak();
+            std::thread::Builder::new()
+                .name("wasm-epoch".into())
+                .spawn(move || {
+                    while let Some(engine) = ticking.upgrade() {
+                        engine.increment_epoch();
+                        drop(engine);
+                        std::thread::sleep(EPOCH);
+                    }
+                })
+                .expect("the wasm epoch thread");
+            engine
+        })
+        .clone()
+}
+
+/// The store's data: the UI's import state and the memory limits.
+struct ModuleHost {
+    ui: UiHost,
+    limits: StoreLimits,
+}
+
+impl HasUi for ModuleHost {
+    fn ui(&self) -> &UiHost {
+        &self.ui
+    }
+    fn ui_mut(&mut self) -> &mut UiHost {
+        &mut self.ui
+    }
 }
 
 pub const MODULE_TARGET: &str = "wasm32-unknown-unknown";
 
-/// The flags every render module, and the client's UI modules, are built
+/// The flags every client module (scene and UI) is built
 /// with (`CARGO_ENCODED_RUSTFLAGS`; the caller's own flags are not passed
 /// on): 128-bit WASM SIMD.
 pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128";
@@ -74,20 +124,20 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The source directory of an in-repo module (`render/<name>`).
+/// The source directory of an in-repo client module (`client/<name>`).
 pub fn module_dir(name: &str) -> PathBuf {
-    repo_root().join("render").join(name)
+    repo_root().join("client").join(name)
 }
 
-/// `cargo build --release` the in-repo module `render/<name>` (crate
-/// `ae_render_<name>`) for [`MODULE_TARGET`] and return its bytes, or read
+/// `cargo build --release` the in-repo client module `client/<name>` (crate
+/// `ae_client_<name>`) for [`MODULE_TARGET`] and return its bytes, or read
 /// `name` as a file when it ends in `.wasm`. Build output goes to
-/// `target/render-modules`.
+/// `target/client-modules`.
 pub fn build(name: &str) -> Result<Vec<u8>> {
     if name.ends_with(".wasm") {
         return std::fs::read(name).with_context(|| format!("read {name}"));
     }
-    build_crate(&module_dir(name), &format!("ae_render_{name}"))
+    build_crate(&module_dir(name), &format!("ae_client_{name}"))
 }
 
 /// `cargo build --release` the render module crate in `dir` (crate
@@ -104,7 +154,7 @@ pub fn build_crate(dir: &Path, crate_name: &str) -> Result<Vec<u8>> {
         "no render module `{name}` (looked for {})",
         manifest.display()
     );
-    let target_dir = repo_root().join("target/render-modules");
+    let target_dir = repo_root().join("target/client-modules");
     let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args([
             "build",
@@ -155,7 +205,8 @@ pub struct SceneFrame {
 /// A loaded version-5 render module: a game's scene renderer
 /// ([`ae_render_abi::module::CONTRACT_VERSION`]).
 pub struct SceneWasm {
-    store: Store<()>,
+    store: Store<ModuleHost>,
+    ui: Option<UiExports>,
     memory: Memory,
     declare: TypedFunc<(), u32>,
     frame: TypedFunc<(), u32>,
@@ -163,6 +214,11 @@ pub struct SceneWasm {
     input: u32,
     indices: Option<(u32, u32)>,
     pub loaded: Instant,
+}
+
+/// A call may run [`HANG_SECONDS`] from now.
+fn guard(store: &mut Store<ModuleHost>) {
+    store.set_epoch_deadline(HANG_SECONDS * 1000 / EPOCH.as_millis() as u64);
 }
 
 /// The most upload bytes one frame may hand over.
@@ -173,15 +229,31 @@ impl SceneWasm {
         let module = Module::new(engine, bytes)
             .map_err(anyhow::Error::from)
             .context("compiling the render module")?;
-        if let Some(import) = module.imports().next() {
+        if let Some(import) = module.imports().find(|i| i.module() != "ae_ui") {
             bail!(
-                "render modules import nothing; this one imports `{}::{}`",
+                "client modules import only `ae_ui`; this one imports `{}::{}`",
                 import.module(),
                 import.name()
             );
         }
-        let mut store = Store::new(engine, ());
-        let instance = Instance::new(&mut store, &module, &[])
+        let mut linker = Linker::new(engine);
+        ae_ui::module::link(&mut linker)?;
+        let mut store = Store::new(
+            engine,
+            ModuleHost {
+                ui: UiHost::default(),
+                limits: StoreLimitsBuilder::new()
+                    .memory_size(MAX_MEMORY_BYTES)
+                    .instances(1)
+                    .memories(1)
+                    .tables(1)
+                    .build(),
+            },
+        );
+        store.limiter(|host| &mut host.limits);
+        guard(&mut store);
+        let instance = linker
+            .instantiate(&mut store, &module)
             .map_err(anyhow::Error::from)
             .context("instantiating the render module")?;
         let memory = instance
@@ -198,6 +270,7 @@ impl SceneWasm {
         let declare = get(abi::EXPORT_DECLARE)?;
         let input = get(abi::EXPORT_INPUT)?;
         let frame = get(abi::EXPORT_FRAME)?;
+        let ui = UiExports::find(&instance, &mut store)?;
         let v = version
             .call(&mut store, ())
             .map_err(anyhow::Error::from)
@@ -217,6 +290,7 @@ impl SceneWasm {
             .context("render module frame input")?;
         let mut m = Self {
             store,
+            ui,
             memory,
             declare,
             frame,
@@ -230,6 +304,37 @@ impl SceneWasm {
         m.bytes(declare_input, abi::DECLARE_AREA_BYTES as u32)
             .context("the declaration input is outside the module's memory")?;
         Ok(m)
+    }
+
+    /// The module has a UI half.
+    pub fn has_ui(&self) -> bool {
+        self.ui.is_some()
+    }
+
+    /// The UI's declaration (`None`: the module has no UI).
+    pub fn ui_init(&mut self) -> Result<Option<ae_ui::Declaration>> {
+        let Some(ui) = &self.ui else { return Ok(None) };
+        guard(&mut self.store);
+        ui.init(&mut self.store).map(Some)
+    }
+
+    /// Deliver UI events; the module's commands in order (none without a
+    /// UI).
+    pub fn ui_update(
+        &mut self,
+        rows: Option<Rows>,
+        screen: Option<Screen>,
+        events: &[ae_ui::Event],
+    ) -> Result<Vec<ae_ui::Command>> {
+        let Some(ui) = &self.ui else { return Ok(Vec::new()) };
+        guard(&mut self.store);
+        ui.update(&mut self.store, rows, screen, events)
+    }
+
+    /// The rows the scene's `frame` reads through the UI's imports (the
+    /// observer's view the UI last saw).
+    pub fn set_rows(&mut self, rows: Option<Rows>) {
+        self.store.data_mut().ui.set_rows(rows, None);
     }
 
     fn bytes(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>> {
@@ -282,6 +387,7 @@ impl SceneWasm {
         area[abi::SETTINGS_OFFSET + 4..].copy_from_slice(settings.as_bytes());
         self.write(self.declare_input, &area)?;
         self.indices = None;
+        guard(&mut self.store);
         let ptr = self
             .declare
             .call(&mut self.store, ())
@@ -319,6 +425,7 @@ impl SceneWasm {
 
     pub fn frame(&mut self, data: &abi::FrameData) -> Result<SceneFrame> {
         self.write(self.input, &data.to_bytes())?;
+        guard(&mut self.store);
         let ptr = self
             .frame
             .call(&mut self.store, ())
@@ -349,5 +456,62 @@ impl SceneWasm {
             uploads.push((u, bytes));
         }
         Ok(SceneFrame { commands, uploads })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module with the scene's exports; `declare` runs `body`.
+    fn scene(imports: &str, body: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module {imports}
+                 (memory (export "memory") 1)
+                 (func (export "ae_render_version") (result i32) i32.const {version})
+                 (func (export "ae_render_declare_input") (result i32) i32.const 0)
+                 (func (export "ae_render_input") (result i32) i32.const 8192)
+                 (func (export "ae_render_declare") (result i32) {body} i32.const 0)
+                 (func (export "ae_render_frame") (result i32) i32.const 0))"#,
+            version = abi::CONTRACT_VERSION
+        ))
+        .unwrap()
+    }
+
+    fn target() -> DeclareTarget {
+        DeclareTarget {
+            width: 64,
+            height: 64,
+            color_format: vk::Format::R8G8B8A8_SRGB,
+            flags: 0,
+            encoding: OutputEncoding::Sdr,
+            levels: DisplayLevels::FLAT,
+            working: WorkingSpace::Bt709,
+            gamut: Gamut::Bt709,
+        }
+    }
+
+    #[test]
+    fn a_hung_call_is_stopped_and_the_module_has_no_ui() -> Result<()> {
+        let mut m = SceneWasm::load(&engine(), &scene("", "(loop br 0)"))?;
+        assert!(!m.has_ui());
+        assert!(m.ui_init()?.is_none());
+        let started = Instant::now();
+        let error = m.declare(&target(), "", 2).unwrap_err();
+        let waited = started.elapsed().as_secs_f32();
+        assert!(
+            (HANG_SECONDS as f32 - 0.5..HANG_SECONDS as f32 + 2.0).contains(&waited),
+            "stopped after {waited} s: {error:#}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn imports_outside_the_ui_are_refused() {
+        let foreign = scene(r#"(import "wasi_snapshot_preview1" "fd_write" (func))"#, "");
+        let error = SceneWasm::load(&engine(), &foreign).err().expect("refused");
+        assert!(format!("{error:#}").contains("import only `ae_ui`"), "{error:#}");
+        let ui = scene(r#"(import "ae_ui" "view_rows" (func (result i32)))"#, "");
+        assert!(SceneWasm::load(&engine(), &ui).is_ok());
     }
 }

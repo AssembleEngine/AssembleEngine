@@ -66,11 +66,11 @@ Three rules explain most of the code:
 
 | Thread | Owns | Never does |
 |---|---|---|
-| main (SDL3) | window, input, present timing, camera | touch world state |
+| main (SDL3) | window, pumping SDL's events (sent on to the render thread over a channel), the window's HDR state, vsync, the title | touch world state, run game code |
 | sim coordinator | one tick: prepare, dispatch, merge, apply, digest | wait for the renderer |
 | crew (N, persistent) | one wasmtime store/instance each, over one shared memory | touch rows outside its work range |
 | host service pools | nav field jobs, steering, avoidance, physics (behind `ae_nav`) | change results by thread count |
-| render thread | frame graph bake, recording, submit | wait for a tick |
+| render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
 | sim thread (client) | `Runtime::tick_with` at game rate | block the window |
 | ground feed | landed terrain changes → renderer patches | affect the digest |
 | net IO | packets, resend, digest reports | pace the sim itself (the relay does) |
@@ -194,7 +194,7 @@ the first world.
 ## L2 — one frame
 
 ```
- render module (WASM, render/skirmish)      host (ae_render::scene)
+ client module (WASM, client/skirmish)      host (ae_render::scene)
  ─────────────────────────────────────      ───────────────────────
  declare(target, settings) ──▸ ae_render_abi ──▸ ModuleScene::describe
    graph: resources (Transient, State,          decode the graph, check every
@@ -208,7 +208,12 @@ the first world.
                                             ae_framegraph
                                              bake → barriers; rebake only when signature() changes
                                             │
-                                            ▼  every frame
+                                            ▼  every frame: the client step (play.rs)
+ ae_ui_update(events) ◂──────────────────── queued input routed (the HUD first,
+   HUD state, selection ──▸ commands ──▸    then the world: orders, camera);
+                                            RmlUi applies them, lays the HUD out
+                                            │
+                                            ▼
  frame(FrameData) ◂──────────────────────── camera, time, tick, extent, flags
    update(): uploads, what runs             engine inputs refreshed (unit stream,
    each pass's callback records             vision, ground edits)
@@ -224,9 +229,11 @@ the first world.
 ```
 
 The split is the point: **topology is declared once** (or when it changes), **commands are per
-frame**. The game's module draws the whole scene; the engine keeps the device, the graph's bake and
+frame**. The module is one instance with two halves, its HUD (`ae_ui_*`, through `ae-ui-sdk`) and
+its scene (the render contract), which share its memory: the scene draws the HUD's selection from
+the same state, with no trip through the sim or the unit stream. The game's module draws the whole scene; the engine keeps the device, the graph's bake and
 execution, the tail, the loaders and the CPU work on the map (`docs/GAME_RENDERING.md` § The
-boundary). The client loads `render/skirmish`, or the module `--render-module` names, and swaps it
+boundary). The client loads `client/skirmish`, or the module `--client-module` names, and swaps it
 while running when its sources change; a module that fails to declare or traps keeps the last good
 graph.
 
@@ -300,7 +307,7 @@ engine (ae_render)
   decals:  the atlas (Recoil's scars or the generated scorch mark), its relief cones
   water:   the caustic web, detail textures, the map's water look as settings
 
-Skirmish's module (render/skirmish)
+Skirmish's module (client/skirmish)
   terrain:   CBT/LEB subdivision ─▸ leaf buffer ─▸ draw, tileset blending, fog of war
   units:     GPU cull, posing, darts and models, the water's reflection and overlay
   shadows:   heightfield shadow at any distance; units into a virtual shadow map with
@@ -567,7 +574,7 @@ rows below.
  GUESTS (not workspace members; built for wasm by the tools)
    sdk/ae-sdk + ae-sdk-macros      sim modules
    sdk/ae-render-sdk               render modules
-   games/skirmish  games/sandbox  games/alloc  games/coro   render/skirmish
+   games/skirmish  games/sandbox  games/alloc  games/coro   client/skirmish
 ```
 
 Two rules keep this from tangling:
@@ -632,17 +639,17 @@ Two rules keep this from tangling:
 | a native service | `crates/ae_services/src/*.rs` + its crate |
 | what is hashed / saved | `crates/ae_sim/src/digest.rs`, `schema.rs` |
 | what an observer may see | `crates/ae_view/src/lib.rs`, `ae_services/src/view.rs` |
-| a game's UI documents, its UI module, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `ui-modules/skirmish`, `bins/ae-client/src/{hud,input}.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp`, `crates/ae_render/src/ui.rs` and `shaders/ui*` (the UI pass) |
-| a scene pass (terrain, units, shadows, water, particles, decals, lights, post) | `render/skirmish/src/*.rs` and `shaders/`; the engine side of the contract in `crates/ae_render/src/scene/` (`mod.rs`, `replay.rs`, `pipelines.rs`), `executor.rs` |
+| a game's UI documents, its client module's UI half, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `client/skirmish/src/ui.rs`, `bins/ae-client/src/{hud,input,play}.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp`, `crates/ae_render/src/ui.rs` and `shaders/ui*` (the UI pass) |
+| a scene pass (terrain, units, shadows, water, particles, decals, lights, post) | `client/skirmish/src/*.rs` and `shaders/`; the engine side of the contract in `crates/ae_render/src/scene/` (`mod.rs`, `replay.rs`, `pipelines.rs`), `executor.rs` |
 | an engine input the module reads (`engine.*`) | `crates/ae_render/src/scene/{ground,units,decals,game}.rs` |
 | the engine's tail (UI, encode, present, readback) | `crates/ae_render/src/scene/tail.rs`, `encode.rs`, `ui.rs` |
-| the water (surface, settings, the baked shore field and caustics, and the M16 stack's design and survey) | `render/skirmish/src/{water,waves,reflect,params}.rs`, `render/skirmish/shaders/water*`, `crates/ae_render/src/water/` (the CPU textures), `docs/water.md` |
+| the water (surface, settings, the baked shore field and caustics, and the M16 stack's design and survey) | `client/skirmish/src/{water,waves,reflect,params}.rs`, `client/skirmish/shaders/water*`, `crates/ae_render/src/water/` (the CPU textures), `docs/water.md` |
 | a resource's descriptor or handle | `crates/ae_render/src/bindless.rs`, `shaders/bindless.glsl` (the push table), `executor.rs` (`Binding`) |
 | how the output reaches the display (colour space, HDR) | `crates/ae_render/src/swapchain.rs`, `display.rs`, `scene/app.rs` |
 | the working space, the gamut map and its compression | `crates/ae_render/src/colorspace.rs`, `encode.rs` |
-| the exposure and bloom (`tonemap`, no curve), the display intermediate and the encode | `render/skirmish/src/post.rs`, `crates/ae_render/src/encode.rs` |
+| the exposure and bloom (`tonemap`, no curve), the display intermediate and the encode | `client/skirmish/src/post.rs`, `crates/ae_render/src/encode.rs` |
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
-| a particle effect's look, or the gamut an authored colour is in | `render/skirmish/src/effects.rs`, `render/skirmish/src/colorspace.rs` |
+| a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
 | the render module contract (version 5) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |

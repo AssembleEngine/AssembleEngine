@@ -56,11 +56,13 @@ vec4 sampleMetallicRoughness(Material m) {
 
 void main() {
     bool wide = u.photometry.y > 0.5;
-    Material m = materials[inMaterial];
+    Material m = materials[inMaterial & 0x7fffffffu];
     vec4 base = m.baseColor * inColor;
     if (m.tex.x != 0u) {
         base *= sampleTex(m, 0u);
     }
+    // A unit the HUD selected: its base colour halfway to white.
+    base.rgb = mix(base.rgb, vec3(1.0), 0.5 * float(inMaterial >> 31));
 #ifdef MASKED
     if (base.a < m.emissive.w) {
         discard;

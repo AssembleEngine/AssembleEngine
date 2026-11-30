@@ -56,6 +56,107 @@ pub trait EngineSide: EngineInputs + Send {
     fn destroy(&mut self, _gpu: &GpuDevice) {}
 }
 
+/// The game's client side, run on the render thread at the top of every
+/// frame, before the engine inputs refresh and the module's `frame`:
+/// input, the module's UI half and RmlUi. It is made on the render thread
+/// ([`MakeClientStep`]), since RmlUi's context stays on the thread that
+/// made it.
+pub trait ClientStep {
+    /// One step at the drawable `extent`. `module` reaches the client
+    /// module's UI half. Returns a new UI frame for the tail to composite
+    /// (`None`: keep the last).
+    fn step(&mut self, module: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>>;
+}
+
+/// Makes the [`ClientStep`] on the render thread, once.
+pub type MakeClientStep = Box<dyn FnOnce() -> Result<Box<dyn ClientStep>> + Send>;
+
+/// A value bound to the thread that made it: the app is `Send` (it moves
+/// to the render thread before its step is made), the step is not. Used
+/// or dropped on another thread, it panics or leaks rather than touch
+/// thread-bound state (RmlUi's).
+struct ThreadBound<T> {
+    thread: std::thread::ThreadId,
+    value: std::mem::ManuallyDrop<T>,
+}
+
+// SAFETY: the value is reached only on the thread that made it (`get`
+// checks), and dropped there or leaked.
+unsafe impl<T> Send for ThreadBound<T> {}
+
+impl<T> ThreadBound<T> {
+    fn new(value: T) -> Self {
+        Self {
+            thread: std::thread::current().id(),
+            value: std::mem::ManuallyDrop::new(value),
+        }
+    }
+
+    fn get(&mut self) -> &mut T {
+        assert_eq!(
+            std::thread::current().id(),
+            self.thread,
+            "the client step is used off the thread that made it"
+        );
+        &mut self.value
+    }
+}
+
+impl<T> Drop for ThreadBound<T> {
+    fn drop(&mut self) {
+        if std::thread::current().id() == self.thread {
+            // SAFETY: dropped once, on its own thread.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.value) };
+        }
+    }
+}
+
+/// The client module's UI half, as a [`ClientStep`] sees it.
+pub struct ModuleUi<'a> {
+    wasm: Option<&'a mut crate::module::SceneWasm>,
+    generation: u64,
+}
+
+impl<'a> ModuleUi<'a> {
+    /// Over `wasm` (`None`: no module loaded), whose load is `generation`.
+    pub fn new(wasm: Option<&'a mut crate::module::SceneWasm>, generation: u64) -> Self {
+        Self { wasm, generation }
+    }
+
+    /// Changes whenever another module instance is loaded: its UI starts
+    /// again from its declaration.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The UI's declaration (`None`: no module, or one with no UI).
+    pub fn init(&mut self) -> Result<Option<ae_ui::Declaration>> {
+        match self.wasm.as_mut() {
+            Some(w) => w.ui_init(),
+            None => Ok(None),
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        rows: Option<ae_ui::module::Rows>,
+        screen: Option<ae_ui::module::Screen>,
+        events: &[ae_ui::Event],
+    ) -> Result<Vec<ae_ui::Command>> {
+        match self.wasm.as_mut() {
+            Some(w) => w.ui_update(rows, screen, events),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The rows the scene half reads in `frame` (the UI's last view).
+    pub fn set_rows(&mut self, rows: Option<ae_ui::module::Rows>) {
+        if let Some(w) = self.wasm.as_mut() {
+            w.set_rows(rows);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
     extent: vk::Extent2D,
@@ -73,7 +174,9 @@ pub struct SceneApp {
     pub tail: Tail,
     pub inputs: Box<dyn EngineSide>,
     pub assets: Box<dyn AssetLoader + Send>,
-    ui: Option<ae_ui::Feed>,
+    /// The client step, before and after it is made on the render thread.
+    make_step: Option<MakeClientStep>,
+    step: Option<ThreadBound<Box<dyn ClientStep>>>,
     gpu: Option<Arc<GpuDevice>>,
     cached: Option<(Key, FrameGraph<GamePass>, Option<ResourceId>)>,
     extent: vk::Extent2D,
@@ -98,7 +201,8 @@ impl SceneApp {
             tail,
             inputs,
             assets,
-            ui: None,
+            make_step: None,
+            step: None,
             gpu: None,
             cached: None,
             extent: vk::Extent2D::default(),
@@ -135,10 +239,31 @@ impl SceneApp {
         }
     }
 
-    /// Composite the latest RmlUi snapshot before present or readback.
-    pub fn with_ui(mut self, feed: ae_ui::Feed) -> Self {
-        self.ui = Some(feed);
+    /// Run the game's client step each frame and composite its UI before
+    /// present or readback.
+    pub fn with_client(mut self, make: MakeClientStep) -> Self {
+        self.make_step = Some(make);
         self
+    }
+
+    fn has_ui(&self) -> bool {
+        self.make_step.is_some() || self.step.is_some()
+    }
+
+    /// Run the client step (made here on its first run) and hand its UI
+    /// frame to the tail.
+    fn run_step(&mut self) -> Result<()> {
+        if let Some(make) = self.make_step.take() {
+            self.step = Some(ThreadBound::new(make().context("the client step")?));
+        }
+        let Some(step) = self.step.as_mut().map(ThreadBound::get) else {
+            return Ok(());
+        };
+        let wasm = self.scene.as_mut().map(|s| s.wasm());
+        let mut module = ModuleUi::new(wasm, self.generation);
+        let frame = step.step(&mut module, [self.extent.width, self.extent.height]);
+        self.tail.set_ui_frame(frame);
+        Ok(())
     }
 
     /// The last frame read back (offscreen).
@@ -206,7 +331,7 @@ impl RenderApp for SceneApp {
             Output::Readback => self.tail.spec.encoding.readback_format(),
         };
         self.tail
-            .create(gpu, bindless, format, frames_in_flight, self.ui.clone())?;
+            .create(gpu, bindless, format, frames_in_flight, self.has_ui())?;
         if self.tail.output == Output::Readback {
             self.tail.create_offscreen(gpu, target.extent)?;
         }
@@ -316,7 +441,7 @@ impl RenderApp for SceneApp {
         }
         self.follow_hdr();
         self.tail
-            .create(gpu, bindless, target.format, frames_in_flight, self.ui.clone())?;
+            .create(gpu, bindless, target.format, frames_in_flight, self.has_ui())?;
         self.cached = None;
         // Presenting, the tail binds no externals: every layout stays.
         Ok(false)
@@ -336,6 +461,9 @@ impl RenderApp for SceneApp {
 
     fn prepare(&mut self, bindless: &mut Bindless, slot: usize) -> Result<()> {
         let gpu = self.gpu.clone().context("prepare before create")?;
+        // The client's input and UI first: the camera and the UI's state
+        // are this frame's for the scene.
+        self.run_step()?;
         // The engine side owns the clocks (time, dt): a readback steps them
         // by frames, a window by the wall clock.
         let mut data = self.inputs.prepare(&gpu, bindless, slot, self.extent)?;

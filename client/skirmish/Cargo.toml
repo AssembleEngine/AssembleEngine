@@ -1,6 +1,6 @@
 [package]
-name = "ae_render_skirmish"
-description = "Skirmish's scene renderer: a render module (contract version 5) that declares and records the whole scene."
+name = "ae_client_skirmish"
+description = "Skirmish's client module: the HUD (ae-ui-sdk) and the scene renderer (render contract version 5), one program sharing its state."
 version = "0.0.1"
 edition = "2024"
 publish = false
@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
+ae-ui-sdk = { path = "../../sdk/ae-ui-sdk" }
 glam = "0.30"
 
 [build-dependencies]

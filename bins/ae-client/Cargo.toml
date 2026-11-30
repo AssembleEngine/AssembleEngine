@@ -34,3 +34,4 @@ embed-resource.workspace = true
 
 [dev-dependencies]
 wat = "1"
+ae_render_abi.workspace = true

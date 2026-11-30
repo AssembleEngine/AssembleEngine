@@ -25,6 +25,7 @@ gpu-allocator = { version = "0.28.0", default-features = false, features = ["std
 sdl3-sys = { version = "0.7.2", features = ["use-ash-v0-38"] }
 
 [dev-dependencies]
+wat = "1"
 ae_gltf.workspace = true
 # The UI test writes its package image.
 image = { version = "0.25.10", default-features = false, features = ["png"] }

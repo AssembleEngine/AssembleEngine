@@ -3,7 +3,7 @@
 //! its loaders (Recoil's TGA scars, `read_tga`, `normal_green_up`), the
 //! generated scorch mark (`default_atlas`), and the relief settings the
 //! view switches (`DecalReliefSettings`, `DecalDebug`). The module places,
-//! lists and draws the decals (`render/skirmish/src/decals.rs`); the engine
+//! lists and draws the decals (`client/skirmish/src/decals.rs`); the engine
 //! uploads the atlas as inputs (`scene::decals`).
 //!
 //! * Channels: the albedo texture is RGB colour with coverage in alpha; the

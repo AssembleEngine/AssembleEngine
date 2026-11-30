@@ -1,7 +1,7 @@
 //! Units as the engine hands them to the scene module: an instance stream
 //! (one row per unit, a fixed set of 4-byte attributes) and the models the
 //! classes are drawn with. The module culls, poses and draws them
-//! (`render/skirmish/src/units.rs`).
+//! (`client/skirmish/src/units.rs`).
 //!
 //! * [`InstanceStream`] is the render side's whole view of the units: the
 //!   attributes in [`ATTRIBUTES`], column by column. Whoever feeds it maps
@@ -394,7 +394,7 @@ mod tests {
     /// each `ATTR_*` define and `VIEW_SEEN` must match its Rust constant.
     #[test]
     fn shader_defines_match_the_attribute_columns() {
-        let glsl = include_str!("../../../render/skirmish/shaders/units_common.glsl");
+        let glsl = include_str!("../../../client/skirmish/shaders/units_common.glsl");
         let define = |name: &str| -> u32 {
             let line = glsl
                 .lines()

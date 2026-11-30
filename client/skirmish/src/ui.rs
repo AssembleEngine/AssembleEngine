@@ -1,4 +1,4 @@
-//! Skirmish's client UI: a match HUD, an intelligence panel and the unit
+//! Skirmish's HUD, the UI half of its client module: a match HUD, an intelligence panel and the unit
 //! selection. The look is in `games/skirmish/content/ui/*.rml` and
 //! `skirmish.rcss`; this module owns the state, fills the `hud` data model,
 //! handles markup events and picks units with the left button (a click
@@ -64,6 +64,20 @@ struct State {
     /// Where the left button went down, and where the pointer is now.
     press: Option<([f32; 2], [f32; 2])>,
     selected: BTreeSet<u32>,
+    /// Bumped whenever `selected` changes.
+    version: u64,
+    /// The selection as row bits for the last two view ticks it was
+    /// computed at (the stream the scene draws may be a tick behind the
+    /// view the UI read).
+    bits: Vec<Bits>,
+}
+
+/// The selection as one bit per row of the view of `tick`, made from
+/// selection `version`.
+struct Bits {
+    tick: u64,
+    version: u64,
+    words: Vec<u32>,
 }
 
 impl State {
@@ -124,6 +138,7 @@ fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
 
 fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
     STATE.with_borrow_mut(|state| {
+        let before = state.selected.clone();
         let mut commands = Vec::new();
         for event in events {
             match event {
@@ -164,6 +179,15 @@ fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
                     }
                 }
                 Event::FocusLost => state.press = None,
+                // Another observer's rows: its ids are new.
+                Event::Observer { .. } => {
+                    state.press = None;
+                    state.page = 0;
+                    if !state.selected.is_empty() {
+                        state.selected.clear();
+                        commands.push(Command::select([]));
+                    }
+                }
                 // I, outside a text field, does what the button does.
                 Event::Key {
                     key: pressed,
@@ -196,6 +220,9 @@ fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
             }
         }
         commands.extend(values(state, view.as_ref()));
+        if state.selected != before {
+            state.version += 1;
+        }
         commands
     })
 }
@@ -304,6 +331,49 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         set("paged", json!(pages > 1)),
     ]);
     commands
+}
+
+/// The selection as one bit per row of the observer's rows (the units'
+/// instance rows, which the stream writes in the same order) for the
+/// stream of `tick`: the scene half tints those units. Made once per view
+/// tick and selection, kept for the last two ticks; `None` when neither is
+/// the stream's.
+pub fn selected_rows(tick: u64) -> Option<Vec<u32>> {
+    STATE.with_borrow_mut(|state| {
+        if state.selected.is_empty() {
+            return Some(Vec::new());
+        }
+        let version = state.version;
+        if let Some(view) = View::current()
+            && !state.bits.iter().any(|b| b.tick == view.tick() && b.version == version)
+        {
+            let mut words = Vec::new();
+            let mut index = 0u32;
+            while let Some(row) = view.row(index) {
+                if index % 32 == 0 {
+                    words.push(0);
+                }
+                if row.state == RowState::Own && state.selected.contains(&row.id) {
+                    words[index as usize / 32] |= 1 << (index % 32);
+                }
+                index += 1;
+            }
+            state.bits.retain(|b| b.version == version);
+            if state.bits.len() >= 2 {
+                state.bits.remove(0);
+            }
+            state.bits.push(Bits {
+                tick: view.tick(),
+                version,
+                words,
+            });
+        }
+        state
+            .bits
+            .iter()
+            .find(|b| b.tick == tick && b.version == version)
+            .map(|b| b.words.clone())
+    })
 }
 
 ae_ui_sdk::export!(init, update);

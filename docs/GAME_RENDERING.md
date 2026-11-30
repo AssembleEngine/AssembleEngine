@@ -38,14 +38,14 @@ Decided with the user (2026-11-30):
   - `AE_RENDER_TRACE=1` prints the baked plan and writes `frame_graph.dot` with GPU pass times
     (`thread.rs::dump_plan`, `ae_framegraph::dot`);
   - the golden test (`crates/ae_render/tests/golden.rs`, `tests/golden/*.dot`) pins the baked
-    plan of `render/skirmish` instead of the native graph's.
+    plan of `client/skirmish` instead of the native graph's.
   A new `ae-tool render-graph <module> [--out file.dot]` declares and bakes a module's graph with
   no GPU and no window and writes the same `.dot` (`ae_framegraph` bakes without a device), so
   the graph can be looked at without running the client.
 
 ## The boundary
 
-| Stays in the engine (`ae_render`) | Moves to the game (`render/skirmish`) |
+| Stays in the engine (`ae_render`) | Moves to the game (`client/skirmish`) |
 | --- | --- |
 | device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, hill shadows' shading, fog of war shading |
 | graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
@@ -141,13 +141,13 @@ read; its `LightInputs`, `ParticleInputs` and `ViewTableInputs` are not carried 
 
 ## 2. The move (one move, not staged per system)
 
-New guest `render/skirmish` (own manifest, like `ui-modules/skirmish`; built by
+New guest `client/skirmish` (own manifest, like `ui-modules/skirmish`; built by
 `ae_render::module::build`). A `render_module` key in the package manifest
 (`games/skirmish/content/manifest.json`, read in `ae_vfs`) is new work: master has only the
 client's `--render-module` flag.
 One source file per feature (`terrain.rs`, `units.rs`, `shadows.rs`, `water/`, `particles/`,
 `decals.rs`, `lights.rs`, `post.rs`, `sky.rs`), each an `add_*` function and its callbacks.
-Shaders move from `crates/ae_render/shaders/` to `render/skirmish/shaders/` unchanged apart from
+Shaders move from `crates/ae_render/shaders/` to `client/skirmish/shaders/` unchanged apart from
 their resource declarations.
 
 What moves, and from where:
@@ -161,7 +161,7 @@ What moves, and from where:
   `terrain/{renderer,leb,tileset,sun,camera}.rs`, `water/*`, `bloom.rs`, `exposure.rs`,
   `tonemap.rs`.
 - **Reference**: `git show game-rendering:render/default/src/*.rs`, `render/particles`,
-  `render/skirmish` hold working module-side ports of most of these. Read them for the ported
+  `client/skirmish` hold working module-side ports of most of these. Read them for the ported
   logic and shader edits; rewrite to the callback form.
 
 Then deleted from the engine: `library.rs`, `library/`, `graph_file.rs`, `demo.rs`, the files
@@ -191,7 +191,7 @@ The failed branch's view tables are not carried over (the user was not satisfied
 - `LibraryPass` and `LibraryResource` do not exist. No scene noun (terrain, water, particle,
   decal, shadow, light) names a pass or a pipeline in `crates/ae_render/src`; they appear only as
   engine inputs.
-- `cargo run --release -p ae-client` and `--battle` draw Skirmish through `render/skirmish`
+- `cargo run --release -p ae-client` and `--battle` draw Skirmish through `client/skirmish`
   alone, with zero validation messages.
 - Captures of what has data (terrain, sky, water, units, shadows, post) match the ones taken on
   master before the move; every difference is listed with its cause. Passes without data
@@ -205,7 +205,7 @@ The failed branch's view tables are not carried over (the user was not satisfied
 - Contract: unit tests in `ae_render_abi` (round trips, damage) and `replay.rs` (every refusal);
   GPU tests with tiny test modules for the executor, uploads, state resources and the tail.
 - Scene: the GPU tests and goldens that covered library passes are rewritten to run
-  `render/skirmish`, and `bins/ae-client/src/bench.rs`'s scenes with them; `AE_UPDATE_GOLDEN=1` re-pins the frame-graph goldens once.
+  `client/skirmish`, and `bins/ae-client/src/bench.rs`'s scenes with them; `AE_UPDATE_GOLDEN=1` re-pins the frame-graph goldens once.
 - Commands: `cargo test -p ae_render --test gpu -- --ignored --test-threads=1` once at the end,
   targeted tests while working; `cargo clippy --workspace --all-targets -- -D warnings`;
   `tools/fmt.sh --check`.
@@ -265,7 +265,7 @@ Done (`7520209`):
 - Engine inputs: `scene/inputs.rs` (`InputSet`) and `scene/ground.rs` (`Ground`: heights,
   pyramid, errors, materials, hill shadows, tileset arrays, noise and table, and the edits). The
   map's shape reaches `declare` through settings (`ground.*`, `tileset`).
-- `render/skirmish`: crate, `build.rs` with the engine's variant list, all 120 scene shaders
+- `client/skirmish`: crate, `build.rs` with the engine's variant list, all 120 scene shaders
   (copied; the engine's copies go with the deletion), a stub `lib.rs`.
 
 Done (`331ac58`): step 1 of the order below. The module has `settings.rs`, `colorspace.rs` and
@@ -413,10 +413,10 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
 The client on the module (`e82e021`, `d0e29d7`, `799fdca`):
 
 - Captures (`--scene` for now): the HUD composited by the tail, the sim's craters applied,
-  `--capture-seconds`, `--record-threads`, `--render-module`. Whole frames, HUD included, match
+  `--capture-seconds`, `--record-threads`, `--client-module`. Whole frames, HUD included, match
   master's path: land, units, the full water tier and a live second bit for bit; explosions and
   coloured shadows within 1 level.
-- The window runs `SceneApp` (Skirmish's module, or `--render-module`, hot-reloaded): the
+- The window runs `SceneApp` (Skirmish's module, or `--client-module`, hot-reloaded): the
   scene's inputs as captures build them (`scene_inputs`), the sim's and ground's threads, the
   HUD. `SceneApp` follows the swapchain's colour space and the window's HDR settings
   (`with_hdr`; new levels redeclare), sets the HDR metadata, and on a format change re-creates
@@ -448,7 +448,7 @@ The graph without a GPU: `ModuleScene::describe` declares, checks and appends th
 device (the tail keeps its UI mask format from `create`; an engine side that is `lenient`, as
 `Placeholders` is, keeps the module's placeholders for its inputs, with every usage).
 `ae_render::scene::describe::{graph, dot}` bake it. `tests/golden.rs` pins 12 plans of
-`render/skirmish` with the tail (land with units, shadows, particles and decals presenting, reading
+`client/skirmish` with the tail (land with units, shadows, particles and decals presenting, reading
 back, HDR10, scRGB, without units; the water map dry and in each tier); the old 37 goldens of the
 native graph, `render/default` and the `.graph.json` are gone. `ae-tool render-graph [MODULE]`
 writes the same `.dot` for the client's default scene on a crossing map (`--map`, `--units`,
@@ -473,15 +473,16 @@ The deletions (`c3dedd0`, `c33f1ec`, `8228188`):
   about 42,500 lines to 21,000.
 - `ae_render_abi` keeps contract v5 and the formats the module and the tail share; the SDK keeps
   `scene`, `build` and `spirv!`. `render/default`, `render/post`, `render/*.graph.json` and
-  `assets/effects.json` (now `render/skirmish/src/effects.rs`) are gone.
+  `assets/effects.json` (now `client/skirmish/src/effects.rs`) are gone.
 - The demo graph and the tests' shaders moved into `crates/ae_render/tests/{support,shaders}`
   (`build.rs` compiles `tests/shaders` beside `shaders/`). The SPIR-V gate pins the 19 that
   remain.
 
-The game names its render module: a package manifest's `render_module` (a `render/*.wasm` path,
-game packages only, outside the synced content hash like `ui/`), packed by
-`ae-tool pack DIR OUT --render-module NAME|FILE.wasm`. The client takes `--render-module`, else
-the game package's module, else the checkout's `render/<game>` (built and watched).
+The game names its client module (HUD and scene, § One client module below): a package
+manifest's `client_module` (a `client/*.wasm` path, game packages only, outside the synced content
+hash like `ui/`), packed by `ae-tool pack DIR OUT --client-module NAME|FILE.wasm`. The client takes
+`--client-module`, else the game package's module, else the checkout's `client/<game>` (built and
+watched).
 
 The tests:
 
@@ -537,12 +538,12 @@ Guards that cover less than before:
   `units_visible`, `units_cascade*`, `water_triangles`, `lights`, the `anim_*` uploads):
   `bench-diff` against the committed baseline will report them missing.
 - Render modules build with WASM SIMD (`module::MODULE_RUSTFLAGS`, `-Ctarget-feature=+simd128`)
-  and Skirmish's links with LTO (`5a504ae`); the client's UI modules (`hud/build.rs`) take the
-  same flags and LTO: a render module's floats need not be exact, only the
+  and Skirmish's links with LTO (`5a504ae`); the UI, now the same module's other half, takes them
+  too: a client module's floats need not be exact, only the
   sim's must. On the bench the CPU frame moved within noise (the per-frame work was not
   vectorisable as written); the stores above are what cut it.
-- `render/skirmish` is not under the workspace's clippy gate (it builds for
-  `wasm32-unknown-unknown`); `cargo clippy --manifest-path render/skirmish/Cargo.toml --target
+- `client/skirmish` is not under the workspace's clippy gate (it builds for
+  `wasm32-unknown-unknown`); `cargo clippy --manifest-path client/skirmish/Cargo.toml --target
   wasm32-unknown-unknown` shows three style lints.
 
 Exceptions to the boundary, for the user to decide:
@@ -572,5 +573,80 @@ Exceptions to the boundary, for the user to decide:
 | The sim's `fx` effects (the refactor's flashes, death smoke: named effects at a position) | client `sim.rs` `fx_bursts` → `ParticleFeed` | drained; nothing drawn |
 | Floating units' wakes and bow spray, submerged units' bubbles | client `sim.rs` `emit_water_motion` | none |
 
-Selection state, which the plan expected here, needs no entry: master's renderer drew none (the
-HUD shows the selection).
+Selection state needs no entry: the HUD's selection is the client module's own state, which its
+scene half draws (§ One client module).
+
+## One client module (HUD and scene)
+
+Branch `one-client-module`. Skirmish's UI module (`ui-modules/skirmish`, named in
+`games/skirmish/client-ui.json`) and its render module (`render/skirmish`) were two WASM
+programs on two threads: the HUD on the main (SDL) thread, the scene on the render thread. The UI's
+selection reached the renderer through the sim thread and a fake unit class in the stream. They
+are one now.
+
+- **One WASM.** `client/skirmish` (crate `ae_client_skirmish`) holds the scene and the HUD
+  (`src/ui.rs`, through `ae-ui-sdk`), one program whose halves share their state. A package names
+  it with `client_module` (`client/*.wasm`); `ui_module` and `render_module` are gone, and so are
+  `client-ui.json` and the client's UI build (`hud/build.rs`).
+- **One instance.** `ModuleScene` links the UI's `ae_ui` imports into the module's store and calls
+  `ae_ui_init` and `ae_ui_update` on the same instance as `declare` and `frame`
+  (`module::SceneWasm::{ui_init, ui_update, set_rows}`). `ae_ui::module` is the imports and the
+  calls only (`link`, `UiExports`), over a `UiRows` trait the client implements for its view
+  table, so `ae_ui` and `ae_render` no longer depend on `ae_view`.
+- **The hang guard.** Fuel is gone (it instruments every instruction of the frame path): one engine
+  per process with epoch interruption, a thread ticking it every 100 ms, and a 2 s deadline per
+  call, scene or UI (`module::HANG_SECONDS`; `a_hung_call_is_stopped_and_the_module_has_no_ui`).
+  Linear memory is capped at 1 GiB.
+- **One thread.** The client step (`bins/ae-client/src/play.rs`, `SceneApp::with_client`) runs on
+  the render thread at the top of each frame, before the engine inputs refresh and the module's
+  `frame`: it takes the queued input, routes it through the HUD first, then acts on the world's
+  share (right clicks order the selection, the camera, pause, X, Y), pumps the UI half and has
+  RmlUi lay the HUD out for the tail. RmlUi's context is made there (it stays on the thread that
+  made it). The main thread pumps SDL, sends each batch over a channel (`std::sync::mpsc`), and does
+  what the step asks of the window (quit, HDR, vsync, text input). `ae_ui::Feed` is gone: the tail
+  takes the step's frame.
+- **Selection is the client's.** The UI half keeps it; the scene half turns it into a bit per
+  instance row each frame (the stream writes the observer's rows in the view's order; the bits are
+  built only when the view's tick is the stream's) and uploads it (`units.selected`): a selected
+  dart is white, a selected model's base colour halfway to white (in its fragment shader: the
+  fox's vertex colour is white already; the flag rides on the top bit of the flat material word,
+  since a vertex output of its own cost the fox scenes 3–4% on `pass/units`), the reflection draws none
+  (`the_module_draws_the_units_its_hud_selected`, darts and a block model, which fails without
+  either tint). The bits are made once per view tick and selection change and kept for the last
+  two ticks: the sim publishes the view before the stream, so a frame can read a view a tick
+  ahead of its stream; a frame whose stream is a tick ahead of the view draws no selection. The sim thread
+  keeps no selection: a right-click order carries the ids and their observer epoch
+  (`UiInput::Move`), and the sim moves only the observer's own units among them.
+- **Observer changes** are an event (`Event::Observer { ally }`, UI ABI 5), not a module restart,
+  which would wipe the scene's state. A rebuilt module is a new instance: its UI starts again from
+  its declaration. A load whose UI declaration RmlUi refuses runs its scene with the UI stopped.
+
+- **The tail keeps the HUD's frame** (`Tail::set_ui_frame`) over a retarget (an HDR toggle) or a
+  rebuild; `rebuilding_the_renderer_does_not_leak_handles` draws a HUD box through every cycle.
+
+What changed in behaviour:
+
+- Linear memory is capped at 1 GiB (the UI module had 256 MiB, the render module none), and the
+  16 MiB module size cap is not enforced.
+- A module load whose UI declaration RmlUi refuses stops the HUD (the scene runs on); the UI
+  module's own reload used to keep the running UI.
+- A game whose module has no UI half has no selection: the client's own left-click selection
+  (`UiInput::Select`) is gone.
+- `ae-client --bench` runs no HUD, so `bench-diff` does not see the HUD's work, which now runs in
+  the render thread's frame.
+
+Checked: `cargo test --workspace` (311 passed), the scene GPU suite (56, with the selection test)
+and the engine GPU suite (18) before the review fixes; after them the selection and rebuild tests
+again, the HUD tests (4, on a module instance with no GPU) and `play.rs`'s 2, the goldens
+(unchanged), the module's host tests (17), clippy and fmt. Captures against master's in
+`~/ae-refcaps/` (HUD included): `land-units` bit for bit, `land` and `su` within 1 level, as
+before the merge; zero validation messages. 6 s window runs (one with `AE_VK_VALIDATION=1`,
+`--exercise` and HDR toggles: 8 swapchain recreates, zero validation messages). 
+Timings (`ae-client --bench all`, RTX 3060 Ti, 1280x720, `bench-diff` against master fef64cf, two
+runs each side, alternating): `gpu_total`, `cpu_frame` and `cpu_record` are unchanged in every
+scene (within run-to-run spread). The flags `bench-diff` raised were the known two-mode passes
+(`pass/water`, `pass/lights`, `pass/particles composite`: master hits the same high mode on a
+rerun). With the selection as its own vertex output, `pass/units` in the fox scenes was 3–4%
+slower in every run (`live-fox` 2735 → 2823 µs); with the flag on the material word, three
+alternating runs each: `live-fox` 2720 vs 2696 µs, `near-fox` 1430 vs 1422, `army-fox` 2381 vs
+2367, `army-model-lights` 3744 vs 3714 (master vs branch, best of three). No HUD in these runs.
