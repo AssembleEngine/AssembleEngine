@@ -1,4 +1,4 @@
-//! Compiles `shaders/*.{vert,frag,comp}` to SPIR-V with `glslc` (Vulkan 1.3
+//! Compiles `shaders/*.{vert,frag,comp}` (and the tests' `tests/shaders`) to SPIR-V with `glslc` (Vulkan 1.3
 //! target; `GLSLC` overrides the program). Lifted from ecs_sim, where it ran
 //! only with the `gpu` feature; here the whole crate is the GPU side.
 //!
@@ -23,8 +23,12 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GLSLC");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     let glslc = std::env::var("GLSLC").unwrap_or_else(|_| "glslc".into());
-    let mut entries: Vec<_> = std::fs::read_dir("shaders")
-        .expect("shaders/ directory")
+    // The tests' own shaders (the frame graph demo, the bindless probes)
+    // are compiled beside the engine's.
+    println!("cargo:rerun-if-changed=tests/shaders");
+    let mut entries: Vec<_> = ["shaders", "tests/shaders"]
+        .into_iter()
+        .flat_map(|dir| std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{dir}/: {e}")))
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| {
             matches!(
@@ -71,112 +75,10 @@ fn main() {
     writeln!(hashes, "# compiler-version: {shown}").unwrap();
     let mut shaders: Vec<_> = entries
         .into_iter()
-        .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), path, None))
+        .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), path))
         .collect();
-    for name in [
-        "cbt_prepare.comp",
-        "cbt_update.comp",
-        "terrain.vert",
-        "terrain.frag",
-        "units_cull.comp",
-        "units_models_cull.comp",
-        "units.vert",
-        "units.frag",
-        "units_models.vert",
-        "units_models_opaque.frag",
-        "units_models_masked.frag",
-    ] {
-        let (stem, stage) = name.rsplit_once('.').unwrap();
-        shaders.push((
-            format!("{stem}_mirror.{stage}"),
-            Path::new("shaders").join(name),
-            Some("MIRROR"),
-        ));
-    }
-    shaders.push((
-        "water_reflect.frag".into(),
-        Path::new("shaders/water.frag").into(),
-        Some("REFLECT"),
-    ));
-    for (source, name, defines) in [
-        ("shadow_mark.comp", "shadow_mark_models.comp", "MODELS"),
-        ("terrain.frag", "terrain_refract_owner.frag", "WATER_REFRACT_OWNER"),
-        ("water.frag", "water_refract.frag", "REFRACT"),
-        ("water.frag", "water_full.frag", "REFRACT,REFLECT"),
-        ("water.vert", "water_mesh.vert", "WATER_MESH"),
-        ("water_underwater.frag", "water_underwater_waves.frag", "WATER_MESH"),
-        ("particles_sim.comp", "particles_sim_water.comp", "WATER_SPLIT"),
-        ("particles_spawn.comp", "particles_spawn_water.comp", "WATER_SPLIT"),
-        ("particles.vert", "particles_underwater.vert", "WATER_SPLIT"),
-        ("water.frag", "water_mesh.frag", "WATER_MESH"),
-        ("water.frag", "water_mesh_reflect.frag", "WATER_MESH,REFLECT"),
-        ("water.frag", "water_mesh_refract.frag", "WATER_MESH,REFRACT"),
-        ("water.frag", "water_mesh_full.frag", "WATER_MESH,REFRACT,REFLECT"),
-        ("water_volume.frag", "water_volume_waves.frag", "WATER_MESH"),
-        ("water.frag", "water_rich_refract.frag", "REFRACT,RICH"),
-        ("water.frag", "water_rich_full.frag", "REFRACT,REFLECT,RICH"),
-        ("water.frag", "water_mesh_rich_refract.frag", "WATER_MESH,REFRACT,RICH"),
-        (
-            "water.frag",
-            "water_mesh_rich_full.frag",
-            "WATER_MESH,REFRACT,REFLECT,RICH",
-        ),
-        ("cbt_prepare.comp", "cbt_prepare_water.comp", "WATER_MESH"),
-        ("cbt_reduce.comp", "cbt_reduce_water.comp", "WATER_MESH"),
-        ("cbt_update.comp", "water_lod_error.comp", "WATER_MESH"),
-        ("units_cull.comp", "units_cull_sub.comp", "SUB"),
-        ("units_models_cull.comp", "units_models_cull_sub.comp", "SUB"),
-        ("units_lights.comp", "units_lights_sub.comp", "SUB"),
-        ("units.vert", "units_sub.vert", "SUB"),
-        ("units.vert", "units_wave.vert", "RIDE_WAVES"),
-        ("units.vert", "units_wave_sub.vert", "RIDE_WAVES,SUB"),
-        ("units_models.vert", "units_models_wave.vert", "RIDE_WAVES"),
-        ("units_models.vert", "units_models_wave_sub.vert", "RIDE_WAVES,SUB"),
-        ("units.frag", "units_sub.frag", "SUB"),
-        ("units_models.vert", "units_models_sub.vert", "SUB"),
-        ("units_models_opaque.frag", "units_models_opaque_sub.frag", "SUB"),
-        ("units_models_masked.frag", "units_models_masked_sub.frag", "SUB"),
-        ("units_shadow.vert", "units_shadow_sub.vert", "SUB"),
-        ("units_models_shadow.vert", "units_models_shadow_sub.vert", "SUB"),
-        (
-            "units_models_shadow_masked.vert",
-            "units_models_shadow_masked_sub.vert",
-            "SUB",
-        ),
-        // Floating hulls cast and reflect from where they ride the waves.
-        ("units_shadow.vert", "units_shadow_wave.vert", "RIDE_WAVES"),
-        ("units_shadow.vert", "units_shadow_wave_sub.vert", "RIDE_WAVES,SUB"),
-        (
-            "units_models_shadow.vert",
-            "units_models_shadow_wave.vert",
-            "RIDE_WAVES",
-        ),
-        (
-            "units_models_shadow.vert",
-            "units_models_shadow_wave_sub.vert",
-            "RIDE_WAVES,SUB",
-        ),
-        (
-            "units_models_shadow_masked.vert",
-            "units_models_shadow_masked_wave.vert",
-            "RIDE_WAVES",
-        ),
-        (
-            "units_models_shadow_masked.vert",
-            "units_models_shadow_masked_wave_sub.vert",
-            "RIDE_WAVES,SUB",
-        ),
-        ("units.vert", "units_mirror_wave.vert", "MIRROR,RIDE_WAVES"),
-        (
-            "units_models.vert",
-            "units_models_mirror_wave.vert",
-            "MIRROR,RIDE_WAVES",
-        ),
-    ] {
-        shaders.push((name.into(), Path::new("shaders").join(source), Some(defines)));
-    }
     shaders.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, path, define) in shaders {
+    for (name, path) in shaders {
         println!("cargo:rerun-if-changed={}", path.display());
         let target = Path::new(&out).join(format!("{name}.spv"));
         let mut command = Command::new(&glslc);
@@ -189,9 +91,6 @@ fn main() {
             "-I",
             "../../sdk/ae-render-sdk/shaders",
         ]);
-        if let Some(define) = define {
-            command.args(define.split(',').map(|name| format!("-D{name}")));
-        }
         let status = command
             .arg(&path)
             .arg("-o")

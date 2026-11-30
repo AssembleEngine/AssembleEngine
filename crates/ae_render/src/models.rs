@@ -54,12 +54,20 @@ pub const COMMAND_BYTES: u64 = 20;
 /// `VkDrawIndirectCommand`.
 pub const DART_COMMAND_BYTES: u64 = 16;
 
+/// The shadow cascades whose copies of the commands the unit lists carry
+/// (the layout the scene module's culls and casters read:
+/// `ae_render_abi::module::SHADOW_CASCADES`).
+pub const CASCADES: u32 = ae_render_abi::module::SHADOW_CASCADES;
+
+/// Vertices of one dart (the darts' command in the template).
+pub const DART_VERTICES: u32 = 12;
+
 /// Where the water overlay's commands start in the units' indirect buffer
 /// with `commands` model commands: after the darts' command, the camera's
 /// model commands and each shadow cascade's copy (units_common.glsl
 /// `overlayWord`). The overlay's commands follow in the camera's layout.
 pub const fn overlay_offset(commands: u32) -> u64 {
-    DART_COMMAND_BYTES + COMMAND_BYTES * commands as u64 * (1 + crate::shadow::CASCADES as u64)
+    DART_COMMAND_BYTES + COMMAND_BYTES * commands as u64 * (1 + CASCADES as u64)
 }
 /// Bytes of a palette matrix: 3x4, the rows of an affine transform.
 pub const PALETTE_ENTRY_BYTES: u64 = 48;
@@ -496,7 +504,7 @@ fn gpu_material(mat: &ae_model::Material, tex: &mut Textures<'_>, model: &Model,
 impl ModelSet {
     /// Regions of the visible list per model class: the camera's, then
     /// one per shadow cascade, each `capacity` rows.
-    pub const REGIONS: u32 = 1 + crate::shadow::CASCADES as u32;
+    pub const REGIONS: u32 = 1 + CASCADES;
 
     /// Entries of the visible list: the darts' region, then the model
     /// classes' regions.
@@ -710,7 +718,7 @@ impl ModelSet {
         pending.sort_by_key(|&(masked, ..)| masked);
         let opaque = pending.iter().filter(|(masked, ..)| !masked).count() as u32;
         let mut template: Vec<u8> = Vec::new();
-        for w in [crate::units::UNIT_VERTICES, 0, 0, 0] {
+        for w in [DART_VERTICES, 0, 0, 0] {
             template.extend_from_slice(&w.to_le_bytes());
         }
         let (mut records, mut draws) = (Vec::new(), Vec::new());
@@ -726,11 +734,11 @@ impl ModelSet {
         // the shadow caster), then the water overlay's darts' and models'
         // (refraction frames: blips and ghosts, drawn after the water).
         let camera = template[DART_COMMAND_BYTES as usize..].to_vec();
-        for _ in 0..crate::shadow::CASCADES {
+        for _ in 0..CASCADES {
             template.extend_from_slice(&camera);
         }
         debug_assert_eq!(template.len() as u64, overlay_offset(draws.len() as u32));
-        for w in [crate::units::UNIT_VERTICES, 0, 0, 0] {
+        for w in [DART_VERTICES, 0, 0, 0] {
             template.extend_from_slice(&w.to_le_bytes());
         }
         template.extend_from_slice(&camera);

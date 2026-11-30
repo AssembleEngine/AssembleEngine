@@ -37,6 +37,8 @@ pub struct GameInputs {
     set: InputSet,
     /// The client's render options (`key=value` lines).
     pub options: String,
+    /// The inputs' global-set handles, retired together on a rebuild.
+    group: Option<crate::bindless::GroupId>,
     /// The water's look (with water).
     pub water_params: Option<crate::water::WaterParams>,
     /// The reflection's divisor (2: half resolution).
@@ -69,6 +71,7 @@ impl GameInputs {
             view,
             set: InputSet::new(),
             options: String::new(),
+            group: None,
             water_params: None,
             reflection_scale: 2,
             flags: 0,
@@ -151,35 +154,43 @@ impl EngineSide for GameInputs {
     }
 
     fn create(&mut self, gpu: &Arc<GpuDevice>, bindless: &mut Bindless, frames: usize) -> Result<()> {
+        // A rebuild gives the last inputs' handles back first.
+        if let Some(group) = self.group.take() {
+            bindless.retire_group(group);
+        }
         self.set.clear();
-        self.ground.create(gpu, bindless, &mut self.set)?;
-        if let Some(units) = self.units.as_mut() {
-            units.create(gpu, bindless, &mut self.set, frames, self.working)?;
-        }
-        if let Some(decals) = self.decals.as_mut() {
-            decals.create(gpu, bindless, &mut self.set)?;
-        }
-        for mut b in self.vision_bufs.drain(..) {
-            b.destroy(gpu);
-        }
-        self.vision_written.clear();
-        if let Some(feed) = &self.vision {
-            for _ in 0..frames {
-                self.vision_bufs.push(crate::memory::OwnedBuffer::new(
-                    gpu,
-                    ae_framegraph::BufferDesc {
-                        size: 2 * feed.grid.words() as u64 * 8,
-                        usage: vk::BufferUsageFlags::STORAGE_BUFFER,
-                    },
-                    gpu_allocator::MemoryLocation::CpuToGpu,
-                    "vision planes",
-                )?);
+        let ((), group) = bindless.group(|b| {
+            self.ground.create(gpu, b, &mut self.set)?;
+            if let Some(units) = self.units.as_mut() {
+                units.create(gpu, b, &mut self.set, frames, self.working)?;
             }
-            self.vision_written = vec![None; frames];
-            let bufs: Vec<_> = self.vision_bufs.iter().map(|b| (b.buffer, b.size)).collect();
-            self.set
-                .buffer(bindless, "engine.vision", &bufs, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        }
+            if let Some(decals) = self.decals.as_mut() {
+                decals.create(gpu, b, &mut self.set)?;
+            }
+            for mut old in self.vision_bufs.drain(..) {
+                old.destroy(gpu);
+            }
+            self.vision_written.clear();
+            if let Some(feed) = &self.vision {
+                for _ in 0..frames {
+                    self.vision_bufs.push(crate::memory::OwnedBuffer::new(
+                        gpu,
+                        ae_framegraph::BufferDesc {
+                            size: 2 * feed.grid.words() as u64 * 8,
+                            usage: vk::BufferUsageFlags::STORAGE_BUFFER,
+                        },
+                        gpu_allocator::MemoryLocation::CpuToGpu,
+                        "vision planes",
+                    )?);
+                }
+                self.vision_written = vec![None; frames];
+                let bufs: Vec<_> = self.vision_bufs.iter().map(|v| (v.buffer, v.size)).collect();
+                self.set
+                    .buffer(b, "engine.vision", &bufs, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+            }
+            Ok(())
+        })?;
+        self.group = Some(group);
         Ok(())
     }
 

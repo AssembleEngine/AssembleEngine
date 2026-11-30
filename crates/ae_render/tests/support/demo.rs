@@ -1,4 +1,4 @@
-//! The R2/R4 demo graph: upload → triangle → two compute chains → composite
+//! The tests' frame graph (formerly the client's `--map demo`), the R2/R4 demo graph: upload → triangle → two compute chains → composite
 //! → output.
 //!
 //! The baseline's demo ("blit halves → present") wrote the backbuffer from
@@ -239,14 +239,17 @@ pub fn build_demo_graph(extent: vk::Extent2D, output: DemoOutput) -> (FrameGraph
     )
 }
 
-pub use gpu::{DemoApp, DemoRenderer, TextZoom, record_readback};
+// Each test file that includes this module uses a part of it.
+#[allow(unused_imports)]
+pub use gpu::{DemoRenderer, record_readback};
 
 mod gpu {
     use super::*;
-    use crate::device::GpuDevice;
-    use crate::executor::{PassContext, Recorder};
-    use crate::pipeline::{self, Blend, GraphicsDesc, spirv};
-    use crate::text::{TextBatch, screen_to_clip};
+    use ae_render::device::GpuDevice;
+    use ae_render::executor::{PassContext, Recorder};
+    use ae_render::pipeline::{self, Blend, GraphicsDesc};
+    use ae_render::spirv;
+    use ae_render::text::{TextBatch, screen_to_clip};
     use ae_text::parley::{FontStyle, FontWeight, style::StyleProperty};
     use ae_text::{Atlas, Shadow, TextSystem};
     use anyhow::Result;
@@ -297,7 +300,7 @@ mod gpu {
     impl DemoRenderer {
         pub fn new(
             gpu: Arc<GpuDevice>,
-            bindless: &mut crate::bindless::Bindless,
+            bindless: &mut ae_render::bindless::Bindless,
             target_format: vk::Format,
         ) -> Result<Self> {
             let device = &gpu.device;
@@ -362,7 +365,7 @@ mod gpu {
         }
 
         /// Bind the global set and push the pass's block.
-        fn bind(&self, ctx: &PassContext<'_>, point: vk::PipelineBindPoint, push: crate::bindless::Push) {
+        fn bind(&self, ctx: &PassContext<'_>, point: vk::PipelineBindPoint, push: ae_render::bindless::Push) {
             let all = vk::ShaderStageFlags::COMPUTE | vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
             unsafe {
                 ctx.device
@@ -398,7 +401,7 @@ mod gpu {
                     let (src, dst, params) = (ctx.image(src)?, ctx.image(dst)?, ctx.buffer(params)?);
                     // Words: the filter, then the two storage images and the
                     // parameter block, as global indices.
-                    let push = crate::bindless::Push {
+                    let push = ae_render::bindless::Push {
                         words: [
                             mode as u32,
                             src.storage.unwrap_or(0),
@@ -417,7 +420,7 @@ mod gpu {
                 }
                 DemoPass::Composite { left, right } => {
                     let (left, right) = (ctx.image(left)?, ctx.image(right)?);
-                    let mut push = crate::bindless::Push::default();
+                    let mut push = ae_render::bindless::Push::default();
                     push.words[0] = left.sampled.unwrap_or(0);
                     push.words[1] = right.sampled.unwrap_or(0);
                     push.sampler(0, self.sampler_index);
@@ -511,8 +514,8 @@ mod gpu {
     /// Copy a colour image (in `TRANSFER_SRC_OPTIMAL`) into a buffer.
     pub fn record_readback(
         ctx: &PassContext<'_>,
-        image: crate::executor::ImageBinding,
-        buffer: crate::executor::BufferBinding,
+        image: ae_render::executor::ImageBinding,
+        buffer: ae_render::executor::BufferBinding,
     ) {
         let region = vk::BufferImageCopy::default()
             .buffer_offset(buffer.offset)
@@ -536,116 +539,6 @@ mod gpu {
                 &[region],
             )
         };
-    }
-
-    /// The demo as a windowed `RenderApp` (composite into the swapchain).
-    /// Owns the per-slot parameter staging buffers and animates the tint.
-    #[derive(Default)]
-    pub struct DemoApp {
-        renderer: Option<DemoRenderer>,
-        staging: Vec<crate::memory::OwnedBuffer>,
-        params_staging: Option<ResourceId>,
-        frame: u64,
-        text: Option<TextZoom>,
-    }
-
-    impl DemoApp {
-        pub fn with_text(zoom: TextZoom) -> Self {
-            Self {
-                text: Some(zoom),
-                ..Self::default()
-            }
-        }
-    }
-
-    impl crate::thread::RenderApp for DemoApp {
-        type Pass = DemoPass;
-
-        fn create(
-            &mut self,
-            gpu: &Arc<GpuDevice>,
-            bindless: &mut crate::bindless::Bindless,
-            target: crate::thread::TargetInfo,
-            frames_in_flight: usize,
-        ) -> Result<()> {
-            let format = target.format;
-            let renderer = DemoRenderer::new(gpu.clone(), bindless, format)?;
-            self.renderer = Some(match &self.text {
-                Some(zoom) => renderer.with_text_zoom(zoom.clone())?,
-                None => renderer,
-            });
-            self.staging = (0..frames_in_flight)
-                .map(|slot| {
-                    crate::memory::OwnedBuffer::new(
-                        gpu,
-                        BufferDesc {
-                            size: PARAMS_BYTES,
-                            usage: vk::BufferUsageFlags::TRANSFER_SRC,
-                        },
-                        gpu_allocator::MemoryLocation::CpuToGpu,
-                        &format!("params staging [slot {slot}]"),
-                    )
-                })
-                .collect::<Result<_>>()?;
-            Ok(())
-        }
-
-        fn declare(
-            &mut self,
-            target: crate::thread::TargetInfo,
-            _bindless: &mut crate::bindless::Bindless,
-        ) -> Result<(FrameGraph<DemoPass>, Option<ResourceId>)> {
-            let (graph, resources) = build_demo_graph(target.extent, DemoOutput::Present { format: target.format });
-            self.params_staging = Some(resources.params_staging);
-            Ok((graph, Some(resources.target)))
-        }
-
-        fn prepare(&mut self, _bindless: &mut crate::bindless::Bindless, slot: usize) -> Result<()> {
-            self.frame += 1;
-            let bytes = params_bytes(demo_tint(self.frame));
-            let staging = self
-                .staging
-                .get_mut(slot)
-                .and_then(|buffer| buffer.mapped())
-                .ok_or_else(|| anyhow::anyhow!("params staging is not host visible"))?;
-            staging[..bytes.len()].copy_from_slice(&bytes);
-            Ok(())
-        }
-
-        fn external(&self, resource: ResourceId, slot: usize) -> Option<crate::executor::Binding> {
-            if Some(resource) != self.params_staging {
-                return None;
-            }
-            self.staging.get(slot).map(|buffer| {
-                crate::executor::Binding::Buffer(crate::executor::BufferBinding {
-                    buffer: buffer.buffer,
-                    offset: 0,
-                    size: PARAMS_BYTES,
-                    identity: (7 << 40) | slot as u64,
-                    storage: None,
-                })
-            })
-        }
-
-        fn recorder(&mut self) -> &mut dyn Recorder<DemoPass> {
-            self.renderer.as_mut().expect("created before recording")
-        }
-
-        fn status(&self) -> String {
-            if self.text.is_some() {
-                "demo graph with MSDF text"
-            } else {
-                "demo graph"
-            }
-            .into()
-        }
-
-        fn destroy(&mut self, gpu: &Arc<GpuDevice>) {
-            self.renderer = None;
-            for mut buffer in self.staging.drain(..) {
-                buffer.destroy(gpu);
-            }
-        }
     }
 
     impl Drop for DemoRenderer {

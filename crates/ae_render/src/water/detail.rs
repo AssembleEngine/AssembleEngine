@@ -16,14 +16,9 @@
 //!
 //! The base levels are made on the CPU (in parallel) and kept for the
 //! process, so a rebuilt graph does not make them again; their mip chains
-//! are made on the GPU by [`upload::image_mipped`], averaged (not
+//! are made on the GPU by `upload::image_mipped` (`scene::ground`), averaged (not
 //! renormalised: the shaders expect coarser normal mips to be flatter).
 
-use crate::bindless::Bindless;
-use crate::device::GpuDevice;
-use crate::memory::OwnedImage;
-use crate::upload::{self, MipFilter};
-use anyhow::{Context, Result};
 use ash::vk;
 use rayon::prelude::*;
 use std::sync::OnceLock;
@@ -263,73 +258,6 @@ pub(crate) fn texels() -> &'static Texels {
             foam: foam(FOAM_SIZE),
         }
     })
-}
-
-/// The three textures and their global sampled-image indices.
-pub(crate) struct DetailTextures {
-    images: [OwnedImage; 3],
-    /// Sampled indices: the static map, the ripple loop (an array), the foam.
-    pub static_map: u32,
-    pub ripples: u32,
-    pub foam: u32,
-}
-
-impl DetailTextures {
-    pub fn new(gpu: &GpuDevice, bindless: &mut Bindless) -> Result<Self> {
-        let t = texels();
-        let image = |size: u32, layers: &[&[u8]], view: vk::ImageViewType, name: &str| {
-            upload::image_mipped(gpu, FORMAT, size, size, layers, MipFilter::Average, view, name)
-        };
-        let mut made: Vec<OwnedImage> = Vec::with_capacity(3);
-        let result = (|| -> Result<()> {
-            made.push(image(
-                STATIC_SIZE,
-                &[&t.static_map],
-                vk::ImageViewType::TYPE_2D,
-                "water static map",
-            )?);
-            let ripples: Vec<&[u8]> = t.ripples.iter().map(Vec::as_slice).collect();
-            made.push(image(
-                RIPPLE_SIZE,
-                &ripples,
-                vk::ImageViewType::TYPE_2D_ARRAY,
-                "water ripples",
-            )?);
-            made.push(image(FOAM_SIZE, &[&t.foam], vk::ImageViewType::TYPE_2D, "water foam")?);
-            Ok(())
-        })();
-        let indices = result.and_then(|()| {
-            let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-            Ok([
-                bindless.sampled_2d(made[0].view, layout)?.0.index,
-                bindless.sampled_2d_array(made[1].view, layout)?.0.index,
-                bindless.sampled_2d(made[2].view, layout)?.0.index,
-            ])
-        });
-        match indices {
-            Ok([static_map, ripples, foam]) => {
-                let images: [OwnedImage; 3] = made.try_into().ok().context("three detail textures")?;
-                Ok(Self {
-                    images,
-                    static_map,
-                    ripples,
-                    foam,
-                })
-            }
-            Err(error) => {
-                for image in &mut made {
-                    image.destroy(gpu);
-                }
-                Err(error)
-            }
-        }
-    }
-
-    pub fn destroy(&mut self, gpu: &GpuDevice) {
-        for image in &mut self.images {
-            image.destroy(gpu);
-        }
-    }
 }
 
 #[cfg(test)]

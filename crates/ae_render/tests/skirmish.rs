@@ -31,15 +31,26 @@ use gpu_allocator::MemoryLocation;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// The engine's colour spaces, as the module's sources included below
+/// name them (`crate::colorspace`).
+mod colorspace {
+    pub use ae_render::colorspace::*;
+}
 /// The module's effect catalogue (`render/skirmish/src/effects.rs`, the
 /// one copy), for the tests that start from it.
-mod colorspace {
-    pub use ae_render::colorspace::Gamut;
-}
 #[path = "../../../render/skirmish/src/effects.rs"]
 #[allow(dead_code)]
 mod effects;
 use effects::{EFFECTS, EffectDef, effect};
+
+/// The tests' frame graph and its readback copy (`tests/support/demo.rs`).
+#[allow(dead_code)]
+#[path = "support/demo.rs"]
+mod demo;
+/// Skirmish's photometry (the module's own `lighting.rs`).
+#[allow(dead_code)]
+#[path = "../../../render/skirmish/src/lighting.rs"]
+mod lighting;
 
 fn default_effects() -> Vec<EffectDef> {
     EFFECTS.to_vec()
@@ -127,6 +138,9 @@ pub enum Relief {
 /// Default full height range as a fraction of the decal's width; the
 /// scars' (the module's).
 const DEFAULT_HEIGHT_RATIO: f32 = 24.0 / 512.0;
+/// The relief's extra height for RCSM displacement and normal strength
+/// (the module's `RCSM_HEIGHT_SCALE`).
+const RCSM_HEIGHT_SCALE: f32 = 2.5;
 const SCAR_HEIGHT_RATIO: f32 = 4.0 * DEFAULT_HEIGHT_RATIO;
 
 impl Decal {
@@ -812,8 +826,8 @@ fn terrain_renders_offscreen() {
     run_headless(&gpu, &mut app, target(w, h), 24, config()).unwrap();
     let pixels = app.readback().unwrap();
     capture("terrain_renders_offscreen", &pixels, w, h);
-    let exposure = ae_render::lighting::exposure(ae_render::lighting::DEFAULT_EV100);
-    let sky_radiance = ae_render::lighting::sky_radiance(WorkingSpace::Bt709);
+    let exposure = lighting::exposure(lighting::DEFAULT_EV100);
+    let sky_radiance = lighting::sky_radiance(WorkingSpace::Bt709);
     let sky: Vec<u8> = sky_radiance
         .iter()
         .map(|&c| (srgb_encode((c * exposure).min(1.0)) * 255.0).round() as u8)
@@ -870,7 +884,7 @@ fn yaw(hx: f32, hy: f32) -> [f32; 4] {
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn vision_shades_the_terrain() {
-    use ae_render::terrain::renderer::VisionGrid;
+    use ae_render::terrain::info::VisionGrid;
     use ae_render::terrain::view::{VisionFeed, VisionFrame};
     let gpu = gpu();
     let grid = VisionGrid {
@@ -1369,7 +1383,7 @@ fn tileset_scene(
     tileset: Option<Arc<ae_render::terrain::tileset::Tileset>>,
     weights: bool,
     distance: f32,
-    vision: Option<Arc<ae_render::terrain::app::VisionFeed>>,
+    vision: Option<Arc<ae_render::terrain::view::VisionFeed>>,
 ) -> (Vec<u8>, impl Fn(f32, f32, f32) -> (f32, f32)) {
     use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
     use ae_render::terrain::info::TerrainInfo;
@@ -2114,7 +2128,7 @@ fn auto_exposure_holds_the_key_across_sunlight() {
     };
     // A vision feed with no frame published: every cell reads as never
     // seen (dimmed to 0.2).
-    let grid = ae_render::terrain::renderer::VisionGrid {
+    let grid = ae_render::terrain::info::VisionGrid {
         width: 32,
         height: 32,
         cell_size: 32.0,
@@ -2127,7 +2141,7 @@ fn auto_exposure_holds_the_key_across_sunlight() {
             ..Default::default()
         });
         if fog {
-            app = app.with_vision(Arc::new(ae_render::terrain::app::VisionFeed::new(grid)));
+            app = app.with_vision(Arc::new(ae_render::terrain::view::VisionFeed::new(grid)));
         }
         {
             // Straight down at the flat map: the ground fills the frame, no
@@ -2191,7 +2205,7 @@ fn auto_exposure_holds_the_key_across_sunlight() {
     // not at the manual frame; the frame's arithmetic mean of display-linear
     // light reads a little under the meter's trimmed mean log (0.297 against
     // 0.32 measured).
-    let key = ae_render::lighting::KEY_LUMINANCE;
+    let key = lighting::KEY_LUMINANCE;
     assert!(
         (bright_auto / key - 1.0).abs() < 0.1,
         "auto settles at the key: {bright_auto:.3} vs {key}"
@@ -5611,11 +5625,11 @@ fn particles_sort_blend_and_soften() {
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn particles_packets_both_resolutions() {
+    use ae_render::scene::game::{BLOOM_STRENGTH, ToneParams};
     use ae_render::terrain::camera::Camera;
     use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
-    use ae_render::tonemap::{BLOOM_STRENGTH, ToneParams};
     use glam::{Vec2, Vec3, Vec4};
 
     let gpu = gpu();
@@ -6492,11 +6506,11 @@ fn particles_order_independence() {
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn half_resolution_fire_in_front_of_smoke_blooms() {
+    use ae_render::scene::game::{BLOOM_STRENGTH, ToneParams};
     use ae_render::terrain::camera::Camera;
     use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
-    use ae_render::tonemap::{BLOOM_STRENGTH, ToneParams};
     use glam::{Vec2, Vec3, Vec4};
 
     let gpu = gpu();
@@ -7266,7 +7280,7 @@ fn encode_values(
                         .write(ctx.slot, self.encoding, self.levels, self.working, self.gamut);
                     self.encode.record(ctx, ctx.image(self.display)?, self.sampler)?;
                 }
-                3 => ae_render::demo::record_readback(ctx, ctx.image(self.target)?, ctx.buffer(self.buffer)?),
+                3 => demo::record_readback(ctx, ctx.image(self.target)?, ctx.buffer(self.buffer)?),
                 _ => {}
             }
             Ok(())
@@ -8448,8 +8462,8 @@ fn bloom_spreads_a_glow_but_not_lit_ground() {
         pixels
     };
     let off = render(0.0, true);
-    let on = render(ae_render::tonemap::BLOOM_STRENGTH, true);
-    let hotkey_off = render(ae_render::tonemap::BLOOM_STRENGTH, false);
+    let on = render(ae_render::scene::game::BLOOM_STRENGTH, true);
+    let hotkey_off = render(ae_render::scene::game::BLOOM_STRENGTH, false);
     assert_eq!(hotkey_off, off, "the view's bloom switch does not match strength 0");
 
     let clip = lod_view(&source, &camera, extent.width, extent.height).view_proj * Vec4::new(128.0, 10.0, 128.0, 1.0);
@@ -8618,7 +8632,7 @@ fn auto_exposure_meters_the_glow_and_the_centre() {
         }
         sum / count
     };
-    let strength = ae_render::tonemap::BLOOM_STRENGTH;
+    let strength = ae_render::scene::game::BLOOM_STRENGTH;
     let shot = render(centre, strength);
     if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
         let mut ppm = format!("P6 {} {} 255\n", extent.width, extent.height).into_bytes();
@@ -8908,7 +8922,7 @@ fn scar_height_relief_relights_the_ground() {
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn decal_normals_follow_the_footprint_and_compose() {
-    use ae_render::decals::{DecalAtlas, DecalDebug, DecalReliefMode, DecalReliefSettings, Image, RCSM_HEIGHT_SCALE};
+    use ae_render::decals::{DecalAtlas, DecalDebug, DecalReliefMode, DecalReliefSettings, Image};
     use ae_render::terrain::camera::Camera;
     use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
     use ae_render::terrain::info::TerrainInfo;
@@ -9832,7 +9846,7 @@ fn refractive_water_reconstructs_seabed_depth_and_matches_absorption() {
         ..Default::default()
     };
     let tint = WaterParams { absorption, ..plain };
-    let exposure = ae_render::tonemap::ToneParams::default().exposure();
+    let exposure = ae_render::scene::game::ToneParams::default().exposure();
     for depth in [1.0_f32, 4.0, 16.0] {
         let scene = refraction_probe(&gpu, depth, plain, None, false);
         let refracted = refraction_probe(&gpu, depth, tint, None, false);
@@ -10323,3 +10337,221 @@ fn described_plan_matches_the_declared_one() {
     }
     assert_clean(&gpu);
 }
+
+/// A rebuild of the whole renderer gives its global-set handles back
+/// (M15): ten full rebuilds and ten full retargets of the scene app (the
+/// module's state, its pipelines and samplers, the engine's inputs and the
+/// tail) do not grow the registry's live counts, and still draw the same
+/// frame. Then the uniform array is filled to the device's capacity.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn rebuilding_the_renderer_does_not_leak_handles() {
+    let gpu = gpu();
+    rebuild_cycle(&gpu);
+    assert_clean(&gpu);
+}
+
+fn rebuild_cycle(gpu: &Arc<GpuDevice>) {
+    use ae_render::thread::{Headless, RenderApp, TargetInfo};
+
+    let label = "skirmish";
+    let mut app = scene_app(gpu);
+    let target = TargetInfo {
+        extent: SCENE_EXTENT,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        frames_in_flight: 2,
+        profile: false,
+        bake: BakeOptions::default(),
+        record_threads: 1,
+    };
+    let mut headless = Headless::new(gpu, &mut app, target, config).unwrap();
+    // A running scene first: the baseline counts the graph's own handles.
+    headless.frames(&mut app, 4).unwrap();
+    headless.wait().unwrap();
+    let baseline = headless.stats().bindless_live;
+    let first = app.readback().unwrap();
+    for (step, full_retarget) in (0..20).map(|step| (step, step >= 10)) {
+        headless.wait().unwrap();
+        if full_retarget {
+            // Retarget's full path (an offscreen app always takes it)
+            // re-creates everything.
+            assert!(RenderApp::retarget(&mut app, gpu, headless.bindless_mut(), target, 2).unwrap());
+            app.create_offscreen(gpu, SCENE_EXTENT).unwrap();
+        } else {
+            // A rebuild of the whole renderer over the running one: the
+            // engine's inputs, the tail and the module's GPU objects are
+            // made again.
+            RenderApp::create(&mut app, gpu, headless.bindless_mut(), target, 2).unwrap();
+        }
+        // Every module's images are new objects under reused identities.
+        headless.forget_external_states();
+        headless.frames(&mut app, 4).unwrap();
+        headless.wait().unwrap();
+        let live = headless.stats().bindless_live;
+        assert_eq!(
+            live, baseline,
+            "{label}: step {step} leaked handles: {live:?}, baseline {baseline:?}"
+        );
+        assert!(
+            app.readback().unwrap() == first,
+            "{label}: step {step} draws a different frame"
+        );
+    }
+    fill_the_uniform_array(gpu, &mut headless, &mut app, target, baseline);
+    headless.wait().unwrap();
+    RenderApp::destroy(&mut app, gpu);
+}
+
+/// The uniform array (binding 4) is sized from the device, at least
+/// `UNIFORM_BUFFER_MIN` and at most `UNIFORM_BUFFER_MAX`: every entry the
+/// device gives can be written and used under a running scene, the next one
+/// is refused with the class named, and giving them back restores the
+/// counts and the frame.
+fn fill_the_uniform_array(
+    gpu: &Arc<GpuDevice>,
+    headless: &mut ae_render::thread::Headless<GamePass>,
+    app: &mut App,
+    target: ae_render::thread::TargetInfo,
+    baseline: [u32; ae_render::bindless::CLASS_COUNT],
+) {
+    use ae_render::bindless::{UNIFORM_BUFFER_MAX, UNIFORM_BUFFER_MIN, uniform_buffer_capacity};
+
+    let properties = unsafe { gpu.instance.instance.get_physical_device_properties(gpu.physical) };
+    let capacity = headless.bindless_mut().uniform_buffer_capacity();
+    assert_eq!(capacity, uniform_buffer_capacity(&properties.limits));
+    assert!(
+        (UNIFORM_BUFFER_MIN..=UNIFORM_BUFFER_MAX).contains(&capacity),
+        "{capacity}"
+    );
+    let first = app.readback().unwrap();
+    let mut block =
+        ae_render::upload::buffer(gpu, &[0u8; 256], vk::BufferUsageFlags::UNIFORM_BUFFER, "uniform fill").unwrap();
+    let free = capacity - baseline[4];
+    let ((), group) = headless
+        .bindless_mut()
+        .group(|bindless| {
+            for _ in 0..free {
+                bindless.whole_uniform_buffer(&block)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let err = headless
+        .bindless_mut()
+        .whole_uniform_buffer(&block)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("uniform buffer") && err.contains(&format!("capacity {capacity}")),
+        "{err}"
+    );
+    // A frame with every entry written, the highest index included.
+    headless.frames(app, 2).unwrap();
+    headless.wait().unwrap();
+    assert_eq!(headless.stats().bindless_live[4], capacity);
+    headless.bindless_mut().retire_group(group);
+    // Retired indices come back once every frame slot has dropped them.
+    headless.frames(app, 2).unwrap();
+    headless.wait().unwrap();
+    // The frame adapts over frames (exposure), so compare after a rebuild,
+    // as the rebuild steps do.
+    ae_render::thread::RenderApp::create(app, gpu, headless.bindless_mut(), target, 2).unwrap();
+    headless.forget_external_states();
+    headless.frames(app, 4).unwrap();
+    headless.wait().unwrap();
+    assert_eq!(headless.stats().bindless_live, baseline);
+    assert!(app.readback().unwrap() == first, "the frame after the fill");
+    block.destroy(gpu);
+}
+
+/// A generated map with water and 400 darts of three classes, read back at
+/// [`SCENE_EXTENT`].
+fn scene_app(gpu: &Arc<GpuDevice>) -> App {
+    use ae_render::terrain::heightmap::{build_pyramid, generate};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed};
+
+    let heightmap = generate(257, 257, 3);
+    let pyramid = build_pyramid(&heightmap, 300.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 300.0, 0.0, Some(40.0));
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for i in 0..400u32 {
+        let (x, y) = (300.0 + (i % 20) as f32 * 70.0, 300.0 + (i / 20) as f32 * 70.0);
+        for (a, word) in [
+            x.to_bits(),
+            y.to_bits(),
+            x.to_bits(),
+            y.to_bits(),
+            0.0f32.to_bits(),
+            (-0.5f32 / (1.25f32).sqrt()).to_bits(),
+            0.0f32.to_bits(),
+            (1.0f32 / (1.25f32).sqrt()).to_bits(),
+            0.0f32.to_bits(),
+            (-0.5f32 / (1.25f32).sqrt()).to_bits(),
+            0.0f32.to_bits(),
+            (1.0f32 / (1.25f32).sqrt()).to_bits(),
+            6.0f32.to_bits(),
+            i % 3,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            columns[a].push(word);
+        }
+    }
+    let feed = Arc::new(UnitFeed::default());
+    feed.publish(Arc::new(InstanceStream {
+        tick: 1,
+        published: std::time::Instant::now(),
+        tick_seconds: 0.0,
+        sim_seconds: 0.0,
+        columns: at_rest(columns),
+        anim: AnimWrites::default(),
+    }));
+    let classes = vec![
+        UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [1.0, 0.8, 0.1],
+            floats: false,
+        },
+        UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.9, 0.9, 0.95],
+            floats: true,
+        },
+        UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.8, 0.1, 0.1],
+            floats: false,
+        },
+    ];
+    let mut app = App::new(source).with_units(UnitsSetup {
+        feed,
+        capacity: 512,
+        classes,
+        min_pixels: 5.0,
+        models: Vec::new(),
+        rigs: Vec::new(),
+    });
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.pitch = 0.6;
+        view.camera.distance = 1600.0;
+    }
+    app.create_offscreen(gpu, SCENE_EXTENT).unwrap();
+    app
+}
+
+const SCENE_EXTENT: vk::Extent2D = vk::Extent2D {
+    width: 320,
+    height: 200,
+};

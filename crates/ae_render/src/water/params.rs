@@ -72,9 +72,10 @@ mod tests {
     /// shader edit and a default cannot drift apart silently).
     #[test]
     fn defaults_are_the_m7_constants() {
-        let water = include_str!("../../shaders/water.frag");
-        let terrain = include_str!("../../shaders/terrain.frag");
-        let renderer = include_str!("../terrain/renderer.rs");
+        // Skirmish's render module holds the shaders and the frame block.
+        let water = include_str!("../../../../render/skirmish/shaders/water.frag");
+        let terrain = include_str!("../../../../render/skirmish/shaders/terrain.frag");
+        let renderer = include_str!("../../../../render/skirmish/src/frame.rs");
         let p = WaterParams::default();
         let tau = std::f32::consts::TAU;
 
@@ -86,7 +87,7 @@ mod tests {
         assert!(water.contains("float[](0.55, 1.15"));
         assert!(water.contains("float[](0.05, 0.06"));
         assert!(water.contains("0.0, 0.9);"), "the foam clamp");
-        assert!(renderer.contains("Some(level) => [level, 1.0, 0.08, p.time]"));
+        assert!(renderer.contains("Some(level) => [level, 1.0, 0.08, f.time]"));
 
         // The table.
         assert_eq!(p.absorption, [0.08; 3]);

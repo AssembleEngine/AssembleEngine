@@ -139,12 +139,13 @@ mod watch;
 
 use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, DecalReliefSettings};
+use ae_render::encode::HdrSettings;
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
-use ae_render::terrain::app::{HdrSettings, TerrainSource, TerrainView, VisionFeed};
 use ae_render::terrain::edit::TerrainEditor;
 use ae_render::terrain::heightmap::{Heightmap, build_pyramid, generate};
 use ae_render::terrain::info::{TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
+use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
 use ae_render::units::{UnitFeed, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, keys};
@@ -154,6 +155,18 @@ use glam::Vec2;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// The particle blends Skirmish's module draws (its `particles.blend`
+/// setting).
+const PARTICLE_BLENDS: [&str; 7] = [
+    "sorted",
+    "moments",
+    "slices",
+    "froxels",
+    "packets",
+    "reference",
+    "volume",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MapKind {
@@ -238,7 +251,7 @@ struct Options {
     particles_full: bool,
     /// `--particle-blend sorted|moments|slices|froxels|packets|reference|volume` (comparison; sorted
     /// by default).
-    particle_blend: ae_render::particles::ParticleBlend,
+    particle_blend: &'static str,
     /// `--explode`: explosions around the camera target before a capture.
     explode: u32,
     /// `--capture-frames`: frames rendered before the capture is read.
@@ -330,7 +343,7 @@ impl Default for Options {
             decal_relief: DecalReliefSettings::default(),
             scars: None,
             particles_full: false,
-            particle_blend: ae_render::particles::ParticleBlend::Sorted,
+            particle_blend: "sorted",
             explode: 0,
             capture_frames: 60,
             capture_seconds: None,
@@ -537,18 +550,10 @@ fn parse() -> Result<Options> {
             "--scars" => o.scars = Some(value("--scars", &mut args)?),
             "--particles-full" => o.particles_full = true,
             "--particle-blend" => {
-                o.particle_blend = match value("--particle-blend", &mut args)?.as_str() {
-                    "sorted" => ae_render::particles::ParticleBlend::Sorted,
-                    "moments" => ae_render::particles::ParticleBlend::Moments,
-                    "slices" => ae_render::particles::ParticleBlend::Slices,
-                    "froxels" => ae_render::particles::ParticleBlend::Froxels,
-                    "packets" => ae_render::particles::ParticleBlend::Packets,
-                    "reference" => ae_render::particles::ParticleBlend::Reference,
-                    "volume" => ae_render::particles::ParticleBlend::Volume,
-                    other => anyhow::bail!(
-                        "--particle-blend {other}: sorted, moments, slices, froxels, packets, reference or volume"
-                    ),
-                }
+                let v = value("--particle-blend", &mut args)?;
+                o.particle_blend = PARTICLE_BLENDS.iter().copied().find(|b| *b == v).with_context(|| {
+                    format!("--particle-blend {v}: sorted, moments, slices, froxels, packets, reference or volume")
+                })?;
             }
             "--explode" => o.explode = value("--explode", &mut args)?.parse().context("--explode N")?,
             "--capture-frames" => {
@@ -1263,16 +1268,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     }
     inputs.options = o.tone.settings();
     // The module's own bursts and test lights (the engine gathers none).
-    use ae_render::particles::ParticleBlend as B;
-    let blend = match o.particle_blend {
-        B::Sorted => "sorted",
-        B::Moments => "moments",
-        B::Reference => "reference",
-        B::Volume => "volume",
-        B::Slices => "slices",
-        B::Froxels => "froxels",
-        B::Packets => "packets",
-    };
+    let blend = o.particle_blend;
     inputs.options += &format!(
         "particles.blend={blend}\nparticles.full={}\nparticles.explode={}\nlights.scatter={}\n",
         u8::from(o.particles_full),

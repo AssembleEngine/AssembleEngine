@@ -103,7 +103,7 @@ pub struct BenchOptions {
     /// `--particles-full`.
     pub particles_full: bool,
     /// `--particle-blend`.
-    pub particle_blend: ae_render::particles::ParticleBlend,
+    pub particle_blend: &'static str,
     pub decal_relief: ae_render::decals::DecalReliefSettings,
     pub scar_count: Option<u32>,
     pub scar_spread: Option<f32>,
@@ -130,7 +130,7 @@ impl Default for BenchOptions {
             save: true,
             record_threads: 1,
             particles_full: false,
-            particle_blend: ae_render::particles::ParticleBlend::Sorted,
+            particle_blend: "sorted",
             decal_relief: Default::default(),
             scar_count: None,
             scar_spread: None,

@@ -177,6 +177,14 @@ impl RenderApp for SceneApp {
         target: TargetInfo,
         frames_in_flight: usize,
     ) -> Result<()> {
+        // Over a running app (a rebuild): the module's GPU objects are made
+        // again with the rest, so none keeps a layout the executor forgets.
+        if self.gpu.is_some()
+            && let Some(scene) = self.scene.as_mut()
+        {
+            unsafe { gpu.device.device_wait_idle() }?;
+            scene.destroy(gpu, bindless);
+        }
         self.gpu = Some(gpu.clone());
         // Presenting, the output follows the swapchain's colour space:
         // HDR10, scRGB or SDR (master's `TerrainApp` did the same).
@@ -282,6 +290,13 @@ impl RenderApp for SceneApp {
         frames_in_flight: usize,
     ) -> Result<bool> {
         if self.tail.output != Output::Present || self.scene.is_none() {
+            // The registry lives on: give the module's and the tail's
+            // handles back before their objects go.
+            unsafe { gpu.device.device_wait_idle() }?;
+            if let Some(scene) = self.scene.as_mut() {
+                scene.destroy(gpu, bindless);
+            }
+            self.tail.retire(bindless);
             self.destroy(gpu);
             self.create(gpu, bindless, target, frames_in_flight)?;
             return Ok(true);

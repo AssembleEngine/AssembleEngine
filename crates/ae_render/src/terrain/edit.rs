@@ -11,10 +11,10 @@
 //! the same scale and offset. The shadow regions reach past the edit, as
 //! far away from the sun as its shadow (old or new) can fall.
 
-use super::app::TerrainSource;
 use super::heightmap::{Heightmap, PYRAMID_BASE_LEVEL, Pyramid, Rect};
-use super::renderer::{TerrainInfo, TerrainUpdate};
+use super::info::{TerrainInfo, TerrainUpdate};
 use super::sun;
+use super::view::TerrainSource;
 use crate::upload::Region;
 
 pub struct TerrainEditor {

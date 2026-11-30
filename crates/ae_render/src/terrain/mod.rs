@@ -17,13 +17,10 @@
 //! - `renderer`: GPU resources, the LOD compute sequence and the draw;
 //! - `app`: the terrain as a frame graph [`RenderApp`](crate::thread::RenderApp).
 
-pub mod app;
 pub mod camera;
 pub mod edit;
 pub mod heightmap;
 pub mod info;
-pub mod leb;
-pub mod renderer;
 pub mod sun;
 pub mod tileset;
 pub mod view;

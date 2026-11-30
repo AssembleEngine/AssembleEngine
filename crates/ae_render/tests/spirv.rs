@@ -172,8 +172,10 @@ fn strict() -> bool {
 #[test]
 fn shader_binaries_match_the_pinned_list() {
     let built = parse(BUILT);
+    // The engine's tail and loaders, and the tests' own (the scene's are
+    // Skirmish's module's).
     assert!(
-        built.entries.len() > 20,
+        built.entries.len() > 10,
         "build.rs recorded only {} shaders",
         built.entries.len()
     );
