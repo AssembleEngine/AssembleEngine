@@ -305,8 +305,8 @@ Rules found while porting:
 - The clusters' slices span master's band: the map's heights with 80 m above (`e810a09`). The
   port had narrowed it to 1 m, which moved the slices: the `scorched` bench frame differed from
   master's along the seams and its terrain pass measured 1.47 ms against 2.37 ms (RTX 3060 Ti,
-  1280×720). With master's band the frame matches master's bit for bit and the terrain measures
-  2.34 ms. A narrower band is a possible optimisation if anything shaded above the map's top
+  1280×720). With master's band the frame is within 1 level of master's (1/255 on about 37,000
+  pixels, as before the port's band) and the terrain measures 2.34 ms. A narrower band is a possible optimisation if anything shaded above the map's top
   still finds its slice.
 
 Units, vision and shadows (done, `061a742`, `62ed6c4`):
