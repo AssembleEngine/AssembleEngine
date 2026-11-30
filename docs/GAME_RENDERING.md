@@ -325,3 +325,20 @@ variants and water overlay, the underwater frame block from `water/underwater.rs
 `mesh.rs`, `detail.rs`, `shore.rs`: emit, splat, churn, blur, the conforming mesh LOD, the
 shore bake; units and particles riding them). The seabed layers and the caustic web are
 CPU-made textures: engine inputs (`engine.water.seabed`, `engine.water.caustics`).
+
+Refraction and volume (done, `70f803c`): `water.rs` (underwater view, refract/full/rich surfaces,
+volume pass), `params.rs` (`WaterParams` from `water.*` settings, `UnderwaterFrame`), the
+terrain's `terrain_refract_owner` draw over `engine.water.seabed`, the units' `SUB` variants and
+`units water overlay`, `SUB` casters. `--water-quality refract` matches master outside the HUD.
+
+Waves (next): master's `water/waves.rs` (patch from the camera's focus; `water emit` copies the
+staged sources into `water.particles`, `water splat` and `water churn` draw them additively
+into the raw and churn images, `water blur` (compute, 32-texel tiles) writes the filtered
+`water.waves` from the raw image and the analytic swell; push words: the patch in `words2[0..3]`,
+swell and map constants in image slots 2..14), `mesh.rs` (`water lod`: the conforming mesh's
+CBT, depth 16, over the wave image), `shore.rs` (`shore bake`: a jump flood into the R16F
+shore field after a ground change, `FRAME_GROUND_CHANGED`), `detail.rs` (static map, ripple
+frames, foam: CPU-made, engine inputs `engine.water.detail.*`). With no wake or impact sources
+(missing data) the waves are the swell alone. Then the riding variants: units, casters, mirror,
+volume and underwater `_waves`/`WATER_MESH` shaders, the surfaces `water_mesh*.frag` over
+`water_mesh.vert`.
