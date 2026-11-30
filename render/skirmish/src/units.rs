@@ -355,6 +355,48 @@ impl Units {
         }
     }
 
+    /// The frame's rows.
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    /// The push block of the units' passes (images, samplers, table).
+    pub fn push_block(&self) -> Push {
+        self.push
+    }
+
+    /// The models' index buffer, when the classes have models.
+    pub fn model_indices(&self) -> Option<BufferId> {
+        self.models.map(|m| m.indices)
+    }
+
+    /// A compute pass's reads of the model tables (the shadows' cull).
+    pub fn model_reads<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        match &self.models {
+            Some(mi) => pass
+                .read(mi.classes, stage)
+                .read(mi.draws, stage)
+                .read(mi.commands, stage)
+                .read(mi.rows, stage),
+            None => pass,
+        }
+    }
+
+    /// A raster pass's reads of the models (the shadow casters).
+    pub fn model_draw_reads<M>(&self, pass: Pass<M>) -> Pass<M> {
+        let (vs, gs) = (ShaderStage::Vertex, ShaderStage::Graphics);
+        match &self.models {
+            Some(mi) => pass
+                .index(mi.indices)
+                .read(mi.vertices, vs)
+                .read(mi.materials, gs)
+                .read(mi.classes, vs)
+                .read(mi.draws, vs)
+                .read(mi.rows, vs),
+            None => pass,
+        }
+    }
+
     /// The `lights` pass's reads for the model lights' append.
     pub fn light_reads<M>(&self, pass: Pass<M>) -> Pass<M> {
         let cs = ShaderStage::Compute;
@@ -392,15 +434,7 @@ impl Units {
             .color(targets.scene, LoadOp::Load)
             .color(targets.glow, LoadOp::Load)
             .depth(targets.depth, LoadOp::Load);
-        if let Some(mi) = &self.models {
-            pass = pass
-                .index(mi.indices)
-                .read(mi.vertices, vs)
-                .read(mi.materials, gs)
-                .read(mi.classes, vs)
-                .read(mi.draws, vs)
-                .read(mi.rows, vs);
-        }
+        pass = self.model_draw_reads(pass);
         let pass = self.ground.sampled_heights(pass, gs);
         let pass = self.received.sampled_shadows(pass);
         let pass = self.lights.reads(pass, ShaderStage::Fragment);

@@ -18,6 +18,7 @@ mod lights;
 mod post;
 mod program;
 mod settings;
+mod shadows;
 mod terrain;
 mod units;
 
@@ -29,6 +30,7 @@ use terrain::{DEPTH_FORMAT, GLOW_FORMAT, SCENE_FORMAT};
 struct Scene {
     config: Config,
     units: Option<units::Units>,
+    shadows: Option<shadows::Shadows>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     post: post::Post,
@@ -57,7 +59,8 @@ impl SceneModule for Scene {
         let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, color), Class::Transient);
         let display = g.image(DISPLAY_NAME, display_spec(w, h), Class::Transient);
         let ground = terrain::GroundInputs::declare(g);
-        let received = terrain::Received::stand_ins(g, c.vision.is_some());
+        let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
+        let received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let samplers = terrain::Samplers::declare(g);
         let lights = lights::Lights::declare(g, Vec::new());
         // The units' poses and cull, before anything draws them; the
@@ -75,6 +78,13 @@ impl SceneModule for Scene {
             let units = s.units.as_ref();
             s.lights.record(r, |r| units.is_some_and(|u| u.record_lights(r)));
         }));
+        // The units' shadows, before anything samples the pool.
+        let shadows = match (&units, maps) {
+            (Some(u), Some(maps)) => Some(shadows::Shadows::declare(g, u, maps, |s: &mut Scene| {
+                (s.shadows.as_mut().expect("shadows"), s.units.as_ref().expect("units"))
+            })),
+            _ => None,
+        };
         // The sky behind the terrain: its radiance, stored exposed like the
         // scene.
         let sky = lighting::sky_radiance(c.working);
@@ -106,6 +116,7 @@ impl SceneModule for Scene {
         Some(Scene {
             config: c,
             units,
+            shadows,
             lights,
             terrain,
             post,
@@ -114,6 +125,15 @@ impl SceneModule for Scene {
 
     fn update(&mut self, f: &FrameData, ix: &Indices<'_>, up: &mut Uploads) {
         let c = &self.config;
+        let casting = self.shadows.is_some() && f.flags & ae_render_sdk::abi::module::debug::SHADOWS != 0;
+        let unit_shadow = if casting {
+            shadows::frame_cascades(f, false).uniforms()
+        } else {
+            frame::CascadeUniforms::default()
+        };
+        if let Some(s) = self.shadows.as_mut() {
+            s.update(casting);
+        }
         let ubo = frame::build(
             c,
             f,
@@ -121,11 +141,11 @@ impl SceneModule for Scene {
                 max_depth: self.terrain.max_depth,
                 vision: c.vision,
                 water_drawn: false,
-                unit_shadow: frame::CascadeUniforms::default(),
+                unit_shadow,
             },
         );
         if let Some(u) = self.units.as_mut() {
-            u.update(c, f, ix, frame::CascadeUniforms::default(), up);
+            u.update(c, f, ix, unit_shadow, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
         self.lights.update(c, f, ix, up);

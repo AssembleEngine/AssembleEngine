@@ -1,0 +1,369 @@
+//! The units' shadows (master's `shadow.rs` and the units' shadow passes):
+//! virtual shadow pages in an unsigned depth pool over three clipmap
+//! cascades centred on the camera's focus. `shadow pages` resets the page
+//! table, marks the pages the casters touch, allocates and clears them
+//! (and culls the model casters per cascade); `shadows` rasterises the
+//! casters into the pool with image atomics (no attachments: the render
+//! area is the pool's).
+
+use crate::frame::{CascadeUniforms, sun_direction};
+use crate::units::Units;
+use ae_render_sdk::abi::commands::Barrier;
+use ae_render_sdk::abi::module::FrameData;
+use ae_render_sdk::abi::table::vk as tvk;
+use ae_render_sdk::scene::*;
+use ae_render_sdk::{spirv, vk};
+use glam::{Mat4, Vec3, Vec4};
+
+pub const CASCADES: usize = 3;
+pub const PAGE_TEXELS: u32 = 64;
+pub const LEVEL_PAGES: u32 = 32;
+pub const LEVEL_TEXELS: u32 = LEVEL_PAGES * PAGE_TEXELS;
+pub const POOL_COLUMNS: u32 = 64;
+pub const POOL_PAGES: u32 = POOL_COLUMNS * LEVEL_PAGES;
+pub const MAP_WIDTH: u32 = POOL_COLUMNS * PAGE_TEXELS;
+pub const MAP_HEIGHT: u32 = LEVEL_TEXELS + CASCADES as u32 * LEVEL_PAGES + 1;
+pub const CASCADE_TEXELS: u32 = LEVEL_TEXELS;
+pub const CASTER_REACH: f32 = 400.0;
+pub const COLOR_HEIGHT: u32 = 384;
+pub const COLOR_WIDTH: u32 = CASCADES as u32 * COLOR_HEIGHT;
+const COMMAND_BYTES: u64 = 20;
+const DART_COMMAND_BYTES: u64 = 16;
+const UNIT_VERTICES: u32 = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cascades {
+    pub texel: [f32; CASCADES],
+    pub axes: [Vec3; 3],
+    pub origin: [Vec3; CASCADES],
+    pub scale: [Vec3; CASCADES],
+    pub tinted: bool,
+    pub finest_weight: f32,
+}
+
+impl Cascades {
+    pub fn uniforms(&self) -> CascadeUniforms {
+        CascadeUniforms {
+            axes: [
+                self.axes[0].extend(if self.tinted { 1.0 } else { 0.0 }).to_array(),
+                self.axes[1].extend(self.finest_weight).to_array(),
+                self.axes[2].extend(0.0).to_array(),
+            ],
+            origin: core::array::from_fn(|k| self.origin[k].extend(self.texel[k]).to_array()),
+            scale: core::array::from_fn(|k| self.scale[k].extend(1.0).to_array()),
+        }
+    }
+}
+
+fn light_basis(sun: Vec3) -> (Vec3, Vec3) {
+    let helper = if sun.y.abs() < 0.99 { Vec3::Y } else { Vec3::Z };
+    let right = helper.cross(sun).normalize();
+    (right, sun.cross(right))
+}
+
+/// The cascades for a camera (master's `shadow::cascades`).
+pub fn cascades(eye: Vec3, forward: Vec3, tan_half: (f32, f32), focus: f32, sun: Vec3) -> Cascades {
+    let sun = sun.normalize();
+    let (right, up) = light_basis(sun);
+    let diagonal = tan_half.0.hypot(tan_half.1);
+    let focus_point = eye + forward * focus;
+    let coverage = focus * (1.8f32.hypot(2.8 * diagonal));
+    let size_log = (coverage * 1.05).log2();
+    let octave = size_log.ceil();
+    let outer_radius = octave.exp2();
+    let t = ((octave - size_log) / 0.1).clamp(0.0, 1.0);
+    let finest_weight = t * t * (3.0 - 2.0 * t);
+    let cz = focus_point.dot(sun);
+    let depth_snap = outer_radius * 2.0 / LEVEL_PAGES as f32;
+    let zmin = (cz / depth_snap).round() * depth_snap - outer_radius;
+    let depth = 2.0 * outer_radius + CASTER_REACH;
+    let mut out = Cascades {
+        texel: [0.0; CASCADES],
+        axes: [right, up, sun],
+        origin: [Vec3::ZERO; CASCADES],
+        scale: [Vec3::ZERO; CASCADES],
+        tinted: false,
+        finest_weight,
+    };
+    for k in 0..CASCADES {
+        let radius = outer_radius / (1u32 << (CASCADES - 1 - k)) as f32;
+        let texel = 2.0 * radius / CASCADE_TEXELS as f32;
+        let page = texel * PAGE_TEXELS as f32;
+        let snap = |v: f32| (v / page).round() * page;
+        let (cx, cy) = (snap(focus_point.dot(right)), snap(focus_point.dot(up)));
+        // (Master also kept the matrices; nothing reads them on the GPU.)
+        let _ = Mat4::from_cols(
+            (right / radius).extend(-cx / radius),
+            (up / radius).extend(-cy / radius),
+            (sun / depth).extend(-zmin / depth),
+            Vec4::W,
+        );
+        out.texel[k] = texel;
+        out.origin[k] = Vec3::new(cx, cy, zmin);
+        out.scale[k] = Vec3::new(1.0 / radius, 1.0 / radius, 1.0 / depth);
+    }
+    out
+}
+
+/// The frame's cascades from its camera.
+pub fn frame_cascades(f: &FrameData, tinted: bool) -> Cascades {
+    let eye = Vec3::new(f.eye[0], f.eye[1], f.eye[2]);
+    let target = Vec3::new(f.focus[0], f.focus[1], f.focus[2]);
+    let tan = (f.eye[3] * 0.5).tan();
+    Cascades {
+        tinted,
+        ..cascades(
+            eye,
+            (target - eye).normalize(),
+            (tan * f.clip[2], tan),
+            f.focus[3],
+            sun_direction(),
+        )
+    }
+}
+
+/// The pool and the particles' coloured shadows.
+#[derive(Clone, Copy)]
+pub struct Maps {
+    pub map: ImageId,
+    pub color: ImageId,
+}
+
+impl Maps {
+    pub fn declare<M>(g: &mut Graph<M>, particles: bool) -> Self {
+        let map = g.image(
+            "shadows.map",
+            ImageSpec::color_2d(
+                vk::FORMAT_R32_UINT,
+                MAP_WIDTH,
+                MAP_HEIGHT,
+                vk::USAGE_SAMPLED | vk::USAGE_STORAGE,
+            ),
+            Class::State,
+        );
+        let color = if particles {
+            g.image(
+                "shadows.color",
+                ImageSpec::color_2d(
+                    vk::FORMAT_R16G16B16A16_SFLOAT,
+                    COLOR_WIDTH,
+                    COLOR_HEIGHT,
+                    vk::USAGE_SAMPLED | vk::USAGE_COLOR_ATTACHMENT,
+                ),
+                Class::Transient,
+            )
+        } else {
+            g.image(
+                "shadows.color",
+                ImageSpec::color_2d(vk::FORMAT_R16G16B16A16_SFLOAT, 1, 1, vk::USAGE_SAMPLED),
+                Class::State,
+            )
+        };
+        Self { map, color }
+    }
+}
+
+pub struct Shadows {
+    maps: Maps,
+    cache: BufferId,
+    reset: PipelineId,
+    mark: PipelineId,
+    allocate: PipelineId,
+    clear: PipelineId,
+    cull: Option<PipelineId>,
+    dart: PipelineId,
+    model: Option<[PipelineId; 2]>,
+    casting: bool,
+}
+
+impl Shadows {
+    /// The pages and the casters (after the units' cull and the lights).
+    pub fn declare<M: 'static>(
+        g: &mut Graph<M>,
+        units: &Units,
+        maps: Maps,
+        get: impl Fn(&mut M) -> (&mut Shadows, &Units) + Copy + 'static,
+    ) -> Self {
+        let capacity = units.shape.capacity as u64;
+        let cache = g.buffer(
+            "shadows.history",
+            112 + 64 * capacity,
+            vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST,
+            Class::State,
+        );
+        let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8]| {
+            g.pipeline(&Pipeline::Compute {
+                name,
+                code,
+                flags: 0,
+                spec: Vec::new(),
+            })
+        };
+        let models = units.shape.models.is_some();
+        let reset = compute(g, "shadow reset", spirv!("shadow_reset.comp"));
+        let mark = compute(
+            g,
+            "shadow mark",
+            if models {
+                spirv!("shadow_mark_models.comp")
+            } else {
+                spirv!("shadow_mark.comp")
+            },
+        );
+        let allocate = compute(g, "shadow allocate", spirv!("shadow_allocate.comp"));
+        let clear = compute(g, "shadow clear", spirv!("shadow_clear.comp"));
+        let cull = models.then(|| compute(g, "shadow cull", spirv!("shadow_cull.comp")));
+        let caster = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
+            g.pipeline(&Pipeline::Graphics {
+                name,
+                vertex,
+                fragment,
+                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                polygon: tvk::POLYGON_FILL,
+                cull: tvk::CULL_NONE,
+                depth: None,
+                colors: Vec::new(),
+                flags: 0,
+                extra: Extra::default(),
+            })
+        };
+        let dart = caster(
+            g,
+            "shadow darts",
+            spirv!("units_shadow.vert"),
+            spirv!("units_shadow.frag"),
+        );
+        let model = models.then(|| {
+            [
+                caster(
+                    g,
+                    "shadow models",
+                    spirv!("units_models_shadow.vert"),
+                    spirv!("units_shadow.frag"),
+                ),
+                caster(
+                    g,
+                    "shadow models masked",
+                    spirv!("units_models_shadow_masked.vert"),
+                    spirv!("units_models_shadow_masked.frag"),
+                ),
+            ]
+        });
+        let cs = ShaderStage::Compute;
+        let mut pages = Pass::compute("shadow pages")
+            .read(units.instances, cs)
+            .read_write(units.visible, cs)
+            .read_write(units.indirect, cs)
+            .image_read_write(maps.map, cs)
+            .read_write(cache, cs)
+            .uniform(units.frame, cs)
+            .uniform(units.table, cs);
+        pages = units.model_reads(pages, cs);
+        g.add_pass(pages.executes(move |m: &mut M, r| {
+            let (s, u) = get(m);
+            s.record_pages(r, u)
+        }));
+        let vs = ShaderStage::Vertex;
+        let gs = ShaderStage::Graphics;
+        let mut draw = Pass::raster("shadows")
+            .read(units.instances, vs)
+            .read(units.visible, vs)
+            .indirect(units.indirect)
+            .read(units.palette, vs)
+            .uniform(units.frame, gs)
+            .uniform(units.table, gs);
+        draw = units.model_draw_reads(draw);
+        draw = draw.image_read_write(maps.map, ShaderStage::Fragment);
+        g.add_pass(draw.executes(move |m: &mut M, r| {
+            let (s, u) = get(m);
+            s.record_casters(r, u)
+        }));
+        Self {
+            maps,
+            cache,
+            reset,
+            mark,
+            allocate,
+            clear,
+            cull,
+            dart,
+            model,
+            casting: false,
+        }
+    }
+
+    pub fn update(&mut self, casting: bool) {
+        self.casting = casting;
+    }
+
+    fn record_pages(&self, r: &mut Recorder<'_>, u: &Units) {
+        let map = r.storage_image(self.maps.map);
+        let cache = r.storage_buffer(self.cache);
+        let mut push = u.push_block();
+        push.words = [0, cache, map, 0];
+        let step = Barrier::compute();
+        r.barrier(step);
+        r.push(&push);
+        r.bind(self.reset);
+        r.dispatch(LEVEL_PAGES / 8, LEVEL_PAGES * CASCADES as u32 / 8, 1);
+        r.barrier(step);
+        let rows = u.rows();
+        if self.casting && rows != 0 {
+            r.bind(self.mark);
+            r.dispatch(u.shape.capacity.div_ceil(64), 1, 1);
+            r.barrier(step);
+        }
+        r.bind(self.allocate);
+        r.dispatch(1, 1, 1);
+        r.barrier(step);
+        r.bind(self.clear);
+        r.dispatch(POOL_PAGES, 1, 1);
+        if let Some(cull) = self.cull.filter(|_| self.casting && rows != 0) {
+            r.barrier(step);
+            r.bind(cull);
+            r.dispatch(rows.div_ceil(64), 1, 1);
+        }
+    }
+
+    fn record_casters(&self, r: &mut Recorder<'_>, u: &Units) {
+        let rows = u.rows();
+        if !self.casting || rows == 0 {
+            return;
+        }
+        let map = r.storage_image(self.maps.map);
+        let models = u.shape.models.filter(|m| m.commands > 0);
+        if let (Some(_), Some(indices)) = (models, u.model_indices()) {
+            r.index_buffer(indices, 0, true);
+        }
+        let side = CASCADE_TEXELS;
+        for k in 0..CASCADES as u32 {
+            r.viewport(0.0, 0.0, side as f32, side as f32);
+            r.scissor(0, 0, side, side);
+            r.bind(self.dart);
+            let mut push = u.push_block();
+            push.words = [k, 0, map, 0];
+            r.push(&push);
+            r.draw(UNIT_VERTICES, rows);
+            if let (Some(shape), Some([opaque, masked])) = (models, self.model) {
+                let total = shape.commands;
+                let cascade = DART_COMMAND_BYTES + (k + 1) as u64 * total as u64 * COMMAND_BYTES;
+                for (pipeline, first, count) in
+                    [(opaque, 0, shape.opaque), (masked, shape.opaque, total - shape.opaque)]
+                {
+                    if count == 0 {
+                        continue;
+                    }
+                    r.bind(pipeline);
+                    push.words = [k, first, map, 0];
+                    r.push(&push);
+                    r.draw_indexed_indirect(
+                        u.indirect,
+                        cascade + first as u64 * COMMAND_BYTES,
+                        count,
+                        COMMAND_BYTES as u32,
+                    );
+                }
+            }
+        }
+    }
+}

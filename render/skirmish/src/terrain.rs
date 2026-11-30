@@ -52,7 +52,7 @@ pub struct Received {
 }
 
 impl Received {
-    pub fn stand_ins<M>(g: &mut Graph<M>, vision: bool) -> Self {
+    pub fn stand_ins<M>(g: &mut Graph<M>, vision: bool, maps: Option<crate::shadows::Maps>) -> Self {
         let one = |g: &mut Graph<M>, name: &str, format: u32, layers: u32| {
             g.image(
                 name,
@@ -65,8 +65,14 @@ impl Received {
         };
         // Two layers make an array view (the shaders read arrays).
         Self {
-            shadow_map: one(g, "shadows.map", vk::FORMAT_R32_UINT, 1),
-            shadow_color: one(g, "shadows.color", vk::FORMAT_R16G16B16A16_SFLOAT, 1),
+            shadow_map: match maps {
+                Some(m) => m.map,
+                None => one(g, "shadows.map", vk::FORMAT_R32_UINT, 1),
+            },
+            shadow_color: match maps {
+                Some(m) => m.color,
+                None => one(g, "shadows.color", vk::FORMAT_R16G16B16A16_SFLOAT, 1),
+            },
             decal_atlas: one(g, "decals.atlas", vk::FORMAT_R8G8B8A8_SRGB, 2),
             decal_surface: one(g, "decals.surface", vk::FORMAT_R8G8B8A8_UNORM, 2),
             decal_normals: one(g, "decals.normals", 81, 2),

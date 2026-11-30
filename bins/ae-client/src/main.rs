@@ -1355,6 +1355,9 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
     let view = look.view();
     let ground = Ground::new(source.clone(), tileset(o)?, o.shadows);
     let mut inputs = GameInputs::new(ground, view, true).with_working_space(o.working_space);
+    if o.shadows {
+        inputs = inputs.with_shadows();
+    }
     // The sim's units: ticked, then one stream published (as `capture`).
     let mut live = None;
     if let Some(s) = sim_options(o) {
