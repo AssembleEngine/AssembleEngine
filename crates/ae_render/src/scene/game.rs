@@ -103,6 +103,12 @@ impl GameInputs {
         self
     }
 
+    /// The module draws particles (its own bursts: the engine gathers none).
+    pub fn with_particles(mut self) -> Self {
+        self.flags |= m::DECLARE_PARTICLES;
+        self
+    }
+
     /// The fog of war from an observer's vision feed (`engine.vision`).
     pub fn with_vision(mut self, feed: Arc<crate::terrain::app::VisionFeed>) -> Self {
         self.vision = Some(feed);

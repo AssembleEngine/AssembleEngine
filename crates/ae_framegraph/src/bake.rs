@@ -127,10 +127,9 @@ impl fmt::Display for BakeError {
             BakeError::PresentShape { pass } => {
                 write!(f, "present pass {pass:?} must have exactly one Present intent")
             }
-            BakeError::NoAttachment { pass } => write!(
-                f,
-                "graphics pass {pass:?} has no attachment or fragment storage image output"
-            ),
+            BakeError::NoAttachment { pass } => {
+                write!(f, "graphics pass {pass:?} has no attachment or fragment storage output")
+            }
             BakeError::HostReadShape { pass } => {
                 write!(f, "transfer pass {pass:?} mixes host reads with other accesses")
             }
@@ -355,10 +354,15 @@ fn validate<R>(graph: &FrameGraph<R>) -> Result<(), BakeError> {
                     resource: resource_name(),
                 });
             }
+            // Fragment stores are a graphics pass's output too: into a
+            // storage image (its extent is the render area) or a storage
+            // buffer (the executor takes the area from an image it samples).
             storage_target |= matches!(
                 intent.role,
                 Role::StorageImageWrite(crate::ShaderStage::Fragment | crate::ShaderStage::Graphics)
                     | Role::StorageImageReadWrite(crate::ShaderStage::Fragment | crate::ShaderStage::Graphics)
+                    | Role::StorageBufferWrite(crate::ShaderStage::Fragment | crate::ShaderStage::Graphics)
+                    | Role::StorageBufferReadWrite(crate::ShaderStage::Fragment | crate::ShaderStage::Graphics)
             );
             if intent.role.is_attachment() {
                 attachments += 1;

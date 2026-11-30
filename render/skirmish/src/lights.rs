@@ -1,12 +1,17 @@
 //! Clustered lights (master's `lights.rs`): the frame's light list and,
-//! per view cluster, the lights that reach it. The list is the module's:
-//! the units' model lights appended on the GPU, and a scatter of test
-//! lights (`lights.scatter=N`). The engine's host-written list is gone with
-//! the effect gatherers (the missing-data list in `docs/GAME_RENDERING.md`).
+//! per view cluster, the lights that reach it. The list is the module's: a
+//! scatter of test lights (`lights.scatter=N`, placed around the first
+//! frame's focus), the particles' burst lights, and the units' model
+//! lights appended on the GPU.
+//!
+//! The module has no CPU heights: a light it puts on the ground is flagged
+//! ([`GROUND`], [`GROUND_WATER`]) with its lift as its y, and the `lights`
+//! pass adds the ground's height on the GPU (`lights_ground.comp`).
 //!
 //! The view is cut into [`TILES_X`] × [`TILES_Y`] tiles and [`SLICES`]
 //! slices. The `lights` pass copies the staged list into the frame's list,
-//! bounds each light, lists each tile's lights, then each cluster's.
+//! lifts the ground lights, bounds each light, lists each tile's lights,
+//! then each cluster's.
 
 use crate::frame::{frustum_planes, mat};
 use crate::program::{bytes_of, slice_bytes};
@@ -31,6 +36,10 @@ const HEADER_BYTES: u64 = 16;
 pub const POINT: u32 = 1;
 pub const CONE: u32 = 2;
 pub const BEAM: u32 = 4;
+/// Kind flags: the ground's height is added to y on the GPU (and, with
+/// [`GROUND_WATER`], the water's level when that is higher).
+pub const GROUND: u32 = 0x100;
+pub const GROUND_WATER: u32 = 0x200;
 
 /// One light, as `lights.glsl` reads it (64 bytes).
 #[repr(C)]
@@ -56,6 +65,26 @@ impl Light {
             half_length: 0.0,
             profile: [0.0, 0.0, radius.max(1e-3), intensity.max(0.0)],
         }
+    }
+
+    /// A point light whose colour is already a working-space unit tint
+    /// (master's `Light::point_raw`).
+    pub fn point_raw(position: Vec3, color: [f32; 3], intensity: f32, range: f32, radius: f32) -> Self {
+        Self {
+            position: position.to_array(),
+            range,
+            color,
+            kind: POINT,
+            direction: [0.0, -1.0, 0.0],
+            half_length: 0.0,
+            profile: [0.0, 0.0, radius.max(1e-3), intensity.max(0.0)],
+        }
+    }
+
+    /// Lifted by the ground's height on the GPU.
+    pub fn on_ground(mut self, water: bool) -> Self {
+        self.kind |= if water { GROUND_WATER } else { GROUND };
+        self
     }
 
     pub fn intensity(&self) -> f32 {
@@ -188,10 +217,21 @@ pub struct Lights {
     bounds: PipelineId,
     tiles: PipelineId,
     cull: PipelineId,
-    /// The scatter and the bytes staged this frame.
+    lift: PipelineId,
+    heights: ImageId,
+    samplers: crate::terrain::Samplers,
+    /// The scatter's size (placed on the first frame), the scatter, and the
+    /// bytes staged this frame.
+    scatter: u32,
     fixed: Vec<Light>,
     staged: u64,
     on: bool,
+    /// This frame's lights besides the fixed ones (the particles' bursts,
+    /// in the working space), set before [`Self::update`].
+    pub dynamic: Vec<Light>,
+    /// The push of `lights_ground.comp` when a staged light is on the
+    /// ground.
+    lift_push: Option<Push>,
     /// The units' model lights appended on the GPU this frame (rows).
     pub unit_rows: u32,
     pub unit_lights: u32,
@@ -199,7 +239,12 @@ pub struct Lights {
 
 impl Lights {
     /// The lights' buffers and pipelines; the pass is [`Self::pass`].
-    pub fn declare<M: 'static>(g: &mut Graph<M>, fixed: Vec<Light>) -> Self {
+    pub fn declare<M: 'static>(
+        g: &mut Graph<M>,
+        env: &Env,
+        heights: ImageId,
+        samplers: crate::terrain::Samplers,
+    ) -> Self {
         let storage = vk::BUFFER_STORAGE;
         let size = HEADER_BYTES + (MAX_LIGHTS * size_of::<Light>()) as u64;
         let words = 2 * MAX_LIGHTS as u64 + TILES as u64 * (1 + PER_TILE as u64) + INDEX_CAPACITY as u64;
@@ -244,6 +289,7 @@ impl Lights {
         let bounds = compute(g, "lights bounds", spirv!("lights_bounds.comp"));
         let tiles = compute(g, "lights tiles", spirv!("lights_tiles.comp"));
         let cull = compute(g, "lights cluster", spirv!("lights_cluster.comp"));
+        let lift = compute(g, "lights ground", spirv!("lights_ground.comp"));
         Self {
             buffers: LightBuffers { frame, list, clusters },
             staging,
@@ -251,9 +297,15 @@ impl Lights {
             bounds,
             tiles,
             cull,
-            fixed,
+            lift,
+            heights,
+            samplers,
+            scatter: env.setting_or("lights.scatter", 0),
+            fixed: Vec::new(),
             staged: HEADER_BYTES,
             on: false,
+            dynamic: Vec::new(),
+            lift_push: None,
             unit_rows: 0,
             unit_lights: 0,
         }
@@ -267,6 +319,7 @@ impl Lights {
         let b = self.buffers;
         Pass::compute("lights")
             .read(self.staging, ShaderStage::Compute)
+            .sampled(self.heights, ShaderStage::Compute)
             .uniform(b.frame, ShaderStage::Compute)
             .uniform(self.table, ShaderStage::Compute)
             .discard(b.list, write)
@@ -295,7 +348,23 @@ impl Lights {
             c.ev100
         };
         let cutoff = crate::lighting::cull_cutoff(crate::lighting::exposure(ev100));
+        // The scatter, around the first frame's focus (master placed it
+        // around the camera's target before the first frame).
+        if self.scatter > 0 && self.fixed.is_empty() {
+            let centre = Vec2::new(f.focus[0], f.focus[2]);
+            self.fixed = scatter(self.scatter, centre, 400.0, 4.0, 7, &|_| 0.0)
+                .into_iter()
+                .map(|l| l.on_ground(false))
+                .collect();
+        }
         let planes = frustum_planes(view_proj);
+        // A ground light's y is its lift until the GPU adds the height: its
+        // sphere is tested over the map's height band.
+        let band = (
+            c.ground.height_offset + 0.5 * c.ground.height_scale,
+            0.5 * c.ground.height_scale.abs()
+                + c.ground.water_level.map_or(0.0, |w| (w - c.ground.height_offset).abs()),
+        );
         let list: Vec<Light> = self
             .fixed
             .iter()
@@ -303,8 +372,13 @@ impl Lights {
                 color: c.working.from_709(l.color),
                 ..*l
             })
+            .chain(self.dynamic.iter().copied())
             .filter(|l| {
-                let (p, r) = l.bounds(cutoff);
+                let (mut p, mut r) = l.bounds(cutoff);
+                if l.kind & (GROUND | GROUND_WATER) != 0 {
+                    p.y += band.0;
+                    r += band.1;
+                }
                 planes.iter().all(|q| q[0] * p.x + q[1] * p.y + q[2] * p.z + q[3] >= -r)
             })
             .take(MAX_LIGHTS)
@@ -322,6 +396,20 @@ impl Lights {
             up.write(self.staging, HEADER_BYTES, slice_bytes(&list[..count]));
         }
         self.staged = HEADER_BYTES + (count * size_of::<Light>()) as u64;
+        self.lift_push = list[..count]
+            .iter()
+            .any(|l| l.kind & (GROUND | GROUND_WATER) != 0)
+            .then(|| {
+                let g = &c.ground;
+                let mut push = Push {
+                    words: [count as u32, g.water_level.unwrap_or(f32::NAN).to_bits(), 0, 0],
+                    ..Push::default()
+                };
+                push.words2[..3].copy_from_slice(&[g.height_scale, g.height_offset, g.cell_size].map(f32::to_bits));
+                push.image(0, ix.sampled(self.heights));
+                push.sampler(0, self.samplers.index(ix, 1));
+                push
+            });
         let ubo = FrameUbo {
             view_proj: f.view_proj,
             inv_view_proj: view_proj.inverse().to_cols_array(),
@@ -350,6 +438,13 @@ impl Lights {
         let b = self.buffers;
         r.copy(self.staging, 0, b.list, 0, self.staged);
         r.barrier(Barrier::transfer_to_compute());
+        if let Some(mut push) = self.lift_push {
+            push.table(r.uniform(self.table));
+            r.bind(self.lift);
+            r.push(&push);
+            r.dispatch(push.words[0].div_ceil(64), 1, 1);
+            r.barrier(Barrier::compute());
+        }
         append(r);
         r.barrier(Barrier::compute());
         let mut push = Push::default();

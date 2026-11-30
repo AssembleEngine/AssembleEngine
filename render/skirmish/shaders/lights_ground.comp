@@ -1,0 +1,42 @@
+#version 460
+// lights, after the staged list is copied in (src/lights.rs): the lights
+// the module placed on the ground get the ground's height added to their
+// y (the module has no CPU heights; master's host added them). A light
+// flagged LIGHT_GROUND takes the height; LIGHT_GROUND_WATER the height or
+// the water's level, whichever is higher. The flags are cleared.
+//
+// Push: image 0 the heights (R32F, one texel per corner), sampler 0
+// linear; words: the listed lights, the water level (NaN: no water);
+// words2: height scale, offset, cell size, the table (the lights' three
+// handles).
+#include "bindless.glsl"
+#define AE_LIGHT_BASE 0
+#define LIGHTS_WRITE
+#include "lights.glsl"
+
+#define LIGHT_GROUND 0x100u
+#define LIGHT_GROUND_WATER 0x200u
+#define heightTex AE_S2D(0, 0)
+
+layout(local_size_x = 64) in;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= ae.words.x) {
+        return;
+    }
+    uint kind = lights[i].kind;
+    if ((kind & (LIGHT_GROUND | LIGHT_GROUND_WATER)) == 0u) {
+        return;
+    }
+    vec3 g = uintBitsToFloat(ae.words2.xyz);
+    float water = uintBitsToFloat(ae.words.y);
+    vec2 corners = vec2(textureSize(heightTex, 0));
+    vec3 p = lights[i].position;
+    float h = textureLod(heightTex, (p.xz / g.z + 0.5) / corners, 0.0).r * g.x + g.y;
+    if ((kind & LIGHT_GROUND_WATER) != 0u && !isnan(water)) {
+        h = max(h, water);
+    }
+    lights[i].position.y = p.y + h;
+    lights[i].kind = kind & ~(LIGHT_GROUND | LIGHT_GROUND_WATER);
+}

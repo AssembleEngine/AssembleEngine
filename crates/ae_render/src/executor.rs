@@ -885,16 +885,12 @@ impl<R> Executor<R> {
                     }
                     if rendering.area.width == 0 {
                         // Attachmentless raster passes take their render area
-                        // from the fragment storage image they write to.
-                        rendering.area = baked_pass
-                            .accesses
-                            .iter()
-                            .find_map(|access| {
-                                if !matches!(
-                                    access.role,
-                                    Role::StorageImageWrite(ShaderStage::Fragment | ShaderStage::Graphics)
-                                        | Role::StorageImageReadWrite(ShaderStage::Fragment | ShaderStage::Graphics)
-                                ) {
+                        // from the fragment storage image they write to, or
+                        // else from the first image they sample in the
+                        // fragment stage (a pass that writes storage buffers).
+                        let image_of = |want: fn(Role) -> bool| {
+                            baked_pass.accesses.iter().find_map(|access| {
+                                if !want(access.role) {
                                     return None;
                                 }
                                 match bindings[access.resource.index()] {
@@ -902,7 +898,20 @@ impl<R> Executor<R> {
                                     _ => None,
                                 }
                             })
-                            .context("missing fragment storage image output")?;
+                        };
+                        rendering.area = image_of(|role| {
+                            matches!(
+                                role,
+                                Role::StorageImageWrite(ShaderStage::Fragment | ShaderStage::Graphics)
+                                    | Role::StorageImageReadWrite(ShaderStage::Fragment | ShaderStage::Graphics)
+                            )
+                        })
+                        .or_else(|| {
+                            image_of(|role| {
+                                matches!(role, Role::Sampled(ShaderStage::Fragment | ShaderStage::Graphics))
+                            })
+                        })
+                        .context("an attachmentless raster pass writes no fragment storage image and samples none")?;
                     }
                     Some(rendering)
                 }

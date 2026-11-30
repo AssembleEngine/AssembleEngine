@@ -230,6 +230,73 @@ pub struct ModuleScene {
     fresh: bool,
     limits: Option<replay::Limits>,
     layout: vk::PipelineLayout,
+    /// The textures the module made ([`t::AssetKind::Texels`]), by name:
+    /// their data, image and handle (a redeclare with the same data keeps
+    /// them).
+    texels: BTreeMap<String, Texels>,
+}
+
+struct Texels {
+    data: Vec<u8>,
+    image: OwnedImage,
+    handle: crate::bindless::ImageHandle,
+    indices: [u32; 4],
+    live: bool,
+}
+
+impl Texels {
+    fn make(gpu: &GpuDevice, bindless: &mut Bindless, name: &str, data: &[u8]) -> Result<Self> {
+        let (h, texels) = t::TexelsHeader::split(data).with_context(|| format!("texels `{name}`: no header"))?;
+        let format = vk::Format::from_raw(h.format as i32);
+        let filter = match h.filter {
+            0 => crate::upload::MipFilter::Average,
+            1 => crate::upload::MipFilter::Coverage,
+            2 => crate::upload::MipFilter::Normal,
+            3 => crate::upload::MipFilter::NormalSigned,
+            f => bail!("texels `{name}`: mip filter {f}"),
+        };
+        use vk::Format as F;
+        let texel: u64 = match format {
+            F::R8_UNORM | F::R8_SRGB => 1,
+            F::R8G8_UNORM | F::R8G8_SRGB | F::R16_SFLOAT => 2,
+            F::R8G8B8A8_UNORM | F::R8G8B8A8_SRGB | F::R32_SFLOAT => 4,
+            F::R16G16B16A16_SFLOAT => 8,
+            other => bail!("texels `{name}`: format {other:?}"),
+        };
+        ensure!(
+            h.width > 0 && h.height > 0 && texels.len() as u64 == h.width as u64 * h.height as u64 * texel,
+            "texels `{name}`: {} bytes for {}x{} of {format:?}",
+            texels.len(),
+            h.width,
+            h.height
+        );
+        let image = crate::upload::image_mipped(
+            gpu,
+            format,
+            h.width,
+            h.height,
+            &[texels],
+            filter,
+            vk::ImageViewType::TYPE_2D,
+            name,
+        )?;
+        let handle = bindless
+            .sampled_2d(image.view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)?
+            .0;
+        let mips = crate::upload::mip_levels(h.width, h.height);
+        Ok(Self {
+            data: data.to_vec(),
+            image,
+            handle,
+            indices: [handle.index, h.width, h.height, mips],
+            live: true,
+        })
+    }
+
+    fn destroy(mut self, gpu: &GpuDevice, bindless: &mut Bindless) {
+        bindless.retire_sampled(self.handle);
+        self.image.destroy(gpu);
+    }
 }
 
 impl ModuleScene {
@@ -248,6 +315,7 @@ impl ModuleScene {
             fresh: false,
             limits: None,
             layout: vk::PipelineLayout::null(),
+            texels: BTreeMap::new(),
         }
     }
 
@@ -389,13 +457,51 @@ impl ModuleScene {
             samplers.push(bindless.sampler(&pipelines::sampler_info(s))?);
         }
         let mut loaded = Vec::new();
+        for r in self.texels.values_mut() {
+            r.live = false;
+        }
         for a in &table.assets {
+            if a.kind == t::AssetKind::Texels {
+                let kept = self.texels.get_mut(a.path).filter(|r| r.data == a.data);
+                let indices = match kept {
+                    Some(r) => {
+                        r.live = true;
+                        r.indices
+                    }
+                    None => {
+                        if let Some(old) = self.texels.remove(a.path) {
+                            unsafe { gpu.device.device_wait_idle() }?;
+                            old.destroy(gpu, bindless);
+                        }
+                        let r = Texels::make(gpu, bindless, a.path, a.data)?;
+                        let indices = r.indices;
+                        self.texels.insert(a.path.to_string(), r);
+                        indices
+                    }
+                };
+                loaded.push(indices);
+                continue;
+            }
             loaded.push(
                 assets
                     .load(gpu, bindless, a)
                     .with_context(|| format!("asset `{}`", a.path))?
                     .unwrap_or([NO_INDEX; 4]),
             );
+        }
+        let dead: Vec<String> = self
+            .texels
+            .iter()
+            .filter(|(_, r)| !r.live)
+            .map(|(n, _)| n.clone())
+            .collect();
+        if !dead.is_empty() {
+            unsafe { gpu.device.device_wait_idle() }?;
+            for name in dead {
+                if let Some(r) = self.texels.remove(&name) {
+                    r.destroy(gpu, bindless);
+                }
+            }
         }
         // The host's resources: kept by name and description.
         for r in self.host.values_mut() {
@@ -651,6 +757,9 @@ impl ModuleScene {
                 b.destroy(gpu);
             }
         }
+        for (_, mut r) in std::mem::take(&mut self.texels) {
+            r.image.destroy(gpu);
+        }
         self.declared = None;
     }
 
@@ -658,6 +767,9 @@ impl ModuleScene {
     pub fn destroy(&mut self, gpu: &GpuDevice, bindless: &mut Bindless) {
         self.destroy_pipelines(gpu);
         for (_, mut r) in std::mem::take(&mut self.host) {
+            r.destroy(gpu, bindless);
+        }
+        for (_, r) in std::mem::take(&mut self.texels) {
             r.destroy(gpu, bindless);
         }
         if let Some(d) = self.declared.take() {

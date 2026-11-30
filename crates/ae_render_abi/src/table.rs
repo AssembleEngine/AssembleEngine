@@ -13,7 +13,7 @@
 //! |---|---|---|
 //! | pipeline | [`PIPELINE_WORDS`] | kind, name, two shaders, raster state, depth, up to four colour attachments, flags |
 //! | sampler | [`SAMPLER_WORDS`] | filters, address modes, comparison, anisotropy, LOD range, border |
-//! | asset | [`ASSET_WORDS`] | kind, path, flags |
+//! | asset | [`ASSET_WORDS`] | kind, path, flags, data |
 //! | clear | [`CLEAR_WORDS`] | pass, resource, four values |
 //!
 //! After every bake the host writes the global bindless indices into the
@@ -30,7 +30,7 @@ pub const MAX_SPEC: usize = 8;
 pub const MAX_VERTEX_BINDINGS: usize = 2;
 pub const MAX_VERTEX_ATTRIBUTES: usize = 4;
 pub const SAMPLER_WORDS: usize = 12;
-pub const ASSET_WORDS: usize = 4;
+pub const ASSET_WORDS: usize = 6;
 pub const CLEAR_WORDS: usize = 6;
 pub const MAX_PIPELINES: usize = 1024;
 pub const MAX_SAMPLERS: usize = 32;
@@ -268,6 +268,48 @@ pub enum AssetKind {
     /// A texture array, one layer per file of a directory, sorted by name:
     /// `[sampled array, width, height, layers]`.
     TextureArray = 1,
+    /// A 2D texture the module made: `data` is [`TexelsHeader`]'s four
+    /// words, then mip 0's texels, tightly packed; the engine makes the
+    /// mips with its mip generator. `path` names it (a label). Indices:
+    /// `[sampled, width, height, mips]`.
+    Texels = 2,
+}
+
+/// The header of a [`AssetKind::Texels`] asset's data: a Vulkan format,
+/// the size, and the mip filter (`0` average; the engine's `MipFilter`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexelsHeader {
+    pub format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub filter: u32,
+}
+
+impl TexelsHeader {
+    pub const BYTES: usize = 16;
+
+    pub fn bytes(&self) -> [u8; Self::BYTES] {
+        let mut out = [0; Self::BYTES];
+        for (k, w) in [self.format, self.width, self.height, self.filter]
+            .into_iter()
+            .enumerate()
+        {
+            out[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+
+    /// The header and the texels of a [`AssetKind::Texels`] asset's data.
+    pub fn split(data: &[u8]) -> Option<(Self, &[u8])> {
+        let w = |k: usize| Some(u32::from_le_bytes(data.get(4 * k..4 * k + 4)?.try_into().ok()?));
+        let header = Self {
+            format: w(0)?,
+            width: w(1)?,
+            height: w(2)?,
+            filter: w(3)?,
+        };
+        Some((header, &data[Self::BYTES..]))
+    }
 }
 
 impl AssetKind {
@@ -275,6 +317,7 @@ impl AssetKind {
         match value {
             0 => Some(Self::Texture),
             1 => Some(Self::TextureArray),
+            2 => Some(Self::Texels),
             _ => None,
         }
     }
@@ -292,6 +335,8 @@ pub struct Asset<'a> {
     /// package file system.
     pub path: &'a str,
     pub flags: u32,
+    /// [`AssetKind::Texels`]' header and texels; empty for content.
+    pub data: &'a [u8],
 }
 
 /// A clear value for one attachment of one pass: four floats for a colour
@@ -431,7 +476,8 @@ impl TableBuilder {
 
     pub fn asset(&mut self, a: &Asset<'_>) -> u32 {
         let (po, pl) = self.put(a.path.as_bytes());
-        self.assets.push([a.kind as u32, po, pl, a.flags]);
+        let (d_o, dl) = self.put(a.data);
+        self.assets.push([a.kind as u32, po, pl, a.flags, d_o, dl]);
         self.assets.len() as u32 - 1
     }
 
@@ -625,6 +671,7 @@ impl<'a> Table<'a> {
                 kind: AssetKind::from_wire(w(0)?).ok_or_else(|| format!("asset {i}: unknown kind"))?,
                 path: text(w(1)?, w(2)?, &format!("asset {i}: path"))?,
                 flags: w(3)?,
+                data: slice(w(4)?, w(5)?, &format!("asset {i}: data"))?,
             });
         }
         let mut clears = Vec::with_capacity(nc);
@@ -723,6 +770,24 @@ mod tests {
             kind: AssetKind::TextureArray,
             path: "textures/scars",
             flags: ASSET_OPTIONAL,
+            data: &[],
+        });
+        t.asset(&Asset {
+            kind: AssetKind::Texels,
+            path: "puff",
+            flags: 0,
+            data: &[
+                TexelsHeader {
+                    format: 9,
+                    width: 2,
+                    height: 1,
+                    filter: 0,
+                }
+                .bytes()
+                .as_slice(),
+                &[7, 9],
+            ]
+            .concat(),
         });
         t.clear(&Clear {
             pass: 3,
@@ -760,6 +825,11 @@ mod tests {
         assert_eq!(*polygon, vk::POLYGON_LINE);
         assert_eq!(t.samplers[0].compare, Some(vk::COMPARE_GREATER));
         assert_eq!(t.assets[0].path, "textures/scars");
+        let (header, texels) = TexelsHeader::split(t.assets[1].data).unwrap();
+        assert_eq!(
+            (t.assets[1].kind, header.width, header.format, texels),
+            (AssetKind::Texels, 2, 9, &[7u8, 9][..])
+        );
         assert_eq!(t.clears[0].value, [0.5, 0.0, 0.0, 1.0]);
         for n in 0..bytes.len() {
             assert!(Table::decode(&bytes[..n]).is_err(), "truncated to {n}");

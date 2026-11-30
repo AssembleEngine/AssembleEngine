@@ -246,7 +246,8 @@ struct Options {
     scars: Option<String>,
     /// Particles at full resolution (`--particles-full`), not half.
     particles_full: bool,
-    /// `--particle-blend sorted|moments|slices|froxels|packets` (comparison; sorted by default).
+    /// `--particle-blend sorted|moments|slices|froxels|packets|reference|volume` (comparison; sorted
+    /// by default).
     particle_blend: ae_render::particles::ParticleBlend,
     /// `--explode`: explosions around the camera target before a capture.
     explode: u32,
@@ -369,7 +370,7 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -556,7 +557,11 @@ fn parse() -> Result<Options> {
                     "slices" => ae_render::particles::ParticleBlend::Slices,
                     "froxels" => ae_render::particles::ParticleBlend::Froxels,
                     "packets" => ae_render::particles::ParticleBlend::Packets,
-                    other => anyhow::bail!("--particle-blend {other}: sorted, moments, slices, froxels or packets"),
+                    "reference" => ae_render::particles::ParticleBlend::Reference,
+                    "volume" => ae_render::particles::ParticleBlend::Volume,
+                    other => anyhow::bail!(
+                        "--particle-blend {other}: sorted, moments, slices, froxels, packets, reference or volume"
+                    ),
                 }
             }
             "--explode" => o.explode = value("--explode", &mut args)?.parse().context("--explode N")?,
@@ -1382,6 +1387,9 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
         inputs = inputs.with_units(units_setup(&s, feed.clone())?);
         live = Some((sim, feed));
     }
+    if o.particles {
+        inputs = inputs.with_particles();
+    }
     let t = o.tone;
     inputs.options = format!(
         "tone.ev100={}\ntone.sun={}\ntone.bloom={}\ntone.auto={}\n",
@@ -1389,6 +1397,23 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
         t.sun_illuminance,
         t.bloom,
         u8::from(t.auto)
+    );
+    // The module's own bursts and test lights (the engine gathers none).
+    use ae_render::particles::ParticleBlend as B;
+    let blend = match o.particle_blend {
+        B::Sorted => "sorted",
+        B::Moments => "moments",
+        B::Reference => "reference",
+        B::Volume => "volume",
+        B::Slices => "slices",
+        B::Froxels => "froxels",
+        B::Packets => "packets",
+    };
+    inputs.options += &format!(
+        "particles.blend={blend}\nparticles.full={}\nparticles.explode={}\nlights.scatter={}\n",
+        u8::from(o.particles_full),
+        o.explode,
+        o.lights
     );
     let spec = OutputSpec {
         encoding: ae_render::encode::OutputEncoding::Sdr,

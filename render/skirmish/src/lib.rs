@@ -5,17 +5,21 @@
 //!
 //! One file per feature, each declaring its resources and passes over the
 //! graph and recording them in its callbacks. The frame, in order: the
-//! lights' clusters, the terrain's LOD, the terrain, then exposure, bloom
-//! and the tonemap into the display.
+//! waves, the terrain's LOD, the units' poses, the lights' clusters, the
+//! shadows, the terrain, the reflection, the units, the particles' sim,
+//! the water's refraction and surface, the particles, the water's volume,
+//! then exposure, bloom and the tonemap into the display.
 
 #![allow(dead_code)] // the port is in progress: removed when every feature is wired
 
 mod colorspace;
+mod effects;
 mod frame;
 mod leb;
 mod lighting;
 mod lights;
 mod params;
+mod particles;
 mod post;
 mod program;
 mod reflect;
@@ -45,6 +49,7 @@ struct Scene {
     waves: Option<waves::Waves>,
     water: Option<water::Water>,
     reflection: Option<reflect::Reflection>,
+    particles: Option<particles::Particles>,
     post: post::Post,
 }
 
@@ -55,6 +60,10 @@ fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
 
 fn units_of(s: &mut Scene) -> &mut units::Units {
     s.units.as_mut().expect("units")
+}
+
+fn particles_of(s: &mut Scene) -> &particles::Particles {
+    s.particles.as_ref().expect("particles")
 }
 
 impl SceneModule for Scene {
@@ -84,7 +93,7 @@ impl SceneModule for Scene {
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
         let received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let samplers = terrain::Samplers::declare(g);
-        let lights = lights::Lights::declare(g, Vec::new());
+        let lights = lights::Lights::declare(g, env, ground.heights, samplers);
         let refract = c.water && (c.tiers.refract || c.tiers.volume);
         let reflect_tier = c.water && c.tiers.reflect;
         let refraction = refract.then(|| water::Refraction::declare(g, w, h));
@@ -149,6 +158,10 @@ impl SceneModule for Scene {
             let units = s.units.as_ref();
             s.lights.record(r, |r| units.is_some_and(|u| u.record_lights(r)));
         }));
+        let split = refract && wave_images.is_some();
+        let particles = c
+            .particles
+            .then(|| particles::Particles::declare(g, &c, env, ground, samplers, lights.buffers, targets, split));
         // The units' shadows, before anything samples the pool.
         let shadows = match (&units, maps) {
             (Some(u), Some(maps)) => Some(shadows::Shadows::declare(g, u, maps, |s: &mut Scene| {
@@ -156,6 +169,10 @@ impl SceneModule for Scene {
             })),
             _ => None,
         };
+        // The particles' coloured shadows, with the units'.
+        if let (Some(p), Some(maps)) = (&particles, maps) {
+            p.declare_shadows(g, maps.color, particles_of);
+        }
         terrain.declare_draw(g, targets, lights.buffers, clear, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
@@ -176,8 +193,17 @@ impl SceneModule for Scene {
         if let Some(u) = &units {
             u.declare_draw(g, targets, units_of);
         }
+        // With refraction the particles' sim runs before the view under the
+        // water, which draws the split's particles below the surface.
+        let split_waves = wave_images.map(|w| w.waves).filter(|_| split);
+        if let (Some(p), Some(_)) = (&particles, refraction) {
+            p.declare_sim(g, split_waves, particles_of);
+        }
         if let Some(rf) = refraction {
             water::Water::declare_underwater(g, &terrain, targets, rf, received, clear, wave_images, water_of);
+            if let (Some(p), Some(waves)) = (&particles, split_waves) {
+                p.declare_underwater(g, rf.color, waves, particles_of);
+            }
         }
         let mut water = c.water.then(|| {
             water::Water::declare(
@@ -195,6 +221,14 @@ impl SceneModule for Scene {
         });
         if let (Some(u), true) = (&units, refract) {
             u.declare_overlay(g, targets, units_of);
+        }
+        // The particles over everything else, sampling the depth the scene
+        // left.
+        if let Some(p) = &particles {
+            if refraction.is_none() {
+                p.declare_sim(g, None, particles_of);
+            }
+            p.declare_draw(g, particles_of);
         }
         let post_scene = match (water.as_mut(), c.tiers.volume) {
             (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of).unwrap_or(scene),
@@ -216,6 +250,7 @@ impl SceneModule for Scene {
             waves,
             water,
             reflection,
+            particles,
             post,
         })
     }
@@ -223,8 +258,11 @@ impl SceneModule for Scene {
     fn update(&mut self, f: &FrameData, ix: &Indices<'_>, up: &mut Uploads) {
         let c = &self.config;
         let casting = self.shadows.is_some() && f.flags & debug::SHADOWS != 0;
+        // The cascades carry the particles' coloured shadows when those
+        // are drawn.
+        let tinted = self.particles.is_some();
         let unit_shadow = if casting {
-            shadows::frame_cascades(f, false).uniforms()
+            shadows::frame_cascades(f, tinted).uniforms()
         } else {
             frame::CascadeUniforms::default()
         };
@@ -271,6 +309,13 @@ impl SceneModule for Scene {
                 .waves
                 .as_ref()
                 .map(|wv| wv.surface_push(self.terrain.push_block(), ix));
+        }
+        self.lights.dynamic.clear();
+        if let Some(p) = self.particles.as_mut() {
+            p.ride = ride;
+            p.water_drawn = water_drawn;
+            let tint = (casting && tinted).then_some(unit_shadow);
+            p.update(c, f, ix, tint, &mut self.lights.dynamic, up);
         }
         self.lights.update(c, f, ix, up);
         let vision = c.vision.filter(|_| f.flags & debug::VISION != 0);

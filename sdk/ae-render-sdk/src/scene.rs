@@ -364,6 +364,25 @@ impl<M> Graph<M> {
         AssetId(self.table.asset(a))
     }
 
+    /// A 2D texture the module made (`texels`: mip 0, tightly packed), its
+    /// mips made by the engine with `filter` (`0`: the 2x2 average). Its
+    /// indices are `[sampled, width, height, mips]`.
+    pub fn texels(&mut self, name: &str, format: u32, width: u32, height: u32, filter: u32, texels: &[u8]) -> AssetId {
+        let header = abi::table::TexelsHeader {
+            format,
+            width,
+            height,
+            filter,
+        };
+        let data = [header.bytes().as_slice(), texels].concat();
+        self.asset(&Asset {
+            kind: AssetKind::Texels,
+            path: name,
+            flags: 0,
+            data: &data,
+        })
+    }
+
     /// Add a pass; returns its index in the graph.
     pub fn add_pass(&mut self, pass: Pass<M>) -> u32 {
         let index = self.passes.len() as u32;
