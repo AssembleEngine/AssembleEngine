@@ -71,7 +71,7 @@ fn particles_of(s: &mut Scene) -> &particles::Particles {
 }
 
 impl SceneModule for Scene {
-    fn declare(env: &Env, g: &mut Graph<Self>, _previous: Option<Self>) -> Option<Self> {
+    fn declare(env: &Env, g: &mut Graph<Self>, previous: Option<Self>) -> Option<Self> {
         let c = Config::new(env);
         let (w, h) = (env.width, env.height);
         let depth = g.image(
@@ -249,7 +249,7 @@ impl SceneModule for Scene {
             vision: c.vision.map(|_| received.vision),
         };
         let post = post::Post::declare(g, &c, post_inputs, display, |s: &mut Scene| &mut s.post);
-        Some(Scene {
+        let mut scene = Scene {
             config: c,
             units,
             shadows,
@@ -262,7 +262,20 @@ impl SceneModule for Scene {
             decals,
             explode: env.setting_or("particles.explode", 0),
             post,
-        })
+        };
+        // A redeclare (a resize, a new display, new settings) keeps what
+        // the CPU side holds; the GPU state is kept by the host.
+        if let Some(old) = previous {
+            scene.explode = old.explode;
+            scene.lights.carry(old.lights);
+            if let (Some(new), Some(old)) = (scene.particles.as_mut(), old.particles) {
+                new.carry(old);
+            }
+            if let (Some(new), Some(old)) = (scene.decals.as_mut(), old.decals) {
+                new.carry(old);
+            }
+        }
+        Some(scene)
     }
 
     fn update(&mut self, f: &FrameData, ix: &Indices<'_>, up: &mut Uploads) {

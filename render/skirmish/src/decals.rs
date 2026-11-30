@@ -488,6 +488,16 @@ impl Decals {
         })
     }
 
+    /// Keep the previous declaration's live and pending decals (master
+    /// kept its set across the renderer's re-creation); the list is
+    /// written again.
+    pub fn carry(&mut self, old: Decals) {
+        if old.set.capacity == self.set.capacity {
+            self.set = old.set;
+        }
+        self.pending = old.pending;
+    }
+
     /// A scar under an explosion of `scale` at `pos` (master's
     /// `explode_at_depth` on land): a scars' layer by the seed, or the
     /// generated scorch mark.

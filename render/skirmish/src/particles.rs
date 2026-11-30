@@ -665,6 +665,23 @@ impl Particles {
         }
     }
 
+    /// Keep the CPU side of the previous declaration's particles (a
+    /// redeclare keeps the pool on the GPU, by name and size): the queue,
+    /// the clocks, the ring's head, the bursts' lights. A pool of another
+    /// size is made anew, and starts over.
+    pub fn carry(&mut self, old: Particles) {
+        if old.capacity != self.capacity {
+            return;
+        }
+        self.pending = old.pending;
+        self.head = old.head;
+        self.last_time = old.last_time;
+        self.sim_time = old.sim_time;
+        self.alive_until = old.alive_until;
+        self.burst_lights = old.burst_lights;
+        self.frames = old.frames;
+    }
+
     /// Queue bursts for the next frame.
     pub fn emit(&mut self, bursts: &[Burst]) {
         self.pending.extend_from_slice(bursts);

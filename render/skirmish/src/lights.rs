@@ -238,6 +238,13 @@ pub struct Lights {
 }
 
 impl Lights {
+    /// Keep the previous declaration's scatter (placed on its first frame).
+    pub fn carry(&mut self, old: Lights) {
+        if old.scatter == self.scatter {
+            self.fixed = old.fixed;
+        }
+    }
+
     /// The lights' buffers and pipelines; the pass is [`Self::pass`].
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
