@@ -315,3 +315,13 @@ Units, vision and shadows (done, `061a742`, `62ed6c4`):
   (`--camera 3072,3072,60,0.6,0.6`) with and without shadows matches except about 12,800
   pixels one level apart on the moving commander's dart (its interpolation weight follows the
   wall clock in both paths).
+
+Water (in progress): the plain tier (`water.rs`, `6d3ffdf`) and the reflection tier
+(`reflect.rs`) match master's path outside the HUD with and without units. Still to port:
+refraction (the terrain's `terrain_refract_owner.frag` draw, `water underwater` with the
+caustic web and the seabed layers, `water_refract`/`water_full` surfaces, the units' `SUB`
+variants and water overlay, the underwater frame block from `water/underwater.rs` and
+`WaterParams`), the volume (`water_volume.frag`), and the waves (`water/waves.rs`,
+`mesh.rs`, `detail.rs`, `shore.rs`: emit, splat, churn, blur, the conforming mesh LOD, the
+shore bake; units and particles riding them). The seabed layers and the caustic web are
+CPU-made textures: engine inputs (`engine.water.seabed`, `engine.water.caustics`).
