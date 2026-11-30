@@ -3201,6 +3201,8 @@ that in.
     in the tests and on three vendored Khronos samples (SimpleSkin CC0, BoxAnimated CC-BY, Fox
     CC0/CC-BY; `assets/models/khronos`). Sizes and load times measured (Fox: 295 KB, 0.08 ms to
     load).
+    Since 2026-11-30 the converter runs meshoptimizer's vertex cache and fetch order on every
+    primitive (RG8's first part; `docs/models.md` § The converter).
   - Step 2, drawing at the rest pose — done (2026-11-16). Format version 2 (rigid and skinned
     layouts per primitive, primitives merged by material and layout). `ae_render::models`: one
     geometry buffer, a material table, a partially bound texture array, per-(class, primitive)
@@ -7772,6 +7774,21 @@ semaphore rules.
 **Why.** The slides' "we're vertex bound" checklist is directly applicable: cache-efficient
 geometry, packed vertices, suballocated buffers, LODs and occlusion culling are cheaper than adding
 another geometry pass. We already have GPU culling; this item fixes the geometry itself.
+
+**Progress.**
+
+- Vertex cache and fetch order — done (2026-11-30). `ae_gltf/src/optimize.rs` runs
+  `meshopt_optimizeVertexCache` and then `meshopt_optimizeVertexFetch` on each primitive in the
+  offline converter. The library is the `meshopt` crate, which builds meshoptimizer 1.3 (C++) and
+  is a dependency of `ae_gltf` only. It was chosen over the pure-Rust ports so the later steps use
+  the upstream library. Static analysis on smooth-shaded test models (not in the content): ACMR on
+  a 16-entry FIFO drops from 0.82–2.08 to 0.66–0.97, overfetch from up to 2.01 to at most 1.08;
+  table in `docs/models.md` § Measured. The Fox is flat-shaded and unindexed (no corner shared),
+  so its converted model is byte-identical. Frame time not measured.
+- Not built yet: overdraw order, attribute packing, LODs (the rest of the plan below). Open
+  questions: whether blended primitives should keep their source triangle order (today they are
+  reordered like the rest); whether the Fox should share corners, with flat normals derived in the
+  shader, so the cache step can help it.
 
 **Plan.**
 

@@ -15,8 +15,9 @@ ae-tool model info FILE.aemodel                    # parts, textures, clips, loa
 
 - `crates/ae_model`: the format (read, write, validate), KTX2 textures (`ktx`), poses and clips
   (`pose`). Light dependencies only (serde_json, glam, `ktx2`, pure-Rust zstd decoding).
-- `crates/ae_gltf`: the converter, used by `ae-tool`. It pulls the image decoders, MikkTSpace and the
-  Basis Universal transcoder (C++), so the client and renderer never build them.
+- `crates/ae_gltf`: the converter, used by `ae-tool`. It pulls the image decoders, MikkTSpace, the
+  Basis Universal transcoder (C++) and meshoptimizer (C++, the `meshopt` crate), so the client and
+  renderer never build them.
 
 ## The format
 
@@ -299,6 +300,13 @@ Read: the default scene (or the first one; with no scene, every root node). It r
 - No tangents and a normal map: MikkTSpace tangents on the normal map's UV set (unwelded, then
   welded back).
 - A skinned mesh ignores its node's transform (as glTF prescribes).
+- Every primitive goes through meshoptimizer (`ae_gltf/src/optimize.rs`, after the vertices and
+  triangles are built): `meshopt_optimizeVertexCache` reorders the triangles for the
+  post-transform cache, then `meshopt_optimizeVertexFetch` renumbers the vertices in first-use
+  order and drops the unreferenced ones. Triangles keep their winding. This applies to blended
+  materials too, so triangle order inside a blended primitive is meshoptimizer's, not the
+  source's. A flat-shaded mesh (no normals) has no shared corners, so nothing changes for it: the
+  converted Fox is byte-identical.
 
 Decisions taken with the user (docs/PLAN.md, M11):
 
@@ -341,9 +349,31 @@ textures not decoded):
 The files are larger than the glTF where textures dominate: lossless RGBA8 with mips against PNG or
 JPEG (the Fox's JPEG most of all). Converting is mostly zstd at level 19.
 
+meshoptimizer's static analysis of the converted models, without and with the cache and fetch
+step (2026-11-30; `meshopt_analyzeVertexCache` and `meshopt_analyzeVertexFetch` over each
+primitive, weighted by triangles and vertices; the 80-byte vertex). ACMR is vertices transformed per
+triangle (lower is better). The cache models are a 16-entry FIFO, as on AMD, and 32/32/32, close to
+NVIDIA. Overfetch is the vertex bytes fetched relative to the minimum. These are not timings, and
+none of these models is in the content: they are smooth-shaded models found on the development
+machine (MaterialX geometry, Sascha Willems' Vulkan samples).
+
+| Model | Triangles | ACMR, FIFO 16 | ACMR, 32/32/32 | Overfetch |
+|---|---|---|---|---|
+| teapot | 9,128 | 2.08 → 0.69 | 1.76 → 0.84 | 2.01 → 1.01 |
+| deer | 3,588 | 1.94 → 0.77 | 1.98 → 0.89 | 1.00 → 1.00 |
+| venus | 31,398 | 1.82 → 0.97 | 1.88 → 1.07 | 1.67 → 1.01 |
+| boombox | 6,036 | 0.90 → 0.72 | 0.98 → 0.85 | 1.00 → 1.00 |
+| shaderball | 88,264 | 0.89 → 0.68 | 0.94 → 0.83 | 1.06 → 1.08 |
+| chess_set | 1,500,224 | 0.82 → 0.66 | 0.85 → 0.83 | 1.07 → 1.03 |
+| oaktree | 5,302 | 1.09 → 1.10 | 1.23 → 1.19 | 1.00 → 1.00 |
+
+The Fox stays at ACMR 3.0 (its 576 triangles share no corners). Frame time has not been measured.
+
 Tests: `cargo test -p ae_model -p ae_gltf`. They cover:
 
 - glTFs built in the tests: axes, pieces, influences, extensions, textures and transforms,
   tangents, sparse accessors, strips, clips, and a Basis UASTC KTX2 made by the encoder and
   transcoded;
+- the meshoptimizer step on a shuffled grid: the same triangles and windings, every vertex used
+  in first-use order, the unused vertex dropped, a lower ACMR, the same output on a second run;
 - the vendored Khronos samples (`assets/models/khronos`, with their licences).
