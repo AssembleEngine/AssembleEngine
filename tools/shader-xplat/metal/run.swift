@@ -185,6 +185,46 @@ func makeResources() -> Resources {
         inputs: inputs, out: shared(64 * 12 * 4), counter: shared(4), ubos: ubos)
 }
 
+/// `run diag2`: the probe's own textures and samplers, bound directly: each
+/// texel read, and a sample with each sampler.
+func diag2() {
+    let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void diag2(texture2d<float> t [[texture(0)]], sampler s0 [[sampler(0)]], sampler s1 [[sampler(1)]],
+                      device float* out [[buffer(0)]], uint i [[thread_index_in_threadgroup]]) {
+        if (i == 0) {
+            out[0] = t.read(uint2(0, 0)).x;
+            out[1] = t.read(uint2(1, 0)).x;
+            out[2] = t.read(uint2(0, 1)).x;
+            out[3] = t.read(uint2(1, 1)).x;
+            out[4] = t.sample(s0, float2(0.5), level(0.0)).x;
+            out[5] = t.sample(s1, float2(0.5), level(0.0)).x;
+        }
+    }
+    """
+    let library = try! device.makeLibrary(source: source, options: nil)
+    let pipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: "diag2")!)
+    let r = makeResources()
+    for (k, t) in r.images.enumerated() {
+        let out = shared(32)
+        let cmd = queue.makeCommandBuffer()!
+        let enc = cmd.makeComputeCommandEncoder()!
+        enc.setComputePipelineState(pipeline)
+        enc.setTexture(t, index: 0)
+        enc.setSamplerState(r.samplers[0], index: 0)
+        enc.setSamplerState(r.samplers[1], index: 1)
+        enc.setBuffer(out, offset: 0, index: 0)
+        enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        let v = out.contents().bindMemory(to: Float.self, capacity: 6)
+        print("diag2 images[\(k)]: texels \(v[0]) \(v[1]) \(v[2]) \(v[3]), nearest \(v[4]), linear \(v[5])")
+    }
+}
+
 /// The push block: a = images, images_uint, samplers, shadow; b = depths,
 /// storage, inputs, ubos; c = out, counter.
 let push: [UInt32] = [T, U, S, C, D, I, IN, B, OUT, COUNTER, 0, 0].map { UInt32($0) }
@@ -297,6 +337,11 @@ func check(_ words: [UInt32], _ counter: UInt32, _ images: [UInt32]) -> (UInt32,
     for (k, v) in images.enumerated() where v != 16 { wrong.append("storage image \(k): \(v), expected 16") }
     if wrong.isEmpty { return (s, nil) }
     return (s, "\(wrong.count) wrong value(s): " + wrong.prefix(8).joined(separator: "; "))
+}
+
+if args.first == "diag2" {
+    diag2()
+    exit(0)
 }
 
 var failed: Int32 = 0
