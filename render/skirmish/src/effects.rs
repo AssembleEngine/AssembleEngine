@@ -1,5 +1,5 @@
-//! The particles' effect catalogue (master's `assets/effects.json`, version
-//! 1, as Rust data): what each effect's particles look like and do, and the
+//! The particles' effect catalogue (the engine's former
+//! `assets/effects.json`, version 1, now the module's own data): what each effect's particles look like and do, and the
 //! light a burst of it gives. [`EFFECTS`] is indexed by the [`effect`] ids.
 //! Colours are in their `gamut`; the frame converts them to the working
 //! space.

@@ -7188,7 +7188,7 @@ fn hdr_emitters_reach_above_paper_white_and_stop_at_peak() {
 
 /// M13 stage 4: a colour authored in P3 and uploaded into the default
 /// BT.709 working space keeps its wide gamut through `post.encode`. The
-/// fire's death tint (`assets/effects.json`, tagged `p3`) has a negative
+/// fire's death tint (the module's effect catalogue, tagged `p3`) has a negative
 /// blue channel in BT.709; the display intermediate keeps the colour in the
 /// working space, and only `post.encode` maps it to P3, where it decodes
 /// back as the authored colour instead of being clipped to BT.709.
