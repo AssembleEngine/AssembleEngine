@@ -135,6 +135,27 @@ pub fn scatter(n: u32, centre: Vec2, radius: f32, lift: f32, seed: u32, ground: 
         .collect()
 }
 
+/// Fixed point lights from the settings: `lights.points=x,y,z,r,g,b,
+/// intensity,range,radius;...` (BT.709 colours, candela, metres).
+fn points(env: &Env) -> Vec<Light> {
+    env.setting("lights.points")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|l| {
+            let v: Vec<f32> = l.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 9).then(|| {
+                Light::point(
+                    Vec3::new(v[0], v[1], v[2]),
+                    Vec3::new(v[3], v[4], v[5]),
+                    v[6],
+                    v[7],
+                    v[8],
+                )
+            })
+        })
+        .collect()
+}
+
 /// The view depths the map can occupy (master's `lights::depth_range`).
 pub fn depth_range(view_proj: Mat4, cam_pos: Vec3, forward: Vec3, near: f32, y_lo: f32, y_hi: f32) -> (f32, f32) {
     let inv = view_proj.inverse();
@@ -223,6 +244,7 @@ pub struct Lights {
     /// The scatter's size (placed on the first frame), the scatter, and the
     /// bytes staged this frame.
     scatter: u32,
+    scattered: Option<Vec<Light>>,
     fixed: Vec<Light>,
     staged: u64,
     on: bool,
@@ -241,7 +263,7 @@ impl Lights {
     /// Keep the previous declaration's scatter (placed on its first frame).
     pub fn carry(&mut self, old: Lights) {
         if old.scatter == self.scatter {
-            self.fixed = old.fixed;
+            self.scattered = old.scattered;
         }
     }
 
@@ -308,7 +330,8 @@ impl Lights {
             heights,
             samplers,
             scatter: env.setting_or("lights.scatter", 0),
-            fixed: Vec::new(),
+            scattered: None,
+            fixed: points(env),
             staged: HEADER_BYTES,
             on: false,
             dynamic: Vec::new(),
@@ -357,12 +380,14 @@ impl Lights {
         let cutoff = crate::lighting::cull_cutoff(crate::lighting::exposure(ev100));
         // The scatter, around the first frame's focus (master placed it
         // around the camera's target before the first frame).
-        if self.scatter > 0 && self.fixed.is_empty() {
+        if self.scatter > 0 && self.scattered.is_none() {
             let centre = Vec2::new(f.focus[0], f.focus[2]);
-            self.fixed = scatter(self.scatter, centre, 400.0, 4.0, 7, &|_| 0.0)
-                .into_iter()
-                .map(|l| l.on_ground(false))
-                .collect();
+            self.scattered = Some(
+                scatter(self.scatter, centre, 400.0, 4.0, 7, &|_| 0.0)
+                    .into_iter()
+                    .map(|l| l.on_ground(false))
+                    .collect(),
+            );
         }
         let planes = frustum_planes(view_proj);
         // A ground light's y is its lift until the GPU adds the height: its
@@ -375,6 +400,7 @@ impl Lights {
         let list: Vec<Light> = self
             .fixed
             .iter()
+            .chain(self.scattered.iter().flatten())
             .map(|l| Light {
                 color: c.working.from_709(l.color),
                 ..*l
