@@ -19,5 +19,6 @@ ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
 opt-level = 3
 panic = "abort"
 codegen-units = 1
+lto = true
 
 [workspace]

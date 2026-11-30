@@ -65,6 +65,10 @@ pub fn engine() -> Engine {
 
 pub const MODULE_TARGET: &str = "wasm32-unknown-unknown";
 
+/// The flags every render module is built with (`CARGO_ENCODED_RUSTFLAGS`;
+/// the caller's own flags are not passed on): 128-bit WASM SIMD.
+pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128";
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -87,6 +91,10 @@ pub fn build(name: &str) -> Result<Vec<u8>> {
 
 /// `cargo build --release` the render module crate in `dir` (crate
 /// `crate_name`) for [`MODULE_TARGET`] and return its bytes.
+///
+/// Render modules are built with WASM SIMD ([`MODULE_RUSTFLAGS`]): their
+/// floats need not be exact (only the sim's must be), so they take every
+/// optimisation the target offers.
 pub fn build_crate(dir: &Path, crate_name: &str) -> Result<Vec<u8>> {
     let name = crate_name;
     let manifest = dir.join("Cargo.toml");
@@ -109,7 +117,7 @@ pub fn build_crate(dir: &Path, crate_name: &str) -> Result<Vec<u8>> {
         .arg("--target-dir")
         .arg(&target_dir)
         .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_ENCODED_RUSTFLAGS", MODULE_RUSTFLAGS)
         .output()
         .map_err(anyhow::Error::from)
         .context("run cargo for the render module")?;
