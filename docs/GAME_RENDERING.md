@@ -537,7 +537,8 @@ Guards that cover less than before:
   `units_visible`, `units_cascade*`, `water_triangles`, `lights`, the `anim_*` uploads):
   `bench-diff` against the committed baseline will report them missing.
 - Render modules build with WASM SIMD (`module::MODULE_RUSTFLAGS`, `-Ctarget-feature=+simd128`)
-  and Skirmish's links with LTO (`5a504ae`): a render module's floats need not be exact, only the
+  and Skirmish's links with LTO (`5a504ae`); the client's UI modules (`hud/build.rs`) take the
+  same flags and LTO: a render module's floats need not be exact, only the
   sim's must. On the bench the CPU frame moved within noise (the per-frame work was not
   vectorisable as written); the stores above are what cut it.
 - `render/skirmish` is not under the workspace's clippy gate (it builds for
