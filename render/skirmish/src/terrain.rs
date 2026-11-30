@@ -233,6 +233,7 @@ pub struct Terrain {
     update_lod: bool,
     wireframe: bool,
     water: bool,
+    seabed: Option<ImageId>,
     init: Option<(Cbt, Vec<[i32; 4]>, Vec<u16>)>,
     index_count: u32,
 }
@@ -256,6 +257,7 @@ impl Terrain {
         samplers: Samplers,
         clear: [f32; 4],
         extra_frame_bytes: usize,
+        seabed: Option<ImageId>,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) -> Self {
         let max_depth = max_depth(c.ground.root_cells);
@@ -355,7 +357,12 @@ impl Terrain {
                 },
             })
         };
-        let draw = raster(g, "terrain", spirv!("terrain.frag"), false);
+        // With refraction the terrain owns the sea floor's look (the seabed
+        // layers in image 12).
+        let draw = match seabed {
+            Some(_) => raster(g, "terrain refract", spirv!("terrain_refract_owner.frag"), false),
+            None => raster(g, "terrain", spirv!("terrain.frag"), false),
+        };
         let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true);
         let rw = Role::StorageBufferReadWrite(ShaderStage::Compute);
         let lod = Pass::compute("terrain lod")
@@ -382,6 +389,10 @@ impl Terrain {
             .color_clear(targets.scene, clear)
             .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0])
             .depth_clear(targets.depth, 0.0);
+        let pass = match seabed {
+            Some(image) => pass.sampled(image, ShaderStage::Fragment),
+            None => pass,
+        };
         let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
         g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
         Self {
@@ -408,6 +419,7 @@ impl Terrain {
             update_lod: true,
             wireframe: false,
             water: false,
+            seabed,
             index_count: idx.len() as u32,
             init: Some((cbt, vertices, idx)),
         }
@@ -591,7 +603,11 @@ impl Terrain {
 
     fn record_draw(&self, r: &mut Recorder<'_>) {
         r.bind(self.draw);
-        r.push(&self.push);
+        let mut push = self.push;
+        if let Some(seabed) = self.seabed {
+            push.image(12, r.sampled(seabed));
+        }
+        r.push(&push);
         r.vertex_buffer(0, self.vertices, 0);
         r.index_buffer(self.indices, 0, false);
         r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);

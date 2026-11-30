@@ -601,11 +601,11 @@ fn layer(
     }
 }
 
-pub(crate) const SEABED_SIZE: u32 = 128;
+pub const SEABED_SIZE: u32 = 128;
 
 /// Mipped albedo layers for refractive terrain. Sand carries both the
 /// ripple pattern and fine grain, with separate weed and pebble patches.
-pub(crate) fn seabed_layers() -> [Vec<u8>; 3] {
+pub fn seabed_layers() -> [Vec<u8>; 3] {
     [
         Recipe::Sand {
             light: [0.48, 0.43, 0.28],

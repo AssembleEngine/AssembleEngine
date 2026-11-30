@@ -1,0 +1,105 @@
+//! The water's look (master's `water::WaterParams`), from the settings
+//! (`water.*`), and the underwater block the refraction's passes read
+//! after the mirror in the terrain's frame block (`water/underwater.rs`).
+
+use ae_render_sdk::scene::Env;
+use glam::Mat4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterParams {
+    pub absorption: [f32; 3],
+    pub shallow: [f32; 3],
+    pub deep: [f32; 3],
+    pub wind: [f32; 2],
+    pub wind_speed: f32,
+    pub swell_amplitude: f32,
+    pub swell_length: f32,
+    pub foam: f32,
+    pub caustics: f32,
+    pub sub_tint: f32,
+    pub sub_keep: f32,
+    pub sub_tint_max: f32,
+    pub outline: bool,
+}
+
+impl Default for WaterParams {
+    fn default() -> Self {
+        Self {
+            absorption: [0.08; 3],
+            shallow: [3146.0, 7471.0, 8258.0],
+            deep: [786.0, 3146.0, 4719.0],
+            wind: [0.55f32.cos(), 0.55f32.sin()],
+            wind_speed: (9.81 * core::f32::consts::TAU / 48.0).sqrt(),
+            swell_amplitude: 0.05 * 48.0 / core::f32::consts::TAU,
+            swell_length: 48.0,
+            foam: 0.9,
+            caustics: 0.12,
+            sub_tint: 4.0,
+            sub_keep: 0.6,
+            sub_tint_max: 24.0,
+            outline: false,
+        }
+    }
+}
+
+fn floats<const N: usize>(env: &Env, key: &str) -> Option<[f32; N]> {
+    let v: Vec<f32> = env
+        .setting(key)?
+        .split(',')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    v.try_into().ok()
+}
+
+impl WaterParams {
+    pub fn new(env: &Env) -> Self {
+        let d = Self::default();
+        let [swell_amplitude, swell_length] = floats(env, "water.swell").unwrap_or([d.swell_amplitude, d.swell_length]);
+        let [sub_tint, sub_keep, sub_tint_max] =
+            floats(env, "water.sub").unwrap_or([d.sub_tint, d.sub_keep, d.sub_tint_max]);
+        Self {
+            absorption: floats(env, "water.absorption").unwrap_or(d.absorption),
+            shallow: floats(env, "water.shallow").unwrap_or(d.shallow),
+            deep: floats(env, "water.deep").unwrap_or(d.deep),
+            wind: floats(env, "water.wind").unwrap_or(d.wind),
+            wind_speed: env.setting_or("water.wind_speed", d.wind_speed),
+            swell_amplitude,
+            swell_length,
+            foam: env.setting_or("water.foam", d.foam),
+            caustics: env.setting_or("water.caustics", d.caustics),
+            sub_tint,
+            sub_keep,
+            sub_tint_max,
+            outline: env.setting_or("water.outline", 0u8) != 0,
+        }
+    }
+}
+
+const METRES: usize = 128;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UnderwaterFrame {
+    inverse_view_proj: [f32; 16],
+    shallow: [f32; 4],
+    deep: [f32; 4],
+    submerged: [f32; 4],
+    transmission: [[f32; 4]; METRES + 1],
+}
+
+impl UnderwaterFrame {
+    pub fn new(view_proj: Mat4, p: &WaterParams) -> Self {
+        Self {
+            inverse_view_proj: view_proj.inverse().to_cols_array(),
+            shallow: [p.shallow[0], p.shallow[1], p.shallow[2], p.caustics],
+            deep: [p.deep[0], p.deep[1], p.deep[2], 0.0],
+            submerged: [p.sub_tint, p.sub_keep, p.sub_tint_max, f32::from(p.outline)],
+            transmission: core::array::from_fn(|metres| {
+                let depth = metres as f32;
+                let [r, g, b] = p.absorption.map(|k| (-depth * k).exp());
+                let mean = p.absorption.iter().sum::<f32>() / 3.0;
+                [r, g, b, 1.0 - (-depth * mean * 0.3).exp()]
+            }),
+        }
+    }
+}

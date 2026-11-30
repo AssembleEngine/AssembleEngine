@@ -123,6 +123,8 @@ struct ModelInputs {
 
 pub struct Units {
     pub shape: Shape,
+    /// The water refracts: the SUB variants, and the overlay after it.
+    pub refract: bool,
     /// The water's reflection's lists, filled by the same cull.
     pub mirror: Option<crate::reflect::UnitMirror>,
     pub frame: BufferId,
@@ -159,6 +161,7 @@ impl Units {
         samplers: Samplers,
         lights: LightBuffers,
         reflect: bool,
+        refract: bool,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) -> Self {
         let shape = Shape::new(env);
@@ -263,13 +266,18 @@ impl Units {
         let cull = compute(
             g,
             "units cull",
-            if models.is_some() {
-                spirv!("units_models_cull.comp")
-            } else {
-                spirv!("units_cull.comp")
+            match (models.is_some(), refract) {
+                (true, true) => spirv!("units_models_cull_sub.comp"),
+                (true, false) => spirv!("units_models_cull.comp"),
+                (false, true) => spirv!("units_cull_sub.comp"),
+                (false, false) => spirv!("units_cull.comp"),
             },
         );
-        let darts = raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"));
+        let darts = if refract {
+            raster(g, "units darts", spirv!("units_sub.vert"), spirv!("units_sub.frag"))
+        } else {
+            raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"))
+        };
         let cs = ShaderStage::Compute;
         let mirror = reflect.then(|| {
             let indirect_bytes = shape.models.map_or(32, |m| m.template);
@@ -360,6 +368,7 @@ impl Units {
         );
         Self {
             shape,
+            refract,
             mirror,
             frame,
             table,
@@ -451,9 +460,31 @@ impl Units {
         targets: Targets,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) {
+        self.declare_units_pass(g, "units", targets, false, get);
+    }
+
+    /// The water overlay: the blips and ghosts the SUB cull split off,
+    /// drawn over the water (master's `units water overlay`).
+    pub fn declare_overlay<M: 'static>(
+        &self,
+        g: &mut Graph<M>,
+        targets: Targets,
+        get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
+    ) {
+        self.declare_units_pass(g, "units water overlay", targets, true, get);
+    }
+
+    fn declare_units_pass<M: 'static>(
+        &self,
+        g: &mut Graph<M>,
+        name: &str,
+        targets: Targets,
+        overlay: bool,
+        get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
+    ) {
         let vs = ShaderStage::Vertex;
         let gs = ShaderStage::Graphics;
-        let mut pass = Pass::raster("units")
+        let mut pass = Pass::raster(name)
             .read(self.instances, vs)
             .read(self.visible, vs)
             .indirect(self.indirect)
@@ -467,7 +498,7 @@ impl Units {
         let pass = self.ground.sampled_heights(pass, gs);
         let pass = self.received.sampled_shadows(pass);
         let pass = self.lights.reads(pass, ShaderStage::Fragment);
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r, overlay)));
     }
 
     pub fn update(
@@ -677,10 +708,18 @@ impl Units {
         }
     }
 
-    fn record_draw(&self, r: &mut Recorder<'_>) {
+    fn record_draw(&self, r: &mut Recorder<'_>, overlay: bool) {
+        // The overlay's commands follow the camera's and the cascades'.
+        let base = if overlay {
+            DART_COMMAND_BYTES + COMMAND_BYTES * self.shape.models.map_or(0, |m| m.commands as u64) * 4
+        } else {
+            0
+        };
+        let mut push = self.push;
+        push.words[0] = u32::from(overlay);
         r.bind(self.darts);
-        r.push(&self.push);
-        r.draw_indirect(self.indirect, 0, 1, 0);
+        r.push(&push);
+        r.draw_indirect(self.indirect, base, 1, 0);
         let (Some(mi), Some(shape)) = (&self.models, self.shape.models) else {
             return;
         };
@@ -691,12 +730,12 @@ impl Units {
                 continue;
             }
             r.bind(pipeline);
-            let mut push = self.push;
+            let mut push = push;
             push.words[1] = first;
             r.push(&push);
             r.draw_indexed_indirect(
                 self.indirect,
-                DART_COMMAND_BYTES + first as u64 * COMMAND_BYTES,
+                base + DART_COMMAND_BYTES + first as u64 * COMMAND_BYTES,
                 count,
                 COMMAND_BYTES as u32,
             );

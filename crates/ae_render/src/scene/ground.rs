@@ -52,6 +52,8 @@ struct Images {
     normals: OwnedImage,
     noise: OwnedImage,
     table: OwnedBuffer,
+    /// On a map with water: the seabed's layers and the caustic web.
+    water: Option<(OwnedImage, OwnedImage)>,
 }
 
 pub struct Ground {
@@ -250,6 +252,40 @@ impl Ground {
         set.image(bindless, "engine.tileset.albedo", &albedo, Sampled::Array)?;
         set.image(bindless, "engine.tileset.normals", &normals, Sampled::Array)?;
         set.image(bindless, "engine.tileset.noise", &noise, Sampled::Float)?;
+        // The water's CPU-made textures: the seabed's material layers and
+        // the tileable caustic web, with their mips.
+        let water = match s.info.water_level {
+            Some(_) => {
+                let layers = crate::terrain::tileset::seabed_layers();
+                let size = crate::terrain::tileset::SEABED_SIZE;
+                let seabed = upload::image_mipped(
+                    gpu,
+                    vk::Format::R8G8B8A8_SRGB,
+                    size,
+                    size,
+                    &layers.each_ref().map(Vec::as_slice),
+                    MipFilter::Average,
+                    vk::ImageViewType::TYPE_2D_ARRAY,
+                    "seabed layers",
+                )?;
+                let c = crate::water::caustics::SIZE;
+                let web = crate::water::caustics::base(c);
+                let caustics = upload::image_mipped(
+                    gpu,
+                    crate::water::caustics::FORMAT,
+                    c,
+                    c,
+                    &[&web],
+                    MipFilter::Average,
+                    vk::ImageViewType::TYPE_2D,
+                    "water caustics",
+                )?;
+                set.image(bindless, "engine.water.seabed", &seabed, Sampled::Array)?;
+                set.image(bindless, "engine.water.caustics", &caustics, Sampled::Float)?;
+                Some((seabed, caustics))
+            }
+            None => None,
+        };
         set.buffer(
             bindless,
             "engine.tileset.table",
@@ -266,6 +302,7 @@ impl Ground {
             normals,
             noise,
             table,
+            water,
         });
         Ok(())
     }
@@ -329,4 +366,8 @@ fn destroy(gpu: &GpuDevice, i: &mut Images) {
         image.destroy(gpu);
     }
     i.table.destroy(gpu);
+    if let Some((mut a, mut b)) = i.water.take() {
+        a.destroy(gpu);
+        b.destroy(gpu);
+    }
 }

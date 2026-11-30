@@ -1360,6 +1360,11 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
     }
     if o.water {
         inputs = inputs.with_water(o.water_quality.tiers());
+        inputs.water_params =
+            Some(water_params(o.water_look.or_else(|| {
+                matches!(o.map, MapKind::Coast).then(ae_map::WaterLook::prototype)
+            })));
+        inputs.reflection_scale = o.reflection_scale;
     }
     // The sim's units: ticked, then one stream published (as `capture`).
     let mut live = None;

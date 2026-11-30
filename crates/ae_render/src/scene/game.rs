@@ -35,6 +35,10 @@ pub struct GameInputs {
     set: InputSet,
     /// The client's render options (`key=value` lines).
     pub options: String,
+    /// The water's look (with water).
+    pub water_params: Option<crate::water::WaterParams>,
+    /// The reflection's divisor (2: half resolution).
+    pub reflection_scale: u32,
     /// `DECLARE_*` flags.
     pub flags: u32,
     /// Readback: time steps 1/60 s a frame (deterministic captures).
@@ -58,6 +62,8 @@ impl GameInputs {
             view,
             set: InputSet::new(),
             options: String::new(),
+            water_params: None,
+            reflection_scale: 2,
             flags: 0,
             readback,
             started: Instant::now(),
@@ -167,7 +173,30 @@ impl EngineSide for GameInputs {
             let v = f.grid;
             format!("vision={},{},{},{}\n", v.width, v.height, v.cell_size, v.stride() * 2)
         });
-        format!("{}{units}{vision}{}", self.ground.settings(), self.options)
+        let water = self.water_params.map_or(String::new(), |p| {
+            let v3 = |v: [f32; 3]| format!("{},{},{}", v[0], v[1], v[2]);
+            format!(
+                "water.absorption={}\nwater.shallow={}\nwater.deep={}\nwater.wind={},{}\nwater.wind_speed={}\n\
+                 water.swell={},{}\nwater.foam={}\nwater.caustics={}\nwater.sub={},{},{}\nwater.outline={}\n\
+                 water.reflection_scale={}\n",
+                v3(p.absorption),
+                v3(p.shallow),
+                v3(p.deep),
+                p.wind[0],
+                p.wind[1],
+                p.wind_speed,
+                p.swell_amplitude,
+                p.swell_length,
+                p.foam,
+                p.caustics,
+                p.sub_tint,
+                p.sub_keep,
+                p.sub_tint_max,
+                u8::from(p.outline),
+                self.reflection_scale,
+            )
+        });
+        format!("{}{units}{vision}{water}{}", self.ground.settings(), self.options)
     }
 
     fn prepare(

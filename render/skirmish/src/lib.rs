@@ -15,6 +15,7 @@ mod frame;
 mod leb;
 mod lighting;
 mod lights;
+mod params;
 mod post;
 mod program;
 mod reflect;
@@ -38,6 +39,11 @@ struct Scene {
     water: Option<water::Water>,
     reflection: Option<reflect::Reflection>,
     post: post::Post,
+}
+
+/// The water and the terrain it draws over (its callbacks' view).
+fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
+    (s.water.as_ref().expect("water"), &s.terrain)
 }
 
 impl SceneModule for Scene {
@@ -67,6 +73,8 @@ impl SceneModule for Scene {
         let received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let samplers = terrain::Samplers::declare(g);
         let lights = lights::Lights::declare(g, Vec::new());
+        let refract = c.water && (c.tiers.refract || c.tiers.volume);
+        let refraction = refract.then(|| water::Refraction::declare(g, w, h));
         // The units' poses and cull, before anything draws them; the
         // lights' pass appends their model lights.
         let units = c.units.then(|| {
@@ -78,6 +86,7 @@ impl SceneModule for Scene {
                 samplers,
                 lights.buffers,
                 c.water && c.tiers.reflect,
+                refract,
                 |s: &mut Scene| s.units.as_mut().expect("units"),
             )
         });
@@ -110,11 +119,19 @@ impl SceneModule for Scene {
             lights.buffers,
             samplers,
             clear,
-            if c.water && c.tiers.reflect {
+            // On a wet map the block carries the mirror, then (with
+            // refraction) the underwater constants.
+            if c.water {
                 size_of::<reflect::MirrorFrame>()
+                    + if refract {
+                        size_of::<params::UnderwaterFrame>()
+                    } else {
+                        0
+                    }
             } else {
                 0
             },
+            refraction.map(|r| r.seabed),
             |s: &mut Scene| &mut s.terrain,
         );
         // The water's reflection: the terrain and the units mirrored in its
@@ -138,19 +155,32 @@ impl SceneModule for Scene {
                 s.units.as_mut().expect("units")
             });
         }
-        let water = c.water.then(|| {
+        let targets = terrain::Targets { scene, glow, depth };
+        if let Some(rf) = refraction {
+            water::Water::declare_underwater(g, &terrain, targets, rf, received, clear, water_of);
+        }
+        let mut water = c.water.then(|| {
             water::Water::declare(
                 g,
                 &terrain,
-                terrain::Targets { scene, glow, depth },
+                targets,
                 received,
                 lights.buffers,
-                reflection.as_ref().map(|r| (r.color, r.surface)),
-                |s: &mut Scene| (s.water.as_ref().expect("water"), &s.terrain),
+                reflection.as_ref().map(|r| r.color),
+                refraction,
+                c.tiers.volume,
+                water_of,
             )
         });
+        if let (Some(u), true) = (&units, refract) {
+            u.declare_overlay(g, targets, |s: &mut Scene| s.units.as_mut().expect("units"));
+        }
+        let post_scene = match (water.as_mut(), c.tiers.volume) {
+            (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of).unwrap_or(scene),
+            _ => scene,
+        };
         let post_inputs = post::Inputs {
-            scene,
+            scene: post_scene,
             depth,
             glow,
             vision: c.vision.map(|_| received.vision),
@@ -194,10 +224,14 @@ impl SceneModule for Scene {
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
         self.lights.update(c, f, ix, up);
-        let tail = match (&self.reflection, c.ground.water_level) {
-            (Some(_), Some(level)) => program::bytes_of(&reflect::MirrorFrame::of(f, level)).to_vec(),
-            _ => Vec::new(),
-        };
+        let mut tail = Vec::new();
+        if let (true, Some(level)) = (c.water, c.ground.water_level) {
+            tail.extend_from_slice(program::bytes_of(&reflect::MirrorFrame::of(f, level)));
+            if c.tiers.refract || c.tiers.volume {
+                let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params);
+                tail.extend_from_slice(program::bytes_of(&u));
+            }
+        }
         self.terrain.update(f, ix, &ubo, &tail, up);
         let vision = c
             .vision

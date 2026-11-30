@@ -81,7 +81,6 @@ pub struct Reflection {
     prepare: PipelineId,
     cull: PipelineId,
     draw: PipelineId,
-    pub surface: PipelineId,
     units: Option<(UnitMirror, PipelineId, Option<[PipelineId; 2]>)>,
 }
 
@@ -262,7 +261,6 @@ impl Reflection {
             prepare,
             cull,
             draw,
-            surface,
             units: unit_pipelines,
         }
     }
