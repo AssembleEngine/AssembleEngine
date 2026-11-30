@@ -222,6 +222,9 @@ pub struct DeclareInput {
     pub paper_white: f32,
     /// The display's peak in the same signal nits (paper white × headroom).
     pub peak: f32,
+    /// `[0]`: the frames in flight (a scene module's `Upload` buffers are
+    /// one per frame: a change is written that many frames running); the
+    /// rest zero.
     pub reserved: [u32; 6],
 }
 

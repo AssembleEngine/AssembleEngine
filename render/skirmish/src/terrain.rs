@@ -87,6 +87,19 @@ impl Received {
         }
     }
 
+    /// The decals' atlas from the engine and the module's list.
+    pub fn with_decals<M>(self, g: &mut Graph<M>, list: BufferId) -> Self {
+        Self {
+            decal_atlas: g.engine_image("engine.decals.atlas"),
+            decal_surface: g.engine_image("engine.decals.surface"),
+            decal_normals: g.engine_image("engine.decals.normals"),
+            decal_cones: g.engine_image("engine.decals.cones"),
+            decals: list,
+            decal_materials: g.engine_buffer("engine.decals.materials"),
+            ..self
+        }
+    }
+
     /// A unit pass's shadow reads.
     pub fn sampled_shadows<M>(&self, pass: Pass<M>) -> Pass<M> {
         let f = ShaderStage::Fragment;
@@ -199,7 +212,11 @@ impl Samplers {
             g.sampler(&repeat),
             g.sampler(&shadow_color),
             g.sampler(&shadow),
-            g.sampler(&linear),
+            // The decals': anisotropic (master's, at most 8).
+            g.sampler(&Sampler {
+                anisotropy: 8.0,
+                ..linear
+            }),
         ])
     }
 
@@ -223,6 +240,10 @@ pub struct Terrain {
     update: PipelineId,
     reduce: PipelineId,
     draw: PipelineId,
+    /// The draw with decals, one per relief mode (with decals).
+    decal_draws: Option<[PipelineId; crate::decals::RELIEF_MODES]>,
+    /// This frame's relief mode when decals may be on screen.
+    pub decals_live: Option<u32>,
     wire: PipelineId,
     ground: GroundInputs,
     received: Received,
@@ -317,53 +338,74 @@ impl Terrain {
         let prepare = compute(g, "cbt prepare", spirv!("cbt_prepare.comp"));
         let update = compute(g, "cbt update", spirv!("cbt_update.comp"));
         let reduce = compute(g, "cbt reduce", spirv!("cbt_reduce.comp"));
-        let raster = |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], wire: bool| {
-            g.pipeline(&Pipeline::Graphics {
-                name,
-                vertex: spirv!("terrain.vert"),
-                fragment,
-                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
-                polygon: if wire { tvk::POLYGON_LINE } else { tvk::POLYGON_FILL },
-                cull: tvk::CULL_NONE,
-                depth: Some(DepthTarget {
-                    format: DEPTH_FORMAT,
-                    test: true,
-                    write: !wire,
-                    compare: tvk::COMPARE_GREATER_OR_EQUAL,
-                }),
-                colors: vec![
-                    ColorTarget::new(SCENE_FORMAT, Blend::Off),
-                    ColorTarget::new(GLOW_FORMAT, Blend::Off),
-                ],
-                flags: 0,
-                extra: Extra {
-                    // Unit shadows, decals, the decals' relief mode.
-                    spec: if wire {
-                        Vec::new()
-                    } else {
-                        vec![u32::from(c.shadows), 0, 0]
+        let raster =
+            |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], wire: bool, decals: Option<u32>| {
+                g.pipeline(&Pipeline::Graphics {
+                    name,
+                    vertex: spirv!("terrain.vert"),
+                    fragment,
+                    topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                    polygon: if wire { tvk::POLYGON_LINE } else { tvk::POLYGON_FILL },
+                    cull: tvk::CULL_NONE,
+                    depth: Some(DepthTarget {
+                        format: DEPTH_FORMAT,
+                        test: true,
+                        write: !wire,
+                        compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                    }),
+                    colors: vec![
+                        ColorTarget::new(SCENE_FORMAT, Blend::Off),
+                        ColorTarget::new(GLOW_FORMAT, Blend::Off),
+                    ],
+                    flags: 0,
+                    extra: Extra {
+                        // Unit shadows, decals, the decals' relief mode.
+                        spec: if wire {
+                            Vec::new()
+                        } else {
+                            vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)]
+                        },
+                        depth_bias: if wire { [4.0, 1.0] } else { [0.0, 0.0] },
+                        vertex_bindings: vec![VertexBinding {
+                            stride: 16,
+                            per_instance: false,
+                        }],
+                        vertex_attributes: vec![VertexAttribute {
+                            location: 0,
+                            binding: 0,
+                            format: 108, // R32G32B32A32_SINT
+                            offset: 0,
+                        }],
                     },
-                    depth_bias: if wire { [4.0, 1.0] } else { [0.0, 0.0] },
-                    vertex_bindings: vec![VertexBinding {
-                        stride: 16,
-                        per_instance: false,
-                    }],
-                    vertex_attributes: vec![VertexAttribute {
-                        location: 0,
-                        binding: 0,
-                        format: 108, // R32G32B32A32_SINT
-                        offset: 0,
-                    }],
-                },
-            })
-        };
+                })
+            };
         // With refraction the terrain owns the sea floor's look (the seabed
         // layers in image 12).
-        let draw = match seabed {
-            Some(_) => raster(g, "terrain refract", spirv!("terrain_refract_owner.frag"), false),
-            None => raster(g, "terrain", spirv!("terrain.frag"), false),
+        let (names, fragment): ([&'static str; 4], &'static [u8]) = match seabed {
+            Some(_) => (
+                [
+                    "terrain refract",
+                    "terrain refract decals",
+                    "terrain refract decals normal",
+                    "terrain refract decals rcsm",
+                ],
+                spirv!("terrain_refract_owner.frag"),
+            ),
+            None => (
+                [
+                    "terrain",
+                    "terrain decals",
+                    "terrain decals normal",
+                    "terrain decals rcsm",
+                ],
+                spirv!("terrain.frag"),
+            ),
         };
-        let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true);
+        let draw = raster(g, names[0], fragment, false, None);
+        let decal_draws = c
+            .decals
+            .then(|| [0, 1, 2].map(|mode| raster(g, names[1 + mode as usize], fragment, false, Some(mode))));
+        let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true, None);
         let rw = Role::StorageBufferReadWrite(ShaderStage::Compute);
         let lod = Pass::compute("terrain lod")
             .access(tree, rw)
@@ -393,6 +435,8 @@ impl Terrain {
             update,
             reduce,
             draw,
+            decal_draws,
+            decals_live: None,
             wire,
             ground,
             received,
@@ -623,7 +667,11 @@ impl Terrain {
     }
 
     fn record_draw(&self, r: &mut Recorder<'_>) {
-        r.bind(self.draw);
+        let draw = self
+            .decal_draws
+            .zip(self.decals_live)
+            .map_or(self.draw, |(p, mode)| p[mode as usize]);
+        r.bind(draw);
         let mut push = self.push;
         if let Some(seabed) = self.seabed {
             push.image(12, r.sampled(seabed));

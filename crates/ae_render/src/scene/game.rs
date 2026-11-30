@@ -22,6 +22,8 @@ use std::time::Instant;
 pub struct GameInputs {
     pub ground: Ground,
     pub units: Option<super::units::Units>,
+    /// The decals' atlas (with decals).
+    pub decals: Option<super::decals::Decals>,
     /// The fog of war: the feed, each slot's planes (line of sight, then
     /// explored) and the tick each slot holds.
     vision: Option<Arc<crate::terrain::app::VisionFeed>>,
@@ -54,6 +56,7 @@ impl GameInputs {
         Self {
             ground,
             units: None,
+            decals: None,
             vision: None,
             vision_bufs: Vec::new(),
             vision_written: Vec::new(),
@@ -103,6 +106,13 @@ impl GameInputs {
         self
     }
 
+    /// The module draws decals on the ground from this atlas (it places
+    /// them itself: the engine gathers none).
+    pub fn with_decals(mut self, decals: super::decals::Decals) -> Self {
+        self.decals = Some(decals);
+        self
+    }
+
     /// The module draws particles (its own bursts: the engine gathers none).
     pub fn with_particles(mut self) -> Self {
         self.flags |= m::DECLARE_PARTICLES;
@@ -140,6 +150,9 @@ impl EngineSide for GameInputs {
         self.ground.create(gpu, bindless, &mut self.set)?;
         if let Some(units) = self.units.as_mut() {
             units.create(gpu, bindless, &mut self.set, frames, self.working)?;
+        }
+        if let Some(decals) = self.decals.as_mut() {
+            decals.create(gpu, bindless, &mut self.set)?;
         }
         for mut b in self.vision_bufs.drain(..) {
             b.destroy(gpu);
@@ -202,7 +215,16 @@ impl EngineSide for GameInputs {
                 self.reflection_scale,
             )
         });
-        format!("{}{units}{vision}{water}{}", self.ground.settings(), self.options)
+        let decals = self
+            .decals
+            .as_ref()
+            .map(super::decals::Decals::settings)
+            .unwrap_or_default();
+        format!(
+            "{}{units}{vision}{water}{decals}{}",
+            self.ground.settings(),
+            self.options
+        )
     }
 
     fn prepare(
@@ -337,6 +359,9 @@ impl EngineSide for GameInputs {
         self.ground.destroy(gpu);
         if let Some(units) = self.units.as_mut() {
             units.destroy(gpu);
+        }
+        if let Some(decals) = self.decals.as_mut() {
+            decals.destroy(gpu);
         }
         for mut b in self.vision_bufs.drain(..) {
             b.destroy(gpu);

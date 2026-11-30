@@ -13,6 +13,7 @@
 #![allow(dead_code)] // the port is in progress: removed when every feature is wired
 
 mod colorspace;
+mod decals;
 mod effects;
 mod frame;
 mod leb;
@@ -50,6 +51,9 @@ struct Scene {
     water: Option<water::Water>,
     reflection: Option<reflect::Reflection>,
     particles: Option<particles::Particles>,
+    decals: Option<decals::Decals>,
+    /// Explosions to set off on the first frame (`particles.explode=N`).
+    explode: u32,
     post: post::Post,
 }
 
@@ -91,7 +95,11 @@ impl SceneModule for Scene {
         let targets = Targets { scene, glow, depth };
         let ground = terrain::GroundInputs::declare(g);
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
-        let received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
+        let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
+        let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
+        if let Some(d) = &decals {
+            received = received.with_decals(g, d.list);
+        }
         let samplers = terrain::Samplers::declare(g);
         let lights = lights::Lights::declare(g, env, ground.heights, samplers);
         let refract = c.water && (c.tiers.refract || c.tiers.volume);
@@ -251,11 +259,27 @@ impl SceneModule for Scene {
             water,
             reflection,
             particles,
+            decals,
+            explode: env.setting_or("particles.explode", 0),
             post,
         })
     }
 
     fn update(&mut self, f: &FrameData, ix: &Indices<'_>, up: &mut Uploads) {
+        // The settings' explosions, around the first frame's focus (master's
+        // `--explode`): each a burst and, on land, a scar.
+        let n = std::mem::take(&mut self.explode);
+        if n > 0 {
+            let focus = glam::Vec2::new(f.focus[0], f.focus[2]);
+            for (pos, scale, seed) in particles::explosion_sites(focus, n, 1) {
+                if let Some(p) = self.particles.as_mut() {
+                    p.emit(&particles::explosion([pos[0], 1.0, pos[1]], true, scale, seed));
+                }
+                if let Some(d) = self.decals.as_mut() {
+                    d.scar(pos, scale, seed);
+                }
+            }
+        }
         let c = &self.config;
         let casting = self.shadows.is_some() && f.flags & debug::SHADOWS != 0;
         // The cascades carry the particles' coloured shadows when those
@@ -278,6 +302,7 @@ impl SceneModule for Scene {
                 vision: c.vision,
                 water_drawn,
                 unit_shadow,
+                relief: c.relief,
             },
         );
         let mut tail = Vec::new();
@@ -309,6 +334,10 @@ impl SceneModule for Scene {
                 .waves
                 .as_ref()
                 .map(|wv| wv.surface_push(self.terrain.push_block(), ix));
+        }
+        if let Some(d) = self.decals.as_mut() {
+            d.update(c, f, up);
+            self.terrain.decals_live = d.live;
         }
         self.lights.dynamic.clear();
         if let Some(p) = self.particles.as_mut() {

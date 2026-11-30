@@ -136,6 +136,9 @@ pub struct Env {
     pub output_gamut: Gamut,
     /// `key=value` lines (the client's render options).
     pub settings: String,
+    /// Frames in flight: each has its own `Upload` buffers, so a change
+    /// kept in one is written this many frames running.
+    pub frames: u32,
 }
 
 impl Env {
@@ -719,6 +722,7 @@ pub mod rt {
                 working_space: input.working().unwrap_or(WorkingSpace::Bt709),
                 output_gamut: input.gamut().unwrap_or(Gamut::Bt709),
                 settings: String::from_utf8_lossy(text).into_owned(),
+                frames: input.reserved[0].max(1),
             }
         }
 

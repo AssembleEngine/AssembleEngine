@@ -146,21 +146,21 @@ pub fn explosion(pos: [f32; 3], ground: bool, scale: f32, seed: u32) -> [Burst; 
     ]
 }
 
-/// `count` explosions scattered around `target`, seeded as master's
-/// `explode_around` (each on the ground, 1 m up).
-pub fn explode_around(target: Vec2, count: u32, seed: u32) -> Vec<Burst> {
-    let mut out = Vec::new();
-    for k in 0..count {
-        let h = (seed ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
-        let spread = if count > 1 { 120.0 } else { 0.0 };
-        let (dx, dz) = (
-            ((h & 0xffff) as f32 / 65535.0 - 0.5) * spread,
-            ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
-        );
-        let scale = 0.8 + (h % 7) as f32 * 0.2;
-        out.extend(explosion([target.x + dx, 1.0, target.y + dz], true, scale, h));
-    }
-    out
+/// `count` explosion sites scattered around `target` (x, z, scale, seed),
+/// seeded as master's `explode_around`.
+pub fn explosion_sites(target: Vec2, count: u32, seed: u32) -> Vec<([f32; 2], f32, u32)> {
+    (0..count)
+        .map(|k| {
+            let h = (seed ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
+            let spread = if count > 1 { 120.0 } else { 0.0 };
+            let (dx, dz) = (
+                ((h & 0xffff) as f32 / 65535.0 - 0.5) * spread,
+                ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
+            );
+            let scale = 0.8 + (h % 7) as f32 * 0.2;
+            ([target.x + dx, target.y + dz], scale, h)
+        })
+        .collect()
 }
 
 /// A shader's SPIR-V as a slice (the arms of a choice agree on its type).
@@ -339,9 +339,8 @@ pub struct Particles {
     targets: Targets,
     half: Option<Half>,
     packets: Option<PacketTargets>,
-    /// Bursts waiting to spawn, and the explosions the settings ask for.
+    /// Bursts waiting to spawn.
     pending: Vec<Burst>,
-    explode: u32,
     head: u32,
     last_time: Option<f32>,
     sim_time: f32,
@@ -650,7 +649,6 @@ impl Particles {
             half,
             packets,
             pending: Vec::new(),
-            explode: env.setting_or("particles.explode", 0),
             head: 0,
             last_time: None,
             sim_time: 0.0,
@@ -1266,11 +1264,6 @@ impl Particles {
         let dt = self.last_time.map_or(0.0, |last| (time - last).clamp(0.0, 0.1));
         self.last_time = Some(time);
         self.sim_time += dt;
-        if self.explode > 0 {
-            let bursts = explode_around(Vec2::new(f.focus[0], f.focus[2]), self.explode, 1);
-            self.pending.extend(bursts);
-            self.explode = 0;
-        }
         // A pool made again (its state zeroed) after the first frame: start
         // over (master cleared it when its feed was cleared).
         self.clear = f.flags & FRAME_STATE_FRESH != 0 && self.frames > 0;

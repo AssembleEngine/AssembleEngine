@@ -499,9 +499,10 @@ impl SceneWasm {
         Ok(())
     }
 
-    /// Declare for a target with the client's settings (`key=value` lines);
-    /// `None` if the module declines.
-    pub fn declare(&mut self, target: &DeclareTarget, settings: &str) -> Result<Option<SceneDeclared>> {
+    /// Declare for a target with the client's settings (`key=value` lines)
+    /// and the frames in flight (each has its own `Upload` buffers); `None`
+    /// if the module declines.
+    pub fn declare(&mut self, target: &DeclareTarget, settings: &str, frames: u32) -> Result<Option<SceneDeclared>> {
         ensure!(
             settings.len() <= abi::MAX_SETTINGS_BYTES,
             "{} bytes of render settings (at most {})",
@@ -509,7 +510,9 @@ impl SceneWasm {
             abi::MAX_SETTINGS_BYTES
         );
         let mut area = vec![0u8; abi::SETTINGS_OFFSET + 4 + settings.len()];
-        area[..abi::DECLARE_INPUT_BYTES].copy_from_slice(&target.to_abi().to_bytes());
+        let mut input = target.to_abi();
+        input.reserved[0] = frames;
+        area[..abi::DECLARE_INPUT_BYTES].copy_from_slice(&input.to_bytes());
         area[abi::SETTINGS_OFFSET..abi::SETTINGS_OFFSET + 4].copy_from_slice(&(settings.len() as u32).to_le_bytes());
         area[abi::SETTINGS_OFFSET + 4..].copy_from_slice(settings.as_bytes());
         self.write(self.declare_input, &area)?;

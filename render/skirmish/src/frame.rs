@@ -85,6 +85,8 @@ pub struct Extras {
     pub vision: Option<[f32; 4]>,
     pub water_drawn: bool,
     pub unit_shadow: CascadeUniforms,
+    /// The decals' relief (master's defaults without decals).
+    pub relief: crate::decals::ReliefSettings,
 }
 
 pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
@@ -155,8 +157,11 @@ pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
         },
         vision: x.vision.unwrap_or([0.0; 4]),
         unit_shadow: x.unit_shadow,
-        effects: [f.lod[1], 1.0, 0.75, 2.0],
+        effects: {
+            let [strength, lo, hi] = x.relief.effects();
+            [f.lod[1], strength, lo, hi]
+        },
         photometry: c.photometry(),
-        decal_relief: [4, 0.18f32.to_bits(), 48, 6],
+        decal_relief: x.relief.words(),
     }
 }

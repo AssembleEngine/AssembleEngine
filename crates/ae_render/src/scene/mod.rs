@@ -19,6 +19,7 @@
 //! attachment.
 
 pub mod app;
+pub mod decals;
 pub mod game;
 pub mod ground;
 pub mod inputs;
@@ -340,7 +341,7 @@ impl ModuleScene {
         self.layout = bindless.pipeline_layout();
         let d = self
             .wasm
-            .declare(target, settings)?
+            .declare(target, settings, bindless_frames(bindless) as u32)?
             .context("the scene module declined this target")?;
         let decoded = ae_framegraph::descriptor::decode(&d.graph).context("the scene module's graph")?;
         let classes = ae_render_abi::resource_classes(&d.graph).context("the graph's resource classes")?;
@@ -454,7 +455,7 @@ impl ModuleScene {
         }
         let mut samplers = Vec::new();
         for s in &table.samplers {
-            samplers.push(bindless.sampler(&pipelines::sampler_info(s))?);
+            samplers.push(bindless.sampler(&pipelines::sampler_info(s, gpu.max_sampler_anisotropy))?);
         }
         let mut loaded = Vec::new();
         for r in self.texels.values_mut() {

@@ -41,6 +41,10 @@ pub struct Config {
     pub water: bool,
     pub shadows: bool,
     pub particles: bool,
+    /// The decals are drawn (`decals=CAPACITY`, with the engine's atlas),
+    /// and their relief (`decals.*`; master's defaults when unset).
+    pub decals: bool,
+    pub relief: crate::decals::ReliefSettings,
     /// The tone: the scene's EV100, the sun's lux, the bloom's strength,
     /// auto-exposure.
     pub ev100: f32,
@@ -92,6 +96,8 @@ impl Config {
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
             shadows: env.has(m::DECLARE_SHADOWS) && env.has(m::DECLARE_UNITS),
             particles: env.has(m::DECLARE_PARTICLES),
+            decals: env.setting_or("decals", 0u32) > 0,
+            relief: crate::decals::ReliefSettings::new(env),
             ev100: env.setting_or("tone.ev100", crate::lighting::DEFAULT_EV100),
             sun_lux: env.setting_or("tone.sun", crate::lighting::SUN_ILLUMINANCE),
             bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),

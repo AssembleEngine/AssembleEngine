@@ -1390,6 +1390,24 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
     if o.particles {
         inputs = inputs.with_particles();
     }
+    // The decals' atlas: Recoil's scars as master loaded them (or the
+    // generated scorch mark); the module places the scars itself.
+    if o.decals {
+        let dir = match o.scars.as_deref() {
+            Some("generated") => None,
+            Some(dir) => Some(dir),
+            None => Some(BUNDLED_SCARS),
+        };
+        let (atlas, scars) = match dir.map(|d| recoil_scars(std::path::Path::new(d))) {
+            Some(Ok((atlas, scars))) => (Some(Arc::new(atlas)), scars),
+            Some(Err(e)) => {
+                eprintln!("scars: {e:#}; using the generated scorch mark");
+                (None, Vec::new())
+            }
+            None => (None, Vec::new()),
+        };
+        inputs = inputs.with_decals(ae_render::scene::decals::Decals::new(atlas, scars, DECALS));
+    }
     let t = o.tone;
     inputs.options = format!(
         "tone.ev100={}\ntone.sun={}\ntone.bloom={}\ntone.auto={}\n",
@@ -1414,6 +1432,21 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
         u8::from(o.particles_full),
         o.explode,
         o.lights
+    );
+    let r = o.decal_relief;
+    inputs.options += &format!(
+        "decals.relief={}\ndecals.strength={}\ndecals.overlap={}\ndecals.steps={}\ndecals.refine={}\n\
+         decals.min_pixels={}\ndecals.full_pixels={}\ndecals.min_dot={}\ndecals.adaptive={}\ndecals.debug={}\n",
+        r.mode as u32,
+        r.strength,
+        r.overlap_mode as u32,
+        r.max_cone_steps,
+        r.max_refine_steps,
+        r.min_parallax_pixels,
+        r.full_parallax_pixels,
+        r.min_view_normal_dot,
+        u8::from(r.adaptive_quality),
+        o.decal_debug as u32
     );
     let spec = OutputSpec {
         encoding: ae_render::encode::OutputEncoding::Sdr,

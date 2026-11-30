@@ -338,8 +338,9 @@ fn compute(
     }
 }
 
-/// A sampler's create info from its table record.
-pub fn sampler_info(s: &t::Sampler) -> vk::SamplerCreateInfo<'static> {
+/// A sampler's create info from its table record; its anisotropy is
+/// clamped to the device's (`max_anisotropy`; `None`: not supported, off).
+pub fn sampler_info(s: &t::Sampler, max_anisotropy: Option<f32>) -> vk::SamplerCreateInfo<'static> {
     let mut info = vk::SamplerCreateInfo::default()
         .mag_filter(vk::Filter::from_raw(s.mag as i32))
         .min_filter(vk::Filter::from_raw(s.min as i32))
@@ -353,8 +354,8 @@ pub fn sampler_info(s: &t::Sampler) -> vk::SamplerCreateInfo<'static> {
     if let Some(op) = s.compare {
         info = info.compare_enable(true).compare_op(vk::CompareOp::from_raw(op as i32));
     }
-    if s.anisotropy > 1.0 {
-        info = info.anisotropy_enable(true).max_anisotropy(s.anisotropy);
+    if let Some(max) = max_anisotropy.filter(|_| s.anisotropy > 1.0) {
+        info = info.anisotropy_enable(true).max_anisotropy(s.anisotropy.min(max));
     }
     info
 }
