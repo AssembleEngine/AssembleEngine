@@ -51,6 +51,7 @@ cargo test -p ae_sim --test sandbox -- some_test_name    # one test
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # engine GPU tests (see below)
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1   # scene GPU tests on the module
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate the module's .dot goldens
+cargo test --release --manifest-path render/skirmish/Cargo.toml --target-dir target/render-modules-host   # the module's host tests (decal list vs a full rebuild, light store)
 cargo run --release -p ae-client                         # window: Skirmish
 cargo build --release -p ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest   # 5,000 foxes a side
 ```

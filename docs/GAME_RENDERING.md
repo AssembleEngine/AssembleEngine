@@ -400,6 +400,11 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
   oldest first), which the module's host tests check frame by frame against a full rebuild.
   Decals can be removed early by id. The overlap clearance (RCSM's normal-fallback policy) is the
   least gap over all pairs; master's loop skipped pairs within 1 mm of the current value.
+- CPU frame after the light and decal stores (RTX 3060 Ti, 1280×720, the bench's warm-up without
+  explosions, two runs; master under the same warm-up in brackets): scorched 193/199 µs (196),
+  battle 199/194 µs (209), lights-4000 154/149 µs (243), scar-close 79/82 µs (77); before them
+  scorched 245, battle 237, lights-4000 344 µs. GPU totals unchanged; frames identical apart from
+  the particles' run-to-run noise.
 - Checked against master's path: `--map land --units 0 --explode 1 --camera
   3072,3072,30,0.3,1.2 --capture-frames 240` with `--decal-relief rcsm|normal|off`,
   `--rcsm-overlap dominant`, `--decal-debug height|cone`, `--scars generated`: within 1 level
