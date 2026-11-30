@@ -1,19 +1,17 @@
 //! Windowed client.
 //!
 //! ```text
-//! ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X]
+//! ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X]
 //!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
-//!           [--render-module NAME|FILE.wasm|FILE.json] [--capture FILE.ppm]
+//!           [--render-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
 //!
-//! `--render-module` takes the frame graph from a render module: an
-//! in-repo one (`render/<NAME>`: `default`, the engine's own graph from
-//! WASM; `post`, with a colour grade and a vignette N toggles), a `.wasm`
-//! file, or a graph file (`.json`, e.g. `render/post.graph.json`: the same
-//! graph as data, `ae_render::graph_file`). Its sources (or the file) are watched: an edit rebuilds it
-//! and the running client swaps it in at the next frame, or keeps the old
-//! one and prints why.
+//! The scene is drawn by a render module: Skirmish's (`render/skirmish`), or
+//! the one `--render-module` names (`render/<NAME>`, or a `.wasm` file). Its
+//! sources (or the file) are watched: an edit rebuilds it and the running
+//! client swaps it in at the next frame, or keeps the old one and prints
+//! why. Captures (`--capture`) draw through it too.
 //!
 //! `--probe-display` prints SDL's HDR state for the window and the (format,
 //! colour space) pairs the Vulkan surface offers, with the device's HDR
@@ -22,8 +20,7 @@
 //!
 //! Shows the terrain of the M2 crossing maps (`water`, the default, or
 //! `land`; `--map-cells` as in `ae-headless`, default 2560 = pathsim's full
-//! map), map-rendering's generated test map (`generated`), or the frame
-//! graph demo (`demo`). The nav heightfield is taken as is: decimetres to
+//! map), or map-rendering's generated test map (`generated`). The nav heightfield is taken as is: decimetres to
 //! world units (1 unit = 1 m) times `--relief` (default 1). On a map with
 //! water, a water surface (waves, sky reflection, sun glints, shore foam)
 //! is drawn over the ground under it, which is tinted by its depth and lit
@@ -142,10 +139,8 @@ mod watch;
 
 use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, DecalReliefSettings};
-use ae_render::demo::{DemoApp, TextZoom};
-use ae_render::particles::{ParticleFeed, ParticlesSetup};
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
-use ae_render::terrain::app::{HdrSettings, TerrainApp, TerrainOutput, TerrainSource, TerrainView, VisionFeed};
+use ae_render::terrain::app::{HdrSettings, TerrainSource, TerrainView, VisionFeed};
 use ae_render::terrain::edit::TerrainEditor;
 use ae_render::terrain::heightmap::{Heightmap, build_pyramid, generate};
 use ae_render::terrain::info::{TerrainInfo, Wireframe};
@@ -168,8 +163,6 @@ enum MapKind {
     /// mouth ([`ae_nav::scenario::coast_terrain`]).
     Coast,
     Generated,
-    Demo,
-    Text,
     /// A map package's (`--package`).
     Package,
 }
@@ -216,9 +209,6 @@ struct Options {
     /// Sim ticks before a capture.
     ticks: u64,
     render_module: Option<String>,
-    /// `--scene`: render through Skirmish's scene module (render contract
-    /// version 5; the move in docs/GAME_RENDERING.md, captures only for now).
-    scene: bool,
     quake: u8,
     /// Start in the tileset's blend-weight view.
     weights: bool,
@@ -317,7 +307,6 @@ impl Default for Options {
             present: PresentPolicy::Fifo,
             frames_in_flight: 2,
             capture: None,
-            scene: false,
             units: 10_000,
             workers: default_workers(),
             ticks: 300,
@@ -370,7 +359,7 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated|demo|text] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm|FILE.json] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--render-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -392,9 +381,7 @@ fn parse() -> Result<Options> {
                     "land" => MapKind::Land,
                     "coast" => MapKind::Coast,
                     "generated" => MapKind::Generated,
-                    "demo" => MapKind::Demo,
-                    "text" => MapKind::Text,
-                    other => bail!("--map {other:?}: expected water, land, coast, generated, demo or text"),
+                    other => bail!("--map {other:?}: expected water, land, coast or generated"),
                 }
             }
             "--map-cells" => o.map_cells = value("--map-cells", &mut args)?.parse().context("--map-cells")?,
@@ -445,7 +432,6 @@ fn parse() -> Result<Options> {
             }
             "--peak" => o.peak = Some(value("--peak", &mut args)?.parse().context("--peak")?),
             "--capture" => o.capture = Some(value("--capture", &mut args)?),
-            "--scene" => o.scene = true,
             "--units" => o.units = value("--units", &mut args)?.parse().context("--units")?,
             "--workers" => {
                 o.workers = value("--workers", &mut args)?
@@ -827,7 +813,7 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         MapKind::Land => Map::LandCrossing,
         MapKind::Coast => Map::Coast,
         MapKind::Package => Map::Loaded,
-        MapKind::Generated | MapKind::Demo | MapKind::Text => return None,
+        MapKind::Generated => return None,
     };
     let mounts = o
         .mounts
@@ -924,7 +910,6 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
             let side = (o.map_cells.max(2) as usize) | 1;
             (generate(side, side, 1), 3000.0 * o.relief, 0.0, None, 8.0)
         }
-        MapKind::Demo | MapKind::Text => unreachable!(),
     };
     let generated = started.elapsed();
     let pyramid = build_pyramid(&heightmap, scale, offset);
@@ -970,65 +955,8 @@ fn tileset(o: &Options) -> Result<Option<Arc<Tileset>>> {
     Ok(Some(Arc::new(t)))
 }
 
-/// A particle feed and setup with the engine's effects (`--no-particles`: none;
-/// `--particles-full`: drawn at full resolution).
-fn particles(o: &Options) -> Option<(Arc<ParticleFeed>, ParticlesSetup)> {
-    o.particles.then(|| {
-        let feed = Arc::new(ParticleFeed::default());
-        let mut setup = ParticlesSetup::new(feed.clone(), ae_render::particles::MAX_CAPACITY);
-        if o.particles_full {
-            setup.downscale = 1;
-        }
-        setup.blend = o.particle_blend;
-        (feed, setup)
-    })
-}
-
 /// Most scorch marks at once.
 const DECALS: u32 = 1024;
-
-/// Where explosions go (particles and scorch marks, as the options turn
-/// them on), with `app` set up to draw them; `None` when both are off.
-fn effects(app: TerrainApp, source: &Arc<TerrainSource>, o: &Options) -> (TerrainApp, Option<Arc<sim::Effects>>) {
-    let mut app = app;
-    let mut effects = sim::Effects::default();
-    if source.info.water_level.is_some() {
-        let feed = Arc::new(ae_render::water::WaterFeed::default());
-        effects.surface_dynamics = o.water && o.water_quality.tiers().waves;
-        if effects.surface_dynamics {
-            app = app.with_water_feed(feed.clone());
-        }
-        effects.water = Some((source.clone(), feed));
-    }
-    if let Some((feed, setup)) = particles(o) {
-        app = app.with_particles(setup);
-        effects.particles = Some(feed);
-    }
-    if o.decals {
-        let feed = Arc::new(ae_render::decals::DecalFeed::default());
-        let mut setup = ae_render::decals::DecalsSetup::new(feed.clone(), DECALS);
-        setup.debug = o.decal_debug;
-        setup.relief = o.decal_relief;
-        let dir = match o.scars.as_deref() {
-            Some("generated") => None,
-            Some(dir) => Some(dir),
-            None => Some(BUNDLED_SCARS),
-        };
-        if let Some(dir) = dir {
-            match recoil_scars(std::path::Path::new(dir)) {
-                Ok((atlas, scars)) => {
-                    setup.atlas = Some(Arc::new(atlas));
-                    effects.scars = scars;
-                }
-                Err(e) => eprintln!("scars from {dir}: {e:#}; using the generated scorch mark"),
-            }
-        }
-        app = app.with_decals(setup);
-        effects.decals = Some(feed);
-    }
-    let any = effects.particles.is_some() || effects.decals.is_some() || effects.water.is_some();
-    (app, any.then(|| Arc::new(effects)))
-}
 
 /// Recoil's scars, in the repository (`assets/decals/scars`).
 const BUNDLED_SCARS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/decals/scars");
@@ -1077,23 +1005,6 @@ fn recoil_scars(
     Ok((atlas, scars))
 }
 
-/// `count` explosions scattered around `target` (seeded; `--explode`, X),
-/// each only where the observer sees (as deaths): how many went off.
-fn explode_around(effects: &sim::Effects, target: Vec2, count: u32, seed: u32) -> u32 {
-    let mut seen = 0;
-    for k in 0..count {
-        let h = (seed ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
-        let spread = if count > 1 { 120.0 } else { 0.0 };
-        let (dx, dz) = (
-            ((h & 0xffff) as f32 / 65535.0 - 0.5) * spread,
-            ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
-        );
-        let scale = 0.8 + (h % 7) as f32 * 0.2;
-        seen += u32::from(effects.explode_if_seen(target.x + dx, target.y + dz, scale, h));
-    }
-    seen
-}
-
 /// The map's water look as the renderer takes it: `ae_render` does not depend
 /// on `ae_map`, so the client converts field by field. No look (a generated
 /// map, or an archive from before M16) is [`WaterParams::default`].
@@ -1116,32 +1027,6 @@ fn water_params(look: Option<ae_map::WaterLook>) -> ae_render::water::WaterParam
         sub_tint_max: look.sub_tint_max,
         outline: look.outline,
     }
-}
-
-fn with_look(mut app: TerrainApp, tileset: Option<Arc<Tileset>>, o: &Options) -> TerrainApp {
-    if let Some(t) = tileset {
-        app = app.with_tileset(t);
-    }
-    if o.water {
-        app = app.with_water();
-    }
-    app = app
-        .with_water_params(water_params(o.water_look.or_else(|| {
-            // The coast fixture carries no map package: it takes the
-            // prototype's sea.
-            matches!(o.map, MapKind::Coast).then(ae_map::WaterLook::prototype)
-        })))
-        .with_water_tiers(o.water_quality.tiers())
-        .with_reflection_scale(o.reflection_scale);
-    if o.shadows {
-        app = app.with_shadows();
-    }
-    app = app.with_tone(o.tone).with_working_space(o.working_space);
-    if let Some(gamut) = o.display_gamut {
-        app = app.with_display_gamut(gamut);
-    }
-    app.view().lock().unwrap().weights = o.weights;
-    app
 }
 
 /// Resize, minimize, restore on a fixed schedule (seconds after start).
@@ -1321,19 +1206,6 @@ fn place_camera(view: &mut TerrainView, camera: Option<[f32; 5]>, focus: Option<
     }
 }
 
-/// `--lights N`: N fixed test lights around the camera's target (placed
-/// first), in a capture and in the window alike.
-fn scatter_lights(app: TerrainApp, n: u32) -> TerrainApp {
-    if n == 0 {
-        return app;
-    }
-    let target = app.view().lock().unwrap().camera.target;
-    let source = app.source().clone();
-    app.with_lights(ae_render::lights::scatter(n, target, 400.0, 4.0, 7, &|p| {
-        source.height_at(p)
-    }))
-}
-
 fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
     o.game_ui
         .as_ref()
@@ -1425,9 +1297,9 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     Ok(inputs)
 }
 
-/// A capture through Skirmish's scene module (`--scene`): the ground and the
-/// camera so far; the units, water and effects follow the move.
-fn capture_scene(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
+/// A capture through the scene module: the ground, the units after
+/// `--ticks` of the sim, the HUD, then the frame read back.
+fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
     use ae_render::device::{GpuDevice, GpuInstance};
     use ae_render::executor::ExecutorConfig;
     use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
@@ -1476,6 +1348,25 @@ fn capture_scene(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Opti
             eprintln!(
                 "observer {}: {own} own, {seen} seen, {blip} blips, {ghost} ghosts; capture + coverage {c:.3} ms, view {b:.3} ms, rows + stream {r:.3} ms",
                 s.observer.unwrap_or(0)
+            );
+        }
+        // Where each class is (to aim `--camera` at).
+        let mut classes: Vec<(u32, f64, f64)> = vec![(0, 0.0, 0.0); s.classes().len()];
+        for r in 0..stream.len() {
+            if let Some(c) = classes.get_mut(stream.columns[ae_render::units::ATTR_CLASS][r] as usize) {
+                *c = (
+                    c.0 + 1,
+                    c.1 + f32::from_bits(stream.columns[0][r]) as f64,
+                    c.2 + f32::from_bits(stream.columns[1][r]) as f64,
+                );
+            }
+        }
+        for (i, (n, x, y)) in classes.iter().enumerate().filter(|c| c.1.0 > 0) {
+            eprintln!(
+                "class {i}: {n} units, centre {:.0},{:.0}, {} moving",
+                x / *n as f64,
+                y / *n as f64,
+                sim.moving(i as u32)
             );
         }
         sim_note = format!(
@@ -1577,205 +1468,6 @@ fn capture_scene(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Opti
     })
 }
 
-fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
-    if o.scene {
-        return capture_scene(source, nav, o, path);
-    }
-    use ae_render::device::{GpuDevice, GpuInstance};
-    use ae_render::executor::ExecutorConfig;
-    use ae_render::thread::{Headless, RenderApp, TargetInfo, run_headless};
-    let instance = Arc::new(GpuInstance::new(&[], None)?);
-    let gpu = Arc::new(GpuDevice::new(instance.clone(), None)?);
-    let app = with_look(TerrainApp::new(source.clone(), TerrainOutput::Readback), tileset(o)?, o);
-    let (mut app, effects_feed) = effects(app, &source, o);
-    if let Some(name) = &o.render_module {
-        app = app.with_module(ae_render::module::build(name)?);
-    }
-    let mut hud = game_hud(o, false)?;
-    let mut ui_view = None;
-    let mut sim_note = String::new();
-    let mut live = None;
-    if let Some(s) = sim_options(o) {
-        let started = Instant::now();
-        let ground = Arc::new(GroundFeed::default());
-        let mut sim = sim::Sim::new(&s, Some(ground.clone()))?;
-        if let Some(vision) = observer_vision(&s) {
-            sim = sim.with_vision(vision.clone());
-            app = app.with_vision(vision);
-        }
-        if let Some(effects) = &effects_feed {
-            sim = sim.with_effects(effects.clone());
-        }
-        let built = started.elapsed();
-        for _ in 0..o.ticks {
-            sim.tick()?;
-        }
-        let ticked = started.elapsed() - built;
-        if let (Some(update), Some(mut shown)) = (ground.take(), nav) {
-            let t = Instant::now();
-            let mut editor = TerrainEditor::new(&source);
-            let made = Instant::now();
-            if let Some((u, tiles)) = ground::edit(&mut editor, &mut shown, &update, o.relief) {
-                eprintln!(
-                    "terrain version {}: {tiles} changed tiles in cells {:?}, {} bytes to upload, made in {:.1} ms (+ {:.1} ms copying the source)",
-                    u.version,
-                    update.cells,
-                    u.bytes(),
-                    made.elapsed().as_secs_f32() * 1e3,
-                    (made - t).as_secs_f32() * 1e3
-                );
-                app.terrain_edits().lock().unwrap().pending.push(u);
-            }
-        }
-        let t = Instant::now();
-        let stream = sim.stream(0.0)?;
-        let streamed = t.elapsed();
-        let counts = sim.view_counts();
-        if hud.is_some() {
-            ui_view = sim.ui_view();
-        }
-        if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (counts, sim.view_ms()) {
-            eprintln!(
-                "observer {}: {own} own, {seen} seen, {blip} blips, {ghost} ghosts; capture + coverage {c:.3} ms, view {b:.3} ms, rows + stream {r:.3} ms",
-                s.observer.unwrap_or(0)
-            );
-        }
-        // Where each class is (to aim `--camera` at).
-        let mut classes: Vec<(u32, f64, f64)> = vec![(0, 0.0, 0.0); s.classes().len()];
-        for r in 0..stream.len() {
-            if let Some(c) = classes.get_mut(stream.columns[ae_render::units::ATTR_CLASS][r] as usize) {
-                *c = (
-                    c.0 + 1,
-                    c.1 + f32::from_bits(stream.columns[0][r]) as f64,
-                    c.2 + f32::from_bits(stream.columns[1][r]) as f64,
-                );
-            }
-        }
-        for (i, (n, x, y)) in classes.iter().enumerate().filter(|c| c.1.0 > 0) {
-            eprintln!(
-                "class {i}: {n} units, centre {:.0},{:.0}, {} moving",
-                x / *n as f64,
-                y / *n as f64,
-                sim.moving(i as u32)
-            );
-        }
-        sim_note = format!(
-            "; sim: {} units at tick {}, world {:.2} s, {:.2} ms/tick, capture + stream {:.3} ms",
-            stream.len(),
-            stream.tick,
-            built.as_secs_f32(),
-            ticked.as_secs_f64() * 1e3 / o.ticks.max(1) as f64,
-            streamed.as_secs_f64() * 1e3
-        );
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(stream));
-        app = app.with_units(units_setup(&s, feed.clone())?);
-        live = Some((sim, feed));
-    }
-    place_camera(&mut app.view().lock().unwrap(), o.camera, o.camera_focus);
-    app = scatter_lights(app, o.lights);
-    if let Some(feed) = &effects_feed {
-        let target = app.view().lock().unwrap().camera.target;
-        let seen = explode_around(feed, target, o.explode, 1);
-        if seen < o.explode {
-            eprintln!("--explode: {} of {} out of sight", o.explode - seen, o.explode);
-        }
-    }
-    let extent = ash::vk::Extent2D {
-        width: 1280,
-        height: 720,
-    };
-    let ui_extent = [extent.width, extent.height];
-    if let Some(hud) = &mut hud {
-        hud.update(ui_extent, ui_view, None);
-        app = app.with_ui(hud.feed());
-    }
-    app.create_offscreen(&gpu, extent)?;
-    let target = TargetInfo {
-        extent,
-        format: ash::vk::Format::R8G8B8A8_SRGB,
-        color_space: ash::vk::ColorSpaceKHR::SRGB_NONLINEAR,
-    };
-    let config = ExecutorConfig {
-        frames_in_flight: o.frames_in_flight,
-        profile: true,
-        record_threads: o.record_threads,
-        ..ExecutorConfig::default()
-    };
-    let executor = match o.capture_seconds {
-        Some(seconds) => {
-            const TICK: f32 = 1.0 / 30.0;
-            app.view().lock().unwrap().time = Some(0.0);
-            let mut headless = Headless::new(&gpu, &mut app, target, config)?;
-            headless.frames(&mut app, o.capture_frames as usize)?;
-            for tick in 0..(seconds / TICK).round() as u32 {
-                if let Some((sim, feed)) = live.as_mut() {
-                    sim.tick()?;
-                    let stream = sim.stream(TICK)?;
-                    if let Some(hud) = &mut hud {
-                        hud.update(ui_extent, sim.ui_view(), None);
-                    }
-                    feed.publish(Arc::new(stream));
-                }
-                for half in 0..2 {
-                    app.view().lock().unwrap().time = Some((tick as f32 + half as f32 * 0.5) * TICK);
-                    headless.frames(&mut app, 1)?;
-                }
-            }
-            headless.finish()?
-        }
-        None => run_headless(&gpu, &mut app, target, o.capture_frames as usize, config)?,
-    };
-    let pixels = app.readback().context("no readback")?;
-    let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
-    ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
-    std::fs::write(path, ppm).with_context(|| format!("writing {path}"))?;
-    let stats = *app.stats().lock().unwrap();
-    let counts = app.last_unit_counts();
-    {
-        let e = app.terrain_edits();
-        let e = e.lock().unwrap();
-        if e.applied > 0 {
-            eprintln!(
-                "terrain edits: {} applied (version {}), {} bytes uploaded in {:.2} ms",
-                e.applied, e.version, e.last_bytes, e.last_ms
-            );
-        }
-    }
-    RenderApp::destroy(&mut app, &gpu);
-    drop(gpu);
-    let (errors, warnings) = (instance.counters.errors(), instance.counters.warnings());
-    let gpu_ms: Vec<String> = executor
-        .pass_names
-        .iter()
-        .zip(&executor.pass_gpu_ms)
-        .map(|(name, ms)| format!("{name} {ms:.3}"))
-        .collect();
-    println!(
-        "wrote {path}: {} leaves, {} drawn{}; GPU ms per pass: {}{sim_note}{}; {}",
-        stats.leaves,
-        stats.drawn,
-        counts
-            .map(|(rows, visible)| format!(", {visible} of {rows} units visible"))
-            .unwrap_or_default(),
-        gpu_ms.join(", "),
-        if o.record_threads > 1 {
-            format!(
-                "; {} of {} frames recorded on {} threads",
-                executor.parallel_frames, executor.frames, o.record_threads
-            )
-        } else {
-            String::new()
-        },
-        validation_text(instance.validation, errors, warnings)
-    );
-    Ok(if errors + warnings > 0 {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    })
-}
-
 fn run(o: Options) -> Result<ExitCode> {
     if o.probe_display {
         // A window is needed for a surface, and on Wayland the compositor
@@ -1793,15 +1485,10 @@ fn run(o: Options) -> Result<ExitCode> {
             ..b.clone()
         });
     }
-    let (source, nav) = match o.map {
-        MapKind::Demo | MapKind::Text => (None, None),
-        _ => {
-            let (source, nav) = terrain_source(&o)?;
-            (Some(Arc::new(source)), nav)
-        }
-    };
+    let (source, nav) = terrain_source(&o)?;
+    let source = Arc::new(source);
     if let Some(path) = &o.capture {
-        return capture(source.context("--capture needs a terrain map")?, nav, &o, path);
+        return capture(source, nav, &o, path);
     }
     let mut window = SdlWindow::new("AssembleEngine", 1280, 720)?;
     // SDL owns the window's HDR state and delivers it once the window is
@@ -1848,101 +1535,85 @@ fn run(o: Options) -> Result<ExitCode> {
             headroom,
         },
     };
-    let mut terrain: Option<Arc<Mutex<TerrainView>>> = None;
     let mut sim_thread = None;
     let mut ground_thread = None;
-    // Explosions (deaths, the X key, `--exercise`'s booms) were the engine's
-    // effect gatherers: on the missing-data list (`docs/GAME_RENDERING.md`).
-    let effects_feed: Option<Arc<sim::Effects>> = None;
     let mut edits = None;
-    let mut module: Option<(watch::ModuleWatch, Arc<Mutex<Option<String>>>)> = None;
     let ui: sim::UiQueue = Arc::default();
     let sim_speed = sim::SimSpeed::default();
     let mut vsync = o.present == PresentPolicy::Fifo;
-    let text_zoom = (o.map == MapKind::Text).then(TextZoom::default);
-    let mut hud = if source.is_some() { game_hud(&o, true)? } else { None };
+    let mut hud = game_hud(&o, true)?;
     let ui_view = hud.as_ref().map(|_| sim::UiViewFeed::default());
     if let Some(hud) = &mut hud {
         hud.update(window.pixel_size().into(), None, None);
     }
-    let mut thread = match &source {
-        None => {
-            let app = text_zoom.clone().map(DemoApp::with_text).unwrap_or_default();
-            GpuRenderThread::start(&window, app, config)?
-        }
-        // The scene through Skirmish's render module (`--render-module`
-        // names another), its HUD, the sim's thread and the ground's.
-        Some(source) => {
-            use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
-            let mut inputs = scene_inputs(source.clone(), &o, false)?;
-            if let Some(s) = sim_options(&o) {
-                let feed = Arc::new(UnitFeed::default());
-                inputs = inputs.with_units(units_setup(&s, feed.clone())?);
-                let vision = observer_vision(&s);
-                if let Some(v) = &vision {
-                    inputs = inputs.with_vision(v.clone());
-                }
-                let ground = Arc::new(GroundFeed::default());
-                let shown = nav.clone().context("units need a crossing map")?;
-                ground_thread = Some(ground::GroundThread::start(
-                    ground.clone(),
-                    source.clone(),
-                    shown,
-                    o.relief,
-                    inputs.ground.edits.clone(),
-                ));
-                edits = Some(inputs.ground.edits.clone());
-                sim_thread = Some(sim::SimThread::start(
-                    s,
-                    feed,
-                    ground,
-                    vision,
-                    effects_feed.clone(),
-                    ui.clone(),
-                    sim_speed.clone(),
-                    ui_view.clone(),
-                ));
+    // The scene through Skirmish's render module (`--render-module` names
+    // another), its HUD, the sim's thread and the ground's.
+    let (mut thread, terrain, module) = {
+        use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
+        let mut inputs = scene_inputs(source.clone(), &o, false)?;
+        if let Some(s) = sim_options(&o) {
+            let feed = Arc::new(UnitFeed::default());
+            inputs = inputs.with_units(units_setup(&s, feed.clone())?);
+            let vision = observer_vision(&s);
+            if let Some(v) = &vision {
+                inputs = inputs.with_vision(v.clone());
             }
-            terrain = Some(inputs.view.clone());
-            let name = o.render_module.clone().unwrap_or_else(|| "skirmish".into());
-            let wasm = ae_render::module::build(&name)?;
-            let spec = OutputSpec {
-                encoding: ae_render::encode::OutputEncoding::Sdr,
-                levels: ae_render::encode::DisplayLevels::FLAT,
-                working: o.working_space,
-                gamut: ae_render::colorspace::Gamut::Bt709,
-            };
-            let mut app = SceneApp::new(
-                wasm.clone(),
-                Tail::new(Output::Present, spec),
-                Box::new(inputs),
-                Box::new(NoAssets),
-            )
-            .with_hdr(hdr_settings.clone(), o.display_gamut);
-            if let Some(hud) = &hud {
-                app = app.with_ui(hud.feed());
-            }
-            module = Some((
-                watch::ModuleWatch::start(name, wasm, app.reload.clone()),
-                app.status.clone(),
+            let ground = Arc::new(GroundFeed::default());
+            let shown = nav.clone().context("units need a crossing map")?;
+            ground_thread = Some(ground::GroundThread::start(
+                ground.clone(),
+                source.clone(),
+                shown,
+                o.relief,
+                inputs.ground.edits.clone(),
             ));
-            GpuRenderThread::start(&window, app, config)?
+            edits = Some(inputs.ground.edits.clone());
+            sim_thread = Some(sim::SimThread::start(
+                s,
+                feed,
+                ground,
+                vision,
+                ui.clone(),
+                sim_speed.clone(),
+                ui_view.clone(),
+            ));
         }
+        let terrain = inputs.view.clone();
+        let name = o.render_module.clone().unwrap_or_else(|| "skirmish".into());
+        let wasm = ae_render::module::build(&name)?;
+        let spec = OutputSpec {
+            encoding: ae_render::encode::OutputEncoding::Sdr,
+            levels: ae_render::encode::DisplayLevels::FLAT,
+            working: o.working_space,
+            gamut: ae_render::colorspace::Gamut::Bt709,
+        };
+        let mut app = SceneApp::new(
+            wasm.clone(),
+            Tail::new(Output::Present, spec),
+            Box::new(inputs),
+            Box::new(NoAssets),
+        )
+        .with_hdr(hdr_settings.clone(), o.display_gamut);
+        if let Some(hud) = &hud {
+            app = app.with_ui(hud.feed());
+        }
+        let module = (
+            watch::ModuleWatch::start(name, wasm, app.reload.clone()),
+            app.status.clone(),
+        );
+        (GpuRenderThread::start(&window, app, config)?, terrain, module)
     };
     let label = match o.map {
         MapKind::Water => "water crossing",
         MapKind::Land => "land crossing",
         MapKind::Coast => "coast",
         MapKind::Generated => "generated",
-        MapKind::Demo => "demo",
-        MapKind::Text => "text",
         MapKind::Package => "package map",
     };
     let started = Instant::now();
     let mut last = Instant::now();
     let mut sample = (Instant::now(), 0u64);
     let mut step = 0;
-    let mut last_boom = Instant::now();
     let mut module_errors = 0;
     let mut last_module_error: Option<String> = None;
     // A test hook for the runtime HDR toggle (the U key path), since a
@@ -1958,10 +1629,10 @@ fn run(o: Options) -> Result<ExitCode> {
         // The game UI takes its share of the input first; `events` keeps the world's.
         if let (Some(hud), Some(feed)) = (&mut hud, &ui_view) {
             let view = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            let camera = terrain.as_ref().zip(source.as_ref()).map(|(view, source)| {
-                let view = *view.lock().unwrap_or_else(|p| p.into_inner());
-                hud_camera(&view, source, window.pixel_size())
-            });
+            let camera = {
+                let view = *terrain.lock().unwrap_or_else(|p| p.into_inner());
+                Some(hud_camera(&view, &source, window.pixel_size()))
+            };
             hud.update(window.pixel_size().into(), view, camera);
             hud.input(&mut router, &mut events);
             let choices = hud.take_choices();
@@ -1972,14 +1643,9 @@ fn run(o: Options) -> Result<ExitCode> {
             router.route(&mut events, &mut ());
         }
         window.set_text_input(events.typing);
-        if let Some(zoom) = text_zoom.as_ref().filter(|_| events.wheel != 0.0) {
-            zoom.scroll(events.wheel);
-        }
         if events.pressed & keys::PAUSE != 0 {
             let paused = sim_speed.toggle_pause();
-            if let Some(view) = &terrain {
-                view.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
-            }
+            terrain.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
             println!("simulation {}", if paused { "paused" } else { "running" });
         }
         let hdr_toggle_due = hdr_toggle_seconds.is_some_and(|_| started.elapsed().as_secs_f32() >= next_hdr_toggle);
@@ -2052,10 +1718,10 @@ fn run(o: Options) -> Result<ExitCode> {
         }
         // Clicks: left selects own units near the ground point, right
         // orders the selection there (ctrl: attack-move, shift: queued).
-        if let (Some(view), Some(source)) = (&terrain, &source) {
-            let view = *view.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let view = *terrain.lock().unwrap_or_else(|p| p.into_inner());
             for click in events.clicks.iter().flatten() {
-                let Some(at) = ground_at(&view, source, window.pixel_size(), click.x, click.y) else {
+                let Some(at) = ground_at(&view, &source, window.pixel_size(), click.x, click.y) else {
                     continue;
                 };
                 let input = if click.button == ae_render::window::Click::LEFT {
@@ -2081,40 +1747,21 @@ fn run(o: Options) -> Result<ExitCode> {
         }
         let dt = last.elapsed().as_secs_f32().min(0.1);
         last = Instant::now();
-        if let (Some(view), Some(source)) = (&terrain, &source) {
-            let mut view = view.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let mut view = terrain.lock().unwrap_or_else(|p| p.into_inner());
             steer(
                 &window,
                 &events,
                 &mut view,
-                source,
+                &source,
                 dt,
                 &sim_speed,
                 o.water && o.water_quality.tiers().volume,
             );
-            if effects_feed.is_none() && events.pressed & keys::X != 0 {
+            // Explosions (deaths, the X key, `--exercise`'s booms) were the
+            // engine's effect gatherers: on the missing-data list.
+            if events.pressed & keys::X != 0 {
                 println!("X: explosions are on the missing-data list (docs/GAME_RENDERING.md)");
-            }
-            if let Some(feed) = effects_feed.as_ref().filter(|_| events.pressed & keys::X != 0) {
-                let at = window
-                    .cursor()
-                    .and_then(|(x, y)| ground_at(&view, source, window.pixel_size(), x, y));
-                match at {
-                    Some(at) => {
-                        if explode_around(feed, at, 1, started.elapsed().as_nanos() as u32) == 0 {
-                            println!("X: the point under the cursor is out of sight; no explosion");
-                        }
-                    }
-                    None => println!("X: the cursor is not over the map; no explosion"),
-                }
-            }
-            // The exercise keeps particles alive through its resizes.
-            if let Some(feed) = effects_feed
-                .as_ref()
-                .filter(|_| o.exercise && !sim_speed.paused() && last_boom.elapsed().as_secs_f32() >= 1.0)
-            {
-                explode_around(feed, view.camera.target, 3, started.elapsed().as_nanos() as u32);
-                last_boom = Instant::now();
             }
         }
         if o.observer.is_some() && events.pressed & keys::Y != 0 {
@@ -2130,19 +1777,16 @@ fn run(o: Options) -> Result<ExitCode> {
             let render = thread.stats();
             let frames = render.frames;
             let fps = frames.saturating_sub(sample.1) as f64 / elapsed;
-            let detail = match &terrain {
-                // The terrain's leaf counts were a readback of the engine's
-                // terrain (on the missing-data list).
-                Some(view) => {
-                    let view = view.lock().unwrap_or_else(|p| p.into_inner());
-                    let relief = if o.decals {
-                        format!(" | {:?} ({:?})", view.decal_relief.mode, view.decal_debug)
-                    } else {
-                        String::new()
-                    };
-                    format!(" | {:.2} px{relief}", view.tau)
-                }
-                None => String::new(),
+            // The terrain's leaf counts were a readback of the engine's
+            // terrain (on the missing-data list).
+            let detail = {
+                let view = terrain.lock().unwrap_or_else(|p| p.into_inner());
+                let relief = if o.decals {
+                    format!(" | {:?} ({:?})", view.decal_relief.mode, view.decal_debug)
+                } else {
+                    String::new()
+                };
+                format!(" | {:.2} px{relief}", view.tau)
             };
             let sim = match &sim_thread {
                 Some(t) => {
@@ -2178,19 +1822,14 @@ fn run(o: Options) -> Result<ExitCode> {
                 .map(|e| e.lock().unwrap_or_else(|p| p.into_inner()).version)
                 .filter(|&v| v > 0);
             let detail = detail + &sim + &terrain_version.map(|v| format!(" | terrain v{v}")).unwrap_or_default();
-            let detail = match &module {
-                // The module's last error (it keeps its last good graph).
-                Some((_, status)) => {
-                    let error = status.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                    if let Some(e) = error.as_ref().filter(|e| last_module_error.as_ref() != Some(*e)) {
-                        eprintln!("render module: {e}");
-                        module_errors += 1;
-                    }
-                    last_module_error = error;
-                    format!("{detail} | module {}", o.render_module.as_deref().unwrap_or("skirmish"))
-                }
-                None => detail,
-            };
+            // The module's last error (it keeps its last good graph).
+            let error = module.1.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some(e) = error.as_ref().filter(|e| last_module_error.as_ref() != Some(*e)) {
+                eprintln!("render module: {e}");
+                module_errors += 1;
+            }
+            last_module_error = error;
+            let detail = format!("{detail} | module {}", o.render_module.as_deref().unwrap_or("skirmish"));
             let detail = detail + if sim_speed.paused() { " | paused" } else { "" };
             let detail = detail
                 + if render.present_mode == "FIFO" {
@@ -2226,12 +1865,10 @@ fn run(o: Options) -> Result<ExitCode> {
             );
         }
     }
-    if let Some((_, status)) = &module {
-        if let Some(e) = status.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            eprintln!("render module, last error: {e}");
-        }
-        println!("render module: {module_errors} errors");
+    if let Some(e) = module.1.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+        eprintln!("render module, last error: {e}");
     }
+    println!("render module: {module_errors} errors");
     if let Some(t) = sim_thread {
         let s = t.stop().context("sim thread")?;
         if s.ready {
@@ -2321,9 +1958,6 @@ fn validation_text(on: bool, errors: u64, warnings: u64) -> String {
         "validation off (AE_VK_VALIDATION=1 turns it on)".into()
     }
 }
-
-#[cfg(test)]
-mod death_gpu;
 
 // Flecs uses one column allocator per process.
 #[cfg(test)]
@@ -2524,8 +2158,7 @@ mod tests {
             info,
             materials: Some(terrain.material.clone()),
         });
-        let app = TerrainApp::new(source.clone(), TerrainOutput::Readback);
-        let mut view = *app.view().lock().unwrap();
+        let mut view = TerrainView::new(&source);
         let (w, h) = source.info.extent();
         view.camera.target = Vec2::new(w * 0.5, h * 0.5);
         view.camera.yaw = 0.7;
@@ -2551,7 +2184,7 @@ mod tests {
 
     /// The observer's vision hand-off (M16.1): a real sim publishes its
     /// observer's line of sight and explored cells into the feed the
-    /// renderer reads, and an app given that feed shades by vision (the
+    /// renderer reads, and the scene given that feed shades by vision (the
     /// water pixels are pinned by `ae_render`'s observer baseline).
     #[test]
     fn the_observer_vision_hand_off_publishes_frames() {
@@ -2596,11 +2229,14 @@ mod tests {
             info,
             materials: Some(terrain.material.clone()),
         });
-        let app = TerrainApp::new(source, TerrainOutput::Readback).with_vision(vision);
-        assert!(app.has_vision(), "the app carries the feed the sim publishes");
+        let view = Arc::new(Mutex::new(TerrainView::new(&source)));
+        let ground = ae_render::scene::ground::Ground::new(source, None, false);
+        let inputs = ae_render::scene::game::GameInputs::new(ground, view.clone(), true).with_vision(vision);
+        use ae_render::scene::EngineSide as _;
         assert!(
-            app.view().lock().unwrap().vision,
-            "the view shades by it (on by default)"
+            inputs.settings().contains("vision="),
+            "the module is told of the feed the sim publishes"
         );
+        assert!(view.lock().unwrap().vision, "the view shades by it (on by default)");
     }
 }

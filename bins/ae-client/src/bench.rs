@@ -1086,7 +1086,7 @@ fn model_setup(gpu: &Arc<GpuDevice>, s: &super::sim::SimOptions) -> Result<Sampl
 mod water_scenes {
     use super::*;
     use crate::place_camera;
-    use ae_render::terrain::app::{TerrainApp, TerrainOutput};
+    use ae_render::terrain::view::TerrainView;
 
     #[test]
     fn declares_three_distinct_coast_camera_fixtures() {
@@ -1103,9 +1103,9 @@ mod water_scenes {
                 if scene.name == "water-under" {
                     let (source, _) = crate::terrain_source(&o).unwrap();
                     let source = Arc::new(source);
-                    let app = TerrainApp::new(source.clone(), TerrainOutput::Readback);
-                    place_camera(&mut app.view().lock().unwrap(), o.camera, o.camera_focus);
-                    let camera = app.view().lock().unwrap().resolved_camera(&source);
+                    let mut view = TerrainView::new(&source);
+                    place_camera(&mut view, o.camera, o.camera_focus);
+                    let camera = view.resolved_camera(&source);
                     let eye = camera.eye(|xz| source.height_at(xz));
                     let depth = source.info.water_level.unwrap() - eye.y;
                     assert!((depth - 3.0).abs() < 0.2, "underwater camera depth: {depth}");

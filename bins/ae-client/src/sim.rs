@@ -16,16 +16,12 @@
 use crate::poser::Poser;
 use ae_model::anim::Rig;
 use ae_nav::math::TICK_SECONDS;
-use ae_render::decals::{Blend, Decal, DecalFeed, layer};
-use ae_render::particles::{Burst, EFFECT_NAMES, ParticleFeed, effect, explosion};
 use ae_render::terrain::info::VisionGrid;
-use ae_render::terrain::view::{TerrainSource, VisionFeed, VisionFrame};
+use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{ATTR_POSE, ATTRIBUTE_COUNT, AnimWrites, InstanceStream, NO_POSE, UnitClass, UnitFeed};
-use ae_render::water::{WaterFeed, WaterImpact};
 use ae_sdk::Entity;
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::{Anim, model_id};
-use ae_sdk::fx::Effect;
 use ae_sdk::nav::MoveOrder;
 use ae_sensors::{Bits, SensorGrid};
 use ae_services::anim::AnimPlugin;
@@ -387,29 +383,14 @@ pub struct Sim {
     streamer: Streamer,
     view: Option<ViewState>,
     classes: u32,
-    class_floats: Vec<bool>,
-    water_motion_tick: Option<u64>,
     /// Skirmish: the bots of the allyteams no player plays, and the game's
     /// unit command stream.
     bots: Vec<ae_bot::SkirmishBot>,
     unit_command: Option<u64>,
-    /// Explosions for units that die where the observer sees.
-    effects: Option<Arc<Effects>>,
-    /// The last capture's units, sorted by entity.
-    last_units: Vec<DeathRow>,
     /// The module declares `Orientation` (its units may be drawn by it).
     has_orientation: bool,
-    /// The module declares `Dying` (a killed unit's script plays its death).
-    has_dying: bool,
-    /// Entities with `Dying` in the last capture, ascending.
-    last_dying: Vec<u64>,
     /// The effects the sim's `fx` system published since the last stream.
     fx: Option<Arc<FxFeed>>,
-    /// Effect names already warned about (not in the effects catalogue).
-    warned_fx: Vec<u64>,
-    /// The last `emit_fx`'s effects (tests only).
-    #[cfg(test)]
-    last_fx: Vec<Effect>,
     /// The units' channels after the last tick, by entity (with a poser).
     /// Milliseconds of the last stream's posing (reading the channels
     /// included).
@@ -487,8 +468,6 @@ impl Sim {
         let has_anim = ae_sim::host::expect_component(&rt.schema, <Anim as ae_sdk::Component>::SCHEMA).is_ok();
         let has_orientation =
             ae_sim::host::expect_component(&rt.schema, <Orientation as ae_sdk::Component>::SCHEMA).is_ok();
-        let has_dying =
-            ae_sim::host::expect_component(&rt.schema, <ae_sdk::life::Dying as ae_sdk::Component>::SCHEMA).is_ok();
         let poser = (has_anim && !o.models.is_empty()).then(|| {
             let names =
                 crate::models::names_per_class(&o.models, o.classes().len(), o.observer.map(|_| o.classes().len() - 2));
@@ -566,19 +545,10 @@ impl Sim {
             },
             view,
             classes,
-            class_floats: o.classes().iter().map(|class| class.floats).collect(),
-            water_motion_tick: None,
             bots,
             unit_command,
-            effects: None,
-            last_units: Vec::new(),
             has_orientation,
-            has_dying,
-            last_dying: Vec::new(),
             fx: Some(fx),
-            warned_fx: Vec::new(),
-            #[cfg(test)]
-            last_fx: Vec::new(),
             pose_ms: 0.0,
             read_ms: 0.0,
         })
@@ -590,53 +560,6 @@ impl Sim {
             v.vision = Some(feed);
         }
         self
-    }
-
-    /// Set off an explosion in `effects` for every unit that dies where
-    /// the observer saw at the tick before (every unit without an observer).
-    pub fn with_effects(mut self, effects: Arc<Effects>) -> Self {
-        if let Some(view) = &self.view {
-            effects.set_coverage(view);
-        }
-        self.effects = Some(effects);
-        self
-    }
-
-    /// Units gone from the capture since the last tick (despawned: dead)
-    /// that stood in the observer's line of sight of that tick explode.
-    /// Only what the observer saw: a unit dying in the fog leaves nothing.
-    /// A unit that died by script (it had `Dying` in the last capture) is
-    /// skipped: its effects are its death script's.
-    fn emit_effects(&mut self, dying: &[u64]) {
-        let Some(effects) = &self.effects else {
-            self.emit_fx();
-            return;
-        };
-        let c = &self.capture;
-        let mut now: Vec<DeathRow> = (0..c.len())
-            .map(|r| {
-                (
-                    c.entities[r],
-                    c.f32(F_X, r),
-                    c.f32(F_Y, r),
-                    c.f32(F_RADIUS, r),
-                    water_depth(c, r),
-                )
-            })
-            .collect();
-        now.sort_unstable_by_key(|u| u.0);
-        let sites = deaths(&self.last_units, &now, &self.last_dying, |x, y, sub| {
-            effects.eligible(x, y, sub)
-        });
-        for &(x, y, depth, scale, seed) in &sites {
-            effects.explode_at_depth(x, y, depth, scale, seed);
-        }
-        if let Some(v) = &self.view {
-            effects.set_coverage(v);
-        }
-        self.emit_fx();
-        self.last_units = now;
-        self.last_dying = dying.to_vec();
     }
 
     /// The observer's line of sight in the last view, and its grid.
@@ -783,14 +706,8 @@ impl Sim {
         view.table = Arc::default();
         view.selected.clear();
         self.streamer.reset_view();
-        self.last_units.clear();
-        self.last_dying.clear();
-        self.water_motion_tick = None;
         if let Some(fx) = &self.fx {
             fx.take();
-        }
-        if let Some(effects) = &self.effects {
-            effects.clear(view);
         }
         Ok(())
     }
@@ -816,15 +733,8 @@ impl Sim {
             }
             self.capture.columns.push(dive.rows(&self.capture.entities));
         }
-        let mut dying = Vec::new();
-        if self.has_dying {
-            for (ids, _) in self.rt.chunks(&self.world, "Dying")? {
-                dying.extend_from_slice(ids);
-            }
-            dying.sort_unstable();
-        }
         if self.view.is_none() {
-            self.emit_effects(&dying);
+            self.emit_fx();
         }
         let Some(v) = self.view.as_mut() else {
             let t0 = Instant::now();
@@ -844,7 +754,6 @@ impl Sim {
                 .streamer
                 .stream(&self.capture, &anims, &orientations, Instant::now(), tick_seconds);
             self.pose_ms = t0.elapsed().as_secs_f64() * 1e3;
-            self.emit_water_motion(&stream);
             return Ok(stream);
         };
         let t0 = Instant::now();
@@ -930,117 +839,23 @@ impl Sim {
             .streamer
             .stream_rows(self.capture.tick, &rows, &posed, &faced, Instant::now(), tick_seconds);
         self.pose_ms = t3.elapsed().as_secs_f64() * 1e3;
-        // After the rows: the last tick's line of sight decides, then
-        // this one's is kept.
-        self.emit_effects(&dying);
+        self.emit_fx();
         let v = self.view.as_mut().expect("observer");
         v.ms = [
             (t1 - t0).as_secs_f64() * 1e3,
             (t2 - t1).as_secs_f64() * 1e3,
             t2.elapsed().as_secs_f64() * 1e3,
         ];
-        self.emit_water_motion(&stream);
         Ok(stream)
     }
 
-    fn emit_water_motion(&mut self, stream: &InstanceStream) {
-        let Some(fx) = &self.effects else { return };
-        let (true, Some((source, _)), Some(particles)) = (fx.surface_dynamics, &fx.water, &fx.particles) else {
-            return;
-        };
-        let period = (0.16 / stream.sim_seconds.max(0.01)).ceil() as u64;
-        if self
-            .water_motion_tick
-            .is_some_and(|last| stream.tick.saturating_sub(last) < period)
-        {
-            return;
-        }
-        self.water_motion_tick = Some(stream.tick);
-        use ae_render::units::{
-            ATTR_CLASS, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_VIEW, ATTR_WATER, ATTR_X, ATTR_Y,
-        };
-        let c = &stream.columns;
-        let (x, z, prev_x, prev_z) = (&c[ATTR_X], &c[ATTR_Y], &c[ATTR_PREV_X], &c[ATTR_PREV_Y]);
-        let (radius, class, water, view) = (&c[ATTR_RADIUS], &c[ATTR_CLASS], &c[ATTR_WATER], &c[ATTR_VIEW]);
-        let f = |column: &[u32], row| f32::from_bits(column[row]);
-        let level = fx.water_level();
-        let mut bursts = Vec::new();
-        const MIN_TRAVEL_SQ: f32 = 0.01;
-        for r in 0..stream.len() {
-            let state = view[r];
-            if state > RowState::Seen as u32 {
-                continue;
-            }
-            let p = glam::Vec2::new(f(x, r), f(z, r));
-            let travel = p - glam::Vec2::new(f(prev_x, r), f(prev_z, r));
-            let depth = f(water, r);
-            if travel.length_squared() <= MIN_TRAVEL_SQ
-                || source.height_at(p) >= level
-                || (state != RowState::Own as u32 && !fx.eligible(p.x, p.y, depth > 0.0))
-            {
-                continue;
-            }
-            let radius = f(radius, r).clamp(1.0, 12.0);
-            let bow = travel.normalize() * radius;
-            let (at, y, kind) = if depth > 0.0 {
-                (
-                    p - bow * 0.75,
-                    (level - depth).max(source.height_at(p) + 0.5),
-                    effect::BUBBLE,
-                )
-            } else if self.class_floats.get(class[r] as usize).copied().unwrap_or(false) {
-                (p + bow * 0.7, 0.65, effect::BOW_SPRAY)
-            } else {
-                continue;
-            };
-            bursts.push(Burst {
-                pos: [at.x, y, at.y],
-                ground: kind == effect::BOW_SPRAY,
-                effect: kind,
-                count: 3,
-                scale: (radius / 3.0).clamp(0.7, 1.8),
-                seed: stream.tick as u32 ^ at.x.to_bits().rotate_left(13) ^ at.y.to_bits(),
-            });
-        }
-        particles.emit_all(&bursts);
-    }
-
-    /// The effects the sim's `fx` system has published since the last
-    /// stream, as particles where the observer sees them. Effects of tick
-    /// N start when the stream of tick N is published: the unit is then
-    /// drawn between N-1 and N, so a burst leads the drawn bone by up to a
-    /// tick of the unit's motion.
+    /// Drain the effects the sim's `fx` system has published since the
+    /// last stream. The engine draws none of them: what the render module
+    /// should get of them is on `docs/GAME_RENDERING.md`'s missing-data
+    /// list.
     fn emit_fx(&mut self) {
         let Some(feed) = &self.fx else { return };
-        let effects = feed.take();
-        #[cfg(test)]
-        self.last_fx.clone_from(&effects);
-        if effects.is_empty() {
-            return;
-        }
-        let Some(fx) = self.effects.clone() else { return };
-        let depth = |entity| {
-            self.dive.as_ref().map_or(0.0, |dive| {
-                dive.get(entity).map_or_else(
-                    || {
-                        self.last_units
-                            .binary_search_by_key(&entity, |row| row.0)
-                            .map_or(0.0, |i| self.last_units[i].4)
-                    },
-                    f32::from_bits,
-                )
-            })
-        };
-        let bursts = fx_bursts(&effects, &fx, &mut self.warned_fx, depth);
-        if let Some(particles) = &fx.particles {
-            particles.emit_all(&bursts);
-        }
-    }
-
-    /// The effects the last `stream` took from the `fx` feed (tests only).
-    #[cfg(test)]
-    pub fn last_effects(&self) -> &[Effect] {
-        &self.last_fx
+        feed.take();
     }
 
     /// The next stream writes the whole animation table (its reader missed
@@ -1136,262 +951,6 @@ fn capture_word(c: &Capture, field: usize, row: usize) -> u32 {
         .and_then(|col| col.get(row))
         .copied()
         .unwrap_or_default()
-}
-
-/// Entity, world x/z, radius and submerged depth.
-type DeathRow = (u64, f32, f32, f32, f32);
-
-/// Explosions for units missing from the new capture. Both inputs are sorted by entity.
-fn deaths(
-    last: &[DeathRow],
-    now: &[DeathRow],
-    dying: &[u64],
-    eligible: impl Fn(f32, f32, bool) -> bool,
-) -> Vec<(f32, f32, f32, f32, u32)> {
-    let mut sites = Vec::new();
-    for &(id, x, y, radius, depth) in last {
-        if now.binary_search_by_key(&id, |u| u.0).is_err()
-            && dying.binary_search(&id).is_err()
-            && eligible(x, y, depth > 0.0)
-        {
-            sites.push((x, y, depth, (radius / 6.0).clamp(0.6, 3.0), (id ^ (id >> 32)) as u32));
-        }
-    }
-    sites
-}
-
-/// The sim's effects as bursts: one per effect the observer sees (`fx`'s
-/// `sees`, at the effect's nav `(x, y)`), named by the effects catalogue
-/// (`EFFECT_NAMES`); an unknown name is warned about once and skipped.
-/// `dir` is unused: the catalogue's effects are spherical for now.
-fn fx_bursts(effects: &[Effect], fx: &Effects, warned: &mut Vec<u64>, depth: impl Fn(u64) -> f32) -> Vec<Burst> {
-    let mut bursts = Vec::new();
-    for e in effects {
-        let Some(effect) = EFFECT_NAMES
-            .iter()
-            .position(|name| ae_sdk::abi::name_id(name) == e.effect)
-        else {
-            if !warned.contains(&e.effect) {
-                warned.push(e.effect);
-                eprintln!(
-                    "effect {:#018x} is not one of {}: skipped",
-                    e.effect,
-                    EFFECT_NAMES.join(", ")
-                );
-            }
-            continue;
-        };
-        let depth = depth(e.entity.0);
-        if !fx.eligible(e.pos[0], e.pos[2], depth > 0.0) {
-            continue;
-        }
-        bursts.push(Burst {
-            pos: if depth > 0.0 {
-                [e.pos[0], fx.water_level() - depth + e.pos[1], e.pos[2]]
-            } else {
-                e.pos
-            },
-            ground: depth <= 0.0,
-            effect: effect as u32,
-            count: e.count,
-            scale: e.scale,
-            seed: e.seed,
-        });
-    }
-    bursts
-}
-
-/// Where explosions go: the particles (flash, fire, sparks, smoke) and a
-/// scar on the ground, each when the client draws them.
-#[derive(Default)]
-pub struct Effects {
-    pub particles: Option<Arc<ParticleFeed>>,
-    pub decals: Option<Arc<DecalFeed>>,
-    pub water: Option<(Arc<TerrainSource>, Arc<WaterFeed>)>,
-    pub surface_dynamics: bool,
-    /// The atlas layers scars are picked from (by the explosion's seed) and
-    /// how each blends; empty: the generated scorch mark.
-    pub scars: Vec<(u32, Blend)>,
-    /// The observer's line of sight as of the last tick (the sim sets it);
-    /// `None`: everything is seen (no observer, or no sim).
-    sight: Mutex<Option<EffectSight>>,
-}
-
-#[derive(Debug)]
-struct EffectSight {
-    los: Bits,
-    sonar: Bits,
-    grid: SensorGrid,
-}
-
-impl EffectSight {
-    fn eligible(&self, x: f32, z: f32, submerged: bool) -> bool {
-        let (cx, cy) = self.grid.cell(x, z);
-        (if submerged { &self.sonar } else { &self.los }).get(cx, cy)
-    }
-}
-
-/// The damage an explosion of size `scale` stands for in Recoil's terms,
-/// which set a scar's opacity and glow (`Decal::scar`; full from 128): 150
-/// for the smallest death (scale 0.6), so every unit's death glows fully,
-/// as a unit's death explosion does in Recoil.
-pub const DAMAGE_PER_SCALE: f32 = 250.0;
-
-impl Effects {
-    /// Surface effects require line of sight. Submerged effects require sonar.
-    pub fn eligible(&self, x: f32, z: f32, submerged: bool) -> bool {
-        self.sight
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .is_none_or(|sight| sight.eligible(x, z, submerged))
-    }
-
-    fn set_coverage(&self, view: &ViewState) {
-        let cov = &view.pipeline.coverage;
-        let ally = view.observer[0].ally as usize;
-        self.set_sight(cov.los[ally].clone(), cov.sonar[ally].clone(), cov.grid);
-    }
-
-    fn set_sight(&self, los: Bits, sonar: Bits, grid: SensorGrid) {
-        *self.sight.lock().unwrap_or_else(|p| p.into_inner()) = Some(EffectSight { los, sonar, grid });
-    }
-
-    fn clear(&self, view: &ViewState) {
-        let cov = &view.pipeline.coverage;
-        let empty = Bits::new(cov.grid.width, cov.grid.height);
-        let mut sight = self.sight.lock().unwrap_or_else(|p| p.into_inner());
-        *sight = Some(EffectSight {
-            los: empty.clone(),
-            sonar: empty,
-            grid: cov.grid,
-        });
-        if let Some(feed) = &self.water {
-            feed.1.clear();
-        }
-        if let Some(feed) = &self.particles {
-            feed.clear();
-        }
-    }
-
-    fn water_level(&self) -> f32 {
-        self.water
-            .as_ref()
-            .and_then(|(source, _)| source.info.water_level)
-            .unwrap_or(0.0)
-    }
-
-    /// [`Self::explode`] if the observer sees `(x, z)` (explosions set off
-    /// by hand: X, `--explode`); whether it went off.
-    pub fn explode_if_seen(&self, x: f32, z: f32, scale: f32, seed: u32) -> bool {
-        // Hold the observer snapshot through publication. A simultaneous
-        // observer change either clears this impact or filters it first.
-        let sight = self.sight.lock().unwrap_or_else(|p| p.into_inner());
-        let seen = sight.as_ref().is_none_or(|s| s.eligible(x, z, false));
-        if seen {
-            self.explode(x, z, scale, seed);
-        }
-        seen
-    }
-
-    /// An explosion of size `scale` at world `(x, z)`: on the ground, or a
-    /// shell landing in the water ([`Self::hit_water`]).
-    pub fn explode(&self, x: f32, z: f32, scale: f32, seed: u32) {
-        if self.over_water(x, z) {
-            self.hit_water(x, z, scale, seed);
-        } else {
-            self.explode_at_depth(x, z, 0.0, scale, seed);
-        }
-    }
-
-    fn over_water(&self, x: f32, z: f32) -> bool {
-        self.water
-            .as_ref()
-            .is_some_and(|(source, _)| source.height_at(glam::Vec2::new(x, z)) < self.water_level())
-    }
-
-    /// A shell or bomb landing in the water: no fireball and no scorch (a
-    /// unit dying on the water keeps both, [`Self::explode_at_depth`]). The
-    /// prototype's blast instead: a column of spray thrown up and a crown,
-    /// and on the surface a crater, ring waves, a churned boil and
-    /// whitewater (the renderer's wave particles, from the impact).
-    fn hit_water(&self, x: f32, z: f32, scale: f32, seed: u32) {
-        if let Some((_, feed)) = &self.water {
-            feed.emit(WaterImpact {
-                position: [x, z],
-                radius: 3.5 * scale,
-                seed,
-            });
-        }
-        if let Some(particles) = &self.particles {
-            let n = |base: f32| (base * scale.clamp(0.5, 4.0)).round() as u32;
-            particles.emit_all(&[
-                Burst {
-                    pos: [x, 0.5, z],
-                    ground: true,
-                    effect: effect::WATER_COLUMN,
-                    count: n(36.0),
-                    scale,
-                    seed,
-                },
-                Burst {
-                    pos: [x, 0.7, z],
-                    ground: true,
-                    effect: effect::SPLASH,
-                    count: n(24.0),
-                    scale,
-                    seed: seed ^ 0x2dc8_ee67,
-                },
-            ]);
-        }
-    }
-
-    fn explode_at_depth(&self, x: f32, z: f32, depth: f32, scale: f32, seed: u32) {
-        if let Some(feed) = &self.particles {
-            let y = if depth > 0.0 { self.water_level() - depth } else { 1.0 };
-            feed.emit_all(&explosion([x, y, z], depth <= 0.0, scale, seed));
-        }
-        if let Some((source, feed)) = &self.water
-            && source.height_at(glam::Vec2::new(x, z)) < self.water_level()
-        {
-            if depth <= 0.0 {
-                feed.emit(WaterImpact {
-                    position: [x, z],
-                    radius: 3.5 * scale,
-                    seed,
-                });
-            }
-            if self.surface_dynamics
-                && let Some(particles) = &self.particles
-            {
-                particles.emit(Burst {
-                    pos: [x, if depth <= 0.0 { 0.7 } else { self.water_level() - depth }, z],
-                    ground: depth <= 0.0,
-                    effect: if depth > 0.0 { effect::BUBBLE } else { effect::SPLASH },
-                    count: (12.0 * scale.clamp(0.5, 4.0)) as u32,
-                    scale,
-                    seed: seed ^ 0x2dc8_ee67,
-                });
-            }
-        }
-        if depth > 0.0 {
-            return;
-        }
-        if let Some(feed) = &self.decals {
-            let (layer, blend) = match self.scars.len() {
-                0 => (layer::SCORCH, Blend::Replace),
-                n => self.scars[(seed >> 7) as usize % n],
-            };
-            feed.place(Decal::scar(
-                [x, z],
-                3.5 * scale,
-                seed,
-                DAMAGE_PER_SCALE * scale,
-                layer,
-                blend,
-            ));
-        }
-    }
 }
 
 /// One unit for the stream: `key` orders rows and matches them across
@@ -1641,7 +1200,6 @@ impl SimThread {
         feed: Arc<UnitFeed>,
         ground: Arc<GroundFeed>,
         vision: Option<Arc<VisionFeed>>,
-        effects: Option<Arc<Effects>>,
         ui: UiQueue,
         speed: SimSpeed,
         ui_view: Option<UiViewFeed>,
@@ -1652,18 +1210,7 @@ impl SimThread {
         let handle = std::thread::Builder::new()
             .name("sim".into())
             .spawn(move || {
-                let result = run(
-                    o,
-                    feed,
-                    ground,
-                    vision,
-                    effects,
-                    ui,
-                    speed,
-                    ui_view.as_ref(),
-                    &stop2,
-                    &stats2,
-                );
+                let result = run(o, feed, ground, vision, ui, speed, ui_view.as_ref(), &stop2, &stats2);
                 if let Err(error) = &result {
                     if let Some(feed) = &ui_view {
                         *feed.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -1702,7 +1249,6 @@ fn run(
     feed: Arc<UnitFeed>,
     ground: Arc<GroundFeed>,
     vision: Option<Arc<VisionFeed>>,
-    effects: Option<Arc<Effects>>,
     ui: UiQueue,
     speed: SimSpeed,
     ui_view: Option<&UiViewFeed>,
@@ -1713,9 +1259,6 @@ fn run(
     let mut sim = Sim::new(&o, Some(ground))?;
     if let Some(feed) = vision {
         sim = sim.with_vision(feed);
-    }
-    if let Some(effects) = effects {
-        sim = sim.with_effects(effects);
     }
     eprintln!(
         "sim: {} game, {} workers, world built in {:.2} s",
@@ -2167,154 +1710,6 @@ mod tests {
         moved[2].1.phase[2] = 0.5;
         let ninth = s.stream(&capture(21, &rows2), &refs(&moved[1..]), &[], now, 0.1);
         assert_eq!(ninth.columns[ATTR_POSE], [NO_POSE, 0], "neither does");
-    }
-
-    /// A unit gone since the last capture explodes where it stood, if the
-    /// observer saw there; units that stay or join do not.
-    #[test]
-    fn units_that_vanish_where_seen_explode() {
-        let last = [
-            (1, 10.0, 10.0, 6.0, 0.0),
-            (2, 20.0, 20.0, 6.0, 0.0),
-            (3, -30.0, 30.0, 6.0, 0.0),
-            (5, 50.0, 50.0, 12.0, 0.0),
-        ];
-        let now = [
-            (1, 11.0, 10.0, 6.0, 0.0),
-            (4, 40.0, 40.0, 6.0, 0.0),
-            (5, 51.0, 50.0, 12.0, 0.0),
-        ];
-        let sites = deaths(&last, &now, &[], |x, _, _| x >= 0.0);
-        assert_eq!(sites.len(), 1, "only 2 died where seen (3 died in the fog): {sites:?}");
-        assert!(
-            deaths(&last, &now, &[2], |x, _, _| x >= 0.0).is_empty(),
-            "2 died by script (it had Dying): its death effects are its script's"
-        );
-        assert_eq!((sites[0].0, sites[0].1, sites[0].3), (20.0, 20.0, 1.0));
-        // One explosion: flash, fire, sparks, smoke, and a scorch mark.
-        let effects = Effects {
-            particles: Some(Arc::default()),
-            decals: Some(Arc::default()),
-            ..Effects::default()
-        };
-        effects.explode(20.0, 20.0, 1.0, sites[0].4);
-        let bursts = effects.particles.as_ref().unwrap().take_all();
-        assert_eq!(bursts.len(), 4, "flash, fire, sparks, smoke: {bursts:?}");
-        assert!(bursts.iter().all(|b| b.pos[0] == 20.0 && b.pos[2] == 20.0 && b.ground));
-        let decals = effects.decals.as_ref().unwrap().take();
-        assert_eq!(decals.len(), 1);
-        assert_eq!(decals[0].pos, [20.0, 20.0]);
-        assert!(
-            decals[0].glow > 0.5 && decals[0].glow_life > 0.0 && decals[0].layer == layer::SCORCH,
-            "{:?}",
-            decals[0]
-        );
-        assert!(deaths(&last, &last, &[], |_, _, _| true).is_empty(), "nobody died");
-    }
-
-    #[test]
-    fn submerged_deaths_require_sonar_even_in_line_of_sight() {
-        let mut effects = Effects::default();
-        let particles = Arc::new(ParticleFeed::default());
-        effects.particles = Some(particles.clone());
-        let last = [(7, 35.0, 35.0, 6.0, 4.0)];
-        let grid = SensorGrid::new(128.0, 128.0, 32.0);
-        let mut los = Bits::new(grid.width, grid.height);
-        let mut sonar = los.clone();
-        los.set(1, 1);
-        let emit = || {
-            let sites = deaths(&last, &[], &[], |x, z, sub| effects.eligible(x, z, sub));
-            for (x, z, depth, scale, seed) in &sites {
-                effects.explode_at_depth(*x, *z, *depth, *scale, *seed);
-            }
-            sites.len()
-        };
-        effects.set_sight(los.clone(), sonar.clone(), grid);
-        assert_eq!(emit(), 0);
-        assert!(particles.take_all().is_empty());
-        sonar.set(1, 1);
-        effects.set_sight(los, sonar, grid);
-        assert_eq!(emit(), 1);
-        let bursts = particles.take_all();
-        assert_eq!(bursts.len(), 4);
-        assert!(bursts.iter().all(|b| !b.ground && b.pos[1] == -4.0));
-    }
-
-    /// A sim effect becomes a burst only where the observer sees it, with
-    /// the catalogue's index for its name; an unknown name is skipped and
-    /// warned about once.
-    #[test]
-    fn effects_become_bursts_only_where_seen() {
-        let fx = Effects {
-            particles: Some(Arc::default()),
-            ..Effects::default()
-        };
-        let flash = ae_sdk::abi::name_id("flash");
-        let effect = |x: f32, y: f32, effect: u64| Effect {
-            entity: Entity(1),
-            tick: 5,
-            pos: [x, 3.0, y],
-            dir: [1.0, 0.0, 0.0],
-            effect,
-            count: 2,
-            scale: 1.5,
-            seed: 9,
-            bone: 3,
-            flags: 0,
-        };
-        // No observer: everything is seen.
-        let bursts = fx_bursts(&[effect(5.0, 6.0, flash)], &fx, &mut Vec::new(), |_| 0.0);
-        assert_eq!(bursts.len(), 1);
-        assert_eq!(
-            (
-                bursts[0].pos,
-                bursts[0].ground,
-                bursts[0].effect,
-                bursts[0].count,
-                bursts[0].scale
-            ),
-            ([5.0, 3.0, 6.0], true, 0, 2, 1.5),
-            "flash is the catalogue's first effect"
-        );
-        // One seen, one in the fog.
-        let grid = SensorGrid::new(100.0, 100.0, 10.0);
-        let mut los = Bits::new(grid.width, grid.height);
-        los.set(0, 0);
-        fx.set_sight(los.clone(), Bits::new(grid.width, grid.height), grid);
-        let seen = effect(5.0, 6.0, flash);
-        let unseen = effect(55.0, 55.0, flash);
-        assert_eq!(fx_bursts(&[seen, unseen], &fx, &mut Vec::new(), |_| 0.0).len(), 1);
-        // An unknown name: skipped, and only warned about once.
-        let mut warned = Vec::new();
-        let unknown = effect(5.0, 6.0, ae_sdk::abi::name_id("nope"));
-        assert!(fx_bursts(&[unknown], &fx, &mut warned, |_| 0.0).is_empty());
-        assert_eq!(warned, [ae_sdk::abi::name_id("nope")]);
-        assert!(fx_bursts(&[unknown], &fx, &mut warned, |_| 0.0).is_empty());
-        assert_eq!(warned.len(), 1);
-    }
-
-    /// An explosion set off by hand is seen whole or not at all: where the
-    /// observer sees, particles and a scar; elsewhere neither.
-    #[test]
-    fn explosions_by_hand_go_off_only_in_sight() {
-        let effects = Effects {
-            particles: Some(Arc::default()),
-            decals: Some(Arc::default()),
-            ..Effects::default()
-        };
-        assert!(effects.eligible(500.0, 500.0, false), "no observer: everything is seen");
-        let grid = SensorGrid::new(100.0, 100.0, 10.0);
-        let mut los = Bits::new(grid.width, grid.height);
-        los.set(2, 3);
-        effects.set_sight(los, Bits::new(grid.width, grid.height), grid);
-        assert!(!effects.explode_if_seen(55.0, 55.0, 1.0, 7));
-        assert!(
-            effects.particles.as_ref().unwrap().take_all().is_empty()
-                && effects.decals.as_ref().unwrap().take().is_empty()
-        );
-        assert!(effects.explode_if_seen(25.0, 35.0, 1.0, 7));
-        assert_eq!(effects.particles.as_ref().unwrap().take_all().len(), 4);
-        assert_eq!(effects.decals.as_ref().unwrap().take().len(), 1);
     }
 
     #[test]

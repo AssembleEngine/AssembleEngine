@@ -6,7 +6,7 @@
 //! changed tiles into texture regions with a [`TerrainEditor`] (the error
 //! pyramid update reads about the whole map, so it stays off the render
 //! and sim threads), then hands them to the render thread
-//! ([`TerrainApp::terrain_edits`](ae_render::terrain::app::TerrainApp::terrain_edits)).
+//! (the scene's `Ground::edits`, `ae_render::scene::ground`).
 
 use ae_nav::terrain::{SharedTerrain, Terrain};
 use ae_render::terrain::edit::TerrainEditor;
