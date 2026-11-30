@@ -90,18 +90,9 @@ impl GameInputs {
     }
 
     /// The scene draws water in these tiers (on a map with water).
-    pub fn with_water(mut self, tiers: crate::library::WaterTiers) -> Self {
-        self.flags |= m::DECLARE_WATER;
-        for (on, flag) in [
-            (tiers.reflect, m::DECLARE_WATER_REFLECT),
-            (tiers.refract, m::DECLARE_WATER_REFRACT),
-            (tiers.waves, m::DECLARE_WATER_WAVES),
-            (tiers.volume, m::DECLARE_WATER_VOLUME),
-        ] {
-            if on {
-                self.flags |= flag;
-            }
-        }
+    pub fn with_water(mut self, tiers: WaterTiers) -> Self {
+        // The volume needs the refraction (master's `declare_flags`).
+        self.flags |= m::DECLARE_WATER | tiers.declare_flags(true);
         self.refract = tiers.refract;
         self
     }
@@ -401,5 +392,84 @@ impl EngineSide for GameInputs {
         for mut b in self.vision_bufs.drain(..) {
             b.destroy(gpu);
         }
+    }
+}
+
+/// The optional water tiers. An installed graph's set describes which
+/// passes own the water effects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaterTiers {
+    pub reflect: bool,
+    pub refract: bool,
+    pub waves: bool,
+    pub volume: bool,
+}
+
+impl WaterTiers {
+    /// Encode a request for a graph declaration. Volume requires refraction.
+    pub fn declare_flags(self, water: bool) -> u32 {
+        if !water {
+            return 0;
+        }
+        (u32::from(self.reflect) * m::DECLARE_WATER_REFLECT)
+            | (u32::from(self.refract || self.volume) * m::DECLARE_WATER_REFRACT)
+            | (u32::from(self.waves) * m::DECLARE_WATER_WAVES)
+            | (u32::from(self.volume) * m::DECLARE_WATER_VOLUME)
+    }
+}
+
+/// The camera exposure, the bloom's strength and the sun. The exposure is
+/// applied by the scene passes before they store into the HDR buffer
+/// ([`crate::lighting::exposure`]); with `auto` the display exposure is the
+/// metered, eased EV from the exposure image and the tonemap scales the
+/// stored scene by the difference.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToneParams {
+    pub ev100: f32,
+    /// The sun's direct-normal illuminance (lux): a capture override for
+    /// [`crate::lighting::SUN_ILLUMINANCE`].
+    pub sun_illuminance: f32,
+    /// How much of the graph's bloom joins the scene (RA3's 0.3; 0 turns it
+    /// off without changing the graph).
+    pub bloom: f32,
+    /// Automatic exposure (eye adaptation, [`crate::exposure`]): the scene
+    /// is stored at `ev100` and the tonemap applies the metered, eased EV
+    /// instead. Off: `ev100` is the exposure the scene is stored and shown
+    /// at.
+    pub auto: bool,
+}
+
+impl ToneParams {
+    /// The frame's exposure factor.
+    pub fn exposure(&self) -> f32 {
+        crate::lighting::exposure(self.ev100)
+    }
+}
+
+impl Default for ToneParams {
+    fn default() -> Self {
+        Self {
+            ev100: crate::lighting::DEFAULT_EV100,
+            sun_illuminance: crate::lighting::SUN_ILLUMINANCE,
+            bloom: BLOOM_STRENGTH,
+            auto: false,
+        }
+    }
+}
+
+/// How much of the bloom's blurred light joins the scene (RA3's
+/// `kBloomStrength`).
+pub const BLOOM_STRENGTH: f32 = 0.3;
+
+impl ToneParams {
+    /// The module's `tone.*` settings.
+    pub fn settings(&self) -> String {
+        format!(
+            "tone.ev100={}\ntone.sun={}\ntone.bloom={}\ntone.auto={}\n",
+            self.ev100,
+            self.sun_illuminance,
+            self.bloom,
+            u8::from(self.auto)
+        )
     }
 }

@@ -1,34 +1,12 @@
 use super::{LibraryEnv, LibraryError, error};
 use ae_framegraph::{FrameGraph, ResourceId, Role, ShaderStage};
 use ae_render_abi::module::{
-    DECLARE_WATER_REFLECT, DECLARE_WATER_REFRACT, DECLARE_WATER_VOLUME, DECLARE_WATER_WAVES,
     TERRAIN_INDIRECT_REFLECT_NAME, TERRAIN_LEAVES_REFLECT_NAME, UNITS_INDIRECT_REFLECT_NAME,
     UNITS_VISIBLE_REFLECT_NAME, WATER_CHURN_NAME, WATER_PARTICLES_NAME, WATER_RAW_NAME, WATER_REFLECTION_DEPTH_NAME,
     WATER_REFLECTION_NAME, WATER_REFRACTION_NAME, WATER_VOLUME_OUT_NAME, WATER_WAVES_NAME,
 };
 
-/// The optional water tiers. An installed graph's set describes which
-/// passes own the water effects.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WaterTiers {
-    pub reflect: bool,
-    pub refract: bool,
-    pub waves: bool,
-    pub volume: bool,
-}
-
-impl WaterTiers {
-    /// Encode a request for a graph declaration. Volume requires refraction.
-    pub(crate) fn declare_flags(self, water: bool) -> u32 {
-        if !water {
-            return 0;
-        }
-        (u32::from(self.reflect) * DECLARE_WATER_REFLECT)
-            | (u32::from(self.refract || self.volume) * DECLARE_WATER_REFRACT)
-            | (u32::from(self.waves) * DECLARE_WATER_WAVES)
-            | (u32::from(self.volume) * DECLARE_WATER_VOLUME)
-    }
-}
+pub use crate::scene::game::WaterTiers;
 
 pub(super) fn check<'a, R>(
     graph: &FrameGraph<R>,

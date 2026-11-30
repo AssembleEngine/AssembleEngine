@@ -20,52 +20,11 @@ use crate::pipeline::spirv;
 use anyhow::Result;
 use ash::vk;
 
-/// The camera exposure, the bloom's strength and the sun. The exposure is
-/// applied by the scene passes before they store into the HDR buffer
-/// ([`crate::lighting::exposure`]); with `auto` the display exposure is the
-/// metered, eased EV from the exposure image and the tonemap scales the
-/// stored scene by the difference.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ToneParams {
-    pub ev100: f32,
-    /// The sun's direct-normal illuminance (lux): a capture override for
-    /// [`crate::lighting::SUN_ILLUMINANCE`].
-    pub sun_illuminance: f32,
-    /// How much of the graph's bloom joins the scene (RA3's 0.3; 0 turns it
-    /// off without changing the graph).
-    pub bloom: f32,
-    /// Automatic exposure (eye adaptation, [`crate::exposure`]): the scene
-    /// is stored at `ev100` and the tonemap applies the metered, eased EV
-    /// instead. Off: `ev100` is the exposure the scene is stored and shown
-    /// at.
-    pub auto: bool,
-}
-
-impl ToneParams {
-    /// The frame's exposure factor.
-    pub fn exposure(&self) -> f32 {
-        crate::lighting::exposure(self.ev100)
-    }
-}
-
-impl Default for ToneParams {
-    fn default() -> Self {
-        Self {
-            ev100: crate::lighting::DEFAULT_EV100,
-            sun_illuminance: crate::lighting::SUN_ILLUMINANCE,
-            bloom: BLOOM_STRENGTH,
-            auto: false,
-        }
-    }
-}
+pub use crate::scene::game::{BLOOM_STRENGTH, ToneParams};
 
 pub struct Tonemap {
     program: BindlessProgram,
 }
-
-/// How much of the bloom's blurred light joins the scene (RA3's
-/// `kBloomStrength`).
-pub const BLOOM_STRENGTH: f32 = 0.3;
 
 /// The tonemap's uniform block: one vec4, a mat3 (columns padded to vec4)
 /// and the output's luminance row (w: compress).

@@ -188,8 +188,8 @@ enum WaterQuality {
 }
 
 impl WaterQuality {
-    fn tiers(self) -> ae_render::library::WaterTiers {
-        ae_render::library::WaterTiers {
+    fn tiers(self) -> ae_render::scene::game::WaterTiers {
+        ae_render::scene::game::WaterTiers {
             reflect: matches!(self, Self::Reflect | Self::Full),
             refract: matches!(self, Self::Refract | Self::Full),
             waves: self == Self::Full,
@@ -234,7 +234,7 @@ struct Options {
     /// The sun's shadows.
     shadows: bool,
     /// The tonemap's exposure, bloom and sun.
-    tone: ae_render::tonemap::ToneParams,
+    tone: ae_render::scene::game::ToneParams,
     /// Particles (explosions).
     particles: bool,
     /// Scorch marks where explosions go off (`--no-decals`).
@@ -331,7 +331,7 @@ impl Default for Options {
             water_look: None,
             reflection_scale: 2,
             shadows: true,
-            tone: ae_render::tonemap::ToneParams {
+            tone: ae_render::scene::game::ToneParams {
                 auto: true,
                 ..Default::default()
             },
@@ -1389,14 +1389,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
         };
         inputs = inputs.with_decals(ae_render::scene::decals::Decals::new(atlas, scars, DECALS));
     }
-    let t = o.tone;
-    inputs.options = format!(
-        "tone.ev100={}\ntone.sun={}\ntone.bloom={}\ntone.auto={}\n",
-        t.ev100,
-        t.sun_illuminance,
-        t.bloom,
-        u8::from(t.auto)
-    );
+    inputs.options = o.tone.settings();
     // The module's own bursts and test lights (the engine gathers none).
     use ae_render::particles::ParticleBlend as B;
     let blend = match o.particle_blend {
@@ -2451,7 +2444,7 @@ mod tests {
         ] {
             assert_eq!(
                 quality.tiers(),
-                ae_render::library::WaterTiers {
+                ae_render::scene::game::WaterTiers {
                     reflect,
                     refract,
                     waves: quality == WaterQuality::Full,
