@@ -106,6 +106,11 @@ impl SceneModule for Scene {
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
         if let Some(d) = &decals {
             received = received.with_decals(g, d.list);
+            g.add_pass(d.store_pass().executes(|s: &mut Scene, r| {
+                if let Some(d) = &s.decals {
+                    d.record_store(r);
+                }
+            }));
         }
         let samplers = terrain::Samplers::declare(g);
         let lights = lights::Lights::declare(g, env, ground.heights, samplers);
