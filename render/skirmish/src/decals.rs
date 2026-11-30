@@ -163,6 +163,13 @@ impl Placed {
     }
 }
 
+/// The gap between two bounding circles (x, z, radius), less a
+/// millimetre, from the one further west (master's order).
+fn gap(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let ([x, z, r], [ox, oz, or]) = if a[0] <= b[0] { (a, b) } else { (b, a) };
+    ((ox - x).hypot(oz - z) - r - or - 1e-3).max(0.0)
+}
+
 /// A placed decal ([`DecalSet::insert`]): its slot and its sequence number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecalId {
@@ -475,7 +482,15 @@ impl DecalSet {
             self.show_bucket(b as usize, false);
         }
         if self.check_overlap && placed.has_relief() {
-            let near: Vec<u32> = self.neighbours_of(placed.bounds, slot).collect();
+            // Only a neighbour whose clearance was the gap to this decal can
+            // grow; the others keep theirs exactly.
+            let near: Vec<u32> = self
+                .neighbours_of(placed.bounds, slot)
+                .filter(|&other| {
+                    let o = self.slots[other as usize].expect("live").bounds;
+                    gap(placed.bounds, o) == self.clearance[other as usize]
+                })
+                .collect();
             for other in near {
                 let c = self.clearance_of(other);
                 if c != self.clearance[other as usize] {
@@ -502,27 +517,22 @@ impl DecalSet {
         let mut seen: Vec<u32> = Vec::new();
         for cz in lo(z)..=hi(z) {
             for cx in lo(x)..=hi(x) {
-                for &s in &self.buckets[bucket(cx, cz, mask)].slots {
-                    if s != except && !seen.contains(&s) && self.slots[s as usize].is_some_and(|p| p.has_relief()) {
-                        seen.push(s);
-                    }
-                }
+                seen.extend_from_slice(&self.buckets[bucket(cx, cz, mask)].slots);
             }
         }
+        seen.sort_unstable();
+        seen.dedup();
         seen.into_iter()
+            .filter(move |&s| s != except && self.slots[s as usize].is_some_and(|p| p.has_relief()))
     }
 
     /// The gap between two decals' bounding circles, less a millimetre,
     /// from the one further west (master's order).
     fn distance(&self, a: u32, b: u32) -> f32 {
-        let [ax, az, ar] = self.slots[a as usize].expect("live").bounds;
-        let [bx, bz, br] = self.slots[b as usize].expect("live").bounds;
-        let ((x, z, r), (ox, oz, or)) = if ax <= bx {
-            ((ax, az, ar), (bx, bz, br))
-        } else {
-            ((bx, bz, br), (ax, az, ar))
-        };
-        ((ox - x).hypot(oz - z) - r - or - 1e-3).max(0.0)
+        gap(
+            self.slots[a as usize].expect("live").bounds,
+            self.slots[b as usize].expect("live").bounds,
+        )
     }
 
     /// A decal's clearance from all its neighbours.
