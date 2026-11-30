@@ -114,7 +114,9 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - Row ranges are fixed and do not depend on the worker count.
   - Commands and events merge in key order `{system, range, seq}`. A duplicate key is a hard error.
   - Systems get no clock, random or thread-count input.
-  - f32 follows strict rules: no FMA, transcendentals via `libm`, NaN canonicalised.
+  - f32 follows strict rules: no FMA, transcendentals via `libm`, NaN canonicalised. These rules
+    are the sim's only: render (and UI) modules may use any optimisation (SIMD, LTO; see
+    `ae_render::module::MODULE_RUSTFLAGS`).
   - flecs is built with `force_build_release` in every profile, because a debug flecs shifts entity
     ids and therefore digests.
   - Tests pin digests, such as `ae_sim --test sandbox`, and the `ae_nav` golden and reference tests

@@ -295,9 +295,13 @@ Rules found while porting:
 - Engine-side content: the decal atlas (scar images and their CPU-made cone maps) and the
   tileset are engine inputs; the seabed layers and the caustic web are generated CPU textures
   (decide when porting water).
-- Lights: the list and clusters are per-frame (`Transient`), filled from an `Upload` staging
-  buffer; the host's list is gone (effect lights are on the missing-data list), the client's
-  `--lights N` scatter can come back as a setting.
+- Lights: the list and clusters are per-frame (`Transient`); the host's list is gone (effect
+  lights are on the missing-data list). Lasting lights (the settings' points, the
+  `lights.scatter=N` scatter, `Lights::add`, `set`, `remove`) live in a `State` store, a slot each
+  (`9c65006`): `lights store` copies in the slots that changed, `lights list` copies the store and
+  the frame's burst lights into the list, and the bounds step tests each light against the view's
+  planes on the GPU (the CPU tested them before). A removed light's slot is zeroed until reused;
+  `MAX_LIGHTS` caps the store and the bursts together, visible or not.
 - The clusters' slices span master's band: the map's heights with 80 m above (`e810a09`). The
   port had narrowed it to 1 m, which moved the slices: the `scorched` bench frame differed from
   master's along the seams and its terrain pass measured 1.47 ms against 2.37 ms (RTX 3060 Ti,
@@ -379,8 +383,8 @@ also takes `reference` and `volume`).
   (`README.txt` lists each one's arguments), for the comparisons after master's path is deleted.
 
 Decals (done, `4dbb9a3`): the module's `decals.rs` (master's `DecalSet`: the spatial hash, fades,
-glow, the RCSM clearance; the relief settings as `decals.*` settings; the list written as an upload
-for `Env::frames` frames after each change) and the terrain's decal pipelines (one per relief mode,
+glow, the RCSM clearance; the relief settings as `decals.*` settings; since `ce5ba89` the list is a
+`State` buffer patched where it changed, below) and the terrain's decal pipelines (one per relief mode,
 picked each frame while a decal may be on screen or a debug view is on). The engine keeps the
 atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decals.atlas`,
 `.surface`, `.normals`, `.cones`, `.materials`, and `decals=CAP`, `decals.layers`,
@@ -388,6 +392,14 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
 
 - Contract: `DeclareInput.reserved[0]` carries the frames in flight (`Env::frames`); a module
   sampler's anisotropy is clamped to the device's (the decals' is 8, as master's).
+- The list is kept in step instead of rebuilt (`ce5ba89`): each decal has a slot (its record)
+  for its life, each bucket of the hash a block of an index arena (power-of-two sizes, packed
+  again when none fits), so a placed or ended decal changes its record and its buckets' words
+  only. `DecalSet::take_changes` gives the changed runs and the `decals store` pass copies them in;
+  a new store is written whole. The words read as master's rebuild (per bucket the newest 255,
+  oldest first), which the module's host tests check frame by frame against a full rebuild.
+  Decals can be removed early by id. The overlap clearance (RCSM's normal-fallback policy) is the
+  least gap over all pairs; master's loop skipped pairs within 1 mm of the current value.
 - Checked against master's path: `--map land --units 0 --explode 1 --camera
   3072,3072,30,0.3,1.2 --capture-frames 240` with `--decal-relief rcsm|normal|off`,
   `--rcsm-overlap dominant`, `--decal-debug height|cone`, `--scars generated`: within 1 level
@@ -519,6 +531,10 @@ Guards that cover less than before:
 - `ae-client --bench` records no longer carry the readback counters (`leaves`, `drawn`,
   `units_visible`, `units_cascade*`, `water_triangles`, `lights`, the `anim_*` uploads):
   `bench-diff` against the committed baseline will report them missing.
+- Render modules build with WASM SIMD (`module::MODULE_RUSTFLAGS`, `-Ctarget-feature=+simd128`)
+  and Skirmish's links with LTO (`5a504ae`): a render module's floats need not be exact, only the
+  sim's must. On the bench the CPU frame moved within noise (the per-frame work was not
+  vectorisable as written); the stores above are what cut it.
 - `render/skirmish` is not under the workspace's clippy gate (it builds for
   `wasm32-unknown-unknown`); `cargo clippy --manifest-path render/skirmish/Cargo.toml --target
   wasm32-unknown-unknown` shows three style lints.
