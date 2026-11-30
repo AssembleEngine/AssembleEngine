@@ -25,7 +25,10 @@
 pub const TABLE_MAGIC: u32 = u32::from_le_bytes(*b"AEMT");
 pub const TABLE_VERSION: u32 = 1;
 pub const TABLE_HEADER_WORDS: usize = 7;
-pub const PIPELINE_WORDS: usize = 32;
+pub const PIPELINE_WORDS: usize = 64;
+pub const MAX_SPEC: usize = 8;
+pub const MAX_VERTEX_BINDINGS: usize = 2;
+pub const MAX_VERTEX_ATTRIBUTES: usize = 4;
 pub const SAMPLER_WORDS: usize = 12;
 pub const ASSET_WORDS: usize = 4;
 pub const CLEAR_WORDS: usize = 6;
@@ -155,8 +158,36 @@ pub struct DepthTarget {
     pub compare: u32,
 }
 
+/// A vertex buffer binding: its stride, and per instance (else per vertex).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VertexBinding {
+    pub stride: u32,
+    pub per_instance: bool,
+}
+
+/// A vertex attribute: `location`, the binding it reads, its `VkFormat`
+/// and its offset in the binding's stride.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VertexAttribute {
+    pub location: u32,
+    pub binding: u32,
+    pub format: u32,
+    pub offset: u32,
+}
+
+/// The rarer pipeline state: specialization constants (constant id `i` is
+/// `spec[i]`, in every stage that declares it), depth bias, vertex input.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extra {
+    pub spec: Vec<u32>,
+    /// Constant and slope factors; both 0: no bias.
+    pub depth_bias: [f32; 2],
+    pub vertex_bindings: Vec<VertexBinding>,
+    pub vertex_attributes: Vec<VertexAttribute>,
+}
+
 /// A pipeline as the module declares it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Pipeline<'a> {
     Graphics {
         name: &'a str,
@@ -169,11 +200,13 @@ pub enum Pipeline<'a> {
         depth: Option<DepthTarget>,
         colors: Vec<ColorTarget>,
         flags: u32,
+        extra: Extra,
     },
     Compute {
         name: &'a str,
         code: &'a [u8],
         flags: u32,
+        spec: Vec<u32>,
     },
 }
 
@@ -270,6 +303,19 @@ pub struct Clear {
     pub value: [f32; 4],
 }
 
+fn put_spec(w: &mut [u32; PIPELINE_WORDS], spec: &[u32]) {
+    w[30] = spec.len() as u32;
+    w[31..31 + spec.len()].copy_from_slice(spec);
+}
+
+fn get_spec(w: &impl Fn(usize) -> Result<u32, String>) -> Result<Vec<u32>, String> {
+    let n = w(30)? as usize;
+    if n > MAX_SPEC {
+        return Err("too many specialization constants".into());
+    }
+    (0..n).map(|i| w(31 + i)).collect()
+}
+
 /// Writes a module table.
 #[derive(Default)]
 pub struct TableBuilder {
@@ -308,6 +354,7 @@ impl TableBuilder {
                 depth,
                 colors,
                 flags,
+                extra,
             } => {
                 assert!(
                     colors.len() <= MAX_COLORS,
@@ -325,12 +372,37 @@ impl TableBuilder {
                     w[15 + 3 * i..18 + 3 * i].copy_from_slice(&[c.format, c.blend as u32, c.write_mask]);
                 }
                 w[27] = *flags;
+                assert!(
+                    extra.spec.len() <= MAX_SPEC
+                        && extra.vertex_bindings.len() <= MAX_VERTEX_BINDINGS
+                        && extra.vertex_attributes.len() <= MAX_VERTEX_ATTRIBUTES,
+                    "pipeline {name}: too many constants, bindings or attributes"
+                );
+                w[28] = extra.depth_bias[0].to_bits();
+                w[29] = extra.depth_bias[1].to_bits();
+                put_spec(&mut w, &extra.spec);
+                w[39] = extra.vertex_bindings.len() as u32;
+                for (i, b) in extra.vertex_bindings.iter().enumerate() {
+                    w[40 + 2 * i] = b.stride;
+                    w[41 + 2 * i] = b.per_instance as u32;
+                }
+                w[44] = extra.vertex_attributes.len() as u32;
+                for (i, a) in extra.vertex_attributes.iter().enumerate() {
+                    w[45 + 4 * i..49 + 4 * i].copy_from_slice(&[a.location, a.binding, a.format, a.offset]);
+                }
             }
-            Pipeline::Compute { name, code, flags } => {
+            Pipeline::Compute {
+                name,
+                code,
+                flags,
+                spec,
+            } => {
+                assert!(spec.len() <= MAX_SPEC, "pipeline {name}: too many constants");
                 let (no, nl) = self.put(name.as_bytes());
                 let (co, cl) = self.put(code);
                 w[..5].copy_from_slice(&[PIPELINE_COMPUTE, no, nl, co, cl]);
                 w[27] = *flags;
+                put_spec(&mut w, spec);
             }
         }
         self.pipelines.push(w);
@@ -483,8 +555,35 @@ impl<'a> Table<'a> {
                         write: w(12)? != 0,
                         compare: w(13)?,
                     });
+                    let (nb, na) = (w(39)? as usize, w(44)? as usize);
+                    if nb > MAX_VERTEX_BINDINGS || na > MAX_VERTEX_ATTRIBUTES {
+                        return Err(what("too many vertex bindings or attributes"));
+                    }
+                    let mut vertex_bindings = Vec::with_capacity(nb);
+                    for b in 0..nb {
+                        vertex_bindings.push(VertexBinding {
+                            stride: w(40 + 2 * b)?,
+                            per_instance: w(41 + 2 * b)? != 0,
+                        });
+                    }
+                    let mut vertex_attributes = Vec::with_capacity(na);
+                    for a in 0..na {
+                        vertex_attributes.push(VertexAttribute {
+                            location: w(45 + 4 * a)?,
+                            binding: w(46 + 4 * a)?,
+                            format: w(47 + 4 * a)?,
+                            offset: w(48 + 4 * a)?,
+                        });
+                    }
+                    let extra = Extra {
+                        spec: get_spec(&w).map_err(|e| what(&e))?,
+                        depth_bias: [f32::from_bits(w(28)?), f32::from_bits(w(29)?)],
+                        vertex_bindings,
+                        vertex_attributes,
+                    };
                     Pipeline::Graphics {
                         name,
+                        extra,
                         vertex: slice(w(3)?, w(4)?, &what("vertex shader"))?,
                         fragment: slice(w(5)?, w(6)?, &what("fragment shader"))?,
                         topology: w(7)?,
@@ -499,6 +598,7 @@ impl<'a> Table<'a> {
                     name,
                     code: slice(w(3)?, w(4)?, &what("compute shader"))?,
                     flags: w(27)?,
+                    spec: get_spec(&w).map_err(|e| what(&e))?,
                 },
                 kind => return Err(what(&format!("unknown kind {kind}"))),
             });
@@ -594,11 +694,26 @@ mod tests {
             }),
             colors: vec![ColorTarget::new(97, Blend::Off), ColorTarget::new(122, Blend::Additive)],
             flags: PIPELINE_DYNAMIC_FRONT_FACE,
+            extra: Extra {
+                spec: vec![1, 0, 2],
+                depth_bias: [4.0, 1.0],
+                vertex_bindings: vec![VertexBinding {
+                    stride: 16,
+                    per_instance: false,
+                }],
+                vertex_attributes: vec![VertexAttribute {
+                    location: 0,
+                    binding: 0,
+                    format: 107,
+                    offset: 0,
+                }],
+            },
         });
         t.pipeline(&Pipeline::Compute {
             name: "lod",
             code: &spirv,
             flags: PIPELINE_SUBGROUP_32,
+            spec: vec![7],
         });
         t.sampler(&Sampler {
             compare: Some(vk::COMPARE_GREATER),
@@ -624,11 +739,22 @@ mod tests {
         assert_eq!(t.pipelines.len(), 2);
         assert_eq!(t.pipelines[0].name(), "terrain");
         let Pipeline::Graphics {
-            colors, depth, polygon, ..
+            colors,
+            depth,
+            polygon,
+            extra,
+            ..
         } = &t.pipelines[0]
         else {
             panic!("graphics")
         };
+        assert_eq!(extra.spec, [1, 0, 2]);
+        assert_eq!(extra.depth_bias, [4.0, 1.0]);
+        assert_eq!(extra.vertex_attributes[0].format, 107);
+        let Pipeline::Compute { spec, .. } = &t.pipelines[1] else {
+            panic!("compute")
+        };
+        assert_eq!(spec, &[7]);
         assert_eq!(colors[1], ColorTarget::new(122, Blend::Additive));
         assert_eq!(depth.unwrap().compare, vk::COMPARE_GREATER);
         assert_eq!(*polygon, vk::POLYGON_LINE);

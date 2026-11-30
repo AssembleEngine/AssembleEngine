@@ -241,7 +241,7 @@ impl RenderApp for SceneApp {
         self.last = Some(now);
         self.frames += 1;
         let scene = self.scene.as_mut().context("no scene module")?;
-        scene.prepare(slot, data, self.inputs.as_ref())?;
+        scene.prepare(&gpu, slot, data, self.inputs.as_ref())?;
         self.tail.prepare(bindless, slot, self.extent)?;
         Ok(())
     }

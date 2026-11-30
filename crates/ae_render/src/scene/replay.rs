@@ -27,6 +27,26 @@ impl PassInfo {
     fn has(&self, resource: u32, pred: impl Fn(Role) -> bool) -> bool {
         self.roles.iter().any(|&(r, role)| r == resource && pred(role))
     }
+
+    fn role(&self, resource: u32) -> Option<Role> {
+        self.roles.iter().find(|&&(r, _)| r == resource).map(|&(_, role)| role)
+    }
+}
+
+// Inside a compute or transfer pass, a buffer declared for storage may also
+// be a copy's or fill's operand or an indirect dispatch's arguments: the
+// pass's own steps (master's LOD copies its bits and dispatches from what it
+// wrote). The graph's barriers cover the declared role; the module orders
+// its steps with its own `Barrier` commands.
+fn storage_write(role: Role) -> bool {
+    matches!(role, Role::StorageBufferWrite(_) | Role::StorageBufferReadWrite(_))
+}
+
+fn storage_any(role: Role) -> bool {
+    matches!(
+        role,
+        Role::StorageBufferRead(_) | Role::StorageBufferWrite(_) | Role::StorageBufferReadWrite(_)
+    )
 }
 
 /// The device limits a command is checked against.
@@ -301,7 +321,7 @@ pub fn record(
                 if bound.is_none_or(|b| b.point != vk::PipelineBindPoint::COMPUTE) {
                     return Err(fail("a dispatch without a compute pipeline".into()));
                 }
-                if !info.has(r, |role| role == Role::IndirectBuffer) {
+                if !info.has(r, |role| role == Role::IndirectBuffer || storage_any(role)) {
                     return Err(fail(format!("resource #{r} is not this pass's indirect buffer")));
                 }
                 let b = buffer(r, "indirect buffer")?;
@@ -317,7 +337,7 @@ pub fn record(
                 value,
             } => {
                 need_outside()?;
-                if !info.has(r, |role| role == Role::TransferDst) {
+                if !info.has(r, |role| role == Role::TransferDst || storage_write(role)) {
                     return Err(fail(format!("resource #{r} is not this pass's transfer destination")));
                 }
                 let b = buffer(r, "fill")?;
@@ -340,7 +360,8 @@ pub fn record(
                 size,
             } => {
                 need_outside()?;
-                if !info.has(src, |role| role == Role::TransferSrc) || !info.has(dst, |role| role == Role::TransferDst)
+                if !info.has(src, |role| role == Role::TransferSrc || storage_any(role))
+                    || !info.has(dst, |role| role == Role::TransferDst || storage_write(role))
                 {
                     return Err(fail(
                         "the source is not TransferSrc or the destination not TransferDst".into(),
@@ -384,11 +405,15 @@ pub fn record(
             }
             Command::ClearImage { image, value } => {
                 need_outside()?;
-                if !info.has(image, |role| role == Role::TransferDst) {
-                    return Err(fail(format!(
-                        "resource #{image} is not this pass's transfer destination"
-                    )));
-                }
+                let image_layout = match info.role(image) {
+                    Some(Role::TransferDst) => vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    Some(Role::StorageImageWrite(_) | Role::StorageImageReadWrite(_)) => vk::ImageLayout::GENERAL,
+                    _ => {
+                        return Err(fail(format!(
+                            "resource #{image} is not this pass's transfer destination"
+                        )));
+                    }
+                };
                 let i = ctx.image(ResourceId(image)).map_err(|e| fail(e.to_string()))?;
                 if i.range.aspect_mask != vk::ImageAspectFlags::COLOR {
                     return Err(fail("only a colour image clears".into()));
@@ -397,11 +422,29 @@ pub fn record(
                     device.cmd_clear_color_image(
                         cmd,
                         i.image,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        image_layout,
                         &vk::ClearColorValue { float32: value },
                         &[i.range],
                     )
                 };
+            }
+            Command::VertexBuffer {
+                binding,
+                buffer: r,
+                offset,
+            } => {
+                need_graphics()?;
+                if !info.has(r, |role| role == Role::VertexBuffer) {
+                    return Err(fail(format!("resource #{r} is not this pass's vertex buffer")));
+                }
+                if bound.is_none_or(|b| binding >= b.vertex_bindings) {
+                    return Err(fail(format!("binding {binding} is not one the bound pipeline reads")));
+                }
+                let b = buffer(r, "vertex buffer")?;
+                if offset >= b.size {
+                    return Err(fail(format!("offset {offset} in a buffer of {}", b.size)));
+                }
+                unsafe { device.cmd_bind_vertex_buffers(cmd, binding, &[b.buffer], &[b.offset + offset]) };
             }
             Command::FrontFace { clockwise } => {
                 need_graphics()?;

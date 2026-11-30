@@ -1,0 +1,22 @@
+[package]
+name = "ae_render_skirmish"
+description = "Skirmish's scene renderer: a render module (contract version 5) that declares and records the whole scene."
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
+
+[build-dependencies]
+ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+codegen-units = 1
+
+[workspace]

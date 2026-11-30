@@ -19,6 +19,8 @@ pub struct Built {
     pub colors: Vec<vk::Format>,
     pub depth: Option<vk::Format>,
     pub dynamic_front_face: bool,
+    /// Graphics: how many vertex buffer bindings it reads.
+    pub vertex_bindings: u32,
 }
 
 /// Check a shader's interface: every descriptor it declares is in the
@@ -111,18 +113,14 @@ fn blend_state(blend: Blend, mask: u32) -> vk::PipelineColorBlendAttachmentState
 pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> Result<Built> {
     let device = &gpu.device;
     match p {
-        Pipeline::Compute { name, code, flags } => {
+        Pipeline::Compute {
+            name,
+            code,
+            flags,
+            spec,
+        } => {
             check_interface(name, "compute", code)?;
-            let pipeline = if flags & t::PIPELINE_SUBGROUP_32 != 0 {
-                ensure!(
-                    gpu.compute_subgroups_32,
-                    "pipeline {name} needs 32-lane subgroups, which this device cannot pin"
-                );
-                compute_pipeline_subgroup32(device, code, layout)
-            } else {
-                compute_pipeline(device, code, layout)
-            }
-            .with_context(|| format!("pipeline {name}"))?;
+            let pipeline = compute(gpu, layout, name, code, *flags, spec)?;
             Ok(Built {
                 name: name.to_string(),
                 pipeline,
@@ -130,6 +128,7 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                 colors: Vec::new(),
                 depth: None,
                 dynamic_front_face: false,
+                vertex_bindings: 0,
             })
         }
         Pipeline::Graphics {
@@ -142,6 +141,7 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
             depth,
             colors,
             flags,
+            extra,
         } => {
             check_interface(name, "vertex", vertex)?;
             if !fragment.is_empty() {
@@ -163,21 +163,52 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                     }
                 }
             };
+            let (entries, data) = spec_map(&extra.spec);
+            let spec = vk::SpecializationInfo::default().map_entries(&entries).data(&data);
             let mut stages = vec![
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::VERTEX)
                     .module(vs)
-                    .name(c"main"),
+                    .name(c"main")
+                    .specialization_info(&spec),
             ];
             if let Some(fs) = fs {
                 stages.push(
                     vk::PipelineShaderStageCreateInfo::default()
                         .stage(vk::ShaderStageFlags::FRAGMENT)
                         .module(fs)
-                        .name(c"main"),
+                        .name(c"main")
+                        .specialization_info(&spec),
                 );
             }
-            let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
+            let bindings: Vec<_> = extra
+                .vertex_bindings
+                .iter()
+                .enumerate()
+                .map(|(i, b)| vk::VertexInputBindingDescription {
+                    binding: i as u32,
+                    stride: b.stride,
+                    input_rate: if b.per_instance {
+                        vk::VertexInputRate::INSTANCE
+                    } else {
+                        vk::VertexInputRate::VERTEX
+                    },
+                })
+                .collect();
+            let attributes: Vec<_> = extra
+                .vertex_attributes
+                .iter()
+                .map(|a| vk::VertexInputAttributeDescription {
+                    location: a.location,
+                    binding: a.binding,
+                    format: vk::Format::from_raw(a.format as i32),
+                    offset: a.offset,
+                })
+                .collect();
+            let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
+                .vertex_binding_descriptions(&bindings)
+                .vertex_attribute_descriptions(&attributes);
+            let bias = extra.depth_bias != [0.0, 0.0];
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
                 .topology(vk::PrimitiveTopology::from_raw(*topology as i32));
             let viewport = vk::PipelineViewportStateCreateInfo::default()
@@ -188,6 +219,9 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                 .cull_mode(vk::CullModeFlags::from_raw(*cull))
                 .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
                 .depth_clamp_enable(flags & t::PIPELINE_DEPTH_CLAMP != 0)
+                .depth_bias_enable(bias)
+                .depth_bias_constant_factor(extra.depth_bias[0])
+                .depth_bias_slope_factor(extra.depth_bias[1])
                 .line_width(1.0);
             let multisample =
                 vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
@@ -248,8 +282,63 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                 colors: color_formats,
                 depth: depth_format,
                 dynamic_front_face,
+                vertex_bindings: extra.vertex_bindings.len() as u32,
             })
         }
+    }
+}
+
+fn spec_map(spec: &[u32]) -> (Vec<vk::SpecializationMapEntry>, Vec<u8>) {
+    let entries = (0..spec.len() as u32)
+        .map(|i| vk::SpecializationMapEntry {
+            constant_id: i,
+            offset: 4 * i,
+            size: 4,
+        })
+        .collect();
+    (entries, spec.iter().flat_map(|w| w.to_ne_bytes()).collect())
+}
+
+fn compute(
+    gpu: &GpuDevice,
+    layout: vk::PipelineLayout,
+    name: &str,
+    code: &[u8],
+    flags: u32,
+    spec: &[u32],
+) -> Result<vk::Pipeline> {
+    let device = &gpu.device;
+    let subgroup32 = flags & t::PIPELINE_SUBGROUP_32 != 0;
+    if spec.is_empty() {
+        return if subgroup32 {
+            ensure!(
+                gpu.compute_subgroups_32,
+                "pipeline {name} needs 32-lane subgroups, which this device cannot pin"
+            );
+            compute_pipeline_subgroup32(device, code, layout)
+        } else {
+            compute_pipeline(device, code, layout)
+        }
+        .with_context(|| format!("pipeline {name}"));
+    }
+    ensure!(
+        !subgroup32,
+        "pipeline {name}: 32-lane subgroups with constants are not supported"
+    );
+    let module = shader_module(device, code)?;
+    let (entries, data) = spec_map(spec);
+    let info = vk::SpecializationInfo::default().map_entries(&entries).data(&data);
+    let stage = vk::PipelineShaderStageCreateInfo::default()
+        .stage(vk::ShaderStageFlags::COMPUTE)
+        .module(module)
+        .name(c"main")
+        .specialization_info(&info);
+    let create = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
+    let result = unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[create], None) };
+    unsafe { device.destroy_shader_module(module, None) };
+    match result {
+        Ok(p) => Ok(p[0]),
+        Err((_, e)) => bail!("pipeline {name}: vkCreateComputePipelines: {e}"),
     }
 }
 

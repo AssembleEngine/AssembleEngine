@@ -36,8 +36,9 @@ pub use crate::abi::module::{
     FRAME_STATE_FRESH, FrameData, Gamut, OutputEncoding, WorkingSpace, display_spec,
 };
 pub use crate::abi::table::{
-    ASSET_OPTIONAL, ASSET_SRGB, Asset, AssetKind, Blend, ColorTarget, DepthTarget, IndexTable, NO_INDEX,
+    ASSET_OPTIONAL, ASSET_SRGB, Asset, AssetKind, Blend, ColorTarget, DepthTarget, Extra, IndexTable, NO_INDEX,
     PIPELINE_DEPTH_CLAMP, PIPELINE_DYNAMIC_FRONT_FACE, PIPELINE_SUBGROUP_32, Pipeline, Sampler, TableBuilder,
+    VertexAttribute, VertexBinding,
 };
 pub use crate::abi::{Class, GraphBuilder, ImageSpec, LoadOp, PassKind, Role, ShaderStage};
 use abi::table::{ASSET_INDEX_WORDS, RESOURCE_INDEX_WORDS};
@@ -275,6 +276,10 @@ impl<M> Pass<M> {
         self.access(buffer, Role::IndexBuffer)
     }
 
+    pub fn vertex(self, buffer: BufferId) -> Self {
+        self.access(buffer, Role::VertexBuffer)
+    }
+
     pub fn transfer_src(self, r: impl Resource) -> Self {
         self.access(r, Role::TransferSrc)
     }
@@ -384,29 +389,15 @@ impl<M> Graph<M> {
     }
 }
 
-/// Records one pass's commands; the pass opens at its first command.
-pub struct Recorder<'a> {
-    writer: &'a mut CommandWriter,
+/// The global bindless indices of a declaration's resources, samplers and
+/// assets ([`NO_INDEX`] until the host has baked the graph).
+#[derive(Clone, Copy)]
+pub struct Indices<'a> {
     indices: &'a [u32],
     layout: IndexTable,
-    pass: u32,
-    opened: bool,
-    frame: &'a FrameData,
 }
 
-impl Recorder<'_> {
-    pub fn frame(&self) -> &FrameData {
-        self.frame
-    }
-
-    fn command(&mut self, c: Command<'_>) {
-        if !self.opened {
-            self.writer.push(Command::Pass(self.pass));
-            self.opened = true;
-        }
-        self.writer.push(c);
-    }
-
+impl Indices<'_> {
     fn resource_index(&self, r: u32, k: usize) -> u32 {
         self.indices
             .get(self.layout.resource(r as usize) + k)
@@ -445,6 +436,46 @@ impl Recorder<'_> {
         core::array::from_fn(|k| self.indices.get(at + k).copied().unwrap_or(NO_INDEX))
     }
 
+    /// Whether the host has written the indices (after the first bake).
+    pub fn ready(&self) -> bool {
+        self.indices.iter().any(|&i| i != NO_INDEX) || self.indices.is_empty()
+    }
+}
+
+/// Records one pass's commands; the pass opens at its first command.
+pub struct Recorder<'a> {
+    writer: &'a mut CommandWriter,
+    ix: Indices<'a>,
+    pass: u32,
+    opened: bool,
+    frame: &'a FrameData,
+}
+
+impl<'a> core::ops::Deref for Recorder<'a> {
+    type Target = Indices<'a>;
+
+    fn deref(&self) -> &Indices<'a> {
+        &self.ix
+    }
+}
+
+impl Recorder<'_> {
+    pub fn frame(&self) -> &FrameData {
+        self.frame
+    }
+
+    pub fn indices(&self) -> Indices<'_> {
+        self.ix
+    }
+
+    fn command(&mut self, c: Command<'_>) {
+        if !self.opened {
+            self.writer.push(Command::Pass(self.pass));
+            self.opened = true;
+        }
+        self.writer.push(c);
+    }
+
     pub fn bind(&mut self, p: PipelineId) {
         self.command(Command::Pipeline(p.0));
     }
@@ -480,6 +511,14 @@ impl Recorder<'_> {
             buffer: buffer.0,
             offset,
             wide,
+        });
+    }
+
+    pub fn vertex_buffer(&mut self, binding: u32, buffer: BufferId, offset: u64) {
+        self.command(Command::VertexBuffer {
+            binding,
+            buffer: buffer.0,
+            offset,
         });
     }
 
@@ -563,7 +602,9 @@ impl Recorder<'_> {
     }
 }
 
-/// The CPU side's writes into `Upload` resources this frame.
+/// The CPU side's writes this frame: into `Upload` buffers (every frame),
+/// or into `State` buffers (rare: initial contents; the host waits for the
+/// GPU to go idle before it writes one).
 #[derive(Default)]
 pub struct Uploads {
     data: Vec<(u32, u64, Vec<u8>)>,
@@ -590,8 +631,9 @@ pub trait SceneModule: Sized + 'static {
     /// from `previous`, the state of the last declaration, across a resize).
     fn declare(env: &Env, graph: &mut Graph<Self>, previous: Option<Self>) -> Option<Self>;
 
-    /// The CPU side, before the passes record: write uploads.
-    fn update(&mut self, _frame: &FrameData, _uploads: &mut Uploads) {}
+    /// The CPU side, before the passes record: write uploads (handle tables
+    /// take their indices from `ix`).
+    fn update(&mut self, _frame: &FrameData, _ix: &Indices<'_>, _uploads: &mut Uploads) {}
 }
 
 /// Export glue; used by [`crate::scene_module!`].
@@ -701,12 +743,15 @@ pub mod rt {
             self.writer.clear();
             self.uploads.data.clear();
             if let Some(module) = self.module.as_mut() {
-                module.update(&frame, &mut self.uploads);
+                let ix = Indices {
+                    indices: &self.indices,
+                    layout: self.layout,
+                };
+                module.update(&frame, &ix, &mut self.uploads);
                 for (pass, exec) in self.passes.iter_mut().enumerate() {
                     let mut r = Recorder {
                         writer: &mut self.writer,
-                        indices: &self.indices,
-                        layout: self.layout,
+                        ix,
                         pass: pass as u32,
                         opened: false,
                         frame: &frame,

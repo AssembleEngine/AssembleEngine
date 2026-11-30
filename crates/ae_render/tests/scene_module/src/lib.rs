@@ -41,6 +41,7 @@ impl SceneModule for Test {
             name: "count",
             code: spirv!("count.comp"),
             flags: 0,
+            spec: Vec::new(),
         });
         let raster = |g: &mut Graph<Self>, name: &'static str, fragment: &'static [u8]| {
             g.pipeline(&Pipeline::Graphics {
@@ -53,6 +54,7 @@ impl SceneModule for Test {
                 depth: None,
                 colors: vec![ColorTarget::new(vk::FORMAT_R16G16B16A16_SFLOAT, Blend::Off)],
                 flags: 0,
+                extra: Extra::default(),
             })
         };
         let paint = raster(g, "paint", spirv!("paint.frag"));
@@ -107,7 +109,7 @@ impl SceneModule for Test {
         })
     }
 
-    fn update(&mut self, _frame: &FrameData, uploads: &mut Uploads) {
+    fn update(&mut self, _frame: &FrameData, _ix: &Indices<'_>, uploads: &mut Uploads) {
         uploads.write_pod(self.params, 0, &[self.red, 0.0f32, 0.0, 1.0]);
     }
 }

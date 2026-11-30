@@ -1,0 +1,91 @@
+//! Compiles the module's shaders and their variants (the engine's list,
+//! moved with them) with the SDK's helper.
+
+fn main() {
+    let mut s = ae_render_sdk::build::Shaders::new("shaders");
+    s = s.variant("cbt_prepare.comp", "cbt_prepare_mirror.comp", "MIRROR");
+    s = s.variant("cbt_update.comp", "cbt_update_mirror.comp", "MIRROR");
+    s = s.variant("terrain.vert", "terrain_mirror.vert", "MIRROR");
+    s = s.variant("terrain.frag", "terrain_mirror.frag", "MIRROR");
+    s = s.variant("units_cull.comp", "units_cull_mirror.comp", "MIRROR");
+    s = s.variant("units_models_cull.comp", "units_models_cull_mirror.comp", "MIRROR");
+    s = s.variant("units.vert", "units_mirror.vert", "MIRROR");
+    s = s.variant("units.frag", "units_mirror.frag", "MIRROR");
+    s = s.variant("units_models.vert", "units_models_mirror.vert", "MIRROR");
+    s = s.variant("units_models_opaque.frag", "units_models_opaque_mirror.frag", "MIRROR");
+    s = s.variant("units_models_masked.frag", "units_models_masked_mirror.frag", "MIRROR");
+    s = s.variant("water.frag", "water_reflect.frag", "REFLECT");
+    s = s.variant("shadow_mark.comp", "shadow_mark_models.comp", "MODELS");
+    s = s.variant("terrain.frag", "terrain_refract_owner.frag", "WATER_REFRACT_OWNER");
+    s = s.variant("water.frag", "water_refract.frag", "REFRACT");
+    s = s.variant("water.frag", "water_full.frag", "REFRACT,REFLECT");
+    s = s.variant("water.vert", "water_mesh.vert", "WATER_MESH");
+    s = s.variant("water_underwater.frag", "water_underwater_waves.frag", "WATER_MESH");
+    s = s.variant("particles_sim.comp", "particles_sim_water.comp", "WATER_SPLIT");
+    s = s.variant("particles_spawn.comp", "particles_spawn_water.comp", "WATER_SPLIT");
+    s = s.variant("particles.vert", "particles_underwater.vert", "WATER_SPLIT");
+    s = s.variant("water.frag", "water_mesh.frag", "WATER_MESH");
+    s = s.variant("water.frag", "water_mesh_reflect.frag", "WATER_MESH,REFLECT");
+    s = s.variant("water.frag", "water_mesh_refract.frag", "WATER_MESH,REFRACT");
+    s = s.variant("water.frag", "water_mesh_full.frag", "WATER_MESH,REFRACT,REFLECT");
+    s = s.variant("water_volume.frag", "water_volume_waves.frag", "WATER_MESH");
+    s = s.variant("water.frag", "water_rich_refract.frag", "REFRACT,RICH");
+    s = s.variant("water.frag", "water_rich_full.frag", "REFRACT,REFLECT,RICH");
+    s = s.variant("water.frag", "water_mesh_rich_refract.frag", "WATER_MESH,REFRACT,RICH");
+    s = s.variant(
+        "water.frag",
+        "water_mesh_rich_full.frag",
+        "WATER_MESH,REFRACT,REFLECT,RICH",
+    );
+    s = s.variant("cbt_prepare.comp", "cbt_prepare_water.comp", "WATER_MESH");
+    s = s.variant("cbt_reduce.comp", "cbt_reduce_water.comp", "WATER_MESH");
+    s = s.variant("cbt_update.comp", "water_lod_error.comp", "WATER_MESH");
+    s = s.variant("units_cull.comp", "units_cull_sub.comp", "SUB");
+    s = s.variant("units_models_cull.comp", "units_models_cull_sub.comp", "SUB");
+    s = s.variant("units_lights.comp", "units_lights_sub.comp", "SUB");
+    s = s.variant("units.vert", "units_sub.vert", "SUB");
+    s = s.variant("units.vert", "units_wave.vert", "RIDE_WAVES");
+    s = s.variant("units.vert", "units_wave_sub.vert", "RIDE_WAVES,SUB");
+    s = s.variant("units_models.vert", "units_models_wave.vert", "RIDE_WAVES");
+    s = s.variant("units_models.vert", "units_models_wave_sub.vert", "RIDE_WAVES,SUB");
+    s = s.variant("units.frag", "units_sub.frag", "SUB");
+    s = s.variant("units_models.vert", "units_models_sub.vert", "SUB");
+    s = s.variant("units_models_opaque.frag", "units_models_opaque_sub.frag", "SUB");
+    s = s.variant("units_models_masked.frag", "units_models_masked_sub.frag", "SUB");
+    s = s.variant("units_shadow.vert", "units_shadow_sub.vert", "SUB");
+    s = s.variant("units_models_shadow.vert", "units_models_shadow_sub.vert", "SUB");
+    s = s.variant(
+        "units_models_shadow_masked.vert",
+        "units_models_shadow_masked_sub.vert",
+        "SUB",
+    );
+    s = s.variant("units_shadow.vert", "units_shadow_wave.vert", "RIDE_WAVES");
+    s = s.variant("units_shadow.vert", "units_shadow_wave_sub.vert", "RIDE_WAVES,SUB");
+    s = s.variant(
+        "units_models_shadow.vert",
+        "units_models_shadow_wave.vert",
+        "RIDE_WAVES",
+    );
+    s = s.variant(
+        "units_models_shadow.vert",
+        "units_models_shadow_wave_sub.vert",
+        "RIDE_WAVES,SUB",
+    );
+    s = s.variant(
+        "units_models_shadow_masked.vert",
+        "units_models_shadow_masked_wave.vert",
+        "RIDE_WAVES",
+    );
+    s = s.variant(
+        "units_models_shadow_masked.vert",
+        "units_models_shadow_masked_wave_sub.vert",
+        "RIDE_WAVES,SUB",
+    );
+    s = s.variant("units.vert", "units_mirror_wave.vert", "MIRROR,RIDE_WAVES");
+    s = s.variant(
+        "units_models.vert",
+        "units_models_mirror_wave.vert",
+        "MIRROR,RIDE_WAVES",
+    );
+    s.compile();
+}

@@ -19,6 +19,8 @@
 //! attachment.
 
 pub mod app;
+pub mod ground;
+pub mod inputs;
 pub mod pipelines;
 pub mod replay;
 pub mod tail;
@@ -497,7 +499,13 @@ impl ModuleScene {
 
     /// Run the module's `frame` for a slot: write the indices if a bake
     /// changed them, copy the uploads, split the commands.
-    pub fn prepare(&mut self, slot: usize, mut data: FrameData, engine: &dyn EngineInputs) -> Result<()> {
+    pub fn prepare(
+        &mut self,
+        gpu: &GpuDevice,
+        slot: usize,
+        mut data: FrameData,
+        engine: &dyn EngineInputs,
+    ) -> Result<()> {
         if self.indices_stale {
             self.write_indices(engine)?;
             self.indices_stale = false;
@@ -508,19 +516,25 @@ impl ModuleScene {
         }
         self.frame = self.wasm.frame(&data)?;
         let d = self.declared.as_ref().context("frame before a declaration")?;
+        let mut idle = false;
         for (u, bytes) in &self.frame.uploads {
             let kind = d
                 .classes
                 .get(u.resource as usize)
                 .with_context(|| format!("upload into resource #{}", u.resource))?;
-            let Kind::Upload(name) = kind else {
-                bail!(
-                    "upload into `{}`, which is not an Upload resource",
+            let (name, state) = match kind {
+                Kind::Upload(name) => (name, false),
+                Kind::State(name) => (name, true),
+                _ => bail!(
+                    "upload into `{}`, which is neither an Upload nor a State resource",
                     d.names[u.resource as usize]
-                );
+                ),
             };
             let r = self.host.get(name).context("upload resource")?;
-            let b = &r.buffers[slot];
+            let b = r
+                .buffers
+                .get(if state { 0 } else { slot })
+                .with_context(|| format!("upload into `{name}`, which is not a buffer"))?;
             ensure!(
                 u.offset
                     .checked_add(bytes.len() as u64)
@@ -530,7 +544,44 @@ impl ModuleScene {
                 u.offset,
                 b.size
             );
-            ensure!(b.write_mapped(u.offset, bytes), "`{name}` is not host-visible");
+            if bytes.is_empty() {
+                continue;
+            }
+            if !state {
+                ensure!(b.write_mapped(u.offset, bytes), "`{name}` is not host-visible");
+                continue;
+            }
+            // A State buffer is shared by every frame in flight: write it
+            // with the GPU idle, through a staging buffer.
+            if !idle {
+                unsafe { gpu.device.device_wait_idle() }?;
+                idle = true;
+            }
+            let mut staging = OwnedBuffer::new(
+                gpu,
+                ae_framegraph::BufferDesc {
+                    size: bytes.len() as u64,
+                    usage: vk::BufferUsageFlags::TRANSFER_SRC,
+                },
+                MemoryLocation::CpuToGpu,
+                "scene state upload",
+            )?;
+            ensure!(staging.write_mapped(0, bytes), "staging is not host-visible");
+            let (src, dst, offset, size) = (staging.buffer, b.buffer, u.offset, bytes.len() as u64);
+            let copied = crate::upload::one_shot(gpu, |cmd| unsafe {
+                gpu.device.cmd_copy_buffer(
+                    cmd,
+                    src,
+                    dst,
+                    &[vk::BufferCopy {
+                        src_offset: 0,
+                        dst_offset: offset,
+                        size,
+                    }],
+                )
+            });
+            staging.destroy(gpu);
+            copied?;
         }
         self.ranges = replay::split(&self.frame.commands, d.infos.len())?;
         Ok(())

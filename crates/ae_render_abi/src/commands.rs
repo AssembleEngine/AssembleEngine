@@ -31,6 +31,7 @@ pub const OP_COPY_BUFFER: u32 = 14;
 pub const OP_BARRIER: u32 = 15;
 pub const OP_CLEAR_IMAGE: u32 = 16;
 pub const OP_FRONT_FACE: u32 = 17;
+pub const OP_VERTEX_BUFFER: u32 = 18;
 
 /// The most bytes one push writes: the whole push block.
 pub const PUSH_BYTES: u32 = 128;
@@ -186,6 +187,12 @@ pub enum Command<'a> {
     FrontFace {
         clockwise: bool,
     },
+    /// Bind a vertex buffer (the pass declares it `VertexBuffer`).
+    VertexBuffer {
+        binding: u32,
+        buffer: u32,
+        offset: u64,
+    },
 }
 
 /// Writes a frame's commands and uploads.
@@ -322,6 +329,11 @@ impl CommandWriter {
                 self.op(OP_CLEAR_IMAGE, &[image, v[0], v[1], v[2], v[3]])
             }
             FrontFace { clockwise } => self.op(OP_FRONT_FACE, &[clockwise as u32]),
+            VertexBuffer {
+                binding,
+                buffer,
+                offset,
+            } => self.op(OP_VERTEX_BUFFER, &[binding, buffer, lo(offset), hi(offset)]),
         }
     }
 
@@ -522,6 +534,14 @@ impl<'a> Iterator for Commands<'a> {
                         value: [f(1), f(2), f(3), f(4)],
                     }
                 }
+                OP_VERTEX_BUFFER => {
+                    want(4)?;
+                    Command::VertexBuffer {
+                        binding: a[0],
+                        buffer: a[1],
+                        offset: u64_at(2),
+                    }
+                }
                 OP_FRONT_FACE => {
                     want(1)?;
                     Command::FrontFace { clockwise: a[0] != 0 }
@@ -614,6 +634,11 @@ mod tests {
                 value: [0.0, 0.5, 1.0, 1.0],
             },
             Command::FrontFace { clockwise: true },
+            Command::VertexBuffer {
+                binding: 0,
+                buffer: 3,
+                offset: 64,
+            },
         ];
         let mut w = CommandWriter::new();
         for c in all {
