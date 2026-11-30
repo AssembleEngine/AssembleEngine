@@ -1,0 +1,12 @@
+[package]
+name = "shader-xplat-gen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not a workspace member: a throwaway tool for the cross-platform shader probe.
+[workspace]
+
+[dependencies]
+naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out", "msl-out"] }
+spirv-cross2 = { version = "=0.7.2", default-features = false, features = ["msl"] }

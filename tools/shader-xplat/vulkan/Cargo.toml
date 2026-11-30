@@ -1,0 +1,11 @@
+[package]
+name = "shader-xplat-vulkan"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not a workspace member: runs the cross-platform probe on Vulkan.
+[workspace]
+
+[dependencies]
+ash = "0.38.0"

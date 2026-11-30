@@ -1,0 +1,53 @@
+#version 460
+// The cross-platform probe, GLSL version (`probe.slang` and `probe.wgsl` are
+// the same test). One workgroup of 64 invocations; each writes 12 words to
+// `buffers[pc.c.x]` at `12 * i`, which the host checks (see README.md).
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint K = 1u;
+
+layout(set = 0, binding = 0) uniform texture2D images[];
+layout(set = 0, binding = 1) uniform utexture2D images_uint[];
+layout(set = 0, binding = 2) uniform sampler samplers[];
+layout(set = 0, binding = 3) uniform samplerShadow shadow_samplers[];
+layout(set = 0, binding = 4) uniform texture2D depths[];
+layout(set = 0, binding = 5, r32ui) uniform uimage2D storage[];
+layout(std430, set = 0, binding = 6) buffer Buf { uint data[]; } buffers[];
+layout(std140, set = 0, binding = 7) uniform Ubo { uvec4 v; } ubos[];
+
+// a: images, images_uint, samplers, shadow_samplers bases
+// b: depths, storage, input buffers, ubos bases
+// c: output buffer, counter buffer
+layout(push_constant) uniform Push { uvec4 a; uvec4 b; uvec4 c; } pc;
+
+void main() {
+    uint i = gl_LocalInvocationIndex;
+    uint k = i & 3u;
+    uint o = i * 12u;
+    uint out_buf = pc.c.x;
+
+    buffers[out_buf].data[o + 0u] = uint(texelFetch(images[nonuniformEXT(pc.a.x + k)], ivec2(0), 0).r);
+    buffers[out_buf].data[o + 1u] = texelFetch(images_uint[nonuniformEXT(pc.a.y + k)], ivec2(0), 0).r;
+    buffers[out_buf].data[o + 2u] = uint(textureLod(
+        sampler2D(images[nonuniformEXT(pc.a.x + k)], samplers[nonuniformEXT(pc.a.z + (k & 1u))]),
+        vec2(0.5), 0.0).r);
+    buffers[out_buf].data[o + 3u] = uint(textureLod(
+        sampler2DShadow(depths[nonuniformEXT(pc.b.x + k)], shadow_samplers[pc.a.w]),
+        vec3(0.5, 0.5, 0.5), 0.0));
+    buffers[out_buf].data[o + 4u] = ubos[nonuniformEXT(pc.b.w + k)].v.x;
+    buffers[out_buf].data[o + 5u] = buffers[nonuniformEXT(pc.b.z + k)].data[i];
+    buffers[out_buf].data[o + 6u] = subgroupAdd(k);
+    buffers[out_buf].data[o + 7u] = subgroupExclusiveAdd(1u);
+    buffers[out_buf].data[o + 8u] = subgroupBallotBitCount(subgroupBallot(k == 0u));
+    buffers[out_buf].data[o + 9u] = subgroupMin(i);
+    buffers[out_buf].data[o + 10u] = gl_SubgroupSize;
+    buffers[out_buf].data[o + 11u] = K * i;
+
+    atomicAdd(buffers[pc.c.y].data[0], 1u);
+    imageAtomicAdd(storage[nonuniformEXT(pc.b.y + k)], ivec2(0), 1u);
+}

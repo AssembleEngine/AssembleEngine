@@ -1,0 +1,137 @@
+# The cross-platform shader probe (tools/shader-xplat/README.md): one compute
+# test written in GLSL, Slang and WGSL, compiled for Vulkan (SPIR-V) and Metal
+# (MSL), run on Vulkan (lavapipe, Mesa's CPU driver) and on Metal, and every
+# MSL file (the probe's and the engine's real shaders through SPIRV-Cross)
+# compiled by Apple's compiler. Runs only on the shader-xplat branch.
+
+name: Shader probe
+
+on:
+  push:
+    branches: [shader-xplat]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  generate:
+    name: Generate and run on Vulkan (Linux)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      # The pin in tools/slang.sh on the slang-deps branch.
+      SLANG_VERSION: "2026.23"
+      SLANG_SHA256: 776b27e88492f7a076996c6360249d78a49ac9cb052d01fd00e0b1d39f652a90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          build-warnings: ""
+
+      - name: Install glslc, SPIRV-Tools, lavapipe and the validation layer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            glslc spirv-tools libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
+
+      - name: Fetch slangc
+        run: |
+          archive=slang-$SLANG_VERSION-linux-x86_64-glibc-2.27.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/$archive"
+          echo "$SLANG_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/slang"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/slang"
+          echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
+
+      - name: Versions
+        run: |
+          glslc --version
+          slangc -version
+          spirv-val --version
+
+      - name: Generate SPIR-V and MSL
+        run: |
+          mkdir -p out
+          cargo run --locked --release --manifest-path tools/shader-xplat/gen/Cargo.toml -- . out \
+            | tee out/generate.txt || true
+
+      - name: Validate the SPIR-V
+        if: always()
+        run: |
+          for f in out/*/probe.spv; do
+            if spirv-val --target-env vulkan1.3 "$f"; then echo "valid    $f"; else echo "INVALID  $f"; fi
+          done
+
+      - name: Run the probes on Vulkan (lavapipe)
+        if: always()
+        run: |
+          cargo build --locked --release --manifest-path tools/shader-xplat/vulkan/Cargo.toml
+          tools/shader-xplat/vulkan/target/release/shader-xplat-vulkan \
+            out/glsl/probe.spv out/slang/probe.spv out/wgsl/probe.spv || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shader-xplat-out
+          path: out
+
+  metal:
+    name: Compile and run on Metal (macOS)
+    needs: generate
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: shader-xplat-out
+          path: out
+
+      - name: Metal toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun -sdk macosx metal --version || {
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          }
+
+      - name: Build the runner
+        run: swiftc -O tools/shader-xplat/metal/run.swift -o "$RUNNER_TEMP/run"
+
+      - name: Device
+        run: '"$RUNNER_TEMP/run" info'
+
+      - name: Compile every MSL file with Apple's compiler
+        if: always()
+        run: |
+          total=0
+          failed=0
+          for f in out/*/*.metal; do
+            total=$((total + 1))
+            if ! xcrun -sdk macosx metal -std=metal3.1 -c "$f" -o "$RUNNER_TEMP/probe.air" 2> "$RUNNER_TEMP/err.txt"; then
+              failed=$((failed + 1))
+              echo "FAIL  $f"
+              head -30 "$RUNNER_TEMP/err.txt"
+            fi
+          done
+          for f in out/glsl/probe.metal out/slang/probe.metal out/wgsl/probe.metal; do
+            if xcrun -sdk macosx metal -std=metal3.1 -c "$f" -o "$RUNNER_TEMP/probe.air"; then echo "ok    $f"; fi
+          done
+          echo "$((total - failed))/$total MSL files compiled"
+
+      - name: Run the probes on Metal
+        if: always()
+        run: |
+          "$RUNNER_TEMP/run" \
+            argbuf out/glsl/probe.metal main0 \
+            argbuf out/slang/probe.metal main_0 \
+            naga out/wgsl/probe.metal main_
