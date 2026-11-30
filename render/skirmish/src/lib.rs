@@ -19,6 +19,7 @@ mod post;
 mod program;
 mod settings;
 mod terrain;
+mod units;
 
 use ae_render_sdk::scene::*;
 use ae_render_sdk::vk;
@@ -27,6 +28,7 @@ use terrain::{DEPTH_FORMAT, GLOW_FORMAT, SCENE_FORMAT};
 
 struct Scene {
     config: Config,
+    units: Option<units::Units>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     post: post::Post,
@@ -55,9 +57,24 @@ impl SceneModule for Scene {
         let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, color), Class::Transient);
         let display = g.image(DISPLAY_NAME, display_spec(w, h), Class::Transient);
         let ground = terrain::GroundInputs::declare(g);
-        let received = terrain::Received::stand_ins(g);
+        let received = terrain::Received::stand_ins(g, c.vision.is_some());
         let samplers = terrain::Samplers::declare(g);
-        let lights = lights::Lights::declare(g, Vec::new(), |s: &mut Scene| &mut s.lights);
+        let lights = lights::Lights::declare(g, Vec::new());
+        // The units' poses and cull, before anything draws them; the
+        // lights' pass appends their model lights.
+        let units = c.units.then(|| {
+            units::Units::declare(g, env, ground, received, samplers, lights.buffers, |s: &mut Scene| {
+                s.units.as_mut().expect("units")
+            })
+        });
+        let mut pass = lights.pass();
+        if let Some(u) = &units {
+            pass = u.light_reads(pass);
+        }
+        g.add_pass(pass.executes(|s: &mut Scene, r| {
+            let units = s.units.as_ref();
+            s.lights.record(r, |r| units.is_some_and(|u| u.record_lights(r)));
+        }));
         // The sky behind the terrain: its radiance, stored exposed like the
         // scene.
         let sky = lighting::sky_radiance(c.working);
@@ -74,11 +91,21 @@ impl SceneModule for Scene {
             clear,
             |s: &mut Scene| &mut s.terrain,
         );
-        let post = post::Post::declare(g, &c, post::Inputs { scene, depth, glow }, display, |s: &mut Scene| {
-            &mut s.post
-        });
+        if let Some(u) = &units {
+            u.declare_draw(g, terrain::Targets { scene, glow, depth }, |s: &mut Scene| {
+                s.units.as_mut().expect("units")
+            });
+        }
+        let post_inputs = post::Inputs {
+            scene,
+            depth,
+            glow,
+            vision: c.vision.map(|_| received.vision),
+        };
+        let post = post::Post::declare(g, &c, post_inputs, display, |s: &mut Scene| &mut s.post);
         Some(Scene {
             config: c,
+            units,
             lights,
             terrain,
             post,
@@ -92,14 +119,21 @@ impl SceneModule for Scene {
             f,
             &frame::Extras {
                 max_depth: self.terrain.max_depth,
-                vision: None,
+                vision: c.vision,
                 water_drawn: false,
                 unit_shadow: frame::CascadeUniforms::default(),
             },
         );
+        if let Some(u) = self.units.as_mut() {
+            u.update(c, f, ix, frame::CascadeUniforms::default(), up);
+            (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
+        }
         self.lights.update(c, f, ix, up);
         self.terrain.update(f, ix, &ubo, up);
-        self.post.update(c, f, ix, None, up);
+        let vision = c
+            .vision
+            .filter(|_| f.flags & ae_render_sdk::abi::module::debug::VISION != 0);
+        self.post.update(c, f, ix, vision, up);
     }
 }
 

@@ -198,11 +198,8 @@ pub struct Lights {
 }
 
 impl Lights {
-    pub fn declare<M: 'static>(
-        g: &mut Graph<M>,
-        fixed: Vec<Light>,
-        get: impl Fn(&mut M) -> &mut Lights + Copy + 'static,
-    ) -> Self {
+    /// The lights' buffers and pipelines; the pass is [`Self::pass`].
+    pub fn declare<M: 'static>(g: &mut Graph<M>, fixed: Vec<Light>) -> Self {
         let storage = vk::BUFFER_STORAGE;
         let size = HEADER_BYTES + (MAX_LIGHTS * size_of::<Light>()) as u64;
         let words = 2 * MAX_LIGHTS as u64 + TILES as u64 * (1 + PER_TILE as u64) + INDEX_CAPACITY as u64;
@@ -247,16 +244,6 @@ impl Lights {
         let bounds = compute(g, "lights bounds", spirv!("lights_bounds.comp"));
         let tiles = compute(g, "lights tiles", spirv!("lights_tiles.comp"));
         let cull = compute(g, "lights cluster", spirv!("lights_cluster.comp"));
-        let write = Role::StorageBufferWrite(ShaderStage::Compute);
-        g.add_pass(
-            Pass::compute("lights")
-                .read(staging, ShaderStage::Compute)
-                .uniform(frame, ShaderStage::Compute)
-                .uniform(table, ShaderStage::Compute)
-                .discard(list, write)
-                .discard(clusters, write)
-                .executes(move |m: &mut M, r| get(m).record(r)),
-        );
         Self {
             buffers: LightBuffers { frame, list, clusters },
             staging,
@@ -270,6 +257,20 @@ impl Lights {
             unit_rows: 0,
             unit_lights: 0,
         }
+    }
+
+    /// The `lights` pass: the staged list copied in, the units' model
+    /// lights appended (their reads added by the caller), the bounds, the
+    /// tiles, the clusters.
+    pub fn pass<M>(&self) -> Pass<M> {
+        let write = Role::StorageBufferWrite(ShaderStage::Compute);
+        let b = self.buffers;
+        Pass::compute("lights")
+            .read(self.staging, ShaderStage::Compute)
+            .uniform(b.frame, ShaderStage::Compute)
+            .uniform(self.table, ShaderStage::Compute)
+            .discard(b.list, write)
+            .discard(b.clusters, write)
     }
 
     /// Stage the list and write the frame block (master's `write_frame`).
@@ -342,14 +343,15 @@ impl Lights {
         up.write_pod(self.table, 0, &self.buffers.handles(ix));
     }
 
-    fn record(&self, r: &mut Recorder<'_>) {
+    pub fn record(&self, r: &mut Recorder<'_>, append: impl FnOnce(&mut Recorder<'_>) -> bool) {
         if !self.on {
             return;
         }
         let b = self.buffers;
         r.copy(self.staging, 0, b.list, 0, self.staged);
         r.barrier(Barrier::transfer_to_compute());
-        // (The units' model lights append here: `units::record_lights`.)
+        append(r);
+        r.barrier(Barrier::compute());
         let mut push = Push::default();
         push.table(r.uniform(self.table));
         r.bind(self.bounds);

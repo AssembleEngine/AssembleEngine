@@ -1,0 +1,587 @@
+//! The units (master's `units.rs`, the draw side): the engine's instance
+//! stream, each class drawn as a dart or as its model. The engine keeps the
+//! stream and posing's CPU side (`scene/units.rs`); here are the GPU's
+//! passes: the animation table's writes and the poses, the indirect
+//! commands' reset, the cull into the visible lists, the model lights'
+//! append (inside the `lights` pass), and the draws.
+
+use crate::frame::{CascadeUniforms, frustum_planes, mat, sun_direction};
+use crate::lights::LightBuffers;
+use crate::program::{bytes_of, slice_bytes};
+use crate::settings::Config;
+use crate::terrain::{DEPTH_FORMAT, GLOW_FORMAT, GroundInputs, Received, SCENE_FORMAT, Samplers, Targets};
+use ae_render_sdk::abi::commands::Barrier;
+use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData};
+use ae_render_sdk::abi::table::vk as tvk;
+use ae_render_sdk::scene::*;
+use ae_render_sdk::{spirv, vk};
+
+pub const MAX_CLASSES: usize = 16;
+pub const ATTRIBUTE_COUNT: u64 = 17;
+pub const POSE_CELLS: u64 = 30;
+const UNIT_VERTICES: u32 = 12;
+const PLACEMENT_WORDS: u64 = 8;
+const COMMAND_BYTES: u64 = 20;
+const DART_COMMAND_BYTES: u64 = 16;
+const CELL_BYTES: u64 = 16;
+
+/// The model set's shape (the engine's `models=` settings).
+#[derive(Clone, Copy, Debug)]
+pub struct ModelShape {
+    pub commands: u32,
+    pub opaque: u32,
+    pub lights: u32,
+    pub visible: u64,
+    pub palette: u64,
+    pub rest: u64,
+    pub template: u64,
+    pub cells: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Shape {
+    pub capacity: u32,
+    pub min_pixels: f32,
+    pub classes: [[f32; 4]; MAX_CLASSES],
+    pub models: Option<ModelShape>,
+}
+
+impl Shape {
+    pub fn new(env: &Env) -> Self {
+        let mut classes = [[0.8, 0.8, 0.8, 0.0]; MAX_CLASSES];
+        for (i, c) in classes.iter_mut().enumerate() {
+            if let Some(v) = env.setting(&format!("units.class.{i}")) {
+                let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if w.len() == 4 {
+                    *c = [w[0], w[1], w[2], w[3]];
+                }
+            }
+        }
+        let models = (env.setting_or("models", 0u8) != 0).then(|| ModelShape {
+            commands: env.setting_or("models.commands", 0),
+            opaque: env.setting_or("models.opaque", 0),
+            lights: env.setting_or("models.lights", 0),
+            visible: env.setting_or("models.visible", 0),
+            palette: env.setting_or("models.palette", 64),
+            rest: env.setting_or("models.rest", 0),
+            template: env.setting_or("models.template", 32),
+            cells: env.setting_or("models.cells", 0),
+        });
+        Self {
+            capacity: env.setting_or("units.capacity", 1),
+            min_pixels: env.setting_or("units.min_pixels", 0.0),
+            classes,
+            models,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrameUbo {
+    view_proj: [f32; 16],
+    cam_pos: [f32; 4],
+    frustum: [[f32; 4]; 6],
+    map: [f32; 4],
+    height: [f32; 4],
+    sun: [f32; 4],
+    fog: [f32; 4],
+    counts: [u32; 4],
+    classes: [[f32; 4]; MAX_CLASSES],
+    unit_shadow: CascadeUniforms,
+    anim: [u32; 4],
+    photometry: [f32; 4],
+    lists: [u32; 4],
+}
+
+/// The engine's model and stream inputs.
+#[derive(Clone, Copy)]
+struct ModelInputs {
+    vertices: BufferId,
+    indices: BufferId,
+    materials: BufferId,
+    classes: BufferId,
+    draws: BufferId,
+    commands: BufferId,
+    anim: BufferId,
+    class_lights: BufferId,
+    lights: BufferId,
+    template: BufferId,
+    rest: BufferId,
+    rows: BufferId,
+    cells: BufferId,
+    at: BufferId,
+    light_offsets: BufferId,
+    /// The module's animation table.
+    table: BufferId,
+    pose: PipelineId,
+    scatter: PipelineId,
+    append: PipelineId,
+    opaque: PipelineId,
+    masked: PipelineId,
+}
+
+pub struct Units {
+    pub shape: Shape,
+    pub frame: BufferId,
+    pub table: BufferId,
+    pub instances: BufferId,
+    pub visible: BufferId,
+    pub indirect: BufferId,
+    pub palette: BufferId,
+    placement: u64,
+    cull: PipelineId,
+    darts: PipelineId,
+    models: Option<ModelInputs>,
+    ground: GroundInputs,
+    received: Received,
+    samplers: Samplers,
+    lights: LightBuffers,
+    push: Push,
+    rows: u32,
+    jobs: u32,
+    writes: u32,
+    light_total: u32,
+    fresh: bool,
+}
+
+impl Units {
+    /// The stream's and the models' inputs, the module's buffers, the
+    /// passes before the lights (pose, reset, cull).
+    #[allow(clippy::too_many_arguments)]
+    pub fn declare<M: 'static>(
+        g: &mut Graph<M>,
+        env: &Env,
+        ground: GroundInputs,
+        received: Received,
+        samplers: Samplers,
+        lights: LightBuffers,
+        get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
+    ) -> Self {
+        let shape = Shape::new(env);
+        let capacity = shape.capacity as u64;
+        let storage = vk::BUFFER_STORAGE;
+        let instances = g.engine_buffer("engine.units.instances");
+        let visible_len = shape.models.map_or(capacity, |m| m.visible);
+        let placement = visible_len.next_multiple_of(4);
+        let visible = g.buffer(
+            "units.visible",
+            (placement + PLACEMENT_WORDS * capacity) * 4,
+            storage,
+            Class::State,
+        );
+        let indirect = g.buffer(
+            "units.indirect",
+            shape.models.map_or(32, |m| m.template),
+            storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
+            Class::State,
+        );
+        let palette = g.buffer(
+            "units.palette",
+            shape.models.map_or(64, |m| m.palette),
+            storage | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
+            Class::State,
+        );
+        let frame = g.buffer(
+            "units.frame",
+            size_of::<FrameUbo>() as u64,
+            vk::BUFFER_UNIFORM,
+            Class::Upload,
+        );
+        let table = g.buffer(
+            "units.handles",
+            4 * crate::program::TABLE_WORDS as u64,
+            vk::BUFFER_UNIFORM,
+            Class::Upload,
+        );
+        let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8]| {
+            g.pipeline(&Pipeline::Compute {
+                name,
+                code,
+                flags: 0,
+                spec: Vec::new(),
+            })
+        };
+        let raster = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
+            g.pipeline(&Pipeline::Graphics {
+                name,
+                vertex,
+                fragment,
+                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                polygon: tvk::POLYGON_FILL,
+                cull: tvk::CULL_NONE,
+                depth: Some(DepthTarget {
+                    format: DEPTH_FORMAT,
+                    test: true,
+                    write: true,
+                    compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                }),
+                colors: vec![
+                    ColorTarget::new(SCENE_FORMAT, Blend::Off),
+                    ColorTarget::new(GLOW_FORMAT, Blend::Off),
+                ],
+                flags: 0,
+                extra: Extra::default(),
+            })
+        };
+        let models = shape.models.map(|m| ModelInputs {
+            vertices: g.engine_buffer("engine.models.vertices"),
+            indices: g.engine_buffer("engine.models.indices"),
+            materials: g.engine_buffer("engine.models.materials"),
+            classes: g.engine_buffer("engine.models.classes"),
+            draws: g.engine_buffer("engine.models.draws"),
+            commands: g.engine_buffer("engine.models.commands"),
+            anim: g.engine_buffer("engine.models.anim"),
+            class_lights: g.engine_buffer("engine.models.class_lights"),
+            lights: g.engine_buffer("engine.models.lights"),
+            template: g.engine_buffer("engine.models.template"),
+            rest: g.engine_buffer("engine.models.rest"),
+            rows: g.engine_buffer("engine.units.rows"),
+            cells: g.engine_buffer("engine.units.anim.cells"),
+            at: g.engine_buffer("engine.units.anim.at"),
+            light_offsets: g.engine_buffer("engine.units.light_offsets"),
+            table: g.buffer("units.anim", (m.cells * CELL_BYTES).max(16), storage, Class::State),
+            pose: compute(g, "units pose", spirv!("units_pose.comp")),
+            scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
+            append: compute(g, "units lights", spirv!("units_lights.comp")),
+            opaque: raster(
+                g,
+                "units models",
+                spirv!("units_models.vert"),
+                spirv!("units_models_opaque.frag"),
+            ),
+            masked: raster(
+                g,
+                "units models masked",
+                spirv!("units_models.vert"),
+                spirv!("units_models_masked.frag"),
+            ),
+        });
+        let cull = compute(
+            g,
+            "units cull",
+            if models.is_some() {
+                spirv!("units_models_cull.comp")
+            } else {
+                spirv!("units_cull.comp")
+            },
+        );
+        let darts = raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"));
+        let cs = ShaderStage::Compute;
+        if let Some(mi) = models {
+            // The rest palettes at the palette's head, once.
+            g.add_pass(
+                Pass::transfer("units rest")
+                    .transfer_src(mi.rest)
+                    .transfer_dst(palette)
+                    .executes(move |m: &mut M, r| {
+                        let u = get(m);
+                        if u.fresh {
+                            r.copy(mi.rest, 0, u.palette, 0, WHOLE_SIZE);
+                        }
+                    }),
+            );
+            let pose = Pass::compute("units pose")
+                .read(instances, cs)
+                .access(palette, Role::StorageBufferReadWrite(cs))
+                .read(mi.rows, cs)
+                .read(mi.anim, cs)
+                .read(mi.classes, cs)
+                .read_write(mi.table, cs)
+                .read(mi.cells, cs)
+                .read(mi.at, cs)
+                .uniform(frame, cs)
+                .uniform(table, cs);
+            g.add_pass(pose.executes(move |m: &mut M, r| get(m).record_pose(r)));
+        }
+        g.add_pass(
+            match models {
+                Some(mi) => Pass::transfer("units reset").transfer_src(mi.template),
+                None => Pass::transfer("units reset"),
+            }
+            .transfer_dst(indirect)
+            .executes(move |m: &mut M, r| {
+                let u = get(m);
+                match &u.models {
+                    Some(mi) => r.copy(mi.template, 0, u.indirect, 0, WHOLE_SIZE),
+                    None => {
+                        for count in [4, DART_COMMAND_BYTES + 4] {
+                            r.fill(u.indirect, count, 4, 0);
+                        }
+                    }
+                }
+            }),
+        );
+        let mut cull_pass = Pass::compute("units cull")
+            .read(instances, cs)
+            .write(visible, cs)
+            .write(indirect, cs)
+            .uniform(frame, cs)
+            .uniform(table, cs);
+        if let Some(mi) = models {
+            cull_pass = cull_pass
+                .read(mi.classes, cs)
+                .read(mi.draws, cs)
+                .read(mi.commands, cs)
+                .read(mi.rows, cs);
+        }
+        g.add_pass(
+            ground
+                .sampled_heights(cull_pass, cs)
+                .executes(move |m: &mut M, r| get(m).record_cull(r)),
+        );
+        Self {
+            shape,
+            frame,
+            table,
+            instances,
+            visible,
+            indirect,
+            palette,
+            placement,
+            cull,
+            darts,
+            models,
+            ground,
+            received,
+            samplers,
+            lights,
+            push: Push::default(),
+            rows: 0,
+            jobs: 0,
+            writes: 0,
+            light_total: 0,
+            fresh: false,
+        }
+    }
+
+    /// The `lights` pass's reads for the model lights' append.
+    pub fn light_reads<M>(&self, pass: Pass<M>) -> Pass<M> {
+        let cs = ShaderStage::Compute;
+        let pass = pass
+            .read(self.instances, cs)
+            .uniform(self.frame, cs)
+            .uniform(self.table, cs);
+        match &self.models {
+            Some(mi) if self.shape.models.is_some_and(|m| m.lights > 0) => pass
+                .read(self.palette, cs)
+                .read(mi.class_lights, cs)
+                .read(mi.lights, cs)
+                .read(mi.light_offsets, cs)
+                .read(mi.classes, cs),
+            _ => pass,
+        }
+    }
+
+    /// The draw, after the terrain (master's `units`).
+    pub fn declare_draw<M: 'static>(
+        &self,
+        g: &mut Graph<M>,
+        targets: Targets,
+        get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
+    ) {
+        let vs = ShaderStage::Vertex;
+        let gs = ShaderStage::Graphics;
+        let mut pass = Pass::raster("units")
+            .read(self.instances, vs)
+            .read(self.visible, vs)
+            .indirect(self.indirect)
+            .read(self.palette, vs)
+            .uniform(self.frame, gs)
+            .uniform(self.table, gs)
+            .color(targets.scene, LoadOp::Load)
+            .color(targets.glow, LoadOp::Load)
+            .depth(targets.depth, LoadOp::Load);
+        if let Some(mi) = &self.models {
+            pass = pass
+                .index(mi.indices)
+                .read(mi.vertices, vs)
+                .read(mi.materials, gs)
+                .read(mi.classes, vs)
+                .read(mi.draws, vs)
+                .read(mi.rows, vs);
+        }
+        let pass = self.ground.sampled_heights(pass, gs);
+        let pass = self.received.sampled_shadows(pass);
+        let pass = self.lights.reads(pass, ShaderStage::Fragment);
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
+    }
+
+    pub fn update(
+        &mut self,
+        c: &Config,
+        f: &FrameData,
+        ix: &Indices<'_>,
+        unit_shadow: CascadeUniforms,
+        up: &mut Uploads,
+    ) {
+        self.rows = f.units.min(self.shape.capacity);
+        let [jobs, writes, lights, _] = f.reserved[0];
+        (self.jobs, self.writes, self.light_total) = (jobs, writes, lights);
+        self.fresh = f.flags & FRAME_STATE_FRESH != 0;
+        if self.fresh && self.models.is_none() {
+            let words = [UNIT_VERTICES, 0, 0, 0, UNIT_VERTICES, 0, 0, 0];
+            up.write_pod(self.indirect, 0, &words);
+        }
+        let g = &c.ground;
+        let view_proj = mat(&f.view_proj);
+        let proj_scale = f.height as f32 / (2.0 * (f.eye[3] * 0.5).tan());
+        let fog = crate::lighting::sky_radiance(c.working);
+        let fog_on = f.flags & ae_render_sdk::abi::module::debug::FOG != 0;
+        let ubo = FrameUbo {
+            view_proj: f.view_proj,
+            cam_pos: [f.eye[0], f.eye[1], f.eye[2], proj_scale],
+            frustum: frustum_planes(view_proj),
+            map: [
+                g.cell_size,
+                1.0 / (g.cells.0 + 1) as f32,
+                1.0 / (g.cells.1 + 1) as f32,
+                f.alpha,
+            ],
+            height: [
+                g.height_scale,
+                g.height_offset,
+                g.water_level.unwrap_or(0.0),
+                g.water_level.is_some() as u32 as f32,
+            ],
+            sun: sun_direction().extend(self.shape.min_pixels).to_array(),
+            fog: [
+                fog[0],
+                fog[1],
+                fog[2],
+                if fog_on {
+                    1.0 / (g.cells.0.max(g.cells.1) as f32 * g.cell_size * 1.2)
+                } else {
+                    0.0
+                },
+            ],
+            counts: [
+                self.rows,
+                self.shape.capacity,
+                (f.flags & ae_render_sdk::abi::module::debug::SHADOWS != 0 && g.shadows) as u32,
+                self.shape.models.map_or(0, |m| m.commands),
+            ],
+            classes: self.shape.classes,
+            unit_shadow,
+            anim: [f.tick.wrapping_sub(1), f.alpha.to_bits(), self.writes, 0],
+            photometry: c.photometry(),
+            lists: [self.placement as u32, 0, 0, 0],
+        };
+        up.write(self.frame, 0, bytes_of(&ubo));
+        let mut handles = vec![
+            ix.uniform(self.frame),
+            ix.storage_buffer(self.instances),
+            ix.storage_buffer(self.visible),
+            ix.storage_buffer(self.indirect),
+        ];
+        handles.extend(self.lights.handles(ix));
+        if let Some(mi) = &self.models {
+            handles.extend([
+                ix.storage_buffer(mi.vertices),
+                ix.storage_buffer(mi.materials),
+                ix.storage_buffer(self.palette),
+                ix.storage_buffer(mi.classes),
+                ix.storage_buffer(mi.draws),
+                ix.storage_buffer(mi.commands),
+                ix.storage_buffer(mi.rows),
+                ix.storage_buffer(mi.anim),
+                ix.storage_buffer(mi.table),
+                ix.storage_buffer(mi.cells),
+                ix.storage_buffer(mi.at),
+                ix.storage_buffer(mi.class_lights),
+                ix.storage_buffer(mi.lights),
+                ix.storage_buffer(mi.light_offsets),
+            ]);
+        }
+        up.write(self.table, 0, slice_bytes(&handles));
+        let (gi, rc) = (&self.ground, &self.received);
+        let mut push = Push::default();
+        push.image(0, ix.sampled(gi.heights))
+            .image(1, ix.sampled(gi.shadows))
+            .image(2, ix.sampled(rc.shadow_map))
+            .image(3, ix.sampled(rc.shadow_color))
+            .image(5, ix.sampled(gi.pyramid))
+            .sampler(1, self.samplers.index(ix, 1))
+            .sampler(3, self.samplers.index(ix, 3))
+            .sampler(4, self.samplers.index(ix, 4))
+            .table(ix.uniform(self.table));
+        self.push = push;
+    }
+
+    fn with_words(&self, words: [u32; 4]) -> Push {
+        let mut p = self.push;
+        p.words = words;
+        p
+    }
+
+    fn record_pose(&self, r: &mut Recorder<'_>) {
+        let Some(mi) = &self.models else { return };
+        if self.writes > 0 {
+            r.barrier(Barrier::compute());
+            r.bind(mi.scatter);
+            r.push(&self.with_words([0; 4]));
+            r.dispatch(self.writes.div_ceil(64), 1, 1);
+            r.barrier(Barrier::compute());
+        }
+        if self.rows == 0 || self.jobs == 0 {
+            return;
+        }
+        r.bind(mi.pose);
+        r.push(&self.with_words([self.jobs, 0, 0, 0]));
+        r.dispatch(self.jobs.div_ceil(64), 1, 1);
+    }
+
+    /// The model lights' append, inside the `lights` pass; whether it ran.
+    pub fn record_lights(&self, r: &mut Recorder<'_>) -> bool {
+        let Some(mi) = &self.models else { return false };
+        if self.rows == 0 || self.shape.models.is_none_or(|m| m.lights == 0) || self.light_total == 0 {
+            return false;
+        }
+        r.barrier(Barrier::compute());
+        r.bind(mi.append);
+        r.push(&self.with_words([0; 4]));
+        r.dispatch(self.rows.div_ceil(64), 1, 1);
+        true
+    }
+
+    /// The units' model lights this frame (the lights' frame block counts
+    /// them).
+    pub fn light_rows(&self) -> (u32, u32) {
+        (self.rows, self.light_total)
+    }
+
+    fn record_cull(&self, r: &mut Recorder<'_>) {
+        if self.rows == 0 {
+            return;
+        }
+        r.bind(self.cull);
+        r.push(&self.with_words([0; 4]));
+        r.dispatch(self.rows.div_ceil(64), 1, 1);
+    }
+
+    fn record_draw(&self, r: &mut Recorder<'_>) {
+        r.bind(self.darts);
+        r.push(&self.push);
+        r.draw_indirect(self.indirect, 0, 1, 0);
+        let (Some(mi), Some(shape)) = (&self.models, self.shape.models) else {
+            return;
+        };
+        r.index_buffer(mi.indices, 0, true);
+        let (opaque, total) = (shape.opaque, shape.commands);
+        for (pipeline, first, count) in [(mi.opaque, 0, opaque), (mi.masked, opaque, total - opaque)] {
+            if count == 0 {
+                continue;
+            }
+            r.bind(pipeline);
+            let mut push = self.push;
+            push.words[1] = first;
+            r.push(&push);
+            r.draw_indexed_indirect(
+                self.indirect,
+                DART_COMMAND_BYTES + first as u64 * COMMAND_BYTES,
+                count,
+                COMMAND_BYTES as u32,
+            );
+        }
+    }
+}

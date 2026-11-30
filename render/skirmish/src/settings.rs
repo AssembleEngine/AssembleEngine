@@ -47,6 +47,9 @@ pub struct Config {
     pub sun_lux: f32,
     pub bloom: f32,
     pub auto_exposure: bool,
+    /// The fog of war's grid as the shaders read it (cells wide, high,
+    /// cell size, u32 words per row): the engine gives `engine.vision`.
+    pub vision: Option<[f32; 4]>,
 }
 
 fn pair<T: core::str::FromStr + Copy>(env: &Env, key: &str, default: (T, T)) -> (T, T) {
@@ -89,6 +92,10 @@ impl Config {
             sun_lux: env.setting_or("tone.sun", crate::lighting::SUN_ILLUMINANCE),
             bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
+            vision: env.setting("vision").and_then(|v| {
+                let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                (w.len() == 4).then(|| [w[0], w[1], w[2], w[3]])
+            }),
         }
     }
 

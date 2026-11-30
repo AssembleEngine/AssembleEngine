@@ -52,7 +52,7 @@ pub struct Received {
 }
 
 impl Received {
-    pub fn stand_ins<M>(g: &mut Graph<M>) -> Self {
+    pub fn stand_ins<M>(g: &mut Graph<M>, vision: bool) -> Self {
         let one = |g: &mut Graph<M>, name: &str, format: u32, layers: u32| {
             g.image(
                 name,
@@ -71,10 +71,20 @@ impl Received {
             decal_surface: one(g, "decals.surface", vk::FORMAT_R8G8B8A8_UNORM, 2),
             decal_normals: one(g, "decals.normals", 81, 2),
             decal_cones: one(g, "decals.cones", vk::FORMAT_R32G32B32A32_SFLOAT, 2),
-            vision: g.buffer("vision.none", 16, vk::BUFFER_STORAGE, Class::State),
+            vision: if vision {
+                g.engine_buffer("engine.vision")
+            } else {
+                g.buffer("vision.none", 16, vk::BUFFER_STORAGE, Class::State)
+            },
             decals: g.buffer("decals.none", 16, vk::BUFFER_STORAGE, Class::State),
             decal_materials: g.buffer("decals.materials.none", 16, vk::BUFFER_STORAGE, Class::State),
         }
+    }
+
+    /// A unit pass's shadow reads.
+    pub fn sampled_shadows<M>(&self, pass: Pass<M>) -> Pass<M> {
+        let f = ShaderStage::Fragment;
+        pass.sampled(self.shadow_map, f).sampled(self.shadow_color, f)
     }
 
     fn sampled<M>(&self, pass: Pass<M>) -> Pass<M> {
@@ -106,6 +116,14 @@ pub struct GroundInputs {
 }
 
 impl GroundInputs {
+    /// A unit pass's ground reads: the heights, the hill shadows, the
+    /// pyramid.
+    pub fn sampled_heights<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        pass.sampled(self.heights, stage)
+            .sampled(self.shadows, stage)
+            .sampled(self.pyramid, stage)
+    }
+
     pub fn declare<M>(g: &mut Graph<M>) -> Self {
         Self {
             heights: g.engine_image("engine.ground.heights"),

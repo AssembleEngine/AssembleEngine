@@ -21,6 +21,16 @@ use std::time::Instant;
 
 pub struct GameInputs {
     pub ground: Ground,
+    pub units: Option<super::units::Units>,
+    /// The fog of war: the feed, each slot's planes (line of sight, then
+    /// explored) and the tick each slot holds.
+    vision: Option<Arc<crate::terrain::app::VisionFeed>>,
+    vision_bufs: Vec<crate::memory::OwnedBuffer>,
+    vision_written: Vec<Option<u64>>,
+    /// The module draws refraction (the model lights then skip the rows
+    /// unseen under water, as master's did).
+    pub refract: bool,
+    working: crate::colorspace::WorkingSpace,
     pub view: Arc<Mutex<TerrainView>>,
     set: InputSet,
     /// The client's render options (`key=value` lines).
@@ -39,6 +49,12 @@ impl GameInputs {
     pub fn new(ground: Ground, view: Arc<Mutex<TerrainView>>, readback: bool) -> Self {
         Self {
             ground,
+            units: None,
+            vision: None,
+            vision_bufs: Vec::new(),
+            vision_written: Vec::new(),
+            refract: false,
+            working: crate::colorspace::WorkingSpace::Bt709,
             view,
             set: InputSet::new(),
             options: String::new(),
@@ -49,6 +65,25 @@ impl GameInputs {
             frames: 0,
             ground_changed: false,
         }
+    }
+
+    /// Units drawn from a feed (the instance stream and the models).
+    pub fn with_units(mut self, setup: crate::units::UnitsSetup) -> Self {
+        self.units = Some(super::units::Units::new(setup));
+        self.flags |= m::DECLARE_UNITS;
+        self
+    }
+
+    /// The fog of war from an observer's vision feed (`engine.vision`).
+    pub fn with_vision(mut self, feed: Arc<crate::terrain::app::VisionFeed>) -> Self {
+        self.vision = Some(feed);
+        self
+    }
+
+    /// The working space the units' class colours are converted into.
+    pub fn with_working_space(mut self, working: crate::colorspace::WorkingSpace) -> Self {
+        self.working = working;
+        self
     }
 }
 
@@ -65,9 +100,34 @@ impl EngineInputs for GameInputs {
 }
 
 impl EngineSide for GameInputs {
-    fn create(&mut self, gpu: &Arc<GpuDevice>, bindless: &mut Bindless, _frames: usize) -> Result<()> {
+    fn create(&mut self, gpu: &Arc<GpuDevice>, bindless: &mut Bindless, frames: usize) -> Result<()> {
         self.set.clear();
-        self.ground.create(gpu, bindless, &mut self.set)
+        self.ground.create(gpu, bindless, &mut self.set)?;
+        if let Some(units) = self.units.as_mut() {
+            units.create(gpu, bindless, &mut self.set, frames, self.working)?;
+        }
+        for mut b in self.vision_bufs.drain(..) {
+            b.destroy(gpu);
+        }
+        self.vision_written.clear();
+        if let Some(feed) = &self.vision {
+            for _ in 0..frames {
+                self.vision_bufs.push(crate::memory::OwnedBuffer::new(
+                    gpu,
+                    ae_framegraph::BufferDesc {
+                        size: 2 * feed.grid.words() as u64 * 8,
+                        usage: vk::BufferUsageFlags::STORAGE_BUFFER,
+                    },
+                    gpu_allocator::MemoryLocation::CpuToGpu,
+                    "vision planes",
+                )?);
+            }
+            self.vision_written = vec![None; frames];
+            let bufs: Vec<_> = self.vision_bufs.iter().map(|b| (b.buffer, b.size)).collect();
+            self.set
+                .buffer(bindless, "engine.vision", &bufs, vk::BufferUsageFlags::STORAGE_BUFFER)?;
+        }
+        Ok(())
     }
 
     fn flags(&self) -> u32 {
@@ -75,17 +135,53 @@ impl EngineSide for GameInputs {
     }
 
     fn settings(&self) -> String {
-        format!("{}{}", self.ground.settings(), self.options)
+        let units = self
+            .units
+            .as_ref()
+            .map(super::units::Units::settings)
+            .unwrap_or_default();
+        let vision = self.vision.as_ref().map_or(String::new(), |f| {
+            let v = f.grid;
+            format!("vision={},{},{},{}\n", v.width, v.height, v.cell_size, v.stride() * 2)
+        });
+        format!("{}{units}{vision}{}", self.ground.settings(), self.options)
     }
 
     fn prepare(
         &mut self,
         gpu: &Arc<GpuDevice>,
         _bindless: &mut Bindless,
-        _slot: usize,
+        slot: usize,
         extent: vk::Extent2D,
     ) -> Result<FrameData> {
+        let counts = self
+            .units
+            .as_mut()
+            .map(|u| u.prepare(slot, Instant::now(), self.refract))
+            .unwrap_or_default();
         self.ground_changed |= self.ground.apply_edits(gpu)?;
+        if let Some(feed) = &self.vision
+            && let Some(buffer) = self.vision_bufs.get_mut(slot)
+        {
+            let half = feed.grid.words() * 8;
+            match feed.latest() {
+                Some(frame) if self.vision_written[slot] != Some(frame.tick) => {
+                    if let Some(bytes) = buffer.mapped() {
+                        bytes[..half].copy_from_slice(crate::pipeline::slice_bytes(&frame.los));
+                        bytes[half..2 * half].copy_from_slice(crate::pipeline::slice_bytes(&frame.explored));
+                    }
+                    self.vision_written[slot] = Some(frame.tick);
+                }
+                Some(_) => {}
+                None if self.vision_written[slot].is_none() => {
+                    if let Some(bytes) = buffer.mapped() {
+                        bytes[..2 * half].fill(0);
+                    }
+                    self.vision_written[slot] = Some(u64::MAX);
+                }
+                None => {}
+            }
+        }
         let view = *self.view.lock().unwrap_or_else(|p| p.into_inner());
         let source = &self.ground.source;
         let time = view.time.unwrap_or_else(|| {
@@ -159,12 +255,33 @@ impl EngineSide for GameInputs {
             clip: [camera.near(), 0.0, aspect, 0.0],
             lod_view_proj: lod_view_proj.to_cols_array(),
             lod_eye: [lod_pos.x, lod_pos.y, lod_pos.z, lod_scale],
-            lod: [view.tau, time, 0.0, 0.0],
+            // Effects follow the sim when a window shows a live stream; a
+            // readback keeps `time` (deterministic captures).
+            lod: [
+                view.tau,
+                if !self.readback && view.time.is_none() && counts.tick > 0 {
+                    counts.sim_time
+                } else {
+                    time
+                },
+                0.0,
+                0.0,
+            ],
+            units: counts.rows,
+            tick: counts.tick as u32,
+            alpha: counts.alpha,
+            reserved: [[counts.jobs, counts.writes, counts.lights, 0], [0; 4], [0; 4]],
             ..FrameData::default()
         })
     }
 
     fn destroy(&mut self, gpu: &GpuDevice) {
         self.ground.destroy(gpu);
+        if let Some(units) = self.units.as_mut() {
+            units.destroy(gpu);
+        }
+        for mut b in self.vision_bufs.drain(..) {
+            b.destroy(gpu);
+        }
     }
 }

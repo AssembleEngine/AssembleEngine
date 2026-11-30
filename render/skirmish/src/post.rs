@@ -46,6 +46,8 @@ pub struct Inputs {
     pub scene: ImageId,
     pub depth: ImageId,
     pub glow: ImageId,
+    /// The fog of war's planes: the meter undoes its dimming.
+    pub vision: Option<BufferId>,
 }
 
 pub struct Post {
@@ -64,6 +66,7 @@ pub struct Post {
     inputs: Inputs,
     extent: (u32, u32),
     bloom_on: bool,
+    vision_on: bool,
 }
 
 impl Post {
@@ -131,16 +134,17 @@ impl Post {
                 .transfer_dst(histogram)
                 .executes(move |m: &mut M, r| r.fill(get(m).histogram, 0, WHOLE_SIZE, 0)),
         );
-        g.add_pass(
-            Pass::compute("exposure meter")
-                .sampled(inputs.scene, cs)
-                .sampled(inputs.depth, cs)
-                .sampled(inputs.glow, cs)
-                .read_write(histogram, cs)
-                .uniform(settings, cs)
-                .uniform(table, cs)
-                .executes(move |m: &mut M, r| get(m).record_meter(r)),
-        );
+        let mut meter_pass = Pass::compute("exposure meter")
+            .sampled(inputs.scene, cs)
+            .sampled(inputs.depth, cs)
+            .sampled(inputs.glow, cs)
+            .read_write(histogram, cs)
+            .uniform(settings, cs)
+            .uniform(table, cs);
+        if let Some(v) = inputs.vision {
+            meter_pass = meter_pass.read(v, cs);
+        }
+        g.add_pass(meter_pass.executes(move |m: &mut M, r| get(m).record_meter(r)));
         g.add_pass(
             Pass::compute("exposure adapt")
                 .read(histogram, cs)
@@ -215,11 +219,13 @@ impl Post {
             inputs,
             extent: (c.width, c.height),
             bloom_on: true,
+            vision_on: false,
         }
     }
 
     pub fn update(&mut self, c: &Config, f: &FrameData, ix: &Indices<'_>, vision: Option<[f32; 4]>, up: &mut Uploads) {
         self.bloom_on = f.flags & debug::BLOOM != 0;
+        self.vision_on = vision.is_some() && self.inputs.vision.is_some();
         let bloom = if self.bloom_on { c.bloom } else { 0.0 };
         // The engine steps the clock: 1/60 s a frame in a readback, real
         // time (capped) in a window.
@@ -295,10 +301,13 @@ impl Post {
     fn record_meter(&self, r: &mut Recorder<'_>) {
         let mut push = Push::default();
         push.table(r.uniform(self.table));
-        // Depth and vision (the fog of war's undo): off until vision lands.
-        push.words[0] = 0;
+        // Depth and vision: the meter undoes the fog of war's dimming.
+        push.words[0] = u32::from(self.vision_on);
         push.words[1] = 1;
-        push.words[2] = 0;
+        push.words[2] = match (self.vision_on, self.inputs.vision) {
+            (true, Some(v)) => r.storage_buffer(v),
+            _ => 0,
+        };
         push.image(0, r.sampled(self.inputs.scene))
             .image(1, r.sampled(self.inputs.depth))
             .image(2, r.sampled(self.inputs.glow))

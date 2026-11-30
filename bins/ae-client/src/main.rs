@@ -1354,7 +1354,23 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
     place_camera(&look, o.camera, o.camera_focus);
     let view = look.view();
     let ground = Ground::new(source.clone(), tileset(o)?, o.shadows);
-    let mut inputs = GameInputs::new(ground, view, true);
+    let mut inputs = GameInputs::new(ground, view, true).with_working_space(o.working_space);
+    // The sim's units: ticked, then one stream published (as `capture`).
+    let mut live = None;
+    if let Some(s) = sim_options(o) {
+        let mut sim = sim::Sim::new(&s, None)?;
+        if let Some(vision) = observer_vision(&s) {
+            sim = sim.with_vision(vision.clone());
+            inputs = inputs.with_vision(vision);
+        }
+        for _ in 0..o.ticks {
+            sim.tick()?;
+        }
+        let feed = Arc::new(UnitFeed::default());
+        feed.publish(Arc::new(sim.stream(0.0)?));
+        inputs = inputs.with_units(units_setup(&s, feed.clone())?);
+        live = Some((sim, feed));
+    }
     let t = o.tone;
     inputs.options = format!(
         "tone.ev100={}\ntone.sun={}\ntone.bloom={}\ntone.auto={}\n",
@@ -1392,6 +1408,7 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
         ..ExecutorConfig::default()
     };
     let executor = run_headless(&gpu, &mut app, target, o.capture_frames as usize, config)?;
+    drop(live);
     let pixels = app.readback().context("no readback")?;
     let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
     ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
