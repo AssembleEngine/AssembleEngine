@@ -403,8 +403,29 @@ The client on the module (`e82e021`, `d0e29d7`, `799fdca`):
   settings (`particles.per_frame`, `particles.per_frame_spread`, seeded as the bench's;
   `particles.explode`, `particles.spread` for the scars). Not run (benchmarks wait for consent).
 
-Next: the tests and goldens on the module, `ae-tool render-graph`, moving the surviving types out
-of the files to delete, then the deletions.
+Moved out of the files to delete (`1383551`): `terrain/view.rs` (the source, edits, view with
+`TerrainView::new`, the fog of war's feed) and `terrain/info.rs` (`TerrainInfo`, `TerrainUpdate`,
+`VisionGrid`, `LodView`, `Wireframe`, `frustum_planes`); the old modules re-export them.
+
+Next, in order:
+
+1. The GPU tests on the module: a harness in `crates/ae_render/tests/skirmish.rs` (a
+   `TerrainSource`, `GameInputs`, settings, `SceneApp` offscreen) and each scene test of
+   `gpu.rs` ported to it (its invariant kept; the leaf counts and other readbacks dropped). Tests
+   that place their own data need module hooks as settings: bursts and effect overrides
+   (`particles.burst=…`, `particles.effect.N=…`), decal placements (`decals.place=…`), point
+   lights (`lights.point=…`). Engine tests (executor, bindless, uploads, encode, UI, text,
+   validation) stay in `gpu.rs`.
+2. The golden (`tests/golden.rs`) pins `render/skirmish`'s baked plan; a GPU-free declare path
+   (graph decode, tail append, engine inputs described without a device) serves it and
+   `ae-tool render-graph`.
+3. The remaining moves (`WaterTiers`, `WaterParams`, the units' stream types, the decal atlas
+   loaders, the client's option enums), then the deletions (`library*`, `graph_file.rs`,
+   `demo.rs` with `--map demo|text`, the native graph and `TerrainApp`, the renderers,
+   `render/default`, `render/post`, the `.graph.json` files, the engine's scene shaders, the
+   gatherers with `death_gpu.rs`, `assets/effects.json` with its parser and doc references).
+4. README, `architecture.md`, `CLAUDE.md`, `tools/fmt.sh`, the pointer in `docs/PLAN.md`; the
+   missing-data list handed over; the GPU suite once, clippy, fmt; benchmarks with consent.
 
 ### Missing data (so far)
 
