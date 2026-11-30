@@ -123,6 +123,8 @@ struct ModelInputs {
 
 pub struct Units {
     pub shape: Shape,
+    /// The water's reflection's lists, filled by the same cull.
+    pub mirror: Option<crate::reflect::UnitMirror>,
     pub frame: BufferId,
     pub table: BufferId,
     pub instances: BufferId,
@@ -156,6 +158,7 @@ impl Units {
         received: Received,
         samplers: Samplers,
         lights: LightBuffers,
+        reflect: bool,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) -> Self {
         let shape = Shape::new(env);
@@ -184,7 +187,7 @@ impl Units {
         );
         let frame = g.buffer(
             "units.frame",
-            size_of::<FrameUbo>() as u64,
+            (size_of::<FrameUbo>() + crate::reflect::UNIT_MIRROR_BYTES) as u64,
             vk::BUFFER_UNIFORM,
             Class::Upload,
         );
@@ -268,6 +271,10 @@ impl Units {
         );
         let darts = raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"));
         let cs = ShaderStage::Compute;
+        let mirror = reflect.then(|| {
+            let indirect_bytes = shape.models.map_or(32, |m| m.template);
+            crate::reflect::UnitMirror::declare_sizes(g, (placement + PLACEMENT_WORDS * capacity) * 4, indirect_bytes)
+        });
         if let Some(mi) = models {
             // The rest palettes at the palette's head, once.
             g.add_pass(
@@ -312,12 +319,33 @@ impl Units {
                 }
             }),
         );
+        if let Some(mirror) = mirror {
+            g.add_pass(
+                match models {
+                    Some(mi) => Pass::transfer("units reset reflect").transfer_src(mi.template),
+                    None => Pass::transfer("units reset reflect"),
+                }
+                .discard(mirror.indirect, Role::TransferDst)
+                .executes(move |m: &mut M, r| {
+                    let u = get(m);
+                    match &u.models {
+                        Some(mi) => r.copy(mi.template, 0, mirror.indirect, 0, WHOLE_SIZE),
+                        None => r.fill(mirror.indirect, 0, 16, 0),
+                    }
+                }),
+            );
+        }
         let mut cull_pass = Pass::compute("units cull")
             .read(instances, cs)
             .write(visible, cs)
             .write(indirect, cs)
             .uniform(frame, cs)
             .uniform(table, cs);
+        if let Some(mirror) = mirror {
+            cull_pass = cull_pass
+                .discard(mirror.visible, Role::StorageBufferWrite(cs))
+                .write(mirror.indirect, cs);
+        }
         if let Some(mi) = models {
             cull_pass = cull_pass
                 .read(mi.classes, cs)
@@ -332,6 +360,7 @@ impl Units {
         );
         Self {
             shape,
+            mirror,
             frame,
             table,
             instances,
@@ -502,6 +531,18 @@ impl Units {
             lists: [self.placement as u32, 0, 0, 0],
         };
         up.write(self.frame, 0, bytes_of(&ubo));
+        if self.mirror.is_some()
+            && let Some(level) = g.water_level
+        {
+            let at = size_of::<FrameUbo>() as u64;
+            up.write(self.frame, at, bytes_of(&crate::reflect::MirrorFrame::of(f, level)));
+            let inverse = view_proj.inverse().to_cols_array();
+            up.write_pod(
+                self.frame,
+                at + size_of::<crate::reflect::MirrorFrame>() as u64,
+                &inverse,
+            );
+        }
         let mut handles = vec![
             ix.uniform(self.frame),
             ix.storage_buffer(self.instances),
@@ -588,9 +629,52 @@ impl Units {
         if self.rows == 0 {
             return;
         }
+        let words = match self.mirror {
+            Some(m) => [0, 1, r.storage_buffer(m.visible), r.storage_buffer(m.indirect)],
+            None => [0; 4],
+        };
         r.bind(self.cull);
-        r.push(&self.with_words([0; 4]));
+        r.push(&self.with_words(words));
         r.dispatch(self.rows.div_ceil(64), 1, 1);
+    }
+
+    /// The mirrored draw into the reflection (clockwise: the mirror flips
+    /// the winding).
+    pub fn record_mirror(
+        &self,
+        r: &mut Recorder<'_>,
+        push: Push,
+        indirect: BufferId,
+        darts: PipelineId,
+        models: Option<[PipelineId; 2]>,
+    ) {
+        r.bind(darts);
+        r.front_face(true);
+        r.push(&push);
+        r.draw_indirect(indirect, 0, 1, 0);
+        let (Some(mi), Some(shape), Some([opaque, masked])) = (&self.models, self.shape.models, models) else {
+            return;
+        };
+        r.index_buffer(mi.indices, 0, true);
+        for (pipeline, first, count) in [
+            (opaque, 0, shape.opaque),
+            (masked, shape.opaque, shape.commands - shape.opaque),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            r.bind(pipeline);
+            r.front_face(true);
+            let mut p = push;
+            p.words[1] = first;
+            r.push(&p);
+            r.draw_indexed_indirect(
+                indirect,
+                DART_COMMAND_BYTES + first as u64 * COMMAND_BYTES,
+                count,
+                COMMAND_BYTES as u32,
+            );
+        }
     }
 
     fn record_draw(&self, r: &mut Recorder<'_>) {

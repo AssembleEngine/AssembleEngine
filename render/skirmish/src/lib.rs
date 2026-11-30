@@ -17,6 +17,7 @@ mod lighting;
 mod lights;
 mod post;
 mod program;
+mod reflect;
 mod settings;
 mod shadows;
 mod terrain;
@@ -35,6 +36,7 @@ struct Scene {
     lights: lights::Lights,
     terrain: terrain::Terrain,
     water: Option<water::Water>,
+    reflection: Option<reflect::Reflection>,
     post: post::Post,
 }
 
@@ -68,9 +70,16 @@ impl SceneModule for Scene {
         // The units' poses and cull, before anything draws them; the
         // lights' pass appends their model lights.
         let units = c.units.then(|| {
-            units::Units::declare(g, env, ground, received, samplers, lights.buffers, |s: &mut Scene| {
-                s.units.as_mut().expect("units")
-            })
+            units::Units::declare(
+                g,
+                env,
+                ground,
+                received,
+                samplers,
+                lights.buffers,
+                c.water && c.tiers.reflect,
+                |s: &mut Scene| s.units.as_mut().expect("units"),
+            )
         });
         let mut pass = lights.pass();
         if let Some(u) = &units {
@@ -101,8 +110,29 @@ impl SceneModule for Scene {
             lights.buffers,
             samplers,
             clear,
+            if c.water && c.tiers.reflect {
+                size_of::<reflect::MirrorFrame>()
+            } else {
+                0
+            },
             |s: &mut Scene| &mut s.terrain,
         );
+        // The water's reflection: the terrain and the units mirrored in its
+        // plane, before the water samples it.
+        let reflection = (c.water && c.tiers.reflect).then(|| {
+            reflect::Reflection::declare(
+                g,
+                w,
+                h,
+                c.reflection_scale,
+                &terrain,
+                c.shadows,
+                received,
+                lights.buffers,
+                units.as_ref(),
+                |s: &mut Scene| (s.reflection.as_ref().expect("reflection"), &s.terrain, s.units.as_ref()),
+            )
+        });
         if let Some(u) = &units {
             u.declare_draw(g, terrain::Targets { scene, glow, depth }, |s: &mut Scene| {
                 s.units.as_mut().expect("units")
@@ -115,6 +145,7 @@ impl SceneModule for Scene {
                 terrain::Targets { scene, glow, depth },
                 received,
                 lights.buffers,
+                reflection.as_ref().map(|r| (r.color, r.surface)),
                 |s: &mut Scene| (s.water.as_ref().expect("water"), &s.terrain),
             )
         });
@@ -132,6 +163,7 @@ impl SceneModule for Scene {
             lights,
             terrain,
             water,
+            reflection,
             post,
         })
     }
@@ -162,7 +194,11 @@ impl SceneModule for Scene {
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
         self.lights.update(c, f, ix, up);
-        self.terrain.update(f, ix, &ubo, up);
+        let tail = match (&self.reflection, c.ground.water_level) {
+            (Some(_), Some(level)) => program::bytes_of(&reflect::MirrorFrame::of(f, level)).to_vec(),
+            _ => Vec::new(),
+        };
+        self.terrain.update(f, ix, &ubo, &tail, up);
         let vision = c
             .vision
             .filter(|_| f.flags & ae_render_sdk::abi::module::debug::VISION != 0);

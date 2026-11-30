@@ -20,6 +20,33 @@ pub struct Tiers {
 
 pub struct Water {
     surface: PipelineId,
+    /// The reflection's image and surface pipeline, with that tier.
+    reflection: Option<(ImageId, PipelineId)>,
+}
+
+/// A surface pipeline: premultiplied over the scene, the glow replaced,
+/// depth tested and kept.
+pub fn surface_pipeline<M>(g: &mut Graph<M>, name: &str, vertex: &'static [u8], fragment: &'static [u8]) -> PipelineId {
+    g.pipeline(&Pipeline::Graphics {
+        name,
+        vertex,
+        fragment,
+        topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+        polygon: tvk::POLYGON_FILL,
+        cull: tvk::CULL_NONE,
+        depth: Some(DepthTarget {
+            format: DEPTH_FORMAT,
+            test: true,
+            write: false,
+            compare: tvk::COMPARE_GREATER_OR_EQUAL,
+        }),
+        colors: vec![
+            ColorTarget::new(SCENE_FORMAT, Blend::Premultiplied),
+            ColorTarget::new(GLOW_FORMAT, Blend::Off),
+        ],
+        flags: 0,
+        extra: Extra::default(),
+    })
 }
 
 impl Water {
@@ -30,28 +57,10 @@ impl Water {
         targets: Targets,
         received: Received,
         lights: LightBuffers,
+        reflection: Option<(ImageId, PipelineId)>,
         get: impl Fn(&mut M) -> (&Water, &Terrain) + Copy + 'static,
     ) -> Self {
-        let surface = g.pipeline(&Pipeline::Graphics {
-            name: "water",
-            vertex: spirv!("water.vert"),
-            fragment: spirv!("water.frag"),
-            topology: tvk::TOPOLOGY_TRIANGLE_LIST,
-            polygon: tvk::POLYGON_FILL,
-            cull: tvk::CULL_NONE,
-            depth: Some(DepthTarget {
-                format: DEPTH_FORMAT,
-                test: true,
-                write: false,
-                compare: tvk::COMPARE_GREATER_OR_EQUAL,
-            }),
-            colors: vec![
-                ColorTarget::new(SCENE_FORMAT, Blend::Premultiplied),
-                ColorTarget::new(GLOW_FORMAT, Blend::Off),
-            ],
-            flags: 0,
-            extra: Extra::default(),
-        });
+        let surface = surface_pipeline(g, "water", spirv!("water.vert"), spirv!("water.frag"));
         let gs = ShaderStage::Graphics;
         let pass = Pass::raster("water")
             .color(targets.scene, LoadOp::Load)
@@ -59,16 +68,28 @@ impl Water {
             .depth_read(targets.depth)
             .uniform(terrain.frame, gs)
             .uniform(terrain.table, gs);
+        let pass = match reflection {
+            Some((image, _)) => pass.sampled(image, ShaderStage::Fragment),
+            None => pass,
+        };
         let pass = terrain.ground_reads(pass, gs);
         let pass = lights.reads(received.sampled_all(pass), ShaderStage::Fragment);
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let (w, t) = get(m);
             if t.water_drawn() {
-                r.bind(w.surface);
-                r.push(&t.push_block());
+                let mut push = t.push_block();
+                let pipeline = match w.reflection {
+                    Some((image, pipeline)) => {
+                        push.image(12, r.sampled(image));
+                        pipeline
+                    }
+                    None => w.surface,
+                };
+                r.bind(pipeline);
+                r.push(&push);
                 r.draw(6, 1);
             }
         }));
-        Self { surface }
+        Self { surface, reflection }
     }
 }

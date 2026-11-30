@@ -255,6 +255,7 @@ impl Terrain {
         lights: LightBuffers,
         samplers: Samplers,
         clear: [f32; 4],
+        extra_frame_bytes: usize,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) -> Self {
         let max_depth = max_depth(c.ground.root_cells);
@@ -293,7 +294,7 @@ impl Terrain {
         );
         let frame = g.buffer(
             "terrain.frame",
-            size_of::<FrameUbo>() as u64,
+            (size_of::<FrameUbo>() + extra_frame_bytes) as u64,
             vk::BUFFER_UNIFORM,
             Class::Upload,
         );
@@ -412,9 +413,45 @@ impl Terrain {
         }
     }
 
+    /// The leaves' buffer size (the mirror's cull writes as many).
+    pub fn leaves_bytes(&self) -> u64 {
+        MAX_DRAW_LEAVES.min(1 << self.max_depth) as u64 * LEAF_BYTES
+    }
+
+    pub fn index_count(&self) -> u32 {
+        self.index_count
+    }
+
+    /// A compute pass's reads of the LOD's tree and list (the mirror's
+    /// cull).
+    pub fn cbt_reads<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        pass.read(self.tree, stage)
+            .read(self.bits, stage)
+            .read(self.leaves, stage)
+            .read(self.indirect, stage)
+            .uniform(self.frame, stage)
+            .uniform(self.table, stage)
+    }
+
+    /// The mirrored draw's reads (its vertex shader decodes from the bits).
+    pub fn mirror_reads<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        pass.read(self.bits, stage)
+            .vertex(self.vertices)
+            .index(self.indices)
+            .uniform(self.frame, stage)
+            .uniform(self.table, stage)
+    }
+
+    /// Bind the sub-mesh's vertices and indices.
+    pub fn bind_submesh(&self, r: &mut Recorder<'_>) {
+        r.vertex_buffer(0, self.vertices, 0);
+        r.index_buffer(self.indices, 0, false);
+    }
+
     /// The frame block, the handle table and the push block; the first
-    /// contents of the State buffers on a fresh frame.
-    pub fn update(&mut self, f: &FrameData, ix: &Indices<'_>, ubo: &FrameUbo, up: &mut Uploads) {
+    /// contents of the State buffers on a fresh frame. `tail` follows the
+    /// block (the mirror, the underwater constants).
+    pub fn update(&mut self, f: &FrameData, ix: &Indices<'_>, ubo: &FrameUbo, tail: &[u8], up: &mut Uploads) {
         if f.flags & FRAME_STATE_FRESH != 0
             && let Some((cbt, vertices, idx)) = &self.init
         {
@@ -431,6 +468,9 @@ impl Terrain {
             up.write(self.indices, 0, slice_bytes(&idx));
         }
         up.write(self.frame, 0, crate::program::bytes_of(ubo));
+        if !tail.is_empty() {
+            up.write(self.frame, size_of::<FrameUbo>() as u64, tail);
+        }
         let r = &self.received;
         let mut handles = vec![
             ix.uniform(self.frame),

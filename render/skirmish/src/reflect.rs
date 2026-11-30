@@ -1,0 +1,320 @@
+//! The water's planar reflection (master's `water/reflect.rs`, the terrain's
+//! and the units' mirror passes): the scene drawn mirrored in the water's
+//! plane into half-resolution targets, which the surface samples. The
+//! terrain culls its leaves for the mirrored camera from the LOD's list; the
+//! units' cull fills the mirror's lists beside the camera's.
+
+use crate::frame::{frustum_planes, mat};
+use crate::lights::LightBuffers;
+use crate::terrain::{DEPTH_FORMAT, Received, SCENE_FORMAT, Terrain};
+use crate::units::Units;
+use ae_render_sdk::abi::commands::Barrier;
+use ae_render_sdk::abi::module::FrameData;
+use ae_render_sdk::abi::table::vk as tvk;
+use ae_render_sdk::scene::*;
+use ae_render_sdk::{spirv, vk};
+use glam::{Mat4, Quat, Vec3};
+
+/// The mirrored camera (`terrain_common.glsl` under `MIRROR`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MirrorFrame {
+    view_proj: [f32; 16],
+    eye: [f32; 4],
+    planes: [[f32; 4]; 6],
+}
+
+impl MirrorFrame {
+    pub fn new(view_proj: Mat4, eye: Vec3, level: f32) -> Self {
+        let reflect =
+            Mat4::from_scale_rotation_translation(Vec3::new(1.0, -1.0, 1.0), Quat::IDENTITY, Vec3::Y * (2.0 * level));
+        let view_proj = view_proj * reflect;
+        Self {
+            view_proj: view_proj.to_cols_array(),
+            eye: reflect.transform_point3(eye).extend(1.0).to_array(),
+            planes: frustum_planes(view_proj),
+        }
+    }
+
+    pub fn of(f: &FrameData, level: f32) -> Self {
+        Self::new(mat(&f.view_proj), Vec3::new(f.eye[0], f.eye[1], f.eye[2]), level)
+    }
+}
+
+/// Bytes the units' frame block grows by: the mirror and the inverse
+/// view-projection (the mirror cull unprojects the water's screen boxes).
+pub const UNIT_MIRROR_BYTES: usize = size_of::<MirrorFrame>() + 64;
+
+/// The reflection targets' extent for `divisor` (2: half resolution).
+pub fn scaled_extent(width: u32, height: u32, divisor: u32) -> (u32, u32) {
+    let d = divisor.max(1);
+    (width.div_ceil(d), height.div_ceil(d))
+}
+
+/// The mirror's lists for the units (declared before their cull).
+#[derive(Clone, Copy)]
+pub struct UnitMirror {
+    pub visible: BufferId,
+    pub indirect: BufferId,
+}
+
+impl UnitMirror {
+    pub fn declare_sizes<M>(g: &mut Graph<M>, visible_bytes: u64, indirect_bytes: u64) -> Self {
+        let storage = vk::BUFFER_STORAGE;
+        Self {
+            visible: g.buffer("units.visible_reflect", visible_bytes, storage, Class::Transient),
+            indirect: g.buffer(
+                "units.indirect_reflect",
+                indirect_bytes,
+                storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
+                Class::Transient,
+            ),
+        }
+    }
+}
+
+pub struct Reflection {
+    pub color: ImageId,
+    depth: ImageId,
+    leaves: BufferId,
+    indirect: BufferId,
+    prepare: PipelineId,
+    cull: PipelineId,
+    draw: PipelineId,
+    pub surface: PipelineId,
+    units: Option<(UnitMirror, PipelineId, Option<[PipelineId; 2]>)>,
+}
+
+impl Reflection {
+    /// The mirror's targets, the terrain's cull and draw, the units' draw.
+    #[allow(clippy::too_many_arguments)]
+    pub fn declare<M: 'static>(
+        g: &mut Graph<M>,
+        width: u32,
+        height: u32,
+        divisor: u32,
+        terrain: &Terrain,
+        shadows: bool,
+        received: Received,
+        lights: LightBuffers,
+        units: Option<&Units>,
+        get: impl Fn(&mut M) -> (&Reflection, &Terrain, Option<&Units>) + Copy + 'static,
+    ) -> Self {
+        let (w, h) = scaled_extent(width, height, divisor);
+        let color = g.image(
+            "water.reflection",
+            ImageSpec::color_2d(
+                SCENE_FORMAT,
+                w,
+                h,
+                vk::USAGE_COLOR_ATTACHMENT | vk::USAGE_SAMPLED | vk::USAGE_TRANSFER_SRC,
+            ),
+            Class::Transient,
+        );
+        let depth = g.image(
+            "water.reflection.depth",
+            ImageSpec::depth_2d(DEPTH_FORMAT, w, h, vk::USAGE_DEPTH_STENCIL_ATTACHMENT),
+            Class::Transient,
+        );
+        let storage = vk::BUFFER_STORAGE;
+        let leaves = g.buffer(
+            "terrain.leaves_reflect",
+            terrain.leaves_bytes(),
+            storage,
+            Class::Transient,
+        );
+        let indirect = g.buffer(
+            "terrain.indirect_reflect",
+            64,
+            storage | vk::BUFFER_INDIRECT,
+            Class::Transient,
+        );
+        let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8]| {
+            g.pipeline(&Pipeline::Compute {
+                name,
+                code,
+                flags: 0,
+                spec: Vec::new(),
+            })
+        };
+        let prepare = compute(g, "cbt prepare mirror", spirv!("cbt_prepare_mirror.comp"));
+        let cull = compute(g, "cbt update mirror", spirv!("cbt_update_mirror.comp"));
+        let mirrored =
+            |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8], extra: Extra| {
+                g.pipeline(&Pipeline::Graphics {
+                    name,
+                    vertex,
+                    fragment,
+                    topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                    polygon: tvk::POLYGON_FILL,
+                    cull: tvk::CULL_NONE,
+                    depth: Some(DepthTarget {
+                        format: DEPTH_FORMAT,
+                        test: true,
+                        write: true,
+                        compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                    }),
+                    colors: vec![ColorTarget::new(SCENE_FORMAT, Blend::Off)],
+                    flags: PIPELINE_DYNAMIC_FRONT_FACE,
+                    extra,
+                })
+            };
+        let draw = mirrored(
+            g,
+            "terrain mirror",
+            spirv!("terrain_mirror.vert"),
+            spirv!("terrain_mirror.frag"),
+            Extra {
+                spec: vec![u32::from(shadows), 0, 0],
+                depth_bias: [0.0, 0.0],
+                vertex_bindings: vec![VertexBinding {
+                    stride: 16,
+                    per_instance: false,
+                }],
+                vertex_attributes: vec![VertexAttribute {
+                    location: 0,
+                    binding: 0,
+                    format: 108,
+                    offset: 0,
+                }],
+            },
+        );
+        let surface =
+            crate::water::surface_pipeline(g, "water reflect", spirv!("water.vert"), spirv!("water_reflect.frag"));
+        let unit_pipelines = units
+            .and_then(|u| u.mirror.map(|mirror| (u, mirror)))
+            .map(|(u, mirror)| {
+                let darts = mirrored(
+                    g,
+                    "units mirror",
+                    spirv!("units_mirror.vert"),
+                    spirv!("units_mirror.frag"),
+                    Extra::default(),
+                );
+                let models = u.shape.models.map(|_| {
+                    [
+                        mirrored(
+                            g,
+                            "units models mirror",
+                            spirv!("units_models_mirror.vert"),
+                            spirv!("units_models_opaque_mirror.frag"),
+                            Extra::default(),
+                        ),
+                        mirrored(
+                            g,
+                            "units models masked mirror",
+                            spirv!("units_models_mirror.vert"),
+                            spirv!("units_models_masked_mirror.frag"),
+                            Extra::default(),
+                        ),
+                    ]
+                });
+                (mirror, darts, models)
+            });
+        let cs = ShaderStage::Compute;
+        let wr = Role::StorageBufferWrite(cs);
+        g.add_pass(
+            terrain
+                .cbt_reads(Pass::compute("terrain cull reflect"), cs)
+                .discard(leaves, wr)
+                .discard(indirect, wr)
+                .executes(move |m: &mut M, r| {
+                    let (x, t, _) = get(m);
+                    x.record_cull(r, t)
+                }),
+        );
+        let (vs, gs, fs) = (ShaderStage::Vertex, ShaderStage::Graphics, ShaderStage::Fragment);
+        let pass = terrain
+            .mirror_reads(Pass::raster("terrain reflect"), gs)
+            .read(leaves, vs)
+            .indirect(indirect)
+            .color_clear(color, [0.0; 4])
+            .depth_clear(depth, 0.0);
+        let pass = lights.reads(received.sampled_shadows(terrain.ground_reads(pass, gs)), fs);
+        g.add_pass(pass.executes(move |m: &mut M, r| {
+            let (x, t, _) = get(m);
+            x.record_terrain(r, t)
+        }));
+        if let Some((u, mirror)) = units.and_then(|u| u.mirror.map(|m| (u, m))) {
+            let pass = Pass::raster("units reflect")
+                .read(u.instances, vs)
+                .read(mirror.visible, vs)
+                .indirect(mirror.indirect)
+                .read(u.palette, vs)
+                .uniform(u.frame, gs)
+                .uniform(u.table, gs)
+                .color(color, LoadOp::Load)
+                .depth(depth, LoadOp::Load);
+            let pass = u.model_draw_reads(pass);
+            let pass = lights.reads(received.sampled_shadows(terrain.ground_reads(pass, gs)), fs);
+            g.add_pass(pass.executes(move |m: &mut M, r| {
+                let (x, _, u) = get(m);
+                if let Some(u) = u {
+                    x.record_units(r, u)
+                }
+            }));
+        }
+        Self {
+            color,
+            depth,
+            leaves,
+            indirect,
+            prepare,
+            cull,
+            draw,
+            surface,
+            units: unit_pipelines,
+        }
+    }
+
+    fn record_cull(&self, r: &mut Recorder<'_>, t: &Terrain) {
+        if !t.water_drawn() {
+            return;
+        }
+        let order = Barrier {
+            src_stages: Barrier::COMPUTE | Barrier::DRAW_INDIRECT,
+            src_access: Barrier::SHADER_WRITE | Barrier::INDIRECT_READ,
+            dst_stages: Barrier::COMPUTE | Barrier::DRAW_INDIRECT,
+            dst_access: Barrier::SHADER_READ | Barrier::SHADER_WRITE | Barrier::INDIRECT_READ,
+        };
+        let mut push = t.push_block();
+        push.words[1] = t.index_count();
+        push.words[2] = r.storage_buffer(self.leaves);
+        push.words[3] = r.storage_buffer(self.indirect);
+        r.push(&push);
+        r.bind(self.prepare);
+        r.dispatch(1, 1, 1);
+        r.barrier(order);
+        r.bind(self.cull);
+        r.dispatch_indirect(self.indirect, 0);
+        r.barrier(order);
+        push.words[0] = 1;
+        r.push(&push);
+        r.bind(self.prepare);
+        r.dispatch(1, 1, 1);
+    }
+
+    fn record_terrain(&self, r: &mut Recorder<'_>, t: &Terrain) {
+        if !t.water_drawn() {
+            return;
+        }
+        let mut push = t.push_block();
+        push.words[2] = r.storage_buffer(self.leaves);
+        push.words[3] = r.storage_buffer(self.indirect);
+        r.bind(self.draw);
+        r.push(&push);
+        t.bind_submesh(r);
+        r.front_face(true);
+        r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
+    }
+
+    fn record_units(&self, r: &mut Recorder<'_>, u: &Units) {
+        let Some((mirror, darts, models)) = &self.units else {
+            return;
+        };
+        let mut push = u.push_block();
+        push.words[2] = r.storage_buffer(mirror.visible);
+        push.words[3] = r.storage_buffer(mirror.indirect);
+        u.record_mirror(r, push, mirror.indirect, *darts, *models);
+    }
+}
