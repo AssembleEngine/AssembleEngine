@@ -337,8 +337,40 @@ casters and mirror riding the waves; the detail textures are engine inputs
 (`engine.water.static`, `.ripples`, `.foam`). `--map water --units 40 --water-quality full`
 matches master outside the HUD. The wave sources (wakes, impacts) are on the missing-data list.
 
-Next: particles (master's `particles.rs`, every blend, the coloured shadows, under water) and
-decals (`decals.rs`, `decals_relief.rs`; the atlas and cone maps are engine inputs), both tested
-on module-made data (a fixed burst, fixed scorch marks) since their gatherers are gone. Then
-the client's switch to `SceneApp` for good (the HUD, the window, `--battle`, bench scenes), the
-deletions, tests and goldens.
+Particles (done, `ad0b847`): `particles.rs` (pool, spawn, sim, radix sort, the water split's
+partition and underwater draw, every blend: sorted, moments, reference, volume, slices, froxels,
+packets, at half or full resolution; the coloured shadows; the bursts' lights) and `effects.rs`
+(master's `assets/effects.json` as Rust data). The bursts are the module's: `particles.explode=N`
+sets off N explosions around the first frame's focus, seeded as master's `--explode` (the client
+passes `--explode`, `--particle-blend`, `--particles-full` as settings; `--particle-blend` now
+also takes `reference` and `volume`).
+
+- Contract: `AssetKind::Texels` (`Graph::texels`): a texture the module made (the puff), mipped
+  by the engine's mip generator and kept while its bytes are the same. A graphics pass may write
+  storage buffers from the fragment stage with no attachment (the lists); its render area is the
+  first image it samples in the fragment stage.
+- Lights: a light the module puts on the ground (`GROUND`, `GROUND_WATER` kind flags) is lifted by
+  the heights on the GPU (`lights_ground.comp`, in the `lights` pass), so the bursts' lights and
+  the `--lights N` scatter (`lights.scatter=N`) work without CPU heights.
+- Checked against master's path in the same build, `--map land --units 0 --explode 6 --camera
+  3072,3072,180,0.3,0.6 --capture-frames 20`, outside the HUD: every blend within 7 levels (the
+  sorted blend 3 levels on 8 pixels, near the bursts' lights); `--particles-full` sorted and
+  packets the same; `--units 40 --explode 4` close up (coloured shadows) within 1 level;
+  `--lights 200` within 1 level; zero validation messages. On the coast with `--water-quality
+  full` (the split runs) the only difference is master's water hit at the target (below).
+
+Next: decals (`decals.rs`, `decals_relief.rs`; the atlas and cone maps are engine inputs),
+tested on module-made scorch marks since their gatherer is gone. Then the client's switch to
+`SceneApp` for good (the HUD, the window, `--battle`, bench scenes), the deletions, tests and
+goldens.
+
+### Missing data (so far)
+
+| What | Master's source | What the module does meanwhile |
+| --- | --- | --- |
+| Explosions (unit deaths, shells), weapon fire | client `sim.rs` effects → `ParticleFeed` | bursts from `particles.explode=N` only |
+| The X key's explosion under the cursor | client input → `ParticleFeed` | none |
+| Water hits (a shell over water: a column, spray, impact rings) | `Effects::hit_water`, by CPU heights | `particles.explode` sets off land explosions everywhere (no CPU heights to tell water) |
+| Wakes and impacts (the wave sources) | client `WaterFeed` | the waves are the swell alone |
+| Scorch marks | client `DecalFeed` | (decals not ported yet) |
+| Terrain, units and lights counts readbacks | `HostRead` passes | none |
