@@ -275,7 +275,13 @@ impl EngineSide for GameInputs {
         let counts = self
             .units
             .as_mut()
-            .map(|u| u.prepare(slot, frame_now, self.refract && water))
+            .map(|u| {
+                u.prepare(
+                    slot,
+                    frame_now,
+                    self.refract && water && self.ground.source.info.water_level.is_some(),
+                )
+            })
             .unwrap_or_default();
         self.ground_changed |= self.ground.apply_edits(gpu)?;
         if let Some(feed) = &self.vision
@@ -395,7 +401,15 @@ impl EngineSide for GameInputs {
         })
     }
 
+    fn retire(&mut self, bindless: &mut Bindless) {
+        if let Some(group) = self.group.take() {
+            bindless.retire_group(group);
+        }
+    }
+
     fn destroy(&mut self, gpu: &GpuDevice) {
+        // The registry's handles die with it: the group is stale.
+        self.group = None;
         self.ground.destroy(gpu);
         if let Some(units) = self.units.as_mut() {
             units.destroy(gpu);

@@ -47,6 +47,10 @@ pub trait EngineSide: EngineInputs + Send {
         extent: vk::Extent2D,
     ) -> Result<FrameData>;
 
+    /// Give the inputs' global-set handles back while the registry lives on
+    /// (a full retarget), before [`Self::destroy`].
+    fn retire(&mut self, _bindless: &mut Bindless) {}
+
     /// Release the inputs' GPU objects (device idle; the registry's handles
     /// die with it).
     fn destroy(&mut self, _gpu: &GpuDevice) {}
@@ -296,6 +300,7 @@ impl RenderApp for SceneApp {
             if let Some(scene) = self.scene.as_mut() {
                 scene.destroy(gpu, bindless);
             }
+            self.inputs.retire(bindless);
             self.tail.retire(bindless);
             self.destroy(gpu);
             self.create(gpu, bindless, target, frames_in_flight)?;
