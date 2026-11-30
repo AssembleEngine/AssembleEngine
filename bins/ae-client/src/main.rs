@@ -1358,6 +1358,9 @@ fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<
     if o.shadows {
         inputs = inputs.with_shadows();
     }
+    if o.water {
+        inputs = inputs.with_water(o.water_quality.tiers());
+    }
     // The sim's units: ticked, then one stream published (as `capture`).
     let mut live = None;
     if let Some(s) = sim_options(o) {

@@ -74,6 +74,23 @@ impl GameInputs {
         self
     }
 
+    /// The scene draws water in these tiers (on a map with water).
+    pub fn with_water(mut self, tiers: crate::library::WaterTiers) -> Self {
+        self.flags |= m::DECLARE_WATER;
+        for (on, flag) in [
+            (tiers.reflect, m::DECLARE_WATER_REFLECT),
+            (tiers.refract, m::DECLARE_WATER_REFRACT),
+            (tiers.waves, m::DECLARE_WATER_WAVES),
+            (tiers.volume, m::DECLARE_WATER_VOLUME),
+        ] {
+            if on {
+                self.flags |= flag;
+            }
+        }
+        self.refract = tiers.refract;
+        self
+    }
+
     /// The units cast shadows (with units).
     pub fn with_shadows(mut self) -> Self {
         self.flags |= m::DECLARE_SHADOWS;

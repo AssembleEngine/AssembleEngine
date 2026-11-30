@@ -21,6 +21,7 @@ mod settings;
 mod shadows;
 mod terrain;
 mod units;
+mod water;
 
 use ae_render_sdk::scene::*;
 use ae_render_sdk::vk;
@@ -33,6 +34,7 @@ struct Scene {
     shadows: Option<shadows::Shadows>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
+    water: Option<water::Water>,
     post: post::Post,
 }
 
@@ -106,6 +108,16 @@ impl SceneModule for Scene {
                 s.units.as_mut().expect("units")
             });
         }
+        let water = c.water.then(|| {
+            water::Water::declare(
+                g,
+                &terrain,
+                terrain::Targets { scene, glow, depth },
+                received,
+                lights.buffers,
+                |s: &mut Scene| (s.water.as_ref().expect("water"), &s.terrain),
+            )
+        });
         let post_inputs = post::Inputs {
             scene,
             depth,
@@ -119,6 +131,7 @@ impl SceneModule for Scene {
             shadows,
             lights,
             terrain,
+            water,
             post,
         })
     }
@@ -140,7 +153,7 @@ impl SceneModule for Scene {
             &frame::Extras {
                 max_depth: self.terrain.max_depth,
                 vision: c.vision,
-                water_drawn: false,
+                water_drawn: self.water.is_some() && f.flags & ae_render_sdk::abi::module::debug::WATER != 0,
                 unit_shadow,
             },
         );

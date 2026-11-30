@@ -93,6 +93,12 @@ impl Received {
         pass.sampled(self.shadow_map, f).sampled(self.shadow_color, f)
     }
 
+    /// Every image and buffer the terrain's shading reads (the water's
+    /// surface reads the same).
+    pub fn sampled_all<M>(&self, pass: Pass<M>) -> Pass<M> {
+        self.sampled(pass)
+    }
+
     fn sampled<M>(&self, pass: Pass<M>) -> Pass<M> {
         let f = ShaderStage::Fragment;
         pass.sampled(self.shadow_map, f)
@@ -226,6 +232,7 @@ pub struct Terrain {
     push: Push,
     update_lod: bool,
     wireframe: bool,
+    water: bool,
     init: Option<(Cbt, Vec<[i32; 4]>, Vec<u16>)>,
     index_count: u32,
 }
@@ -399,6 +406,7 @@ impl Terrain {
             push: Push::default(),
             update_lod: true,
             wireframe: false,
+            water: false,
             index_count: idx.len() as u32,
             init: Some((cbt, vertices, idx)),
         }
@@ -467,7 +475,24 @@ impl Terrain {
         push.table(ix.uniform(self.table));
         self.push = push;
         self.update_lod = !on(f, debug::LOD_FROZEN);
+        self.water = ubo.cfg[2] & crate::frame::FLAG_WATER != 0;
         self.wireframe = on(f, debug::WIREFRAME);
+    }
+
+    /// The push block of the terrain's passes (the water's surface uses it).
+    pub fn push_block(&self) -> Push {
+        self.push
+    }
+
+    /// The surface is drawn this frame.
+    pub fn water_drawn(&self) -> bool {
+        self.water
+    }
+
+    /// The ground's and the tileset's reads (the water's surface reads
+    /// them too).
+    pub fn ground_reads<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        self.ground.sampled(pass, stage)
     }
 
     fn record_lod(&self, r: &mut Recorder<'_>) {
