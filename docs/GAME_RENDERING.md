@@ -1,0 +1,219 @@
+# Game-side rendering: the plan
+
+This is the working plan for moving scene rendering to the game. It is kept current as the work
+proceeds; `docs/PLAN.md` points here.
+
+## Context
+
+`CLAUDE.md` says the engine holds only heavy CPU work and what is omnipresent and universally
+useful; everything else is game code. Rendering does not follow that yet. On master the engine
+draws the whole scene: `crates/ae_render` is about 40,000 lines and 142 shaders, and a render
+module can only wire engine "library" passes by name (`terrain.draw`, `units.cull`, …) or supply
+a fullscreen fragment shader (render contract version 4).
+
+The first attempt (branch `game-rendering`, 65 commits, +32,000 lines) moved one system at a time
+across several games, kept engine and game versions of each pass alive side by side, and went
+through 15 contract versions. It became impossible to follow. It is reference material only.
+
+This attempt moves all eligible rendering to Skirmish's render module in one move, on a new
+contract, and only then deals with the data the game's rendering turns out to lack.
+
+Decided with the user (2026-11-30):
+
+- A pass has a callback that issues a command list (the form of
+  <https://ipotrick.github.io/site/blogs/practical-efficient-rendergraphs/>).
+- The failed branch is mined, not cherry-picked. The new contract is written fresh on master.
+- Skirmish's module is the only scene renderer. The engine keeps HDR output, the UI (RmlUi, text)
+  and, later, upscaling and whatever else proves universal.
+- Every rendering variant is ported as is (all particle blends, all water tiers, virtual shadow
+  maps, the decal relief modes, darts and models).
+- The engine's gatherers of effect data (explosions, their lights, scorch marks, water impacts,
+  wakes) are deleted with the move, not kept as temporary inputs. Until each is decided in part 3,
+  Skirmish draws without them.
+- `render/default`, `render/post` and the `.graph.json` graphs (`graph_file.rs`) are deleted. The
+  scene GPU tests, goldens and `--bench` scenes are re-homed onto Skirmish's module.
+
+- The render graph can still be dumped as a `.dot` file. Both existing paths stay and cover the
+  whole graph, the game's passes and the engine's tail together:
+  - `AE_RENDER_TRACE=1` prints the baked plan and writes `frame_graph.dot` with GPU pass times
+    (`thread.rs::dump_plan`, `ae_framegraph::dot`);
+  - the golden test (`crates/ae_render/tests/golden.rs`, `tests/golden/*.dot`) pins the baked
+    plan of `render/skirmish` instead of the native graph's.
+  A new `ae-tool render-graph <module> [--out file.dot]` declares and bakes a module's graph with
+  no GPU and no window and writes the same `.dot` (`ae_framegraph` bakes without a device), so
+  the graph can be looked at without running the client.
+
+## The boundary
+
+| Stays in the engine (`ae_render`) | Moves to the game (`render/skirmish`) |
+| --- | --- |
+| device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, hill shadows' shading, fog of war shading |
+| graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
+| uploads and GPU mips (`upload.rs`, `mipgen.comp`), memory | shadows: virtual shadow pages, unit and particle shadows |
+| the module host (`module.rs`) and the command replay | water: every tier, shore and caustics bakes, waves |
+| the tail: UI composite, HDR/SDR encode (`encode.rs`, `colorspace.rs`, `display.rs`, `ui.rs`, `text.rs`), present, readback; later upscaling | particles: effects, spawn, sim, sort, every blend; decals and their relief |
+| loaders: glTF models, textures (handles to the game) | lights: the list and its clusters |
+| heavy CPU work on map data: heightmap, error pyramid, ground-feed patches (`terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
+| CPU posing of unit scripts (the client's `poser.rs`) and the instance stream | sky, the camera's shading inputs, debug views |
+
+Tonemapping is the game's; the engine's tail starts at `display`.
+
+## 1. The render contract (new version 5, replaces 4)
+
+Files: `crates/ae_render_abi/src/{lib,module}.rs`, `sdk/ae-render-sdk/src/lib.rs`,
+`crates/ae_render/src/{module,executor}.rs`, new `crates/ae_render/src/replay.rs` and
+`crates/ae_render/src/tail.rs`.
+
+**Declaring (static; rebuilt on load, reload, resize or a display change).** The SDK gets the
+blog's surface over the existing wire format (`GraphBuilder`, kept):
+
+```rust
+fn add_terrain(g: &mut Graph, scene: ImageId, depth: ImageId) -> Terrain {
+    let leaves = g.add_buffer("terrain.leaves", BufferDesc { size, usage }, Class::State);
+    g.add_pass(Pass::compute("terrain lod").write(leaves).executes(lod));
+    g.add_pass(Pass::raster("terrain").color(scene, Clear).depth(depth, Clear)
+        .read(leaves).executes(draw));
+    Terrain { leaves }
+}
+// declare(): the frame is function calls
+let terrain = add_terrain(&mut g, scene, depth);
+let units   = add_units(&mut g, scene, depth, &terrain);
+```
+
+- Resources are typed ids (`ImageId`, `BufferId`). Classes:
+  - `Transient`: the graph's, may alias.
+  - `State`: one copy kept from frame to frame, written by passes (particle pool, shadow pool,
+    wave textures, exposure).
+  - `Upload`: written by the module from its CPU side, buffers **and images** (new).
+  - `Engine(name)`: an engine input (below), read-only.
+- A pass declares each access with a role (the existing `Role` set). Order is by data dependency
+  and, for writers of one resource, declaration order (the bake's existing rules).
+- Pipelines are declared beside the graph: graphics (vertex + fragment SPIR-V, vertex input,
+  topology, cull, depth test/write/compare/bias, stencil, per-attachment blend) and compute.
+  Shaders are SPIR-V embedded by the module's `build.rs` (`glslc`), reflected and checked as
+  `fullscreen.rs::reflect` does today.
+- Shaders keep master's bindless form (`shaders/bindless.glsl`, `program.glsl`): the global set,
+  and a 128-byte push block of the pass's own words, 16 image indices and 8 sampler indices. The
+  engine's library shaders already use it, so they move with few edits. `bindless.glsl` ships in
+  the SDK. The engine resolves the indices of a pass's declared accesses; the callback pushes
+  its own words.
+- What the wire format lacks today and the ported passes use (checked by grep on master):
+  - an access to one mip level or one layer of an image, and array images (particles, bloom,
+    shadow pages);
+  - samplers the game declares (filter, wrap, compare; `bindless.rs` and `decals_relief.rs`
+    create them today);
+  - stencil state (`terrain/renderer.rs`).
+  Not needed: 3D or cube images, `draw_indirect_count`.
+- Content: a module has no imports and loads no files. `declare` returns an asset table (content
+  path and kind: texture, texture array, model) and the engine loads each through its loaders
+  (`ae_vfs`, `ae_model::ktx`, `ae_gltf`, `upload::image_mipped`) and gives the handle as an
+  `Engine` input. Loaders now inside files that move (the scar images in `decals.rs`, the unit
+  textures in `models.rs`, `terrain/tileset.rs`) stay in the engine; each such file is split, not
+  moved whole.
+- The graph ends by writing `display` (RGBA16F, paper-white units, working space). The engine
+  appends its tail (`tail.rs`): UI → encode → present or readback. A graph that declares an
+  output image or a tail pass is refused. This replaces `library::check_graph`'s display rule.
+
+**Each frame.** The host writes `FrameInput` and calls `frame` once. The SDK runs every pass's
+`.executes` callback, and each writes commands into one buffer:
+
+- `bind(pipeline)`, `push(bytes)`, `viewport`/`scissor`, `vertex_buffer`/`index_buffer`,
+- `draw`, `draw_indexed`, `draw_indirect`, `draw_indexed_indirect`, the `_count` forms,
+- `dispatch`, `dispatch_indirect`,
+- transfer: `fill_buffer`, `copy_buffer`, `copy_image`, `copy_image_to_buffer`,
+- a pass with no commands is skipped (replaces the disabled-program bitset).
+
+`frame` also returns the uploads (byte ranges into `Upload` buffers and images), applied before
+the passes record. The engine validates every command against the pass's declared accesses and
+bounds (`replay.rs`) and records it. A bad command stops the module like a trap and keeps the
+last good frame's graph, as a failed declare does today.
+
+**Engine inputs** (`Engine(name)`, layouts documented in `ae_render_abi` and pinned by a test).
+At first exactly what the engine already has on the GPU, so the move does not wait for data:
+`frame` (camera, time, tick, extent, display spec, debug flags), the heightmap and its error
+pyramid, the instance stream (latest and previous rows) and pose palettes, the assets the module
+asked for, vision. The failed branch's `FrameInput` (`TerrainInputs`, `UnitInputs`,
+`WaterInputs`, `ShoreInputs`, `ExposureInputs`; `git show
+game-rendering:crates/ae_render_abi/src/module.rs`, lines 1083–1420) lists what its ported passes
+read; its `LightInputs`, `ParticleInputs` and `ViewTableInputs` are not carried over.
+
+## 2. The move (one move, not staged per system)
+
+New guest `render/skirmish` (own manifest, like `ui-modules/skirmish`; built by
+`ae_render::module::build`). A `render_module` key in the package manifest
+(`games/skirmish/content/manifest.json`, read in `ae_vfs`) is new work: master has only the
+client's `--render-module` flag.
+One source file per feature (`terrain.rs`, `units.rs`, `shadows.rs`, `water/`, `particles/`,
+`decals.rs`, `lights.rs`, `post.rs`, `sky.rs`), each an `add_*` function and its callbacks.
+Shaders move from `crates/ae_render/shaders/` to `render/skirmish/shaders/` unchanged apart from
+their resource declarations.
+
+What moves, and from where:
+
+- **Graph topology**: `terrain/app.rs::native_graph*` (lines 2601–3240) and
+  `render/default/src/lib.rs` → the `add_*` functions.
+- **Recording**: `terrain/app.rs` `SceneRecorder` (2273–2600) and each feature's `record` →
+  callbacks.
+- **CPU side of each feature** → the module's Rust: `particles.rs`, `decals.rs`,
+  `decals_relief.rs`, `lights.rs`, `lighting.rs`, `shadow.rs`, `units.rs` (draw side),
+  `terrain/{renderer,leb,tileset,sun,camera}.rs`, `water/*`, `bloom.rs`, `exposure.rs`,
+  `tonemap.rs`.
+- **Reference**: `git show game-rendering:render/default/src/*.rs`, `render/particles`,
+  `render/skirmish` hold working module-side ports of most of these. Read them for the ported
+  logic and shader edits; rewrite to the callback form.
+
+Then deleted from the engine: `library.rs`, `library/`, `graph_file.rs`, `demo.rs`, the files
+above (less the loaders split out of them), `render/default`, `render/post`,
+`render/*.graph.json`, the native graph, every shader but the tail's, and the gatherers of effect
+data with their client side (`bins/ae-client/src/death_gpu.rs`, the effect feeds in `sim.rs`). `TerrainApp` shrinks to an app that loads the module, feeds the engine inputs and
+runs the graph. `bins/ae-client` always loads the package's render module; `--render-module`
+stays as an override.
+
+The branch does not render between the start of the move and its end. That is accepted: there is
+no second copy of any pass at any time.
+
+## 3. Missing data
+
+While porting, a pass that lacks data goes without it and the gap is written to a list in
+`docs/GAME_RENDERING.md` (what, who had it on master, what the pass does meanwhile). Known
+entries, since their gatherers are deleted: explosions and weapon fire for particles, their
+lights, scorch marks, water impacts and wakes, unit deaths, selection state. Their passes are
+ported all the same and are tested with data the module makes itself (a fixed burst, a fixed
+light list). Terrain data stays an engine input. When the move is done the list goes to the user, one decision per item.
+The failed branch's view tables are not carried over (the user was not satisfied with them).
+
+## Done means
+
+- `crates/ae_render/shaders/` holds only the tail's shaders: encode, gamut, UI/MSDF text, mipgen,
+  the fullscreen vertex shader.
+- `LibraryPass` and `LibraryResource` do not exist. No scene noun (terrain, water, particle,
+  decal, shadow, light) names a pass or a pipeline in `crates/ae_render/src`; they appear only as
+  engine inputs.
+- `cargo run --release -p ae-client` and `--battle` draw Skirmish through `render/skirmish`
+  alone, with zero validation messages.
+- Captures of what has data (terrain, sky, water, units, shadows, post) match the ones taken on
+  master before the move; every difference is listed with its cause. Passes without data
+  (particles, effect lights, decals, wakes) are covered by GPU tests on module-made data.
+- The missing-data list is written and handed to the user.
+
+## Verification
+
+- Before the move: save reference captures from master (`AE_TEST_CAPTURE_DIR`, the client's
+  capture scenes) outside the tree.
+- Contract: unit tests in `ae_render_abi` (round trips, damage) and `replay.rs` (every refusal);
+  GPU tests with tiny test modules for the executor, uploads, state resources and the tail.
+- Scene: the GPU tests and goldens that covered library passes are rewritten to run
+  `render/skirmish`, and `bins/ae-client/src/bench.rs`'s scenes with them; `AE_UPDATE_GOLDEN=1` re-pins the frame-graph goldens once.
+- Commands: `cargo test -p ae_render --test gpu -- --ignored --test-threads=1` once at the end,
+  targeted tests while working; `cargo clippy --workspace --all-targets -- -D warnings`;
+  `tools/fmt.sh --check`.
+- Frame times: `ae-client --bench` and `ae-tool bench-diff` only with the user's consent, as the
+  last step. The `--battle` run also needs consent (memory).
+
+## Git
+
+- `git switch game-rendering-2 && git merge --ff-only master` (the branch is an ancestor of
+  master, so the rebase is a fast-forward). Nothing is pushed.
+- Commits on that branch as the work proceeds, `area: lowercase summary`; approving this plan
+  approves those commits. `game-rendering` is left untouched.
+- `docs/PLAN.md` gets one pointer to `docs/GAME_RENDERING.md` at the end, not progress notes.
