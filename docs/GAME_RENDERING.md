@@ -253,3 +253,37 @@ The failed branch's view tables are not carried over (the user was not satisfied
   in `crates/ae_render/tests/scene_module`; zero validation messages.
 - Reference captures of master (before the move) are in `~/ae-refcaps/` (outside the tree):
   land, land-units, water-m7/refl/refr/full, coast, noshadow, autoexp, tiles-none.
+
+### 2. The move (in progress)
+
+Done (`7520209`):
+
+- Contract additions: specialization constants, depth bias and vertex input in the pipeline record;
+  a `VertexBuffer` command; uploads into `State` buffers (applied with the GPU idle); `update()`
+  gets the indices (for handle tables); in a compute or transfer pass, copies, fills and indirect
+  dispatches may use buffers the pass declares for storage, ordered by the module's own barriers.
+- Engine inputs: `scene/inputs.rs` (`InputSet`) and `scene/ground.rs` (`Ground`: heights,
+  pyramid, errors, materials, hill shadows, tileset arrays, noise and table, and the edits). The
+  map's shape reaches `declare` through settings (`ground.*`, `tileset`).
+- `render/skirmish`: crate, `build.rs` with the engine's variant list, all 120 scene shaders
+  (copied; the engine's copies go with the deletion), a stub `lib.rs`.
+
+Port order and the module's files (each mirrors the engine file it replaces, with Vulkan
+creation turned into declarations and recording into `Recorder` commands):
+
+1. `settings.rs`, `lighting.rs`, `frame.rs` (the shared frame block), `leb.rs`, `lights.rs`,
+   `terrain.rs`, `post.rs` (exposure, bloom, tonemap). Then a GPU test drawing the land map
+   through the module, compared with `~/ae-refcaps/land.ppm` and `tiles-none.ppm`.
+2. Units (instance stream and palettes as engine inputs), models, shadows.
+3. Water tiers, shore, caustics, waves.
+4. Particles, decals, effect-free lights.
+5. Client switch to `SceneApp`, deletions, tests, goldens, bench scenes.
+
+Rules found while porting:
+
+- Engine-side content: the decal atlas (scar images and their CPU-made cone maps) and the
+  tileset are engine inputs; the seabed layers and the caustic web are generated CPU textures
+  (decide when porting water).
+- Lights: the list and clusters are per-frame (`Transient`), filled from an `Upload` staging
+  buffer; the host's list is gone (effect lights are on the missing-data list), the client's
+  `--lights N` scatter can come back as a setting.
