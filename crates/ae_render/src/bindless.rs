@@ -231,10 +231,6 @@ impl Push {
     pub fn table(&mut self, index: u32) {
         self.words2[3] = index;
     }
-
-    pub fn sampler_at(&self, at: usize) -> u32 {
-        self.samplers[at / 4][at % 4]
-    }
 }
 
 /// The limits a device must meet for the fixed capacities. Without
@@ -901,17 +897,6 @@ impl Bindless {
         Ok(SamplerHandle { index, generation })
     }
 
-    /// The sampler object behind a handle (the fallback's if it is stale),
-    /// for a pass whose own layout still binds a combined image sampler.
-    pub fn sampler_object(&self, handle: SamplerHandle) -> vk::Sampler {
-        if self.samplers.resolve(handle.index, handle.generation)
-            && let Some(entry) = self.sampler_objects.get(handle.index as usize).and_then(|e| *e)
-        {
-            return entry.sampler;
-        }
-        self.sampler
-    }
-
     pub fn storage_image(&mut self, view: vk::ImageView, layout: vk::ImageLayout) -> Result<StorageImageHandle> {
         let (index, generation) = self.storage_images.alloc(0)?;
         self.queue_all(Write::StorageImage { index, view, layout });
@@ -954,34 +939,6 @@ impl Bindless {
         if self.sampled.resolve(handle.0.index, handle.0.generation) {
             self.pending[slot].push(Write::Sampled {
                 index: handle.0.index,
-                view,
-                layout,
-            });
-        }
-    }
-
-    /// One storage-image index per frame slot, as [`Self::slotted_2d`].
-    pub fn slotted_storage_image(&mut self) -> Result<StorageImageHandle> {
-        let (index, generation) = self.storage_images.alloc(0)?;
-        self.queue_all(Write::StorageImage {
-            index,
-            view: self.fallback_storage.view,
-            layout: vk::ImageLayout::GENERAL,
-        });
-        self.track(2, index, generation);
-        Ok(StorageImageHandle { index, generation })
-    }
-
-    pub fn update_slotted_storage_image(
-        &mut self,
-        handle: StorageImageHandle,
-        slot: usize,
-        view: vk::ImageView,
-        layout: vk::ImageLayout,
-    ) {
-        if self.storage_images.resolve(handle.index, handle.generation) {
-            self.pending[slot].push(Write::StorageImage {
-                index: handle.index,
                 view,
                 layout,
             });
@@ -1206,25 +1163,8 @@ impl Bindless {
         self.resolve_sampled(handle.0, SampledKind::Image2D)
     }
 
-    pub fn index_2d_array(&mut self, handle: Sampled2DArray) -> u32 {
-        self.resolve_sampled(handle.0, SampledKind::Image2DArray)
-    }
-
-    pub fn index_u2d(&mut self, handle: SampledU2D) -> u32 {
-        self.resolve_sampled(handle.0, SampledKind::Uint2D)
-    }
-
     pub fn index_sampler(&mut self, handle: SamplerHandle) -> u32 {
         if self.samplers.resolve(handle.index, handle.generation) {
-            handle.index
-        } else {
-            self.warn(handle.index, handle.generation);
-            0
-        }
-    }
-
-    pub fn index_storage_image(&mut self, handle: StorageImageHandle) -> u32 {
-        if self.storage_images.resolve(handle.index, handle.generation) {
             handle.index
         } else {
             self.warn(handle.index, handle.generation);

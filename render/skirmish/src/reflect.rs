@@ -178,8 +178,6 @@ impl Reflection {
                 }],
             },
         );
-        let surface =
-            crate::water::surface_pipeline(g, "water reflect", spirv!("water.vert"), spirv!("water_reflect.frag"));
         let unit_pipelines = units
             .and_then(|u| u.mirror.map(|mirror| (u, mirror)))
             .map(|(u, mirror)| {

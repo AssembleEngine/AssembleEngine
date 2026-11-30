@@ -274,12 +274,10 @@ impl Terrain {
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
         c: &Config,
-        targets: Targets,
         ground: GroundInputs,
         received: Received,
         lights: LightBuffers,
         samplers: Samplers,
-        clear: [f32; 4],
         extra_frame_bytes: usize,
         seabed: Option<ImageId>,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,

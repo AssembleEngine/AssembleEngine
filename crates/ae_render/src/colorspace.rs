@@ -222,11 +222,6 @@ impl WorkingSpace {
         self.gamut().luminance_row()
     }
 
-    /// Whether the space is wider than BT.709 (the shaders' working flag).
-    pub fn is_wide(self) -> bool {
-        self != Self::Bt709
-    }
-
     /// A colour authored in `gamut` in this working space (M13 stage 4: the
     /// gamut tag's conversion at upload).
     pub fn from_gamut(self, gamut: Gamut, c: [f32; 3]) -> [f32; 3] {

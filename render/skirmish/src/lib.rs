@@ -132,12 +132,10 @@ impl SceneModule for Scene {
         let terrain = terrain::Terrain::declare(
             g,
             &c,
-            targets,
             ground,
             received,
             lights.buffers,
             samplers,
-            clear,
             frame_tail,
             refraction.map(|r| r.seabed),
             |s: &mut Scene| &mut s.terrain,

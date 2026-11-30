@@ -1,7 +1,7 @@
 //! [`SceneApp`]: a [`RenderApp`] that runs a game's scene module, its
 //! engine inputs and the engine's tail.
 
-use super::{AssetLoader, EngineInputs, GamePass, ModuleScene, Output, Tail, TailPass};
+use super::{AssetLoader, EngineInputs, GamePass, ModuleScene, Output, Tail};
 use crate::bindless::Bindless;
 use crate::device::GpuDevice;
 use crate::executor::{Binding, PassContext, Recorder};
@@ -406,12 +406,4 @@ impl Recorder<GamePass> for SceneApp {
     }
 }
 
-impl SceneApp {
-    /// The tail's pass kinds, for tools.
-    pub fn is_tail(pass: &GamePass) -> Option<TailPass> {
-        match pass {
-            GamePass::Tail(t) => Some(*t),
-            GamePass::Module(_) => None,
-        }
-    }
-}
+impl SceneApp {}

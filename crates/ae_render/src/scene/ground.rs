@@ -80,10 +80,6 @@ impl Ground {
         }
     }
 
-    pub fn has_shadows(&self) -> bool {
-        self.shadows
-    }
-
     /// The map's shape for the module's declaration.
     pub fn settings(&self) -> String {
         let i = &self.source.info;
