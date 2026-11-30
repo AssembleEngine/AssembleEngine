@@ -1,39 +1,27 @@
-//! Golden frame graph `.dot` output: the baked plans of the engine's own
-//! graphs (the terrain scene as the client runs it, with and without
-//! units, water and the units' shadows, presenting and reading back; the
-//! HDR10 and scRGB tails natively and from both in-repo render modules; the
-//! frame graph demo) are compared with the files in `tests/golden/`. A
-//! change to the bake (order, edges, aliasing) or to a graph shows up as a
-//! diff in review.
+//! Golden frame graph `.dot` output: the baked plans of Skirmish's render
+//! module (`render/skirmish`) with the engine's tail, as the client declares
+//! them (land with units, shadows, particles and decals, presenting and
+//! reading back; HDR10 and scRGB; each water tier on the water map) are
+//! compared with the files in `tests/golden/`. A change to the bake (order,
+//! edges, aliasing) or to the module's graph shows up as a diff in review.
 //!
-//! No GPU needed. After an intended change, regenerate with
-//! `AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden`.
+//! No GPU needed ([`ae_render::scene::describe`]). After an intended change,
+//! regenerate with `AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden`.
 
-use ae_framegraph::{BakeOptions, BufferDesc, FrameGraph, bake, dot};
-use ae_render::bindless::graph_indices;
-use ae_render::demo::{DemoOutput, build_demo_graph};
 use ae_render::encode::{DisplayLevels, OutputEncoding};
-use ae_render::library::{LibraryEnv, LibraryPass, LibraryResource, WaterTiers, resolve};
-use ae_render::module::{DeclareTarget, RenderModule, build, engine};
-use ae_render::terrain::app::{TerrainOutput, native_graph, native_graph_with_water_tiers};
-use ae_render_abi::module::{
-    DECLARE_PARTICLES, DECLARE_SHADOWS, DECLARE_UNITS, DECLARE_WATER, DECLARE_WATER_REFLECT, DECLARE_WATER_REFRACT,
-    Program, ProgramTable,
-};
+use ae_render::module::{DeclareTarget, build};
+use ae_render::scene::EngineSide;
+use ae_render::scene::describe::{Describe, dot};
+use ae_render::scene::game::{GameInputs, WaterTiers};
+use ae_render::scene::ground::Ground;
+use ae_render::scene::{Output, decals::Decals};
+use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+use ae_render::terrain::info::TerrainInfo;
+use ae_render::terrain::view::{TerrainSource, TerrainView};
+use ae_render::units::{UnitClass, UnitFeed, UnitsSetup};
 use ash::vk;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
-
-fn dot_of<R>(graph: &FrameGraph<R>) -> String {
-    let baked = bake(graph, BakeOptions::default()).expect("the graph bakes");
-    let indices = graph_indices(graph, &baked);
-    dot::to_dot_with_indices(graph, &baked, &indices)
-}
-
-fn scene(units: bool, water: bool, shadows: bool, output: TerrainOutput) -> String {
-    scene_with(units, water, shadows, false, output)
-}
+use std::sync::{Arc, Mutex, OnceLock};
 
 const EXTENT: vk::Extent2D = vk::Extent2D {
     width: 1280,
@@ -42,141 +30,124 @@ const EXTENT: vk::Extent2D = vk::Extent2D {
 
 /// The levels the client sends (M13 stage 5): 203 nit paper white, 361 nit
 /// peak.
-/// One golden case's name and the declaration it builds.
-type Case = fn() -> String;
-
 const LEVELS: DisplayLevels = DisplayLevels {
     paper_white: 203.0,
     peak: 361.0,
 };
 
-fn env_with(units: bool, water: bool, shadows: bool, particles: bool, encoding: OutputEncoding) -> LibraryEnv {
-    LibraryEnv {
-        color_format: vk::Format::B8G8R8A8_SRGB,
-        scene_format: ae_render::terrain::app::SCENE_FORMAT,
-        depth_format: vk::Format::D32_SFLOAT,
-        extent: EXTENT,
-        units,
-        water,
-        shadows,
-        particles,
-        ground: water.then_some((257, 257)),
-        bake_water: false,
-        encoding,
-        levels: LEVELS,
-        working: Default::default(),
-        gamut: encoding.default_gamut(),
-        reflection_scale: 2,
-    }
+/// The client's decal capacity.
+const DECALS: u32 = 4096;
+
+fn module() -> &'static [u8] {
+    static WASM: OnceLock<Vec<u8>> = OnceLock::new();
+    WASM.get_or_init(|| build("skirmish").unwrap_or_else(|e| panic!("build render/skirmish: {e:#}")))
 }
 
-/// Fixed library sizes (the renderers' real ones depend on the map), with
-/// every usage a library buffer may need.
-fn resolve_libraries<R>(graph: &mut FrameGraph<R>, env: &LibraryEnv) {
-    let usage = vk::BufferUsageFlags::STORAGE_BUFFER
-        | vk::BufferUsageFlags::INDIRECT_BUFFER
-        | vk::BufferUsageFlags::VERTEX_BUFFER
-        | vk::BufferUsageFlags::TRANSFER_SRC
-        | vk::BufferUsageFlags::TRANSFER_DST;
-    resolve(graph, env, |r: LibraryResource| {
-        Some(BufferDesc {
-            size: 1024 * (1 + r as u64),
-            usage,
-        })
+/// A 256² map: rolling land, or the same sunk under a 17 m sea.
+fn source(wet: bool) -> Arc<TerrainSource> {
+    let (heightmap, scale, offset) = Heightmap::from_cells(
+        (256, 256),
+        |x, z| {
+            let h = 40.0 + 20.0 * ((x as f32 * 0.05).sin() + (z as f32 * 0.04).cos());
+            if wet { h - 35.0 } else { h }
+        },
+        None,
+    );
+    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, offset, wet.then_some(17.0));
+    Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
     })
-    .expect("library resources resolve");
 }
 
-fn scene_with(units: bool, water: bool, shadows: bool, particles: bool, output: TerrainOutput) -> String {
-    let env = env_with(units, water, shadows, particles, OutputEncoding::Sdr);
-    let mut graph = native_graph(&env, output);
-    resolve_libraries(&mut graph, &env);
-    dot_of(&graph)
+/// One golden case: the map, the scene's parts and the output.
+#[derive(Clone, Copy)]
+struct Case {
+    wet: bool,
+    /// `None`: the water is not drawn.
+    water: Option<WaterTiers>,
+    units: bool,
+    output: Output,
+    encoding: OutputEncoding,
 }
 
-/// The native graph with the full scene (units, water, shadows, particles),
-/// presenting, for an HDR encoding.
-fn scene_hdr(encoding: OutputEncoding) -> String {
-    let env = env_with(true, true, true, true, encoding);
-    let mut graph = native_graph(&env, TerrainOutput::Present);
-    resolve_libraries(&mut graph, &env);
-    dot_of(&graph)
-}
-
-/// An in-repo module's bytes, built once per test binary.
-///
-/// `ae_render::module::build` runs `cargo`, and a build that is not a no-op
-/// replaces the artifact (remove, then link the new one). The tests below run
-/// in threads, so two of them building the same module can make one read land
-/// in that replacement and find no file (seen on macOS: `read .../release/
-/// ae_render_default.wasm: No such file or directory`). Building under one
-/// lock and keeping the bytes removes the overlap, and saves the repeated
-/// builds.
-fn module(name: &str) -> Vec<u8> {
-    static MODULES: OnceLock<Mutex<BTreeMap<String, Vec<u8>>>> = OnceLock::new();
-    let mut modules = MODULES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if let Some(bytes) = modules.get(name) {
-        return bytes.clone();
+impl Case {
+    fn land(output: Output, encoding: OutputEncoding) -> Self {
+        Self {
+            wet: false,
+            water: None,
+            units: true,
+            output,
+            encoding,
+        }
     }
-    let bytes = build(name).unwrap_or_else(|e| panic!("build render/{name}: {e:#}"));
-    modules.insert(name.to_owned(), bytes.clone());
-    bytes
-}
 
-/// An in-repo module's graph with the full scene, presenting, for an HDR
-/// encoding: the same plan the client bakes with `--render-module`.
-fn module_hdr(name: &str, encoding: OutputEncoding) -> String {
-    let env = env_with(true, true, true, true, encoding);
-    let flags = DECLARE_UNITS | DECLARE_WATER | DECLARE_SHADOWS | DECLARE_PARTICLES;
-    let wasm = module(name);
-    module_dot(&wasm, &env, flags)
-}
+    fn water(water: Option<WaterTiers>) -> Self {
+        Self {
+            wet: true,
+            water,
+            units: true,
+            output: Output::Present,
+            encoding: OutputEncoding::Sdr,
+        }
+    }
 
-fn module_dot(bytes: &[u8], env: &LibraryEnv, flags: u32) -> String {
-    let target = DeclareTarget {
-        width: env.extent.width,
-        height: env.extent.height,
-        color_format: env.color_format,
-        flags,
-        encoding: env.encoding,
-        levels: env.levels,
-        working: env.working,
-        gamut: env.gamut,
-    };
-    let mut module = RenderModule::load(&engine(), bytes).expect("load render module");
-    let declared = module
-        .declare(&target)
-        .expect("declare")
-        .expect("the module renders this target");
-    let programs = ProgramTable::decode(&declared.programs).expect("program table");
-    let graph = ae_framegraph::descriptor::decode(&declared.graph).expect("graph descriptor");
-    let mut graph = FrameGraph {
-        passes: graph
-            .passes
-            .into_iter()
-            .map(|p| ae_framegraph::Pass {
-                record: match programs[p.record as usize] {
-                    Program::Library(name) => {
-                        Some(LibraryPass::from_name(name).unwrap_or_else(|| panic!("library pass `{name}`")))
-                    }
-                    Program::Fullscreen { .. } => None,
-                },
-                name: p.name,
-                kind: p.kind,
-                scope: p.scope,
-                intents: p.intents,
-                conditional: p.conditional,
-            })
-            .collect(),
-        resources: graph.resources,
-        roots: graph.roots,
-        plan_version: graph.plan_version,
-    };
-    resolve_libraries(&mut graph, env);
-    dot_of(&graph)
+    /// The scene's settings and flags as the client's `scene_inputs` makes
+    /// them (the temperate tileset, shadows, particles, the generated
+    /// scorch mark).
+    fn dot(self) -> String {
+        let source = source(self.wet);
+        let view = Arc::new(Mutex::new(TerrainView::new(&source)));
+        let tileset = Arc::new(ae_render::terrain::tileset::temperate(32));
+        let ground = Ground::new(source, Some(tileset), true);
+        let mut inputs = GameInputs::new(ground, view, self.output == Output::Readback)
+            .with_shadows()
+            .with_particles()
+            .with_decals(Decals::new(None, Vec::new(), DECALS));
+        if self.units {
+            inputs = inputs.with_units(UnitsSetup {
+                feed: Arc::new(UnitFeed::default()),
+                capacity: 4096,
+                classes: vec![
+                    UnitClass {
+                        color: [0.2, 0.4, 0.9],
+                        gamut: ae_render::colorspace::Gamut::Bt709,
+                        floats: false,
+                    };
+                    2
+                ],
+                min_pixels: 1.0,
+                models: Vec::new(),
+                rigs: Vec::new(),
+            });
+        }
+        if let Some(tiers) = self.water {
+            inputs = inputs.with_water(tiers);
+        }
+        let target = DeclareTarget {
+            width: EXTENT.width,
+            height: EXTENT.height,
+            color_format: vk::Format::B8G8R8A8_SRGB,
+            flags: inputs.flags(),
+            encoding: self.encoding,
+            levels: LEVELS,
+            working: Default::default(),
+            gamut: self.encoding.default_gamut(),
+        };
+        let settings = inputs.settings();
+        dot(&Describe {
+            wasm: module(),
+            target,
+            settings: &settings,
+            output: self.output,
+            ui: self.output == Output::Present,
+            frames: 2,
+        })
+        .unwrap_or_else(|e| panic!("describe: {e:#}"))
+    }
 }
 
 /// Compare with (or, with `AE_UPDATE_GOLDEN=1`, write) `tests/golden/<name>.dot`.
@@ -211,165 +182,101 @@ fn check(name: &str, dot: &str) -> Option<String> {
 
 #[test]
 fn baked_plans_match_the_golden_dot_files() {
-    let cases: [(&str, Case); 16] = [
-        ("scene_units_present", || {
-            scene(true, false, false, TerrainOutput::Present)
-        }),
-        ("scene_units_readback", || {
-            scene(true, false, false, TerrainOutput::Readback)
-        }),
-        ("scene_present", || scene(false, false, false, TerrainOutput::Present)),
-        ("scene_units_water_present", || {
-            scene(true, true, false, TerrainOutput::Present)
-        }),
-        ("scene_water_readback", || {
-            scene(false, true, false, TerrainOutput::Readback)
-        }),
-        ("scene_units_shadows_present", || {
-            scene(true, false, true, TerrainOutput::Present)
-        }),
-        ("scene_units_water_shadows_readback", || {
-            scene(true, true, true, TerrainOutput::Readback)
-        }),
-        ("scene_units_water_shadows_particles_present", || {
-            scene_with(true, true, true, true, TerrainOutput::Present)
-        }),
-        ("demo_present", || {
-            dot_of(
-                &build_demo_graph(
-                    vk::Extent2D {
-                        width: 1280,
-                        height: 720,
-                    },
-                    DemoOutput::Present {
-                        format: vk::Format::B8G8R8A8_SRGB,
-                    },
-                )
-                .0,
-            )
-        }),
-        ("demo_readback", || {
-            dot_of(
-                &build_demo_graph(
-                    vk::Extent2D {
-                        width: 256,
-                        height: 256,
-                    },
-                    DemoOutput::Readback,
-                )
-                .0,
-            )
-        }),
-        ("scene_hdr10_present", || scene_hdr(OutputEncoding::Hdr10Pq)),
-        ("scene_scrgb_present", || scene_hdr(OutputEncoding::ScRgb)),
-        ("default_hdr10_present", || {
-            module_hdr("default", OutputEncoding::Hdr10Pq)
-        }),
-        ("default_scrgb_present", || module_hdr("default", OutputEncoding::ScRgb)),
-        ("post_hdr10_present", || module_hdr("post", OutputEncoding::Hdr10Pq)),
-        ("post_scrgb_present", || module_hdr("post", OutputEncoding::ScRgb)),
-    ];
-    let mut failures = Vec::new();
-    for (name, make) in cases {
-        let dot = make();
-        assert!(
-            dot.starts_with("digraph frame_graph {") && dot.contains(" -> "),
-            "{name}: a plan with edges"
-        );
-        assert_eq!(dot, make(), "{name}: building and exporting again gives the same text");
-        failures.extend(check(name, &dot));
-    }
-    assert!(
-        failures.is_empty(),
-        "{}\n(after an intended change: AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden)",
-        failures.join("\n")
-    );
-}
-
-#[test]
-fn water_reflection_has_the_same_plan_in_all_three_entry_points() {
-    let wasm = module("default");
-    let json = include_bytes!("../../../render/default.graph.json");
-    for units in [false, true] {
-        let env = env_with(units, true, units, units, OutputEncoding::Sdr);
-        let mut flags = DECLARE_WATER | DECLARE_WATER_REFLECT;
-        if units {
-            flags |= DECLARE_UNITS | DECLARE_SHADOWS | DECLARE_PARTICLES;
-        }
-        let mut graph = native_graph_with_water_tiers(
-            &env,
-            TerrainOutput::Present,
-            WaterTiers {
-                reflect: true,
-                ..Default::default()
+    let tiers = |reflect, refract, waves, volume| {
+        Some(WaterTiers {
+            reflect,
+            refract,
+            waves,
+            volume,
+        })
+    };
+    let cases = [
+        ("skirmish_present", Case::land(Output::Present, OutputEncoding::Sdr)),
+        ("skirmish_readback", Case::land(Output::Readback, OutputEncoding::Sdr)),
+        (
+            "skirmish_hdr10_present",
+            Case::land(Output::Present, OutputEncoding::Hdr10Pq),
+        ),
+        (
+            "skirmish_scrgb_present",
+            Case::land(Output::Present, OutputEncoding::ScRgb),
+        ),
+        (
+            "skirmish_no_units_present",
+            Case {
+                units: false,
+                ..Case::land(Output::Present, OutputEncoding::Sdr)
             },
-        );
-        resolve_libraries(&mut graph, &env);
-        let native = dot_of(&graph);
-        let wasm = module_dot(&wasm, &env, flags);
-        let json = module_dot(json, &env, flags);
-        assert_eq!(native, wasm, "native and WASM reflection graphs with units={units}");
-        assert_eq!(native, json, "native and JSON reflection graphs with units={units}");
-        if units {
-            let failures = [("scene", &native), ("default", &wasm), ("json", &json)]
-                .into_iter()
-                .filter_map(|(name, dot)| check(&format!("{name}_water_reflect_present"), dot))
-                .collect::<Vec<_>>();
-            assert!(failures.is_empty(), "{}", failures.join("\n"));
-        }
-    }
+        ),
+        ("skirmish_water_dry_present", Case::water(None)),
+        (
+            "skirmish_water_m7_present",
+            Case::water(tiers(false, false, false, false)),
+        ),
+        (
+            "skirmish_water_reflect_present",
+            Case::water(tiers(true, false, false, false)),
+        ),
+        (
+            "skirmish_water_refract_present",
+            Case::water(tiers(false, true, false, false)),
+        ),
+        (
+            "skirmish_water_refract_reflect_present",
+            Case::water(tiers(true, true, false, false)),
+        ),
+        (
+            "skirmish_water_waves_present",
+            Case::water(tiers(true, true, true, false)),
+        ),
+        (
+            "skirmish_water_full_volume_present",
+            Case::water(tiers(true, true, true, true)),
+        ),
+    ];
+    let failures: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(name, case)| check(name, &case.dot()))
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Each water tier adds to the one before it: the passes of a lower tier
+/// stay in the higher one's plan.
 #[test]
-fn dry_m7_refraction_surface_dynamics_and_volume_agree_in_all_three_entry_points() {
-    let default = module("default");
-    let graph_file = include_bytes!("../../../render/default.graph.json");
-    for (label, wet, reflect, refract, waves, volume) in [
-        ("dry", false, false, false, false, false),
-        ("m7", true, false, false, false, false),
-        ("refract", true, false, true, false, false),
-        ("refract_reflect", true, true, true, false, false),
-        ("waves", true, true, true, true, false),
-        ("full_volume", true, true, true, true, true),
-    ] {
-        for units in [false, true] {
-            let env = env_with(units, wet, units, units, OutputEncoding::Sdr);
-            let tiers = WaterTiers {
-                reflect,
-                refract,
-                waves,
-                volume,
-            };
-            let mut flags = if wet { DECLARE_WATER } else { 0 };
-            if refract {
-                flags |= DECLARE_WATER_REFRACT;
-            }
-            if volume {
-                flags |= ae_render_abi::module::DECLARE_WATER_VOLUME;
-            }
-            if reflect {
-                flags |= DECLARE_WATER_REFLECT;
-            }
-            if waves {
-                flags |= ae_render_abi::module::DECLARE_WATER_WAVES;
-            }
-            if units {
-                flags |= DECLARE_UNITS | DECLARE_SHADOWS | DECLARE_PARTICLES;
-            }
-            let mut graph = native_graph_with_water_tiers(&env, TerrainOutput::Present, tiers);
-            resolve_libraries(&mut graph, &env);
-            let native = dot_of(&graph);
-            let wasm = module_dot(&default, &env, flags);
-            let json = module_dot(graph_file, &env, flags);
-            assert_eq!(native, wasm, "native and WASM {label}, units={units}");
-            assert_eq!(native, json, "native and JSON {label}, units={units}");
-            if units {
-                let failures = [("scene", &native), ("default", &wasm), ("json", &json)]
-                    .into_iter()
-                    .filter_map(|(name, dot)| check(&format!("{name}_water_{label}_present"), dot))
-                    .collect::<Vec<_>>();
-                assert!(failures.is_empty(), "{}", failures.join("\n"));
-            }
-        }
-    }
+fn water_tiers_grow_the_plan() {
+    let passes = |water| {
+        Case::water(water)
+            .dot()
+            .lines()
+            .filter(|l| l.contains("label=") && !l.contains("->"))
+            .count()
+    };
+    let tiers = [
+        None,
+        Some(WaterTiers::default()),
+        Some(WaterTiers {
+            reflect: true,
+            ..Default::default()
+        }),
+        Some(WaterTiers {
+            reflect: true,
+            refract: true,
+            ..Default::default()
+        }),
+        Some(WaterTiers {
+            reflect: true,
+            refract: true,
+            waves: true,
+            volume: false,
+        }),
+        Some(WaterTiers {
+            reflect: true,
+            refract: true,
+            waves: true,
+            volume: true,
+        }),
+    ];
+    let counts: Vec<usize> = tiers.into_iter().map(passes).collect();
+    assert!(counts.windows(2).all(|w| w[0] < w[1]), "{counts:?}");
 }

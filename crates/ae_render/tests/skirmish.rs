@@ -10257,3 +10257,69 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
     RenderApp::destroy(&mut app, &gpu);
     assert_clean(&gpu);
 }
+
+/// The GPU-free description (`ae_render::scene::describe`: the golden
+/// test, `ae-tool render-graph`) bakes the same plan as the scene app on a
+/// device: the same passes in the same order, for the full water tier with
+/// units, shadows and particles (reading back, as the harness does).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn described_plan_matches_the_declared_one() {
+    use ae_framegraph::bake;
+    use ae_render::scene::describe::{Describe, graph};
+    use ae_render::units::{UnitClass, UnitFeed};
+
+    let gpu = gpu();
+    {
+        let mut app = App::new(volume_test_source())
+            .with_water()
+            .with_water_tiers(WaterTiers {
+                reflect: true,
+                refract: true,
+                waves: true,
+                volume: true,
+            })
+            .with_shadows()
+            .with_particles()
+            .with_units(UnitsSetup {
+                feed: Arc::new(UnitFeed::default()),
+                capacity: 64,
+                classes: vec![UnitClass {
+                    color: [0.2, 0.4, 0.9],
+                    gamut: Gamut::Bt709,
+                    floats: true,
+                }],
+                min_pixels: 1.0,
+                models: Vec::new(),
+                rigs: Vec::new(),
+            });
+        let target = target(160, 90);
+        let mut executor = Executor::<GamePass>::new(gpu.clone(), config()).unwrap();
+        app.create(&gpu, executor.bindless_mut(), target, 2).unwrap();
+        let (declared, _) = app.declare(target, executor.bindless_mut()).unwrap();
+        let names = |g: &FrameGraph<GamePass>| -> Vec<String> {
+            let baked = bake(g, BakeOptions::default()).unwrap();
+            baked
+                .passes
+                .iter()
+                .map(|p| g.passes[p.pass.index()].name.clone())
+                .collect()
+        };
+        let scene = app.inner();
+        let settings = scene.settings();
+        let declare_target = scene.declare_target(target.extent, target.format);
+        let described = graph(&Describe {
+            wasm: &module(),
+            target: declare_target,
+            settings: &settings,
+            output: Output::Readback,
+            ui: false,
+            frames: 2,
+        })
+        .unwrap();
+        assert_eq!(names(&declared), names(&described));
+        drop(executor);
+        RenderApp::destroy(&mut app, &gpu);
+    }
+    assert_clean(&gpu);
+}

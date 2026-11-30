@@ -21,6 +21,8 @@ serde_json.workspace = true
 ae_bench.workspace = true
 ae_profile.workspace = true
 anyhow.workspace = true
+ae_render = { path = "../../crates/ae_render" }
+ash.workspace = true
 
 [build-dependencies]
 embed-resource.workspace = true

@@ -60,6 +60,8 @@ pub struct Tail {
     pub output: Output,
     pub spec: OutputSpec,
     format: vk::Format,
+    /// The UI's stencil mask format, when there is a UI.
+    mask: Option<vk::Format>,
     encode: Option<Encode>,
     ui: Option<UiRenderer>,
     sampler: Option<SamplerHandle>,
@@ -79,6 +81,7 @@ impl Tail {
             output,
             spec,
             format: vk::Format::UNDEFINED,
+            mask: None,
             encode: None,
             ui: None,
             sampler: None,
@@ -86,6 +89,15 @@ impl Tail {
             image_id: None,
             buffer_id: None,
         }
+    }
+
+    /// A tail to describe a graph with, no GPU objects: presenting or
+    /// reading back in `format`, with the UI's passes when `ui`.
+    pub fn described(output: Output, spec: OutputSpec, format: vk::Format, ui: bool) -> Self {
+        let mut tail = Self::new(output, spec);
+        tail.format = format;
+        tail.mask = ui.then_some(vk::Format::D24_UNORM_S8_UINT);
+        tail
     }
 
     /// (Re)create the passes' GPU objects for a target format.
@@ -115,6 +127,10 @@ impl Tail {
             .map(|feed| UiRenderer::new(gpu, bindless, feed, ui_format, ui_gamut, frames))
             .transpose()
             .context("UI compositor")?;
+        self.mask = match self.ui {
+            Some(_) => Some(crate::ui::mask_format(gpu)?),
+            None => None,
+        };
         self.sampler = Some(
             bindless.sampler(
                 &vk::SamplerCreateInfo::default()
@@ -162,7 +178,6 @@ impl Tail {
         graph: &mut FrameGraph<R>,
         display: ResourceId,
         extent: vk::Extent2D,
-        gpu: &GpuDevice,
         wrap: impl Fn(TailPass) -> R,
     ) -> Result<Option<ResourceId>> {
         let target = match self.output {
@@ -188,23 +203,18 @@ impl Tail {
             ),
         };
         let hdr = self.spec.encoding.uses_display();
-        let mask = self
-            .ui
-            .is_some()
-            .then(|| -> Result<ResourceId> {
-                let format = crate::ui::mask_format(gpu)?;
-                Ok(graph.image(
-                    crate::ui::MASK_NAME,
-                    ImageDesc::depth_2d(
-                        format,
-                        extent.width,
-                        extent.height,
-                        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
-                    ),
-                    ResourceClass::Transient,
-                ))
-            })
-            .transpose()?;
+        let mask = self.mask.map(|format| {
+            graph.image(
+                crate::ui::MASK_NAME,
+                ImageDesc::depth_2d(
+                    format,
+                    extent.width,
+                    extent.height,
+                    vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+                ),
+                ResourceClass::Transient,
+            )
+        });
         let ui = |graph: &mut FrameGraph<R>, on: ResourceId| {
             if let Some(mask) = mask {
                 graph
@@ -380,6 +390,7 @@ impl Tail {
             e.destroy(gpu);
         }
         self.ui = None;
+        self.mask = None;
         if let Some(mut o) = self.offscreen.take() {
             o.image.destroy(gpu);
             o.buffer.destroy(gpu);

@@ -127,9 +127,11 @@ dependencies = [
  "ae_model",
  "ae_nav",
  "ae_profile",
+ "ae_render",
  "ae_sim",
  "ae_vfs",
  "anyhow",
+ "ash",
  "embed-resource",
  "serde_json",
 ]

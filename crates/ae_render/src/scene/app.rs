@@ -142,7 +142,13 @@ impl SceneApp {
         self.tail.readback()
     }
 
-    fn target(&self, extent: vk::Extent2D, format: vk::Format) -> DeclareTarget {
+    /// The settings the module declares with (the engine side's).
+    pub fn settings(&self) -> String {
+        self.inputs.settings()
+    }
+
+    /// The target the module declares for at `extent` in `format`.
+    pub fn declare_target(&self, extent: vk::Extent2D, format: vk::Format) -> DeclareTarget {
         let s = self.tail.spec;
         let mut flags = self.inputs.flags();
         if self.tail.output == Output::Readback {
@@ -237,7 +243,7 @@ impl RenderApp for SceneApp {
         {
             return Ok((graph.clone(), *backbuffer));
         }
-        let declare_target = self.target(target.extent, target.format);
+        let declare_target = self.declare_target(target.extent, target.format);
         let settings = self.inputs.settings();
         let scene = self.scene.as_mut().context("no scene module")?;
         let result = scene.declare(

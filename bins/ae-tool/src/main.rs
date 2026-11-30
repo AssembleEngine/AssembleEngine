@@ -12,6 +12,7 @@
 //! ae-tool model convert IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
 //! ae-tool model info FILE.aemodel      # its parts, sizes and load time
 //! ae-tool capture-diff DIR-A DIR-B      # compare AE_TEST_CAPTURE_DIR PPMs byte for byte
+//! ae-tool render-graph [MODULE] [...]  # a render module's baked frame graph as .dot, no GPU
 //! ae-tool hooks install                # point git at the tracked .githooks/
 //! ```
 //! `<base>` and `<head>` are report files or directories of reports
@@ -25,6 +26,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod render_graph;
+
 const USAGE: &str = "usage:
   ae-tool bench list
   ae-tool bench <suite>|all [--small] [--quick] [--threads N] [--label NAME] [--out DIR] [--no-save]
@@ -37,6 +40,8 @@ const USAGE: &str = "usage:
   ae-tool model convert IN.gltf|IN.glb OUT.aemodel
   ae-tool model info FILE.aemodel
   ae-tool capture-diff DIR-A DIR-B
+  ae-tool render-graph [MODULE] [--map land|water] [--map-cells N] [--units N] [--water-quality off|m7|reflect|refract|full]
+      [--no-shadows] [--no-particles] [--no-decals] [--readback] [--hdr hdr10|scrgb] [--size WxH] [--set KEY=VALUE]... [--out FILE.dot]
   ae-tool hooks install";
 
 /// Runs `ae_nav`'s `navbench` binary from the same target directory
@@ -225,6 +230,7 @@ fn main() -> ExitCode {
         Some("unpack-list") => unpack_list(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("model") => model(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("capture-diff") => capture_diff(&args[1..]),
+        Some("render-graph") => render_graph::render_graph(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hooks") => match args[1..] {
             [ref cmd] if cmd == "install" => hooks_install().map(|()| ExitCode::SUCCESS),
             _ => {

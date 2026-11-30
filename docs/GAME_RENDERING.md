@@ -421,6 +421,18 @@ and `lights_clusters_match_the_unculled_reference` (their invariants are GPU rea
 and lists: the missing-data list below), `surface_refraction_grows_with_depth_*` (a probe of an
 engine water shader function), the v4 module tests and the native graph's own.
 
+The graph without a GPU: `ModuleScene::describe` declares, checks and appends the tail with no
+device (the tail keeps its UI mask format from `create`; an engine side that is `lenient`, as
+`Placeholders` is, keeps the module's placeholders for its inputs, with every usage).
+`ae_render::scene::describe::{graph, dot}` bake it. `tests/golden.rs` pins 12 plans of
+`render/skirmish` with the tail (land with units, shadows, particles and decals presenting, reading
+back, HDR10, scRGB, without units; the water map dry and in each tier); the old 37 goldens of the
+native graph, `render/default` and the `.graph.json` are gone. `ae-tool render-graph [MODULE]`
+writes the same `.dot` for the client's default scene on a crossing map (`--map`, `--units`,
+`--water-quality`, `--readback`, `--hdr`, `--size`, `--set KEY=VALUE`, `--out`), in 0.2 s.
+`described_plan_matches_the_declared_one` (GPU) checks that the description bakes the same passes
+in the same order as the scene app on a device.
+
 Next, in order:
 
 1. The GPU tests on the module: a harness in `crates/ae_render/tests/skirmish.rs` (a
@@ -430,9 +442,7 @@ Next, in order:
    (`particles.burst=…`, `particles.effect.N=…`), decal placements (`decals.place=…`), point
    lights (`lights.point=…`). Engine tests (executor, bindless, uploads, encode, UI, text,
    validation) stay in `gpu.rs`.
-2. The golden (`tests/golden.rs`) pins `render/skirmish`'s baked plan; a GPU-free declare path
-   (graph decode, tail append, engine inputs described without a device) serves it and
-   `ae-tool render-graph`.
+2. Done: the golden on `render/skirmish`, the GPU-free description, `ae-tool render-graph`.
 3. The remaining moves (`WaterTiers`, `WaterParams`, the units' stream types, the decal atlas
    loaders, the client's option enums), then the deletions (`library*`, `graph_file.rs`,
    `demo.rs` with `--map demo|text`, the native graph and `TerrainApp`, the renderers,

@@ -1,0 +1,222 @@
+digraph frame_graph {
+  rankdir=LR;
+  node [shape=box, style=filled];
+  p1 [label="0: shore bake\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p7 [label="1: units reset\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p8 [label="2: units reset reflect\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p9 [label="3: units cull\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p27 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p2 [label="5: water emit\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p3 [label="6: water splat\nGraphics", fillcolor="#cfe2ff"];
+  p4 [label="7: water churn\nGraphics", fillcolor="#cfe2ff"];
+  p5 [label="8: water blur\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p6 [label="9: water lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p11 [label="10: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p12 [label="11: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p0 [label="12: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p15 [label="13: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p10 [label="14: lights\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p19 [label="15: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p13 [label="16: particle shadows\nGraphics", fillcolor="#cfe2ff"];
+  p16 [label="17: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
+  p17 [label="18: units reflect\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p14 [label="19: terrain\nGraphics", fillcolor="#cfe2ff"];
+  p18 [label="20: units\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p20 [label="21: water underwater\nGraphics", fillcolor="#cfe2ff"];
+  p21 [label="22: particles underwater\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p22 [label="23: water\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p23 [label="24: units water overlay\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p24 [label="25: particles depth\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p25 [label="26: particles\nGraphics", fillcolor="#cfe2ff"];
+  p26 [label="27: particles composite\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p28 [label="28: exposure meter\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p29 [label="29: exposure adapt\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p30 [label="30: bloom downsample\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p31 [label="31: bloom blur x\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p32 [label="32: bloom blur y\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p33 [label="33: tonemap\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p34 [label="34: encode\nGraphics", fillcolor="#cfe2ff"];
+  p35 [label="35: ui\nGraphics", fillcolor="#cfe2ff"];
+  p36 [label="36: present\nPresent", fillcolor="#e2e3e5"];
+  p0 -> p14 [label="terrain.leaves"];
+  p0 -> p14 [label="terrain.indirect"];
+  p0 -> p15 [label="terrain.tree"];
+  p0 -> p15 [label="terrain.bits"];
+  p0 -> p15 [label="terrain.leaves"];
+  p0 -> p15 [label="terrain.indirect"];
+  p0 -> p16 [label="terrain.bits"];
+  p1 -> p22 [label="water.shore"];
+  p2 -> p3 [label="water.particles"];
+  p2 -> p4 [label="water.particles"];
+  p3 -> p5 [label="water.raw"];
+  p4 -> p5 [label="water.churn"];
+  p4 -> p22 [label="water.churn"];
+  p5 -> p6 [label="water.waves"];
+  p5 -> p12 [label="water.waves"];
+  p5 -> p17 [label="water.waves"];
+  p5 -> p18 [label="water.waves"];
+  p5 -> p19 [label="water.waves"];
+  p5 -> p20 [label="water.waves"];
+  p5 -> p21 [label="water.waves"];
+  p5 -> p22 [label="water.waves"];
+  p6 -> p22 [label="water.mesh.leaves"];
+  p6 -> p22 [label="water.mesh.indirect"];
+  p7 -> p9 [label="units.indirect"];
+  p8 -> p9 [label="units.indirect_reflect"];
+  p9 -> p11 [label="units.visible"];
+  p9 -> p11 [label="units.indirect"];
+  p9 -> p17 [label="units.visible_reflect"];
+  p9 -> p17 [label="units.indirect_reflect"];
+  p10 -> p14 [label="lights.list"];
+  p10 -> p14 [label="lights.clusters"];
+  p10 -> p16 [label="lights.list"];
+  p10 -> p16 [label="lights.clusters"];
+  p10 -> p17 [label="lights.list"];
+  p10 -> p17 [label="lights.clusters"];
+  p10 -> p18 [label="lights.list"];
+  p10 -> p18 [label="lights.clusters"];
+  p10 -> p19 [label="lights.list"];
+  p10 -> p19 [label="lights.clusters"];
+  p10 -> p22 [label="lights.list"];
+  p10 -> p22 [label="lights.clusters"];
+  p10 -> p23 [label="lights.list"];
+  p10 -> p23 [label="lights.clusters"];
+  p11 -> p12 [label="shadows.map"];
+  p11 -> p12 [label="units.visible"];
+  p11 -> p12 [label="units.indirect"];
+  p11 -> p18 [label="units.visible"];
+  p11 -> p18 [label="units.indirect"];
+  p11 -> p23 [label="units.visible"];
+  p11 -> p23 [label="units.indirect"];
+  p12 -> p14 [label="shadows.map"];
+  p12 -> p16 [label="shadows.map"];
+  p12 -> p17 [label="shadows.map"];
+  p12 -> p18 [label="shadows.map"];
+  p12 -> p20 [label="shadows.map"];
+  p12 -> p22 [label="shadows.map"];
+  p12 -> p23 [label="shadows.map"];
+  p13 -> p14 [label="shadows.color"];
+  p13 -> p16 [label="shadows.color"];
+  p13 -> p17 [label="shadows.color"];
+  p13 -> p18 [label="shadows.color"];
+  p13 -> p20 [label="shadows.color"];
+  p13 -> p22 [label="shadows.color"];
+  p13 -> p23 [label="shadows.color"];
+  p14 -> p18 [label="depth"];
+  p14 -> p18 [label="scene"];
+  p14 -> p18 [label="glow"];
+  p15 -> p16 [label="terrain.leaves_reflect"];
+  p15 -> p16 [label="terrain.indirect_reflect"];
+  p16 -> p17 [label="water.reflection"];
+  p16 -> p17 [label="water.reflection.depth"];
+  p17 -> p22 [label="water.reflection"];
+  p18 -> p20 [label="depth"];
+  p18 -> p20 [label="scene"];
+  p18 -> p21 [label="depth"];
+  p18 -> p22 [label="depth"];
+  p18 -> p22 [label="scene"];
+  p18 -> p22 [label="glow"];
+  p18 -> p23 [label="depth"];
+  p19 -> p13 [label="particles.state"];
+  p19 -> p13 [label="particles.keys"];
+  p19 -> p13 [label="particles.indirect"];
+  p19 -> p21 [label="particles.state"];
+  p19 -> p21 [label="particles.keys"];
+  p19 -> p21 [label="particles.indirect"];
+  p19 -> p25 [label="particles.state"];
+  p19 -> p25 [label="particles.keys"];
+  p19 -> p25 [label="particles.indirect"];
+  p20 -> p21 [label="water.refraction"];
+  p20 -> p22 [label="scene"];
+  p20 -> p23 [label="depth"];
+  p21 -> p22 [label="water.refraction"];
+  p21 -> p23 [label="depth"];
+  p22 -> p23 [label="depth"];
+  p22 -> p23 [label="scene"];
+  p22 -> p23 [label="glow"];
+  p23 -> p24 [label="depth"];
+  p23 -> p26 [label="depth"];
+  p23 -> p26 [label="scene"];
+  p23 -> p26 [label="glow"];
+  p23 -> p28 [label="depth"];
+  p24 -> p25 [label="particles.half.depth"];
+  p24 -> p26 [label="particles.half.depth"];
+  p25 -> p26 [label="particles.half.color"];
+  p25 -> p26 [label="particles.half.glow"];
+  p26 -> p28 [label="scene"];
+  p26 -> p28 [label="glow"];
+  p26 -> p30 [label="glow"];
+  p26 -> p33 [label="scene"];
+  p27 -> p28 [label="exposure.histogram"];
+  p28 -> p29 [label="exposure.histogram"];
+  p29 -> p30 [label="exposure"];
+  p29 -> p33 [label="exposure"];
+  p30 -> p31 [label="bloom.0"];
+  p30 -> p32 [label="bloom.0"];
+  p31 -> p32 [label="bloom.0"];
+  p31 -> p32 [label="bloom.1"];
+  p32 -> p33 [label="bloom.0"];
+  p33 -> p34 [label="display"];
+  p34 -> p35 [label="backbuffer"];
+  p35 -> p36 [label="backbuffer"];
+  // physical 0 Transient: units.indirect_reflect
+  // resource units.indirect_reflect: sampled -, storage image -, storage buffer 7
+  // physical 1 Transient: units.visible_reflect
+  // resource units.visible_reflect: sampled -, storage image -, storage buffer 6
+  // physical 2 Transient: water.particles
+  // resource water.particles: sampled -, storage image -, storage buffer 3
+  // physical 3 Transient: water.raw
+  // resource water.raw: sampled 9, storage image -, storage buffer -
+  // physical 4 Transient: water.churn
+  // resource water.churn: sampled 10, storage image -, storage buffer -
+  // physical 5 Transient: water.waves
+  // resource water.waves: sampled 11, storage image 1, storage buffer -
+  // physical 6 Transient: water.mesh.leaves
+  // resource water.mesh.leaves: sampled -, storage image -, storage buffer 4
+  // physical 7 Transient: water.mesh.indirect
+  // resource water.mesh.indirect: sampled -, storage image -, storage buffer 5
+  // physical 8 Transient: terrain.leaves_reflect
+  // resource terrain.leaves_reflect: sampled -, storage image -, storage buffer 12
+  // physical 9 Transient: terrain.indirect_reflect
+  // resource terrain.indirect_reflect: sampled -, storage image -, storage buffer 13
+  // physical 10 Transient: lights.list
+  // resource lights.list: sampled -, storage image -, storage buffer 1
+  // physical 11 Transient: lights.clusters
+  // resource lights.clusters: sampled -, storage image -, storage buffer 2
+  // physical 12 Transient: particles.keys
+  // resource particles.keys: sampled -, storage image -, storage buffer 8
+  // physical 13 Transient: particles.keys.sort
+  // resource particles.keys.sort: sampled -, storage image -, storage buffer 9
+  // physical 14 Transient: particles.sort.histograms
+  // resource particles.sort.histograms: sampled -, storage image -, storage buffer 10
+  // physical 15 Transient: particles.indirect
+  // resource particles.indirect: sampled -, storage image -, storage buffer 11
+  // physical 16 Transient: shadows.color
+  // resource shadows.color: sampled 7, storage image -, storage buffer -
+  // physical 17 Transient: water.reflection
+  // resource water.reflection: sampled 15, storage image -, storage buffer -
+  // physical 18 Transient: water.reflection.depth
+  // resource water.reflection.depth: sampled -, storage image -, storage buffer -
+  // physical 19 Transient: depth
+  // resource depth: sampled 3, storage image -, storage buffer -
+  // physical 20 Transient: scene
+  // resource scene: sampled 4, storage image -, storage buffer -
+  // physical 21 Transient: glow
+  // resource glow: sampled 5, storage image -, storage buffer -
+  // physical 22 Transient: water.refraction
+  // resource water.refraction: sampled 8, storage image -, storage buffer -
+  // physical 23 Transient: particles.half.depth
+  // resource particles.half.depth: sampled 14, storage image -, storage buffer -
+  // physical 24 Transient: particles.half.color
+  // resource particles.half.color: sampled 12, storage image -, storage buffer -
+  // physical 25 Transient: particles.half.glow
+  // resource particles.half.glow: sampled 13, storage image -, storage buffer -
+  // physical 26 Transient: bloom.0
+  // resource bloom.0: sampled 16, storage image -, storage buffer -
+  // physical 27 Transient: bloom.1
+  // resource bloom.1: sampled 17, storage image -, storage buffer -
+  // physical 28 Transient: display
+  // resource display: sampled 6, storage image -, storage buffer -
+  // physical 29 Transient: ui.mask
+  // resource ui.mask: sampled -, storage image -, storage buffer -
+}

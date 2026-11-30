@@ -20,6 +20,7 @@
 
 pub mod app;
 pub mod decals;
+pub mod describe;
 pub mod game;
 pub mod ground;
 pub mod inputs;
@@ -62,6 +63,11 @@ pub trait EngineInputs {
     /// `[sampled, storage image, storage buffer, uniform]`, [`NO_INDEX`]
     /// for the kinds it has none of.
     fn indices(&self, name: &str) -> [u32; 4];
+    /// A description without a GPU: the inputs it does not describe keep
+    /// the module's placeholders.
+    fn lenient(&self) -> bool {
+        false
+    }
 }
 
 /// No engine inputs (tests, a module that names none).
@@ -76,6 +82,25 @@ impl EngineInputs for NoInputs {
     }
     fn indices(&self, _: &str) -> [u32; 4] {
         [NO_INDEX; 4]
+    }
+}
+
+/// The inputs a module names, undescribed: each keeps the module's
+/// placeholder ([`ModuleScene::describe`] without a GPU).
+pub struct Placeholders;
+
+impl EngineInputs for Placeholders {
+    fn desc(&self, _: &str) -> Option<ResourceDesc> {
+        None
+    }
+    fn binding(&self, _: &str, _: usize) -> Option<Binding> {
+        None
+    }
+    fn indices(&self, _: &str) -> [u32; 4] {
+        [NO_INDEX; 4]
+    }
+    fn lenient(&self) -> bool {
+        true
     }
 }
 
@@ -198,6 +223,20 @@ impl HostResource {
             }
         }
     }
+}
+
+/// A module's declaration, decoded and checked, with the engine's tail
+/// appended ([`ModuleScene::describe`]).
+pub struct Declaration {
+    pub graph: FrameGraph<GamePass>,
+    /// The backbuffer, when presenting.
+    pub backbuffer: Option<ResourceId>,
+    table: Vec<u8>,
+    index_words: u32,
+    kinds: Vec<Kind>,
+    infos: Vec<replay::PassInfo>,
+    clears: BTreeMap<(u32, u32), [f32; 4]>,
+    always: Vec<bool>,
 }
 
 /// One declaration's decoded table and what was built from it.
@@ -327,21 +366,21 @@ impl ModuleScene {
     /// Declare the module's graph for a target and append the tail.
     /// Returns the graph and its backbuffer (when presenting).
     #[allow(clippy::too_many_arguments)]
-    pub fn declare(
+    /// Declare for `target` and check the graph, with the engine's tail
+    /// appended: no GPU needed (`ae-tool render-graph` and the golden
+    /// test). An `engine` that is [`EngineInputs::lenient`] keeps the
+    /// module's placeholders for the inputs it does not describe.
+    pub fn describe(
         &mut self,
-        gpu: &Arc<GpuDevice>,
-        bindless: &mut Bindless,
         target: &DeclareTarget,
         settings: &str,
+        frames: u32,
         engine: &dyn EngineInputs,
-        assets: &mut dyn AssetLoader,
         tail: &mut Tail,
-    ) -> Result<(FrameGraph<GamePass>, Option<ResourceId>)> {
-        self.limits = Some(replay::Limits::of(gpu));
-        self.layout = bindless.pipeline_layout();
+    ) -> Result<Declaration> {
         let d = self
             .wasm
-            .declare(target, settings, bindless_frames(bindless) as u32)?
+            .declare(target, settings, frames)?
             .context("the scene module declined this target")?;
         let decoded = ae_framegraph::descriptor::decode(&d.graph).context("the scene module's graph")?;
         let classes = ae_render_abi::resource_classes(&d.graph).context("the graph's resource classes")?;
@@ -364,9 +403,11 @@ impl ModuleScene {
                 Some(Class::State) => Kind::State(name.clone()),
                 Some(Class::Upload) => Kind::Upload(name.clone()),
                 Some(Class::Engine) => {
-                    resource.desc = engine
-                        .desc(&name)
-                        .with_context(|| format!("the engine has no input `{name}`"))?;
+                    resource.desc = match engine.desc(&name) {
+                        Some(desc) => desc,
+                        None if engine.lenient() => placeholder(resource.desc),
+                        None => bail!("the engine has no input `{name}`"),
+                    };
                     Kind::Engine(name.clone())
                 }
                 other => {
@@ -436,16 +477,52 @@ impl ModuleScene {
             height: target.height,
         };
         let display = tail::check_display(&graph, extent)?;
-        let backbuffer = tail.append(&mut graph, display, extent, gpu, GamePass::Tail)?;
+        let backbuffer = tail.append(&mut graph, display, extent, GamePass::Tail)?;
+        Ok(Declaration {
+            graph,
+            backbuffer,
+            table: d.table,
+            index_words: d.index_words,
+            kinds,
+            infos,
+            clears,
+            always,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn declare(
+        &mut self,
+        gpu: &Arc<GpuDevice>,
+        bindless: &mut Bindless,
+        target: &DeclareTarget,
+        settings: &str,
+        engine: &dyn EngineInputs,
+        assets: &mut dyn AssetLoader,
+        tail: &mut Tail,
+    ) -> Result<(FrameGraph<GamePass>, Option<ResourceId>)> {
+        self.limits = Some(replay::Limits::of(gpu));
+        self.layout = bindless.pipeline_layout();
+        let Declaration {
+            graph,
+            backbuffer,
+            table: table_bytes,
+            index_words,
+            kinds,
+            infos,
+            clears,
+            always,
+        } = self.describe(target, settings, bindless_frames(bindless) as u32, engine, tail)?;
+        let table = Table::decode(&table_bytes).map_err(anyhow::Error::msg)?;
         // Pipelines: rebuilt only when the table changed.
-        if self.built_from != d.table {
+        if self.built_from != table_bytes {
             unsafe { gpu.device.device_wait_idle() }?;
             self.destroy_pipelines(gpu);
             for p in &table.pipelines {
                 let built = pipelines::build(gpu, self.layout, p)?;
                 self.pipelines.push(built);
             }
-            self.built_from = d.table.clone();
+            self.built_from = table_bytes.clone();
         }
         // Samplers and assets.
         if let Some(old) = self.declared.take() {
@@ -553,9 +630,9 @@ impl ModuleScene {
             assets: loaded.len(),
         };
         ensure!(
-            layout.words() == d.index_words as usize,
+            layout.words() == index_words as usize,
             "the module's index table is {} words; its declaration needs {}",
-            d.index_words,
+            index_words,
             layout.words()
         );
         let names = graph.resources[..kinds.len()].iter().map(|r| r.name.clone()).collect();
@@ -799,6 +876,30 @@ fn writes(role: Role) -> bool {
             | Role::StorageBufferReadWrite(_)
             | Role::TransferDst
     )
+}
+
+/// A module's placeholder for an engine input, with every usage a pass's
+/// role may need ([`EngineInputs::lenient`]).
+fn placeholder(desc: ResourceDesc) -> ResourceDesc {
+    match desc {
+        ResourceDesc::Buffer(mut b) => {
+            b.usage |= vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::UNIFORM_BUFFER
+                | vk::BufferUsageFlags::INDIRECT_BUFFER
+                | vk::BufferUsageFlags::VERTEX_BUFFER
+                | vk::BufferUsageFlags::INDEX_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::TRANSFER_DST;
+            ResourceDesc::Buffer(b)
+        }
+        ResourceDesc::Image(mut i) => {
+            i.usage |= vk::ImageUsageFlags::SAMPLED
+                | vk::ImageUsageFlags::STORAGE
+                | vk::ImageUsageFlags::TRANSFER_SRC
+                | vk::ImageUsageFlags::TRANSFER_DST;
+            ResourceDesc::Image(i)
+        }
+    }
 }
 
 fn bindless_frames(bindless: &Bindless) -> usize {
