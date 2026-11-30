@@ -97,13 +97,12 @@ let units   = add_units(&mut g, scene, depth, &terrain);
   engine's library shaders already use it, so they move with few edits. `bindless.glsl` ships in
   the SDK. The engine resolves the indices of a pass's declared accesses; the callback pushes
   its own words.
-- What the wire format lacks today and the ported passes use (checked by grep on master):
-  - an access to one mip level or one layer of an image, and array images (particles, bloom,
-    shadow pages);
-  - samplers the game declares (filter, wrap, compare; `bindless.rs` and `decals_relief.rs`
-    create them today);
-  - stencil state (`terrain/renderer.rs`).
-  Not needed: 3D or cube images, `draw_indirect_count`.
+- What the wire format lacked and the ported passes use: samplers the game declares (filter,
+  wrap, compare; `bindless.rs` and `decals_relief.rs` create them today). A grep of master
+  (2026-11-30) found no access to one mip or layer: the particles' half-resolution images and
+  the bloom are whole images inside one engine pass, which become graph images and passes of
+  their own. No scene pass uses a stencil test (only the UI's clip mask, which stays in the
+  tail), nor 3D or cube images, nor `draw_indirect_count`.
 - Content: a module has no imports and loads no files. `declare` returns an asset table (content
   path and kind: texture, texture array, model) and the engine loads each through its loaders
   (`ae_vfs`, `ae_model::ktx`, `ae_gltf`, `upload::image_mipped`) and gives the handle as an
@@ -118,9 +117,12 @@ let units   = add_units(&mut g, scene, depth, &terrain);
 `.executes` callback, and each writes commands into one buffer:
 
 - `bind(pipeline)`, `push(bytes)`, `viewport`/`scissor`, `vertex_buffer`/`index_buffer`,
-- `draw`, `draw_indexed`, `draw_indirect`, `draw_indexed_indirect`, the `_count` forms,
+- `draw`, `draw_indexed`, `draw_indirect`, `draw_indexed_indirect`,
 - `dispatch`, `dispatch_indirect`,
-- transfer: `fill_buffer`, `copy_buffer`, `copy_image`, `copy_image_to_buffer`,
+- transfer: `fill_buffer`, `copy_buffer`, `clear_image`,
+- a global memory `barrier` between two commands of one compute or transfer pass (master's
+  passes have about 25 such barriers inside them),
+- `front_face` for a pipeline with a dynamic front face (the mirrored views),
 - a pass with no commands is skipped (replaces the disabled-program bitset).
 
 `frame` also returns the uploads (byte ranges into `Upload` buffers and images), applied before
@@ -217,3 +219,37 @@ The failed branch's view tables are not carried over (the user was not satisfied
 - Commits on that branch as the work proceeds, `area: lowercase summary`; approving this plan
   approves those commits. `game-rendering` is left untouched.
 - `docs/PLAN.md` gets one pointer to `docs/GAME_RENDERING.md` at the end, not progress notes.
+
+## Progress
+
+### 1. The contract (done, `35cd409`)
+
+- `ae_render_abi::table` (the module table: pipelines, samplers, assets, clears; the index table's
+  layout), `ae_render_abi::commands` (the command stream and uploads), and in
+  `ae_render_abi::module` the version-5 exports: `DeclareOutput`, `FrameOutput`, `FrameData`
+  (512 bytes) and the settings area (`key=value` lines after `DeclareInput`).
+- The wire class gains `State`, `Upload` and `Engine`. The graph decoder binds all three as
+  external; `ae_render_abi::resource_classes` gives the host the real class.
+- SDK: `ae_render_sdk::scene` (`Graph`, `Pass::raster/compute/transfer(..).executes(..)`,
+  typed ids, `Recorder`, `Uploads`, `Push`, `SceneModule`, `scene_module!`) and
+  `ae_render_sdk::build::Shaders` for a module's build script. `bindless.glsl` is in
+  `sdk/ae-render-sdk/shaders/`.
+- Host: `crates/ae_render/src/scene/` with `mod.rs` (`ModuleScene`: declare, host-kept
+  resources, indices, frame), `pipelines.rs`, `replay.rs`, `tail.rs` and `app.rs` (`SceneApp`, a
+  `RenderApp` over an `EngineSide`). `RenderApp::on_rebake` now receives the graph's bindless
+  indices.
+- Rules as built:
+  - `State`: one allocation, zeroed when made, kept across frames and declarations while its
+    name and description stay the same. `FRAME_STATE_FRESH` marks the frame after one was made.
+    A pass that writes one is a root.
+  - `Upload`: buffers only, one host-visible copy per frame in flight under one bindless index.
+  - A module pass that records nothing is skipped, unless it clears an attachment.
+  - Clear values are per pass and attachment in the table; depth clears to 0 (reverse-Z) unless
+    given.
+  - SDR goes through the display too: `encode` gained an SDR mode (working space to BT.709,
+    compressed when wider; the sRGB attachment encodes and saturates), the same math master's
+    SDR tonemap did, so SDR captures may differ from master's by fp16 rounding.
+- Test: `cargo test -p ae_render --test scene -- --ignored --test-threads=1` runs the tiny module
+  in `crates/ae_render/tests/scene_module`; zero validation messages.
+- Reference captures of master (before the move) are in `~/ae-refcaps/` (outside the tree):
+  land, land-units, water-m7/refl/refr/full, coast, noshadow, autoexp, tiles-none.
