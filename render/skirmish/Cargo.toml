@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
+glam = "0.30"
 
 [build-dependencies]
 ae-render-sdk = { path = "../../sdk/ae-render-sdk" }

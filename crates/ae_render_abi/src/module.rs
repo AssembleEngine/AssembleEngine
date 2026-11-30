@@ -708,7 +708,35 @@ pub struct FrameData {
     pub focus: [f32; 4],
     /// Near plane, far plane (0: infinite), aspect, pad.
     pub clip: [f32; 4],
-    pub reserved: [[u32; 4]; 9],
+    /// The camera the terrain's LOD is computed for: the render camera,
+    /// or the one frozen by [`debug::LOD_FROZEN`].
+    pub lod_view_proj: [f32; 16],
+    /// Its eye (xyz) and pixels per world unit at distance 1 (w).
+    pub lod_eye: [f32; 4],
+    /// x: the target screen-space error (px); y: the effects' time (s: the
+    /// sim time drawn when a unit stream is live, else `time`).
+    pub lod: [f32; 4],
+    pub reserved: [[u32; 4]; 3],
+}
+
+/// The client's view switches in [`FrameData::flags`] (from
+/// [`FRAME_DEBUG_SHIFT`] up). They are the client's keys; what each draws is
+/// the module's.
+pub mod debug {
+    pub const WIREFRAME: u32 = 1 << 16;
+    pub const LOD_COLORS: u32 = 1 << 17;
+    pub const FOG: u32 = 1 << 18;
+    pub const TILESET: u32 = 1 << 19;
+    pub const WEIGHTS: u32 = 1 << 20;
+    pub const VISION: u32 = 1 << 21;
+    pub const WATER: u32 = 1 << 22;
+    pub const SHADOWS: u32 = 1 << 23;
+    pub const PAUSED: u32 = 1 << 24;
+    pub const BLOOM: u32 = 1 << 25;
+    /// The LOD is frozen at [`super::FrameData::lod_view_proj`].
+    pub const LOD_FROZEN: u32 = 1 << 26;
+    /// The camera keeps out of the waves' band (it may dive).
+    pub const UNDERWATER_CAMERA: u32 = 1 << 27;
 }
 
 pub const FRAME_DATA_BYTES: usize = 512;
@@ -751,6 +779,8 @@ mod v5_tests {
         assert_eq!(FrameData::from_bytes(&d.to_bytes()), d);
         assert_eq!(core::mem::offset_of!(FrameData, view), 64);
         assert_eq!(core::mem::offset_of!(FrameData, eye), 320);
+        assert_eq!(core::mem::offset_of!(FrameData, lod_view_proj), 368);
+        assert_eq!(core::mem::offset_of!(FrameData, lod), 448);
         assert_eq!(size_of::<DeclareOutput>(), 32);
     }
 }

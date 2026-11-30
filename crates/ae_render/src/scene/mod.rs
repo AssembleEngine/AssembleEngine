@@ -19,6 +19,7 @@
 //! attachment.
 
 pub mod app;
+pub mod game;
 pub mod ground;
 pub mod inputs;
 pub mod pipelines;

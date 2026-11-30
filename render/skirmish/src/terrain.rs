@@ -1,0 +1,515 @@
+//! The terrain (master's `terrain/renderer.rs`): a CBT level of detail over
+//! the engine's heights and error pyramid, and the draw of its leaves (one
+//! 16-triangle sub-mesh instance per leaf, one indexed indirect draw).
+//!
+//! The tree, bits, snapshot, leaves, indirect arguments and the sub-mesh
+//! are `State` (one copy, built up frame to frame); their first contents
+//! are uploaded once ([`Terrain::update`] on a fresh frame). The frame
+//! block and the handle table are `Upload`.
+
+use crate::frame::{FrameUbo, MAX_DRAW_LEAVES, on};
+use crate::leb::{self, Cbt};
+use crate::lights::LightBuffers;
+use crate::program::slice_bytes;
+use crate::settings::Config;
+use ae_render_sdk::abi::commands::Barrier;
+use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData, debug};
+use ae_render_sdk::abi::table::vk as tvk;
+use ae_render_sdk::scene::*;
+use ae_render_sdk::{spirv, vk};
+
+pub const SCENE_FORMAT: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
+pub const GLOW_FORMAT: u32 = vk::FORMAT_B10G11R11_UFLOAT_PACK32;
+pub const DEPTH_FORMAT: u32 = vk::FORMAT_D32_SFLOAT;
+const LEAF_BYTES: u64 = 32;
+const IND_WORDS: usize = 16;
+const MODE_SPLIT: u32 = 0;
+const MODE_MERGE: u32 = 1;
+const MODE_NONE: u32 = 2;
+
+/// The scene's targets every opaque draw writes.
+#[derive(Clone, Copy)]
+pub struct Targets {
+    pub scene: ImageId,
+    pub glow: ImageId,
+    pub depth: ImageId,
+}
+
+/// Images the terrain samples that other features own: the units' shadow
+/// pool and the particles' coloured shadows, the decals' arrays, the
+/// vision planes, the decal list. Stand-ins until those features exist.
+#[derive(Clone, Copy)]
+pub struct Received {
+    pub shadow_map: ImageId,
+    pub shadow_color: ImageId,
+    pub decal_atlas: ImageId,
+    pub decal_surface: ImageId,
+    pub decal_normals: ImageId,
+    pub decal_cones: ImageId,
+    pub vision: BufferId,
+    pub decals: BufferId,
+    pub decal_materials: BufferId,
+}
+
+impl Received {
+    pub fn stand_ins<M>(g: &mut Graph<M>) -> Self {
+        let one = |g: &mut Graph<M>, name: &str, format: u32, layers: u32| {
+            g.image(
+                name,
+                ImageSpec {
+                    layers,
+                    ..ImageSpec::color_2d(format, 1, 1, vk::USAGE_SAMPLED)
+                },
+                Class::State,
+            )
+        };
+        // Two layers make an array view (the shaders read arrays).
+        Self {
+            shadow_map: one(g, "shadows.map", vk::FORMAT_R32_UINT, 1),
+            shadow_color: one(g, "shadows.color", vk::FORMAT_R16G16B16A16_SFLOAT, 1),
+            decal_atlas: one(g, "decals.atlas", vk::FORMAT_R8G8B8A8_SRGB, 2),
+            decal_surface: one(g, "decals.surface", vk::FORMAT_R8G8B8A8_UNORM, 2),
+            decal_normals: one(g, "decals.normals", 81, 2),
+            decal_cones: one(g, "decals.cones", vk::FORMAT_R32G32B32A32_SFLOAT, 2),
+            vision: g.buffer("vision.none", 16, vk::BUFFER_STORAGE, Class::State),
+            decals: g.buffer("decals.none", 16, vk::BUFFER_STORAGE, Class::State),
+            decal_materials: g.buffer("decals.materials.none", 16, vk::BUFFER_STORAGE, Class::State),
+        }
+    }
+
+    fn sampled<M>(&self, pass: Pass<M>) -> Pass<M> {
+        let f = ShaderStage::Fragment;
+        pass.sampled(self.shadow_map, f)
+            .sampled(self.shadow_color, f)
+            .sampled(self.decal_atlas, f)
+            .sampled(self.decal_surface, f)
+            .sampled(self.decal_normals, f)
+            .sampled(self.decal_cones, f)
+            .read(self.vision, f)
+            .read(self.decals, f)
+            .read(self.decal_materials, f)
+    }
+}
+
+/// The engine's ground inputs.
+#[derive(Clone, Copy)]
+pub struct GroundInputs {
+    pub heights: ImageId,
+    pub pyramid: ImageId,
+    pub errors: ImageId,
+    pub materials: ImageId,
+    pub shadows: ImageId,
+    pub albedo: ImageId,
+    pub normals: ImageId,
+    pub noise: ImageId,
+    pub table: BufferId,
+}
+
+impl GroundInputs {
+    pub fn declare<M>(g: &mut Graph<M>) -> Self {
+        Self {
+            heights: g.engine_image("engine.ground.heights"),
+            pyramid: g.engine_image("engine.ground.pyramid"),
+            errors: g.engine_image("engine.ground.errors"),
+            materials: g.engine_image("engine.ground.materials"),
+            shadows: g.engine_image("engine.ground.shadows"),
+            albedo: g.engine_image("engine.tileset.albedo"),
+            normals: g.engine_image("engine.tileset.normals"),
+            noise: g.engine_image("engine.tileset.noise"),
+            table: g.engine_buffer("engine.tileset.table"),
+        }
+    }
+
+    fn sampled<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        pass.sampled(self.heights, stage)
+            .sampled(self.pyramid, stage)
+            .sampled(self.errors, stage)
+            .sampled(self.materials, stage)
+            .sampled(self.shadows, stage)
+            .sampled(self.albedo, stage)
+            .sampled(self.normals, stage)
+            .sampled(self.noise, stage)
+            .uniform(self.table, stage)
+    }
+}
+
+/// The terrain's samplers: nearest and linear clamped, linear repeating
+/// with mips, the shadows' colour and depth, the decals'.
+#[derive(Clone, Copy)]
+pub struct Samplers([SamplerId; 6]);
+
+impl Samplers {
+    pub fn declare<M>(g: &mut Graph<M>) -> Self {
+        let clamp = |filter, mipmap| Sampler {
+            mag: filter,
+            min: filter,
+            mipmap,
+            address: [tvk::ADDRESS_CLAMP_TO_EDGE; 3],
+            compare: None,
+            anisotropy: 0.0,
+            min_lod: 0.0,
+            max_lod: 1000.0,
+            border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
+        };
+        let nearest = clamp(tvk::FILTER_NEAREST, tvk::MIPMAP_NEAREST);
+        let linear = clamp(tvk::FILTER_LINEAR, tvk::MIPMAP_NEAREST);
+        let repeat = Sampler {
+            mipmap: tvk::MIPMAP_LINEAR,
+            address: [tvk::ADDRESS_REPEAT, tvk::ADDRESS_REPEAT, tvk::ADDRESS_CLAMP_TO_EDGE],
+            ..linear
+        };
+        let shadow_color = Sampler { max_lod: 0.0, ..linear };
+        let shadow = Sampler {
+            max_lod: 0.0,
+            ..nearest
+        };
+        Self([
+            g.sampler(&nearest),
+            g.sampler(&linear),
+            g.sampler(&repeat),
+            g.sampler(&shadow_color),
+            g.sampler(&shadow),
+            g.sampler(&linear),
+        ])
+    }
+
+    pub fn index(&self, ix: &Indices<'_>, at: usize) -> u32 {
+        ix.sampler(self.0[at])
+    }
+}
+
+pub struct Terrain {
+    pub max_depth: u32,
+    pub frame: BufferId,
+    pub table: BufferId,
+    tree: BufferId,
+    bits: BufferId,
+    snap: BufferId,
+    pub leaves: BufferId,
+    pub indirect: BufferId,
+    vertices: BufferId,
+    indices: BufferId,
+    prepare: PipelineId,
+    update: PipelineId,
+    reduce: PipelineId,
+    draw: PipelineId,
+    wire: PipelineId,
+    ground: GroundInputs,
+    received: Received,
+    samplers: Samplers,
+    lights: LightBuffers,
+    /// This frame's push block (images, samplers, table).
+    push: Push,
+    update_lod: bool,
+    wireframe: bool,
+    init: Option<(Cbt, Vec<[i32; 4]>, Vec<u16>)>,
+    index_count: u32,
+}
+
+/// The CBT's depth for a map whose root square is `root` cells.
+pub fn max_depth(root: u32) -> u32 {
+    let k = root.trailing_zeros();
+    (2 * k - 1).clamp(13, 30)
+}
+
+impl Terrain {
+    /// Declare the LOD and the draw (master's `terrain lod` and `terrain`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn declare<M: 'static>(
+        g: &mut Graph<M>,
+        c: &Config,
+        targets: Targets,
+        ground: GroundInputs,
+        received: Received,
+        lights: LightBuffers,
+        samplers: Samplers,
+        clear: [f32; 4],
+        get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
+    ) -> Self {
+        let max_depth = max_depth(c.ground.root_cells);
+        let cbt = Cbt::new(max_depth);
+        let (weights, idx) = leb::build_submesh();
+        let vertices: Vec<[i32; 4]> = weights.iter().map(|w| [w[0], w[1], w[2], 0]).collect();
+        let storage = vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST;
+        let bytes = |v: usize| (v as u64).max(16);
+        let tree = g.buffer("terrain.tree", bytes(4 * cbt.tree.len()), storage, Class::State);
+        let bits = g.buffer(
+            "terrain.bits",
+            bytes(4 * cbt.bits.len()),
+            storage | vk::BUFFER_TRANSFER_SRC,
+            Class::State,
+        );
+        let snap = g.buffer("terrain.snapshot", bytes(4 * cbt.bits.len()), storage, Class::State);
+        let capacity = MAX_DRAW_LEAVES.min(1 << max_depth);
+        let leaves = g.buffer("terrain.leaves", capacity as u64 * LEAF_BYTES, storage, Class::State);
+        let indirect = g.buffer(
+            "terrain.indirect",
+            4 * IND_WORDS as u64,
+            storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_SRC,
+            Class::State,
+        );
+        let vb = g.buffer(
+            "terrain.submesh.vertices",
+            16 * vertices.len() as u64,
+            vk::BUFFER_VERTEX | vk::BUFFER_TRANSFER_DST,
+            Class::State,
+        );
+        let ib = g.buffer(
+            "terrain.submesh.indices",
+            (2 * idx.len() as u64).next_multiple_of(4),
+            vk::BUFFER_INDEX | vk::BUFFER_TRANSFER_DST,
+            Class::State,
+        );
+        let frame = g.buffer(
+            "terrain.frame",
+            size_of::<FrameUbo>() as u64,
+            vk::BUFFER_UNIFORM,
+            Class::Upload,
+        );
+        let table = g.buffer(
+            "terrain.handles",
+            4 * crate::program::TABLE_WORDS as u64,
+            vk::BUFFER_UNIFORM,
+            Class::Upload,
+        );
+        let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8]| {
+            g.pipeline(&Pipeline::Compute {
+                name,
+                code,
+                flags: 0,
+                spec: Vec::new(),
+            })
+        };
+        let prepare = compute(g, "cbt prepare", spirv!("cbt_prepare.comp"));
+        let update = compute(g, "cbt update", spirv!("cbt_update.comp"));
+        let reduce = compute(g, "cbt reduce", spirv!("cbt_reduce.comp"));
+        let raster = |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], wire: bool| {
+            g.pipeline(&Pipeline::Graphics {
+                name,
+                vertex: spirv!("terrain.vert"),
+                fragment,
+                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                polygon: if wire { tvk::POLYGON_LINE } else { tvk::POLYGON_FILL },
+                cull: tvk::CULL_NONE,
+                depth: Some(DepthTarget {
+                    format: DEPTH_FORMAT,
+                    test: true,
+                    write: !wire,
+                    compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                }),
+                colors: vec![
+                    ColorTarget::new(SCENE_FORMAT, Blend::Off),
+                    ColorTarget::new(GLOW_FORMAT, Blend::Off),
+                ],
+                flags: 0,
+                extra: Extra {
+                    // Unit shadows, decals, the decals' relief mode.
+                    spec: if wire {
+                        Vec::new()
+                    } else {
+                        vec![u32::from(c.shadows), 0, 0]
+                    },
+                    depth_bias: if wire { [4.0, 1.0] } else { [0.0, 0.0] },
+                    vertex_bindings: vec![VertexBinding {
+                        stride: 16,
+                        per_instance: false,
+                    }],
+                    vertex_attributes: vec![VertexAttribute {
+                        location: 0,
+                        binding: 0,
+                        format: 108, // R32G32B32A32_SINT
+                        offset: 0,
+                    }],
+                },
+            })
+        };
+        let draw = raster(g, "terrain", spirv!("terrain.frag"), false);
+        let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true);
+        let rw = Role::StorageBufferReadWrite(ShaderStage::Compute);
+        let lod = Pass::compute("terrain lod")
+            .access(tree, rw)
+            .access(bits, rw)
+            .access(snap, rw)
+            .access(leaves, rw)
+            .access(indirect, rw)
+            .uniform(frame, ShaderStage::Compute)
+            .uniform(table, ShaderStage::Compute);
+        g.add_pass(
+            ground
+                .sampled(lod, ShaderStage::Compute)
+                .executes(move |m: &mut M, r| get(m).record_lod(r)),
+        );
+        let gs = ShaderStage::Graphics;
+        let pass = Pass::raster("terrain")
+            .read(leaves, ShaderStage::Vertex)
+            .indirect(indirect)
+            .vertex(vb)
+            .index(ib)
+            .uniform(frame, gs)
+            .uniform(table, gs)
+            .color_clear(targets.scene, clear)
+            .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0])
+            .depth_clear(targets.depth, 0.0);
+        let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
+        Self {
+            max_depth,
+            frame,
+            table,
+            tree,
+            bits,
+            snap,
+            leaves,
+            indirect,
+            vertices: vb,
+            indices: ib,
+            prepare,
+            update,
+            reduce,
+            draw,
+            wire,
+            ground,
+            received,
+            samplers,
+            lights,
+            push: Push::default(),
+            update_lod: true,
+            wireframe: false,
+            index_count: idx.len() as u32,
+            init: Some((cbt, vertices, idx)),
+        }
+    }
+
+    /// The frame block, the handle table and the push block; the first
+    /// contents of the State buffers on a fresh frame.
+    pub fn update(&mut self, f: &FrameData, ix: &Indices<'_>, ubo: &FrameUbo, up: &mut Uploads) {
+        if f.flags & FRAME_STATE_FRESH != 0
+            && let Some((cbt, vertices, idx)) = &self.init
+        {
+            up.write(self.tree, 0, slice_bytes(&cbt.tree));
+            up.write(self.bits, 0, slice_bytes(&cbt.bits));
+            let mut words = [0u32; IND_WORDS];
+            words[3] = self.index_count;
+            up.write_pod(self.indirect, 0, &words);
+            up.write(self.vertices, 0, slice_bytes(vertices));
+            let mut idx = idx.clone();
+            if idx.len() % 2 == 1 {
+                idx.push(0);
+            }
+            up.write(self.indices, 0, slice_bytes(&idx));
+        }
+        up.write(self.frame, 0, crate::program::bytes_of(ubo));
+        let r = &self.received;
+        let mut handles = vec![
+            ix.uniform(self.frame),
+            ix.storage_buffer(self.tree),
+            ix.storage_buffer(self.bits),
+            ix.storage_buffer(self.snap),
+            ix.storage_buffer(self.leaves),
+            ix.storage_buffer(self.indirect),
+            ix.uniform(self.ground.table),
+            ix.storage_buffer(r.vision),
+            ix.storage_buffer(r.decals),
+            ix.storage_buffer(r.decal_materials),
+        ];
+        handles.extend(self.lights.handles(ix));
+        up.write_pod(self.table, 0, &handles);
+        let gi = &self.ground;
+        let mut push = Push::default();
+        for (at, image) in [
+            gi.pyramid,
+            gi.heights,
+            gi.errors,
+            gi.materials,
+            gi.albedo,
+            gi.normals,
+            gi.shadows,
+            r.shadow_map,
+            r.shadow_color,
+            r.decal_atlas,
+            r.decal_surface,
+            gi.noise,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            push.image(at, ix.sampled(image));
+        }
+        push.image(14, ix.sampled(r.decal_normals));
+        push.image(15, ix.sampled(r.decal_cones));
+        for s in 0..6 {
+            push.sampler(s, self.samplers.index(ix, s));
+        }
+        push.table(ix.uniform(self.table));
+        self.push = push;
+        self.update_lod = !on(f, debug::LOD_FROZEN);
+        self.wireframe = on(f, debug::WIREFRAME);
+    }
+
+    fn record_lod(&self, r: &mut Recorder<'_>) {
+        let full = Barrier {
+            src_stages: 0x10000,
+            src_access: 0x10000,
+            dst_stages: 0x10000,
+            dst_access: 0x8000 | 0x10000,
+        };
+        let push = |r: &mut Recorder<'_>, mode: u32, write_draw: u32, level: u32| {
+            let mut block = self.push;
+            block.words = [mode, write_draw, level, 0];
+            r.push(&block);
+        };
+        let t = self.max_depth - 5;
+        r.barrier(full);
+        let pass = |r: &mut Recorder<'_>, mode: u32, write_draw: bool| {
+            // Decode against a snapshot so in-flight splits and merges
+            // cannot disturb it.
+            r.copy(self.bits, 0, self.snap, 0, WHOLE_SIZE);
+            r.barrier(full);
+            r.bind(self.prepare);
+            push(r, 0, write_draw as u32, 0);
+            r.dispatch(1, 1, 1);
+            r.barrier(full);
+            r.bind(self.update);
+            push(r, mode, write_draw as u32, 0);
+            r.dispatch_indirect(self.indirect, 0);
+            r.barrier(full);
+            if mode != MODE_NONE {
+                r.bind(self.reduce);
+                push(r, 0, 0, 0);
+                r.dispatch(((1u32 << t) / 256).max(1), 1, 1);
+                r.barrier(full);
+                for level in (8..t).rev() {
+                    push(r, 1, 0, level);
+                    r.dispatch(((1u32 << level) / 256).max(1), 1, 1);
+                    r.barrier(full);
+                }
+                push(r, 2, 0, 0);
+                r.dispatch(1, 1, 1);
+                r.barrier(full);
+            }
+        };
+        if self.update_lod {
+            pass(r, MODE_SPLIT, false);
+            pass(r, MODE_MERGE, true);
+        } else {
+            pass(r, MODE_NONE, true);
+        }
+        r.bind(self.prepare);
+        push(r, 1, 0, 0);
+        r.dispatch(1, 1, 1);
+        r.barrier(full);
+    }
+
+    fn record_draw(&self, r: &mut Recorder<'_>) {
+        r.bind(self.draw);
+        r.push(&self.push);
+        r.vertex_buffer(0, self.vertices, 0);
+        r.index_buffer(self.indices, 0, false);
+        r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
+        if self.wireframe {
+            r.bind(self.wire);
+            r.push(&self.push);
+            r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
+        }
+    }
+}

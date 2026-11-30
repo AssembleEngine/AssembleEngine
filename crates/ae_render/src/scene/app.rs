@@ -13,7 +13,6 @@ use anyhow::{Context as _, Result};
 use ash::vk;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 /// The engine's side of a scene: its inputs, what it tells the module to
 /// declare for, and each frame's data.
@@ -40,7 +39,13 @@ pub trait EngineSide: EngineInputs + Send {
 
     /// Refresh a slot's inputs and return the frame's data (the size is
     /// filled in by the app).
-    fn prepare(&mut self, gpu: &Arc<GpuDevice>, bindless: &mut Bindless, slot: usize) -> Result<FrameData>;
+    fn prepare(
+        &mut self,
+        gpu: &Arc<GpuDevice>,
+        bindless: &mut Bindless,
+        slot: usize,
+        extent: vk::Extent2D,
+    ) -> Result<FrameData>;
 
     /// Release the inputs' GPU objects (device idle; the registry's handles
     /// die with it).
@@ -71,8 +76,6 @@ pub struct SceneApp {
     pub reload: Arc<Mutex<Option<Vec<u8>>>>,
     /// The last error the module caused (it keeps its last good graph).
     pub status: Arc<Mutex<Option<String>>>,
-    started: Instant,
-    last: Option<Instant>,
     frames: u64,
 }
 
@@ -92,8 +95,6 @@ impl SceneApp {
             generation: 0,
             reload: Arc::new(Mutex::new(None)),
             status: Arc::new(Mutex::new(None)),
-            started: Instant::now(),
-            last: None,
             frames: 0,
         }
     }
@@ -227,18 +228,12 @@ impl RenderApp for SceneApp {
 
     fn prepare(&mut self, bindless: &mut Bindless, slot: usize) -> Result<()> {
         let gpu = self.gpu.clone().context("prepare before create")?;
-        let now = Instant::now();
-        let mut data = self.inputs.prepare(&gpu, bindless, slot)?;
+        // The engine side owns the clocks (time, dt): a readback steps them
+        // by frames, a window by the wall clock.
+        let mut data = self.inputs.prepare(&gpu, bindless, slot, self.extent)?;
         data.width = self.extent.width;
         data.height = self.extent.height;
         data.frame = self.frames;
-        if data.time == 0.0 {
-            data.time = now.duration_since(self.started).as_secs_f32();
-        }
-        if data.dt == 0.0 {
-            data.dt = self.last.map_or(0.0, |l| now.duration_since(l).as_secs_f32());
-        }
-        self.last = Some(now);
         self.frames += 1;
         let scene = self.scene.as_mut().context("no scene module")?;
         scene.prepare(&gpu, slot, data, self.inputs.as_ref())?;

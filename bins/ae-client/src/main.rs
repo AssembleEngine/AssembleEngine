@@ -216,6 +216,9 @@ struct Options {
     /// Sim ticks before a capture.
     ticks: u64,
     render_module: Option<String>,
+    /// `--scene`: render through Skirmish's scene module (render contract
+    /// version 5; the move in docs/GAME_RENDERING.md, captures only for now).
+    scene: bool,
     quake: u8,
     /// Start in the tileset's blend-weight view.
     weights: bool,
@@ -313,6 +316,7 @@ impl Default for Options {
             present: PresentPolicy::Fifo,
             frames_in_flight: 2,
             capture: None,
+            scene: false,
             units: 10_000,
             workers: default_workers(),
             ticks: 300,
@@ -440,6 +444,7 @@ fn parse() -> Result<Options> {
             }
             "--peak" => o.peak = Some(value("--peak", &mut args)?.parse().context("--peak")?),
             "--capture" => o.capture = Some(value("--capture", &mut args)?),
+            "--scene" => o.scene = true,
             "--units" => o.units = value("--units", &mut args)?.parse().context("--units")?,
             "--workers" => {
                 o.workers = value("--workers", &mut args)?
@@ -1333,7 +1338,89 @@ fn game_hud(o: &Options, watch: bool) -> Result<Option<hud::Hud>> {
         .transpose()
 }
 
+/// A capture through Skirmish's scene module (`--scene`): the ground and the
+/// camera so far; the units, water and effects follow the move.
+fn capture_scene(source: Arc<TerrainSource>, o: &Options, path: &str) -> Result<ExitCode> {
+    use ae_render::device::{GpuDevice, GpuInstance};
+    use ae_render::executor::ExecutorConfig;
+    use ae_render::scene::game::GameInputs;
+    use ae_render::scene::ground::Ground;
+    use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
+    use ae_render::thread::{RenderApp, TargetInfo, run_headless};
+    let instance = Arc::new(GpuInstance::new(&[], None)?);
+    let gpu = Arc::new(GpuDevice::new(instance.clone(), None)?);
+    // The view (camera and switches) as the native app sets it up.
+    let look = with_look(TerrainApp::new(source.clone(), TerrainOutput::Readback), None, o);
+    place_camera(&look, o.camera, o.camera_focus);
+    let view = look.view();
+    let ground = Ground::new(source.clone(), tileset(o)?, o.shadows);
+    let mut inputs = GameInputs::new(ground, view, true);
+    let t = o.tone;
+    inputs.options = format!(
+        "tone.ev100={}\ntone.sun={}\ntone.bloom={}\ntone.auto={}\n",
+        t.ev100,
+        t.sun_illuminance,
+        t.bloom,
+        u8::from(t.auto)
+    );
+    let spec = OutputSpec {
+        encoding: ae_render::encode::OutputEncoding::Sdr,
+        levels: ae_render::encode::DisplayLevels::FLAT,
+        working: o.working_space,
+        gamut: ae_render::colorspace::Gamut::Bt709,
+    };
+    let module = ae_render::module::build("skirmish")?;
+    let mut app = SceneApp::new(
+        module,
+        Tail::new(Output::Readback, spec),
+        Box::new(inputs),
+        Box::new(NoAssets),
+    );
+    let extent = ash::vk::Extent2D {
+        width: 1280,
+        height: 720,
+    };
+    let target = TargetInfo {
+        extent,
+        format: ash::vk::Format::R8G8B8A8_SRGB,
+        color_space: ash::vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        frames_in_flight: o.frames_in_flight,
+        profile: true,
+        record_threads: 1,
+        ..ExecutorConfig::default()
+    };
+    let executor = run_headless(&gpu, &mut app, target, o.capture_frames as usize, config)?;
+    let pixels = app.readback().context("no readback")?;
+    let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+    ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+    std::fs::write(path, ppm).with_context(|| format!("writing {path}"))?;
+    RenderApp::destroy(&mut app, &gpu);
+    drop(app);
+    drop(gpu);
+    let (errors, warnings) = (instance.counters.errors(), instance.counters.warnings());
+    let times: Vec<String> = executor
+        .pass_names
+        .iter()
+        .zip(&executor.pass_gpu_ms)
+        .map(|(n, ms)| format!("{n} {ms:.3}"))
+        .collect();
+    eprintln!(
+        "wrote {path} through the scene module; GPU ms per pass: {}; validation: {errors} errors, {warnings} warnings",
+        times.join(", ")
+    );
+    Ok(if errors + warnings > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
+    if o.scene {
+        return capture_scene(source, o, path);
+    }
     use ae_render::device::{GpuDevice, GpuInstance};
     use ae_render::executor::ExecutorConfig;
     use ae_render::thread::{Headless, RenderApp, TargetInfo, run_headless};

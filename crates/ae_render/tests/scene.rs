@@ -48,7 +48,7 @@ impl EngineSide for Inputs {
     fn settings(&self) -> String {
         self.0.clone()
     }
-    fn prepare(&mut self, _: &Arc<GpuDevice>, _: &mut Bindless, _: usize) -> Result<FrameData> {
+    fn prepare(&mut self, _: &Arc<GpuDevice>, _: &mut Bindless, _: usize, _: vk::Extent2D) -> Result<FrameData> {
         Ok(FrameData::default())
     }
 }

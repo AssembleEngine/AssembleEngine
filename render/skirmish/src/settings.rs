@@ -1,0 +1,105 @@
+//! What the module declares for: the target and display ([`Env`]), the
+//! map's shape the engine sends (`ground.*`), and the client's render
+//! options (`key=value` lines).
+
+use crate::colorspace::WorkingSpace;
+use ae_render_sdk::abi::module as m;
+use ae_render_sdk::scene::Env;
+
+/// The map's shape (`scene/ground.rs` on the engine side).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    pub cells: (u32, u32),
+    pub root_cells: u32,
+    pub cell_size: f32,
+    pub height_scale: f32,
+    pub height_offset: f32,
+    pub water_level: Option<f32>,
+    pub has_materials: bool,
+    /// The hills' shadow heights exist.
+    pub shadows: bool,
+    pub tileset: bool,
+}
+
+impl Ground {
+    pub fn extent(&self) -> (f32, f32) {
+        (
+            self.cells.0 as f32 * self.cell_size,
+            self.cells.1 as f32 * self.cell_size,
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub width: u32,
+    pub height: u32,
+    pub working: WorkingSpace,
+    pub hdr: bool,
+    pub ground: Ground,
+    pub units: bool,
+    pub water: bool,
+    pub shadows: bool,
+    pub particles: bool,
+    /// The tone: the scene's EV100, the sun's lux, the bloom's strength,
+    /// auto-exposure.
+    pub ev100: f32,
+    pub sun_lux: f32,
+    pub bloom: f32,
+    pub auto_exposure: bool,
+}
+
+fn pair<T: core::str::FromStr + Copy>(env: &Env, key: &str, default: (T, T)) -> (T, T) {
+    env.setting(key)
+        .and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        })
+        .unwrap_or(default)
+}
+
+impl Config {
+    pub fn new(env: &Env) -> Self {
+        let (height_scale, height_offset) = pair(env, "ground.height", (1.0, 0.0));
+        let ground = Ground {
+            cells: pair(env, "ground.cells", (256, 256)),
+            root_cells: env.setting_or("ground.root", 256),
+            cell_size: env.setting_or("ground.cell", 1.0),
+            height_scale,
+            height_offset,
+            water_level: env.setting("ground.water").and_then(|v| v.parse().ok()),
+            has_materials: env.setting_or("ground.materials", 0u8) != 0,
+            shadows: env.setting_or("ground.shadows", 0u8) != 0,
+            tileset: env.setting_or("tileset", 0u8) != 0,
+        };
+        Self {
+            width: env.width,
+            height: env.height,
+            working: match env.working_space {
+                m::WorkingSpace::Bt2020 => WorkingSpace::Bt2020,
+                m::WorkingSpace::Bt709 => WorkingSpace::Bt709,
+            },
+            hdr: env.encoding.uses_display(),
+            ground,
+            units: env.has(m::DECLARE_UNITS),
+            water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
+            shadows: env.has(m::DECLARE_SHADOWS) && env.has(m::DECLARE_UNITS),
+            particles: env.has(m::DECLARE_PARTICLES),
+            ev100: env.setting_or("tone.ev100", crate::lighting::DEFAULT_EV100),
+            sun_lux: env.setting_or("tone.sun", crate::lighting::SUN_ILLUMINANCE),
+            bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
+            auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
+        }
+    }
+
+    /// `[exposure, 1 when the working space is wide, sun lux, sky lux]`:
+    /// the frame block's photometry.
+    pub fn photometry(&self) -> [f32; 4] {
+        [
+            crate::lighting::exposure(self.ev100),
+            if self.working.is_wide() { 1.0 } else { 0.0 },
+            self.sun_lux,
+            crate::lighting::SKY_ILLUMINANCE,
+        ]
+    }
+}
