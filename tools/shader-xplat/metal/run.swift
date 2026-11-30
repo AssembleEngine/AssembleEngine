@@ -36,6 +36,70 @@ if args.first == "info" { exit(0) }
 
 let queue = device.makeCommandQueue()!
 
+// `run diag`: sampling with a directly bound texture and sampler (no
+// argument buffer), per format and filter, to tell the device's behaviour
+// from the probe's.
+if args.first == "diag" {
+    let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void diag(texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]],
+                     device float* out [[buffer(0)]], uint i [[thread_index_in_threadgroup]]) {
+        if (i == 0) {
+            out[0] = t.sample(s, float2(0.5), level(0.0)).x;
+            out[1] = t.read(uint2(0)).x;
+            out[2] = t.sample(s, float2(0.5)).x;
+        }
+    }
+    """
+    let library = try! device.makeLibrary(source: source, options: nil)
+    let pipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: "diag")!)
+    let formats: [(String, MTLPixelFormat, [UInt8])] = [
+        ("rgba16Float", .rgba16Float, [Float16(10), 0, 0, 1].withUnsafeBytes { Array($0) }),
+        ("rgba32Float", .rgba32Float, [Float(10), 0, 0, 1].withUnsafeBytes { Array($0) }),
+        ("r32Float", .r32Float, [Float(10)].withUnsafeBytes { Array($0) }),
+        ("rgba8Unorm", .rgba8Unorm, [255, 0, 0, 255]),
+    ]
+    for (name, format, texel) in formats {
+        for (filterName, filter) in [("nearest", MTLSamplerMinMagFilter.nearest), ("linear", .linear)] {
+            for storage in [MTLStorageMode.private, .shared] {
+                let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: 2, height: 2, mipmapped: false)
+                d.usage = .shaderRead
+                d.storageMode = storage
+                let t = device.makeTexture(descriptor: d)!
+                let staging = device.makeBuffer(length: 256, options: .storageModeShared)!
+                for p in 0..<4 {
+                    texel.withUnsafeBytes { staging.contents().advanced(by: p * texel.count).copyMemory(from: $0.baseAddress!, byteCount: texel.count) }
+                }
+                let sd = MTLSamplerDescriptor()
+                sd.minFilter = filter
+                sd.magFilter = filter
+                let s = device.makeSamplerState(descriptor: sd)!
+                let out = device.makeBuffer(length: 16, options: .storageModeShared)!
+                let cmd = queue.makeCommandBuffer()!
+                let blit = cmd.makeBlitCommandEncoder()!
+                blit.copy(from: staging, sourceOffset: 0, sourceBytesPerRow: 2 * texel.count,
+                          sourceBytesPerImage: 4 * texel.count, sourceSize: MTLSize(width: 2, height: 2, depth: 1),
+                          to: t, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+                blit.endEncoding()
+                let enc = cmd.makeComputeCommandEncoder()!
+                enc.setComputePipelineState(pipeline)
+                enc.setTexture(t, index: 0)
+                enc.setSamplerState(s, index: 0)
+                enc.setBuffer(out, offset: 0, index: 0)
+                enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+                enc.endEncoding()
+                cmd.commit()
+                cmd.waitUntilCompleted()
+                let v = out.contents().bindMemory(to: Float.self, capacity: 4)
+                print("diag \(name) \(filterName) \(storage == .private ? "private" : "shared"): sample(level 0) \(v[0]), read \(v[1]), sample \(v[2])\(cmd.error.map { " error \($0)" } ?? "")")
+            }
+        }
+    }
+    exit(0)
+}
+
 func shared(_ length: Int) -> MTLBuffer {
     let b = device.makeBuffer(length: max(length, 16), options: .storageModeShared)!
     memset(b.contents(), 0, b.length)

@@ -110,6 +110,10 @@ jobs:
       - name: Device
         run: '"$RUNNER_TEMP/run" info'
 
+      - name: Sampling without argument buffers (diagnostic)
+        if: always()
+        run: '"$RUNNER_TEMP/run" diag'
+
       - name: Compile every MSL file with Apple's compiler
         if: always()
         run: |
