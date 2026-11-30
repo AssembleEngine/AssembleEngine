@@ -383,16 +383,37 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
   `--rcsm-overlap dominant`, `--decal-debug height|cone`, `--scars generated`: within 1 level
   outside the HUD (the height view bit for bit); zero validation messages.
 
-Next: the client's switch to `SceneApp` for good (the HUD, the window, `--battle`, bench
-scenes), the deletions, tests and goldens.
+The client on the module (`e82e021`, `d0e29d7`, `799fdca`):
+
+- Captures (`--scene` for now): the HUD composited by the tail, the sim's craters applied,
+  `--capture-seconds`, `--record-threads`, `--render-module`. Whole frames, HUD included, match
+  master's path: land, units, the full water tier and a live second bit for bit; explosions and
+  coloured shadows within 1 level.
+- The window runs `SceneApp` (Skirmish's module, or `--render-module`, hot-reloaded): the
+  scene's inputs as captures build them (`scene_inputs`), the sim's and ground's threads, the
+  HUD. `SceneApp` follows the swapchain's colour space and the window's HDR settings
+  (`with_hdr`; new levels redeclare), sets the HDR metadata, and on a format change re-creates
+  only its tail (keeping the module's state and the inputs' handles). `GameInputs` freezes its
+  clocks while paused, and takes the decals' relief and debug view from the view (a change
+  redeclares). Checked: `--map land --units 40`, `--exercise` (six resizes) with live
+  explosions, `--hdr off` with the full water tier, HDR toggled four times
+  (`AE_HDR_TOGGLE_SECONDS=1`): zero validation messages. `--battle` uses this path; not run
+  (heavy: consent first).
+- `ae-client --bench` scenes run through the module; their explosions are the module's
+  settings (`particles.per_frame`, `particles.per_frame_spread`, seeded as the bench's;
+  `particles.explode`, `particles.spread` for the scars). Not run (benchmarks wait for consent).
+
+Next: the tests and goldens on the module, `ae-tool render-graph`, moving the surviving types out
+of the files to delete, then the deletions.
 
 ### Missing data (so far)
 
 | What | Master's source | What the module does meanwhile |
 | --- | --- | --- |
 | Explosions (unit deaths, shells), weapon fire | client `sim.rs` effects → `ParticleFeed` | bursts from `particles.explode=N` only |
-| The X key's explosion under the cursor | client input → `ParticleFeed` | none |
+| The X key's explosion under the cursor | client input → `ParticleFeed` | none (the key prints so) |
 | Water hits (a shell over water: a column, spray, impact rings) | `Effects::hit_water`, by CPU heights | `particles.explode` sets off land explosions everywhere (no CPU heights to tell water) |
 | Wakes and impacts (the wave sources) | client `WaterFeed` | the waves are the swell alone |
 | Scorch marks (unit deaths, shells) | client `Effects` → `DecalFeed` | scars under `particles.explode`'s explosions only |
-| Terrain, units and lights counts readbacks | `HostRead` passes | none |
+| Terrain, units and lights counts readbacks (the window title's leaves and drawn, the bench's `leaves`, `drawn`, `units_visible`, `units_cascade*`, `water_triangles`, `lights`, `anim_*` uploads) | `HostRead` passes, `TerrainApp` stats | not shown or reported |
+| `--exercise`'s explosions every second | client → `ParticleFeed` | none (the resizes still run) |
