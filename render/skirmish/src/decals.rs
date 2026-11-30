@@ -363,6 +363,36 @@ impl DecalSet {
     }
 }
 
+/// Decals from the settings, placed on the first frame (tests):
+/// `decals.place=x,z,half x,half z,angle,layer,opacity,fade in,life,fade
+/// out,glow,glow life,blend (0 replace, 1 modulate),relief (0
+/// proportional, 1 world),its value;...`.
+fn parse_decals(text: &str) -> Vec<Decal> {
+    text.split(';')
+        .filter_map(|d| {
+            let v: Vec<f32> = d.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 15).then(|| Decal {
+                pos: [v[0], v[1]],
+                half: [v[2], v[3]],
+                angle: v[4],
+                layer: v[5] as u32,
+                opacity: v[6],
+                fade_in: v[7],
+                life: v[8],
+                fade_out: v[9],
+                glow: v[10],
+                glow_life: v[11],
+                blend: if v[12] != 0.0 { Blend::Modulate } else { Blend::Replace },
+                relief: if v[13] != 0.0 {
+                    Relief::World(v[14])
+                } else {
+                    Relief::Proportional(v[14])
+                },
+            })
+        })
+        .collect()
+}
+
 /// The relief modes, in the order of the terrain's decal pipelines.
 pub const RELIEF_MODES: usize = 3;
 pub const RELIEF_OFF: u32 = 0;
@@ -480,7 +510,7 @@ impl Decals {
             list,
             debug: env.setting_or("decals.debug", 0),
             scars,
-            pending: Vec::new(),
+            pending: parse_decals(env.setting("decals.place").unwrap_or_default()),
             written: None,
             rewrites: 0,
             frames: env.frames,

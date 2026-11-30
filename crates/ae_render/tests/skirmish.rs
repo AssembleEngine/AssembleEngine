@@ -100,6 +100,120 @@ impl ParticleBlend {
     }
 }
 
+/// One decal to place (master's `Decal`; the module's `decals.place`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decal {
+    pub pos: [f32; 2],
+    pub half: [f32; 2],
+    pub angle: f32,
+    pub layer: u32,
+    pub opacity: f32,
+    pub fade_in: f32,
+    pub life: f32,
+    pub fade_out: f32,
+    pub glow: f32,
+    pub glow_life: f32,
+    pub blend: ae_render::decals::Blend,
+    pub relief: Relief,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Relief {
+    Proportional(f32),
+    World(f32),
+}
+
+/// Default full height range as a fraction of the decal's width; the
+/// scars' (the module's).
+const DEFAULT_HEIGHT_RATIO: f32 = 24.0 / 512.0;
+const SCAR_HEIGHT_RATIO: f32 = 4.0 * DEFAULT_HEIGHT_RATIO;
+
+impl Decal {
+    /// A decal that stays, at full opacity at once.
+    pub fn permanent(pos: [f32; 2], half: [f32; 2], angle: f32, layer: u32) -> Self {
+        Self {
+            pos,
+            half,
+            angle,
+            layer,
+            opacity: 1.0,
+            fade_in: 0.0,
+            life: 0.0,
+            fade_out: 0.0,
+            glow: 0.0,
+            glow_life: 0.0,
+            blend: ae_render::decals::Blend::Replace,
+            relief: Relief::Proportional(DEFAULT_HEIGHT_RATIO),
+        }
+    }
+
+    fn words(&self) -> String {
+        let (kind, value) = match self.relief {
+            Relief::Proportional(v) => (0.0, v),
+            Relief::World(v) => (1.0, v),
+        };
+        let blend = if self.blend == ae_render::decals::Blend::Modulate {
+            1.0
+        } else {
+            0.0
+        };
+        [
+            self.pos[0],
+            self.pos[1],
+            self.half[0],
+            self.half[1],
+            self.angle,
+            self.layer as f32,
+            self.opacity,
+            self.fade_in,
+            self.life,
+            self.fade_out,
+            self.glow,
+            self.glow_life,
+            blend,
+            kind,
+            value,
+        ]
+        .map(|v| v.to_string())
+        .join(",")
+    }
+}
+
+/// Where a test queues its decals (master's `DecalFeed`).
+#[derive(Default)]
+pub struct DecalFeed(Mutex<Vec<Decal>>);
+
+impl DecalFeed {
+    pub fn place(&self, decal: Decal) {
+        self.0.lock().unwrap().push(decal);
+    }
+    pub fn place_all(&self, decals: &[Decal]) {
+        self.0.lock().unwrap().extend_from_slice(decals);
+    }
+}
+
+/// Master's `DecalsSetup`: the queued decals, the capacity, the atlas
+/// (`None`: the generated one), the debug view and the relief.
+pub struct DecalsSetup {
+    pub feed: Arc<DecalFeed>,
+    pub capacity: u32,
+    pub atlas: Option<Arc<ae_render::decals::DecalAtlas>>,
+    pub debug: ae_render::decals::DecalDebug,
+    pub relief: ae_render::decals::DecalReliefSettings,
+}
+
+impl DecalsSetup {
+    pub fn new(feed: Arc<DecalFeed>, capacity: u32) -> Self {
+        Self {
+            feed,
+            capacity,
+            atlas: None,
+            debug: Default::default(),
+            relief: Default::default(),
+        }
+    }
+}
+
 fn gpu() -> Arc<GpuDevice> {
     let instance = Arc::new(GpuInstance::new(&[], Some(true)).expect("Vulkan instance"));
     assert!(instance.validation, "these tests need VK_LAYER_KHRONOS_validation");
@@ -134,6 +248,7 @@ pub struct App {
     spec: OutputSpec,
     ui: Option<ae_ui::Feed>,
     particles: bool,
+    decals: Option<DecalsSetup>,
     /// More `key=value` lines for the module.
     pub settings: String,
     app: Option<SceneApp>,
@@ -162,6 +277,7 @@ impl App {
             },
             ui: None,
             particles: false,
+            decals: None,
             settings: String::new(),
             app: None,
         }
@@ -309,6 +425,18 @@ impl App {
         self
     }
 
+    /// Decals: the setup's atlas and its queued decals (placed on the
+    /// first frame), its debug view and relief in the view.
+    pub fn with_decals(mut self, setup: DecalsSetup) -> Self {
+        {
+            let mut view = self.view.lock().unwrap();
+            view.decal_relief = setup.relief;
+            view.decal_debug = setup.debug;
+        }
+        self.decals = Some(setup);
+        self
+    }
+
     pub fn with_particles(mut self) -> Self {
         self.particles = true;
         self
@@ -362,6 +490,27 @@ impl App {
             inputs = inputs.with_particles();
         }
         inputs.options = self.tone.settings() + &self.settings;
+        if let Some(setup) = self.decals.take() {
+            let placed: Vec<String> = setup.feed.0.lock().unwrap().iter().map(Decal::words).collect();
+            let r = setup.relief;
+            inputs.options += &format!(
+                "decals.place={}\ndecals.strength={}\ndecals.steps={}\ndecals.refine={}\n\
+                 decals.min_pixels={}\ndecals.full_pixels={}\ndecals.min_dot={}\ndecals.adaptive={}\n",
+                placed.join(";"),
+                r.strength,
+                r.max_cone_steps,
+                r.max_refine_steps,
+                r.min_parallax_pixels,
+                r.full_parallax_pixels,
+                r.min_view_normal_dot,
+                u8::from(r.adaptive_quality)
+            );
+            inputs = inputs.with_decals(ae_render::scene::decals::Decals::new(
+                setup.atlas,
+                Vec::new(),
+                setup.capacity,
+            ));
+        }
         let mut app = SceneApp::new(
             module(),
             Tail::new(Output::Readback, self.spec),
@@ -7122,4 +7271,1729 @@ fn encode_values(
     out.destroy(gpu);
     readback.destroy(gpu);
     frames
+}
+
+/// Decals on a step heightmap (2 m cells, steps along x): a plateau 30 m
+/// high ending in a 20 m cliff facing +x down to ground at 10 m, and a 6 m
+/// step up to 36 m at its far side. A test atlas of eight stripes across
+/// the decal's x. Decals of half-size 12 m: E on the cliff's top edge
+/// (convex), F at its foot (concave), L on the low step's top edge (all
+/// three centred on corner samples), G 4.5 m back from the top edge; in a
+/// frame of its own, R like G but turned by 0.6 rad.
+/// * Along each decal's x, unfolded over the edge (s: the length along the
+///   ground from the centre), the stripes match the atlas at that s on both
+///   faces of both corners: both are painted, the face continues the flat
+///   ground's stripes in phase and unstretched (projections around the
+///   centre put G's face out of phase; unfolding per axis bends R's).
+/// * Ground past every decal's unfolded square is byte-identical to no
+///   decals.
+/// * A unit standing in F's footprint is not painted.
+/// * Decals made but none placed draw exactly as no decals.
+/// * L's ground at the foot of the 6 m step, past the unfolded footprint,
+///   is not painted (the first version's three projections printed it
+///   again there).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn decals_wrap_over_cliffs() {
+    use ae_render::decals::{DecalAtlas, colour_texel};
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, cell, scale) = (65usize, 2.0f32, 100.0f32);
+    let column = |x: usize| {
+        if x <= 12 {
+            36.0
+        } else if x <= 32 {
+            30.0
+        } else {
+            10.0
+        }
+    };
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: (0..n * n).map(|i| column(i % n) / scale).collect(),
+    };
+    // The surface at world x (linear across a step's cell).
+    let height = |x: f32| {
+        let c = (x / cell).clamp(0.0, (n - 1) as f32);
+        let (i, f) = (c.floor() as usize, c.fract());
+        column(i) + (column((i + 1).min(n - 1)) - column(i)) * f
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 480,
+        height: 360,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(56.0, 64.0),
+        ground: 30.0,
+        distance: 95.0,
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: 0.42,
+        ..camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let pixel = |p: Vec3| -> Option<usize> {
+        let clip = view_proj * p.extend(1.0);
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        (clip.w > 0.0 && u >= 2.0 && v >= 2.0 && u < extent.width as f32 - 2.0 && v < extent.height as f32 - 2.0)
+            .then(|| (v as usize * extent.width as usize + u as usize) * 4)
+    };
+
+    // Eight stripes across the atlas's x, black and white, opaque.
+    const STRIPES: f32 = 8.0;
+    let size = 64u32;
+    let stripes = (0..size * size)
+        .map(|i| {
+            colour_texel(if ((i % size) as f32 / size as f32 * STRIPES) as u32 % 2 == 1 {
+                [0.9, 0.9, 0.9, 1.0]
+            } else {
+                [0.02, 0.02, 0.02, 1.0]
+            })
+        })
+        .collect();
+    let atlas = Arc::new(DecalAtlas {
+        size,
+        colour: vec![stripes],
+        surface: Vec::new(),
+        height_layers: Vec::new(),
+        materials: Vec::new(),
+    });
+    let half = 12.0f32;
+    let decal = |x: f32, z: f32| Decal::permanent([x, z], [half, half], 0.0, 0);
+    // Centres on corner samples: E (32, 16), F (33, 48), L (12, 32); G
+    // 4.5 m back from the cliff's top edge (a stripe and a half: projections
+    // around the centre would put the face's stripes in opposite phase).
+    let centres = [(64.0f32, 32.0f32), (66.0, 96.0), (24.0, 64.0), (59.5, 66.0)];
+    let centre_y = [30.0f32, 10.0, 36.0, 30.0];
+    let unit = (74.0f32, 104.0f32);
+    const ROTATION: f32 = 0.6;
+    let rotated = (59.5f32, 32.0f32);
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Decals {
+        None,
+        Empty,
+        On,
+        /// Placed at the first frame (time 0) to live 0.05 s: gone by the
+        /// last (7 / 60 s).
+        Expired,
+        /// Halfway through a 1 s fade-out at the last frame.
+        Fading,
+        /// Only R: turned by 0.6 rad, 4.5 m back from the cliff's top edge.
+        Rotated,
+    }
+    let render = |decals: Decals| -> Vec<u8> {
+        let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+        for (k, word) in [unit.0, unit.1, unit.0, unit.1]
+            .map(f32::to_bits)
+            .into_iter()
+            .chain([0.0, 0.0, 0.0, 1.0].map(f32::to_bits))
+            .chain([0.0, 0.0, 0.0, 1.0].map(f32::to_bits))
+            .chain([4.0f32.to_bits(), 0])
+            .enumerate()
+        {
+            columns[k].push(word);
+        }
+        let feed = Arc::new(UnitFeed::default());
+        feed.publish(Arc::new(InstanceStream {
+            tick: 1,
+            published: std::time::Instant::now(),
+            tick_seconds: 0.0,
+            sim_seconds: 0.0,
+            columns: at_rest(columns),
+            anim: AnimWrites::default(),
+        }));
+        let classes = vec![UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.45, 0.45, 0.45],
+            floats: false,
+        }];
+        let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            feed,
+            capacity: 16,
+            classes,
+            min_pixels: 6.0,
+            models: Vec::new(),
+            rigs: Vec::new(),
+        });
+        if decals != Decals::None {
+            let feed = Arc::new(DecalFeed::default());
+            let life = match decals {
+                Decals::Expired => Some((0.05, 0.0)),
+                Decals::Fading => Some((7.0 / 60.0 + 0.5, 1.0)),
+                _ => None,
+            };
+            if decals == Decals::Rotated {
+                feed.place_all(&[Decal::permanent([rotated.0, rotated.1], [half, half], ROTATION, 0)]);
+            } else if decals != Decals::Empty {
+                feed.place_all(&centres.map(|(x, z)| match life {
+                    Some((life, fade_out)) => Decal {
+                        life,
+                        fade_out,
+                        ..decal(x, z)
+                    },
+                    None => decal(x, z),
+                }));
+            }
+            app = app.with_decals(DecalsSetup {
+                atlas: Some(atlas.clone()),
+                ..DecalsSetup::new(feed, 64)
+            });
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("decals-{}.ppm", decals as u8)),
+                ppm,
+            )
+            .unwrap();
+        }
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let none = render(Decals::None);
+    let empty = render(Decals::Empty);
+    let on = render(Decals::On);
+    let expired = render(Decals::Expired);
+    let fading = render(Decals::Fading);
+    let turned = render(Decals::Rotated);
+    let rgb = |p: &[u8], i: usize| [p[i], p[i + 1], p[i + 2]];
+    let luma = |p: &[u8], i: usize| p[i] as f32 * 0.3 + p[i + 1] as f32 * 0.59 + p[i + 2] as f32 * 0.11;
+    assert_eq!(
+        none.iter().zip(&empty).filter(|(a, b)| a != b).count(),
+        0,
+        "decals made but none placed draw as none"
+    );
+    assert_eq!(
+        none.iter().zip(&expired).filter(|(a, b)| a != b).count(),
+        0,
+        "decals past their life draw as none"
+    );
+
+    // A point's distance from decal k's centre, as the shader fades it:
+    // the square in unfolded metres (the length along the ground from the
+    // centre line along x; the ground varies only along x), 1 at the edge.
+    let extent3 = |p: Vec3, k: usize| {
+        let (cx, cz) = centres[k];
+        let steps = ((p.x - cx).abs() / 0.01).ceil().max(1.0) as usize;
+        let dx = (p.x - cx) / steps as f32;
+        let arc: f32 = (0..steps)
+            .map(|i| dx.hypot(height(cx + dx * (i + 1) as f32) - height(cx + dx * i as f32)))
+            .sum();
+        arc.max((p.z - cz).abs()) / half
+    };
+    // The old extent (square in plan, rounded in the vertical), which let L
+    // print again at the foot of its step.
+    let rounded = |p: Vec3, k: usize| {
+        let (cx, cz) = centres[k];
+        let d = p - Vec3::new(cx, centre_y[k], cz);
+        (d.x.abs().max(d.z.abs())).hypot(d.y) / half
+    };
+    // The stripe the atlas has at unfolded coordinate s (1 light).
+    let expected = |s: f32| ((s / half * 0.5 + 0.5) * STRIPES).floor() as i32 % 2 == 1;
+    let near_boundary = |s: f32| {
+        let k = (s / half * 0.5 + 0.5) * STRIPES;
+        (k - k.round()).abs() * 2.0 * half / STRIPES < 0.5
+    };
+    // Segments: name, points (world, s). Rows at three z across each decal.
+    type Segment = (&'static str, Vec<(Vec3, f32)>);
+    let mut segments: Vec<Segment> = Vec::new();
+    for ((cx, cz), top) in [(centres[0], true), (centres[1], false)] {
+        let (mut flat, mut face) = (Vec::new(), Vec::new());
+        for dz in [-6.0f32, -2.0, 1.0] {
+            let z = cz + dz;
+            for k in 0..=100 {
+                let t = k as f32 / 100.0;
+                if top {
+                    // The plateau before the edge (its last cell's normal
+                    // already leans), then down the face 0.5..11 m.
+                    let x = cx - half + t * (half - 2.5);
+                    flat.push((Vec3::new(x, 30.0, z), x - cx));
+                    let drop = 0.5 + t * 10.5;
+                    face.push((Vec3::new(64.0 + 2.0 * drop / 20.0, 30.0 - drop, z), drop));
+                } else {
+                    let x = cx + 2.5 + t * (half - 2.5);
+                    flat.push((Vec3::new(x, 10.0, z), x - cx));
+                    let rise = 0.5 + t * 10.5;
+                    face.push((Vec3::new(66.0 - 2.0 * rise / 20.0, 10.0 + rise, z), -rise));
+                }
+            }
+        }
+        segments.push((if top { "E top" } else { "F ground" }, flat));
+        segments.push((if top { "E face" } else { "F face" }, face));
+    }
+    // G: the plateau up to the edge 4.5 m out, then 0.5..7 m down the
+    // face, continuing from 4.5 m.
+    let (mut flat, mut face) = (Vec::new(), Vec::new());
+    let (gx, gz) = centres[3];
+    for dz in [-6.0f32, -2.0, 1.0] {
+        for k in 0..=100 {
+            let t = k as f32 / 100.0;
+            let x = gx - half + t * (half + 4.5 - 2.5);
+            flat.push((Vec3::new(x, 30.0, gz + dz), x - gx));
+            let drop = 0.5 + t * 6.5;
+            let fx = 64.0 + 2.0 * drop / 20.0;
+            face.push((Vec3::new(fx, 30.0 - drop, gz + dz), 4.5 + (fx - 64.0).hypot(drop)));
+        }
+    }
+    segments.push(("G top", flat));
+    segments.push(("G face", face));
+    for (name, points) in &segments {
+        let samples: Vec<(f32, bool)> = points
+            .iter()
+            .filter(|(p, s)| {
+                !near_boundary(*s)
+                    && (p.x - unit.0).hypot(p.z - unit.1) > 6.0
+                    && (0..centres.len()).any(|k| extent3(*p, k) < 0.85)
+            })
+            .filter_map(|&(p, s)| pixel(p).map(|i| (luma(&on, i), expected(s))))
+            .collect();
+        let (lo, hi) = samples
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &(l, _)| (lo.min(l), hi.max(l)));
+        let mid = (lo + hi) * 0.5;
+        let matching = samples.iter().filter(|&&(l, e)| (l > mid) == e).count();
+        // Both stripes show, far apart.
+        let lights = samples.iter().filter(|&&(_, e)| e).count();
+        println!(
+            "{name}: {matching} of {} samples match the unfolded stripes (luma {lo:.0}..{hi:.0}, {lights} light)",
+            samples.len()
+        );
+        assert!(
+            samples.len() > 120 && lights > 30 && lights < samples.len() - 30,
+            "{name}: {} samples, {lights} light",
+            samples.len()
+        );
+        assert!(hi > 2.0 * lo.max(1.0), "{name}: no stripes (luma {lo:.0}..{hi:.0})");
+        assert!(
+            matching * 100 >= samples.len() * 95,
+            "{name}: {matching} of {} match",
+            samples.len()
+        );
+    }
+
+    // R, turned across the cliff: the ground unfolded in world (x by its
+    // length along the ground from R's centre, the cliff running along z),
+    // then turned into R's frame; the stripes run across its u.
+    {
+        let (sn, cs) = ROTATION.sin_cos();
+        let (rx, rz) = rotated;
+        let arc = |x: f32| {
+            let steps = ((x - rx).abs() / 0.01).ceil().max(1.0) as usize;
+            let dx = (x - rx) / steps as f32;
+            (0..steps)
+                .map(|i| dx.hypot(height(rx + dx * (i + 1) as f32) - height(rx + dx * i as f32)))
+                .sum::<f32>()
+                .copysign(x - rx)
+        };
+        for (name, on_face) in [("R top", false), ("R face", true)] {
+            let mut samples = Vec::new();
+            for k in 0..=40 {
+                for j in 0..=40 {
+                    let dz = -half + j as f32 * half / 20.0;
+                    let p = if on_face {
+                        let drop = 0.5 + k as f32 * 9.0 / 40.0;
+                        Vec3::new(64.0 + 2.0 * drop / 20.0, 30.0 - drop, rz + dz)
+                    } else {
+                        Vec3::new(rx - half + k as f32 * (half + 4.5 - 2.5) / 40.0, 30.0, rz + dz)
+                    };
+                    let w = arc(p.x);
+                    let (u, v) = (cs * w + sn * dz, -sn * w + cs * dz);
+                    if u.abs().max(v.abs()) > 0.85 * half || near_boundary(u) {
+                        continue;
+                    }
+                    if let Some(i) = pixel(p) {
+                        samples.push((luma(&turned, i), expected(u)));
+                    }
+                }
+            }
+            let (lo, hi) = samples
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), &(l, _)| (lo.min(l), hi.max(l)));
+            let mid = (lo + hi) * 0.5;
+            let matching = samples.iter().filter(|&&(l, e)| (l > mid) == e).count();
+            let lights = samples.iter().filter(|&&(_, e)| e).count();
+            println!(
+                "{name}: {matching} of {} samples match the unfolded stripes (luma {lo:.0}..{hi:.0}, {lights} light)",
+                samples.len()
+            );
+            assert!(
+                samples.len() > 120 && lights > 30 && lights < samples.len() - 30,
+                "{name}: {} samples, {lights} light",
+                samples.len()
+            );
+            assert!(
+                matching * 100 >= samples.len() * 95,
+                "{name}: {matching} of {} match",
+                samples.len()
+            );
+        }
+    }
+
+    // Halfway through the fade-out: every painted sample of the segments
+    // between none and full (the median at a quarter to three quarters of
+    // the way, in sRGB bytes).
+    let mut between: Vec<f32> = segments
+        .iter()
+        .flat_map(|(_, points)| points.iter())
+        .filter_map(|&(p, _)| pixel(p))
+        .filter(|&i| (luma(&on, i) - luma(&none, i)).abs() > 20.0)
+        .map(|i| (luma(&fading, i) - luma(&none, i)) / (luma(&on, i) - luma(&none, i)))
+        .collect();
+    between.sort_by(f32::total_cmp);
+    let median = between[between.len() / 2];
+    println!(
+        "fading: {} samples, {:.2}..{:.2} of the way, median {median:.2}",
+        between.len(),
+        between[0],
+        between[between.len() - 1]
+    );
+    assert!(
+        between.len() > 300 && (0.25..0.75).contains(&median),
+        "{} samples, median {median}",
+        between.len()
+    );
+    let inside = between.iter().filter(|&&f| f > 0.05 && f < 0.95).count();
+    assert!(
+        inside * 10 >= between.len() * 9,
+        "{inside} of {} samples between none and full",
+        between.len()
+    );
+
+    // The ground on a 0.5 m grid: outside every decal's 3D extent (with a
+    // margin of a few pixels) it is unchanged.
+    let near_unit = |p: Vec3| (p.x - unit.0).hypot(p.z - unit.1) < 6.0;
+    let (mut outside, mut changed, mut copy, mut copy_changed) = (0, 0, 0, 0);
+    for iz in 0..256 {
+        for ix in 0..256 {
+            let (x, z) = (ix as f32 * 0.5, iz as f32 * 0.5);
+            let p = Vec3::new(x, height(x), z);
+            if near_unit(p) {
+                continue;
+            }
+            let Some(i) = pixel(p) else { continue };
+            let r = (0..centres.len()).map(|k| extent3(p, k)).fold(f32::MAX, f32::min);
+            if r > 1.06 {
+                outside += 1;
+                // More than one code: a decal's light, not float noise from
+                // the decal path landing on a rounding step (one point, one
+                // channel, 102 -> 101, measured with no tone curve).
+                changed += (0..3).any(|c| none[i + c].abs_diff(on[i + c]) > 1) as usize;
+            }
+            // L's copy: the foot of the 6 m step (x past 28, its leaning
+            // cell), within its 3D extent, past its unfolded footprint
+            // (6 m down the face, then along the ground).
+            let lz = centres[2].1;
+            if x > 28.0
+                && p.y == 30.0
+                && rounded(p, 2) < 0.94
+                && (x - 26.0) + 6.0 > half + 0.5
+                && (z - lz).abs() < half - 1.0
+            {
+                copy += 1;
+                copy_changed += (rgb(&none, i) != rgb(&on, i)) as usize;
+            }
+        }
+    }
+    println!(
+        "{changed} of {outside} points outside the decals changed; L's copy past its unfolded footprint: {copy_changed} of {copy} points"
+    );
+    assert!(outside > 30_000, "{outside} points outside");
+    assert_eq!(changed, 0, "ground outside the decals changes by more than a code");
+    assert!(copy > 50, "{copy} points past L's unfolded footprint");
+    assert_eq!(copy_changed, 0, "L prints again at the foot of its step");
+
+    // The unit in F's footprint: its top unchanged, the ground beside it
+    // painted.
+    let top = pixel(Vec3::new(unit.0, 10.0 + 3.0, unit.1)).expect("unit in view");
+    assert_eq!(rgb(&none, top), rgb(&on, top), "the unit is painted");
+    let beside: Vec<usize> = (0..40)
+        .filter_map(|k| pixel(Vec3::new(unit.0 - 6.0 + k as f32 * 0.1, 10.0, unit.1 - 6.0)))
+        .collect();
+    assert!(
+        beside.iter().any(|&i| rgb(&none, i) != rgb(&on, i)),
+        "the ground by the unit is not painted"
+    );
+    assert_clean(&gpu);
+}
+
+/// Decal shading (Recoil's scars) on a plateau 30 m high over ground at
+/// 10 m (2 m cells): its west cliff faces -x, toward the sun
+/// (-0.5, 0.55, 0.35), its east edge drops into the hill's shadow.
+/// * Relit by its normal map: a decal whose normals all lean toward its +x
+///   (u), centred on the west cliff's top edge, against the same decal with
+///   flat normals. At angle 0 the plateau leans away from the sun (darker)
+///   and the face, unfolded downward, leans up toward it (brighter);
+///   turned by pi both reverse. A sign error in the tangent frame on
+///   either fails one of the four. A decal leaning toward +v turned by
+///   pi / 2 lights as the one leaning +x turned by pi (the green channel's
+///   sign).
+/// * Modulate: a mid-grey (sRGB 0.5) decal leaves the ground as it is; a
+///   quarter grey (sRGB 0.25) halves it (in sRGB bytes), Recoil's
+///   `2 * decal * ground`.
+/// * Glow: a glowing decal in the hill's shadow brightens its centre and
+///   reddens it, also while the decal fades in; once its glow life is
+///   over the frame equals the same decal without glow.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn decals_relit_modulated_and_glowing() {
+    use ae_render::decals::{Blend, DecalAtlas, colour_texel, surface_texel};
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{Headless, TargetInfo};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, scale) = (65usize, 100.0f32);
+    let column = |x: usize| if (21..=40).contains(&x) { 30.0 } else { 10.0 };
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: (0..n * n).map(|i| column(i % n) / scale).collect(),
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 2.0, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 480,
+        height: 360,
+    };
+    let base = App::new(source.clone()).view().lock().unwrap().camera;
+    // From the west for the cliff, from the east for the shadowed ground.
+    let west = Camera {
+        target: Vec2::new(44.0, 64.0),
+        ground: 25.0,
+        distance: 70.0,
+        yaw: -std::f32::consts::FRAC_PI_2,
+        pitch: 0.42,
+        ..base
+    };
+    let east = Camera {
+        target: Vec2::new(88.0, 64.0),
+        ground: 10.0,
+        distance: 60.0,
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: 0.7,
+        ..base
+    };
+    let pixel = |camera: &Camera, p: Vec3| -> Option<usize> {
+        let view_proj = lod_view(&source, camera, extent.width, extent.height).view_proj;
+        let clip = view_proj * p.extend(1.0);
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        (clip.w > 0.0 && u >= 2.0 && v >= 2.0 && u < extent.width as f32 - 2.0 && v < extent.height as f32 - 2.0)
+            .then(|| (v as usize * extent.width as usize + u as usize) * 4)
+    };
+
+    // Layers: 0 grey leaning toward +u; 1 grey, flat, glow mask 0.6 (Recoil's
+    // scars peak at 0.67 and 0.95); 2 sRGB
+    // 0.5; 3 sRGB 0.25 (both flat); 4 grey leaning toward +v.
+    let size = 32u32;
+    let texels = (size * size) as usize;
+    let linear = |s: f32| ((s + 0.055) / 1.055).powf(2.4);
+    let grey = |c: f32| vec![colour_texel([c, c, c, 1.0]); texels];
+    let lean = 0.5f32.atan();
+    let colour = vec![grey(0.3), grey(0.3), grey(linear(0.5)), grey(linear(0.25)), grey(0.3)];
+    let surface = |n: [f32; 3], glow: f32| vec![surface_texel(n, 1.0, glow); texels];
+    let flat = surface([0.0, 0.0, 1.0], 0.0);
+    let surface = vec![
+        surface([lean.sin(), 0.0, lean.cos()], 0.0),
+        surface([0.0, 0.0, 1.0], 0.6),
+        flat.clone(),
+        flat,
+        surface([0.0, lean.sin(), lean.cos()], 0.0),
+    ];
+    let atlas = Arc::new(DecalAtlas {
+        size,
+        colour,
+        surface,
+        height_layers: Vec::new(),
+        materials: Vec::new(),
+    });
+    let half = 12.0f32;
+    let edge = (42.0f32, 64.0f32);
+    let at_edge = |layer: u32, angle: f32| Decal::permanent([edge.0, edge.1], [half, half], angle, layer);
+    let glow_at = (88.0f32, 64.0f32);
+    let glowing = |glow: f32, glow_life: f32| Decal {
+        glow,
+        glow_life,
+        ..Decal::permanent([glow_at.0, glow_at.1], [6.0, 6.0], 0.0, 1)
+    };
+
+    let render = |decals: &[Decal], camera: Camera| -> Vec<u8> {
+        let mut app = App::new(source.clone()).with_shadows();
+        let feed = Arc::new(DecalFeed::default());
+        feed.place_all(decals);
+        app = app.with_decals(DecalsSetup {
+            atlas: Some(atlas.clone()),
+            ..DecalsSetup::new(feed, 16)
+        });
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            let name = decals.first().map_or("none".to_string(), |d| {
+                format!("{}-{}-{:.1}-{}", d.layer, d.angle, d.glow, d.glow_life)
+            });
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("decal-shading-{name}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let luma = |p: &[u8], i: usize| p[i] as f32 * 0.3 + p[i + 1] as f32 * 0.59 + p[i + 2] as f32 * 0.11;
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+
+    // The plateau 2.5..9 m in from the edge, and the face 1..10 m down.
+    let (mut top, mut face) = (Vec::new(), Vec::new());
+    for dz in [-6.0f32, -2.0, 3.0] {
+        for k in 0..=40 {
+            let t = k as f32 / 40.0;
+            top.push(Vec3::new(edge.0 + 2.5 + t * 6.5, 30.0, edge.1 + dz));
+            let drop = 1.0 + t * 9.0;
+            face.push(Vec3::new(40.0 + 2.0 * (1.0 - drop / 20.0), 30.0 - drop, edge.1 + dz));
+        }
+    }
+    let lumas = |frame: &[u8], points: &[Vec3]| -> Vec<f32> {
+        points
+            .iter()
+            .filter_map(|&p| pixel(&west, p))
+            .map(|i| luma(frame, i))
+            .collect()
+    };
+    let flat = render(&[at_edge(1, 0.0)], west);
+    let lean0 = render(&[at_edge(0, 0.0)], west);
+    let lean_pi = render(&[at_edge(0, std::f32::consts::PI)], west);
+    // Leaning toward +v, turned by pi / 2: its +v is the world's -x, as
+    // the decal leaning +x turned by pi (the green channel's sign).
+    let lean_v = render(&[at_edge(4, std::f32::consts::FRAC_PI_2)], west);
+    let none = render(&[], west);
+    for (name, points, sign) in [("plateau", &top, -1.0f32), ("face", &face, 1.0)] {
+        let (f, a, b, v) = (
+            median(lumas(&flat, points)),
+            median(lumas(&lean0, points)),
+            median(lumas(&lean_pi, points)),
+            median(lumas(&lean_v, points)),
+        );
+        println!(
+            "relit {name}: flat {f:.0}, leaning +x {a:.0}, turned by pi {b:.0}, leaning +v turned by pi/2 {v:.0} ({} samples)",
+            lumas(&flat, points).len()
+        );
+        assert!(lumas(&flat, points).len() > 80, "{name} out of view");
+        assert!(
+            sign * (a - f) > 8.0 && sign * (f - b) > 8.0,
+            "{name}: flat {f}, angle 0 {a}, angle pi {b}"
+        );
+        assert!(
+            (v - b).abs() < 6.0,
+            "{name}: leaning +v at pi / 2 {v}, leaning +x at pi {b}"
+        );
+    }
+
+    // Modulate on the plateau and the face.
+    let points: Vec<Vec3> = top.iter().chain(&face).copied().collect();
+    let modulated = |layer| {
+        render(
+            &[Decal {
+                blend: Blend::Modulate,
+                ..at_edge(layer, 0.0)
+            }],
+            west,
+        )
+    };
+    let (mid, quarter) = (modulated(2), modulated(3));
+    let ground = lumas(&none, &points);
+    let mid_ratio = median(lumas(&mid, &points).iter().zip(&ground).map(|(m, g)| m / g).collect());
+    let quarter_ratio = median(
+        lumas(&quarter, &points)
+            .iter()
+            .zip(&ground)
+            .map(|(m, g)| m / g)
+            .collect(),
+    );
+    println!("modulate: sRGB 0.5 leaves {mid_ratio:.3} of the ground, 0.25 leaves {quarter_ratio:.3}");
+    assert!(
+        (mid_ratio - 1.0).abs() < 0.04,
+        "mid grey changes the ground: {mid_ratio}"
+    );
+    // The specular's ambient floor does not scale with the albedo (M12
+    // step 3): the quarter grey ground lands higher than the diffuse-only
+    // 0.51 the first version pinned.
+    assert!((0.42..0.68).contains(&quarter_ratio), "quarter grey: {quarter_ratio}");
+
+    // Glow in the hill's shadow.
+    let dark = render(&[glowing(0.0, 0.0)], east);
+    let lit = render(&[glowing(1.0, 100.0)], east);
+    let ended = render(&[glowing(1.0, 0.05)], east);
+    // Fading in over 0.4 s (as the client's scars), read at 0.12 s: the
+    // glow is not dimmed by it.
+    let fading_in = render(
+        &[Decal {
+            fade_in: 0.4,
+            ..glowing(1.0, 100.0)
+        }],
+        east,
+    );
+    let centre = pixel(&east, Vec3::new(glow_at.0, 10.0, glow_at.1)).expect("glow in view");
+    let sunny = pixel(&east, Vec3::new(112.0, 10.0, glow_at.1)).expect("sunlit ground in view");
+    let (d, l) = (luma(&dark, centre), luma(&lit, centre));
+    println!(
+        "glow: centre {d:.0} without, {l:.0} with (rgb {:?}); sunlit ground {:.0}",
+        &lit[centre..centre + 3],
+        luma(&dark, sunny)
+    );
+    assert!(luma(&dark, sunny) > d + 20.0, "the glowing decal is not in shadow");
+    // 25 codes, from 60: Lottes' curve compresses the glow's added light
+    // (the test measured 60+ codes under Narkowicz's ACES fit at 0.596
+    // ground; now 95 -> 129, a doubling in linear terms).
+    assert!(
+        l > d + 25.0 && lit[centre] > lit[centre + 2] + 30,
+        "no glow: {d} -> {l}, {:?}",
+        &lit[centre..centre + 3]
+    );
+    // Away from the centre the glow is held back.
+    let rim = pixel(&east, Vec3::new(glow_at.0 + 5.0, 10.0, glow_at.1)).unwrap();
+    assert!(
+        luma(&lit, rim) - luma(&dark, rim) < (l - d) * 0.25,
+        "glow not held to the centre"
+    );
+    assert_eq!(
+        dark.iter().zip(&ended).filter(|(a, b)| a != b).count(),
+        0,
+        "a glow past its life still shows"
+    );
+    let f = luma(&fading_in, centre);
+    println!("glow while fading in: centre {f:.0}");
+    assert!(f > l - 12.0, "the fade-in dims the glow: {f} against {l}");
+    assert_clean(&gpu);
+}
+
+/// A decal paints its layer's material, not just its colour (M12): a
+/// clustered light at the view's mirror lights a smooth (roughness 0.15)
+/// decal much more than a rough (0.95) one with the same albedo, and a
+/// metallic decal's F0 (its colour) beats the dielectric's 0.04 at the
+/// same roughness. The roughness is the product of a per-layer factor and
+/// a per-texel texture (0.5 x 0.3, 1.0 x 0.95, 0.15 x 1.0), so the surface
+/// channel and the factors are both exercised. Without the material
+/// reaching the BRDF, the frames would be identical (the albedo and the
+/// normals are).
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn decals_carry_their_roughness_and_metallic() {
+    use Light;
+    use ae_render::decals::{DecalAtlas, LayerMaterial, colour_texel, surface_texel};
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let n = 129;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.5; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    // Smooth and rough dielectrics, then matching metals authored through
+    // the legacy factor and through the material texture.
+    let size = 16u32;
+    let texels = (size * size) as usize;
+    let grey = |c: f32| vec![colour_texel([c, c, c, 1.0]); texels];
+    let rough = |r: f32| vec![surface_texel([0.0, 0.0, 1.0], r, 0.0); texels];
+    let atlas = Arc::new(DecalAtlas {
+        size,
+        colour: vec![grey(0.5), grey(0.5), grey(0.5), grey(0.5), grey(0.0), grey(0.0)],
+        surface: vec![
+            rough(0.15),
+            rough(0.95),
+            rough(0.15),
+            vec![[128, 255, 38, 0]; texels],
+            rough(0.15),
+            rough(0.95),
+        ],
+        height_layers: vec![3],
+        materials: vec![
+            LayerMaterial { metallic: 0.0 },
+            LayerMaterial { metallic: 0.0 },
+            LayerMaterial { metallic: 1.0 },
+            LayerMaterial::default(),
+            LayerMaterial::default(),
+            LayerMaterial::default(),
+        ],
+    });
+
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let camera = Camera {
+        target: Vec2::new(512.0, 512.0),
+        ground: 50.0,
+        distance: 150.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        fov_y: 0.8,
+    };
+    let ground = Vec3::new(512.0, 50.0, 512.0);
+    let eye = lod_view(&source, &camera, extent.width, extent.height).pos;
+    let v = (eye - ground).normalize();
+    let mirror = Vec3::new(-v.x, v.y, -v.z);
+    let light = Light::point(ground + mirror * 60.0, Vec3::ONE, 1_500_000.0, 100.0, 3.0);
+
+    let render = |layer: u32, camera: Camera, sky_only: bool| -> Vec<u8> {
+        let feed = Arc::new(DecalFeed::default());
+        feed.place_all(&[Decal::permanent([512.0, 512.0], [12.0, 12.0], 0.0, layer)]);
+        // Turn off the sun to isolate the point light and sky.
+        let mut app = App::new(source.clone())
+            .with_decals(DecalsSetup {
+                atlas: Some(atlas.clone()),
+                ..DecalsSetup::new(feed, 8)
+            })
+            .with_tone(ae_render::scene::game::ToneParams {
+                sun_illuminance: 0.0,
+                ..Default::default()
+            });
+        if !sky_only {
+            app = app.with_lights(vec![light]);
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let smooth = render(0, camera, false);
+    let rough = render(1, camera, false);
+    let metal = render(2, camera, false);
+    assert!(
+        metal == render(3, camera, false),
+        "texture metalness should match the legacy metallic factor"
+    );
+
+    let clip = lod_view(&source, &camera, extent.width, extent.height).view_proj
+        * Vec4::new(ground.x, ground.y, ground.z, 1.0);
+    let (cu, cv) = (
+        (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+        (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+    );
+    assert!(
+        cu > 10.0 && cv > 10.0 && cu < extent.width as f32 - 10.0 && cv < extent.height as f32 - 10.0,
+        "the decal projects into the view at ({cu}, {cv})"
+    );
+    let (cu, cv) = (cu as i32, cv as i32);
+    let peak = |p: &[u8]| -> f32 {
+        let mut best = 0.0f32;
+        for y in (cv - 4)..(cv + 4) {
+            for x in (cu - 4)..(cu + 4) {
+                let i = ((y * extent.width as i32 + x) * 4) as usize;
+                best = best.max(0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32);
+            }
+        }
+        best
+    };
+    println!(
+        "decal material peak: smooth dielectric {:.1}, rough dielectric {:.1}, smooth metal {:.1}",
+        peak(&smooth),
+        peak(&rough),
+        peak(&metal)
+    );
+    assert!(
+        peak(&smooth) > peak(&rough) + 20.0,
+        "a rough decal keeps the ground glossy: {:.1} vs {:.1}",
+        peak(&smooth),
+        peak(&rough)
+    );
+    assert!(
+        peak(&metal) > peak(&smooth) + 10.0,
+        "the metallic decal's F0 does not reach the BRDF: {:.1} vs {:.1}",
+        peak(&metal),
+        peak(&smooth)
+    );
+    // Black dielectrics remove the diffuse term. Without the point light
+    // the centre of the decal isolates sky specular at a grazing view.
+    let grazing = Camera { pitch: 0.12, ..camera };
+    let sample = ((extent.height / 2 * extent.width + extent.width / 2) * 4) as usize;
+    let smooth_sky = render(4, grazing, true)[sample];
+    let rough_sky = render(5, grazing, true)[sample];
+    assert!(
+        rough_sky > 0 && rough_sky + 24 < smooth_sky,
+        "sky reflection: rough {rough_sky}, smooth {smooth_sky}"
+    );
+    println!("grazing sky reflection: smooth {smooth_sky}, rough {rough_sky}");
+    assert_clean(&gpu);
+}
+
+/// The bloom (M12 step 4): a glowing decal's light spreads to the ground
+/// around it when the bloom is on, while sunlit ground far from any light
+/// source does not change (the glow holds only light sources, not lit
+/// surfaces). The bloom is compared on and off with the same scene, and
+/// the view's off switch (the `Z` hotkey) draws exactly the tone-mapped
+/// zero.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn bloom_spreads_a_glow_but_not_lit_ground() {
+    use ae_render::decals::{DecalAtlas, colour_texel, surface_texel};
+    use ae_render::scene::game::ToneParams;
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec4};
+
+    let gpu = gpu();
+    let n = 65;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.1; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground: 10.0,
+        distance: 120.0,
+        yaw: 0.0,
+        pitch: 0.7,
+        fov_y: 0.8,
+    };
+
+    // One grey layer whose normal's alpha is a full glow mask.
+    let size = 16u32;
+    let texels = (size * size) as usize;
+    let atlas = Arc::new(DecalAtlas {
+        size,
+        colour: vec![vec![colour_texel([0.3, 0.3, 0.3, 1.0]); texels]],
+        surface: vec![vec![surface_texel([0.0, 0.0, 1.0], 1.0, 0.9); texels]],
+        height_layers: Vec::new(),
+        materials: Vec::new(),
+    });
+    let decal = Decal {
+        glow: 1.0,
+        glow_life: 100.0,
+        ..Decal::permanent([128.0, 128.0], [4.0, 4.0], 0.0, 0)
+    };
+
+    let render = |bloom: f32, view_bloom: bool| -> Vec<u8> {
+        let feed = Arc::new(DecalFeed::default());
+        feed.place_all(&[decal]);
+        let mut app = App::new(source.clone())
+            .with_decals(DecalsSetup {
+                atlas: Some(atlas.clone()),
+                ..DecalsSetup::new(feed, 4)
+            })
+            .with_tone(ToneParams {
+                bloom,
+                ..Default::default()
+            });
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+            view.bloom = view_bloom;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let off = render(0.0, true);
+    let on = render(ae_render::tonemap::BLOOM_STRENGTH, true);
+    let hotkey_off = render(ae_render::tonemap::BLOOM_STRENGTH, false);
+    assert_eq!(hotkey_off, off, "the view's bloom switch does not match strength 0");
+
+    let clip = lod_view(&source, &camera, extent.width, extent.height).view_proj * Vec4::new(128.0, 10.0, 128.0, 1.0);
+    let (cu, cv) = (
+        (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+        (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+    );
+    let (cu, cv) = (cu as i32, cv as i32);
+    let luma = |p: &[u8], x: i32, y: i32| -> f32 {
+        let i = ((y * extent.width as i32 + x) * 4) as usize;
+        0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32
+    };
+    let mut spread = 0.0f32;
+    for y in (cv - 28)..=(cv + 28) {
+        for x in (cu - 28)..=(cu + 28) {
+            let d = ((x - cu).pow(2) + (y - cv).pow(2)) as f32;
+            if ((12.0 * 12.0)..=(28.0 * 28.0)).contains(&d) {
+                spread = spread.max(luma(&on, x, y) - luma(&off, x, y));
+            }
+        }
+    }
+    let far = luma(&on, cu + 80, cv) - luma(&off, cu + 80, cv);
+    println!("bloom: ring spread {spread:.1} luma; sunlit ground 80 px away changes {far:.1}");
+    assert!(spread > 3.0, "the glow does not bloom: {spread:.1}");
+    assert!(far.abs() < 1.01, "lit ground blooms: {far:.1}");
+    assert_clean(&gpu);
+}
+
+/// Automatic exposure (M12): the metered, eased EV (a GPU histogram, a
+/// 1x1 exposure image, no readback) holds the display's mean near the key
+/// across a fourfold sun change, while the same change at a manual EV
+/// brightens the capture. At the reference sun auto matches the manual
+/// reference EV (the key is calibrated there). A frame that is all fog of
+/// war meters as if it were in sight, so the fog darkens the auto capture
+/// as much as the manual one instead of being exposed away. Starts at the
+/// reference EV and eases exponentially (1.5/s toward a brighter scene,
+/// 0.5/s toward a darker one), so the darker scene needs the longer run.
+/// Automatic exposure meters what the player sees and where they look: a
+/// fireball-sized cluster of glowing scars darkens the plain ground around it a little more
+/// with the bloom on (the glow the bloom shows is metered) than with it off, and
+/// more when it sits at the centre of the frame than at its edge (centre-
+/// weighted metering).
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn auto_exposure_meters_the_glow_and_the_centre() {
+    use ae_render::decals::{DecalAtlas, colour_texel, surface_texel};
+    use ae_render::scene::game::ToneParams;
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec4};
+
+    let gpu = gpu();
+    let n = 65;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.1; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    // Straight down, so the frame is ground only.
+    let camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground: 10.0,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 1.55,
+        fov_y: 0.8,
+    };
+    let size = 16u32;
+    let texels = (size * size) as usize;
+    let atlas = Arc::new(DecalAtlas {
+        size,
+        colour: vec![vec![colour_texel([0.3, 0.3, 0.3, 1.0]); texels]],
+        surface: vec![vec![surface_texel([0.0, 0.0, 1.0], 1.0, 0.9); texels]],
+        height_layers: Vec::new(),
+        materials: Vec::new(),
+    });
+    let screen = |x: f32, z: f32| {
+        let clip = lod_view(&source, &camera, extent.width, extent.height).view_proj * Vec4::new(x, 10.0, z, 1.0);
+        (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        )
+    };
+    let render = |at: [f32; 2], bloom: f32| -> Vec<u8> {
+        let feed = Arc::new(DecalFeed::default());
+        // A 5x5 cluster of glowing scars, 12 m apart: a fireball-sized
+        // patch of light (one scar glows only at its core).
+        let scars: Vec<Decal> = (0..25)
+            .map(|k| {
+                let (i, j) = ((k % 5) as f32 - 2.0, (k / 5) as f32 - 2.0);
+                Decal {
+                    glow: 1.0,
+                    glow_life: 1000.0,
+                    ..Decal::permanent([at[0] + 12.0 * i, at[1] + 12.0 * j], [8.0, 8.0], 0.0, 0)
+                }
+            })
+            .collect();
+        feed.place_all(&scars);
+        let mut app = App::new(source.clone())
+            .with_decals(DecalsSetup {
+                atlas: Some(atlas.clone()),
+                ..DecalsSetup::new(feed, 32)
+            })
+            .with_tone(ToneParams {
+                bloom,
+                auto: true,
+                ..Default::default()
+            });
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        // 10 s: the exposure settles.
+        run_headless(&gpu, &mut app, target, 600, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    // The centre and a spot near the frame's left or right edge.
+    let (centre, edge) = ([128.0, 128.0], [128.0 + 70.0, 128.0]);
+    let (eu, _) = screen(edge[0], edge[1]);
+    // Plain ground on the far side from the edge spot, clear of both
+    // scars' glow and bloom.
+    let (x0, x1) = if eu > extent.width as f32 / 2.0 {
+        (8, 40)
+    } else {
+        (extent.width as usize - 40, extent.width as usize - 8)
+    };
+    let ground = |p: &[u8]| -> f32 {
+        let mut sum = 0.0;
+        let mut count = 0.0;
+        for y in 8..extent.height as usize - 8 {
+            for x in x0..x1 {
+                let i = (y * extent.width as usize + x) * 4;
+                sum += 0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32;
+                count += 1.0;
+            }
+        }
+        sum / count
+    };
+    let strength = ae_render::tonemap::BLOOM_STRENGTH;
+    let shot = render(centre, strength);
+    if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+        let mut ppm = format!("P6 {} {} 255\n", extent.width, extent.height).into_bytes();
+        ppm.extend(shot.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(format!("{dir}/auto-exposure-scar.ppm"), ppm).unwrap();
+    }
+    let centre_bloom = ground(&shot);
+    let centre_plain = ground(&render(centre, 0.0));
+    let edge_plain = ground(&render(edge, 0.0));
+    eprintln!(
+        "edge scar at x {eu:.0}; ground luma: centre scar with bloom {centre_bloom:.1}, without {centre_plain:.1}; edge scar without bloom {edge_plain:.1}"
+    );
+    // The glow joins at the bloom's strength (0.3) on top of the same light
+    // in the scene, so it moves the exposure a little; readback is
+    // deterministic, so a small margin is a real difference.
+    assert!(
+        centre_bloom < centre_plain - 0.15,
+        "the bloom's glow is metered: {centre_bloom:.1} vs {centre_plain:.1}"
+    );
+    assert!(
+        centre_plain < edge_plain - 1.0,
+        "the centre weighs more: {centre_plain:.1} vs {edge_plain:.1}"
+    );
+    assert_clean(&gpu);
+}
+
+/// The bundled scars' normal maps relight the ground. One real scar
+/// (`assets/decals/scars/scar1`, loaded as the client loads it: `read_tga`,
+/// `add_material_layer`, Recoil's modulate blend) on flat ground
+/// in the sun, against the same atlas with that layer's height made constant
+/// (roughness and glow kept), close up and at a gameplay distance. Inside
+/// the scar's footprint the two frames must differ: a normal map lost on
+/// the way (channels, mips, the tangent frame) leaves them equal.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn scar_height_relief_relights_the_ground() {
+    use ae_render::decals::{Blend, DecalDebug, default_atlas, read_tga};
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let n = 129;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.5; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/decals/scars");
+    let read = |name: &str| read_tga(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+    let (colour, material) = (read("scar1.tga"), read("scar1_mat.tga"));
+    let mut atlas = default_atlas(512);
+    let layer = atlas.add_material_layer(&colour, &material).unwrap();
+    let mut flat = atlas.clone();
+    for t in &mut flat.surface[layer as usize] {
+        t[0] = 128;
+    }
+    let (atlas, flat) = (Arc::new(atlas), Arc::new(flat));
+
+    let extent = vk::Extent2D {
+        width: 640,
+        height: 480,
+    };
+    let centre = [512.0f32, 512.0];
+    let render = |atlas: &Arc<ae_render::decals::DecalAtlas>, camera: Camera, decal: bool, debug| -> Vec<u8> {
+        let feed = Arc::new(DecalFeed::default());
+        if decal {
+            feed.place_all(&[Decal {
+                blend: Blend::Modulate,
+                relief: Relief::Proportional(SCAR_HEIGHT_RATIO),
+                ..Decal::permanent(centre, [16.0, 16.0], 0.6, layer)
+            }]);
+        }
+        let mut app = App::new(source.clone()).with_decals(DecalsSetup {
+            atlas: Some(atlas.clone()),
+            debug,
+            ..DecalsSetup::new(feed, 8)
+        });
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let luma = |p: &[u8], i: usize| p[i] as f32 * 0.3 + p[i + 1] as f32 * 0.59 + p[i + 2] as f32 * 0.11;
+    // The normals' relight is measured in 8-bit luma: the tone curve's
+    // compressed midtones shrink it (3.0 was under ACES at 0.596 ground,
+    // 2.93 now), so "close" asks for 2.5.
+    for (name, distance, min_mean) in [("close", 50.0f32, 2.5f32), ("gameplay", 250.0, 1.0)] {
+        let camera = Camera {
+            target: Vec2::from(centre),
+            ground: 50.0,
+            distance,
+            yaw: 0.4,
+            pitch: 0.9,
+            fov_y: 0.8,
+        };
+        let none = render(&atlas, camera, false, DecalDebug::Off);
+        let mapped = render(&atlas, camera, true, DecalDebug::Off);
+        let flattened = render(&flat, camera, true, DecalDebug::Off);
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            for (tag, pixels) in [("mapped", &mapped), ("flat", &flattened)] {
+                let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+                ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+                std::fs::write(
+                    std::path::Path::new(&dir).join(format!("scar-relief-{name}-{tag}.ppm")),
+                    ppm,
+                )
+                .unwrap();
+            }
+        }
+        // The footprint: where the scar (either version) changed the ground.
+        let footprint: Vec<usize> = (0..none.len() / 4)
+            .map(|i| i * 4)
+            .filter(|&i| {
+                (luma(&none, i) - luma(&mapped, i)).abs() > 1.0 || (luma(&none, i) - luma(&flattened, i)).abs() > 1.0
+            })
+            .collect();
+        let deltas: Vec<f32> = footprint
+            .iter()
+            .map(|&i| (luma(&mapped, i) - luma(&flattened, i)).abs())
+            .collect();
+        let mean = deltas.iter().sum::<f32>() / deltas.len().max(1) as f32;
+        let over2 = deltas.iter().filter(|&&d| d > 2.0).count() as f32 / deltas.len().max(1) as f32;
+        let scar = footprint.iter().map(|&i| luma(&flattened, i)).sum::<f32>() / footprint.len().max(1) as f32;
+        println!(
+            "scar relief {name}: footprint {} px, mean |dluma| {mean:.2}, {:.0} % over 2, scar luma {scar:.0}",
+            footprint.len(),
+            over2 * 100.0
+        );
+        assert!(footprint.len() > 200, "{name}: scar out of view");
+        assert!(
+            mean > min_mean,
+            "{name}: the normal map barely changes the frame (mean |dluma| {mean})"
+        );
+    }
+    // Compare matched world positions on the real, asymmetric heightmap.
+    // Read back the normal to isolate the decal basis from view-dependent lighting.
+    let camera = Camera {
+        target: Vec2::from(centre),
+        ground: 50.0,
+        distance: 25.0,
+        yaw: 0.4,
+        pitch: 0.9,
+        fov_y: 0.8,
+    };
+    let normals = |camera| {
+        let pixels = render(&atlas, camera, true, DecalDebug::Normal);
+        let vp = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+        (0..81).map(move |i| {
+            let x = centre[0] + (i % 9) as f32 - 4.0;
+            let z = centre[1] + (i / 9) as f32 - 4.0;
+            let clip = vp * Vec4::new(x, 50.0, z, 1.0);
+            let u = (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32 - 0.5;
+            let v = (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32 - 0.5;
+            let (x, y) = (u.floor() as usize, v.floor() as usize);
+            let at = |x, y| {
+                let px = (y * extent.width as usize + x) * 4;
+                Vec3::from_array(std::array::from_fn(|k| {
+                    let s = f32::from(pixels[px + k]) / 255.0;
+                    let linear = if s <= 0.04045 {
+                        s / 12.92
+                    } else {
+                        ((s + 0.055) / 1.055).powf(2.4)
+                    };
+                    linear * 2.0 - 1.0
+                }))
+            };
+            let row = |y| at(x, y).lerp(at(x + 1, y), u.fract());
+            row(y).lerp(row(y + 1), v.fract()).normalize()
+        })
+    };
+    let original: Vec<_> = normals(camera).collect();
+    let opposite = Camera {
+        yaw: camera.yaw + std::f32::consts::PI,
+        ..camera
+    };
+    let mean_difference = original
+        .iter()
+        .zip(normals(opposite))
+        .map(|(a, b)| a.angle_between(b))
+        .sum::<f32>()
+        / original.len() as f32;
+    println!(
+        "opposite views: mean normal angle {:.2} degrees",
+        mean_difference.to_degrees()
+    );
+    // The projected pixels can land on different parts of a texel.
+    assert!(mean_difference.to_degrees() < 6.0);
+
+    // A real crater in the terrain mesh receives a decal while the same
+    // renderer and instance switch from normal mapping to cone tracing.
+    use ae_render::decals::DecalReliefMode;
+    use ae_render::thread::Headless;
+    let side = 65;
+    let crater = Heightmap {
+        width: side,
+        height: side,
+        data: (0..side * side)
+            .map(|i| {
+                let x = ((i % side) as f32 - 32.0) * 2.0;
+                let z = ((i / side) as f32 - 32.0) * 2.0;
+                let radius = x.hypot(z);
+                0.5 - 0.075 * (-(radius / 7.0).powi(2)).exp() + 0.015 * (-((radius - 10.0) / 2.0).powi(2)).exp()
+            })
+            .collect(),
+    };
+    let pyramid = build_pyramid(&crater, 100.0, 0.0);
+    let info = TerrainInfo::new(&crater, &pyramid, 2.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap: crater,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let feed = Arc::new(DecalFeed::default());
+    feed.place(Decal::permanent([64.0, 64.0], [10.0, 8.0], 0.6, layer));
+    let mut app = App::new(source).with_decals(DecalsSetup {
+        atlas: Some(atlas),
+        debug: DecalDebug::DisplacedUv,
+        ..DecalsSetup::new(feed, 8)
+    });
+    let view = app.view();
+    view.lock().unwrap().camera = Camera {
+        target: Vec2::splat(64.0),
+        ..camera
+    };
+    let target = TargetInfo {
+        extent,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let mut headless = Headless::new(&gpu, &mut app, target, ExecutorConfig::default()).unwrap();
+    let capture = |headless: &mut Headless<_>, app: &mut App| {
+        headless.frames(app, 5).unwrap();
+        headless.wait().unwrap();
+        app.readback().unwrap()
+    };
+    let centre_hits = |pixels: &[u8]| {
+        let centre = (extent.width * (extent.height / 2) + extent.width / 2) as usize;
+        pixels.as_chunks::<4>().0[centre - 12..=centre + 12]
+            .iter()
+            .filter(|px| px[2] >= 245)
+            .count()
+    };
+    assert_eq!(centre_hits(&capture(&mut headless, &mut app)), 0);
+    {
+        let mut view = view.lock().unwrap();
+        view.camera.yaw += std::f32::consts::PI;
+        view.decal_relief.mode = DecalReliefMode::RobustConeStepMapping;
+        view.decal_relief.adaptive_quality = false;
+    }
+    assert!(centre_hits(&capture(&mut headless, &mut app)) > 15);
+    drop(headless);
+    ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
+}
+
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn decal_normals_follow_the_footprint_and_compose() {
+    use ae_render::decals::{DecalAtlas, DecalDebug, DecalReliefMode, DecalReliefSettings, Image, RCSM_HEIGHT_SCALE};
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::tileset::{Tileset, temperate};
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 65,
+        height: 65,
+        data: vec![0.5; 65 * 65],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let mut atlas = DecalAtlas {
+        size: 16,
+        colour: vec![],
+        surface: vec![],
+        height_layers: vec![],
+        materials: vec![],
+    };
+    for (alpha, axis) in [(255, 0), (255, 1), (0, 0), (255, 2)] {
+        let colour = Image {
+            width: 16,
+            height: 16,
+            texels: vec![[128, 128, 128, alpha]; 256],
+        };
+        let material = Image {
+            width: 16,
+            height: 16,
+            texels: (0..256)
+                .map(|i| {
+                    let step = [i % 16, i / 16, 0][axis];
+                    [64 + 8 * step as u8, 77, 153, 255]
+                })
+                .collect(),
+        };
+        atlas.add_material_layer(&colour, &material).unwrap();
+    }
+    let atlas = Arc::new(atlas);
+    let extent = vk::Extent2D {
+        width: 384,
+        height: 288,
+    };
+    let camera = Camera {
+        target: Vec2::splat(128.0),
+        ground: 50.0,
+        distance: 128.0,
+        yaw: 0.4,
+        pitch: 1.5,
+        fov_y: 1.0,
+    };
+    let pos = [
+        [100.0, 114.0],
+        [128.0, 114.0],
+        [156.0, 114.0],
+        [100.0, 140.0],
+        [128.0, 140.0],
+        [156.0, 140.0],
+        [86.0, 128.0],
+        [170.0, 128.0],
+    ];
+    let decal = |i, layer, angle| Decal {
+        relief: Relief::World(12.75),
+        ..Decal::permanent(pos[i], [8.0, 4.0], angle, layer)
+    };
+    let decals = [
+        decal(0, 0, 0.0),
+        decal(1, 1, 0.0),
+        decal(2, 0, std::f32::consts::FRAC_PI_2),
+        decal(3, 0, 0.0),
+        decal(3, 1, 0.0),
+        decal(4, 1, 0.0),
+        decal(4, 0, 0.0),
+        decal(5, 2, 0.0),
+        Decal {
+            relief: Relief::World(0.0),
+            ..decal(6, 0, 0.0)
+        },
+        decal(7, 3, 0.0),
+    ];
+    let render = |camera: Camera, tileset: Option<Arc<Tileset>>, relief, debug| {
+        let feed = Arc::new(DecalFeed::default());
+        feed.place_all(&decals);
+        let mut app = App::new(source.clone()).with_decals(DecalsSetup {
+            atlas: Some(atlas.clone()),
+            debug,
+            relief,
+            ..DecalsSetup::new(feed, 16)
+        });
+        if let Some(tileset) = tileset {
+            app = app.with_tileset(tileset);
+        }
+        app.view().lock().unwrap().camera = camera;
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        run_headless(&gpu, &mut app, target, 4, ExecutorConfig::default()).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+        pos.map(|[x, z]| {
+            let clip = view_proj * Vec4::new(x, 50.0, z, 1.0);
+            let u = ((clip.x / clip.w * 0.5 + 0.5) * extent.width as f32) as usize;
+            let v = ((clip.y / clip.w * 0.5 + 0.5) * extent.height as f32) as usize;
+            let px = (v * extent.width as usize + u) * 4;
+            Vec3::from_array(std::array::from_fn(|k| {
+                let s = f32::from(pixels[px + k]) / 255.0;
+                let linear = if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                };
+                linear * 2.0 - 1.0
+            }))
+        })
+    };
+    let u = Vec3::new(-0.4, 1.0, 0.0);
+    let v = Vec3::new(0.0, 1.0, -0.8);
+    let rotated_u = Vec3::new(0.0, 1.0, -0.4);
+    let opposite = Camera {
+        yaw: camera.yaw + std::f32::consts::PI,
+        ..camera
+    };
+    let oblique = Camera {
+        yaw: camera.yaw + std::f32::consts::FRAC_PI_2,
+        pitch: 0.65,
+        ..camera
+    };
+    let farther = Camera {
+        distance: 220.0,
+        yaw: 1.6,
+        ..camera
+    };
+    let normal = DecalReliefSettings::default();
+    assert_eq!(normal.mode, DecalReliefMode::NormalMapping);
+    let want = [u, v, rotated_u, v, u, Vec3::Y, Vec3::Y, Vec3::Y];
+    for camera in [camera, opposite, oblique, farther] {
+        for (i, (got, expected)) in render(camera, None, normal, DecalDebug::Normal)
+            .into_iter()
+            .zip(want)
+            .enumerate()
+        {
+            assert!(
+                got.distance(expected.normalize()) < 0.018,
+                "normal at yaw {}, pitch {}, case {i}: {got} vs {expected}",
+                camera.yaw,
+                camera.pitch
+            );
+        }
+    }
+    let disabled = DecalReliefSettings {
+        mode: DecalReliefMode::Disabled,
+        ..normal
+    };
+    for actual in render(camera, None, disabled, DecalDebug::Normal) {
+        assert!(actual.distance(Vec3::Y) < 0.018, "disabled normal {actual}");
+    }
+    let cone = DecalReliefSettings {
+        mode: DecalReliefMode::RobustConeStepMapping,
+        adaptive_quality: false,
+        ..normal
+    };
+    let markers = render(camera, None, cone, DecalDebug::OverlapFallback);
+    assert!(
+        markers[3].y > 0.9 && markers[4].y > 0.9,
+        "overlapped instances fall back"
+    );
+    assert!(markers[0].y < -0.9, "the isolated decal can trace");
+    let cone_normals = render(camera, None, cone, DecalDebug::Normal);
+    let scaled = |n: Vec3| Vec3::new(n.x * RCSM_HEIGHT_SCALE, n.y, n.z * RCSM_HEIGHT_SCALE).normalize();
+    assert!(
+        cone_normals[3].distance(scaled(v)) < 0.018,
+        "RCSM overlap, V ramp newest: {}",
+        cone_normals[3]
+    );
+    assert!(
+        cone_normals[4].distance(scaled(u)) < 0.018,
+        "RCSM overlap, U ramp newest: {}",
+        cone_normals[4]
+    );
+    // A terrain detail tilted along Z remains under a full-coverage U ramp.
+    let mut tileset = temperate(16);
+    tileset.anti_tiling = 0.0;
+    for layer in &mut tileset.layers {
+        layer.settings.normal_strength = 1.0;
+        for normal in layer.normal.as_chunks_mut::<2>().0 {
+            *normal = [128, 179];
+        }
+    }
+    let normals = render(camera, Some(Arc::new(tileset)), normal, DecalDebug::Normal);
+    let terrain = normals[7].normalize();
+    assert!(
+        terrain.z > 0.3,
+        "the tileset's detail normal should tilt along Z: {terrain}"
+    );
+    let expected = glam::Quat::from_rotation_arc(Vec3::Y, terrain) * u.normalize();
+    assert!(normals[0].distance(expected) < 0.02, "{} vs {expected}", normals[0]);
+    assert_clean(&gpu);
 }
