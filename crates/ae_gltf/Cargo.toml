@@ -1,6 +1,6 @@
 [package]
 name = "ae_gltf"
-description = "Offline glTF 2.0 to engine model converter (ae_model); used by ae-tool. Pulls the image decoders and the Basis Universal transcoder (C++), which the runtime does not need."
+description = "Offline glTF 2.0 to engine model converter (ae_model); used by ae-tool. Pulls the image decoders and the Basis Universal transcoder and meshoptimizer (C++), which the runtime does not need."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ base64 = "0.22"
 zstd = "0.13"
 bevy_mikktspace = "1.0.0"
 basisu_c_sys = { version = "0.9.1", features = ["extra"] }
+meshopt = "0.7.0"
 
 [dev-dependencies]
 basisu_c_sys = { version = "0.9.1", features = ["extra", "encoder"] }

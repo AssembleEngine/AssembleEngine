@@ -26,6 +26,7 @@
 //! extension besides the four above (Draco and meshopt among them).
 
 mod mesh;
+mod optimize;
 pub mod textures;
 
 use ae_model::{
@@ -377,10 +378,11 @@ impl<'a> Converter<'a> {
                 }
                 (None, false) => mesh::Joints::Piece(self.joint(bone, Mat4::IDENTITY)?),
             };
-            let (vertices, indices) = mesh::build(source, &joints, tangent_uv, &what, &mut self.warnings)?;
+            let (mut vertices, mut indices) = mesh::build(source, &joints, tangent_uv, &what, &mut self.warnings)?;
             if indices.is_empty() {
                 continue;
             }
+            optimize::primitive(&mut vertices, &mut indices);
             self.model.primitives.push(Primitive {
                 material,
                 layout: ae_model::Layout::Skinned,
