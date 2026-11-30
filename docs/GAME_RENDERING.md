@@ -455,6 +455,11 @@ The deletions (`c3dedd0`, `c33f1ec`, `8228188`):
   (`build.rs` compiles `tests/shaders` beside `shaders/`). The SPIR-V gate pins the 19 that
   remain.
 
+The game names its render module: a package manifest's `render_module` (a `render/*.wasm` path,
+game packages only, outside the synced content hash like `ui/`), packed by
+`ae-tool pack DIR OUT --render-module NAME|FILE.wasm`. The client takes `--render-module`, else
+the game package's module, else the checkout's `render/<game>` (built and watched).
+
 The tests:
 
 - `tests/skirmish.rs`: 55 scene tests on the module (ported from `gpu.rs`, with the description
