@@ -268,6 +268,17 @@ Done (`7520209`):
 - `render/skirmish`: crate, `build.rs` with the engine's variant list, all 120 scene shaders
   (copied; the engine's copies go with the deletion), a stub `lib.rs`.
 
+Done (`331ac58`): step 1 of the order below. The module has `settings.rs`, `colorspace.rs` and
+`lighting.rs` (copies of the engine's), `frame.rs` (the frame block), `leb.rs`, `program.rs` (the
+`program.glsl` fullscreen form), `lights.rs`, `terrain.rs` (LOD, draw, the stand-ins in
+`Received`), `post.rs`. The engine side is `scene/game.rs` (`GameInputs`: ground, view, clocks,
+options). `FrameData` gained the LOD's camera and the client's view switches (`debug::*`). The
+client's `--scene` renders a capture through it: `ae-client --map land --units 0 --scene
+--capture F` matches `~/ae-refcaps/land.ppm` bit for bit outside the HUD (834,909 of 921,600
+pixels equal, 39 off by one, the rest the two HUD panels; the scene path does not draw the HUD
+yet), zero validation messages. Compare with
+`scratchpad/ppmdiff.py REF NEW [DIFF.ppm]` (a 30-line script: per-pixel max channel difference).
+
 Port order and the module's files (each mirrors the engine file it replaces, with Vulkan
 creation turned into declarations and recording into `Recorder` commands):
 
