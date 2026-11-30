@@ -481,11 +481,23 @@ The tests:
     (`refraction_frames_draw_blips_and_ghosts_over_the_water_only`); floating hulls riding the
     swell are in the full-tier capture, bit for bit with master.
 
-Still open:
+Checked at the end (release client, `AE_VK_VALIDATION=1`, every capture zero validation
+messages), against master's captures in `~/ae-refcaps/`:
 
-- README, `architecture.md`, `CLAUDE.md` and the other docs that describe the native path; the
-  pointer in `docs/PLAN.md`.
-- The GPU suite once, the banked captures once more; benchmarks and `--battle` with consent.
+- bit for bit: `land-units`, `noshadow`, `autoexp`, `coast`, `water-full`, `dc-rcsm`, `dc-off`,
+  `dc-normal`, `dc-height`;
+- within 1 level (fp16 rounding of the SDR path through the display): `land`, `tiles-none`,
+  `water-m7`, `water-refl`, `water-refr`, `dc-cone`, `su`, `lights` and the eight particle-blend
+  captures (`ex-*`, `exf-*`).
+
+The decal captures first differed: the client never seeded the view's relief and debug view from
+`--decal-relief` and `--decal-debug`, and the view's lines come first in the module's settings.
+`scene_inputs` sets them now.
+
+GPU suites: `skirmish` 55, `gpu` 18, `scene` 1, all passing with zero validation messages; clippy
+and fmt clean. Not run: the workspace-wide `cargo test` (the permission check refused a run that
+heavy; the touched packages ran: `ae_render`, `ae_render_abi`, `ae-render-sdk`, `ae_framegraph`,
+`ae-client`, `ae-tool`), benchmarks and `--battle` (they wait for the user's consent).
 
 Exceptions to the boundary, for the user to decide:
 
