@@ -1227,9 +1227,12 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     use ae_render::scene::game::GameInputs;
     use ae_render::scene::ground::Ground;
     // The view: the defaults (every switch on), the weights' debug view,
-    // the camera.
+    // the decals' relief and debug view (keys switch them later), the
+    // camera.
     let mut view = TerrainView::new(&source);
     view.weights = o.weights;
+    view.decal_relief = o.decal_relief;
+    view.decal_debug = o.decal_debug;
     place_camera(&mut view, o.camera, o.camera_focus);
     let view = Arc::new(Mutex::new(view));
     let ground = Ground::new(source.clone(), tileset(o)?, o.shadows);
