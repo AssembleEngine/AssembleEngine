@@ -359,10 +359,23 @@ also takes `reference` and `volume`).
   `--lights 200` within 1 level; zero validation messages. On the coast with `--water-quality
   full` (the split runs) the only difference is master's water hit at the target (below).
 
-Next: decals (`decals.rs`, `decals_relief.rs`; the atlas and cone maps are engine inputs),
-tested on module-made scorch marks since their gatherer is gone. Then the client's switch to
-`SceneApp` for good (the HUD, the window, `--battle`, bench scenes), the deletions, tests and
-goldens.
+Decals (done, `4dbb9a3`): the module's `decals.rs` (master's `DecalSet`: the spatial hash, fades,
+glow, the RCSM clearance; the relief settings as `decals.*` settings; the list written as an upload
+for `Env::frames` frames after each change) and the terrain's decal pipelines (one per relief mode,
+picked each frame while a decal may be on screen or a debug view is on). The engine keeps the
+atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decals.atlas`,
+`.surface`, `.normals`, `.cones`, `.materials`, and `decals=CAP`, `decals.layers`,
+`decals.scars` settings. The module's explosions scar the ground as master's `--explode` did.
+
+- Contract: `DeclareInput.reserved[0]` carries the frames in flight (`Env::frames`); a module
+  sampler's anisotropy is clamped to the device's (the decals' is 8, as master's).
+- Checked against master's path: `--map land --units 0 --explode 1 --camera
+  3072,3072,30,0.3,1.2 --capture-frames 240` with `--decal-relief rcsm|normal|off`,
+  `--rcsm-overlap dominant`, `--decal-debug height|cone`, `--scars generated`: within 1 level
+  outside the HUD (the height view bit for bit); zero validation messages.
+
+Next: the client's switch to `SceneApp` for good (the HUD, the window, `--battle`, bench
+scenes), the deletions, tests and goldens.
 
 ### Missing data (so far)
 
@@ -372,5 +385,5 @@ goldens.
 | The X key's explosion under the cursor | client input → `ParticleFeed` | none |
 | Water hits (a shell over water: a column, spray, impact rings) | `Effects::hit_water`, by CPU heights | `particles.explode` sets off land explosions everywhere (no CPU heights to tell water) |
 | Wakes and impacts (the wave sources) | client `WaterFeed` | the waves are the swell alone |
-| Scorch marks | client `DecalFeed` | (decals not ported yet) |
+| Scorch marks (unit deaths, shells) | client `Effects` → `DecalFeed` | scars under `particles.explode`'s explosions only |
 | Terrain, units and lights counts readbacks | `HostRead` passes | none |
