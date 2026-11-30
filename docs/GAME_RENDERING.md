@@ -504,6 +504,19 @@ and fmt clean. Not run: the workspace-wide `cargo test` (the permission check re
 heavy; the touched packages ran: `ae_render`, `ae_render_abi`, `ae-render-sdk`, `ae_framegraph`,
 `ae-client`, `ae-tool`), benchmarks and `--battle` (they wait for the user's consent).
 
+Guards that cover less than before:
+
+- The SPIR-V gate (`tests/spirv.rs`) pins only the engine's and the tests' 19 shaders; the
+  module's are not pinned (the frame-identity baselines, `m16_baseline_*`, run on the module).
+- The goldens and `ae-tool render-graph` declare darts only: model settings exist only after the
+  engine inputs are created, so their plans have no `units rest`, `units pose` or model casters.
+- `ae-client --bench` records no longer carry the readback counters (`leaves`, `drawn`,
+  `units_visible`, `units_cascade*`, `water_triangles`, `lights`, the `anim_*` uploads):
+  `bench-diff` against the committed baseline will report them missing.
+- `render/skirmish` is not under the workspace's clippy gate (it builds for
+  `wasm32-unknown-unknown`); `cargo clippy --manifest-path render/skirmish/Cargo.toml --target
+  wasm32-unknown-unknown` shows three style lints.
+
 Exceptions to the boundary, for the user to decide:
 
 - The decal relief's cone maps are baked by the engine (`decals_relief.rs`, `decal_cones.comp`,
@@ -530,3 +543,6 @@ Exceptions to the boundary, for the user to decide:
 | An unculled lights reference (every light at every pixel) | `TerrainApp::with_unculled_lights` | none: `model_lights_light_the_ground` checks determinism only |
 | The sim's `fx` effects (the refactor's flashes, death smoke: named effects at a position) | client `sim.rs` `fx_bursts` → `ParticleFeed` | drained; nothing drawn |
 | Floating units' wakes and bow spray, submerged units' bubbles | client `sim.rs` `emit_water_motion` | none |
+
+Selection state, which the plan expected here, needs no entry: master's renderer drew none (the
+HUD shows the selection).
