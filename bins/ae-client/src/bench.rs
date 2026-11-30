@@ -71,7 +71,7 @@
 //! staging them) and `anim_cells_uploaded`.
 
 use super::models::{self, ClassModel};
-use super::{MapKind, Options, effects, place_camera, sim_options, terrain_source, tileset, units_setup, with_look};
+use super::{MapKind, Options, sim_options, terrain_source, units_setup};
 use ae_bench::Report;
 use ae_bench::diff::Thresholds;
 use ae_bench::measure::{Sample, summarise};
@@ -79,7 +79,8 @@ use ae_nav::terrain::Terrain;
 use ae_render::device::{GpuDevice, GpuInstance};
 use ae_render::encode::{DisplayLevels, OutputEncoding};
 use ae_render::executor::ExecutorConfig;
-use ae_render::terrain::app::{TerrainApp, TerrainOutput, TerrainSource};
+use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
+use ae_render::terrain::app::TerrainSource;
 use ae_render::thread::{Headless, RenderApp, TargetInfo};
 use ae_render::units::{AnimWrites, InstanceStream, UnitFeed};
 use anyhow::{Context, Result, bail};
@@ -818,17 +819,27 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     } else {
         cache.fox.clone()
     };
-    let o = options_for(scene, b, fox)?;
+    let mut o = options_for(scene, b, fox)?;
     let source = cache.source(&o)?;
-    let mut app = with_look(
-        TerrainApp::new(source.clone(), TerrainOutput::Readback),
-        tileset(&o)?,
-        &o,
-    )
-    .with_display(b.output, BENCH_LEVELS);
+    // The explosions are the module's (`particles.*` settings): the scene's
+    // per frame, seeded as this bench's were, or the scars once. Particles
+    // and decals are drawn only with them, as before.
+    let scar_count = b.scar_count.unwrap_or(u32::from(scene.name.starts_with("scar-")));
+    let effects = scene.explosions > 0 || scar_count > 0;
+    o.particles &= effects;
+    o.decals &= effects;
+    o.explode = scar_count;
+    o.lights = scene.lights;
+    let mut inputs = super::scene_inputs(source.clone(), &o, true)?;
+    let per_frame = if scar_count == 0 { scene.explosions } else { 0 };
+    let scar_spread = b
+        .scar_spread
+        .unwrap_or(if scar_count == 1 { 0.0 } else { scene.spread });
+    inputs.options += &format!(
+        "particles.per_frame={per_frame}\nparticles.per_frame_spread={}\nparticles.spread={scar_spread}\n",
+        scene.spread
+    );
     let mut posing = None;
-    // The live scenes' sim and feed: every stream is published (each
-    // writes only the cells that changed).
     let mut live = None;
     match sim_options(&o) {
         Some(s) if scene.live => {
@@ -841,7 +852,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
                     sim.recycle(feed.publish_reusing(stream));
                 }
             }
-            app = app.with_units(units_setup(&s, feed.clone())?);
+            inputs = inputs.with_units(units_setup(&s, feed.clone())?);
             live = Some((sim, feed));
         }
         Some(s) => {
@@ -849,13 +860,11 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
                 posing = pose;
                 let feed = Arc::new(UnitFeed::default());
                 feed.publish(stream);
-                app = app.with_units(units_setup(&s, feed)?);
+                inputs = inputs.with_units(units_setup(&s, feed)?);
             }
         }
         None => {}
     }
-    // Live: a tick every `LIVE_FRAMES` frames, its packing time and
-    // table writes.
     let (mut live_pose, mut live_writes, mut live_publish) = (Vec::new(), Vec::new(), Vec::new());
     let (mut live_read, mut live_poser) = (Vec::new(), Vec::new());
     let mut tick_live = |frame: usize, measured: bool| -> Result<()> {
@@ -881,28 +890,24 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         sim.recycle(spare);
         Ok(())
     };
-    // Explosions (particles and scorch marks) only in scenes that set them off.
-    let scar_count = b.scar_count.unwrap_or(u32::from(scene.name.starts_with("scar-")));
-    let feed = if scene.explosions > 0 || scar_count > 0 {
-        let (with, feed) = effects(app, &source, &o);
-        app = with;
-        feed
-    } else {
-        None
+    let view = inputs.view.clone();
+    let spec = OutputSpec {
+        encoding: b.output,
+        levels: BENCH_LEVELS,
+        working: o.working_space,
+        gamut: b.output.default_gamut(),
     };
-    place_camera(&app, o.camera, o.camera_focus);
-    if scene.lights > 0 {
-        let target = app.view().lock().unwrap().camera.target;
-        let source = app.source().clone();
-        app = app.with_lights(ae_render::lights::scatter(scene.lights, target, 400.0, 4.0, 7, &|p| {
-            source.height_at(p)
-        }));
-    }
+    let module = ae_render::module::build(o.render_module.as_deref().unwrap_or("skirmish"))?;
+    let mut app = SceneApp::new(
+        module,
+        Tail::new(Output::Readback, spec),
+        Box::new(inputs),
+        Box::new(NoAssets),
+    );
     let extent = ash::vk::Extent2D {
         width: b.size.0,
         height: b.size.1,
     };
-    app.create_offscreen(gpu, extent)?;
     let target = TargetInfo {
         extent,
         format: ash::vk::Format::R8G8B8A8_SRGB,
@@ -915,94 +920,36 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         ..ExecutorConfig::default()
     };
     let mut headless = Headless::new(gpu, &mut app, target, config)?;
-    let view = app.view();
-    let stats = app.stats();
     let yaw0 = scene.camera[3];
     let set_frame = |i: usize, total: usize| {
         if let Path::Orbit = scene.path {
             view.lock().unwrap().camera.yaw = yaw0 + std::f32::consts::TAU * i as f32 / total as f32;
         }
     };
-    // This frame's explosions, scattered over `spread` around the target.
-    let mut emitted = 0u32;
-    let mut emit = |count, spread| {
-        let Some(feed) = &feed else { return };
-        for _ in 0..count {
-            let h = emitted
-                .wrapping_mul(0x9e37_79b9)
-                .wrapping_add(0x7f4a_7c15)
-                .wrapping_mul(0x85eb_ca6b);
-            let (dx, dz) = (
-                ((h & 0xffff) as f32 / 65535.0 - 0.5) * spread,
-                ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
-            );
-            let scale = 0.8 + (h % 7) as f32 * 0.2;
-            feed.explode(scene.camera[0] + dx, scene.camera[1] + dz, scale, h);
-            emitted += 1;
-        }
-    };
-
     set_frame(0, b.frames);
-    // Time for the GPU's clocks to rise (the first scene otherwise measures
-    // 15-25% slow): frames with no explosions and no ticks, so how many
-    // there are cannot change what is measured.
     let warm = Instant::now();
     while warm.elapsed().as_secs_f32() < WARMUP_SECONDS {
         headless.frames(&mut app, 1)?;
     }
-    // Then exactly `--warmup` frames for the subdivision to settle, with
-    // the explosions and ticks: the scene's state when measuring starts is
-    // the same whatever the frame rate (a time-based count here moved
-    // `battle`'s lights and its total between runs).
-    if scar_count != 0 {
-        let spread = b
-            .scar_spread
-            .unwrap_or(if scar_count == 1 { 0.0 } else { scene.spread });
-        emit(scar_count, spread);
-    }
-    let per_frame = if scar_count == 0 { scene.explosions } else { 0 };
     for warm_frame in 0..b.warmup {
-        emit(per_frame, scene.spread);
         tick_live(warm_frame, false)?;
         headless.frames(&mut app, 1)?;
     }
     headless.take_gpu_frames();
     let (mut cpu_frame, mut cpu_record) = (Vec::with_capacity(b.frames), Vec::with_capacity(b.frames));
-    let (mut leaves, mut drawn) = (0u64, 0u64);
     let mut gpu_frames = Vec::with_capacity(b.frames);
-    let (mut upload_ms, mut uploaded) = (Vec::new(), Vec::new());
     for i in 0..b.frames {
         set_frame(i, b.frames);
-        emit(per_frame, scene.spread);
         tick_live(i, true)?;
         let started = Instant::now();
         headless.frames(&mut app, 1)?;
-        let (cells, ms) = app.last_anim_upload();
-        if cells > 0 && scene.live {
-            upload_ms.push(ms);
-            uploaded.push(cells as f64);
-        }
         let elapsed = started.elapsed().as_secs_f64() * 1e3;
         let e = headless.stats();
         cpu_frame.push((elapsed - e.wait_ms as f64).max(0.0));
         cpu_record.push(e.record_ms as f64);
-        let s = *stats.lock().unwrap();
-        leaves += s.leaves as u64;
-        drawn += s.drawn as u64;
         gpu_frames.extend(headless.take_gpu_frames());
     }
     headless.wait()?;
-    // The GPU cull's count of the last frame: read once everything has
-    // finished, since during the run it can come from an earlier frame.
-    let visible = app.last_unit_counts().map_or(0, |(_, v)| v as u64);
-    // The water surface's leaf count of the last recorded frame, from the
-    // mesh pass's own copy of the indirect arguments.
-    let water_triangles = app.last_water_triangles().map_or(0, u64::from);
-    // Model units drawn into each shadow cascade (summed over classes).
-    let cascades = app
-        .last_unit_cascade_counts()
-        .iter()
-        .fold([0u64; 3], |acc, c| std::array::from_fn(|k| acc[k] + c[k] as u64));
     let names = headless.stats().pass_names;
     gpu_frames.retain(|f| f.len() == names.len());
     anyhow::ensure!(
@@ -1037,17 +984,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         report.time_with_tolerance("cpu_anim_pack_read", ns(&mut live_read), CPU_TOLERANCE);
         report.time_with_tolerance("cpu_anim_pack_poser", ns(&mut live_poser), CPU_TOLERANCE);
         report.time_with_tolerance("cpu_anim_publish", ns(&mut live_publish), CPU_TOLERANCE);
-        // Frames that uploaded cells (none while no channel changed).
-        if !upload_ms.is_empty() {
-            report.time_with_tolerance("cpu_anim_upload", ns(&mut upload_ms), CPU_TOLERANCE);
-        }
         report.info("anim_writes", median(&mut live_writes), "");
-        report.info("anim_uploads", upload_ms.len() as u64, "");
-        report.info(
-            "anim_cells_uploaded",
-            if uploaded.is_empty() { 0 } else { median(&mut uploaded) },
-            "",
-        );
     }
     let counted: Vec<bool> = names.iter().map(|n| !READBACK_PASSES.contains(&n.as_str())).collect();
     let passes: Vec<(&String, Sample)> = names
@@ -1099,9 +1036,9 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     report.info("bytes_per_pixel", b.output.bytes_per_pixel(), "B/px");
     report.time_with_tolerance("cpu_frame", ns(&mut cpu_frame), CPU_TOLERANCE);
     report.time_with_tolerance("cpu_record", ns(&mut cpu_record), CPU_TOLERANCE);
-    report.counter("leaves", leaves, "");
-    report.counter("drawn", drawn, "");
-    report.info("water_triangles", water_triangles, "triangles/frame");
+    // The counts master read back (terrain leaves, units visible and per
+    // cascade, water triangles, lights listed, animation uploads) are on
+    // the missing-data list (`docs/GAME_RENDERING.md`).
     report.info(
         "water_tier",
         match o.water_quality {
@@ -1114,14 +1051,6 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         "off=0 m7=1 reflect=2 refract=3 full=4",
     );
     report.info("reflection_scale", o.reflection_scale as u64, "divisor");
-    report.info("units_visible", visible, "");
-    // The clustered lights listed (in view) in the last frame with any.
-    report.info("lights", app.light_stats().lock().unwrap().lights as u64, "");
-    if scene.fox {
-        for (k, n) in cascades.iter().enumerate() {
-            report.info(&format!("units_cascade{k}"), *n, "");
-        }
-    }
     report.info("frames", b.frames as u64, "");
     report.info("width", extent.width as u64, "px");
     report.info("height", extent.height as u64, "px");
@@ -1156,6 +1085,8 @@ fn model_setup(gpu: &Arc<GpuDevice>, s: &super::sim::SimOptions) -> Result<Sampl
 #[cfg(test)]
 mod water_scenes {
     use super::*;
+    use crate::place_camera;
+    use ae_render::terrain::app::{TerrainApp, TerrainOutput};
 
     #[test]
     fn declares_three_distinct_coast_camera_fixtures() {

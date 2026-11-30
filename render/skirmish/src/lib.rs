@@ -52,8 +52,15 @@ struct Scene {
     reflection: Option<reflect::Reflection>,
     particles: Option<particles::Particles>,
     decals: Option<decals::Decals>,
-    /// Explosions to set off on the first frame (`particles.explode=N`).
+    /// Explosions to set off on the first frame (`particles.explode=N`,
+    /// over `particles.spread` metres), and every frame
+    /// (`particles.per_frame=N` over `particles.per_frame_spread`; the
+    /// GPU bench's), with the stream's count so far.
     explode: u32,
+    spread: Option<f32>,
+    per_frame: u32,
+    per_frame_spread: f32,
+    emitted: u32,
     post: post::Post,
 }
 
@@ -261,12 +268,17 @@ impl SceneModule for Scene {
             particles,
             decals,
             explode: env.setting_or("particles.explode", 0),
+            spread: env.setting("particles.spread").and_then(|v| v.parse().ok()),
+            per_frame: env.setting_or("particles.per_frame", 0),
+            per_frame_spread: env.setting_or("particles.per_frame_spread", 0.0),
+            emitted: 0,
             post,
         };
         // A redeclare (a resize, a new display, new settings) keeps what
         // the CPU side holds; the GPU state is kept by the host.
         if let Some(old) = previous {
             scene.explode = old.explode;
+            scene.emitted = old.emitted;
             scene.lights.carry(old.lights);
             if let (Some(new), Some(old)) = (scene.particles.as_mut(), old.particles) {
                 new.carry(old);
@@ -281,16 +293,19 @@ impl SceneModule for Scene {
     fn update(&mut self, f: &FrameData, ix: &Indices<'_>, up: &mut Uploads) {
         // The settings' explosions, around the first frame's focus (master's
         // `--explode`): each a burst and, on land, a scar.
+        let focus = glam::Vec2::new(f.focus[0], f.focus[2]);
         let n = std::mem::take(&mut self.explode);
-        if n > 0 {
-            let focus = glam::Vec2::new(f.focus[0], f.focus[2]);
-            for (pos, scale, seed) in particles::explosion_sites(focus, n, 1) {
-                if let Some(p) = self.particles.as_mut() {
-                    p.emit(&particles::explosion([pos[0], 1.0, pos[1]], true, scale, seed));
-                }
-                if let Some(d) = self.decals.as_mut() {
-                    d.scar(pos, scale, seed);
-                }
+        let mut sites = particles::explosion_sites(focus, n, 1, self.spread);
+        for _ in 0..self.per_frame {
+            sites.push(particles::stream_site(focus, self.emitted, self.per_frame_spread));
+            self.emitted = self.emitted.wrapping_add(1);
+        }
+        for (pos, scale, seed) in sites {
+            if let Some(p) = self.particles.as_mut() {
+                p.emit(&particles::explosion([pos[0], 1.0, pos[1]], true, scale, seed));
+            }
+            if let Some(d) = self.decals.as_mut() {
+                d.scar(pos, scale, seed);
             }
         }
         let c = &self.config;

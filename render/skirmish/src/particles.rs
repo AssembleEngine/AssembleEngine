@@ -147,12 +147,13 @@ pub fn explosion(pos: [f32; 3], ground: bool, scale: f32, seed: u32) -> [Burst; 
 }
 
 /// `count` explosion sites scattered around `target` (x, z, scale, seed),
-/// seeded as master's `explode_around`.
-pub fn explosion_sites(target: Vec2, count: u32, seed: u32) -> Vec<([f32; 2], f32, u32)> {
+/// seeded as master's `explode_around`, over a square of side `spread`
+/// (`None`: 120 m, or none for one).
+pub fn explosion_sites(target: Vec2, count: u32, seed: u32, spread: Option<f32>) -> Vec<([f32; 2], f32, u32)> {
     (0..count)
         .map(|k| {
             let h = (seed ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
-            let spread = if count > 1 { 120.0 } else { 0.0 };
+            let spread = spread.unwrap_or(if count > 1 { 120.0 } else { 0.0 });
             let (dx, dz) = (
                 ((h & 0xffff) as f32 / 65535.0 - 0.5) * spread,
                 ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
@@ -166,6 +167,20 @@ pub fn explosion_sites(target: Vec2, count: u32, seed: u32) -> Vec<([f32; 2], f3
 /// A shader's SPIR-V as a slice (the arms of a choice agree on its type).
 fn code(spirv: &'static [u8]) -> &'static [u8] {
     spirv
+}
+
+/// The `n`th site of a stream of explosions over a square of side
+/// `spread` around `target`, seeded as master's GPU bench (`emit`).
+pub fn stream_site(target: Vec2, n: u32, spread: f32) -> ([f32; 2], f32, u32) {
+    let h = n
+        .wrapping_mul(0x9e37_79b9)
+        .wrapping_add(0x7f4a_7c15)
+        .wrapping_mul(0x85eb_ca6b);
+    let (dx, dz) = (
+        ((h & 0xffff) as f32 / 65535.0 - 0.5) * spread,
+        ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
+    );
+    ([target.x + dx, target.y + dz], 0.8 + (h % 7) as f32 * 0.2, h)
 }
 
 fn froxel_grid(extent: (u32, u32)) -> (u32, u32) {
