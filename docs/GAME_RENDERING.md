@@ -254,7 +254,7 @@ The failed branch's view tables are not carried over (the user was not satisfied
 - Reference captures of master (before the move) are in `~/ae-refcaps/` (outside the tree):
   land, land-units, water-m7/refl/refr/full, coast, noshadow, autoexp, tiles-none.
 
-### 2. The move (in progress)
+### 2. The move (done)
 
 Done (`7520209`):
 
@@ -433,25 +433,72 @@ writes the same `.dot` for the client's default scene on a crossing map (`--map`
 `described_plan_matches_the_declared_one` (GPU) checks that the description bakes the same passes
 in the same order as the scene app on a device.
 
-Next, in order:
+The deletions (`c3dedd0`, `c33f1ec`, `8228188`):
 
-1. The GPU tests on the module: a harness in `crates/ae_render/tests/skirmish.rs` (a
-   `TerrainSource`, `GameInputs`, settings, `SceneApp` offscreen) and each scene test of
-   `gpu.rs` ported to it (its invariant kept; the leaf counts and other readbacks dropped). Tests
-   that place their own data need module hooks as settings: bursts and effect overrides
-   (`particles.burst=…`, `particles.effect.N=…`), decal placements (`decals.place=…`), point
-   lights (`lights.point=…`). Engine tests (executor, bindless, uploads, encode, UI, text,
-   validation) stay in `gpu.rs`.
-2. Done: the golden on `render/skirmish`, the GPU-free description, `ae-tool render-graph`.
-3. The remaining moves (`WaterTiers`, `WaterParams`, the units' stream types, the decal atlas
-   loaders, the client's option enums), then the deletions (`library*`, `graph_file.rs`,
-   `demo.rs` with `--map demo|text`, the native graph and `TerrainApp`, the renderers,
-   `render/default`, `render/post`, the `.graph.json` files, the engine's scene shaders, the
-   gatherers with `death_gpu.rs`, `assets/effects.json` with its parser and doc references).
-4. README, `architecture.md`, `CLAUDE.md`, `tools/fmt.sh`, the pointer in `docs/PLAN.md`; the
-   missing-data list handed over; the GPU suite once, clippy, fmt; benchmarks with consent.
+- Client: captures always draw through the module (`--scene` is gone), and `--map demo|text`
+  with them. The effect gatherers go: `death_gpu.rs`, `sim::Effects` (deaths, the `fx`
+  system's effects as bursts, wakes, water impacts, scorch marks), the X key's and
+  `--exercise`'s explosions. The sim's `fx` feed is drained and drawn by nobody. The client's
+  `ParticleBlend` is the module setting's name (`particles.blend`).
+- Engine: the native graph and `TerrainApp`, `library.rs` and `library/`, `graph_file.rs`, the v4
+  module host (`RenderModule`), the terrain, unit, particle, light, shadow, bloom, exposure,
+  tonemap and water renderers, and 117 shaders. What stays: the scene host and the tail
+  (`scene/`, `encode.rs`, `ui.rs`, `text.rs`), the loaders (`models.rs`'s `ModelSet`,
+  `decals.rs`'s atlas, `terrain/tileset.rs`), the CPU terrain work (`terrain/{heightmap,edit,sun,
+  view,info,camera}.rs`), the CPU water textures (`water/{caustics,detail,params}.rs`),
+  `units.rs`'s instance stream, `lighting.rs`'s tone defaults. `crates/ae_render/src` went from
+  about 42,500 lines to 21,000.
+- `ae_render_abi` keeps contract v5 and the formats the module and the tail share; the SDK keeps
+  `scene`, `build` and `spirv!`. `render/default`, `render/post`, `render/*.graph.json` and
+  `assets/effects.json` (now `render/skirmish/src/effects.rs`) are gone.
+- The demo graph and the tests' shaders moved into `crates/ae_render/tests/{support,shaders}`
+  (`build.rs` compiles `tests/shaders` beside `shaders/`). The SPIR-V gate pins the 19 that
+  remain.
 
-### Missing data (so far)
+The tests:
+
+- `tests/skirmish.rs`: 55 scene tests on the module (ported from `gpu.rs`, with the description
+  and rebuild-leak tests). `rebuilding_the_renderer_does_not_leak_handles` found
+  two leaks, fixed in `c33f1ec`: a rebuild over a running `SceneApp` kept the module's images
+  (and their layouts) and leaked the engine inputs' handles, and a full retarget gave none of the
+  module's or the tail's handles back.
+- `tests/gpu.rs`: the 18 engine tests (executor, aliasing, bindless, mips, encode, text,
+  validation, parallel recording).
+- Not ported, with the reason:
+  - readbacks of counts and lists (on the missing-data list below): `units_pose_models`,
+    `units_cull_matches_the_cpu_reference`, `mirror_cull_drops_units_whose_reflection_misses_the_water`,
+    `lights_clusters_match_the_unculled_reference`;
+  - the native graph, `render/default`, `render/post`, graph files and contract v4:
+    `the_default_module_renders_like_the_native_graph{,_in_hdr10}`,
+    `render_modules_swap_graphs_in_hdr10`, `render_modules_reload_while_running`,
+    `the_post_grade_works_above_paper_white`, `tests/module.rs`, `tests/graph_file.rs`;
+  - the engine's water renderer internals (the shore field, its declarations, the caustics and
+    water inputs' allocation): 16 tests; and `surface_refraction_grows_with_depth_*` (an engine
+    water shader probe);
+  - `bins/ae-client/tests/water_visibility.rs` (4 tests): the sim's observer stream through the
+    native app and the deleted feeds (wakes, impacts, bursts). Their invariants on the module:
+    blips and ghosts stay out of the refraction copy
+    (`refraction_frames_draw_blips_and_ghosts_over_the_water_only`); floating hulls riding the
+    swell are in the full-tier capture, bit for bit with master.
+
+Still open:
+
+- README, `architecture.md`, `CLAUDE.md` and the other docs that describe the native path; the
+  pointer in `docs/PLAN.md`.
+- The GPU suite once, the banked captures once more; benchmarks and `--battle` with consent.
+
+Exceptions to the boundary, for the user to decide:
+
+- The decal relief's cone maps are baked by the engine (`decals_relief.rs`, `decal_cones.comp`,
+  cached on disk), as master did: asset preprocessing beside the atlas loader, like `mipgen`. The
+  module could bake them itself into a `State` image on its first frame.
+- `models.rs` builds the units' indirect template in the module's layout (`DART_VERTICES`,
+  `ae_render_abi::module::SHADOW_CASCADES` copies, the water overlay's commands): the engine knows
+  the module's culls' list layout. The module could build the template from the model tables.
+- `fullscreen.rs` keeps `FullscreenProgram` (a fullscreen pass over bindless images); only the
+  engine tests use it now. `BindlessProgram` serves the encode.
+
+### Missing data
 
 | What | Master's source | What the module does meanwhile |
 | --- | --- | --- |
@@ -464,3 +511,5 @@ Next, in order:
 | `--exercise`'s explosions every second | client → `ParticleFeed` | none (the resizes still run) |
 | GPU readbacks the scene tests checked: the units' rows culled, each cascade's model units, the skinning palettes (master's `units_pose_models` compared them with the sim's poses: not ported), the light list's count | `TerrainApp::last_unit_counts`, `last_unit_cascade_counts`, `last_unit_poses`, `light_stats` | the tests keep their pixel checks only |
 | An unculled lights reference (every light at every pixel) | `TerrainApp::with_unculled_lights` | none: `model_lights_light_the_ground` checks determinism only |
+| The sim's `fx` effects (the refactor's flashes, death smoke: named effects at a position) | client `sim.rs` `fx_bursts` → `ParticleFeed` | drained; nothing drawn |
+| Floating units' wakes and bow spray, submerged units' bubbles | client `sim.rs` `emit_water_motion` | none |
