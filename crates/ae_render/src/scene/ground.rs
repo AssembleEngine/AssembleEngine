@@ -253,7 +253,7 @@ impl Ground {
         set.buffer(
             bindless,
             "engine.tileset.table",
-            std::slice::from_ref(&table),
+            &[(table.buffer, table.size)],
             vk::BufferUsageFlags::UNIFORM_BUFFER,
         )?;
         self.images = Some(Images {

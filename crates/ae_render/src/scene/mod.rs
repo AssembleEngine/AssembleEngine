@@ -25,6 +25,7 @@ pub mod inputs;
 pub mod pipelines;
 pub mod replay;
 pub mod tail;
+pub mod units;
 
 use crate::bindless::{Bindless, BufferHandle, ImageHandle, SamplerHandle, StorageImageHandle, UniformBufferHandle};
 use crate::device::GpuDevice;

@@ -298,3 +298,28 @@ Rules found while porting:
 - Lights: the list and clusters are per-frame (`Transient`), filled from an `Upload` staging
   buffer; the host's list is gone (effect lights are on the missing-data list), the client's
   `--lights N` scatter can come back as a setting.
+
+Units (in progress):
+
+- Engine side written: `scene/units.rs` (`Units`: the feed, per-slot instances, rows, anim
+  cells and places, light offsets; the model set's buffers; `settings()` gives
+  `units.capacity`, `units.min_pixels`, `units.class.N=r,g,b,w`, `models=1`,
+  `models.commands/opaque/lights/visible/palette/rest/template/cells`; `prepare(slot, now,
+  refract)` returns `UnitCounts { rows, tick, alpha, sim_time, jobs, writes, lights }`).
+  `InputSet::buffer` takes `(vk::Buffer, size)` pairs; `buffer_range` registers a part of one
+  buffer (the models' geometry is two inputs, `engine.models.vertices` for storage and
+  `engine.models.indices` for the index buffer: one pass may give a resource one role).
+- Still to do: `GameInputs` carries `Option<Units>` (create, settings, prepare into
+  `FrameData::units/tick/alpha`, `reserved[0] = [jobs, writes, lights, 0]`, effect time = the
+  sim time when presenting a live stream); the module's `units.rs`: State `palette` (rest
+  palettes copied from `engine.models.rest` on a fresh frame), `visible`, `indirect`
+  (`engine.models.template` copied in by `units reset`), the anim table; Upload frame block
+  (master's `units.rs` `FrameUbo`) and handle table `[frame, instances, visible, indirect,
+  light frame, list, clusters, vertices, materials, palette, classes, draws, commands, rows,
+  anim, table, cells, at, class_lights, lights, light_offsets]`; push images 0 heights, 1 hill
+  shadows, 2 shadow map, 3 particle shadows, 5 pyramid; samplers 1 linear, 3 shadow colour, 4
+  shadow. Passes in master's order: `units pose` (scatter then pose), `units reset`,
+  `units cull`, then `lights` (it appends the model lights: `units_lights.comp`), the terrain,
+  then `units` (darts, then opaque and masked model multi-draws with the models' index
+  buffer). The shadows (`shadow pages`, `shadows`, attachment-less: the executor takes the
+  area from the pool it writes) come with `shadows.rs` (master's `shadow.rs` cascades).

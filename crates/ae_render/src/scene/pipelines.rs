@@ -147,10 +147,6 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
             if !fragment.is_empty() {
                 check_interface(name, "fragment", fragment)?;
             }
-            ensure!(
-                depth.is_some() || !colors.is_empty(),
-                "pipeline {name} has neither colour nor depth attachments"
-            );
             let vs = shader_module(device, vertex)?;
             let fs = if fragment.is_empty() {
                 None

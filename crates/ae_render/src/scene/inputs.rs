@@ -4,7 +4,7 @@
 use super::EngineInputs;
 use crate::bindless::Bindless;
 use crate::executor::{Binding, BufferBinding, ImageBinding};
-use crate::memory::{OwnedBuffer, OwnedImage};
+use crate::memory::OwnedImage;
 use ae_framegraph::{BufferDesc, ResourceDesc};
 use ae_render_abi::table::NO_INDEX;
 use anyhow::Result;
@@ -79,12 +79,12 @@ impl InputSet {
 
     /// A buffer, one copy for every slot, or one per slot (`buffers.len()`
     /// is the frames in flight), as a storage buffer and/or a uniform block
-    /// by its usage.
+    /// by its usage. `buffers` are `(buffer, size)`; the caller owns them.
     pub fn buffer(
         &mut self,
         bindless: &mut Bindless,
         name: &str,
-        buffers: &[OwnedBuffer],
+        buffers: &[(vk::Buffer, u64)],
         usage: vk::BufferUsageFlags,
     ) -> Result<()> {
         let slotted = buffers.len() > 1;
@@ -92,9 +92,13 @@ impl InputSet {
             .contains(vk::BufferUsageFlags::STORAGE_BUFFER)
             .then(|| -> Result<u32> {
                 Ok(if slotted {
-                    bindless.per_slot_buffer(buffers)?.index
+                    let h = bindless.slotted_buffer()?;
+                    for (slot, &(b, size)) in buffers.iter().enumerate() {
+                        bindless.update_slotted_buffer(h, slot, b, 0, size);
+                    }
+                    h.index
                 } else {
-                    bindless.whole_buffer(&buffers[0])?.index
+                    bindless.buffer(buffers[0].0, 0, buffers[0].1)?.index
                 })
             })
             .transpose()?;
@@ -102,9 +106,13 @@ impl InputSet {
             .contains(vk::BufferUsageFlags::UNIFORM_BUFFER)
             .then(|| -> Result<u32> {
                 Ok(if slotted {
-                    bindless.per_slot_uniform_buffer(buffers)?.index
+                    let h = bindless.slotted_uniform_buffer()?;
+                    for (slot, &(b, size)) in buffers.iter().enumerate() {
+                        bindless.update_slotted_uniform_buffer(h, slot, b, 0, size);
+                    }
+                    h.index
                 } else {
-                    bindless.whole_uniform_buffer(&buffers[0])?.index
+                    bindless.uniform_buffer(buffers[0].0, 0, buffers[0].1)?.index
                 })
             })
             .transpose()?;
@@ -112,11 +120,11 @@ impl InputSet {
         let bindings = buffers
             .iter()
             .enumerate()
-            .map(|(slot, b)| {
+            .map(|(slot, &(buffer, size))| {
                 Binding::Buffer(BufferBinding {
-                    buffer: b.buffer,
+                    buffer,
                     offset: 0,
-                    size: b.size,
+                    size,
                     identity: identity + slot as u64,
                     storage,
                 })
@@ -126,7 +134,7 @@ impl InputSet {
             name.into(),
             Entry {
                 desc: ResourceDesc::Buffer(BufferDesc {
-                    size: buffers[0].size,
+                    size: buffers[0].1,
                     usage,
                 }),
                 bindings,
@@ -136,6 +144,39 @@ impl InputSet {
                     storage.unwrap_or(NO_INDEX),
                     uniform.unwrap_or(NO_INDEX),
                 ],
+            },
+        );
+        Ok(())
+    }
+
+    /// A range of one buffer (the same in every slot), as a storage
+    /// buffer, an index buffer or a transfer source by its usage.
+    pub fn buffer_range(
+        &mut self,
+        bindless: &mut Bindless,
+        name: &str,
+        buffer: vk::Buffer,
+        offset: u64,
+        size: u64,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<()> {
+        let storage = usage
+            .contains(vk::BufferUsageFlags::STORAGE_BUFFER)
+            .then(|| bindless.buffer(buffer, offset, size).map(|h| h.index))
+            .transpose()?;
+        let identity = self.identity();
+        self.entries.insert(
+            name.into(),
+            Entry {
+                desc: ResourceDesc::Buffer(BufferDesc { size, usage }),
+                bindings: vec![Binding::Buffer(BufferBinding {
+                    buffer,
+                    offset,
+                    size,
+                    identity,
+                    storage,
+                })],
+                indices: [NO_INDEX, NO_INDEX, storage.unwrap_or(NO_INDEX), NO_INDEX],
             },
         );
         Ok(())
