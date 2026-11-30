@@ -56,7 +56,7 @@ struct Slot {
     cells: Option<OwnedBuffer>,
     at: Option<OwnedBuffer>,
     light_offsets: Option<OwnedBuffer>,
-    uploaded: Option<(u64, u32)>,
+    uploaded: Option<(u64, u32, bool)>,
     jobs: u32,
     writes: u32,
     lights: u32,
@@ -293,7 +293,8 @@ impl Units {
             };
         };
         let rows = stream.len().min(capacity) as u32;
-        if s.uploaded != Some((stream.tick, rows)) {
+        // The model lights' offsets depend on `refract` (master keyed on it too).
+        if s.uploaded != Some((stream.tick, rows, refract)) {
             if let Some(bytes) = s.instances.mapped() {
                 for (a, column) in stream.columns.iter().enumerate() {
                     let words = &column[..rows as usize];
@@ -306,7 +307,7 @@ impl Units {
                 s.jobs = jobs;
                 s.lights = lights;
             }
-            s.uploaded = Some((stream.tick, rows));
+            s.uploaded = Some((stream.tick, rows, refract));
         }
         let alpha = stream.alpha(now);
         UnitCounts {
