@@ -136,7 +136,7 @@ struct Resources {
 }
 
 func makeResources() -> Resources {
-    let images = (0..<4).map { _ in texture(.rgba16Float, .shaderRead) }
+    let images = (0..<4).map { _ in texture(.rgba32Float, .shaderRead) }
     let imagesUint = (0..<4).map { _ in texture(.r32Uint, .shaderRead) }
     let depths = (0..<4).map { _ in texture(.depth32Float, .shaderRead) }
     let storage = (0..<4).map { _ in texture(.r32Uint, [.shaderRead, .shaderWrite, .shaderAtomic]) }
@@ -168,8 +168,8 @@ func makeResources() -> Resources {
         values.withUnsafeBytes { Array($0) }
     }
     for k in 0..<4 {
-        let h = Float16(Float(10 * (k + 1)))
-        upload(images[k], bytes(Array(repeating: [h, 0, 0, 1], count: 4).flatMap { $0 }), 8)
+        let rgba: [Float] = (0..<4).flatMap { _ in [Float(10 * (k + 1)), 0, 0, 1] }
+        upload(images[k], bytes(rgba), 16)
         upload(imagesUint[k], bytes(Array(repeating: UInt32(100 + k), count: 4)), 4)
         upload(depths[k], bytes(Array(repeating: Float(0.2) * Float(k + 1), count: 4)), 4)
         upload(storage[k], bytes(Array(repeating: UInt32(0), count: 4)), 4)
