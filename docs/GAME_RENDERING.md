@@ -353,11 +353,20 @@ also takes `reference` and `volume`).
   the heights on the GPU (`lights_ground.comp`, in the `lights` pass), so the bursts' lights and
   the `--lights N` scatter (`lights.scatter=N`) work without CPU heights.
 - Checked against master's path in the same build, `--map land --units 0 --explode 6 --camera
-  3072,3072,180,0.3,0.6 --capture-frames 20`, outside the HUD: every blend within 7 levels (the
-  sorted blend 3 levels on 8 pixels, near the bursts' lights); `--particles-full` sorted and
-  packets the same; `--units 40 --explode 4` close up (coloured shadows) within 1 level;
-  `--lights 200` within 1 level; zero validation messages. On the coast with `--water-quality
-  full` (the split runs) the only difference is master's water hit at the target (below).
+  3072,3072,180,0.3,0.6 --capture-frames 20`, outside the HUD: every blend, and
+  `--particles-full` sorted and packets, within 1 level; `--units 40 --explode 4` close up
+  (coloured shadows) within 1 level; `--lights 200` within 1 level; zero validation messages.
+  (Up to 7 levels before the decals were ported: master's scars were under the bursts.) Master
+  is deterministic run to run (at most 1 level, on 489 pixels of the slices blend).
+- The water split: `--map coast --water-quality full --explode 1 --camera
+  7880,10240,40,0,0.7 --capture-frames 40` (a land explosion at the waterline, water in frame)
+  within 1 level. A few metres east (`7905`) master's CPU heights put the target under water and
+  it throws a water hit instead (the missing-data list).
+- A redeclare (resize, display, settings) keeps the module's CPU state (`b089b8b`): the
+  particles' queue, clocks, ring head and lights, the decals, the light scatter, the settings'
+  explosions gone off. Not yet tested on a resize (with the window).
+- Master's captures of every configuration above are banked in `~/ae-refcaps/move/`
+  (`README.txt` lists each one's arguments), for the comparisons after master's path is deleted.
 
 Decals (done, `4dbb9a3`): the module's `decals.rs` (master's `DecalSet`: the spatial hash, fades,
 glow, the RCSM clearance; the relief settings as `decals.*` settings; the list written as an upload
