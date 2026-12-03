@@ -394,12 +394,13 @@ as a record).
   gets its own hook.
 - **Toolchain.** Inside the engine's tree it builds with the engine's pinned 1.98.1; on its own it
   has no pin.
-- **Edition and licence.** Edition 2021 and `MIT OR Apache-2.0`; the engine is edition 2024 and MIT.
+- **Edition and licence.** Edition 2021; the engine is edition 2024 and MIT. Its licence is not
+  decided: its manifests declare none (since 2026-12-03).
 - **Its own vendored flecs** (4.2.0, `ae_ecs/vendor/`) serves only its comparison benchmarks.
   The engine no longer has one. Keep or drop.
 - **Docs.** `ae_ecs/docs/assemble-engine-design.md` describes the embedding design; its Context
   section also covers a render world with three stores and streaming, which is for the instance
-  that replaces UnitStreamer, not the sim. `ae_ecs/README.md` still calls itself a prototype.
+  that replaces UnitStreamer, not the sim. `ae_ecs/README.md` calls it an early prototype.
 - **Unused by the sim:** several stores, hierarchies, typed queries, `Deferred`.
 
 ## Suggested order
