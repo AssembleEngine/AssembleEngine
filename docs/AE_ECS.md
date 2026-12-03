@@ -56,10 +56,10 @@ place, the decisions taken, and the scope of the remaining work. It was first co
   committed `bench/results/baseline/ecs-structural.json` is still flecs's; the `bench-diff`
   against it (2026-12-02) compares the two backends: `populate` −54%, `apply_tick_commands`
   −16%, `chunks` 8 → 52.
-- `ae_ecs` is a separate git repository, checked out at `ae_ecs/` and ignored by this repository
-  (`.gitignore`); the engine takes it as a path dependency (root `Cargo.toml`, with `ae_ecs` in
-  `exclude`). Its home is the local bare repository `~/ae_ecs.git`, the checkout's `origin`. Commits
-  made in `ae_ecs/` belong pushed there. The engine needs `ae_ecs` with page sources, paged-only
+- `ae_ecs` is a separate git repository, `AssembleEngine/ae_ecs` on GitHub (public), a submodule
+  of this one at `ae_ecs/` (since 2026-12-03; CI checks out submodules); the engine takes it as a
+  path dependency (root `Cargo.toml`, with `ae_ecs` in `exclude`). Commits made in `ae_ecs/` are
+  pushed to its `origin`, then the submodule pointer is committed here. The engine needs `ae_ecs` with page sources, paged-only
   columns and shadow pairs (`da2344d`, 2026-12-01).
 - It is formatted like the engine (`ae_ecs/rustfmt.toml`: `max_width = 120`,
   `style_edition = "2024"`; `ae_ecs` itself stays on edition 2021). `tools/fmt.sh` does not look at
@@ -88,8 +88,7 @@ place, the decisions taken, and the scope of the remaining work. It was first co
 ## Name collision (resolved)
 
 `crates/ae_ecs` was the flecs wrapper; it is now `crates/ae_store` (`ae_store`), so the package name
-`ae_ecs` is the library's. The engine takes `ae_ecs` as a path dependency on the untracked `ae_ecs/`
-checkout, which builds only where that clone exists.
+`ae_ecs` is the library's. The engine takes `ae_ecs` as a path dependency on the `ae_ecs/` submodule.
 
 ## Memory: ae_ecs columns in the guest's linear memory
 
@@ -433,6 +432,3 @@ record (2026-12-02, `docs/PLAN.md` § ae_ecs: `populate` −54%, `apply_tick_com
 - Windows: accept 1 GiB of commit charge per runtime, or change wasmtime to commit on page fault.
 - Whether `#[component(id = N)]` goes from the SDK macro entirely (only
   `ae_sim/tests/schema_records.rs` uses them besides the engine types).
-- How other checkouts get `ae_ecs` while it has no upstream: the path dependency on the untracked
-  `ae_ecs/` (chosen for now) builds only where that clone exists; a git dependency on
-  `~/ae_ecs.git` would be machine-specific.

@@ -1,0 +1,3 @@
+[submodule "ae_ecs"]
+	path = ae_ecs
+	url = https://github.com/AssembleEngine/ae_ecs.git

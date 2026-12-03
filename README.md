@@ -197,6 +197,8 @@ captures and measurements: [docs/water.md](docs/water.md).
 
 ## Requirements
 
+- The `ae_ecs` submodule (`AssembleEngine/ae_ecs`): clone with `--recursive`, or run
+  `git submodule update --init` in an existing clone.
 - Rust 1.98.1, pinned by `rust-toolchain.toml` (rustup installs the channel, `rustfmt`, `clippy` and
   the wasm target on first use: `wasm32-wasip1-threads`, for sim guests and client modules).
 - Renderer builds need CMake 3.16+ and a C++17 compiler for RmlUi.

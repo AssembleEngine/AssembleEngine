@@ -38,7 +38,7 @@ Requirements:
 
 - Rust 1.98.1, pinned by `rust-toolchain.toml` with `rustfmt`, `clippy` and both wasm targets
   (`wasm32-wasip1-threads`, for sim guests and client modules alike).
-- The `ae_ecs` checkout at `ae_ecs/` (`git clone ~/ae_ecs.git ae_ecs`).
+- The `ae_ecs` submodule at `ae_ecs/` (`git submodule update --init`, or clone with `--recursive`).
 - `glslc`, to build `ae_render`. Its `build.rs` compiles the shaders.
 - To run the client or the GPU tests: SDL3, a Vulkan 1.3 driver and `VK_LAYER_KHRONOS_validation`.
 
@@ -158,8 +158,9 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   level (a component with no `view = ..` is `never` and never reaches the client). The engine
   only reserves rows in the render world and runs the system's batch of copies
   (`ae_stream_submit`, `ae_abi::stream`): no visibility rule lives in the engine.
-- **`ae_ecs` is its own repository** (`~/ae_ecs.git`, checked out at `ae_ecs/`, ignored here and
-  not formatted or linted by this repository's tools). Commit and push changes to it there. The
+- **`ae_ecs` is its own repository** (`AssembleEngine/ae_ecs` on GitHub, a submodule at `ae_ecs/`,
+  not formatted or linted by this repository's tools). Commit and push changes to it there, then
+  commit the new submodule pointer here. The
   sim's component columns live in guest memory because each world takes its pages from the
   runtime's one page pool, which the guest heap (`ae-sdk`'s dlmalloc) shares.
 - **Threads.** The sim runs at a fixed 30 Hz on its own thread. The render thread runs free and
