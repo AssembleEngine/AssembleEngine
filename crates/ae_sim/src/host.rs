@@ -17,11 +17,11 @@
 
 use crate::command::{Command, CommandBuffer};
 use crate::events::EventStore;
-use crate::imports::IdMap;
+use crate::imports::SchemaTables;
 use crate::schedule::Cadence;
 use crate::schema::{ComponentDecl, Schema, component_record};
 use crate::work::WorkRange;
-use ae_ecs::{Access, ComponentId, MAX_QUERY_TERMS};
+use ae_store::{Access, ComponentId, MAX_QUERY_TERMS};
 use ae_wasm::GuestMemory;
 use anyhow::{Context, Result, ensure};
 use std::sync::Arc;
@@ -43,6 +43,11 @@ pub struct HostDecl {
     /// `EveryTick`, `Every` or `Once` (a host system sees whole tables, so
     /// `Staggered` is rejected).
     pub cadence: Cadence,
+    /// A stream host system: outside the tick, it runs once a tick when
+    /// the frame is first streamed (`Runtime::stream`), before the
+    /// module's stream systems, and only reads. What it computes reaches
+    /// them as answers to their queries ([`HostCtx::answer_streams`]).
+    pub stream: bool,
 }
 
 impl HostDecl {
@@ -55,8 +60,21 @@ impl HostDecl {
             reads_events: Vec::new(),
             after: Vec::new(),
             cadence: Cadence::EveryTick,
+            stream: false,
         }
     }
+}
+
+/// Answers a stream host system hands the module's stream systems for one
+/// tick (`ae_query` ops that only a stream system may ask; any other
+/// system gets `ae_abi::query::MISSING`, so nothing in the tick can depend
+/// on them). Must not panic on bad input: return an error (the module
+/// traps).
+pub trait StreamAnswers: Send + Sync {
+    /// The ops answered.
+    fn ops(&self) -> Vec<u64>;
+    /// Answer op `op` on `input` into `out`; returns the bytes written.
+    fn answer(&self, op: u64, input: &[u8], out: &mut [u8]) -> Result<usize>;
 }
 
 /// Per-world inputs to [`HostPlugin::instantiate`].
@@ -171,8 +189,10 @@ pub struct HostCtx<'a> {
     pub(crate) reads: &'a [u64],
     pub(crate) emits: &'a [u64],
     pub(crate) commands: &'a mut CommandBuffer,
-    pub(crate) ids: &'a IdMap,
+    pub(crate) ids: &'a SchemaTables,
     pub(crate) spatial: &'a mut Option<Arc<SpatialIndex>>,
+    /// A stream host system's answers (`None`: a tick's host system).
+    pub(crate) answers: Option<&'a mut Vec<Arc<dyn StreamAnswers>>>,
 }
 
 impl HostCtx<'_> {
@@ -220,6 +240,16 @@ impl HostCtx<'_> {
             .collect();
         self.events.mark_seen(stream, self.reader);
         Ok(out)
+    }
+
+    /// From a stream host system: answer the module's stream systems'
+    /// queries with `answers` until the next tick's stream.
+    pub fn answer_streams(&mut self, answers: Arc<dyn StreamAnswers>) -> Result<()> {
+        self.answers
+            .as_mut()
+            .context("only a stream host system answers stream queries")?
+            .push(answers);
+        Ok(())
     }
 
     /// Spawn an entity with these components (stable id, value bytes).

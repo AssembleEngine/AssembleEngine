@@ -7,10 +7,8 @@ use crate::{Component, abi};
 /// Position and skeletal animation have their own interpolation.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Component)]
-#[component(id = 0xAE00_0000_0000_0016)]
 pub struct RotationSnap {
     /// Zero means no snap has been requested.
-    #[field(view = "los")]
     pub sequence: u32,
 }
 

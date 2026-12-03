@@ -15,7 +15,6 @@ ae_sim.workspace = true
 ae_wasm.workspace = true
 ae_profile.workspace = true
 anyhow.workspace = true
-ae_view.workspace = true
 ae_replay.workspace = true
 ae_net.workspace = true
 ae_vfs.workspace = true
@@ -23,6 +22,7 @@ ae_catalog.workspace = true
 ae_bot.workspace = true
 ae_map.workspace = true
 ae_abi.workspace = true
+ae_store.workspace = true
 ae-sdk = { workspace = true, features = ["nav"] }
 
 [build-dependencies]

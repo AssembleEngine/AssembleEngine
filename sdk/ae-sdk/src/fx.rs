@@ -11,7 +11,7 @@ use crate::Entity;
 use crate::abi;
 use crate::aim::{BoneWorld, Orientation};
 use crate::anim::{Anim, Axis};
-use crate::nav::Body;
+use crate::nav::{Body, Position};
 use crate::{Component, Event};
 
 /// A particle effect at a bone, in the world: the event a game's system
@@ -19,7 +19,7 @@ use crate::{Component, Event};
 /// it draws that tick.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0014, event)]
+#[component(event)]
 pub struct Effect {
     /// The unit the effect belongs to (a flash's light rides it).
     pub entity: Entity,
@@ -76,13 +76,14 @@ impl Anim {
         tick: u64,
         bone: u16,
         offset: [f32; 3],
+        pos: &Position,
         body: &Body,
         orientation: &Orientation,
         effect: u64,
         count: u32,
         scale: f32,
     ) {
-        let at = self.bone_world(bone, body, orientation);
+        let at = self.bone_world(bone, pos, body, orientation);
         let o = at.point(offset);
         let dir = at.dir(Axis::FORWARD);
         crate::emit(&Effect {
@@ -103,7 +104,7 @@ impl Anim {
 #[cfg(feature = "script")]
 impl crate::script::Unit {
     /// Emit an [`Effect`] at `bone` of the polled unit: its entity and
-    /// tick, and its `Body` and `Orientation` (terms of the resuming
+    /// tick, and its `Position`, `Body` and `Orientation` (terms of the resuming
     /// system). See [`Anim::effect_at`].
     pub fn effect_at(&self, bone: u16, offset: [f32; 3], effect: u64, count: u32, scale: f32) {
         let anim = self.get::<Anim>();
@@ -112,6 +113,7 @@ impl crate::script::Unit {
             self.tick(),
             bone,
             offset,
+            &self.get::<Position>(),
             &self.get::<Body>(),
             &self.get::<Orientation>(),
             effect,

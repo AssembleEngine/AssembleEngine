@@ -12,7 +12,6 @@ pub mod nav_sim;
 pub mod sensors;
 pub mod sim_dispatch;
 pub mod spatial;
-pub mod view;
 
 /// Options shared by all suites.
 #[derive(Clone, Copy, Debug)]
@@ -60,11 +59,6 @@ pub const SUITES: &[Suite] = &[
         name: "sim-dispatch",
         about: "sandbox game tick: layered schedule on the worker crew, merge, apply; equal digests at 1..N workers",
         run: sim_dispatch::run,
-    },
-    Suite {
-        name: "view",
-        about: "copy layer view tables per observer (ae_view): frame preparation, one build, a two-observer tick",
-        run: view::run,
     },
     Suite {
         name: "anim",

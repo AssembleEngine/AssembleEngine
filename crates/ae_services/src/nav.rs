@@ -1,11 +1,12 @@
 //! The navigation service as host systems.
 //!
-//! * `nav_spawn` (tick 0): spawns the map's units, each with a `Body`, a
-//!   `NavAgent` and a `Goal` (the map's destination for it; the engine does
+//! * `nav_spawn` (tick 0): spawns the map's units, each with a `Position`,
+//!   a `Body`, a `NavAgent`, a `NavMode` and a `Goal` (the map's destination
+//!   for it; the engine does
 //!   not act on goals, the game's systems decide when to order units), and
 //!   with [`NavPlugin::teams`] set, a `Team` and a `Sensor`.
 //! * `nav` (every tick): one `NavService` step over every entity with a
-//!   `Body` and a `NavAgent`.
+//!   `Position`, a `Body`, a `NavAgent` and a `NavMode`.
 //!
 //! Each `nav` run:
 //! 1. gathers the query's rows and sorts them by entity id;
@@ -33,11 +34,10 @@
 //! the standalone [`ae_nav::scenario`] run (`tests/crossing.rs`).
 
 use ae_abi::engine::{
-    BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, ORDER_POINT, SENSOR, TEAM, TERRAIN_CHANGED,
-    TERRAIN_EDIT,
+    BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, ORDER_POINT, POSITION, SENSOR, TEAM,
+    TERRAIN_CHANGED, TERRAIN_EDIT,
 };
 use ae_abi::{name_id, query};
-use ae_ecs::Access;
 use ae_nav::math::WorldPos;
 use ae_nav::nav::{MovementProfile, min_clearance_cells, profiles_for, water_profiles};
 use ae_nav::scenario::{self, Plan};
@@ -46,12 +46,14 @@ use ae_nav::terrain::Medium;
 use ae_nav::terrain::{CellEdit, SharedTerrain, TerrainPatch};
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Goal, MapStart, MoveOrder,
-    NavAgent, OrderPoint, Sensor, Team, TerrainChanged, TerrainEdit, changed, order, overlay, terrain,
+    NavAgent, NavMode, OrderPoint, Position, Sensor, Team, TerrainChanged, TerrainEdit, changed, order, overlay,
+    terrain,
 };
 use ae_sdk::{Component, Event};
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, bytes_of, expect_component};
 use ae_sim::schedule::Cadence;
 use ae_sim::schema::Schema;
+use ae_store::Access;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -276,7 +278,7 @@ impl NavPlugin {
 impl HostPlugin for NavPlugin {
     fn systems(&self) -> Vec<HostDecl> {
         let mut spawn = HostDecl::new("nav_spawn");
-        spawn.creates = vec![BODY, NAV_AGENT, GOAL];
+        spawn.creates = vec![POSITION, BODY, NAV_AGENT, NAV_MODE, GOAL];
         if self.teams > 0 {
             spawn.creates.extend([TEAM, SENSOR]);
         }
@@ -284,8 +286,10 @@ impl HostPlugin for NavPlugin {
         let mut nav = HostDecl::new("nav");
         // A dying unit leaves the service's rows: not moved, not colliding.
         nav.query = vec![
+            (POSITION, Access::Write),
             (BODY, Access::Write),
-            (NAV_AGENT, Access::Write),
+            (NAV_AGENT, Access::Read),
+            (NAV_MODE, Access::Write),
             (ae_abi::engine::DYING, Access::Without),
         ];
         nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, TERRAIN_EDIT, COST_OVERLAY];
@@ -297,8 +301,10 @@ impl HostPlugin for NavPlugin {
     }
 
     fn check(&self, name: &str, schema: &Schema) -> Result<()> {
+        expect_component(schema, Position::SCHEMA)?;
         expect_component(schema, Body::SCHEMA)?;
         expect_component(schema, NavAgent::SCHEMA)?;
+        expect_component(schema, NavMode::SCHEMA)?;
         match name {
             "map_starts" => expect_component(schema, <MapStart as Event>::SCHEMA).map(drop),
             "nav_spawn" => {
@@ -420,9 +426,11 @@ impl HostSystem for Spawner {
             Vec::new()
         };
         for (index, (spec, order)) in self.plan.units.iter().zip(orders).enumerate() {
-            let body = Body {
+            let pos = Position {
                 x: spec.pos.x,
                 y: spec.pos.y,
+            };
+            let body = Body {
                 vx: 0.0,
                 vy: 0.0,
                 radius: spec.radius,
@@ -430,8 +438,8 @@ impl HostSystem for Spawner {
             let agent = NavAgent {
                 max_speed: spec.max_speed,
                 profile: spec.profile_id as u32,
-                mode: 0,
             };
+            let mode = NavMode::default();
             let (group, to) = order.unwrap_or((0, spec.pos));
             let goal = Goal {
                 x: to.x,
@@ -444,16 +452,20 @@ impl HostSystem for Spawner {
                     self.plugin.sensor_of(index, spec.profile_id),
                 );
                 ctx.spawn(&[
+                    (POSITION, bytes_of(&pos)),
                     (BODY, bytes_of(&body)),
                     (NAV_AGENT, bytes_of(&agent)),
+                    (NAV_MODE, bytes_of(&mode)),
                     (GOAL, bytes_of(&goal)),
                     (TEAM, bytes_of(&team)),
                     (SENSOR, bytes_of(&sensor)),
                 ])?;
             } else {
                 ctx.spawn(&[
+                    (POSITION, bytes_of(&pos)),
                     (BODY, bytes_of(&body)),
                     (NAV_AGENT, bytes_of(&agent)),
+                    (NAV_MODE, bytes_of(&mode)),
                     (GOAL, bytes_of(&goal)),
                 ])?;
             }
@@ -466,8 +478,10 @@ impl HostSystem for Spawner {
 #[derive(Clone, Copy)]
 struct Row {
     entity: u64,
+    pos: *mut Position,
     body: *mut Body,
-    agent: *mut NavAgent,
+    agent: *const NavAgent,
+    mode: *mut NavMode,
 }
 
 /// Per-tick buffers, kept to reuse their allocations.
@@ -515,12 +529,21 @@ impl HostSystem for Nav {
         // 1. Rows, by entity.
         s.rows.clear();
         for chunk in ctx.chunks() {
-            let (bodies, agents) = unsafe { (chunk.column::<Body>(0), chunk.column::<NavAgent>(1)) };
+            let (positions, bodies, agents, modes) = unsafe {
+                (
+                    chunk.column::<Position>(0),
+                    chunk.column::<Body>(1),
+                    chunk.column::<NavAgent>(2),
+                    chunk.column::<NavMode>(3),
+                )
+            };
             for (k, &entity) in chunk.entities.iter().enumerate() {
                 s.rows.push(Row {
                     entity,
+                    pos: &mut positions[k],
                     body: &mut bodies[k],
-                    agent: &mut agents[k],
+                    agent: &agents[k],
+                    mode: &mut modes[k],
                 });
             }
         }
@@ -556,7 +579,7 @@ impl HostSystem for Nav {
             // New units join in ascending entity order.
             for &k in &new {
                 let r = s.rows[k];
-                let (b, a) = unsafe { (*r.body, *r.agent) };
+                let (p, b, a) = unsafe { (*r.pos, *r.body, *r.agent) };
                 ensure!(
                     (a.profile as usize) < nav.profiles.len(),
                     "entity {:#x}: movement profile {} of {}",
@@ -584,7 +607,7 @@ impl HostSystem for Nav {
                 nav.add_unit(
                     r.entity,
                     UnitSpec {
-                        pos: WorldPos::new(b.x, b.y),
+                        pos: WorldPos::new(p.x, p.y),
                         radius: b.radius,
                         max_speed: a.max_speed,
                         profile_id: a.profile as u8,
@@ -661,9 +684,9 @@ impl HostSystem for Nav {
             v.clear();
         }
         for &k in &s.order {
-            let b = unsafe { *s.rows[k].body };
-            s.px.push(b.x);
-            s.py.push(b.y);
+            let (p, b) = unsafe { (*s.rows[k].pos, *s.rows[k].body) };
+            s.px.push(p.x);
+            s.py.push(p.y);
             s.vx.push(b.vx);
             s.vy.push(b.vy);
             s.radius.push(b.radius);
@@ -684,9 +707,9 @@ impl HostSystem for Nav {
         for (i, &k) in s.order.iter().enumerate() {
             let r = s.rows[k];
             unsafe {
-                let b = &mut *r.body;
-                (b.x, b.y, b.vx, b.vy) = (s.px[i], s.py[i], s.vx[i], s.vy[i]);
-                (*r.agent).mode = s.modes[i] as u32;
+                let (p, b) = (&mut *r.pos, &mut *r.body);
+                (p.x, p.y, b.vx, b.vy) = (s.px[i], s.py[i], s.vx[i], s.vy[i]);
+                (*r.mode).mode = s.modes[i] as u32;
             }
         }
         s.rows.clear();

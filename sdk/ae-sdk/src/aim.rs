@@ -5,7 +5,7 @@
 //! compiled takes an entity id in the module, used or not.
 
 use crate::anim::{Anim, Axis, norm};
-use crate::nav::Body;
+use crate::nav::{Body, Position};
 use crate::{Component, abi};
 
 /// A unit's orientation: the rotation from its frame (x forward, y up, z
@@ -15,9 +15,8 @@ use crate::{Component, abi};
 /// allowed. Identity: facing nav +x, upright.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0012)]
+#[component(view = "los", interpolated)]
 pub struct Orientation {
-    #[field(view = "los")]
     pub rot: [f32; 4],
 }
 
@@ -94,7 +93,6 @@ pub const WEAPONS: usize = 4;
 /// script turns its bones and answers ([`Weapons::set_aimed`]).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0013)]
 pub struct Weapons {
     pub aim_from: [u16; WEAPONS],
     pub fire_from: [u16; WEAPONS],
@@ -161,21 +159,22 @@ impl BoneWorld {
 }
 
 impl Anim {
-    /// Where `bone` is in the world for a unit at `body` with `orientation`,
+    /// Where `bone` is in the world for a unit at `pos`, of `body`'s radius,
+    /// with `orientation`,
     /// as these channels pose it (commands not yet taken by the engine do
     /// not count, as for [`Anim::bounds`]): the model fitted to the unit's
     /// radius as the renderer draws it, from the unit's ground point (the
     /// sim has no terrain height: heights are above that point). Where
     /// aim directions are measured from, and shots leave from.
-    pub fn bone_world(&self, bone: u16, body: &Body, orientation: &Orientation) -> BoneWorld {
+    pub fn bone_world(&self, bone: u16, pos: &Position, body: &Body, orientation: &Orientation) -> BoneWorld {
         const N: usize = size_of::<Anim>();
         let mut input = [0u8; N + 32];
         // SAFETY: `Anim` is plain data (`repr(C)`, no padding read back).
         input[..N].copy_from_slice(unsafe { core::slice::from_raw_parts((self as *const Anim).cast::<u8>(), N) });
         let words = [
             bone as u32,
-            body.x.to_bits(),
-            body.y.to_bits(),
+            pos.x.to_bits(),
+            pos.y.to_bits(),
             body.radius.to_bits(),
             orientation.rot[0].to_bits(),
             orientation.rot[1].to_bits(),

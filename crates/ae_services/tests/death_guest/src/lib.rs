@@ -11,14 +11,11 @@
 //! * `scripts`: `resume_with_death`.
 
 use ae_sdk::life::{self, Dying, Fate};
-use ae_sdk::script::{self, Callins, Script, ScriptAlloc, Unit};
+use ae_sdk::script::{self, Callins, Script, Unit};
 use ae_sdk::{Component, Run, Spawn, schedule, system};
 
 pub const SLOTS: u32 = 4096;
 ae_sdk::script_slots!(SLOTS, with_death(unit, death));
-
-#[global_allocator]
-static ALLOC: ScriptAlloc = ScriptAlloc;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Component)]

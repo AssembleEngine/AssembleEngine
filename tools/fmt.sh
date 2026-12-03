@@ -9,10 +9,11 @@
 #   tools/fmt.sh --check    exit 1 and print the files that differ, changing
 #                           nothing (what the pre-commit hook runs)
 #
-# `vendor/` is never formatted: it is the patched flecs copy, and `cargo fmt
-# --all` would follow the `flecs_ecs_sys` path dependency into it. So this
-# script names the workspace packages (`cargo fmt -p ...`, which does not follow
-# path dependencies) instead of using `--all`.
+# `cargo fmt --all` would follow the `ae_ecs` path dependency into that
+# checkout, so this script names the workspace packages (`cargo fmt -p ...`,
+# which does not follow path dependencies) instead of using `--all`.
+#
+# `ae_ecs/` is a separate git repository with its own workspace; it is formatted there.
 set -eu
 
 # shellcheck disable=SC2086 # $members and $guests are word lists built below
@@ -34,15 +35,26 @@ esac
 
 # Workspace members are the manifests without their own `[workspace]` table
 # (the root has one, and so does every guest). A member's package name is the
-# first `name = "..."` line in its manifest.
+# first `name = "..."` line in its manifest. A manifest under a guest's
+# directory (e.g. `games/skirmish/components`) belongs to that guest's
+# workspace and is formatted with it.
+manifests=$(find . -name Cargo.toml -not -path './vendor/*' -not -path './archive/*' -not -path './target/*' -not -path './ae_ecs/*' -print | sort)
 members=""
 guests=""
-for manifest in $(find . -name Cargo.toml -not -path './vendor/*' -not -path './archive/*' -not -path './target/*' -print | sort); do
-    if grep -q '^\[workspace\]' "$manifest"; then
-        [ "$manifest" = ./Cargo.toml ] || guests="$guests $manifest"
-    else
-        members="$members -p $(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)"
+for manifest in $manifests; do
+    if grep -q '^\[workspace\]' "$manifest" && [ "$manifest" != ./Cargo.toml ]; then
+        guests="$guests $manifest"
     fi
+done
+for manifest in $manifests; do
+    grep -q '^\[workspace\]' "$manifest" && continue
+    nested=no
+    for guest in $guests; do
+        case "$manifest" in
+            "$(dirname -- "$guest")"/*) nested=yes ;;
+        esac
+    done
+    [ "$nested" = yes ] || members="$members -p $(sed -n 's/^name = "\(.*\)"$/\1/p' "$manifest" | head -n 1)"
 done
 
 status=0

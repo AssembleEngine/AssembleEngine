@@ -31,6 +31,8 @@ pub use ae_sdk_macros::{Component, schedule, system};
 // The derive names `::ae_sdk`; this lets the SDK use it on its own types.
 extern crate self as ae_sdk;
 
+pub mod heap;
+
 #[cfg(feature = "nav")]
 pub mod nav;
 #[cfg(feature = "water")]
@@ -56,6 +58,9 @@ pub mod life;
 
 #[cfg(feature = "script")]
 pub mod script;
+
+pub mod stream;
+pub use stream::{Degraded, level};
 
 use abi::RunDesc;
 
@@ -135,6 +140,12 @@ impl Run {
         self.desc.param
     }
 
+    /// This range's position in the system's range list (archetype
+    /// order, then row order; the same at any worker count).
+    pub fn range(&self) -> u32 {
+        self.desc.range
+    }
+
     /// Rows in this range.
     pub fn len(&self) -> usize {
         self.desc.count as usize
@@ -160,11 +171,22 @@ impl Run {
     }
 
     fn term<T: Component>(&self) -> usize {
-        let terms = &self.desc.term_ids[..self.desc.term_count as usize];
-        match terms.iter().position(|&id| id == T::ID) {
+        match self.term_slot(T::ID) {
             Some(i) => i,
             None => panic!("system has no query term for {}", T::NAME),
         }
+    }
+
+    #[inline]
+    fn term_slot(&self, id: u64) -> Option<usize> {
+        let terms = &self.desc.term_ids[..self.desc.term_count as usize];
+        terms.iter().position(|&t| t == id)
+    }
+
+    /// The observer a stream system (`#[system(stream, ..)]`) streams for:
+    /// the host's choice, such as a player's allyteam.
+    pub fn observer(&self) -> u32 {
+        unsafe { host::ae_stream_observer() }
     }
 
     /// The system has a query term for `T`.
@@ -192,6 +214,21 @@ impl Run {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.desc.columns[i] as usize as *const T, self.len()) }
+    }
+
+    /// From a stream system: an interpolated `read` term's previous-tick
+    /// values (its `<Name>.prev` shadow, which the host appends to a stream
+    /// system's query).
+    pub fn read_prev<T: Component>(&self) -> &[T] {
+        let shadow = abi::name_id_from(abi::name_id(T::NAME), ".prev");
+        let n = self.desc.term_count as usize;
+        let Some(i) = self.desc.term_ids[n..].iter().position(|&t| t == shadow) else {
+            panic!("no previous-tick {}: a stream system's interpolated read term", T::NAME)
+        };
+        if self.desc.count == 0 {
+            return &[];
+        }
+        unsafe { core::slice::from_raw_parts(self.desc.columns[n + i] as usize as *const T, self.len()) }
     }
 
     /// The column of a term declared `write`. Call once per term per run:
@@ -246,6 +283,9 @@ mod host {
         pub fn ae_remove(entity: u64, component: u64);
         pub fn ae_emit(stream: u64, data: u32, len: u32);
         pub fn ae_get(entity: u64, component: u64, out: u32, len: u32) -> u32;
+        pub fn ae_stream_observer() -> u32;
+        pub fn ae_stream_submit(record: u32, len: u32);
+        pub fn ae_stream_row(record: u32, len: u32);
         pub fn ae_spatial_radius(x: f32, y: f32, r: f32, out: u32, cap: u32) -> u32;
         #[allow(dead_code)]
         pub fn ae_lookup(scope: u64, name: u64) -> u32;
@@ -276,6 +316,15 @@ mod host {
         native()
     }
     pub unsafe fn ae_get(_: u64, _: u64, _: u32, _: u32) -> u32 {
+        native()
+    }
+    pub unsafe fn ae_stream_observer() -> u32 {
+        native()
+    }
+    pub unsafe fn ae_stream_submit(_: u32, _: u32) {
+        native()
+    }
+    pub unsafe fn ae_stream_row(_: u32, _: u32) {
         native()
     }
     pub unsafe fn ae_spatial_radius(_: f32, _: f32, _: f32, _: u32, _: u32) -> u32 {
@@ -347,16 +396,24 @@ impl Spawn {
         unsafe { core::slice::from_raw_parts_mut(self.buf.as_mut_ptr().cast::<u8>(), Self::WORDS * 8) }
     }
 
-    pub fn with<C: Component>(mut self, value: &C) -> Self {
-        let size = size_of::<C>();
+    pub fn with<C: Component>(self, value: &C) -> Self {
+        let src = unsafe { core::slice::from_raw_parts((value as *const C).cast::<u8>(), size_of::<C>()) };
+        self.with_bytes(C::ID, src)
+    }
+
+    /// A component by id and value bytes (as [`Self::with`]; the host
+    /// checks the size). Always inlined: [`Self::with`]'s size is then
+    /// known, and the copy is a few stores, not a `memory.copy` call.
+    #[inline(always)]
+    pub fn with_bytes(mut self, id: u64, src: &[u8]) -> Self {
+        let size = src.len();
         let at = self.len;
         assert!(
             at + 16 + size.next_multiple_of(8) <= Self::WORDS * 8,
             "spawn record too large"
         );
-        let src = unsafe { core::slice::from_raw_parts((value as *const C).cast::<u8>(), size) };
         let b = self.bytes();
-        abi::put_u64(b, at, C::ID);
+        abi::put_u64(b, at, id);
         abi::put_u32(b, at + 8, size as u32);
         b[at + 16..at + 16 + size].copy_from_slice(src);
         self.len = at + 16 + size.next_multiple_of(8);
@@ -369,6 +426,51 @@ impl Spawn {
         abi::put_u32(self.bytes(), 0, count);
         let (ptr, len) = (self.buf.as_ptr() as usize as u32, self.len as u32);
         unsafe { host::ae_spawn(ptr, len) }
+    }
+}
+
+/// From a stream system: a row it makes up (a radar blip, a ghost) for the
+/// render world, `StreamRow::new(id).with(&a).submit()`. `id` must be
+/// non-zero and unique among the frame's rows (a sim entity's id, or one
+/// the system chooses).
+pub struct StreamRow {
+    entity: u64,
+    spawn: Spawn,
+}
+
+impl StreamRow {
+    pub fn new(entity: u64) -> Self {
+        Self {
+            entity,
+            spawn: Spawn::new(),
+        }
+    }
+
+    pub fn with<C: Component>(self, value: &C) -> Self {
+        Self {
+            entity: self.entity,
+            spawn: self.spawn.with(value),
+        }
+    }
+
+    /// A component by id and value bytes, such as an interpolated
+    /// component's previous-tick shadow (`name_id("<Name>.prev")`).
+    pub fn with_bytes(self, id: u64, src: &[u8]) -> Self {
+        Self {
+            entity: self.entity,
+            spawn: self.spawn.with_bytes(id, src),
+        }
+    }
+
+    pub fn submit(mut self) {
+        let count = self.spawn.count;
+        abi::put_u32(self.spawn.bytes(), 0, count);
+        // The entity id, then the components as a spawn record.
+        let mut record = [0u64; Spawn::WORDS + 1];
+        record[0] = self.entity;
+        record[1..].copy_from_slice(&self.spawn.buf);
+        let (ptr, len) = (record.as_ptr() as usize as u32, (8 + self.spawn.len) as u32);
+        unsafe { host::ae_stream_row(ptr, len) }
     }
 }
 

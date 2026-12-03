@@ -1,7 +1,8 @@
 //! Work ranges: the unit of parallel system execution.
 
-use ae_ecs::flecs_backend as fb;
-use ae_ecs::{Access, MAX_QUERY_TERMS, Term};
+use ae_store::backend::{Query, World};
+use ae_store::pages::PagePool;
+use ae_store::{Access, MAX_QUERY_TERMS, Term};
 use ae_wasm::GuestMemory;
 use anyhow::{Result, ensure};
 
@@ -10,7 +11,8 @@ use anyhow::{Result, ensure};
 pub struct WorkRange {
     /// Position in the system's range list: table order, then row order.
     pub index: u32,
-    /// Host pointer to the range's entity ids (flecs keeps them on the host heap).
+    /// Host pointer to the range's entity ids (on the host heap: guests never
+    /// see the entity columns).
     pub entities: *const u64,
     pub count: u32,
     /// Guest offset of each term's column at the first row of the range.
@@ -20,17 +22,16 @@ pub struct WorkRange {
 unsafe impl Send for WorkRange {}
 unsafe impl Sync for WorkRange {}
 
-/// Every range of a query, in a deterministic order.
-///
-/// # Safety
-/// `world` and `query` must be live; the ranges are valid until the next
-/// structural change. Column storage must be in `memory` (the column arena).
-pub unsafe fn ranges(
-    world: fb::World,
-    query: fb::Query,
+/// Every range of a query, in a deterministic order (archetype creation
+/// order, then row order). The ranges are valid until the next structural
+/// change. Every column must lie in `columns`, inside `memory`.
+pub fn ranges(
+    world: &World,
+    query: Query,
     terms: &[Term],
     range_rows: usize,
     memory: GuestMemory,
+    columns: &PagePool,
 ) -> Result<Vec<WorkRange>> {
     ensure!(range_rows > 0, "range_rows must be positive");
     // A NOT term has no column: the readable terms keep their relative
@@ -43,18 +44,19 @@ pub unsafe fn ranges(
                 skipped += 1;
                 continue;
             }
-            sizes.push((index, unsafe { fb::component_size(world, t.component) }?));
+            sizes.push((index, world.component_size(t.component)?));
         }
         let _ = skipped;
         sizes
     };
     let mut out = Vec::new();
+    // SAFETY: the offsets stay inside the chunk's columns (`count` rows).
     unsafe {
-        fb::for_each_chunk(world, query, terms, |chunk| {
+        world.for_each_chunk(query, terms, |chunk| {
             for &(term, _) in &readable {
                 ensure!(
-                    ae_ecs::arena::contains(chunk.fields[term]),
-                    "a column is outside the column arena"
+                    columns.contains(chunk.fields[term]),
+                    "a column is outside the page pool"
                 );
             }
             let mut first = 0;

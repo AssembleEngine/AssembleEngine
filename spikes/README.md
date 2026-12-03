@@ -46,7 +46,8 @@ Consequences for M1:
 ## ECS structural changes — `ae-tool bench ecs-structural`
 
 50k entities, 5k structural commands per tick (20% despawn, 20% spawn, 30% add, 30% remove component),
-applied serially in a fixed order through the patched flecs backend.
+applied serially in a fixed order. Measured on the patched flecs backend; the bench now runs on
+`ae_ecs` (flecs was removed on 2026-12-01).
 
 | Measurement | Value |
 |---|---|
@@ -57,7 +58,7 @@ applied serially in a fixed order through the patched flecs backend.
 
 ## flecs_columns — flecs tables in the shared memory, processed by N guests
 
-`cargo run -p spike_parallel_guest --release --bin flecs_columns`
+Removed with flecs (2026-12-01); the results stay as a record.
 
 The M1 core shape, end to end. The host claims 512 MiB of the guest's shared memory by growing it
 itself (after the first instance's constructors), runs a deterministic power-of-two allocator over that

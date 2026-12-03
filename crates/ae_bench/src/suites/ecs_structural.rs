@@ -9,11 +9,16 @@
 use super::Options;
 use crate::measure::time;
 use crate::record::Report;
-use ae_ecs::flecs_backend as fb;
-use ae_ecs::{Access, ComponentId, EntityId, Term};
+use ae_store::backend::{Query, World as Store};
+use ae_store::pages::PagePool;
+use ae_store::{Access, ComponentId, EntityId, Term};
 use anyhow::{Result, ensure};
+use std::sync::Arc;
 
 const TICKS: usize = 20;
+
+/// Bytes reserved for one world's columns (pages are touched only as used).
+const POOL_BYTES: usize = 64 << 20;
 
 struct Rng(u64);
 
@@ -33,12 +38,12 @@ impl Rng {
 }
 
 struct World {
-    world: fb::World,
+    world: Store,
     position: ComponentId,
     velocity: ComponentId,
     health: ComponentId,
     stunned: ComponentId,
-    query: fb::Query,
+    query: Query,
     terms: [Term; 1],
     alive: Vec<EntityId>,
     rng: Rng,
@@ -47,75 +52,70 @@ struct World {
 
 impl World {
     fn new(entities: usize) -> Result<Self> {
-        unsafe {
-            let world = fb::init()?;
-            let position = fb::register_component(world, "Position", 8, 4)?;
-            let velocity = fb::register_component(world, "Velocity", 8, 4)?;
-            let health = fb::register_component(world, "Health", 4, 4)?;
-            let stunned = fb::register_component(world, "Stunned", 4, 4)?;
-            let terms = [Term {
-                component: position,
-                access: Access::Read,
-            }];
-            let query = fb::create_query(world, &terms)?;
-            let mut this = Self {
-                world,
-                position,
-                velocity,
-                health,
-                stunned,
-                query,
-                terms,
-                alive: Vec::with_capacity(entities * 2),
-                rng: Rng(0xAE),
-                serial: 0,
-            };
-            for _ in 0..entities {
-                this.spawn()?;
-            }
-            Ok(this)
+        let mut world = Store::new(Box::new(Arc::new(PagePool::reserved(POOL_BYTES))));
+        let position = world.register_component("Position", 1, 8, 4)?;
+        let velocity = world.register_component("Velocity", 2, 8, 4)?;
+        let health = world.register_component("Health", 3, 4, 4)?;
+        let stunned = world.register_component("Stunned", 4, 4, 4)?;
+        let terms = [Term {
+            component: position,
+            access: Access::Read,
+        }];
+        let query = world.create_query(&terms)?;
+        let mut this = Self {
+            world,
+            position,
+            velocity,
+            health,
+            stunned,
+            query,
+            terms,
+            alive: Vec::with_capacity(entities * 2),
+            rng: Rng(0xAE),
+            serial: 0,
+        };
+        for _ in 0..entities {
+            this.spawn()?;
         }
+        Ok(this)
     }
 
     /// Spawn into one of four archetypes, chosen by a running serial number.
     fn spawn(&mut self) -> Result<()> {
         let serial = self.serial;
         self.serial += 1;
-        unsafe {
-            let entity = fb::create_entity(self.world);
-            let position = [serial as f32, -(serial as f32)];
-            fb::set_component(self.world, entity, self.position, bytes(&position))?;
-            if serial.is_multiple_of(2) {
-                fb::set_component(self.world, entity, self.velocity, bytes(&[1.0f32, 0.5]))?;
-            }
-            if serial.is_multiple_of(3) {
-                fb::set_component(self.world, entity, self.health, bytes(&serial))?;
-            }
-            self.alive.push(entity);
+        let position = [serial as f32, -(serial as f32)];
+        let velocity = [1.0f32, 0.5];
+        let mut parts: Vec<(ComponentId, &[u8])> = vec![(self.position, bytes(&position))];
+        if serial.is_multiple_of(2) {
+            parts.push((self.velocity, bytes(&velocity)));
         }
+        if serial.is_multiple_of(3) {
+            parts.push((self.health, bytes(&serial)));
+        }
+        let entity = self.world.spawn(&parts)?;
+        self.alive.push(entity);
         Ok(())
     }
 
     /// One tick's structural commands: 20% despawn, 20% spawn, 30% add, 30% remove.
     fn apply_commands(&mut self, commands: usize) -> Result<()> {
         let each = commands / 10;
-        unsafe {
-            for _ in 0..each * 2 {
-                let index = self.rng.below(self.alive.len());
-                let entity = self.alive.swap_remove(index);
-                ensure!(fb::delete_entity(self.world, entity), "despawn of a dead entity");
-            }
-            for _ in 0..each * 2 {
-                self.spawn()?;
-            }
-            for _ in 0..each * 3 {
-                let entity = self.alive[self.rng.below(self.alive.len())];
-                fb::set_component(self.world, entity, self.stunned, bytes(&7u32))?;
-            }
-            for _ in 0..each * 3 {
-                let entity = self.alive[self.rng.below(self.alive.len())];
-                fb::remove_component(self.world, entity, self.stunned);
-            }
+        for _ in 0..each * 2 {
+            let index = self.rng.below(self.alive.len());
+            let entity = self.alive.swap_remove(index);
+            ensure!(self.world.delete_entity(entity), "despawn of a dead entity");
+        }
+        for _ in 0..each * 2 {
+            self.spawn()?;
+        }
+        for _ in 0..each * 3 {
+            let entity = self.alive[self.rng.below(self.alive.len())];
+            self.world.set_component(entity, self.stunned, bytes(&7u32))?;
+        }
+        for _ in 0..each * 3 {
+            let entity = self.alive[self.rng.below(self.alive.len())];
+            self.world.remove_component(entity, self.stunned)?;
         }
         Ok(())
     }
@@ -123,34 +123,36 @@ impl World {
     /// Order-independent digest over (entity id, position) of every live row.
     fn digest(&self) -> Result<(u64, usize, usize)> {
         let (mut sum, mut rows, mut chunks) = (0u64, 0usize, 0usize);
-        unsafe {
-            fb::for_each_chunk(self.world, self.query, &self.terms, |chunk| {
-                let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
-                let positions = std::slice::from_raw_parts(chunk.fields[0].cast::<[f32; 2]>(), chunk.count);
-                for (id, p) in ids.iter().zip(positions) {
-                    let mut h = id ^ ((p[0].to_bits() as u64) << 32 | p[1].to_bits() as u64);
-                    h = (h ^ (h >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
-                    sum = sum.wrapping_add(h ^ (h >> 29));
-                }
-                rows += chunk.count;
-                chunks += 1;
-                Ok(())
-            })?;
-        }
+        self.world.for_each_chunk(self.query, &self.terms, |chunk| {
+            // SAFETY: the chunk's columns hold `count` rows until the next
+            // structural change.
+            let (ids, positions) = unsafe {
+                (
+                    std::slice::from_raw_parts(chunk.entities, chunk.count),
+                    std::slice::from_raw_parts(chunk.fields[0].cast::<[f32; 2]>(), chunk.count),
+                )
+            };
+            for (id, p) in ids.iter().zip(positions) {
+                let mut h = id ^ ((p[0].to_bits() as u64) << 32 | p[1].to_bits() as u64);
+                h = (h ^ (h >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+                sum = sum.wrapping_add(h ^ (h >> 29));
+            }
+            rows += chunk.count;
+            chunks += 1;
+            Ok(())
+        })?;
         Ok((sum, rows, chunks))
     }
 }
 
 impl Drop for World {
     fn drop(&mut self) {
-        unsafe {
-            fb::fini_query(self.query);
-            fb::fini(self.world);
-        }
+        self.world.delete_query(self.query);
     }
 }
 
 fn bytes<T: Copy>(value: &T) -> &[u8] {
+    // SAFETY: plain-data values, read as their bytes.
     unsafe { std::slice::from_raw_parts((value as *const T).cast(), size_of::<T>()) }
 }
 

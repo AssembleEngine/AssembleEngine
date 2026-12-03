@@ -3,10 +3,17 @@
 //! `skirmish.rcss`; this module owns the state, fills the `hud` data model,
 //! handles markup events and picks units with the left button (a click
 //! picks the nearest own unit, a drag those in its box, Shift adds).
+//!
+//! The units are the scene half's: the rows it read from the render world
+//! last ([`crate::view`]), each a sim entity and what the observer sees of
+//! it; the engine says where they stand on the screen (`project`). The
+//! selection is by entity, and the scene tints those rows.
 
 #![cfg(target_arch = "wasm32")]
 
-use ae_ui_sdk::{Command, Declaration, Event, Model, MouseButton, RowState, Type, guest::View, json, key, mods};
+use crate::feed::Shown as RowState;
+use crate::{View, ViewRow};
+use ae_ui_sdk::{Command, Declaration, Event, Model, MouseButton, Type, json, key, mods};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -63,21 +70,7 @@ struct State {
     page: usize,
     /// Where the left button went down, and where the pointer is now.
     press: Option<([f32; 2], [f32; 2])>,
-    selected: BTreeSet<u32>,
-    /// Bumped whenever `selected` changes.
-    version: u64,
-    /// The selection as row bits for the last two view ticks it was
-    /// computed at (the stream the scene draws may be a tick behind the
-    /// view the UI read).
-    bits: Vec<Bits>,
-}
-
-/// The selection as one bit per row of the view of `tick`, made from
-/// selection `version`.
-struct Bits {
-    tick: u64,
-    version: u64,
-    words: Vec<u32>,
+    selected: BTreeSet<u64>,
 }
 
 impl State {
@@ -93,6 +86,7 @@ thread_local! {
 
 fn init() -> Declaration {
     let contact = Type::record([("id", Type::Int), ("status", Type::String), ("own", Type::Bool)]);
+    // A contact's id is its entity's index (the low 32 bits).
     let fields = [
         ("clock", Type::String),
         ("feed", Type::Bool),
@@ -136,9 +130,9 @@ fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
     });
 }
 
-fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
+fn update(events: Vec<Event>) -> Vec<Command> {
+    let view = crate::view();
     STATE.with_borrow_mut(|state| {
-        let before = state.selected.clone();
         let mut commands = Vec::new();
         for event in events {
             match event {
@@ -164,7 +158,7 @@ fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
                         state.press = Some(([x, y], [x, y]));
                     } else if let Some((start, _)) = state.press.take() {
                         state.press = Some((start, [x, y]));
-                        let picked = pick(state, view.as_ref());
+                        let picked = pick(state, view.as_deref());
                         state.press = None;
                         if held & mods::SHIFT == 0 {
                             state.selected.clear();
@@ -179,7 +173,7 @@ fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
                     }
                 }
                 Event::FocusLost => state.press = None,
-                // Another observer's rows: its ids are new.
+                // Another observer: what it sees is another world.
                 Event::Observer { .. } => {
                     state.press = None;
                     state.page = 0;
@@ -219,24 +213,24 @@ fn update(view: Option<View>, events: Vec<Event>) -> Vec<Command> {
                 _ => {}
             }
         }
-        commands.extend(values(state, view.as_ref()));
-        if state.selected != before {
-            state.version += 1;
-        }
+        commands.extend(values(state, view.as_deref()));
         commands
     })
 }
 
 /// The own units the finished press picks: in the drag box, or the nearest
 /// within [`PICK_RADIUS`] of a click.
-fn pick(state: &State, view: Option<&View>) -> Vec<u32> {
+fn pick(state: &State, view: Option<&View>) -> Vec<u64> {
     let (Some(view), Some((_, [x, y]))) = (view, state.press) else {
         return Vec::new();
     };
-    let own = (0..view.rows().count() as u32).filter_map(|index| {
-        let row = view.row(index)?;
-        (row.state == RowState::Own).then_some((row.id, view.screen(index)?))
-    });
+    let own: Vec<&ViewRow> = view.rows.iter().filter(|r| r.shown == RowState::Own).collect();
+    let points: Vec<[f32; 2]> = own.iter().map(|r| r.pos).collect();
+    let screen = ae_ui_sdk::guest::project(&points);
+    let own = own
+        .iter()
+        .zip(screen)
+        .filter_map(|(r, at)| at.map(|[ux, uy]| (r.entity, (ux, uy))));
     match state.dragging() {
         Some([left, top, right, bottom]) => own
             .filter(|(_, (ux, uy))| (left..=right).contains(ux) && (top..=bottom).contains(uy))
@@ -273,18 +267,18 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         commands.push(set("clock", json!("—")));
         return commands;
     };
-    let seconds = view.tick() / TICKS_PER_SECOND;
+    let seconds = view.tick / TICKS_PER_SECOND;
     let mut counts = [0i64; 4];
     let mut matches = Vec::new();
     // Units that died or left the observer leave the selection (the sim
     // drops them from its own).
     let mut alive = BTreeSet::new();
-    for row in view.rows() {
-        if row.state == RowState::Own && state.selected.contains(&row.id) {
-            alive.insert(row.id);
+    for row in &view.rows {
+        if row.shown == RowState::Own && state.selected.contains(&row.entity) {
+            alive.insert(row.entity);
         }
-        counts[row.state as usize] += 1;
-        if state.filter.includes(row.state) {
+        counts[row.shown as usize] += 1;
+        if state.filter.includes(row.shown) {
             matches.push(row);
         }
     }
@@ -298,13 +292,13 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         .skip(first)
         .take(PAGE)
         .map(|row| {
-            let status = match row.state {
+            let status = match row.shown {
                 RowState::Own => "Friendly",
                 RowState::Seen => "In sight",
                 RowState::Blip => "Radar only",
                 RowState::Ghost => "Last known",
             };
-            json!({ "id": row.id, "status": status, "own": row.state == RowState::Own })
+            json!({ "id": row.entity as u32, "status": status, "own": row.shown == RowState::Own })
         })
         .collect();
     let shown = roster.len();
@@ -333,46 +327,20 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     commands
 }
 
-/// The selection as one bit per row of the observer's rows (the units'
-/// instance rows, which the stream writes in the same order) for the
-/// stream of `tick`: the scene half tints those units. Made once per view
-/// tick and selection, kept for the last two ticks; `None` when neither is
-/// the stream's.
-pub fn selected_rows(tick: u64) -> Option<Vec<u32>> {
-    STATE.with_borrow_mut(|state| {
+/// The selection as one bit per row (`entities`, what the observer sees
+/// of each): the own units picked. The scene half tints those rows.
+pub fn selected_bits(entities: &[u64], shown: &[RowState]) -> Vec<u32> {
+    STATE.with_borrow(|state| {
         if state.selected.is_empty() {
-            return Some(Vec::new());
+            return Vec::new();
         }
-        let version = state.version;
-        if let Some(view) = View::current()
-            && !state.bits.iter().any(|b| b.tick == view.tick() && b.version == version)
-        {
-            let mut words = Vec::new();
-            let mut index = 0u32;
-            while let Some(row) = view.row(index) {
-                if index % 32 == 0 {
-                    words.push(0);
-                }
-                if row.state == RowState::Own && state.selected.contains(&row.id) {
-                    words[index as usize / 32] |= 1 << (index % 32);
-                }
-                index += 1;
+        let mut words = vec![0u32; entities.len().div_ceil(32)];
+        for (r, (e, s)) in entities.iter().zip(shown).enumerate() {
+            if *s == RowState::Own && state.selected.contains(e) {
+                words[r / 32] |= 1 << (r % 32);
             }
-            state.bits.retain(|b| b.version == version);
-            if state.bits.len() >= 2 {
-                state.bits.remove(0);
-            }
-            state.bits.push(Bits {
-                tick: view.tick(),
-                version,
-                words,
-            });
         }
-        state
-            .bits
-            .iter()
-            .find(|b| b.tick == tick && b.version == version)
-            .map(|b| b.words.clone())
+        words
     })
 }
 

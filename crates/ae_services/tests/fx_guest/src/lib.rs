@@ -6,7 +6,7 @@
 //! the grid's corner x in 16 m; 24..32 the corner y.
 //!
 //! Systems, in schedule order:
-//! * `start` (tick 0): the units with a `Body`, an `Anim` on the Fox and a
+//! * `start` (tick 0): the units with a `Position`, a `Body`, an `Anim` on the Fox and a
 //!   mixed `Orientation`.
 //! * `host(anim)`: the engine advances the channels.
 //! * `emit`: a `"flash"` 0.3 m along `FORWARD` from the head, then a
@@ -17,7 +17,7 @@ use ae_sdk::abi::name_id;
 use ae_sdk::aim::{Orientation, rotation};
 use ae_sdk::anim::{self, Anim, Axis, deg, model_id};
 use ae_sdk::fx::Effect;
-use ae_sdk::nav::Body;
+use ae_sdk::nav::{Body, Position};
 use ae_sdk::{Run, Spawn, schedule, system};
 
 /// The units' model.
@@ -48,9 +48,8 @@ fn start(run: &Run) {
             _ => facing,
         };
         Spawn::new()
+            .with(&Position { x, y })
             .with(&Body {
-                x,
-                y,
                 vx: 0.0,
                 vy: 0.0,
                 radius,
@@ -61,9 +60,10 @@ fn start(run: &Run) {
     }
 }
 
-#[system(read(Body, Anim, Orientation), emits(Effect))]
+#[system(read(Position, Body, Anim, Orientation), emits(Effect))]
 fn emit(run: &Run) {
-    let (bodies, anims, orientations, ids) = (
+    let (positions, bodies, anims, orientations, ids) = (
+        run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Anim>(),
         run.read::<Orientation>(),
@@ -77,9 +77,9 @@ fn emit(run: &Run) {
     let (flash, smoke) = (name_id(FLASH), name_id(SMOKE));
     let forward = Axis::FORWARD.v.map(|v| 0.3 * v);
     for i in run.rows() {
-        let (a, b, o) = (&anims[i], &bodies[i], &orientations[i]);
-        a.effect_at(ids[i], run.tick(), head, forward, b, o, flash, 2, 1.0);
-        a.effect_at(ids[i], run.tick(), spine, [0.0, 0.2, 0.0], b, o, smoke, 1, 0.5);
+        let (a, p, b, o) = (&anims[i], &positions[i], &bodies[i], &orientations[i]);
+        a.effect_at(ids[i], run.tick(), head, forward, p, b, o, flash, 2, 1.0);
+        a.effect_at(ids[i], run.tick(), spine, [0.0, 0.2, 0.0], p, b, o, smoke, 1, 0.5);
     }
 }
 

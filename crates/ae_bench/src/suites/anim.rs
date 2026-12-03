@@ -142,8 +142,6 @@ fn seed(n: usize, model: u64, upper: u16) -> (Vec<Anim>, Vec<Body>) {
         }
         anims.push(a);
         bodies.push(Body {
-            x: 0.0,
-            y: 0.0,
             vx: speed,
             vy: 0.0,
             radius: 1.0,

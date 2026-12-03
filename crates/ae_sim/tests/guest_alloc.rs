@@ -6,10 +6,11 @@
 //! allocated them; one block in 128 is 64-256 KiB, so the heap grows from
 //! several instances at once. Each guest computation is checked two ways in
 //! the guest (heap and stack), each held block's contents before it is
-//! freed, and the world digest at 1, 2, 4 and 8 workers. The guest memory size
-//! shows that the heap really grew under parallel load and then stopped
+//! freed, and the world digest at 1, 2, 4 and 8 workers. The pool pages the
+//! guest heap holds (`ae-sdk`'s dlmalloc takes them from the runtime's page
+//! pool) show that the heap really grew under parallel load and then stopped
 //! growing; the count of `sched_yield` calls shows instances really waited
-//! for wasi-libc's heap lock.
+//! for the heap's lock.
 //!
 //! The guest heap is not reset between worlds, so each world after the
 //! first starts with the previous world's held blocks still allocated
@@ -17,8 +18,6 @@
 //!
 //! Run on its own any time: `cargo test -p ae_sim --test guest_alloc -- --nocapture`
 //! (add `--release` for a faster, longer-running variant via `AE_ALLOC_TICKS`).
-//!
-//! The column arena is process-wide, so this file holds one test.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use anyhow::{Result, ensure};
@@ -39,7 +38,8 @@ struct Outcome {
     rows: usize,
     /// Rows holding a block of 64 KiB or more at the end.
     big: usize,
-    /// Guest memory after tick 0, at the middle and at the end, in bytes.
+    /// Bytes of pages the heap holds after tick 0, at the middle and at the
+    /// end.
     memory: [usize; 3],
 }
 
@@ -69,12 +69,12 @@ fn run(rt: &mut Runtime, workers: usize, ticks: u64) -> Result<Outcome> {
     for t in 0..ticks {
         rt.tick(&mut world, workers)?;
         if t == 0 {
-            memory[0] = rt.memory_bytes();
+            memory[0] = rt.heap_bytes();
         } else if t == ticks / 2 {
-            memory[1] = rt.memory_bytes();
+            memory[1] = rt.heap_bytes();
         }
     }
-    memory[2] = rt.memory_bytes();
+    memory[2] = rt.heap_bytes();
     let (bad, rows, big) = inspect(rt, &world)?;
     Ok(Outcome {
         digest: rt.digest(&world)?.total,
@@ -100,7 +100,7 @@ fn guest_heap_is_safe_from_parallel_systems() -> Result<()> {
     };
     let mut rt = Runtime::new(&wasm, cfg)?;
     let ticks = ticks();
-    let start = rt.memory_bytes();
+    let start = rt.heap_bytes();
 
     // Most workers first: the heap grows from empty under parallel load.
     let mut order = vec![max];
@@ -114,7 +114,7 @@ fn guest_heap_is_safe_from_parallel_systems() -> Result<()> {
         let yields = ae_sim::imports::sched_yields() - yields;
         let [after0, mid, end] = r.memory;
         eprintln!(
-            "{w} worker(s): digest {:016x}, {} rows, {} bad, {} big blocks held, {yields} lock waits, {:.2} s; guest memory {:.1} MiB after tick 0, {:.1} at tick {}, {:.1} at the end",
+            "{w} worker(s): digest {:016x}, {} rows, {} bad, {} big blocks held, {yields} lock waits, {:.2} s; heap pages {:.1} MiB after tick 0, {:.1} at tick {}, {:.1} at the end",
             r.digest as u64,
             r.rows,
             r.bad,
@@ -143,14 +143,14 @@ fn guest_heap_is_safe_from_parallel_systems() -> Result<()> {
             // The heap grew while the parallel systems ran (tick 0 only spawns)...
             ensure!(
                 end > after0,
-                "{w} workers: guest memory did not grow under parallel allocation ({after0} -> {end} bytes)"
+                "{w} workers: the guest heap did not grow under parallel allocation ({after0} -> {end} bytes)"
             );
             // ...and stops growing once it covers the working set: the second
             // half of the run adds at most a quarter of what the first did.
             let (first, second) = (mid.saturating_sub(after0), end.saturating_sub(mid));
             ensure!(
                 second <= first / 4 + (1 << 20),
-                "{w} workers: guest memory keeps growing ({first} bytes in the first half, {second} in the second)"
+                "{w} workers: the guest heap keeps growing ({first} bytes in the first half, {second} in the second)"
             );
         }
         match &base {
@@ -164,9 +164,9 @@ fn guest_heap_is_safe_from_parallel_systems() -> Result<()> {
         }
     }
     eprintln!(
-        "guest memory {:.1} MiB at start, {:.1} MiB after {} worlds",
+        "heap pages {:.1} MiB at start, {:.1} MiB after {} worlds",
         start as f64 / MIB,
-        rt.memory_bytes() as f64 / MIB,
+        rt.heap_bytes() as f64 / MIB,
         order.len()
     );
     Ok(())

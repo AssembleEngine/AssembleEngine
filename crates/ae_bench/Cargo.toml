@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-ae_ecs.workspace = true
+ae_store.workspace = true
 ae_framegraph.workspace = true
 ae_nav.workspace = true
 ae_model.workspace = true
@@ -15,7 +15,6 @@ ae-sdk = { workspace = true, features = ["nav", "anim"] }
 ae_sim.workspace = true
 ae_sensors.workspace = true
 ae_spatial.workspace = true
-ae_view.workspace = true
 rayon.workspace = true
 ae_profile.workspace = true
 anyhow.workspace = true

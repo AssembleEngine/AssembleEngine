@@ -4,12 +4,11 @@ use crate::Component;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[component(view = "los")]
 pub struct Dive {
     /// Metres below the surface. Zero is surfaced.
-    #[field(view = "los")]
     pub depth: f32,
     /// Requested depth in metres.
-    #[field(view = "los")]
     pub target: f32,
 }
 

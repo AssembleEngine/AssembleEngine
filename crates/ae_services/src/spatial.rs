@@ -1,5 +1,5 @@
 //! The spatial index as a host system: `spatial` rebuilds a uniform grid
-//! over every `Body` each time it runs and publishes it to module systems,
+//! over every `Position` and `Body` (radius) each time it runs and publishes it to module systems,
 //! which query it with `ae_sdk::spatial_radius`. A module system that wants
 //! this tick's positions runs `after(spatial)`; one in an earlier layer sees
 //! the previous build (deterministically: the index is replaced only in the
@@ -8,13 +8,13 @@
 //! Items are the bodies in query order (table order, then row order), which
 //! is a function of world state, so query hits are too.
 
-use ae_abi::engine::BODY;
-use ae_ecs::Access;
+use ae_abi::engine::{BODY, POSITION};
 use ae_sdk::Component;
-use ae_sdk::nav::Body;
+use ae_sdk::nav::{Body, Position};
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, SpatialIndex, expect_component};
 use ae_sim::schema::Schema;
 use ae_spatial::{Bounds, Grid};
+use ae_store::Access;
 use anyhow::{Result, bail};
 use std::sync::Arc;
 
@@ -47,11 +47,16 @@ impl HostPlugin for SpatialPlugin {
     fn systems(&self) -> Vec<HostDecl> {
         let mut d = HostDecl::new("spatial");
         // A dying unit is not targetable: not in the spatial index.
-        d.query = vec![(BODY, Access::Read), (ae_abi::engine::DYING, Access::Without)];
+        d.query = vec![
+            (POSITION, Access::Read),
+            (BODY, Access::Read),
+            (ae_abi::engine::DYING, Access::Without),
+        ];
         vec![d]
     }
 
     fn check(&self, _: &str, schema: &Schema) -> Result<()> {
+        expect_component(schema, Position::SCHEMA)?;
         expect_component(schema, Body::SCHEMA).map(drop)
     }
 
@@ -95,11 +100,11 @@ impl HostSystem for Spatial {
         self.y.clear();
         self.r.clear();
         for chunk in ctx.chunks() {
-            let bodies = unsafe { chunk.column::<Body>(0) };
+            let (positions, bodies) = unsafe { (chunk.column::<Position>(0), chunk.column::<Body>(1)) };
             index.entities.extend_from_slice(chunk.entities);
-            for b in bodies.iter() {
-                self.x.push(b.x);
-                self.y.push(b.y);
+            for (p, b) in positions.iter().zip(bodies.iter()) {
+                self.x.push(p.x);
+                self.y.push(p.y);
                 self.r.push(b.radius);
             }
         }

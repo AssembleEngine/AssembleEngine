@@ -13,7 +13,7 @@
 //! One runtime at a time: the column arena is process-wide.
 
 use ae_abi::engine::TERRAIN_EDIT;
-use ae_sdk::nav::Body;
+use ae_sdk::nav::Position;
 use ae_services::anim::AnimPlugin;
 use ae_services::catalog::CatalogPlugin;
 use ae_services::fx::FxPlugin;
@@ -38,7 +38,7 @@ type Outcome = (u128, Vec<u64>, u64, u64);
 
 /// Each tick's bundle from the tick, the `UnitCommand` stream and the
 /// units' bodies.
-type Script<'a> = &'a dyn Fn(u64, u64, &[(u64, Body)]) -> TickBundle;
+type Script<'a> = &'a dyn Fn(u64, u64, &[(u64, Position)]) -> TickBundle;
 
 fn run(script: Script<'_>) -> Result<Outcome> {
     let wasm = ae_sim::build::game("skirmish")?;
@@ -49,6 +49,7 @@ fn run(script: Script<'_>) -> Result<Outcome> {
     let anim = AnimPlugin::from_content(&vfs, 1.0 / 30.0)?.expect("the content's fox");
     let nav = NavPlugin::new(Map::LandCrossing, 256);
     let spatial = SpatialPlugin::square(nav.extent(), 64.0);
+    let sensors = ae_services::sensors::SensorsPlugin::new(nav.extent());
     let cfg = RuntimeConfig {
         max_workers: 2,
         ..RuntimeConfig::default()
@@ -59,6 +60,7 @@ fn run(script: Script<'_>) -> Result<Outcome> {
         vec![
             Arc::new(nav),
             Arc::new(spatial),
+            Arc::new(sensors),
             Arc::new(CatalogPlugin::new(catalog)),
             Arc::new(anim),
             Arc::new(FxPlugin::new(None)),
@@ -73,12 +75,12 @@ fn run(script: Script<'_>) -> Result<Outcome> {
         .id;
     let mut world = rt.world_for(PARAM, 2)?;
     let (mut accepted, mut dropped) = (0, 0);
-    let mut start: Vec<(u64, Body)> = Vec::new();
+    let mut start: Vec<(u64, Position)> = Vec::new();
     // Units: rows with a nav agent (not the factories).
-    let units = |rt: &Runtime, world: &ae_sim::runtime::World| -> Result<Vec<(u64, Body)>> {
+    let units = |rt: &Runtime, world: &ae_sim::runtime::World| -> Result<Vec<(u64, Position)>> {
         let agents: std::collections::BTreeSet<u64> = rt.rows(world, "NavAgent")?.into_iter().map(|r| r.0).collect();
         Ok(rt
-            .rows(world, "Body")?
+            .rows(world, "Position")?
             .into_iter()
             .filter(|(e, _)| agents.contains(e))
             .map(|(e, b)| (e, decode(&b)))
@@ -108,14 +110,14 @@ fn run(script: Script<'_>) -> Result<Outcome> {
 
 /// The 40 foxes at the front of the disc toward where they are sent
 /// (largest x + y), so none has to push through the others.
-fn chosen(units: &[(u64, Body)]) -> Vec<(u64, Body)> {
+fn chosen(units: &[(u64, Position)]) -> Vec<(u64, Position)> {
     let mut v = units.to_vec();
     v.sort_by(|a, b| (b.1.x + b.1.y).total_cmp(&(a.1.x + a.1.y)).then(a.0.cmp(&b.0)));
     v.truncate(40);
     v
 }
 
-fn orders(tick: u64, stream: u64, units: &[(u64, Body)]) -> TickBundle {
+fn orders(tick: u64, stream: u64, units: &[(u64, Position)]) -> TickBundle {
     let mut b = TickBundle::new(tick);
     if tick == 10 {
         for (e, body) in &chosen(units) {
@@ -166,7 +168,7 @@ fn commands_reach_the_sim_identically() -> Result<()> {
     ensure!(again == ordered, "replaying the bundles gave another digest");
 
     // Invalid commands next to the valid ones: dropped, world unchanged.
-    let with_junk = |t: u64, s: u64, units: &[(u64, Body)]| {
+    let with_junk = |t: u64, s: u64, units: &[(u64, Position)]| {
         let mut b = orders(t, s, units);
         if t == 10 {
             b.commands.insert(
@@ -195,7 +197,7 @@ fn commands_reach_the_sim_identically() -> Result<()> {
     ensure!(junk == ordered, "dropped commands changed the world");
 
     // A command for an entity that does not exist: no error, same each run.
-    let ghost = |t: u64, s: u64, units: &[(u64, Body)]| {
+    let ghost = |t: u64, s: u64, units: &[(u64, Position)]| {
         let mut b = orders(t, s, units);
         if t == 10 {
             b.commands.push(ae_bot::unit_command(

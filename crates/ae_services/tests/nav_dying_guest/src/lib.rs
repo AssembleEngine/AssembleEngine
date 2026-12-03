@@ -5,7 +5,7 @@
 //! a `MoveOrder` each), `kill` (tick 5, the middle unit), `host(nav)`.
 
 use ae_sdk::life::{self, Dying};
-use ae_sdk::nav::{ANY_DEPTH, Body, Goal, MoveOrder, MovementClass, NavAgent};
+use ae_sdk::nav::{ANY_DEPTH, Body, Goal, MoveOrder, MovementClass, NavAgent, NavMode, Position};
 use ae_sdk::script::Callins;
 use ae_sdk::{Component, Run, Spawn, despawn, emit, movement_classes, schedule, system};
 
@@ -51,9 +51,11 @@ fn start(run: &Run) {
     }
     for n in 0..3 {
         Spawn::new()
-            .with(&Body {
+            .with(&Position {
                 x: 100.0,
                 y: 100.0 + n as f32 * 12.0,
+            })
+            .with(&Body {
                 vx: 0.0,
                 vy: 0.0,
                 radius: 1.0,
@@ -61,8 +63,8 @@ fn start(run: &Run) {
             .with(&NavAgent {
                 max_speed: 4.0,
                 profile: 0,
-                mode: 0,
             })
+            .with(&NavMode::default())
             .with(&Goal {
                 x: 300.0,
                 y: 100.0 + n as f32 * 12.0,

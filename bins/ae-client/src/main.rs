@@ -114,7 +114,7 @@
 //!
 //! `--teams N` splits a test guest's map units into N allyteams (with
 //! sensors; the skirmish game always has two); `--observer K` (default 0
-//! with teams; `all` for everything) draws the world as allyteam K sees it through the copy layer: its
+//! with teams; `all` for everything) draws the world as allyteam K sees it (Skirmish's stream system): its
 //! own units in their class colours, enemies in line of sight tinted red,
 //! radar blips grey, and the terrain lit where K sees now, dimmed where it
 //! has looked before, dark elsewhere.
@@ -134,7 +134,6 @@ mod hud;
 mod input;
 mod models;
 mod play;
-mod poser;
 mod sim;
 mod watch;
 
@@ -148,7 +147,7 @@ use ae_render::terrain::info::{TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
-use ae_render::units::{UnitFeed, UnitsSetup};
+use ae_render::units::{RenderLink, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, keys};
 use ae_services::nav::{GroundFeed, Map};
 use anyhow::{Context, Result, bail};
@@ -852,7 +851,10 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
     })
 }
 
-fn units_setup(s: &sim::SimOptions, feed: Arc<UnitFeed>) -> Result<UnitsSetup> {
+/// The units for the renderer: the render world the sim streams into
+/// (`link`), the classes, each class's model and the rig and model id it
+/// is posed by.
+fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>) -> Result<UnitsSetup> {
     let classes = s.classes();
     if let Some(c) = s
         .models
@@ -870,23 +872,23 @@ fn units_setup(s: &sim::SimOptions, feed: Arc<UnitFeed>) -> Result<UnitsSetup> {
     let blip = s.observer.map(|_| classes.len() - 1);
     let models = models::per_class(&s.models, classes.len(), blip);
     // Each class's model posed by the sim's rig of that name (its clips
-    // and masks), made as the sim makes it.
+    // and masks), made as the sim makes it; the module poses a unit whose
+    // `Anim` names that model.
     let rigs: Vec<(String, Arc<ae_model::anim::Rig>)> = s.rigs()?.into_iter().map(|(n, r)| (n, Arc::new(r))).collect();
-    let rigs = models::names_per_class(&s.models, classes.len(), blip)
-        .into_iter()
-        .map(|name| {
-            rigs.iter()
-                .find(|(n, _)| Some(n) == name.as_ref())
-                .map(|(_, r)| r.clone())
-        })
-        .collect();
+    let names = models::names_per_class(&s.models, classes.len(), blip);
+    let rig_of = |name: &Option<String>| rigs.iter().find(|(n, _)| Some(n) == name.as_ref());
     Ok(UnitsSetup {
-        feed,
+        world: link,
+        looks: s.own_classes().len() as u32,
+        posed: names
+            .iter()
+            .map(|name| rig_of(name).map(|(n, _)| ae_sdk::anim::model_id(n)))
+            .collect(),
         capacity: s.unit_capacity(),
         classes,
         min_pixels: 7.0,
         models,
-        rigs,
+        rigs: names.iter().map(|name| rig_of(name).map(|(_, r)| r.clone())).collect(),
     })
 }
 
@@ -1328,19 +1330,21 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     use ae_render::device::{GpuDevice, GpuInstance};
     use ae_render::executor::ExecutorConfig;
     use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
-    use ae_render::thread::{Headless, RenderApp, TargetInfo, run_headless};
+    use ae_render::thread::{Headless, RenderApp, TargetInfo};
     let instance = Arc::new(GpuInstance::new(&[], None)?);
     let gpu = Arc::new(GpuDevice::new(instance.clone(), None)?);
     let mut inputs = scene_inputs(source.clone(), o, true)?;
-    // The sim's units: ticked, then one stream published; its terrain
-    // edits (craters) applied as the render thread applies them.
+    // The sim's units: ticked, its terrain edits (craters) applied as the
+    // render thread applies them; streamed once the module has its render
+    // world.
     // The HUD's view, which the capture's client step reads.
     let ui_view: Arc<Mutex<Option<sim::UiView>>> = Arc::default();
     let mut sim_note = String::new();
     let mut live = None;
-    if let Some(s) = sim_options(o) {
+    if let Some(mut s) = sim_options(o) {
         let started = Instant::now();
         let ground = Arc::new(GroundFeed::default());
+        let link = s.render_link()?;
         let mut sim = sim::Sim::new(&s, Some(ground.clone()))?;
         if let Some(vision) = observer_vision(&s) {
             sim = sim.with_vision(vision.clone());
@@ -1363,47 +1367,15 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
                 inputs.ground.edits.lock().unwrap().pending.push(u);
             }
         }
-        let t = Instant::now();
-        let stream = sim.stream(0.0)?;
-        let streamed = t.elapsed();
         *ui_view.lock().unwrap() = sim.ui_view();
-        if let (Some([own, seen, blip, ghost]), Some([c, b, r])) = (sim.view_counts(), sim.view_ms()) {
-            eprintln!(
-                "observer {}: {own} own, {seen} seen, {blip} blips, {ghost} ghosts; capture + coverage {c:.3} ms, view {b:.3} ms, rows + stream {r:.3} ms",
-                s.observer.unwrap_or(0)
-            );
-        }
-        // Where each class is (to aim `--camera` at).
-        let mut classes: Vec<(u32, f64, f64)> = vec![(0, 0.0, 0.0); s.classes().len()];
-        for r in 0..stream.len() {
-            if let Some(c) = classes.get_mut(stream.columns[ae_render::units::ATTR_CLASS][r] as usize) {
-                *c = (
-                    c.0 + 1,
-                    c.1 + f32::from_bits(stream.columns[0][r]) as f64,
-                    c.2 + f32::from_bits(stream.columns[1][r]) as f64,
-                );
-            }
-        }
-        for (i, (n, x, y)) in classes.iter().enumerate().filter(|c| c.1.0 > 0) {
-            eprintln!(
-                "class {i}: {n} units, centre {:.0},{:.0}, {} moving",
-                x / *n as f64,
-                y / *n as f64,
-                sim.moving(i as u32)
-            );
-        }
         sim_note = format!(
-            "; sim: {} units at tick {}, world {:.2} s, {:.2} ms/tick, stream {:.3} ms",
-            stream.len(),
-            stream.tick,
+            "; sim: tick {}, world {:.2} s, {:.2} ms/tick",
+            o.ticks,
             built.as_secs_f32(),
             ticked.as_secs_f64() * 1e3 / o.ticks.max(1) as f64,
-            streamed.as_secs_f64() * 1e3
         );
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(stream));
-        inputs = inputs.with_units(units_setup(&s, feed.clone())?);
-        live = Some((sim, feed));
+        inputs = inputs.with_units(units_setup(&s, link.clone())?);
+        live = Some((sim, link));
     }
     let spec = OutputSpec {
         encoding: ae_render::encode::OutputEncoding::Sdr,
@@ -1440,20 +1412,29 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         record_threads: o.record_threads,
         ..ExecutorConfig::default()
     };
-    // `--capture-seconds`: the sim runs on, a stream every tick and two
+    // The module is loaded with its render world: the tick streamed into
+    // it. `--capture-seconds`: the sim runs on, a stream every tick and two
     // frames per tick, the clocks pinned to the ticks.
+    let mut headless = Headless::new(&gpu, &mut app, target, config)?;
+    if let Some((sim, link)) = live.as_mut() {
+        let t = Instant::now();
+        sim.stream(link, Duration::ZERO)?;
+        sim_note += &format!(
+            ", {} rows streamed in {:.3} ms",
+            sim.streamed.rows,
+            t.elapsed().as_secs_f64() * 1e3
+        );
+    }
     let executor = match o.capture_seconds {
         Some(seconds) => {
             const TICK: f32 = 1.0 / 30.0;
             view.lock().unwrap().time = Some(0.0);
-            let mut headless = Headless::new(&gpu, &mut app, target, config)?;
             headless.frames(&mut app, o.capture_frames as usize)?;
             for tick in 0..(seconds / TICK).round() as u32 {
-                if let Some((sim, feed)) = live.as_mut() {
+                if let Some((sim, link)) = live.as_mut() {
                     sim.tick()?;
-                    let stream = sim.stream(TICK)?;
+                    sim.stream(link, Duration::from_secs_f32(TICK))?;
                     *ui_view.lock().unwrap() = sim.ui_view();
-                    feed.publish(Arc::new(stream));
                 }
                 for half in 0..2 {
                     view.lock().unwrap().time = Some((tick as f32 + half as f32 * 0.5) * TICK);
@@ -1462,7 +1443,10 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
             }
             headless.finish()?
         }
-        None => run_headless(&gpu, &mut app, target, o.capture_frames as usize, config)?,
+        None => {
+            headless.frames(&mut app, o.capture_frames as usize)?;
+            headless.finish()?
+        }
     };
     drop(live);
     let pixels = app.readback().context("no readback")?;
@@ -1573,9 +1557,9 @@ fn run(o: Options) -> Result<ExitCode> {
     let (mut thread, terrain, module) = {
         use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
         let mut inputs = scene_inputs(source.clone(), &o, false)?;
-        if let Some(s) = sim_options(&o) {
-            let feed = Arc::new(UnitFeed::default());
-            inputs = inputs.with_units(units_setup(&s, feed.clone())?);
+        if let Some(mut s) = sim_options(&o) {
+            let link = s.render_link()?;
+            inputs = inputs.with_units(units_setup(&s, link.clone())?);
             let vision = observer_vision(&s);
             if let Some(v) = &vision {
                 inputs = inputs.with_vision(v.clone());
@@ -1592,7 +1576,7 @@ fn run(o: Options) -> Result<ExitCode> {
             edits = Some(inputs.ground.edits.clone());
             sim_thread = Some(sim::SimThread::start(
                 s,
-                feed,
+                link,
                 ground,
                 vision,
                 ui.clone(),
@@ -1771,15 +1755,7 @@ fn run(o: Options) -> Result<ExitCode> {
                     if s.failed {
                         " | sim failed (see the terminal)".into()
                     } else if s.ready {
-                        let view = s
-                            .view
-                            .map(|[own, seen, blip, _]| {
-                                format!(
-                                    ", observer {}: {own} own, {seen} seen, {blip} blips",
-                                    o.observer.unwrap_or(0)
-                                )
-                            })
-                            .unwrap_or_default();
+                        let view = o.observer.map(|ally| format!(", observer {ally}")).unwrap_or_default();
                         format!(
                             " | {} units, tick {}, {:.1} ms/tick, {:.1}x({}) speed{view}",
                             s.units,
@@ -2088,36 +2064,23 @@ mod tests {
         };
         let mut s = sim::Sim::new(&o, None).expect("the sim");
         s.tick().expect("a tick");
-        s.stream(1.0 / 30.0).expect("a stream");
         let view = s.ui_view().expect("an observer view");
-        assert!(view.position.is_some(), "positions are viewed");
-        let t = &view.table;
-        let own: Vec<u32> = (0..t.len())
-            .filter(|&r| t.state[r] == ae_view::RowState::Own)
-            .map(|r| t.ids[r])
-            .collect();
-        let other = (0..t.len())
-            .find(|&r| t.state[r] != ae_view::RowState::Own)
-            .map(|r| t.ids[r]);
-        assert!(own.len() >= 2, "own rows: {own:?}");
-        let mut ids = vec![own[0], own[1], 999_999];
-        ids.extend(other);
+        let (own, other) = (s.units_of(0), s.units_of(1));
+        assert!(own.len() >= 2 && !other.is_empty(), "own {own:?}, other {other:?}");
+        let ids = [own[0], own[1], 999_999, other[0]];
         assert_eq!(
-            s.ordered(view.epoch, &ids),
+            s.own(&ids).unwrap(),
             [own[0], own[1]],
             "a foreign or unknown id is dropped"
         );
-        // The stream knows nothing of a selection: no class past the blips'.
-        let stream = s.stream(1.0 / 30.0).expect("a stream");
-        assert!(
-            stream.columns[ae_render::units::ATTR_CLASS]
-                .iter()
-                .all(|&class| class <= 2 * o.own_classes().len() as u32)
-        );
-
         s.switch_observer(1).expect("observer 1");
         assert!(
-            s.ordered(view.epoch, &own).is_empty(),
+            s.own(&own).unwrap().is_empty(),
+            "the old observer's units are not the new one's"
+        );
+        assert_eq!(
+            s.ui_view().unwrap().epoch,
+            view.epoch + 1,
             "an order from the old observer is dropped"
         );
     }
@@ -2186,9 +2149,19 @@ mod tests {
             models: Vec::new(),
         };
         let vision = observer_vision(&o).expect("an observer has a vision feed");
+        let mut o = o;
+        let link = o.render_link().expect("the render link");
+        let world = Arc::new(
+            ae_store::render::RenderWorld::new(
+                Box::new(Arc::new(ae_store::pages::PagePool::reserved(64 << 20))),
+                link.components(),
+            )
+            .expect("a render world"),
+        );
+        link.attach(world.writer().expect("its writer"));
         let mut s = sim::Sim::new(&o, None).expect("the sim").with_vision(vision.clone());
         s.tick().expect("a tick");
-        s.stream(1.0 / 30.0).expect("a stream");
+        s.stream(&link, Duration::from_secs_f32(1.0 / 30.0)).expect("a stream");
         let frame = vision.latest().expect("the sim published a vision frame");
         let (los, grid) = s.sight().expect("an observer has sight");
         assert_eq!(frame.los, los.words, "the frame is the observer's line of sight");

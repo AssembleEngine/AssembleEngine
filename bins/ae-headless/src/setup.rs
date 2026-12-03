@@ -179,6 +179,7 @@ impl Setup {
         if let Some(n) = &self.nav {
             plugins.push(Arc::new(n.clone()));
             plugins.push(Arc::new(SpatialPlugin::square(n.extent(), 64.0)));
+            plugins.push(Arc::new(ae_services::sensors::SensorsPlugin::new(n.extent())));
         }
         if let Some(c) = self.content.as_ref().and_then(|c| c.catalog.clone()) {
             plugins.push(Arc::new(ae_services::catalog::CatalogPlugin::new(c)));

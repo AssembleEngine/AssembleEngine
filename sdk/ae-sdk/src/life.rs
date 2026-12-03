@@ -18,7 +18,6 @@ use crate::{Component, Entity, abi};
 /// the component.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Component)]
-#[component(id = 0xAE00_0000_0000_0015)]
 pub struct Dying {
     /// The tick of the kill (the sim's `run.tick()`).
     pub killed_at: u64,

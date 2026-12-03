@@ -117,67 +117,47 @@ pub const fn deg(degrees: f32) -> f32 {
 /// `ae_model::anim::Channels`, by field).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_000E)]
+#[component(view = "los", interpolated)]
 pub struct Anim {
     /// The model: [`model_id`] of its name (a def sets it by name).
-    #[field(view = "los")]
     pub model: u64,
     /// The model's clip, from 1; 0: an empty layer.
-    #[field(view = "los")]
     pub clip: [u16; LAYERS],
     /// 0: the whole model; else a mask ([`mask`]).
-    #[field(view = "los")]
     pub mask: [u16; LAYERS],
     /// [`mode`].
-    #[field(view = "los")]
     pub mode: [u8; LAYERS],
     /// [`kind`].
-    #[field(view = "los")]
     pub kind: [u8; LAYERS],
     /// [`layer_flags`].
-    #[field(view = "los")]
     pub flags: [u8; LAYERS],
     pub reserved: [u8; LAYERS],
-    #[field(view = "los")]
     pub weight: [f32; LAYERS],
     /// Where the weight goes at `fade` a second; a layer at weight 0 going
     /// to 0 is cleared.
-    #[field(view = "los")]
     pub target: [f32; LAYERS],
-    #[field(view = "los")]
     pub fade: [f32; LAYERS],
     /// Clip seconds a second (or a metre); negative plays backwards.
-    #[field(view = "los")]
     pub speed: [f32; LAYERS],
     /// Seconds into the clip.
-    #[field(view = "los")]
     pub phase: [f32; LAYERS],
-    #[field(view = "los")]
     pub bone: [u16; MANUAL],
     /// [`manual_kind`]; [`manual_kind::NONE`]: an empty entry.
-    #[field(view = "los")]
     pub manual_kind: [u8; MANUAL],
     /// [`manual_flags`].
-    #[field(view = "los")]
     pub manual_flags: [u8; MANUAL],
     /// Now, in the bone's terms (a quaternion, or xyz).
-    #[field(view = "los")]
     pub value: [[f32; 4]; MANUAL],
     /// The command until the engine takes it, then the goal in the bone's
     /// terms (`ae_model::anim::Manual`).
-    #[field(view = "los")]
     pub goal: [[f32; 4]; MANUAL],
     /// Top speed a second (a spin's rate, signed); 0: at once.
-    #[field(view = "los")]
     pub top_speed: [f32; MANUAL],
     /// Speed gained a second; 0: at once.
-    #[field(view = "los")]
     pub accel: [f32; MANUAL],
     /// Speed lost a second closing in or spinning down; 0: stops dead.
-    #[field(view = "los")]
     pub decel: [f32; MANUAL],
     /// The speed now.
-    #[field(view = "los")]
     pub rate: [f32; MANUAL],
 }
 
@@ -188,11 +168,9 @@ pub struct Anim {
 /// one when it is made, from its first `Anim`: [`Anim::bounds`]).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_000F)]
+#[component(view = "los")]
 pub struct Bounds {
-    #[field(view = "los")]
     pub min: [f32; 3],
-    #[field(view = "los")]
     pub max: [f32; 3],
 }
 

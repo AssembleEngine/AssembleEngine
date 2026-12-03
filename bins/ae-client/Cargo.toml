@@ -9,7 +9,6 @@ license.workspace = true
 ae_bench.workspace = true
 ae_nav.workspace = true
 ae_sensors.workspace = true
-ae_view.workspace = true
 ae_ui.workspace = true
 ae-ui-sdk.workspace = true
 ae_vfs.workspace = true
@@ -35,3 +34,4 @@ embed-resource.workspace = true
 [dev-dependencies]
 wat = "1"
 ae_render_abi.workspace = true
+ae_store.workspace = true

@@ -6,3 +6,5 @@
 !crates/ae_render/tests/golden/*.dot
 # Guest build output (games, render modules).
 **/target/
+# `ae_ecs/` is a separate git repository (a clone of ~/ae_ecs.git), not tracked here.
+/ae_ecs/

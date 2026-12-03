@@ -4,26 +4,32 @@
 //! systems ([`crate::host`]) the module schedules run in their layer after
 //! the module's systems, on the calling thread.
 //!
-//! One [`Runtime`] per process: the column arena and flecs' column allocator
-//! are process-wide. A runtime can run several worlds one after another
-//! (e.g. the same game at 1, 2, 4, 8 and 16 workers); each [`World`] starts
-//! from the same empty state.
+//! A runtime can run several worlds one after another (e.g. the same game at
+//! 1, 2, 4, 8 and 16 workers): each [`World`] takes its component columns'
+//! pages from the runtime's page pool, gives them back when dropped, and
+//! starts from the same empty state. Column addresses depend on what took
+//! pages before; no result depends on an address.
 
-use crate::capture::{Capture, CaptureSpec};
 use crate::command::{Applier, ApplyStats, Command, CommandKey, Emitted, merge};
 use crate::crew::{Batch, BatchSystem, Crew, Job, Worker, WorkerOut};
 use crate::digest::StateHash;
 use crate::events::EventStore;
 use crate::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, SpatialIndex};
-use crate::imports::{self, IdMap, WorkerCtx, WorldPtr};
+use crate::imports::{self, GuestPages, SchemaTables, StreamQueries, StreamRequest, WorkerCtx, WorldPtr};
 use crate::schedule::{self, Cadence, Mode, Schedule, SystemDecl};
 use crate::schema::{ComponentDecl, Schema, Slot};
 use crate::work::{WorkRange, ranges};
 use ae_abi::{EventSpan, MAX_EVENT_READS, MAX_TERMS, RUN_DESC_BYTES};
-use ae_ecs::flecs_backend as fb;
-use ae_ecs::{Access, ComponentId, Term};
-use ae_wasm::{GuestMemory, InstanceSetBuilder, Metering, PAGE_BYTES, SimModule, claim_pages};
-use anyhow::{Context, Result, anyhow, ensure};
+use ae_store::backend::{self, Query};
+use ae_store::pages::PagePool;
+use ae_store::{Access, ComponentId, Term};
+use ae_wasm::guest::{self, GuestSpace};
+use ae_wasm::{GuestMemory, InstanceSetBuilder, Metering, PAGE_BYTES, SimModule};
+
+/// Pages of the guest memory's page pool: 4 KiB.
+const POOL_PAGE_BYTES: usize = 4096;
+use anyhow::{Context, Result, ensure};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -45,17 +51,42 @@ impl ScriptArena {
 pub struct RuntimeConfig {
     /// Instances (and so the most workers a tick may use).
     pub max_workers: usize,
-    /// Rows per work range.
+    /// Rows per work range; it divides a column page
+    /// (`ae_store::backend::PAGE_ROWS`), so no range crosses a page.
     pub range_rows: usize,
     /// A parallel system with fewer rows than this in total runs as one
     /// job. Row counts are world state, so the choice is deterministic; it
     /// never changes results, only cost.
     pub parallel_min_rows: usize,
-    /// Column arena size, in 64 KiB pages.
-    pub arena_pages: u64,
+    /// The guest memory's size when created, in 64 KiB pages (at least
+    /// [`RuntimeConfig::module_pages`]). On Windows it is committed at once; elsewhere untouched pages
+    /// take no physical memory.
+    pub memory_pages: u64,
+    /// The size the guest memory may grow to, in pages; only the page pool
+    /// grows it, as it hands out more. The module's maximum must allow it
+    /// (sim guests link with `--max-memory=4294967296`).
+    pub max_memory_pages: u64,
+    /// The module's part of the memory, in pages from offset 0: its static
+    /// data and stack, then a small region for wasi-libc's own malloc (its
+    /// `sbrk`, which never passes this end). The page pool follows, up to
+    /// one page below [`RuntimeConfig::max_memory_pages`]: the guest heap
+    /// (`ae-sdk`'s allocator), the host's ranges (event staging, script
+    /// slots, worker stacks) and every world's component columns.
+    pub module_pages: u64,
+    /// The most the guest heap may hold of the pool at once, in bytes
+    /// (`None`: no limit beyond the pool's). With none, the heap and the
+    /// columns share the pool first come, first served; a limit keeps a
+    /// leaking system from starving the columns (its allocation fails
+    /// instead).
+    pub guest_heap_limit: Option<usize>,
     /// Per-layer event staging area in guest memory, in pages.
     pub event_pages: u64,
     pub stack_bytes: u32,
+    /// Pages the pool sets aside before anything else, so every address in
+    /// it is that much higher. Tests use it to check that no result depends
+    /// on an address.
+    #[doc(hidden)]
+    pub pool_skew_pages: u64,
     pub metering: Metering,
     /// Run a layer's host systems on the coordinating thread while the
     /// crew's helpers start on its module systems, then join them
@@ -73,9 +104,13 @@ impl Default for RuntimeConfig {
             max_workers: 1,
             range_rows: 1024,
             parallel_min_rows: 2048,
-            arena_pages: 4096,
+            memory_pages: 16384,
+            max_memory_pages: 65536,
+            module_pages: 256,
+            guest_heap_limit: None,
             event_pages: 64,
             stack_bytes: ae_wasm::DEFAULT_STACK_BYTES,
+            pool_skew_pages: 0,
             metering: Metering::None,
             overlap_hosts: true,
             tick_hz: 30,
@@ -128,16 +163,22 @@ pub struct Runtime {
     events_len: usize,
     /// Profiler zone name per layer.
     layer_labels: Vec<String>,
-    /// Where this runtime's column arena starts (released on drop, so a
-    /// later runtime in the process can install its own).
-    arena_base: usize,
+    /// The guest memory past the module's part, in pages: the guest heap's,
+    /// every world's component columns and the host's ranges.
+    pool: Arc<PagePool>,
+    /// The pool pages the guest heap holds (`ae-sdk`'s allocator).
+    pages: Arc<GuestPages>,
 }
 
-impl Drop for Runtime {
-    /// Worlds must be dropped first (their columns live in this memory).
-    fn drop(&mut self) {
-        ae_ecs::arena::release(self.arena_base as *mut u8);
-    }
+/// What a [`Runtime::stream`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamStats {
+    /// Rows copied into the frame.
+    pub rows: usize,
+    /// Requests the stream systems made.
+    pub requests: usize,
+    /// Stream system calls (one per work range).
+    pub calls: u64,
 }
 
 /// Timing and counters of one tick.
@@ -166,35 +207,28 @@ pub struct TickStats {
 }
 
 pub struct World {
-    world: fb::World,
-    ids: Arc<IdMap>,
-    /// ECS id per schema component (events excluded: `None`).
-    ecs_ids: Vec<Option<ComponentId>>,
+    /// Boxed: workers reach it through a pointer ([`WorldPtr`]) while the
+    /// `World` may move between ticks.
+    world: Box<backend::World>,
+    tables: Arc<SchemaTables>,
     /// Query and terms per system (`None`: no query).
-    queries: Vec<Option<(fb::Query, Vec<Term>)>>,
+    queries: Vec<Option<(Query, Vec<Term>)>>,
     /// State of each host system (by host slot).
     hosts: Vec<Box<dyn HostSystem>>,
     spatial: Option<Arc<SpatialIndex>>,
+    /// The tick whose stream host systems last ran, and their answers.
+    streamed: Option<u64>,
+    answers: Arc<StreamQueries>,
+    /// View class the module declared for every component and shadow (a
+    /// shadow has its component's) by id, for stream systems' archetype
+    /// tables.
+    view_classes: HashMap<u64, u32>,
     /// One single-term query per hashed component.
-    hash_queries: Vec<(usize, fb::Query, [Term; 1])>,
+    hash_queries: Vec<(usize, Query, [Term; 1])>,
     applier: Applier,
     events: EventStore,
     pub tick: u64,
     pub param: u64,
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        unsafe {
-            for (q, _) in self.queries.iter().flatten() {
-                fb::fini_query(*q);
-            }
-            for (_, q, _) in &self.hash_queries {
-                fb::fini_query(*q);
-            }
-            fb::fini(self.world);
-        }
-    }
 }
 
 /// Digest of a world: total and per component (by name), plus held events.
@@ -223,6 +257,12 @@ impl Runtime {
         ensure!(
             cfg.max_workers >= 1 && cfg.range_rows >= 1 && cfg.tick_hz >= 1,
             "bad runtime config"
+        );
+        ensure!(
+            backend::PAGE_ROWS.is_multiple_of(cfg.range_rows),
+            "range_rows ({}) must divide the {} rows of a column page",
+            cfg.range_rows,
+            backend::PAGE_ROWS
         );
         let offered: Vec<Vec<HostDecl>> = plugins.iter().map(|p| p.systems()).collect();
         // The schedule only needs resource identity, so it is computed on
@@ -274,6 +314,14 @@ impl Runtime {
                         .check(name, &schema)
                         .with_context(|| format!("host system `{name}`"))?;
                     decl.cadence.validate()?;
+                    ensure!(
+                        !decl.stream
+                            || (decl.creates.is_empty()
+                                && decl.emits.is_empty()
+                                && decl.reads_events.is_empty()
+                                && matches!(decl.cadence, Cadence::EveryTick)),
+                        "stream host system `{name}` creates, emits, reads events or has a cadence; it only reads"
+                    );
                     // The row filter is the SDK's (`run.rows()`); a host system sees whole tables.
                     ensure!(
                         !matches!(decl.cadence, Cadence::Staggered { .. }),
@@ -328,7 +376,7 @@ impl Runtime {
                         reads_events: decl.reads_events.clone(),
                         gets: Vec::new(),
                         after: decl.after.clone(),
-                        mode: Mode::Serial,
+                        mode: if decl.stream { Mode::Stream } else { Mode::Serial },
                         cadence: decl.cadence,
                     };
                     let readable: Vec<(u64, Access)> =
@@ -349,11 +397,10 @@ impl Runtime {
         let schedule = schedule::compute(&decls)?;
 
         let module = SimModule::new(wasm, cfg.metering)?;
-        let memory = module.new_memory()?;
-        let ctx_memory = memory.clone();
-        let shared = memory.clone();
-        let mut events_at = 0;
-        let mut arena_base = 0usize;
+        ensure!(
+            module.imports_func("env", "ae_pages_alloc"),
+            "the sim module does not import env.ae_pages_alloc: its heap needs ae-sdk's allocator (build it against ae-sdk)"
+        );
         let script_decl = match schema.data.get(ae_abi::script::DATA) {
             Some(d) => {
                 ensure!(d.len() >= 8, "`{}` record is {} bytes", ae_abi::script::DATA, d.len());
@@ -366,41 +413,74 @@ impl Runtime {
             }
             None => None,
         };
-        let mut scripts = None;
+        // The layout: the module's part (static data, stack, libc's sbrk
+        // region) up to `module_pages`, then one page pool for everything
+        // else: the guest heap, the host's ranges (event staging, script
+        // slots, worker stacks and scratch) and every world's component
+        // columns. The pool grows the memory as its top passes the end;
+        // nothing else does (no sim module contains `memory.grow`: its heap
+        // takes pool pages, and libc's malloc `ae_sbrk`'s region).
+        let (initial_pages, _) = module.memory_limits()?;
+        ensure!(
+            cfg.max_memory_pages.saturating_sub(cfg.module_pages + 1) > cfg.event_pages,
+            "a memory of at most {} pages leaves no room after the module's {} pages",
+            cfg.max_memory_pages,
+            cfg.module_pages
+        );
+        let memory = module.new_memory_pages(cfg.memory_pages.max(cfg.module_pages), cfg.max_memory_pages)?;
+        let space = GuestSpace::new(
+            memory.clone(),
+            guest::Layout {
+                initial_pages,
+                module_pages: cfg.module_pages,
+                max_memory_pages: cfg.max_memory_pages,
+                pool_page_bytes: POOL_PAGE_BYTES,
+                heap_limit: cfg.guest_heap_limit,
+            },
+        )?;
+        let ctx_memory = memory.clone();
+        let shared = memory.clone();
+        let (pool, heap, pages) = (space.pool.clone(), space.heap.clone(), space.pages.clone());
+        let take = |bytes: u64, what: &str| space.take(bytes, what);
+        if cfg.pool_skew_pages > 0 {
+            // Held for the runtime's life: everything after starts higher.
+            take(cfg.pool_skew_pages * POOL_PAGE_BYTES as u64, "the skew")?;
+        }
+        let events_at = take(cfg.event_pages * PAGE_BYTES, "event staging")?;
+        let scripts = match script_decl {
+            Some((slot_bytes, slots)) => Some(ScriptArena {
+                offset: take(slot_bytes as u64 * slots as u64, "script slots")?,
+                slot_bytes,
+                slots,
+            }),
+            None => None,
+        };
+        let stacks = |bytes: u32| take(bytes as u64, "a worker's stack or TLS");
         let mut set = InstanceSetBuilder {
             module: &module,
             count: cfg.max_workers,
             stack_bytes: cfg.stack_bytes,
             link: &imports::link,
-            data: &|_| WorkerCtx::new(ctx_memory.clone()),
+            alloc: Some(&stacks),
+            data: &|_| {
+                let mut ctx = WorkerCtx::new(ctx_memory.clone());
+                ctx.heap = Some(heap.clone());
+                ctx.pages = Some(pages.clone());
+                ctx
+            },
         }
-        .build(memory, |memory, _| {
-            let offset = claim_pages(memory, cfg.arena_pages)?;
-            let base = GuestMemory::of(memory).ptr(offset);
-            unsafe { ae_ecs::arena::install(base, (cfg.arena_pages * PAGE_BYTES) as usize).map_err(|e| anyhow!(e))? };
-            arena_base = base as usize;
-            events_at = claim_pages(memory, cfg.event_pages)?;
-            if let Some((slot_bytes, slots)) = script_decl {
-                let len = slot_bytes as u64 * slots as u64;
-                let offset = claim_pages(memory, len.div_ceil(PAGE_BYTES))?;
-                scripts = Some(ScriptArena {
-                    offset,
-                    slot_bytes,
-                    slots,
-                });
-            }
-            Ok(())
-        })?;
+        .build(memory, |_, _| Ok(()))?;
         let guest = set.guest_memory();
         let ids_cap = cfg.range_rows as u32;
         let mut scratch = Vec::new();
         for _ in 0..cfg.max_workers {
-            let desc = set.malloc(RUN_DESC_BYTES as u32 + 8)?.next_multiple_of(8);
-            let ids_buf = set.malloc(ids_cap * 8 + 8)?.next_multiple_of(8);
-            scratch.push((desc, ids_buf));
+            let desc = take(RUN_DESC_BYTES as u64, "a worker's run descriptor")?;
+            let ids_buf = take(ids_cap as u64 * 8, "a worker's entity ids")?;
+            let table_buf = take(ae_abi::stream::TABLE_BYTES as u64, "a worker's stream table")?;
+            scratch.push((desc, ids_buf, table_buf));
         }
         let mut workers = Vec::new();
-        for (mut instance, (desc, ids_buf)) in std::mem::take(&mut set.instances).into_iter().zip(scratch) {
+        for (mut instance, (desc, ids_buf, table_buf)) in std::mem::take(&mut set.instances).into_iter().zip(scratch) {
             let funcs = schema
                 .systems
                 .iter()
@@ -412,6 +492,7 @@ impl Runtime {
                 desc,
                 ids_buf,
                 ids_cap,
+                table_buf,
                 metered: cfg.metering == Metering::Fuel,
             });
         }
@@ -441,19 +522,28 @@ impl Runtime {
             scripts,
             events_len: (cfg.event_pages * PAGE_BYTES) as usize,
             layer_labels,
-            arena_base,
+            pool,
+            pages,
         })
     }
 
-    /// Current size of the shared guest memory, in bytes (column arena,
-    /// event staging and the guest heap).
     /// Switch [`RuntimeConfig::overlap_hosts`] (results never change).
     pub fn set_overlap_hosts(&mut self, on: bool) {
         self.cfg.overlap_hosts = on;
     }
 
+    /// Size of the shared guest memory, in bytes: [`RuntimeConfig::memory_pages`]
+    /// at creation, more once worlds' columns needed it. Pages nothing
+    /// touched take no physical memory (except on Windows).
     pub fn memory_bytes(&self) -> usize {
         self.shared.data_size()
+    }
+
+    /// Bytes of pool pages the guest heap holds (`ae-sdk`'s allocator; the
+    /// blocks in use and those it keeps for reuse). wasi-libc's own malloc
+    /// is apart, in the module's part.
+    pub fn heap_bytes(&self) -> usize {
+        self.pages.held()
     }
 
     /// The coroutine slot arena's bytes (`ae_abi::script`; empty when the
@@ -493,18 +583,19 @@ impl Runtime {
     /// A fresh world whose host systems size their thread pools for
     /// `workers` (results never depend on it).
     pub fn world_for(&self, param: u64, workers: usize) -> Result<World> {
-        let world = unsafe { fb::init()? };
-        let mut ids = IdMap::default();
-        let mut ecs_ids = Vec::new();
-        // Registration in stable-id order: flecs ids come out the same in every world.
+        let mut world = Box::new(backend::World::new(Box::new(self.pool.clone())));
+        let mut ids = SchemaTables::default();
+        // Components register under their stable ids, which are their ECS
+        // ids too.
         for c in &self.schema.components {
             if c.event {
                 ids.streams.insert(c.id, c.size as usize);
-                ecs_ids.push(None);
             } else {
-                let id = unsafe { fb::register_component(world, &c.name, c.size, c.align)? };
-                ids.components.insert(c.id, (id, c.size as usize));
-                ecs_ids.push(Some(id));
+                let id = world.register_component(&c.name, c.id, c.size, c.align)?;
+                if c.interpolated {
+                    world.register_shadow(id)?;
+                }
+                ids.components.insert(c.id, c.size as usize);
             }
         }
         let mut emits = vec![Vec::new(); self.systems.len()];
@@ -532,7 +623,6 @@ impl Runtime {
                 ids.queries.0.insert(op, plugin.clone());
             }
         }
-        let ecs = |stable: u64| ids.components[&stable].0;
         let mut queries = Vec::new();
         for s in &self.systems {
             // Query terms come first; a host system's `creates` follow them
@@ -542,25 +632,44 @@ impl Runtime {
                 queries.push(None);
                 continue;
             }
-            let terms: Vec<Term> = query
+            let mut terms: Vec<Term> = query
                 .iter()
                 .map(|t| Term {
-                    component: ecs(t.component.0),
+                    component: t.component,
                     access: t.access,
                 })
                 .collect();
-            queries.push(Some((unsafe { fb::create_query(world, &terms)? }, terms)));
+            if s.decl.mode == Mode::Stream {
+                // A stream system's interpolated terms bring their shadows
+                // (read terms past the ones the guest sees), so a copy of
+                // the component carries its `.prev` column too.
+                let shadows: Vec<Term> = query
+                    .iter()
+                    .filter(|t| t.access == Access::Read)
+                    .filter_map(|t| world.shadow_of(t.component))
+                    .map(|component| Term {
+                        component,
+                        access: Access::Read,
+                    })
+                    .collect();
+                terms.extend(shadows);
+                ensure!(
+                    terms.len() <= MAX_TERMS,
+                    "stream system `{}`: {} terms with its shadows (at most {MAX_TERMS})",
+                    s.name,
+                    terms.len()
+                );
+            }
+            queries.push(Some((world.create_query(&terms)?, terms)));
         }
         let mut hash_queries = Vec::new();
         for (i, c) in self.schema.components.iter().enumerate() {
-            if let Some(id) = ecs_ids[i]
-                && c.fields.iter().any(|f| f.hashed())
-            {
+            if !c.event && c.fields.iter().any(|f| f.hashed()) {
                 let terms = [Term {
-                    component: id,
+                    component: ComponentId(c.id),
                     access: Access::Read,
                 }];
-                hash_queries.push((i, unsafe { fb::create_query(world, &terms)? }, terms));
+                hash_queries.push((i, world.create_query(&terms)?, terms));
             }
         }
         let mut events = EventStore::default();
@@ -599,15 +708,24 @@ impl Runtime {
             .into_iter()
             .map(|h| h.expect("every host slot has a plugin"))
             .collect();
+        let mut view_classes = HashMap::new();
+        for c in self.schema.components.iter().filter(|c| !c.event) {
+            view_classes.insert(c.id, c.view);
+            if let Some(shadow) = world.shadow_of(ComponentId(c.id)) {
+                view_classes.insert(shadow.0, c.view);
+            }
+        }
         Ok(World {
             world,
-            ids: Arc::new(ids),
-            ecs_ids,
+            tables: Arc::new(ids),
             queries,
             hash_queries,
             hosts,
             spatial: None,
-            applier: Applier::default(),
+            streamed: None,
+            answers: Arc::default(),
+            view_classes,
+            applier: Applier,
             events,
             tick: 0,
             param,
@@ -638,6 +756,9 @@ impl Runtime {
             host_system_ns: vec![0; self.systems.len()],
             ..Default::default()
         };
+        // Interpolated components' shadows take the values the last tick
+        // ended with, before anything moves.
+        w.world.snapshot_shadows();
         if !bundle.commands.is_empty() {
             let mut accepted = Vec::with_capacity(bundle.commands.len());
             for (seq, c) in bundle.commands.iter().enumerate() {
@@ -697,7 +818,7 @@ impl Runtime {
                 let World {
                     hosts: states,
                     events: store,
-                    ids,
+                    tables: ids,
                     spatial,
                     param,
                     ..
@@ -734,6 +855,8 @@ impl Runtime {
                         fuel,
                         calls,
                         error,
+                        stream: _,
+                        stream_rows: _,
                     } = out;
                     if let Some(error) = error {
                         return Err(error.context(format!("tick {tick}, layer {layer}")));
@@ -764,7 +887,7 @@ impl Runtime {
             );
             stats.commands += commands.len() as u64;
             stats.events += events.len() as u64;
-            let applied = unsafe { w.applier.apply(w.world, &commands)? };
+            let applied = w.applier.apply(&mut w.world, &commands)?;
             add_stats(&mut stats.apply, &applied);
             w.events.append(&events)?;
             stats.apply_ns += started.elapsed().as_nanos() as u64;
@@ -790,7 +913,7 @@ impl Runtime {
                 continue;
             }
             let ranges: Vec<WorkRange> = match &w.queries[i] {
-                Some((q, terms)) => unsafe { ranges(w.world, *q, terms, self.cfg.range_rows, self.memory)? },
+                Some((q, terms)) => ranges(&w.world, *q, terms, self.cfg.range_rows, self.memory, &self.pool)?,
                 None => vec![WorkRange {
                     index: 0,
                     entities: std::ptr::null(),
@@ -849,6 +972,7 @@ impl Runtime {
                 },
                 get_count: s.decl.gets.len() as u32,
                 ranges,
+                stream_tables: Vec::new(),
             });
         }
         if systems.is_empty() {
@@ -859,11 +983,223 @@ impl Runtime {
             jobs,
             tick,
             w.param,
-            w.ids.clone(),
+            w.tables.clone(),
             self.memory,
             w.spatial.clone(),
-            WorldPtr(w.world),
+            WorldPtr(&*w.world),
         )))
+    }
+
+    /// The components a render world for this module registers
+    /// ([`Schema::render_components`]).
+    pub fn render_components(&self) -> Vec<ae_store::render::RenderComponent> {
+        self.schema.render_components()
+    }
+
+    /// Run the module's stream systems (`Mode::Stream`) for `observer`
+    /// against `w` as it is (between ticks) and copy the rows they ask for
+    /// into `frame`, in the order asked: one serial pass per system, so the
+    /// frame does not depend on the worker count. Nothing of the sim
+    /// changes: a stream system that issues commands or events is an error.
+    ///
+    /// The stream host systems run first, once a tick (on the tick's first
+    /// stream, whatever the observer), and their answers serve every
+    /// observer's stream systems until the next tick.
+    pub fn stream(
+        &mut self,
+        w: &mut World,
+        observer: u32,
+        frame: &mut ae_store::render::Frame<'_>,
+    ) -> Result<StreamStats> {
+        ae_profile::zone!("sim_stream");
+        if w.streamed != Some(w.tick) {
+            self.stream_hosts(w)?;
+        }
+        let w = &*w;
+        let mut stats = StreamStats::default();
+        for i in 0..self.systems.len() {
+            let s = &self.systems[i];
+            let Kind::Module(module) = s.kind else { continue };
+            if s.decl.mode != Mode::Stream {
+                continue;
+            }
+            let ranges: Vec<WorkRange> = match &w.queries[i] {
+                Some((q, terms)) => ranges(&w.world, *q, terms, self.cfg.range_rows, self.memory, &self.pool)?,
+                None => vec![WorkRange {
+                    index: 0,
+                    entities: std::ptr::null(),
+                    count: 0,
+                    columns: [0; MAX_TERMS],
+                }],
+            };
+            let mut term_ids = [0u64; MAX_TERMS];
+            term_ids[..s.term_ids.len()].copy_from_slice(&s.term_ids);
+            // The shadows' ids follow the guest's terms (past `term_count`),
+            // so it can read them (`Run::read_prev`).
+            if let Some((_, terms)) = &w.queries[i] {
+                for (slot, t) in terms.iter().enumerate().skip(s.term_ids.len()) {
+                    term_ids[slot] = t.component.0;
+                }
+            }
+            let system = BatchSystem {
+                name: s.name.clone(),
+                index: i,
+                module,
+                position: self.schedule.position[i],
+                term_count: s.term_ids.len() as u32,
+                term_ids,
+                write_mask: 0,
+                stagger: None,
+                events: [EventSpan::default(); MAX_EVENT_READS],
+                event_count: 0,
+                gets: {
+                    let mut gets = [0; ae_abi::MAX_GETS];
+                    gets[..s.decl.gets.len()].copy_from_slice(&s.decl.gets);
+                    gets
+                },
+                get_count: s.decl.gets.len() as u32,
+                ranges: ranges.clone(),
+                stream_tables: self.stream_tables(w, &s.name, i, &ranges)?,
+            };
+            let jobs = vec![Job {
+                system: 0,
+                first: 0,
+                end: ranges.len(),
+            }];
+            let mut batch = Batch::new(
+                vec![system],
+                jobs,
+                w.tick,
+                w.param,
+                w.tables.clone(),
+                self.memory,
+                w.spatial.clone(),
+                WorldPtr(&*w.world),
+            );
+            // SAFETY: the frame outlives the run (we wait for it below);
+            // only the stream system's one worker uses it meanwhile.
+            let frame_ptr = imports::FramePtr((&raw mut *frame).cast());
+            batch.stream = Some((observer, w.answers.clone(), frame_ptr));
+            let name = s.name.clone();
+            let mut requests = Vec::new();
+            for out in self.crew.run(Arc::new(batch), 1) {
+                if let Some(error) = out.error {
+                    return Err(error.context(format!("stream system `{name}`")));
+                }
+                ensure!(
+                    out.commands.is_empty() && out.events.is_empty(),
+                    "stream system `{name}` issued commands or events; a stream system only reads"
+                );
+                stats.calls += out.calls;
+                stats.rows += out.stream_rows;
+                requests.extend(out.stream);
+            }
+            for request in requests {
+                stats.requests += 1;
+                let StreamRequest::Row { entity, values } = request;
+                let values: Vec<(ComponentId, &[u8])> =
+                    values.iter().map(|(c, bytes)| (*c, bytes.as_slice())).collect();
+                frame
+                    .push(entity, &values)
+                    .with_context(|| format!("stream system `{name}`"))?;
+                stats.rows += 1;
+            }
+        }
+        Ok(stats)
+    }
+
+    /// Each of a stream system's ranges' archetype table
+    /// (`ae_abi::stream`): every column of the range's archetype with its
+    /// guest offset at the range's first row, its size and the view class
+    /// the module declared. Data only; the system decides what to copy.
+    fn stream_tables(&self, w: &World, name: &str, i: usize, ranges: &[WorkRange]) -> Result<Vec<Vec<u8>>> {
+        use ae_abi::stream::{MAX_COLUMNS, TABLE_BYTES};
+        let Some((q, _)) = &w.queries[i] else {
+            return Ok(Vec::new());
+        };
+        let full = full_ranges(&w.world, *q, self.cfg.range_rows)?;
+        ensure!(
+            full.len() == ranges.len(),
+            "stream system `{name}`: {} ranges, {} with columns",
+            ranges.len(),
+            full.len()
+        );
+        let mut tables = Vec::with_capacity(full.len());
+        for (f, r) in full.iter().zip(ranges) {
+            ensure!(
+                f.entities == r.entities && f.count == r.count as usize,
+                "stream system `{name}`: ranges differ"
+            );
+            ensure!(
+                f.columns.len() <= MAX_COLUMNS,
+                "stream system `{name}`: an archetype of {} columns (at most {MAX_COLUMNS})",
+                f.columns.len()
+            );
+            // `TableHeader`, then a `Column` per column, little-endian.
+            let mut table = Vec::with_capacity(TABLE_BYTES);
+            table.extend_from_slice(&(f.columns.len() as u32).to_le_bytes());
+            table.extend_from_slice(&f.archetype.to_le_bytes());
+            for &(id, column) in &f.columns {
+                let view = w.view_classes.get(&id.0).copied().unwrap_or(ae_abi::VIEW_NEVER);
+                table.extend_from_slice(&id.0.to_le_bytes());
+                table.extend_from_slice(&self.memory.offset(column).to_le_bytes());
+                table.extend_from_slice(&(w.world.component_size(id)? as u32).to_le_bytes());
+                table.extend_from_slice(&view.to_le_bytes());
+                table.extend_from_slice(&0u32.to_le_bytes());
+            }
+            tables.push(table);
+        }
+        Ok(tables)
+    }
+
+    /// Run the stream host systems on the world as the tick left it; their
+    /// answers replace the last tick's.
+    fn stream_hosts(&mut self, w: &mut World) -> Result<()> {
+        let mut answers = Vec::new();
+        for i in 0..self.systems.len() {
+            if !(matches!(self.systems[i].kind, Kind::Host(_)) && self.systems[i].decl.mode == Mode::Stream) {
+                continue;
+            }
+            let job = self.host_job(w, i)?;
+            let _zone = ae_profile::zone_dyn(&job.name);
+            let mut buffer = crate::command::CommandBuffer::default();
+            buffer.begin(job.position, 0);
+            let mut ctx = HostCtx {
+                tick: w.tick,
+                param: w.param,
+                ranges: &job.ranges,
+                sizes: &job.sizes,
+                memory: self.memory,
+                events: &mut w.events,
+                reader: job.index,
+                reads: &[],
+                emits: &[],
+                commands: &mut buffer,
+                ids: &w.tables,
+                spatial: &mut w.spatial,
+                answers: Some(&mut answers),
+            };
+            w.hosts[job.slot]
+                .run(&mut ctx)
+                .with_context(|| format!("stream host system `{}`", job.name))?;
+            ensure!(
+                buffer.take().is_empty() && buffer.take_events().is_empty(),
+                "stream host system `{}` issued commands or events; it only reads",
+                job.name
+            );
+        }
+        let mut by_op = std::collections::BTreeMap::new();
+        for a in answers {
+            for op in a.ops() {
+                ensure!(
+                    by_op.insert(op, a.clone()).is_none(),
+                    "two stream host systems answer op {op:#x}"
+                );
+            }
+        }
+        w.answers = Arc::new(StreamQueries(by_op));
+        w.streamed = Some(w.tick);
+        Ok(())
     }
 
     /// Host system `i`'s (runtime order) inputs for this run.
@@ -876,9 +1212,9 @@ impl Runtime {
                 let sizes = terms
                     .iter()
                     .filter(|t| t.access != Access::Without)
-                    .map(|t| unsafe { fb::component_size(w.world, t.component) })
+                    .map(|t| w.world.component_size(t.component))
                     .collect::<Result<Vec<_>>>()?;
-                (unsafe { ranges(w.world, *q, terms, usize::MAX, self.memory)? }, sizes)
+                (ranges(&w.world, *q, terms, usize::MAX, self.memory, &self.pool)?, sizes)
             }
             None => (Vec::new(), Vec::new()),
         };
@@ -903,10 +1239,12 @@ impl Runtime {
         for (ci, q, terms) in &w.hash_queries {
             let c: &ComponentDecl = &self.schema.components[*ci];
             let mut fields: Vec<_> = c.fields.iter().filter(|f| f.hashed()).collect();
-            fields.sort_by_key(|f| f.id);
+            // By the hash of each name, so the digest does not depend on the
+            // fields' declaration order.
+            fields.sort_by_key(|f| ae_abi::name_id(&f.name));
             let mut part = StateHash::new();
             unsafe {
-                fb::for_each_chunk(w.world, *q, terms, |chunk| {
+                w.world.for_each_chunk(*q, terms, |chunk| {
                     let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
                     let data = std::slice::from_raw_parts(chunk.fields[0], chunk.count * c.size as usize);
                     for (r, id) in ids.iter().enumerate() {
@@ -928,6 +1266,10 @@ impl Runtime {
         parts.push(("(events)".into(), events.finish(), w.events.held() as u64));
         for (i, s) in self.systems.iter().enumerate() {
             let Kind::Host(h) = s.kind else { continue };
+            // A stream host system's state is the observers', not the sim's.
+            if s.decl.mode == Mode::Stream {
+                continue;
+            }
             if let Some(hash) = w.hosts[h].digest() {
                 let mut part = StateHash::new();
                 part.add_row(u64::MAX - 1, ae_abi::name_id(&s.name), &hash.to_le_bytes());
@@ -949,21 +1291,19 @@ impl Runtime {
             .iter()
             .position(|c| c.name == component)
             .with_context(|| format!("no component `{component}`"))?;
-        let id = w.ecs_ids[i].with_context(|| format!("`{component}` is an event stream"))?;
+        let id = self.component_id(i)?;
         let terms = [Term {
             component: id,
             access: Access::Read,
         }];
         let mut n = 0;
-        unsafe {
-            let q = fb::create_query_uncached(w.world, &terms)?;
-            let r = fb::for_each_chunk(w.world, q, &terms, |chunk| {
-                n += chunk.count;
-                Ok(())
-            });
-            fb::fini_query(q);
-            r?;
-        }
+        let q = w.world.create_query(&terms)?;
+        let r = w.world.for_each_chunk(q, &terms, |chunk| {
+            n += chunk.count;
+            Ok(())
+        });
+        w.world.delete_query(q);
+        r?;
         Ok(n)
     }
 
@@ -1008,28 +1348,52 @@ impl Runtime {
 
     /// Every chunk of entities with `component` (between ticks): their ids
     /// and the column's bytes, a row of the component's size per entity.
-    pub fn each_chunk(&self, w: &World, component: &str, mut f: impl FnMut(&[u64], &[u8])) -> Result<()> {
+    pub fn each_chunk(&self, w: &World, component: &str, f: impl FnMut(&[u64], &[u8])) -> Result<()> {
+        self.each_chunk_of(w, component, false, f)
+    }
+
+    /// The shadow of an interpolated component (its value at the end of the
+    /// previous tick) for every entity with it, by entity.
+    pub fn shadow_rows(&self, w: &World, component: &str) -> Result<Vec<(u64, Vec<u8>)>> {
+        let mut out = Vec::new();
+        self.each_chunk_of(w, component, true, |ids, data| {
+            let size = data.len() / ids.len().max(1);
+            for (r, id) in ids.iter().enumerate() {
+                out.push((*id, data[r * size..(r + 1) * size].to_vec()));
+            }
+        })?;
+        out.sort_by_key(|(e, _)| *e);
+        Ok(out)
+    }
+
+    fn each_chunk_of(&self, w: &World, component: &str, shadow: bool, mut f: impl FnMut(&[u64], &[u8])) -> Result<()> {
         let i = self
             .schema
             .components
             .iter()
             .position(|c| c.name == component)
             .with_context(|| format!("no component `{component}`"))?;
-        let id = w.ecs_ids[i].with_context(|| format!("`{component}` is an event stream"))?;
+        let mut id = self.component_id(i)?;
+        if shadow {
+            id = w
+                .world
+                .shadow_of(id)
+                .with_context(|| format!("`{component}` is not interpolated"))?;
+        }
         let size = self.schema.components[i].size as usize;
         let terms = [Term {
             component: id,
             access: Access::Read,
         }];
         unsafe {
-            let q = fb::create_query_uncached(w.world, &terms)?;
-            let r = fb::for_each_chunk(w.world, q, &terms, |chunk| {
+            let q = w.world.create_query(&terms)?;
+            let r = w.world.for_each_chunk(q, &terms, |chunk| {
                 let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
                 let data = std::slice::from_raw_parts(chunk.fields[0], chunk.count * size);
                 f(ids, data);
                 Ok(())
             });
-            fb::fini_query(q);
+            w.world.delete_query(q);
             r
         }
     }
@@ -1052,7 +1416,7 @@ impl Runtime {
             .find(|f| f.name == field)
             .with_context(|| format!("`{component}` has no field `{field}`"))?;
         ensure!(f.size == 4, "`{component}.{field}` is {} bytes; poke writes 4", f.size);
-        let id = w.ecs_ids[i].with_context(|| format!("`{component}` is an event stream"))?;
+        let id = self.component_id(i)?;
         let (size, offset) = (c.size as usize, f.offset as usize);
         let terms = [Term {
             component: id,
@@ -1060,8 +1424,8 @@ impl Runtime {
         }];
         let mut found = false;
         unsafe {
-            let q = fb::create_query_uncached(w.world, &terms)?;
-            let r = fb::for_each_chunk(w.world, q, &terms, |chunk| {
+            let q = w.world.create_query(&terms)?;
+            let r = w.world.for_each_chunk(q, &terms, |chunk| {
                 let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
                 if let Some(r) = ids.iter().position(|&e| e == entity) {
                     chunk.fields[0]
@@ -1072,47 +1436,18 @@ impl Runtime {
                 }
                 Ok(())
             });
-            fb::fini_query(q);
+            w.world.delete_query(q);
             r?;
         }
         Ok(found)
     }
 
-    /// Copy the fields of `spec` from every entity that has all its
-    /// components into `out` (between ticks; see [`crate::capture`]).
-    pub fn capture(&self, w: &World, spec: &CaptureSpec, out: &mut Capture) -> Result<()> {
-        let mut terms = Vec::with_capacity(spec.components.len());
-        for &ci in &spec.components {
-            let id =
-                w.ecs_ids[ci].with_context(|| format!("`{}` is an event stream", self.schema.components[ci].name))?;
-            terms.push(Term {
-                component: id,
-                access: Access::Read,
-            });
-        }
-        out.tick = w.tick;
-        out.entities.clear();
-        out.columns.resize_with(spec.fields.len(), Vec::new);
-        for column in &mut out.columns {
-            column.clear();
-        }
-        unsafe {
-            let q = fb::create_query_uncached(w.world, &terms)?;
-            let r = fb::for_each_chunk(w.world, q, &terms, |chunk| {
-                out.entities
-                    .extend_from_slice(std::slice::from_raw_parts(chunk.entities, chunk.count));
-                for (column, &(term, offset)) in out.columns.iter_mut().zip(&spec.fields) {
-                    let base = chunk.fields[term].cast_const();
-                    let stride = spec.sizes[term];
-                    column
-                        .extend((0..chunk.count).map(|r| base.add(r * stride + offset).cast::<u32>().read_unaligned()));
-                }
-                Ok(())
-            });
-            fb::fini_query(q);
-            r?;
-        }
-        Ok(())
+    /// The ECS id of schema component `i` (its stable id), or an error for
+    /// an event stream.
+    fn component_id(&self, i: usize) -> Result<ComponentId> {
+        let c = &self.schema.components[i];
+        ensure!(!c.event, "`{}` is an event stream", c.name);
+        Ok(ComponentId(c.id))
     }
 
     /// [`HostSystem::digest`] of the host system named `name`.
@@ -1154,7 +1489,7 @@ fn run_hosts(
     param: u64,
     states: &mut [Box<dyn HostSystem>],
     events: &mut EventStore,
-    ids: &IdMap,
+    ids: &SchemaTables,
     spatial: &mut Option<Arc<SpatialIndex>>,
 ) -> Result<Vec<(usize, HostOut, u64)>> {
     let mut out = Vec::with_capacity(jobs.len());
@@ -1176,6 +1511,7 @@ fn run_hosts(
             commands: &mut buffer,
             ids,
             spatial,
+            answers: None,
         };
         states[job.slot]
             .run(&mut ctx)
@@ -1201,4 +1537,44 @@ fn add_stats(t: &mut ApplyStats, s: &ApplyStats) {
     t.overwritten += s.overwritten;
     t.removed += s.removed;
     t.ignored += s.ignored;
+}
+
+/// A stream system's work range with its archetype and every column of it
+/// at the range's first row ([`backend::World::for_each_full_chunk`]).
+struct FullRange {
+    archetype: u32,
+    entities: *const u64,
+    count: usize,
+    columns: Vec<(ComponentId, *const u8)>,
+}
+
+/// [`ranges`]' split of `query`'s chunks, with every column.
+fn full_ranges(world: &backend::World, query: Query, range_rows: usize) -> Result<Vec<FullRange>> {
+    let mut out = Vec::new();
+    world.for_each_full_chunk(query, |chunk| {
+        let sizes = chunk
+            .columns
+            .iter()
+            .map(|(id, _)| world.component_size(*id))
+            .collect::<Result<Vec<_>>>()?;
+        let mut first = 0;
+        while first < chunk.count {
+            let count = range_rows.min(chunk.count - first);
+            out.push(FullRange {
+                archetype: chunk.archetype,
+                // SAFETY: `first < count` rows of the chunk's columns.
+                entities: unsafe { chunk.entities.add(first) },
+                count,
+                columns: chunk
+                    .columns
+                    .iter()
+                    .zip(&sizes)
+                    .map(|(&(id, column), size)| (id, unsafe { column.add(first * size) }))
+                    .collect(),
+            });
+            first += count;
+        }
+        Ok(())
+    })?;
+    Ok(out)
 }

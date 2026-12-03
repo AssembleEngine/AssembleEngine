@@ -48,13 +48,13 @@ Decided with the user (2026-11-30):
 | Stays in the engine (`ae_render`) | Moves to the game (`client/skirmish`) |
 | --- | --- |
 | device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, hill shadows' shading, fog of war shading |
-| graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
+| graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: the render world's rows into instance rows and poses (`feed.rs`), cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
 | uploads and GPU mips (`upload.rs`, `mipgen.comp`), memory | shadows: virtual shadow pages, unit and particle shadows |
 | the module host (`module.rs`) and the command replay | water: every tier, shore and caustics bakes, waves |
 | the tail: UI composite, HDR/SDR encode (`encode.rs`, `colorspace.rs`, `display.rs`, `ui.rs`, `text.rs`), present, readback; later upscaling | particles: effects, spawn, sim, sort, every blend; decals and their relief |
 | loaders: glTF models, textures (handles to the game) | lights: the list and its clusters |
 | heavy CPU work on map data: heightmap, error pyramid, ground-feed patches (`terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
-| CPU posing of unit scripts (the client's `poser.rs`) and the instance stream | sky, the camera's shading inputs, debug views |
+| the render world's link: the sim thread streams into the module's memory (`units::RenderLink`) | sky, the camera's shading inputs, debug views |
 
 Tonemapping is the game's; the engine's tail starts at `display`.
 
@@ -226,7 +226,7 @@ The failed branch's view tables are not carried over (the user was not satisfied
 
 - `ae_render_abi::table` (the module table: pipelines, samplers, assets, clears; the index table's
   layout), `ae_render_abi::commands` (the command stream and uploads), and in
-  `ae_render_abi::module` the version-5 exports: `DeclareOutput`, `FrameOutput`, `FrameData`
+  `ae_render_abi::module` the version-6 exports: `DeclareOutput`, `FrameOutput`, `FrameData`
   (512 bytes) and the settings area (`key=value` lines after `DeclareInput`).
 - The wire class gains `State`, `Upload` and `Engine`. The graph decoder binds all three as
   external; `ae_render_abi::resource_classes` gives the host the real class.
@@ -243,6 +243,9 @@ The failed branch's view tables are not carried over (the user was not satisfied
     name and description stay the same. `FRAME_STATE_FRESH` marks the frame after one was made.
     A pass that writes one is a root.
   - `Upload`: buffers only, one host-visible copy per frame in flight under one bindless index.
+    A frame's writes reach its own copy; `FrameData::upload_copies` says how many there are,
+    so a module that writes only what changed writes it that many frames running (Skirmish's
+    unit rows), and again after `FRAME_STATE_FRESH`, which also marks `Upload` resources made.
   - A module pass that records nothing is skipped, unless it clears an attachment.
   - Clear values are per pass and attachment in the table; depth clears to 0 (reverse-Z) unless
     given.
@@ -543,8 +546,8 @@ Guards that cover less than before:
   sim's must. On the bench the CPU frame moved within noise (the per-frame work was not
   vectorisable as written); the stores above are what cut it.
 - `client/skirmish` is not under the workspace's clippy gate (it builds for
-  `wasm32-unknown-unknown`); `cargo clippy --manifest-path client/skirmish/Cargo.toml --target
-  wasm32-unknown-unknown` shows three style lints.
+  `wasm32-wasip1-threads`); `cargo clippy --manifest-path client/skirmish/Cargo.toml --target
+  wasm32-wasip1-threads` shows its style lints.
 
 Exceptions to the boundary, for the user to decide:
 
@@ -590,13 +593,23 @@ are one now.
   `client-ui.json` and the client's UI build (`hud/build.rs`).
 - **One instance.** `ModuleScene` links the UI's `ae_ui` imports into the module's store and calls
   `ae_ui_init` and `ae_ui_update` on the same instance as `declare` and `frame`
-  (`module::SceneWasm::{ui_init, ui_update, set_rows}`). `ae_ui::module` is the imports and the
-  calls only (`link`, `UiExports`), over a `UiRows` trait the client implements for its view
-  table, so `ae_ui` and `ae_render` no longer depend on `ae_view`.
+  (`module::SceneWasm::{ui_init, ui_update, set_projector}`). `ae_ui::module` is the imports and
+  the calls only (`link`, `UiExports`, and `project`, which maps world points to the screen
+  through the engine's `Projector`); the HUD reads its units from the render world, so
+  `ae_ui` and `ae_render` depend on no sim crate.
 - **The hang guard.** Fuel is gone (it instruments every instruction of the frame path): one engine
   per process with epoch interruption, a thread ticking it every 100 ms, and a 2 s deadline per
   call, scene or UI (`module::HANG_SECONDS`; `a_hung_call_is_stopped_and_the_module_has_no_ui`).
-  Linear memory is capped at 1 GiB.
+  **Memory** (2026-12-01): a client module builds for `wasm32-wasip1-threads` and imports a
+  shared `env.memory` the host makes, laid out as the sim's (`ae_wasm::guest::GuestSpace`): the
+  module's part (its initial memory plus 4 MiB for libc's own malloc), then one page pool that
+  its heap (`ae-render-sdk` installs `ae-heap`'s dlmalloc) and the render world's columns share,
+  and that alone grows the memory, up to 4 GiB (`module::MAX_MEMORY_PAGES`). A shared memory
+  never moves. The host runs wasi-libc's `__wasi_init_tp` and the constructors at load (a cdylib
+  has no `_initialize`); without the first, std's pthread keys spin. Imports: `ae_ui`, the
+  guest heap's (`env.ae_pages_*`, `env.ae_sbrk`) and WASI, of which the few std calls work
+  (`ae_wasm::guest::link_io`) and the rest trap. A trap's error carries what the module wrote to
+  stderr.
 - **One thread.** The client step (`bins/ae-client/src/play.rs`, `SceneApp::with_client`) runs on
   the render thread at the top of each frame, before the engine inputs refresh and the module's
   `frame`: it takes the queued input, routes it through the HUD first, then acts on the world's
@@ -626,8 +639,8 @@ are one now.
 
 What changed in behaviour:
 
-- Linear memory is capped at 1 GiB (the UI module had 256 MiB, the render module none), and the
-  16 MiB module size cap is not enforced.
+- Linear memory was capped at 1 GiB (the UI module had 256 MiB, the render module none); since
+  2026-12-01 it grows to 4 GiB with the page pool. The 16 MiB module size cap is not enforced.
 - A module load whose UI declaration RmlUi refuses stops the HUD (the scene runs on); the UI
   module's own reload used to keep the running UI.
 - A game whose module has no UI half has no selection: the client's own left-click selection

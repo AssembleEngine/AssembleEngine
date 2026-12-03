@@ -6,8 +6,6 @@
 //! use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, race};
 //!
 //! ae_sdk::script_slots!(16384, unit);
-//! #[global_allocator]
-//! static ALLOC: ae_sdk::script::ScriptAlloc = ae_sdk::script::ScriptAlloc;
 //!
 //! async fn unit(u: Unit) {
 //!     loop {
@@ -66,12 +64,11 @@
 //!   (both) and [`race`] (the first; the other is dropped, which is
 //!   Recoil's `Signal` killing a thread).
 //! * **No heap across an `await`.** While a poll runs, the module's
-//!   allocator ([`ScriptAlloc`], which the module installs) hands out
+//!   allocator ([`crate::heap::Heap`], which this crate installs) hands out
 //!   memory from its instance's bump arena, reset after every poll. Freeing
 //!   a block from an earlier poll traps (`heap_survived_an_await`); with
 //!   the `script-checks` feature, the arena is also poisoned on reset, so
-//!   such a block reads as garbage. Outside polls it is the system
-//!   allocator.
+//!   such a block reads as garbage. Outside polls it is the module's heap.
 //!
 //! Not yet: a global wake queue (every `Script` row is visited for its
 //! wake); the aim callin's direction (needs a synced facing); queries of
@@ -83,7 +80,7 @@ use core::cell::Cell;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::Layout;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 /// A unit's coroutine. Spawn a unit with `Script::default()` (and
@@ -91,7 +88,6 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 /// rest.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0010)]
 pub struct Script {
     /// [`state`] values.
     pub state: u32,
@@ -129,7 +125,6 @@ pub mod state {
 /// Spawn a unit with `Callins::default()`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0011)]
 pub struct Callins {
     /// [`callin`] bits.
     pub pending: u32,
@@ -841,7 +836,7 @@ fn bump_enter() {
     BUMP.with(|b| {
         let mut v = b.get();
         if v.base == 0 {
-            let p = unsafe { System.alloc(Layout::from_size_align(BUMP_BYTES, BUMP_BYTES).unwrap()) };
+            let p = unsafe { crate::heap::alloc(Layout::from_size_align(BUMP_BYTES, BUMP_BYTES).unwrap()) };
             assert!(!p.is_null(), "no memory for a script arena");
             let k = ARENA_COUNT.fetch_add(1, Ordering::AcqRel);
             assert!(k < MAX_ARENAS, "too many script arenas");
@@ -902,46 +897,34 @@ fn check_live(p: usize, arena: usize) {
     }
 }
 
-/// The module's allocator: poll-scoped bump memory while a script runs,
-/// the system allocator otherwise. A module that runs scripts installs it:
-/// `#[global_allocator] static ALLOC: ScriptAlloc = ScriptAlloc;`.
-pub struct ScriptAlloc;
-
-unsafe impl GlobalAlloc for ScriptAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let mut v = BUMP.with(|b| b.get());
-        if !v.on {
-            return unsafe { System.alloc(layout) };
-        }
-        // An 8-byte header (the poll's epoch) before every block.
-        let start = (v.top + 8).next_multiple_of(layout.align().max(8));
-        if start + layout.size() > v.base + BUMP_BYTES {
-            script_arena_full();
-        }
-        unsafe { ((start - 8) as *mut u32).write(v.epoch) };
-        v.top = start + layout.size();
-        BUMP.with(|b| b.set(v));
-        start as *mut u8
+/// A block of the running poll's bump arena (for [`crate::heap::Heap`]),
+/// or `None` outside a poll.
+#[inline]
+pub(crate) fn bump_alloc(layout: Layout) -> Option<*mut u8> {
+    let mut v = BUMP.with(|b| b.get());
+    if !v.on {
+        return None;
     }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        match arena_of(ptr as usize) {
-            Some(arena) => check_live(ptr as usize, arena),
-            None => unsafe { System.dealloc(ptr, layout) },
-        }
+    // An 8-byte header (the poll's epoch) before every block.
+    let start = (v.top + 8).next_multiple_of(layout.align().max(8));
+    if start + layout.size() > v.base + BUMP_BYTES {
+        script_arena_full();
     }
+    unsafe { ((start - 8) as *mut u32).write(v.epoch) };
+    v.top = start + layout.size();
+    BUMP.with(|b| b.set(v));
+    Some(start as *mut u8)
+}
 
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        match arena_of(ptr as usize) {
-            Some(arena) => {
-                check_live(ptr as usize, arena);
-                let new = unsafe { self.alloc(Layout::from_size_align_unchecked(new_size, layout.align())) };
-                if !new.is_null() {
-                    unsafe { core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size)) };
-                }
-                new
-            }
-            None => unsafe { System.realloc(ptr, layout, new_size) },
+/// Whether `ptr` is in a bump arena (so freeing it is a no-op); traps when
+/// it is from an earlier poll.
+#[inline]
+pub(crate) fn bump_owns(ptr: *mut u8) -> bool {
+    match arena_of(ptr as usize) {
+        Some(arena) => {
+            check_live(ptr as usize, arena);
+            true
         }
+        None => false,
     }
 }

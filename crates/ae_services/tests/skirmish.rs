@@ -7,8 +7,9 @@
 //!   around it (the roster: three `fox`, two `big_fox`, one `marsh_fox`),
 //!   with the def's values (health, radius, sensors, nav agent and its
 //!   movement class) and its `Team`.
-//! * They are views' `Own` rows for their allyteam (the gap M4 left for
-//!   game-spawned units is closed); the other base is far out of sight.
+//! * Each allyteam's render world (`Runtime::stream`, Skirmish's stream
+//!   systems) holds them as its own rows and nothing else: the other base
+//!   is far out of sight and radar.
 //! * The world is the same at 1 and 2 workers.
 //! * Two bots play a whole match (`ae_bot::SkirmishBot`): the starting
 //!   foxes hold their places, the factories start a minute in and their
@@ -35,10 +36,11 @@ use ae_services::catalog::CatalogPlugin;
 use ae_services::fx::{FxFeed, FxPlugin};
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
-use ae_services::view::ViewPipeline;
 use ae_sim::input::TickBundle;
-use ae_sim::runtime::{Runtime, RuntimeConfig};
-use ae_view::{Observer, RowState};
+use ae_sim::runtime::{Runtime, RuntimeConfig, World};
+use ae_store::ComponentId;
+use ae_store::pages::PagePool;
+use ae_store::render::RenderWorld;
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -50,8 +52,33 @@ const TICK_SECONDS: f32 = 1.0 / 30.0;
 
 /// Rows of a component: `(entity, bytes)`.
 type Rows = Vec<(u64, Vec<u8>)>;
-/// Digest, `Def`, `Team` and `Body` rows, both observers' views, the pipeline.
-type Outcome = (u128, Rows, Rows, Rows, Vec<ae_view::ViewTable>, ViewPipeline);
+/// Digest, `Def`, `Team`, `Position` and `Body` rows, and each observer's
+/// streamed rows' `(entity, Team.ally)`.
+type Outcome = (u128, Rows, Rows, Rows, Rows, Vec<Vec<(u64, u32)>>);
+
+/// `(entity, Team.ally)` of every row `observer`'s render world gets.
+fn streamed(rt: &mut Runtime, world: &mut World, observer: u32) -> Result<Vec<(u64, u32)>> {
+    let render = Arc::new(RenderWorld::new(
+        Box::new(Arc::new(PagePool::reserved(64 << 20))),
+        &rt.render_components(),
+    )?);
+    let mut writer = render.writer().unwrap();
+    let mut frame = writer.begin();
+    rt.stream(world, observer, &mut frame)?;
+    frame.publish(world.tick);
+    let mut reader = render.reader().unwrap();
+    let view = reader.acquire().unwrap();
+    let team = ComponentId(name_id("Team"));
+    let mut out = Vec::new();
+    for chunk in view.chunks(render.query(&[team])?, &[team])? {
+        let ids = unsafe { std::slice::from_raw_parts(chunk.entities, chunk.rows) };
+        let bytes = unsafe { std::slice::from_raw_parts(chunk.columns[0], chunk.rows * 4) };
+        for (k, &e) in ids.iter().enumerate() {
+            out.push((e, decode::<u32>(&bytes[k * 4..])));
+        }
+    }
+    Ok(out)
+}
 
 /// The tests take turns (one runtime at a time).
 static ONE_RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -107,6 +134,7 @@ impl Game {
                     ..self.nav.clone()
                 }),
                 Arc::new(SpatialPlugin::square(self.nav.extent(), 64.0)),
+                Arc::new(ae_services::sensors::SensorsPlugin::new(self.nav.extent())),
                 Arc::new(CatalogPlugin::new(self.catalog.clone())),
                 Arc::new(self.anim.clone()),
                 Arc::new(FxPlugin::new(fx)),
@@ -170,10 +198,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         for _ in 0..10 {
             rt.tick(&mut world, workers)?;
         }
-        let mut pipeline = ViewPipeline::new(&rt.schema, &["Def", "Health"], 2, game.nav.extent())?;
-        pipeline.capture(&rt, &world)?;
-        let tables = pipeline.observe(&mut [Observer::new(0, 1), Observer::new(1, 2)]);
-        let agents: BTreeMap<u64, [u32; 3]> = rt
+        let views = (0..2)
+            .map(|o| streamed(&mut rt, &mut world, o))
+            .collect::<Result<Vec<_>>>()?;
+        let agents: BTreeMap<u64, [u32; 2]> = rt
             .rows(&world, "NavAgent")?
             .into_iter()
             .map(|(e, b)| (e, decode(&b)))
@@ -188,20 +216,21 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             rt.digest(&world)?.total,
             rt.rows(&world, "Def")?,
             rt.rows(&world, "Team")?,
+            rt.rows(&world, "Position")?,
             rt.rows(&world, "Body")?,
-            tables,
-            pipeline,
+            views,
         ))
     };
-    let (d2, defs, teams, bodies, tables, _) = run(2)?;
+    let (d2, defs, teams, positions, bodies, views) = run(2)?;
     let teams: BTreeMap<u64, u32> = teams.into_iter().map(|(e, b)| (e, decode::<u32>(&b))).collect();
-    let bodies: BTreeMap<u64, [f32; 5]> = bodies.into_iter().map(|(e, b)| (e, decode(&b))).collect();
+    let positions: BTreeMap<u64, [f32; 2]> = positions.into_iter().map(|(e, b)| (e, decode(&b))).collect();
+    let bodies: BTreeMap<u64, [f32; 3]> = bodies.into_iter().map(|(e, b)| (e, decode(&b))).collect();
     let mut count: BTreeMap<(u64, u32), usize> = BTreeMap::new();
     for (e, b) in &defs {
         let def: u64 = decode(b);
         let ally = teams[e];
         *count.entry((def, ally)).or_default() += 1;
-        let [x, y, _, _, radius] = bodies[e];
+        let ([x, y], [_, _, radius]) = (positions[e], bodies[e]);
         let base = if ally == 0 {
             0.15 * EXTENT as f32
         } else {
@@ -228,12 +257,12 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             "allyteam {ally}: {count:?}"
         );
     }
-    for (o, t) in tables.iter().enumerate() {
-        let own = t.state.iter().filter(|s| **s == RowState::Own).count();
+    for (o, rows) in views.iter().enumerate() {
+        let own = rows.iter().filter(|&&(_, ally)| ally == o as u32).count();
         ensure!(
-            own == 1 + UNITS as usize && t.len() == own,
+            own == 1 + UNITS as usize && rows.len() == own,
             "observer {o}: {own} own rows of {} (the other base is out of sight)",
-            t.len()
+            rows.len()
         );
     }
     let (d1, ..) = run(1)?;
@@ -369,11 +398,11 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (0, 10622, 0x4850_c066_288e_d56c_3b4a_4298_fec0_5e00),
+        (winner, at, d) == (0, 10656, 0x0bc6_3408_6b8a_da89_3464_7e48_eddd_8784),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
-        "{} spawned per allyteam, own rows in both views; digest {:016x}",
+        "{} spawned per allyteam, own rows in both render worlds; digest {:016x}",
         1 + UNITS,
         d2 as u64
     );
@@ -510,13 +539,14 @@ fn head_off(
     rig: &ae_model::anim::Rig,
     head: u16,
     a: &Anim,
+    pos: &ae_sdk::nav::Position,
     b: &ae_sdk::nav::Body,
     o: &ae_sdk::aim::Orientation,
     dir: [f32; 3],
 ) -> f32 {
     use ae_services::anim::{channels, place};
     let (p, q) = rig.bone_frame(&channels(a), head);
-    let (_, rot) = place(o.rot, [b.x, b.y, b.radius / rig.footprint()], p, q);
+    let (_, rot) = place(o.rot, [pos.x, pos.y, b.radius / rig.footprint()], p, q);
     let f = ae_model::anim::qrot(rot, [1.0, 0.0, 0.0]);
     let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     ((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / n)
@@ -576,11 +606,11 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
                     .into_iter()
                     .map(|(e, b)| (e, decode(&b)))
                     .collect();
-                for (e, b) in rt.rows(&world, "Body")? {
+                for (e, b) in rt.rows(&world, "Position")? {
                     if teams.get(&e) != Some(&1) || !queues.contains(&e) {
                         continue;
                     }
-                    let body: ae_sdk::nav::Body = decode(&b);
+                    let body: ae_sdk::nav::Position = decode(&b);
                     let a = (body.y - cy).atan2(body.x - cx) + 30f32.to_radians();
                     // 100 m outside the disc's edge.
                     let r = 678.0 + 100.0;
@@ -616,12 +646,14 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
             if !answered.is_empty() {
                 let of =
                     |name: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(&world, name)?.into_iter().collect()) };
-                let (anims, bodies, orientations) = (of("Anim")?, of("Body")?, of("Orientation")?);
+                let (anims, positions, bodies, orientations) =
+                    (of("Anim")?, of("Position")?, of("Body")?, of("Orientation")?);
                 for (e, w) in &answered {
                     let err = head_off(
                         &rig,
                         head,
                         &decode(&anims[e]),
+                        &decode(&positions[e]),
                         &decode(&bodies[e]),
                         &decode(&orientations[e]),
                         w.dir(0),

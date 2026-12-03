@@ -5,13 +5,12 @@
 
 use crate::schedule::{Cadence, Mode};
 use ae_abi as abi;
-use ae_ecs::Access;
+use ae_store::Access;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldDecl {
-    pub id: u64,
     pub name: String,
     pub offset: u32,
     pub size: u32,
@@ -20,11 +19,6 @@ pub struct FieldDecl {
 }
 
 impl FieldDecl {
-    /// The view class bits (`abi::VIEW_*`; 0, never, when unclassified).
-    pub fn view(&self) -> u32 {
-        (self.flags & abi::FIELD_VIEW_MASK) >> abi::FIELD_VIEW_SHIFT
-    }
-
     pub fn hashed(&self) -> bool {
         self.flags & abi::FIELD_HASHED != 0
     }
@@ -40,6 +34,12 @@ pub struct ComponentDecl {
     pub event: bool,
     /// An event stream players may send commands on.
     pub command: bool,
+    /// The view class of every field (`abi::VIEW_*`; 0, never, when
+    /// unclassified).
+    pub view: u32,
+    /// The world keeps a shadow of it: its value at the end of the previous
+    /// tick (`abi::COMPONENT_INTERPOLATED`).
+    pub interpolated: bool,
     pub fields: Vec<FieldDecl>,
 }
 
@@ -180,7 +180,6 @@ fn component(rec: &[u8]) -> Result<ComponentDecl> {
     let name = r.name(name_len as usize)?;
     let mut fields = Vec::new();
     for _ in 0..field_count {
-        let fid = r.u64()?;
         let (offset, fsize, kind, fflags, fname_len, _) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
         let fname = r.name(fname_len as usize)?;
         ensure!(
@@ -188,7 +187,6 @@ fn component(rec: &[u8]) -> Result<ComponentDecl> {
             "{name}.{fname} lies outside the component"
         );
         fields.push(FieldDecl {
-            id: fid,
             name: fname,
             offset,
             size: fsize,
@@ -201,14 +199,18 @@ fn component(rec: &[u8]) -> Result<ComponentDecl> {
         align.is_power_of_two() && size > 0 && size % align == 0,
         "{name}: bad size {size} / align {align}"
     );
-    let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
     ensure!(
-        fields.iter().all(|f| ids.insert(f.id)),
-        "{name}: two fields share an id"
+        fields.iter().all(|f| names.insert(f.name.as_str())),
+        "{name}: two fields share a name"
     );
     let mut spans: Vec<(u32, u32)> = fields.iter().map(|f| (f.offset, f.offset + f.size)).collect();
     spans.sort_unstable();
     ensure!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "{name}: fields overlap");
+    ensure!(
+        flags & abi::COMPONENT_EVENT == 0 || flags & abi::COMPONENT_INTERPOLATED == 0,
+        "{name}: an event stream cannot be interpolated"
+    );
     Ok(ComponentDecl {
         id,
         name,
@@ -216,6 +218,8 @@ fn component(rec: &[u8]) -> Result<ComponentDecl> {
         align,
         event: flags & abi::COMPONENT_EVENT != 0,
         command: flags & abi::COMPONENT_COMMAND != 0,
+        interpolated: flags & abi::COMPONENT_INTERPOLATED != 0,
+        view: (flags & abi::COMPONENT_VIEW_MASK) >> abi::COMPONENT_VIEW_SHIFT,
         fields,
     })
 }
@@ -235,6 +239,7 @@ fn system(rec: &[u8]) -> Result<SystemRecord> {
     let mode = match mode {
         abi::MODE_PARALLEL => Mode::Parallel,
         abi::MODE_SERIAL => Mode::Serial,
+        abi::MODE_STREAM => Mode::Stream,
         m => bail!("system `{name}`: unknown mode {m}"),
     };
     let cadence = match cadence {
@@ -281,6 +286,32 @@ fn system(rec: &[u8]) -> Result<SystemRecord> {
 }
 
 impl Schema {
+    /// The components a render world for this module registers: every
+    /// component (not events), and `<Name>.prev` (id `name_id` of that)
+    /// for each interpolated one, which a stream copy of the component
+    /// fills from the sim's shadow.
+    pub fn render_components(&self) -> Vec<ae_store::render::RenderComponent> {
+        let mut out = Vec::new();
+        for c in self.components.iter().filter(|c| !c.event) {
+            out.push(ae_store::render::RenderComponent {
+                name: c.name.clone(),
+                id: c.id,
+                size: c.size,
+                align: c.align,
+            });
+            if c.interpolated {
+                let name = format!("{}.prev", c.name);
+                out.push(ae_store::render::RenderComponent {
+                    id: ae_abi::name_id(&name),
+                    name,
+                    size: c.size,
+                    align: c.align,
+                });
+            }
+        }
+        out
+    }
+
     pub fn from_module(wasm: &[u8]) -> Result<Self> {
         let section = custom_sections(wasm, abi::SCHEMA_SECTION)?;
         ensure!(

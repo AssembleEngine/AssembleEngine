@@ -8,10 +8,17 @@ license.workspace = true
 [dependencies]
 ae_abi.workspace = true
 ae-sdk-macros.workspace = true
+# The module's heap (`ae_sdk::heap`): dlmalloc over pages of the engine's page pool.
+ae-heap.workspace = true
 # `anim`'s aiming helpers (atan2, sqrt without std; the same bits everywhere).
 libm = { version = "0.2.16", optional = true }
 
 [features]
+default = ["heap"]
+# Install the page heap as the module's global allocator (a sim module's).
+# Off for a client module that only shares the component types: it keeps
+# `ae-render-sdk`'s heap.
+heap = []
 # Engine service components (`ae_sdk::nav`). Opt-in: the derive writes a
 # schema record for every type it compiles, and a module's components are
 # registered (and take entity ids) whether its systems use them or not.

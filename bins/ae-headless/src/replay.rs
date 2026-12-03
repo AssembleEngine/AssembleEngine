@@ -15,7 +15,7 @@
 use super::setup::Setup;
 use super::{Opts, Script};
 use ae_replay::{Checkpoint, Recorder, Replay};
-use ae_sdk::nav::Body;
+use ae_sdk::nav::Position;
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::{Runtime, World};
 use anyhow::{Context, Result, bail, ensure};
@@ -48,13 +48,13 @@ pub fn orders(rt: &Runtime, world: &World, players: u32) -> Result<TickBundle> {
         .context("--script orders plays the skirmish game (no `UnitCommand` stream)")?
         .id;
     let units: BTreeSet<u64> = rt.rows(world, "Queue")?.into_iter().map(|(e, _)| e).collect();
-    for (e, bytes) in rt.rows(world, "Body")? {
+    for (e, bytes) in rt.rows(world, "Position")? {
         let h = mix(e ^ tick.rotate_left(17));
         let player = (h % 16) as u32;
         if player >= players || !units.contains(&e) {
             continue;
         }
-        let body: Body = unsafe { bytes.as_ptr().cast::<Body>().read_unaligned() };
+        let pos: Position = unsafe { bytes.as_ptr().cast::<Position>().read_unaligned() };
         let (dx, dy) = (((h >> 8) % 1600) as f32 - 800.0, ((h >> 24) % 1600) as f32 - 800.0);
         b.commands.push(ae_bot::unit_command(
             player,
@@ -62,8 +62,8 @@ pub fn orders(rt: &Runtime, world: &World, players: u32) -> Result<TickBundle> {
             e,
             ae_bot::MOVE,
             false,
-            body.x + dx,
-            body.y + dy,
+            pos.x + dx,
+            pos.y + dy,
         ));
     }
     // Canonical order: by player, then as gathered (entity order).

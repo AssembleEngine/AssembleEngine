@@ -22,8 +22,12 @@
 # Re-pinned after virtual shadow pages changed clipmap coverage and filtering
 # in the four shadowed fixtures.
 # The dry fixture also covers the blended clipmap transition and heightfield bias.
+# `observer` re-pinned when the client module began reading the render world
+# (2026-12-02): a blip there carries only its position and team, so it is drawn
+# at the blip radius (5 m) unturned, where the fixture had drawn it at 6 m and
+# turned. With those two the frame matched the old hash bit for bit.
 # NVIDIA GeForce RTX 3060 Ti | 0x9b124100
 dry 2d0f4932cbde0816
 wet b904fc12b8f2e2ee
-observer 6cbc708a063b9109
+observer e9c4149f4feefe76
 off 6958a02fef24d408

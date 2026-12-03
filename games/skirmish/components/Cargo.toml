@@ -1,0 +1,14 @@
+# Skirmish's components and events, apart from its systems (`../src`) so
+# other modules can share the definitions. A dependency of the game module
+# and of its client module (`client/skirmish`); built for
+# wasm32-wasip1-threads, not part of the main workspace.
+[package]
+name = "ae_skirmish_components"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Types only: the game module turns on the sim's heap, a client module
+# keeps its own.
+ae-sdk = { path = "../../../sdk/ae-sdk", default-features = false }

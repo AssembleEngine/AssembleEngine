@@ -1,7 +1,10 @@
 //! The game UI module ABI. A game ships RML documents and RCSS styles under
 //! `ui/` and one module built with this crate. The module declares data
-//! models, receives events from the markup and the observer view, and
-//! returns commands that open documents and change model values.
+//! models, receives events from the markup and the input, and returns
+//! commands that open documents and change model values. It reads the
+//! units from the render world its client module reads
+//! (`ae-render-sdk`'s `world`), and asks the engine where ground points
+//! stand on the screen ([`guest::project`]).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -9,10 +12,11 @@ use std::collections::BTreeMap;
 pub use serde_json::{Value, json};
 
 /// Version 3 added the input events (`pointer` through `viewport`); version
-/// 4 the `claim` and `select` commands and the view's screen positions. A
-/// module of another version is refused: an older one would drop every
-/// batch with an event or a command it does not know.
-pub const VERSION: u32 = 5;
+/// 4 the `claim` and `select` commands and the view's screen positions;
+/// version 6 replaced the view with `project` (the module reads the render
+/// world) and made `select`'s ids sim entity ids (`u64`). A module of
+/// another version is refused.
+pub const VERSION: u32 = 6;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -93,11 +97,11 @@ pub enum Command {
         buttons: Vec<MouseButton>,
         wheel: bool,
     },
-    /// The player's selection, by view row id: what the world highlights
-    /// and what the client's orders move. Ids that are not the observer's
-    /// own units in the current view are dropped. Replaces the selection.
+    /// The player's selection, by sim entity id: what the client's orders
+    /// move. Ids that are not the observer's own units are dropped.
+    /// Replaces the selection.
     Select {
-        ids: Vec<u32>,
+        ids: Vec<u64>,
     },
 }
 
@@ -141,7 +145,7 @@ impl Command {
         }
     }
 
-    pub fn select(ids: impl IntoIterator<Item = u32>) -> Self {
+    pub fn select(ids: impl IntoIterator<Item = u64>) -> Self {
         Self::Select {
             ids: ids.into_iter().collect(),
         }
@@ -164,12 +168,12 @@ pub enum Action {
 pub enum Event {
     /// The first event a new module instance receives.
     Started,
-    /// The observer view was published for this tick.
+    /// The sim published the render world's frame of this tick.
     View { tick: u64 },
-    /// The observer changed to allyteam `ally` (also sent for the first).
-    /// The rows now are another observer's, with new ids: a UI drops what
-    /// it kept of the old ones, such as a selection. The module is not
-    /// restarted: its scene state stays.
+    /// The observer changed to allyteam `ally` (also sent for the first;
+    /// `u32::MAX`: a spectator). What the module sees now is another
+    /// observer's: a UI drops what it kept, such as a selection. The module
+    /// is not restarted: its scene state stays.
     Observer { ally: u32 },
     /// A `data-event-*` callback ran in `document`.
     Ui {
@@ -286,96 +290,32 @@ pub mod key {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u32)]
-pub enum RowState {
-    Own = 0,
-    Seen = 1,
-    Blip = 2,
-    Ghost = 3,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Row {
-    /// Observer-local handle. Its lifetime is the row's continuous visibility.
-    pub id: u32,
-    pub state: RowState,
-}
-
 #[cfg(target_arch = "wasm32")]
 pub mod guest {
-    use super::{MAX_MESSAGE_BYTES, Row, RowState};
+    use super::MAX_MESSAGE_BYTES;
     use serde::{Serialize, de::DeserializeOwned};
     use std::cell::RefCell;
 
     #[link(wasm_import_module = "ae_ui")]
     unsafe extern "C" {
-        fn view_available() -> u32;
-        fn view_tick() -> u64;
-        fn view_rows() -> u32;
-        fn view_row(index: u32) -> u64;
-        fn view_columns() -> u32;
-        fn view_field(column: u32) -> u32;
-        fn view_word(row: u32, column: u32) -> u64;
-        fn view_screen(row: u32) -> u64;
+        #[link_name = "project"]
+        fn project_points(points: u32, n: u32, out: u32) -> u32;
         fn inbox_size() -> u32;
         fn inbox_read(ptr: u32, capacity: u32) -> u32;
     }
 
-    /// The current observer view. With no selected observer, this is absent.
-    pub struct View(());
-
-    impl View {
-        #[doc(hidden)]
-        pub fn current() -> Option<Self> {
-            (unsafe { view_available() } != 0).then_some(Self(()))
+    /// Where ground points `(x, y)` (world units on the map) stand on the
+    /// screen, in drawable pixels like input positions (they may be
+    /// outside the viewport), through this frame's camera at the ground's
+    /// height there: one entry per point, `None` behind the camera. Empty
+    /// when the client has no camera.
+    pub fn project(points: &[[f32; 2]]) -> Vec<Option<[f32; 2]>> {
+        let mut out = vec![[0f32; 2]; points.len()];
+        let n = unsafe { project_points(points.as_ptr() as u32, points.len() as u32, out.as_mut_ptr() as u32) };
+        if n as usize != points.len() {
+            return Vec::new();
         }
-
-        pub fn tick(&self) -> u64 {
-            unsafe { view_tick() }
-        }
-
-        pub fn rows(&self) -> impl Iterator<Item = Row> {
-            (0..unsafe { view_rows() }).filter_map(|index| self.row(index))
-        }
-
-        pub fn row(&self, index: u32) -> Option<Row> {
-            let row = unsafe { view_row(index) };
-            let state = match row >> 32 {
-                0 => RowState::Own,
-                1 => RowState::Seen,
-                2 => RowState::Blip,
-                3 => RowState::Ghost,
-                _ => return None,
-            };
-            Some(Row { id: row as u32, state })
-        }
-
-        pub fn columns(&self) -> u32 {
-            unsafe { view_columns() }
-        }
-
-        /// Spec field index of this column. Columns omit never-visible fields.
-        pub fn field(&self, column: u32) -> Option<u32> {
-            let index = unsafe { view_field(column) };
-            (index != u32::MAX).then_some(index)
-        }
-
-        /// Raw 32-bit field value. Hidden and out-of-range cells are absent.
-        pub fn word(&self, row: u32, column: u32) -> Option<u32> {
-            u32::try_from(unsafe { view_word(row, column) }).ok()
-        }
-
-        /// Where the row's unit stands on the screen, in drawable pixels
-        /// like input positions (it may be outside the viewport), through
-        /// the camera of this frame at the view's tick: units draw
-        /// interpolated, so a moving one can be a little ahead. Absent for
-        /// a row whose position is hidden, a point behind the camera, or
-        /// when the client has no camera.
-        pub fn screen(&self, row: u32) -> Option<(f32, f32)> {
-            let packed = unsafe { view_screen(row) };
-            (packed != u64::MAX).then(|| (f32::from_bits((packed >> 32) as u32), f32::from_bits(packed as u32)))
-        }
+        out.into_iter().map(|p| (!p[0].is_nan()).then_some(p)).collect()
     }
 
     #[doc(hidden)]
@@ -409,7 +349,7 @@ pub mod guest {
 }
 
 /// Export the game's UI module. `init()` returns the [`Declaration`].
-/// `update(view, events)` returns the [`Command`]s to apply, in order.
+/// `update(events)` returns the [`Command`]s to apply, in order.
 #[macro_export]
 macro_rules! export {
     ($init:path, $update:path) => {
@@ -425,7 +365,7 @@ macro_rules! export {
         #[unsafe(no_mangle)]
         pub extern "C" fn ae_ui_update() -> u64 {
             let events: Vec<$crate::Event> = $crate::guest::read_inbox().unwrap_or_default();
-            let commands: Vec<$crate::Command> = $update($crate::guest::View::current(), events);
+            let commands: Vec<$crate::Command> = $update(events);
             $crate::guest::encode(commands)
         }
     };

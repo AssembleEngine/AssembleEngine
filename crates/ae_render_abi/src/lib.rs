@@ -68,7 +68,7 @@ macro_rules! wire_enum {
 
 wire_enum!(
     /// Who owns a resource's contents and allocation. `State`, `Upload` and
-    /// `Engine` are render contract version 5's: the host keeps them and
+    /// `Engine` are render contract version 6's: the host keeps them and
     /// binds them to the graph as external resources.
     ///
     /// * `State`: one copy kept from frame to frame (not one per frame in
@@ -413,7 +413,7 @@ impl PassWriter<'_> {
 
 /// The wire class of every resource of a graph declaration, in order
 /// (`None` for bytes too short to hold the resources the header counts).
-/// The host reads the version-5 classes ([`Class::State`], [`Class::Upload`],
+/// The host reads the version-6 classes ([`Class::State`], [`Class::Upload`],
 /// [`Class::Engine`]) here: the graph decoder binds all three as external.
 pub fn resource_classes(bytes: &[u8]) -> Option<Vec<Option<Class>>> {
     let word = |i: usize| {

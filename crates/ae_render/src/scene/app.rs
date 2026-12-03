@@ -37,6 +37,12 @@ pub trait EngineSide: EngineInputs + Send {
         0
     }
 
+    /// The render world the module reads (with units): each module load
+    /// attaches a new one.
+    fn render_link(&self) -> Option<Arc<crate::units::RenderLink>> {
+        None
+    }
+
     /// Refresh a slot's inputs and return the frame's data (the size is
     /// filled in by the app).
     fn prepare(
@@ -139,20 +145,19 @@ impl<'a> ModuleUi<'a> {
 
     pub fn update(
         &mut self,
-        rows: Option<ae_ui::module::Rows>,
-        screen: Option<ae_ui::module::Screen>,
+        projector: Option<ae_ui::module::Projector>,
         events: &[ae_ui::Event],
     ) -> Result<Vec<ae_ui::Command>> {
         match self.wasm.as_mut() {
-            Some(w) => w.ui_update(rows, screen, events),
+            Some(w) => w.ui_update(projector, events),
             None => Ok(Vec::new()),
         }
     }
 
-    /// The rows the scene half reads in `frame` (the UI's last view).
-    pub fn set_rows(&mut self, rows: Option<ae_ui::module::Rows>) {
+    /// The projector the module's `project` answers with between updates.
+    pub fn set_projector(&mut self, projector: Option<ae_ui::module::Projector>) {
         if let Some(w) = self.wasm.as_mut() {
-            w.set_rows(rows);
+            w.set_projector(projector);
         }
     }
 }
@@ -337,7 +342,11 @@ impl RenderApp for SceneApp {
         }
         self.inputs.create(gpu, bindless, frames_in_flight)?;
         if self.scene.is_none() {
-            self.scene = Some(ModuleScene::load(&self.engine, &self.wasm).context("the scene module")?);
+            let mut scene = ModuleScene::load(&self.engine, &self.wasm).context("the scene module")?;
+            if let Some(link) = self.inputs.render_link() {
+                scene.attach_render_world(&link)?;
+            }
+            self.scene = Some(scene);
         }
         self.cached = None;
         Ok(())
@@ -351,7 +360,13 @@ impl RenderApp for SceneApp {
         let gpu = self.gpu.clone().context("declare before create")?;
         if let Some(bytes) = self.reload.lock().unwrap().take() {
             unsafe { gpu.device.device_wait_idle() }?;
-            match ModuleScene::load(&self.engine, &bytes) {
+            let loaded = ModuleScene::load(&self.engine, &bytes).and_then(|mut scene| {
+                if let Some(link) = self.inputs.render_link() {
+                    scene.attach_render_world(&link)?;
+                }
+                Ok(scene)
+            });
+            match loaded {
                 Ok(scene) => {
                     if let Some(mut old) = self.scene.replace(scene) {
                         old.destroy(&gpu, bindless);

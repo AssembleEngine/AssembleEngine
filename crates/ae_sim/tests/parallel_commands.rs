@@ -9,20 +9,22 @@
 //! merged by key and applied serially, so the order of application, and with
 //! it every new entity id, is independent of scheduling.
 //!
-//! The column arena and flecs' column allocator are process-wide, so this
-//! file holds one test that owns the process's sim memory.
+//! The test's worlds take their column pages from one pool over pages
+//! claimed in the guest memory.
 
 include!("common/lifecycle.rs");
 
-use ae_ecs::flecs_backend as fb;
-use ae_ecs::{Access, ComponentId, EntityId, Term};
 use ae_sim::command::{Applier, ApplyStats, Command, CommandBuffer, CommandKey, merge};
 use ae_sim::imports::{self, WorkerCtx};
 use ae_sim::work::{WorkRange, ranges};
+use ae_store::backend::{self, Query};
+use ae_store::pages::PagePool;
+use ae_store::{Access, ComponentId, EntityId, Term};
 use ae_wasm::{DEFAULT_STACK_BYTES, GuestMemory, InstanceSet, InstanceSetBuilder, Metering, SimModule, claim_pages};
 use anyhow::{Context, Result, anyhow, ensure};
 use std::path::PathBuf;
 use std::process::Command as Process;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use wasmtime::TypedFunc;
@@ -34,11 +36,11 @@ const ARENA_PAGES: u64 = 4096; // 256 MiB
 const MAX_WORKERS: usize = 8;
 
 /// World digest after the run, identical in dev and release builds. It pins
-/// the whole pipeline (kernel, merge order, apply rules, flecs id
+/// the whole pipeline (kernel, merge order, apply rules, ae_ecs id
 /// allocation) across builds and platforms. A deliberate change to any of
 /// those means regenerating it: run with `--nocapture` and copy the native
 /// digest.
-const EXPECTED_DIGEST: u64 = 0x1c4e_ef97_2d45_6341;
+const EXPECTED_DIGEST: u64 = 0x4d33_dfd2_71a6_1ae0;
 
 type LifecycleFn = TypedFunc<(u32, u32, u32, u32, u32, u64, u64, u64), ()>;
 
@@ -70,14 +72,17 @@ fn bytes<T: Copy>(value: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts((value as *const T).cast(), size_of::<T>()) }
 }
 
+/// The page pool over the pages claimed in the test's guest memory.
+static COLUMNS: OnceLock<std::sync::Arc<PagePool>> = OnceLock::new();
+
 struct World {
-    world: fb::World,
+    world: backend::World,
     position: ComponentId,
     velocity: ComponentId,
     stunned: ComponentId,
-    query: fb::Query,
+    query: Query,
     terms: [Term; 2],
-    stunned_query: fb::Query,
+    stunned_query: Query,
     stunned_terms: [Term; 1],
     applier: Applier,
     stats: ApplyStats,
@@ -85,11 +90,13 @@ struct World {
 
 impl World {
     fn new() -> Result<Self> {
-        unsafe {
-            let world = fb::init()?;
-            let position = fb::register_component(world, "Position", 8, 4)?;
-            let velocity = fb::register_component(world, "Velocity", 8, 4)?;
-            let stunned = fb::register_component(world, "Stunned", 4, 4)?;
+        {
+            let columns = COLUMNS.get().context("no page pool")?;
+            let mut world = backend::World::new(Box::new(columns.clone()));
+            let id = ae_abi::name_id;
+            let position = world.register_component("Position", id("Position"), 8, 4)?;
+            let velocity = world.register_component("Velocity", id("Velocity"), 8, 4)?;
+            let stunned = world.register_component("Stunned", id("Stunned"), 4, 4)?;
             let terms = [
                 Term {
                     component: position,
@@ -100,18 +107,18 @@ impl World {
                     access: Access::Read,
                 },
             ];
-            let query = fb::create_query(world, &terms)?;
+            let query = world.create_query(&terms)?;
             let stunned_terms = [Term {
                 component: stunned,
                 access: Access::Read,
             }];
-            let stunned_query = fb::create_query(world, &stunned_terms)?;
-            let table = fb::find_table(world, &[position, velocity])?;
+            let stunned_query = world.create_query(&stunned_terms)?;
             for i in 0..ENTITIES as u32 {
-                let e = fb::spawn_in_table(world, table);
                 let angle = (i % 360) as f32;
-                fb::set_component(world, e, position, bytes(&[(i % 1000) as f32, (i / 1000) as f32]))?;
-                fb::set_component(world, e, velocity, bytes(&[angle * 0.01 - 1.8, 1.8 - angle * 0.01]))?;
+                world.spawn(&[
+                    (position, bytes(&[(i % 1000) as f32, (i / 1000) as f32])),
+                    (velocity, bytes(&[angle * 0.01 - 1.8, 1.8 - angle * 0.01])),
+                ])?;
             }
             Ok(Self {
                 world,
@@ -122,18 +129,19 @@ impl World {
                 terms,
                 stunned_query,
                 stunned_terms,
-                applier: Applier::default(),
+                applier: Applier,
                 stats: ApplyStats::default(),
             })
         }
     }
 
     fn ranges(&self, memory: GuestMemory) -> Result<Vec<WorkRange>> {
-        unsafe { ranges(self.world, self.query, &self.terms, RANGE_ROWS, memory) }
+        let columns = COLUMNS.get().context("no page pool")?;
+        ranges(&self.world, self.query, &self.terms, RANGE_ROWS, memory, columns)
     }
 
     fn apply(&mut self, commands: &[(CommandKey, Command)]) -> Result<()> {
-        let s = unsafe { self.applier.apply(self.world, commands)? };
+        let s = self.applier.apply(&mut self.world, commands)?;
         let t = &mut self.stats;
         t.spawned += s.spawned;
         t.despawned += s.despawned;
@@ -150,7 +158,7 @@ impl World {
         let fold = |sum: &mut u64, a: u64, b: u64| *sum = sum.wrapping_add(mix(a ^ mix(b)));
         let (mut sum, mut rows, mut stunned) = (0u64, 0usize, 0usize);
         unsafe {
-            fb::for_each_chunk(self.world, self.query, &self.terms, |chunk| {
+            self.world.for_each_chunk(self.query, &self.terms, |chunk| {
                 let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
                 let pos = std::slice::from_raw_parts(chunk.fields[0].cast::<[f32; 2]>(), chunk.count);
                 for (id, p) in ids.iter().zip(pos) {
@@ -159,27 +167,18 @@ impl World {
                 rows += chunk.count;
                 Ok(())
             })?;
-            fb::for_each_chunk(self.world, self.stunned_query, &self.stunned_terms, |chunk| {
-                let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
-                let values = std::slice::from_raw_parts(chunk.fields[0].cast::<u32>(), chunk.count);
-                for (id, v) in ids.iter().zip(values) {
-                    fold(&mut sum, !*id, *v as u64);
-                }
-                stunned += chunk.count;
-                Ok(())
-            })?;
+            self.world
+                .for_each_chunk(self.stunned_query, &self.stunned_terms, |chunk| {
+                    let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
+                    let values = std::slice::from_raw_parts(chunk.fields[0].cast::<u32>(), chunk.count);
+                    for (id, v) in ids.iter().zip(values) {
+                        fold(&mut sum, !*id, *v as u64);
+                    }
+                    stunned += chunk.count;
+                    Ok(())
+                })?;
         }
         Ok((sum, rows, stunned))
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        unsafe {
-            fb::fini_query(self.query);
-            fb::fini_query(self.stunned_query);
-            fb::fini(self.world);
-        }
     }
 }
 
@@ -294,7 +293,7 @@ fn run_guests(
                         loop {
                             let index = next.fetch_add(1, Ordering::Relaxed);
                             let Some(range) = work.get(index) else { return Ok(()) };
-                            // flecs keeps entity ids on the host heap; the guest gets a copy.
+                            // Entity columns stay on the host heap; the guest gets a copy.
                             unsafe {
                                 std::ptr::copy_nonoverlapping(
                                     range.entities,
@@ -354,12 +353,20 @@ fn structural_commands_are_independent_of_worker_count() -> Result<()> {
         count: workers,
         stack_bytes: DEFAULT_STACK_BYTES,
         link: &imports::link,
+        alloc: None,
         data: &|_| WorkerCtx::new(ctx_memory.clone()),
     }
     .build(memory, |memory, _owner| {
         let offset = claim_pages(memory, ARENA_PAGES)?;
-        let base = GuestMemory::of(memory).ptr(offset);
-        unsafe { ae_ecs::arena::install(base, (ARENA_PAGES * ae_wasm::PAGE_BYTES) as usize).map_err(|e| anyhow!(e))? };
+        let base = std::ptr::NonNull::new(GuestMemory::of(memory).ptr(offset)).context("null memory")?;
+        let bytes = (ARENA_PAGES * ae_wasm::PAGE_BYTES) as usize;
+        // SAFETY: the claimed pages are the pool's alone, and the memory
+        // (its owner) never moves.
+        let pool = unsafe { PagePool::new(base, bytes, 4096, bytes, None, Box::new(memory.clone())) };
+        ensure!(
+            COLUMNS.set(std::sync::Arc::new(pool)).is_ok(),
+            "one page pool per process"
+        );
         Ok(())
     })?;
     let mut scratch = Vec::new();

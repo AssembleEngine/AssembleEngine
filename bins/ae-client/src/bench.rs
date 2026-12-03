@@ -58,17 +58,12 @@
 //! evaluates their clips and builds every palette each frame. They also
 //! report `model_setup`, the CPU (and upload) time of building the
 //! renderer's model set (`ModelSet::new`: geometry, textures, clip tables,
-//! cull spheres), median of 5, and `cpu_anim_pack`, the client's time to
-//! read the channels and pack every unit for a stream (median over the
-//! last 10 ticks), with info `anim_cells` (the animation table, 16-byte
-//! cells) and `anim_writes` (cells written a tick). `live-fox` keeps the
-//! sim ticking (every second frame, in the `--warmup` frames and the
-//! measured ones) and reports `cpu_anim_pack` and `anim_writes` over the
-//! measured ticks (with two parts of the pack: `cpu_anim_pack_read`,
-//! reading the `Anim` column into records, and `cpu_anim_pack_poser`, the
-//! poser's comparing and copying; the rest is the stream's rows), `cpu_anim_publish` (the feed taking a tick's writes, on
-//! the sim thread), `cpu_anim_upload` (the render thread taking and
-//! staging them) and `anim_cells_uploaded`.
+//! cull spheres), median of 5. The module packs the units' channels into
+//! animation records from the render world each new tick, inside
+//! `cpu_frame`. `live-fox` keeps the sim ticking (every second frame, in
+//! the `--warmup` frames and the measured ones), each tick streamed into
+//! the module's render world on the bench's thread. Info `units`: the rows
+//! streamed.
 
 use super::models::{self, ClassModel};
 use super::{MapKind, Options, sim_options, terrain_source, units_setup};
@@ -82,7 +77,6 @@ use ae_render::executor::ExecutorConfig;
 use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
 use ae_render::terrain::view::TerrainSource;
 use ae_render::thread::{Headless, RenderApp, TargetInfo};
-use ae_render::units::{AnimWrites, InstanceStream, UnitFeed};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -632,14 +626,14 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
 /// The terrain of a map and its nav terrain, built once per map.
 type Sources = BTreeMap<(u8, i32), (Arc<TerrainSource>, Option<Arc<Terrain>>)>;
 
-/// A scene's unit stream and its poser, built once per map and unit set.
-type Streams = BTreeMap<(u8, i32, u32, bool), (Arc<InstanceStream>, Option<Posing>)>;
+/// A scene's sim at its tick, built once per map and unit set.
+type Sims = BTreeMap<(u8, i32, u32, bool), super::sim::Sim>;
 
-/// Map sources and unit streams, built once per map.
+/// Map sources and sims, built once per map.
 #[derive(Default)]
 struct Cache {
     sources: Sources,
-    streams: Streams,
+    sims: Sims,
     /// The content's fox for the skirmish looks, and the same with a light.
     fox: Option<Vec<ClassModel>>,
     fox_light: Option<Vec<ClassModel>>,
@@ -655,75 +649,22 @@ impl Cache {
         Ok(self.sources[&key].0.clone())
     }
 
-    /// The units at tick `o.ticks`, and with models how posing them went
-    /// (the last 10 ticks are streamed, so records span real motion); the
-    /// stream carries the whole animation table.
-    fn stream(&mut self, o: &Options) -> Result<Option<(Arc<InstanceStream>, Option<Posing>)>> {
+    /// The sim at tick `o.ticks` (it only streams from here, which
+    /// changes nothing of it).
+    fn sim(&mut self, o: &Options) -> Result<Option<&mut super::sim::Sim>> {
         let Some(s) = sim_options(o) else { return Ok(None) };
         let key = (o.map as u8, o.map_cells, o.units, !o.models.is_empty());
-        if let Some(stream) = self.streams.get(&key) {
-            return Ok(Some(stream.clone()));
-        }
-        let started = Instant::now();
-        let mut sim = super::sim::Sim::new(&s, None)?;
-        let posed = !o.models.is_empty();
-        let (mut pose_ms, mut writes, mut table) = (Vec::new(), Vec::new(), Vec::new());
-        let mut stream = None;
-        for t in 0..o.ticks {
-            sim.tick()?;
-            if (posed && t + 10 >= o.ticks) || t + 1 == o.ticks {
-                let mut s = sim.stream(0.0)?;
-                s.anim.apply(&mut table);
-                pose_ms.push(sim.pose_ms());
-                writes.push(s.anim.len() as f64);
-                // Their memory for the next stream, as publishing does.
-                sim.recycle(std::mem::take(&mut s.anim));
-                stream = Some(s);
+        if let std::collections::btree_map::Entry::Vacant(e) = self.sims.entry(key) {
+            let started = Instant::now();
+            let mut sim = super::sim::Sim::new(&s, None)?;
+            for _ in 0..o.ticks {
+                sim.tick()?;
             }
+            eprintln!("sim: tick {} in {:.1} s", o.ticks, started.elapsed().as_secs_f32());
+            e.insert(sim);
         }
-        let mut stream = stream.context("no ticks")?;
-        let posing = posed.then(|| Posing {
-            pack: ns(&mut pose_ms[1..].to_vec()),
-            writes: median(&mut writes[1..].to_vec()),
-            cells: table.len() as u64,
-        });
-        stream.anim = AnimWrites::whole(&table);
-        eprintln!(
-            "sim: {} units at tick {} in {:.1} s{}",
-            stream.len(),
-            stream.tick,
-            started.elapsed().as_secs_f32(),
-            if posed {
-                format!(
-                    ", {} animation cells, {} written in the last tick, packed in {:.2} ms",
-                    table.len(),
-                    writes.last().copied().unwrap_or(0.0),
-                    sim.pose_ms()
-                )
-            } else {
-                String::new()
-            }
-        );
-        let stream = Arc::new(stream);
-        self.streams.insert(key, (stream.clone(), posing));
-        Ok(Some((stream, posing)))
+        Ok(self.sims.get_mut(&key))
     }
-}
-
-/// How packing went: the client's time per stream (reading the channels,
-/// packing them, finding the cells that changed), cells written per tick
-/// (medians; the first stream, which writes every cell, left out), and
-/// cells in the table.
-#[derive(Clone, Copy)]
-struct Posing {
-    pack: Sample,
-    writes: u64,
-    cells: u64,
-}
-
-fn median(v: &mut [f64]) -> u64 {
-    v.sort_by(f64::total_cmp);
-    v.get(v.len() / 2).map_or(0, |&m| m as u64)
 }
 
 fn select_scenes(target: &str) -> Result<Vec<&'static Scene>> {
@@ -839,57 +780,22 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         "particles.per_frame={per_frame}\nparticles.per_frame_spread={}\nparticles.spread={scar_spread}\n",
         scene.spread
     );
-    let mut posing = None;
+    // The units: the render world the sim streams into once the module
+    // has it (a live scene's sim ticks on).
+    let mut link = None;
     let mut live = None;
-    match sim_options(&o) {
-        Some(s) if scene.live => {
+    if let Some(mut s) = sim_options(&o) {
+        let l = s.render_link()?;
+        inputs = inputs.with_units(units_setup(&s, l.clone())?);
+        if scene.live {
             let mut sim = super::sim::Sim::new(&s, None)?;
-            let feed = Arc::new(UnitFeed::default());
-            for t in 0..o.ticks {
+            for _ in 0..o.ticks {
                 sim.tick()?;
-                if t + 10 >= o.ticks {
-                    let stream = sim.stream(0.0)?;
-                    sim.recycle(feed.publish_reusing(stream));
-                }
             }
-            inputs = inputs.with_units(units_setup(&s, feed.clone())?);
-            live = Some((sim, feed));
+            live = Some(sim);
         }
-        Some(s) => {
-            if let Some((stream, pose)) = cache.stream(&o)? {
-                posing = pose;
-                let feed = Arc::new(UnitFeed::default());
-                feed.publish(stream);
-                inputs = inputs.with_units(units_setup(&s, feed)?);
-            }
-        }
-        None => {}
+        link = Some(l);
     }
-    let (mut live_pose, mut live_writes, mut live_publish) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut live_read, mut live_poser) = (Vec::new(), Vec::new());
-    let mut tick_live = |frame: usize, measured: bool| -> Result<()> {
-        let Some((sim, feed)) = live.as_mut().filter(|_| frame.is_multiple_of(LIVE_FRAMES)) else {
-            return Ok(());
-        };
-        sim.tick()?;
-        if feed.wants_whole() {
-            sim.write_whole_anim();
-        }
-        let stream = sim.stream(0.0)?;
-        let writes = stream.anim.len();
-        let started = Instant::now();
-        let spare = feed.publish_reusing(stream);
-        if measured {
-            live_publish.push(started.elapsed().as_secs_f64() * 1e3);
-            live_pose.push(sim.pose_ms());
-            let (read, poser) = sim.pose_parts_ms();
-            live_read.push(read);
-            live_poser.push(poser);
-            live_writes.push(writes as f64);
-        }
-        sim.recycle(spare);
-        Ok(())
-    };
     let view = inputs.view.clone();
     let spec = OutputSpec {
         encoding: b.output,
@@ -920,6 +826,24 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         ..ExecutorConfig::default()
     };
     let mut headless = Headless::new(gpu, &mut app, target, config)?;
+    let mut units = 0;
+    if let Some(link) = &link {
+        let sim = match live.as_mut() {
+            Some(sim) => Some(sim),
+            None => cache.sim(&o)?,
+        };
+        if let Some(sim) = sim {
+            sim.stream(link, std::time::Duration::ZERO)?;
+            units = sim.streamed.rows;
+        }
+    }
+    let mut tick_live = |frame: usize| -> Result<()> {
+        let (Some(sim), Some(link)) = (live.as_mut().filter(|_| frame.is_multiple_of(LIVE_FRAMES)), &link) else {
+            return Ok(());
+        };
+        sim.tick()?;
+        sim.stream(link, std::time::Duration::ZERO)
+    };
     let yaw0 = scene.camera[3];
     let set_frame = |i: usize, total: usize| {
         if let Path::Orbit = scene.path {
@@ -932,7 +856,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         headless.frames(&mut app, 1)?;
     }
     for warm_frame in 0..b.warmup {
-        tick_live(warm_frame, false)?;
+        tick_live(warm_frame)?;
         headless.frames(&mut app, 1)?;
     }
     headless.take_gpu_frames();
@@ -940,7 +864,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     let mut gpu_frames = Vec::with_capacity(b.frames);
     for i in 0..b.frames {
         set_frame(i, b.frames);
-        tick_live(i, true)?;
+        tick_live(i)?;
         let started = Instant::now();
         headless.frames(&mut app, 1)?;
         let elapsed = started.elapsed().as_secs_f64() * 1e3;
@@ -973,18 +897,8 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     if let Some(s) = sim_options(&o).filter(|_| scene.fox) {
         report.time_with_tolerance("model_setup", model_setup(gpu, &s)?, CPU_TOLERANCE);
     }
-    if let Some(p) = posing {
-        report.time_with_tolerance("cpu_anim_pack", p.pack, CPU_TOLERANCE);
-        report.info("anim_cells", p.cells, "");
-        report.info("anim_writes", p.writes, "");
-    }
-    if scene.live {
-        anyhow::ensure!(!live_pose.is_empty(), "no live ticks measured");
-        report.time_with_tolerance("cpu_anim_pack", ns(&mut live_pose), CPU_TOLERANCE);
-        report.time_with_tolerance("cpu_anim_pack_read", ns(&mut live_read), CPU_TOLERANCE);
-        report.time_with_tolerance("cpu_anim_pack_poser", ns(&mut live_poser), CPU_TOLERANCE);
-        report.time_with_tolerance("cpu_anim_publish", ns(&mut live_publish), CPU_TOLERANCE);
-        report.info("anim_writes", median(&mut live_writes), "");
+    if units > 0 {
+        report.info("units", units as u64, "");
     }
     let counted: Vec<bool> = names.iter().map(|n| !READBACK_PASSES.contains(&n.as_str())).collect();
     let passes: Vec<(&String, Sample)> = names

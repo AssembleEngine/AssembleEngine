@@ -1,8 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "bins/*", "sdk/*", "spikes/parallel_guest"]
-# The flecs build crate keeps its own manifest (see vendor/README.md).
-exclude = ["vendor", "archive", "games/sandbox", "games/alloc", "games/coro", "spikes/parallel_guest/guest", "spikes/parallel_guest/guest2", "crates/ae_sim/tests/guest"]
+exclude = ["vendor", "archive", "ae_ecs", "games/sandbox", "games/alloc", "games/coro", "spikes/parallel_guest/guest", "spikes/parallel_guest/guest2", "crates/ae_sim/tests/guest"]
 
 [workspace.package]
 version = "0.0.1"
@@ -16,7 +15,6 @@ ae_ui = { path = "crates/ae_ui" }
 ae-ui-sdk = { path = "sdk/ae-ui-sdk" }
 ae_spatial = { path = "crates/ae_spatial" }
 ae_sensors = { path = "crates/ae_sensors" }
-ae_view = { path = "crates/ae_view" }
 ae_replay = { path = "crates/ae_replay" }
 ae_net = { path = "crates/ae_net" }
 ae_vfs = { path = "crates/ae_vfs" }
@@ -27,7 +25,9 @@ ae_bot = { path = "crates/ae_bot" }
 ae_map = { path = "crates/ae_map" }
 ae_render_abi = { path = "crates/ae_render_abi" }
 ae_nav = { path = "crates/ae_nav" }
-ae_ecs = { path = "crates/ae_ecs" }
+ae_store = { path = "crates/ae_store" }
+# Our archetype ECS: a separate git repository checked out at `ae_ecs/` (see docs/AE_ECS.md).
+ae_ecs = { path = "ae_ecs" }
 ae_wasm = { path = "crates/ae_wasm" }
 ae_sim = { path = "crates/ae_sim" }
 ae_services = { path = "crates/ae_services" }
@@ -35,6 +35,7 @@ ae_profile = { path = "crates/ae_profile" }
 ae_bench = { path = "crates/ae_bench" }
 ae_abi = { path = "crates/ae_abi" }
 ae-sdk = { path = "sdk/ae-sdk" }
+ae-heap = { path = "sdk/ae-heap" }
 ae-sdk-macros = { path = "sdk/ae-sdk-macros" }
 
 anyhow = "1"
@@ -46,10 +47,6 @@ wasmtime = "45.0.2"
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 criterion = { version = "0.7", default-features = false }
 embed-resource = "3"
-# force_build_release: flecs is compiled with NDEBUG in every cargo profile.
-# A debug flecs creates extra internal entities, which shifts entity ids and
-# therefore sim digests between dev and release builds.
-flecs_ecs_sys = { path = "vendor/flecs_ecs_sys", default-features = false, features = ["flecs_meta_c", "flecs_alerts", "use_os_alloc", "force_build_release"] }
 
 [profile.release]
 opt-level = 3

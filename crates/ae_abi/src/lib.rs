@@ -17,7 +17,7 @@
 //!
 //! | Kind | Body after the header |
 //! |---|---|
-//! | [`KIND_COMPONENT`] | `u64 id, u32 size, u32 align, u32 flags, u32 field_count, u32 name_len, u32 0`, name (pad 4), then per field: `u64 id, u32 offset, u32 size, u32 kind, u32 flags, u32 name_len, u32 0`, name (pad 4) |
+//! | [`KIND_COMPONENT`] | `u64 id, u32 size, u32 align, u32 flags, u32 field_count, u32 name_len, u32 0`, name (pad 4), then per field: `u32 offset, u32 size, u32 kind, u32 flags, u32 name_len, u32 0`, name (pad 4) |
 //! | [`KIND_SYSTEM`] | `u32 version, u32 mode, u32 cadence, u32 cadence_n, u32 cadence_phase, u32 terms, u32 emits, u32 reads, u32 gets, u32 after, u32 name_len, u32 0`, name (pad 4), terms `{u64 id, u32 access, u32 0}`, emitted stream ids `u64`, read stream ids `u64`, get component ids `u64`, `after` names as strings |
 //! | [`KIND_ORDER`] | `u32 count, u32 0`, system names as strings |
 //! | [`KIND_DATA`] | `u32 name_len, u32 0`, name (pad 4), payload (the rest of the record): named data for the engine's services, e.g. `nav.classes` |
@@ -47,6 +47,20 @@ pub const COMPONENT_EVENT: u32 = 1 << 0;
 /// Component flag (events only): players may send events of this stream as
 /// commands (`ae_sim::input`); other streams only systems emit.
 pub const COMPONENT_COMMAND: u32 = 1 << 1;
+/// Component flag (components only): the engine keeps a shadow of it, its
+/// value at the end of the previous tick, for the renderer to interpolate
+/// from. The shadow is derived (each tick starts by copying the component
+/// into it), so digests and saves leave it out.
+pub const COMPONENT_INTERPOLATED: u32 = 1 << 2;
+
+/// Component flags bits 8..12: the component's view class, what an observer
+/// may see of it, the same for all its fields. 0 is `VIEW_NEVER`. The
+/// engine only records it and hands it to stream systems with their
+/// archetype's columns ([`stream`]); what it means is the game's (`ae-sdk`'s
+/// `view` module). A type whose fields need different classes is split
+/// into one component per class.
+pub const COMPONENT_VIEW_SHIFT: u32 = 8;
+pub const COMPONENT_VIEW_MASK: u32 = 0xF << COMPONENT_VIEW_SHIFT;
 
 /// Field flags.
 pub const FIELD_HASHED: u32 = 1 << 0;
@@ -54,11 +68,7 @@ pub const FIELD_SYNCED: u32 = 1 << 1;
 pub const FIELD_SAVED: u32 = 1 << 2;
 pub const FIELD_DEFAULT: u32 = FIELD_HASHED | FIELD_SYNCED | FIELD_SAVED;
 
-/// Field flags bits 8..12: the field's view class, what an observer may see
-/// of it through the copy layer (`ae_view`). 0 is `VIEW_NEVER`, so a field
-/// nobody classified never reaches a view.
-pub const FIELD_VIEW_SHIFT: u32 = 8;
-pub const FIELD_VIEW_MASK: u32 = 0xF << FIELD_VIEW_SHIFT;
+/// View classes ([`COMPONENT_VIEW_MASK`]).
 pub const VIEW_NEVER: u32 = 0;
 pub const VIEW_ALWAYS: u32 = 1;
 pub const VIEW_OWNER_ONLY: u32 = 2;
@@ -66,7 +76,7 @@ pub const VIEW_LOS: u32 = 3;
 pub const VIEW_RADAR_DEGRADED: u32 = 4;
 pub const VIEW_GHOST: u32 = 5;
 
-/// A view class by its attribute name (`#[field(view = "...")]`).
+/// A view class by its attribute name (`#[component(view = "...")]`).
 pub fn view_class(name: &str) -> Option<u32> {
     Some(match name {
         "never" => VIEW_NEVER,
@@ -97,12 +107,16 @@ pub const FIELD_ARRAY: u32 = 1 << 8;
 
 pub const ACCESS_READ: u32 = 0;
 pub const ACCESS_WRITE: u32 = 1;
-/// A query term the rows must not have (a flecs NOT term): no column, and
+/// A query term the rows must not have (a NOT term): no column, and
 /// neither a read nor a write for the scheduler.
 pub const ACCESS_WITHOUT: u32 = 2;
 
 pub const MODE_PARALLEL: u32 = 0;
 pub const MODE_SERIAL: u32 = 1;
+/// A stream system: not in the tick's schedule; the host runs it on
+/// request to copy rows into a render world (read terms only, no commands
+/// or events).
+pub const MODE_STREAM: u32 = 2;
 
 pub const CADENCE_EVERY_TICK: u32 = 0;
 pub const CADENCE_EVERY: u32 = 1;
@@ -260,7 +274,9 @@ pub struct RunDesc {
     pub event_count: u32,
     /// Bit `i` set: term `i` is written.
     pub write_mask: u32,
-    pub reserved: u32,
+    /// Stream systems only: guest offset of the range's archetype table
+    /// ([`stream::TableHeader`], then its [`stream::Column`]s); 0 otherwise.
+    pub stream_table: u32,
     /// Guest offset of each term's column at the range's first row.
     pub columns: [u32; MAX_TERMS],
     /// Stable component id of each term, for SDK type checks.
@@ -286,7 +302,7 @@ impl RunDesc {
             term_count: 0,
             event_count: 0,
             write_mask: 0,
-            reserved: 0,
+            stream_table: 0,
             columns: [0; MAX_TERMS],
             term_ids: [0; MAX_TERMS],
             events: [EventSpan {
@@ -296,6 +312,86 @@ impl RunDesc {
             }; MAX_EVENT_READS],
         }
     }
+}
+
+/// A stream system's copies into the render world. The host tells it what
+/// its range's archetype holds ([`RunDesc::stream_table`]); the system
+/// sends one batch (`ae_stream_submit(record, len)`): reservations of rows
+/// in the render world, each for a set of components, and copies from its
+/// own memory into those rows. The host only reserves, checks bounds,
+/// copies and commits: which rows and components go where is the game's.
+pub mod stream {
+    /// Most columns an archetype table lists.
+    pub const MAX_COLUMNS: usize = 64;
+    /// A table's bytes at most.
+    pub const TABLE_BYTES: usize = 8 + 24 * MAX_COLUMNS;
+    /// [`Copy::column`] for the entity ids (8 bytes a row).
+    pub const ENTITIES: u32 = u32::MAX;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct TableHeader {
+        /// Columns that follow.
+        pub count: u32,
+        /// The archetype's index (stable for the world's life).
+        pub archetype: u32,
+    }
+
+    /// One column of the range's archetype, shadows included.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Column {
+        /// Component id (a shadow's is `name_id("<Name>.prev")`).
+        pub id: u64,
+        /// Guest offset of the column at the range's first row.
+        pub offset: u32,
+        /// Bytes a row.
+        pub size: u32,
+        /// The view class the module declared (a shadow: its component's).
+        pub view: u32,
+        pub reserved: u32,
+    }
+
+    /// The batch's header; then `reservations` [`Reservation`]s, `ids`
+    /// component ids (`u64`) and `copies` [`Copy`]s.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct SubmitHeader {
+        pub reservations: u32,
+        pub ids: u32,
+        pub copies: u32,
+        pub reserved: u32,
+    }
+
+    /// `rows` rows in the render archetype of exactly the components
+    /// `ids[first_id..first_id + id_count]`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Reservation {
+        pub first_id: u32,
+        pub id_count: u32,
+        pub rows: u32,
+        pub reserved: u32,
+    }
+
+    /// `rows` values from guest offset `src` (contiguous) into reservation
+    /// `reservation`'s column `column` (an index into its ids, or
+    /// [`ENTITIES`]) from row `dst_row`. Every row of every column of a
+    /// reservation must be written; the ids must be unique and non-zero.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Copy {
+        pub reservation: u32,
+        pub column: u32,
+        pub dst_row: u32,
+        pub rows: u32,
+        pub src: u32,
+        pub reserved: u32,
+    }
+
+    const _: () = assert!(core::mem::size_of::<Column>() == 24);
+    const _: () = assert!(core::mem::size_of::<Copy>() == 24);
+    const _: () = assert!(core::mem::size_of::<Reservation>() == 16);
 }
 
 /// Host imports (module `env`) a sim module may call. Component and stream
@@ -324,72 +420,79 @@ pub mod imports {
 }
 
 /// Stable ids of the components engine services read and write (defined in
-/// `ae_sdk::nav`; host services check the module's layout against them).
+/// `ae_sdk`; host services check the module's layout against them). Each is
+/// [`name_id`](super::name_id) of its type name, as for any component: a game
+/// cannot declare a type of the same name (the schema rejects two components
+/// with one id).
 pub mod engine {
-    /// `Body { x, y, vx, vy, radius: f32 }`: a moving body.
-    pub const BODY: u64 = 0xAE00_0000_0000_0001;
-    /// `NavAgent { max_speed: f32, profile: u32, mode: u32 }`.
-    pub const NAV_AGENT: u64 = 0xAE00_0000_0000_0002;
+    /// `Body { vx, vy, radius: f32 }`: a moving body's velocity and size.
+    pub const BODY: u64 = super::name_id("Body");
+    /// `NavAgent { max_speed: f32, profile: u32 }`.
+    pub const NAV_AGENT: u64 = super::name_id("NavAgent");
+    /// `Position { x, y: f32 }`: where a body is.
+    pub const POSITION: u64 = super::name_id("Position");
+    /// `NavMode { mode: u32 }`: a nav agent's mode after the last nav tick.
+    pub const NAV_MODE: u64 = super::name_id("NavMode");
     /// `Goal { x, y: f32, group: u64 }`: a destination the map gave the unit.
-    pub const GOAL: u64 = 0xAE00_0000_0000_0003;
+    pub const GOAL: u64 = super::name_id("Goal");
     /// Event `MoveOrder { entity, x, y, group, kind, reserved }`.
-    pub const MOVE_ORDER: u64 = 0xAE00_0000_0000_0004;
+    pub const MOVE_ORDER: u64 = super::name_id("MoveOrder");
     /// Event `TerrainEdit { x0, y0, x1, y1, set, blocked, height, cost }`: a
     /// game's edit of a cell rectangle.
-    pub const TERRAIN_EDIT: u64 = 0xAE00_0000_0000_0005;
+    pub const TERRAIN_EDIT: u64 = super::name_id("TerrainEdit");
     /// Event `TerrainChanged { version, x0, y0, x1, y1, flags }`: a terrain
     /// version became authoritative.
-    pub const TERRAIN_CHANGED: u64 = 0xAE00_0000_0000_0006;
+    pub const TERRAIN_CHANGED: u64 = super::name_id("TerrainChanged");
     /// Event `OrderPoint { group, index, x, y, reserved }`: a guide point of
     /// a route or formation order.
-    pub const ORDER_POINT: u64 = 0xAE00_0000_0000_0007;
+    pub const ORDER_POINT: u64 = super::name_id("OrderPoint");
     /// Event `CostOverlay { id, x0, y0, x1, y1, cost, op }`: add or remove a
     /// removable traversal cost overlay.
-    pub const COST_OVERLAY: u64 = 0xAE00_0000_0000_0008;
+    pub const COST_OVERLAY: u64 = super::name_id("CostOverlay");
     /// `Team { ally: u32 }`: the allyteam that owns the entity.
-    pub const TEAM: u64 = 0xAE00_0000_0000_0009;
+    pub const TEAM: u64 = super::name_id("Team");
     /// `Sensor { los, radar: f32 }`: line-of-sight and radar radii.
-    pub const SENSOR: u64 = 0xAE00_0000_0000_000A;
+    pub const SENSOR: u64 = super::name_id("Sensor");
     /// Event `SpawnRequest { def: u64, ally: u32, reserved: u32, x, y: f32 }`:
     /// spawn a catalogue def for an allyteam at a position.
-    pub const SPAWN_REQUEST: u64 = 0xAE00_0000_0000_000B;
+    pub const SPAWN_REQUEST: u64 = super::name_id("SpawnRequest");
     /// `Def { id: u64 }`: the catalogue def an entity was spawned from.
-    pub const DEF: u64 = 0xAE00_0000_0000_000C;
+    pub const DEF: u64 = super::name_id("Def");
     /// Event `MapStart { index, count: u32, x, y, extent: f32, reserved }`:
     /// a start point of the loaded map (the nav plugin's `map_starts`).
-    pub const MAP_START: u64 = 0xAE00_0000_0000_000D;
+    pub const MAP_START: u64 = super::name_id("MapStart");
     /// `Anim { model: u64, ... }`: a unit's animation channels (M14; the
     /// layout is `ae_sdk::anim::Anim`'s).
-    pub const ANIM: u64 = 0xAE00_0000_0000_000E;
+    pub const ANIM: u64 = super::name_id("Anim");
     /// `Bounds { min, max: [f32; 3] }`: the box of a unit's posed mesh in
     /// its model's space, as `ae_sdk::anim::Anim::update_bounds` last
     /// measured it.
-    pub const BOUNDS: u64 = 0xAE00_0000_0000_000F;
+    pub const BOUNDS: u64 = super::name_id("Bounds");
     /// `Script { state, polls: u32, due: u64, ... }`: a unit's coroutine
     /// (M14; the layout is `ae_sdk::script::Script`'s).
-    pub const SCRIPT: u64 = 0xAE00_0000_0000_0010;
+    pub const SCRIPT: u64 = super::name_id("Script");
     /// `Callins { pending: u32, reserved: u32 }`: callins posted to a unit's
     /// script, not yet seen (M14; `ae_sdk::script::Callins`).
-    pub const CALLINS: u64 = 0xAE00_0000_0000_0011;
+    pub const CALLINS: u64 = super::name_id("Callins");
     /// `Orientation { rot: [f32; 4] }`: a unit's orientation, a unit
     /// quaternion (x, y, z, w) from its frame (forward +x, up +y, right +z)
     /// to the world's (nav x, up, nav y) (M14; `ae_sdk::aim::Orientation`).
-    pub const ORIENTATION: u64 = 0xAE00_0000_0000_0012;
+    pub const ORIENTATION: u64 = super::name_id("Orientation");
     /// `Weapons { ... }`: a unit's weapons as aiming sees them: aim-from and
     /// fire-from bones, aim requests and answers (M14;
     /// `ae_sdk::aim::Weapons`).
-    pub const WEAPONS: u64 = 0xAE00_0000_0000_0013;
+    pub const WEAPONS: u64 = super::name_id("Weapons");
     /// Event `Effect { entity, tick: u64, pos, dir: [f32; 3], effect: u64,
     /// count: u32, scale: f32, seed: u32, bone: u16, flags: u16 }`: a
     /// particle effect at a bone, in the world (M14; `ae_sdk::fx::Effect`).
-    pub const EFFECT: u64 = 0xAE00_0000_0000_0014;
+    pub const EFFECT: u64 = super::name_id("Effect");
     /// `Dying { killed_at: u64, cause: u32, flags: u32 }`: a unit killed,
     /// excluded by `without(Dying)` from spatial and nav (M14;
     /// `ae_sdk::life::Dying`).
-    pub const DYING: u64 = 0xAE00_0000_0000_0015;
+    pub const DYING: u64 = super::name_id("Dying");
     /// `RotationSnap { sequence: u32 }`: a change skips interpolation into a
     /// unit's current rotation (`ae_sdk::rotation::RotationSnap`).
-    pub const ROTATION_SNAP: u64 = 0xAE00_0000_0000_0016;
+    pub const ROTATION_SNAP: u64 = super::name_id("RotationSnap");
 }
 
 /// The sim's own names (`ae_lookup` scope [`SCOPE`](sim::SCOPE)), the same
@@ -451,7 +554,7 @@ pub mod query {
     pub const ANIM_BOUNDS: &str = "anim:bounds";
     /// `ae_model::anim::Rig::bone_frame` placed in the world. Input: the
     /// unit's `Anim` value, then the bone (`u32`), the unit's ground point
-    /// and radius (x, y, radius: 3 × `f32`, as `Body` has them) and its
+    /// and radius (x, y, radius: 3 × `f32`, from `Position` and `Body`) and its
     /// facing (4 × `f32`); output: the bone's origin in the world (3 ×
     /// `f32`; height above the unit's ground point) and its rotation from
     /// the unit's frame at rest to the world (4 × `f32`).
@@ -460,4 +563,14 @@ pub mod query {
     /// `TerrainEdit` counts). Input: the cell's x and y (2 × `i32`);
     /// output: the height in decimetres (`i32`). A cell off the map traps.
     pub const NAV_GROUND: &str = "nav:ground";
+    /// Sensor coverage as the tick left it (`ae_services::sensors`, a
+    /// stream host system: stream systems only). Input: the allyteam
+    /// (`u32`), then points (x, y: 2 × `f32` each); output: a byte per
+    /// point, [`COVER_LOS`] | [`COVER_RADAR`] | [`COVER_SONAR`] of the
+    /// allyteam's coverage of the point's cell (clamped to the map; 0 for
+    /// an unknown allyteam).
+    pub const SENSORS_COVER: &str = "sensors:cover";
+    pub const COVER_LOS: u8 = 1;
+    pub const COVER_RADAR: u8 = 2;
+    pub const COVER_SONAR: u8 = 4;
 }

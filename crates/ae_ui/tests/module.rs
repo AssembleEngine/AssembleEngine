@@ -1,4 +1,4 @@
-use ae_ui::module::{HasUi, Rows, UiExports, UiHost, UiRows};
+use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
 use ae_ui_sdk::{Command, Event, Type};
 use anyhow::{Result, ensure};
 use std::fmt::Write as _;
@@ -27,30 +27,6 @@ impl HasUi for Host {
     }
     fn ui_mut(&mut self) -> &mut UiHost {
         &mut self.0
-    }
-}
-
-/// One row (id 5, seen) with two columns, the second hidden.
-struct OneRow;
-
-impl UiRows for OneRow {
-    fn tick(&self) -> u64 {
-        37
-    }
-    fn len(&self) -> usize {
-        1
-    }
-    fn row(&self, row: usize) -> Option<u64> {
-        (row == 0).then_some(1 << 32 | 5)
-    }
-    fn columns(&self) -> usize {
-        2
-    }
-    fn field(&self, column: usize) -> Option<u32> {
-        [0, 2].get(column).copied()
-    }
-    fn word(&self, row: usize, column: usize) -> Option<u32> {
-        (row == 0 && column == 0).then_some(123)
     }
 }
 
@@ -84,24 +60,23 @@ fn start(bytes: &[u8]) -> Result<(Store<Host>, Option<UiExports>)> {
 }
 
 #[test]
-fn declares_models_reads_masked_view_data_and_returns_commands() -> Result<()> {
+fn declares_models_projects_points_and_returns_commands() -> Result<()> {
     let imports = r#"
-      (import "ae_ui" "view_tick" (func $tick (result i64)))
-      (import "ae_ui" "view_row" (func $row (param i32) (result i64)))
-      (import "ae_ui" "view_word" (func $word (param i32 i32) (result i64)))
-      (import "ae_ui" "view_screen" (func $screen (param i32) (result i64)))
+      (import "ae_ui" "project" (func $project (param i32 i32 i32) (result i32)))
       (import "ae_ui" "inbox_size" (func $inbox (result i32)))
     "#;
+    // Two points, (1, 2) and (3, 4), projected: the first to (10, 20), the
+    // second (behind the camera) to NaN.
     let update = r#"
-      i32.const 0 call $screen i64.const 4704009811922386944 i64.ne if unreachable end
-      i32.const 1 call $screen i64.const -1 i64.ne if unreachable end
+      i32.const 8192 f32.const 1 f32.store
+      i32.const 8196 f32.const 2 f32.store
+      i32.const 8200 f32.const 3 f32.store
+      i32.const 8204 f32.const 4 f32.store
+      i32.const 8192 i32.const 2 i32.const 8300 call $project i32.const 2 i32.ne if unreachable end
+      i32.const 8300 f32.load f32.const 10 f32.ne if unreachable end
+      i32.const 8304 f32.load f32.const 20 f32.ne if unreachable end
+      i32.const 8308 f32.load i32.const 8308 f32.load f32.eq if unreachable end
       call $inbox i32.eqz if unreachable end
-      call $tick i64.const 37 i64.ne if unreachable end
-      i32.const 0 call $row i64.const 4294967301 i64.ne if unreachable end
-      i32.const 1 call $row i64.const -1 i64.ne if unreachable end
-      i32.const 0 i32.const 0 call $word i64.const 123 i64.ne if unreachable end
-      i32.const 0 i32.const 1 call $word i64.const -1 i64.ne if unreachable end
-      i32.const 0 i32.const -1 call $word i64.const -1 i64.ne if unreachable end
     "#;
     let (mut store, ui) = start(&wasm(imports, update, ae_ui_sdk::VERSION)?)?;
     let ui = ui.expect("a UI");
@@ -109,15 +84,12 @@ fn declares_models_reads_masked_view_data_and_returns_commands() -> Result<()> {
     let hud = &declaration.models[0];
     assert_eq!(hud.fields["clock"], Type::String);
     assert_eq!(hud.events, ["pick"]);
-    let rows: Rows = Arc::new(OneRow);
-    // Row 0 at (12.5, 300) on the screen; a screen entry past the rows is
-    // not read.
-    let screen = Arc::from([Some([12.5, 300.0]), Some([1.0, 1.0])]);
-    let commands = ui.update(&mut store, Some(rows), Some(screen), &[Event::Started])?;
+    let projector: Projector = Arc::new(|x: f32, y: f32| (x < 2.0).then_some([x * 10.0, y * 10.0]));
+    let commands = ui.update(&mut store, Some(projector), &[Event::Started])?;
     assert_eq!(commands[0], Command::open("ui/hud.rml"));
     assert_eq!(commands[1], Command::set("hud", "clock", "00:01"));
-    // No rows and no events: the guest's checks trap.
-    assert!(ui.update(&mut store, None, None, &[]).is_err());
+    // No projector and no events: the guest's checks trap.
+    assert!(ui.update(&mut store, None, &[]).is_err());
     Ok(())
 }
 
@@ -130,16 +102,16 @@ fn rejects_foreign_imports_and_bad_output() -> Result<()> {
     )?;
     assert!(start(&forbidden).is_err());
     let (mut store, ui) = start(&wasm("", "i64.const 8589934591 return", ae_ui_sdk::VERSION)?)?;
-    let range = ui.unwrap().update(&mut store, None, None, &[]).unwrap_err();
+    let range = ui.unwrap().update(&mut store, None, &[]).unwrap_err();
     ensure!(format!("{range:#}").contains("outside memory"), "{range:#}");
     Ok(())
 }
 
 #[test]
 fn a_module_of_another_abi_version_is_refused_and_one_without_a_ui_has_none() -> Result<()> {
-    let error = start(&wasm("", "", 4)?).err().expect("a version 4 module is refused");
+    let error = start(&wasm("", "", 5)?).err().expect("a version 5 module is refused");
     assert!(
-        format!("{error:#}").contains("UI module ABI 4, expected 5"),
+        format!("{error:#}").contains("UI module ABI 5, expected 6"),
         "{error:#}"
     );
     let (_, ui) = start(&wat::parse_str(r#"(module (memory (export "memory") 1))"#)?)?;

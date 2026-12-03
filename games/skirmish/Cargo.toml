@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 [dependencies]
 ae-sdk = { path = "../../sdk/ae-sdk", features = ["nav", "catalog", "anim", "aim", "fx", "life"] }
 libm = "0.2.16"
+ae_skirmish_components = { path = "components" }
 
 [profile.release]
 panic = "abort"

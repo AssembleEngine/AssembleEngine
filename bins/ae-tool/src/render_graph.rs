@@ -16,7 +16,7 @@ use ae_render::scene::ground::Ground;
 use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
 use ae_render::terrain::info::TerrainInfo;
 use ae_render::terrain::view::{TerrainSource, TerrainView};
-use ae_render::units::{UnitClass, UnitFeed, UnitsSetup};
+use ae_render::units::{RenderLink, UnitClass, UnitsSetup};
 use anyhow::{Context, Result, bail};
 use ash::vk;
 use std::sync::{Arc, Mutex};
@@ -121,7 +121,9 @@ pub fn render_graph(args: &[String]) -> Result<()> {
     }
     if units > 0 {
         inputs = inputs.with_units(UnitsSetup {
-            feed: Arc::new(UnitFeed::default()),
+            world: Arc::new(RenderLink::new(Vec::new())),
+            looks: 0,
+            posed: Vec::new(),
             capacity: units,
             classes: vec![
                 UnitClass {

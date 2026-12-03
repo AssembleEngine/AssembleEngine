@@ -9,7 +9,7 @@ use crate::Component;
 /// Spawn catalogue def `def` for allyteam `ally` at `(x, y)`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_000B, event)]
+#[component(event)]
 pub struct SpawnRequest {
     pub def: u64,
     pub ally: u32,
@@ -21,9 +21,7 @@ pub struct SpawnRequest {
 /// The def an entity was spawned from.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_000C)]
 pub struct Def {
-    #[field(view = "los")]
     pub id: u64,
 }
 

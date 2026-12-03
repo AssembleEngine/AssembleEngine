@@ -86,7 +86,7 @@ fn record_replay_and_bisect() {
         file,
         "--bisect",
         "--inject",
-        "60:Body.y:17",
+        "60:Position.y:17",
         "--workers",
         "2",
     ]);
@@ -101,7 +101,7 @@ fn record_replay_and_bisect() {
         .collect();
     let hit = out
         .lines()
-        .find_map(|l| l.strip_prefix("injected: Body.y of entity "))
+        .find_map(|l| l.strip_prefix("injected: Position.y of entity "))
         .and_then(|r| r.split_whitespace().next())
         .expect("the injected entity");
     // Digests compare states after ticks, so the fault (applied between
@@ -110,7 +110,7 @@ fn record_replay_and_bisect() {
     // differs, and only a few entities around it.
     assert!(
         rows.iter()
-            .any(|r| r.starts_with(&format!("  Body.y of entity {hit}:"))),
+            .any(|r| r.starts_with(&format!("  Position.y of entity {hit}:"))),
         "{out}"
     );
     let entities: std::collections::BTreeSet<&str> = rows

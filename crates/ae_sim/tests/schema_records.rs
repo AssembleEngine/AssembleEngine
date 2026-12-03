@@ -17,9 +17,8 @@ pub struct Body {
 
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
-#[component(id = 77)]
+#[component(id = 77, view = "owner")]
 pub struct Tagged {
-    #[field(id = 5)]
     pub value: i16,
 }
 
@@ -156,7 +155,12 @@ fn derive_records_parse_back() {
         ]
     );
     let tagged = a.component(77).unwrap();
-    assert_eq!((tagged.fields[0].id, tagged.fields[0].kind), (5, abi::FIELD_I16));
+    assert_eq!(
+        (tagged.fields[0].name.as_str(), tagged.fields[0].kind),
+        ("value", abi::FIELD_I16)
+    );
+    // The view class is the component's; unclassified is never.
+    assert_eq!((tagged.view, body.view), (abi::VIEW_OWNER_ONLY, abi::VIEW_NEVER));
     assert!(a.component(Hit::ID).unwrap().event);
 
     let s = &a.systems[0];

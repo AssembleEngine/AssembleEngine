@@ -93,13 +93,19 @@ fn parse_id(meta: &syn::meta::ParseNestedMeta) -> syn::Result<u64> {
 ///   `ae_sdk::Event` instead of `ae_sdk::Component`).
 /// * `#[component(event, command)]`: players may also send events of this
 ///   stream as commands (the runtime's tick inputs).
-/// * `#[field(id = N)]`: stable field id (default: FNV-1a of the field name).
+/// * `#[component(view = "los")]`: the component's view class (`never`, the
+///   default, `always`, `owner`, `los`, `radar`, `ghost`): what observers
+///   may see of it, every field alike. A stream system gives each row a
+///   level (`Run::stream_view`) and the SDK copies the components whose
+///   class shows at it (`ae_sdk::stream::shows`); `never` ones never reach a
+///   render world. Fields that need different classes go in separate
+///   components. Events have none.
+/// * `#[component(interpolated)]`: the engine keeps the component's value
+///   at the end of the previous tick beside it, for the renderer to
+///   interpolate from. Not for events.
 /// * `#[field(unhashed)]`, `#[field(unsynced)]`, `#[field(unsaved)]`: clear
 ///   the default flags.
 /// * `#[field(bytes)]`: opaque bytes instead of a typed value.
-/// * `#[field(view = "los")]`: the field's view class (`never`, the
-///   default, `always`, `owner`, `los`, `radar`, `ghost`): what observers
-///   may see of it through the copy layer.
 #[proc_macro_derive(Component, attributes(component, field))]
 pub fn derive_component(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -130,6 +136,8 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
     let mut id = abi::name_id(&name);
     let mut event = false;
     let mut command = false;
+    let mut view = abi::VIEW_NEVER;
+    let mut interpolated = false;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("component")) {
         attr.parse_nested_meta(|m| {
             if m.path.is_ident("id") {
@@ -138,8 +146,14 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
                 event = true;
             } else if m.path.is_ident("command") {
                 command = true;
+            } else if m.path.is_ident("interpolated") {
+                interpolated = true;
+            } else if m.path.is_ident("view") {
+                let lit: syn::LitStr = m.value()?.parse()?;
+                view = abi::view_class(&lit.value())
+                    .ok_or_else(|| m.error("view classes: never, always, owner, los, radar, ghost"))?;
             } else {
-                return Err(m.error("expected `id = N`, `event` or `command`"));
+                return Err(m.error("expected `id = N`, `event`, `command`, `interpolated` or `view = \"...\"`"));
             }
             Ok(())
         })?;
@@ -148,6 +162,18 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
         return Err(Error::new_spanned(
             ty,
             "`command` needs `event`: commands are events players send",
+        ));
+    }
+    if event && interpolated {
+        return Err(Error::new_spanned(
+            ty,
+            "events are not interpolated: only components are",
+        ));
+    }
+    if event && view != abi::VIEW_NEVER {
+        return Err(Error::new_spanned(
+            ty,
+            "events have no view class: only components reach views",
         ));
     }
     let Data::Struct(data) = &input.data else {
@@ -167,24 +193,25 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
     r.u64(id);
     r.patch_u32(quote! { ::core::mem::size_of::<#ty>() });
     r.patch_u32(quote! { ::core::mem::align_of::<#ty>() });
-    r.u32(if event { abi::COMPONENT_EVENT } else { 0 } | if command { abi::COMPONENT_COMMAND } else { 0 });
+    r.u32(
+        if event { abi::COMPONENT_EVENT } else { 0 }
+            | if command { abi::COMPONENT_COMMAND } else { 0 }
+            | if interpolated { abi::COMPONENT_INTERPOLATED } else { 0 }
+            | view << abi::COMPONENT_VIEW_SHIFT,
+    );
     r.u32(fields.named.len() as u32);
     r.u32(name.len() as u32);
     r.u32(0);
     r.raw_name(&name);
-    let mut field_ids = Vec::new();
     for field in &fields.named {
         let fname = field.ident.as_ref().unwrap();
         let fty = &field.ty;
         let fname_s = fname.to_string();
-        let mut fid = abi::name_id(&fname_s);
         let mut flags = abi::FIELD_DEFAULT;
         let mut bytes = false;
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("field")) {
             attr.parse_nested_meta(|m| {
-                if m.path.is_ident("id") {
-                    fid = parse_id(&m)?;
-                } else if m.path.is_ident("unhashed") {
+                if m.path.is_ident("unhashed") {
                     flags &= !abi::FIELD_HASHED;
                 } else if m.path.is_ident("unsynced") {
                     flags &= !abi::FIELD_SYNCED;
@@ -193,23 +220,15 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
                 } else if m.path.is_ident("bytes") {
                     bytes = true;
                 } else if m.path.is_ident("view") {
-                    let lit: syn::LitStr = m.value()?.parse()?;
-                    let class = abi::view_class(&lit.value())
-                        .ok_or_else(|| m.error("view classes: never, always, owner, los, radar, ghost"))?;
-                    flags = (flags & !abi::FIELD_VIEW_MASK) | class << abi::FIELD_VIEW_SHIFT;
+                    return Err(m.error(
+                        "view classes are per component: `#[component(view = \"...\")]` (split fields that need different classes into their own component)",
+                    ));
                 } else {
-                    return Err(
-                        m.error("expected `id = N`, `unhashed`, `unsynced`, `unsaved`, `bytes` or `view = \"...\"`")
-                    );
+                    return Err(m.error("expected `unhashed`, `unsynced`, `unsaved` or `bytes`"));
                 }
                 Ok(())
             })?;
         }
-        if field_ids.contains(&fid) {
-            return Err(Error::new_spanned(fname, "two fields share a stable id"));
-        }
-        field_ids.push(fid);
-        r.u64(fid);
         r.patch_u32(quote! { ::core::mem::offset_of!(#ty, #fname) });
         r.patch_u32(quote! { ::core::mem::size_of::<#fty>() });
         if bytes {
@@ -275,6 +294,11 @@ fn list<T: syn::parse::Parse>(m: &syn::meta::ParseNestedMeta) -> syn::Result<Vec
 /// read of other entities during the run, not query terms),
 /// `after(system, ..)`, `serial`, and one cadence: `every(n)`,
 /// `every(n, phase)`, `staggered(n)` or `once`.
+///
+/// `stream` makes a stream system: not scheduled in the tick, run by the
+/// host on request to fill a render world (`Run::observer`,
+/// `Run::stream_view`, `ae_sdk::StreamRow`). It may only read: `read` and
+/// `without` terms and `get`s, no events, no cadence.
 #[proc_macro_attribute]
 pub fn system(args: TokenStream, item: TokenStream) -> TokenStream {
     let func = parse_macro_input!(item as ItemFn);
@@ -306,6 +330,8 @@ pub fn system(args: TokenStream, item: TokenStream) -> TokenStream {
             a.mode = abi::MODE_SERIAL;
         } else if is("parallel") {
             a.mode = abi::MODE_PARALLEL;
+        } else if is("stream") {
+            a.mode = abi::MODE_STREAM;
         } else if is("once") {
             a.cadence = (abi::CADENCE_ONCE, 0, 0);
         } else if is("every") || is("staggered") {

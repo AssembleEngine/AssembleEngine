@@ -62,7 +62,9 @@
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
-//! * `host(fx)`: the effects sink, last.
+//! * `host(fx)`: the effects sink, last of the tick.
+//! * `host(sensors)`, `view_rows`: outside the tick,
+//!   when a player's frame is streamed: what each player sees ([`view`]).
 
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::{Orientation, Weapons};
@@ -71,11 +73,11 @@ use ae_sdk::catalog::{SpawnRequest, def_id};
 use ae_sdk::fx::Effect;
 use ae_sdk::life::{self, Dying, Fate};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavAgent, Team, TerrainEdit, mode, start_ground,
-    terrain,
+    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainEdit, mode,
+    start_ground, terrain,
 };
-use ae_sdk::script::{self, Callins, Either, Script, ScriptAlloc, Unit, callin, join, race};
-use ae_sdk::{Component, Entity, Run, Spawn, despawn, emit, schedule, system};
+use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
+use ae_sdk::{Entity, Run, Spawn, despawn, emit, schedule, system};
 
 ae_sdk::movement_classes![
     MovementClass {
@@ -140,159 +142,19 @@ ae_sdk::use_catalog!();
 pub const SLOTS: u32 = 1 << 15;
 ae_sdk::script_slots!(SLOTS, with_death(unit, death));
 
-#[global_allocator]
-static ALLOC: ScriptAlloc = ScriptAlloc;
+pub use ae_skirmish_components::*;
+
+pub mod view;
+use view::view_rows;
+
+// `Look`: only content sets it; no system names it. Its record goes in this
+// crate so it is in the module's schema.
+ae_sdk::declare!(Look);
+// `Ghost`: the stream systems' rows only (none yet).
+ae_sdk::declare!(Ghost);
 
 /// The units' model (`content/models/fox.aemodel`).
 pub const MODEL: &str = "fox";
-
-/// Hit points.
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Health {
-    #[field(view = "los")]
-    pub hp: u32,
-    #[field(view = "los")]
-    pub max: u32,
-}
-
-/// How clients draw the unit (an index into their looks; content data).
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Look {
-    #[field(view = "los")]
-    pub class: u32,
-}
-
-// Only content sets it; no system names it.
-ae_sdk::declare!(Look);
-
-/// Damage taken off every hit (a hit does at least 1).
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Armor {
-    #[field(view = "los")]
-    pub value: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Weapon {
-    #[field(view = "los")]
-    pub range: f32,
-    #[field(view = "los")]
-    pub damage: u32,
-    /// Ticks between shots.
-    #[field(view = "los")]
-    pub reload: u32,
-    #[field(view = "owner")]
-    pub cooldown: u32,
-}
-
-/// A unit's target: the nearest enemy in weapon range (`Entity(0)`:
-/// none) and where it was this tick.
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Aim {
-    pub target: Entity,
-    pub x: f32,
-    pub y: f32,
-}
-
-/// A factory with its own economy.
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Factory {
-    /// The defs it builds, in turn (0: none).
-    #[field(view = "los")]
-    pub builds: u64,
-    #[field(view = "los")]
-    pub builds_2: u64,
-    #[field(view = "los")]
-    pub builds_3: u64,
-    #[field(view = "owner")]
-    pub metal: u32,
-    #[field(view = "owner")]
-    pub income: u32,
-    #[field(view = "owner")]
-    pub cost: u32,
-    #[field(view = "owner")]
-    pub build_ticks: u32,
-    /// Ticks into the unit being built (0: idle).
-    #[field(view = "owner")]
-    pub progress: u32,
-    /// Which of its defs it builds next (0, 1, 2).
-    #[field(view = "owner")]
-    pub next: u32,
-    /// The tick it starts earning metal (the match opens with its
-    /// starting units alone).
-    #[field(view = "owner")]
-    pub start_tick: u32,
-    pub reserved: u32,
-}
-
-/// A unit's command queue: up to [`QUEUE`] commands (`kind`, `x`, `y`;
-/// the head first) and what it is doing about the head (`state`). All
-/// zeros is a unit fresh from the factory ([`state::NEW`]).
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Queue {
-    pub kind: [u32; QUEUE],
-    pub x: [f32; QUEUE],
-    pub y: [f32; QUEUE],
-    #[field(view = "owner")]
-    pub len: u32,
-    #[field(view = "owner")]
-    pub state: u32,
-    /// The enemy being chased or held against ([`state::CHASE`], [`state::HOLD`]).
-    pub target: Entity,
-    /// Tick of the last nav order.
-    pub since: u64,
-    /// Where the last nav order sent it.
-    pub ox: f32,
-    pub oy: f32,
-}
-
-pub const QUEUE: usize = 4;
-
-/// [`Queue::state`].
-pub mod state {
-    /// Fresh from the factory: gets its rally order.
-    pub const NEW: u32 = 0;
-    /// Nothing ordered to nav for the head (an empty queue: idle).
-    pub const IDLE: u32 = 1;
-    /// Ordered to the head's point.
-    pub const HEADING: u32 = 2;
-    /// Attack-moving, diverted toward an enemy out of range.
-    pub const CHASE: u32 = 3;
-    /// Attack-moving, stopped with an enemy in range.
-    pub const HOLD: u32 = 4;
-}
-
-/// A player's command for one of their units ([`UnitCommand::kind`]).
-pub mod command {
-    /// Go to `(x, y)`, ignoring enemies on the way.
-    pub const MOVE: u32 = 1;
-    /// Go to `(x, y)`, engaging every enemy that comes within acquisition
-    /// range ([`super::ACQUIRE`] × weapon range) on the way, then going on.
-    pub const ATTACK: u32 = 2;
-    /// Clear the queue and stop.
-    pub const STOP: u32 = 3;
-}
-
-/// A command for a unit (sent by players and bots as tick commands):
-/// `append` 0 replaces the queue, 1 adds to its end (dropped when full).
-/// Commands for entities that are gone or have no queue are ignored.
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event, command)]
-pub struct UnitCommand {
-    pub entity: Entity,
-    pub kind: u32,
-    pub append: u32,
-    pub x: f32,
-    pub y: f32,
-}
 
 /// Attack-move acquisition range as a multiple of the weapon's range.
 pub const ACQUIRE: f32 = 1.5;
@@ -301,93 +163,6 @@ pub const RALLY: f32 = 220.0;
 /// Units that first show up before this tick are the starting units: they
 /// stay where `start` put them rather than rally.
 pub const START_TICKS: u64 = 30;
-
-/// The match: the winning allyteam (`NO_WINNER` until decided) and when,
-/// and where each allyteam's base is (every player knows).
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Match {
-    #[field(view = "always")]
-    pub winner: u32,
-    pub reserved: u32,
-    #[field(view = "always")]
-    pub ended_at: u64,
-    #[field(view = "always")]
-    pub base_x: [f32; ALLIES as usize],
-    #[field(view = "always")]
-    pub base_y: [f32; ALLIES as usize],
-}
-
-/// Allyteam `ally`'s base, published every tick by `bases` (from `Match`).
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct Base {
-    pub ally: u32,
-    pub x: f32,
-    pub y: f32,
-}
-
-pub const NO_WINNER: u32 = u32::MAX;
-pub const DRAW: u32 = u32::MAX - 1;
-
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct Presence {
-    pub entity: Entity,
-    pub ally: u32,
-    pub radius: f32,
-    pub x: f32,
-    pub y: f32,
-}
-
-/// This tick's [`Presence`]s in [`Near`]'s order: by allyteam and cell
-/// (`key`), then as `scan` emitted them (`seq`, the `Presence`'s index).
-/// `sort_seen` sorts them once a tick; the readers run once a row range
-/// and would each sort them again.
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct Seen {
-    pub key: u64,
-    pub entity: Entity,
-    pub ally: u32,
-    pub radius: f32,
-    pub x: f32,
-    pub y: f32,
-    pub seq: u32,
-    pub reserved: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct DamageRequest {
-    pub target: Entity,
-    pub amount: u32,
-    /// The shooter's allyteam.
-    pub ally: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct Damage {
-    pub target: Entity,
-    pub amount: u32,
-    pub ally: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct FactoryCount {
-    pub ally: u32,
-    pub count: u32,
-}
-
-pub const ALLIES: u32 = 2;
 
 /// Units each allyteam starts with when the parameter does not say.
 pub const START_UNITS: u64 = 6;
@@ -545,9 +320,14 @@ fn cos_sin(a: f32) -> (f32, f32) {
     }
 }
 
-#[system(serial, read(Team, Body), write(Factory), emits(SpawnRequest))]
+#[system(serial, read(Team, Position, Body), write(Factory), emits(SpawnRequest))]
 fn produce(run: &Run) {
-    let (teams, bodies, factories) = (run.read::<Team>(), run.read::<Body>(), run.write::<Factory>());
+    let (teams, positions, bodies, factories) = (
+        run.read::<Team>(),
+        run.read::<Position>(),
+        run.read::<Body>(),
+        run.write::<Factory>(),
+    );
     for i in run.rows() {
         let f = &mut factories[i];
         if run.tick() < f.start_tick as u64 {
@@ -567,13 +347,13 @@ fn produce(run: &Run) {
                 continue;
             };
             f.next = (k as u32 + 1) % 3;
-            let b = bodies[i];
+            let (p, b) = (positions[i], bodies[i]);
             emit(&SpawnRequest {
                 def: defs[k],
                 ally: teams[i].ally,
                 reserved: 0,
-                x: b.x + b.radius + 12.0,
-                y: b.y + b.radius + 12.0,
+                x: p.x + b.radius + 12.0,
+                y: p.y + b.radius + 12.0,
             });
         } else {
             f.progress += 1;
@@ -662,17 +442,17 @@ fn push(q: &mut Queue, kind: u32, x: f32, y: f32) {
 /// tick. A dying unit takes no orders.
 #[system(
     serial,
-    read(Team, Body, NavAgent, Weapon),
+    read(Team, Position, NavMode, Weapon),
     write(Queue),
     reads_events(UnitCommand, Seen, Base),
     emits(MoveOrder),
     without(Dying)
 )]
 fn orders(run: &Run) {
-    let (teams, bodies, agents, weapons, queues, ids) = (
+    let (teams, positions, modes, weapons, queues, ids) = (
         run.read::<Team>(),
-        run.read::<Body>(),
-        run.read::<NavAgent>(),
+        run.read::<Position>(),
+        run.read::<NavMode>(),
         run.read::<Weapon>(),
         run.write::<Queue>(),
         run.entities(),
@@ -692,7 +472,7 @@ fn orders(run: &Run) {
     // Built when the first attack-move looks.
     let mut near: Option<Near> = None;
     for i in run.rows() {
-        let (q, e, ally, b) = (&mut queues[i], ids[i], teams[i].ally, bodies[i]);
+        let (q, e, ally, b) = (&mut queues[i], ids[i], teams[i].ally, positions[i]);
         if q.state == state::NEW && tick < START_TICKS {
             // A starting unit: it holds its place.
             q.state = state::IDLE;
@@ -727,7 +507,7 @@ fn orders(run: &Run) {
             continue;
         }
         // The head reached: next command.
-        let settled = matches!(agents[i].mode, mode::ARRIVED | mode::UNREACHABLE) && tick > q.since + 2;
+        let settled = matches!(modes[i].mode, mode::ARRIVED | mode::UNREACHABLE) && tick > q.since + 2;
         if q.state == state::HEADING && settled {
             pop(q);
             if q.len == 0 {
@@ -830,16 +610,21 @@ impl<'a> Near<'a> {
     }
 }
 
-#[system(serial, read(Team, Body, Health), emits(Presence), without(Dying))]
+#[system(serial, read(Team, Position, Body, Health), emits(Presence), without(Dying))]
 fn scan(run: &Run) {
-    let (teams, bodies, ids) = (run.read::<Team>(), run.read::<Body>(), run.entities());
+    let (teams, positions, bodies, ids) = (
+        run.read::<Team>(),
+        run.read::<Position>(),
+        run.read::<Body>(),
+        run.entities(),
+    );
     for i in run.rows() {
         emit(&Presence {
             entity: ids[i],
             ally: teams[i].ally,
             radius: bodies[i].radius,
-            x: bodies[i].x,
-            y: bodies[i].y,
+            x: positions[i].x,
+            y: positions[i].y,
         });
     }
 }
@@ -945,9 +730,14 @@ fn turn_toward(o: Orientation, dx: f32, dy: f32, step: f32) -> (Orientation, f32
 /// a body turning faster than [`RESOLVE_TURN`] carries the aim chain off
 /// its solve, so then a unit that has a target is asked to aim again: it
 /// answers (and fires) once its body has settled.
-#[system(read(Body, Aim), write(Orientation, Anim, Weapons, Callins), without(Dying))]
+#[system(
+    read(Position, Body, Aim),
+    write(Orientation, Anim, Weapons, Callins),
+    without(Dying)
+)]
 fn face(run: &Run) {
-    let (bodies, aims, orientations, anims, weapons, posts) = (
+    let (positions, bodies, aims, orientations, anims, weapons, posts) = (
+        run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Aim>(),
         run.write::<Orientation>(),
@@ -957,7 +747,7 @@ fn face(run: &Run) {
     );
     let mut cache = NameCache(None);
     for i in run.rows() {
-        let (b, aim, o) = (bodies[i], aims[i], &mut orientations[i]);
+        let (p, b, aim, o) = (positions[i], bodies[i], aims[i], &mut orientations[i]);
         // A def's `Orientation` is all zeros: upright, facing +x.
         if o.rot == [0.0; 4] {
             *o = Orientation::IDENTITY;
@@ -967,7 +757,7 @@ fn face(run: &Run) {
         if speed2 > STAND_BELOW * STAND_BELOW {
             (*o, turned) = turn_toward(*o, b.vx, b.vy, TURN_RATE * DT);
         } else if aim.target != Entity(0) {
-            (*o, turned) = turn_toward(*o, aim.x - b.x, aim.y - b.y, TURN_RATE * DT);
+            (*o, turned) = turn_toward(*o, aim.x - p.x, aim.y - p.y, TURN_RATE * DT);
         }
         let a = &mut anims[i];
         let Some(n) = cache.of(a.model) else { continue };
@@ -1004,15 +794,16 @@ fn face(run: &Run) {
 /// is posted; a target lost posts [`LOST`].
 #[system(
     serial,
-    read(Team, Body, Weapon, Anim, Orientation),
+    read(Team, Position, Body, Weapon, Anim, Orientation),
     write(Aim, Weapons, Callins),
-    get(Body, Anim, Orientation),
+    get(Position, Body, Anim, Orientation),
     reads_events(Seen),
     without(Dying)
 )]
 fn acquire(run: &Run) {
-    let (teams, bodies, weapon, anims, orientations, aims, weapons, posts, ids) = (
+    let (teams, positions, bodies, weapon, anims, orientations, aims, weapons, posts, ids) = (
         run.read::<Team>(),
+        run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Weapon>(),
         run.read::<Anim>(),
@@ -1026,9 +817,9 @@ fn acquire(run: &Run) {
     let tick = run.tick();
     let mut cache = NameCache(None);
     for i in run.rows() {
-        let (me, b, r) = (teams[i].ally, bodies[i], weapon[i].range);
+        let (me, at, b, r) = (teams[i].ally, positions[i], bodies[i], weapon[i].range);
         // The nearest enemy in range; ties keep the first seen.
-        let best = near.nearest_enemy(me, b.x, b.y, r);
+        let best = near.nearest_enemy(me, at.x, at.y, r);
         let aim = &mut aims[i];
         let Some((_, p)) = best else {
             if aim.target != Entity(0) {
@@ -1052,24 +843,29 @@ fn acquire(run: &Run) {
         }
         let chest = match (
             run.get_of::<Anim>(p.entity),
+            run.get_of::<Position>(p.entity),
             run.get_of::<Body>(p.entity),
             run.get_of::<Orientation>(p.entity),
         ) {
-            (Some(a), Some(tb), Some(to)) => match cache.of(a.model) {
-                Some(n) => a.bone_world(n.spine2, &tb, &to).pos,
+            (Some(a), Some(tp), Some(tb), Some(to)) => match cache.of(a.model) {
+                Some(n) => a.bone_world(n.spine2, &tp, &tb, &to).pos,
                 None => [p.x, p.radius * 0.5, p.y],
             },
             _ => [p.x, p.radius * 0.5, p.y],
         };
         let w = &mut weapons[i];
-        let from = anims[i].bone_world(w.aim_from[0], &b, &orientations[i]).pos;
+        let from = anims[i].bone_world(w.aim_from[0], &at, &b, &orientations[i]).pos;
         w.ask(0, [chest[0] - from[0], chest[1] - from[1], chest[2] - from[2]]);
         posts[i].post(callin::AIM);
     }
 }
 
 /// Every unit's script and, once it is killed, its death.
-#[system(read(Body, Orientation), write(Script, Callins, Anim, Weapons), emits(Effect))]
+#[system(
+    read(Position, Body, Orientation),
+    write(Script, Callins, Anim, Weapons),
+    emits(Effect)
+)]
 fn scripts(run: &Run) {
     script::resume_with_death(run, unit, death, CAP_MS);
 }
@@ -1078,27 +874,29 @@ fn scripts(run: &Run) {
 /// script, fires: a `DamageRequest`, a muzzle flash, and `FIRED`.
 #[system(
     serial,
-    read(Team, Body, Anim, Orientation, Weapons, Aim),
-    write(Weapon, Callins),
+    read(Team, Position, Body, Anim, Orientation, Weapons, Aim, Weapon),
+    write(WeaponCooldown, Callins),
     emits(DamageRequest, Effect),
     without(Dying)
 )]
 fn fire(run: &Run) {
-    let (teams, bodies, anims, orientations, aimed, aims, weapons, posts, ids) = (
+    let (teams, positions, bodies, anims, orientations, aimed, aims, weapons, cooldowns, posts, ids) = (
         run.read::<Team>(),
+        run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Anim>(),
         run.read::<Orientation>(),
         run.read::<Weapons>(),
         run.read::<Aim>(),
-        run.write::<Weapon>(),
+        run.read::<Weapon>(),
+        run.write::<WeaponCooldown>(),
         run.write::<Callins>(),
         run.entities(),
     );
     for i in run.rows() {
-        let w = &mut weapons[i];
-        if w.cooldown > 0 {
-            w.cooldown -= 1;
+        let (w, cooldown) = (&weapons[i], &mut cooldowns[i].ticks);
+        if *cooldown > 0 {
+            *cooldown -= 1;
             continue;
         }
         let target = aims[i].target;
@@ -1110,13 +908,14 @@ fn fire(run: &Run) {
             amount: w.damage,
             ally: teams[i].ally,
         });
-        w.cooldown = w.reload;
+        *cooldown = w.reload;
         let r = bodies[i].radius;
         anims[i].effect_at(
             ids[i],
             run.tick(),
             aimed[i].fire_from[0],
             [FLASH_OFFSET * r, 0.0, 0.0],
+            &positions[i],
             &bodies[i],
             &orientations[i],
             name_id(FLASH),
@@ -1193,8 +992,8 @@ fn apply(run: &Run) {
 /// The crater a killed unit leaves: its cell, [`CRATER_DM_PER_M`]
 /// decimetres a metre of its radius below the map's ground there (never
 /// deeper, however often units die on it).
-fn crater(b: Body) -> TerrainEdit {
-    let (x, y) = ((b.x / CELL_SIZE) as i32, (b.y / CELL_SIZE) as i32);
+fn crater(p: Position, b: Body) -> TerrainEdit {
+    let (x, y) = ((p.x / CELL_SIZE) as i32, (p.y / CELL_SIZE) as i32);
     let depth = (b.radius * CRATER_DM_PER_M) as i32;
     TerrainEdit {
         x0: x,
@@ -1213,7 +1012,7 @@ fn crater(b: Body) -> TerrainEdit {
 /// script runs), and `craters` gives it its [`crater`].
 #[system(
     serial,
-    read(Team, Health, Body, Anim, Orientation),
+    read(Team, Health, Position, Body, Anim, Orientation),
     write(Callins),
     get(Dying),
     reads_events(Damage),
@@ -1221,9 +1020,10 @@ fn crater(b: Body) -> TerrainEdit {
     without(Dying)
 )]
 fn react(run: &Run) {
-    let (teams, health, bodies, anims, orientations, posts, ids) = (
+    let (teams, health, positions, bodies, anims, orientations, posts, ids) = (
         run.read::<Team>(),
         run.read::<Health>(),
+        run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Anim>(),
         run.read::<Orientation>(),
@@ -1244,6 +1044,7 @@ fn react(run: &Run) {
                     run.tick(),
                     n.spine2,
                     [0.0; 3],
+                    &positions[i],
                     &bodies[i],
                     &orientations[i],
                     name_id(effect),
@@ -1262,17 +1063,17 @@ fn react(run: &Run) {
 /// Every [`CRATER_EVERY`] ticks, the [`crater`]s of the units killed in the
 /// ticks since the last batch (a kill's `Dying` is there from the next
 /// tick, so each kill is in exactly one batch).
-#[system(serial, read(Dying, Body), emits(TerrainEdit))]
+#[system(serial, read(Dying, Position, Body), emits(TerrainEdit))]
 fn craters(run: &Run) {
     let tick = run.tick();
     if !tick.is_multiple_of(CRATER_EVERY) {
         return;
     }
-    let (dying, bodies) = (run.read::<Dying>(), run.read::<Body>());
+    let (dying, positions, bodies) = (run.read::<Dying>(), run.read::<Position>(), run.read::<Body>());
     for i in run.rows() {
         let at = dying[i].killed_at;
         if at < tick && at + CRATER_EVERY >= tick {
-            emit(&crater(bodies[i]));
+            emit(&crater(positions[i], bodies[i]));
         }
     }
 }
@@ -1450,7 +1251,7 @@ async fn aim(u: Unit, n: Names) -> u32 {
         // round the chain again.
         let (a, w) = (u.get::<Anim>(), u.get::<Weapons>());
         let f = a
-            .bone_world(n.head, &u.get::<Body>(), &u.get::<Orientation>())
+            .bone_world(n.head, &u.get::<Position>(), &u.get::<Body>(), &u.get::<Orientation>())
             .dir(Axis::FORWARD);
         let d = w.dir(0);
         if f[0] * d[0] + f[1] * d[1] + f[2] * d[2] < AIM_COS {
@@ -1506,5 +1307,7 @@ schedule!(
     craters,
     census,
     judge,
-    host(fx)
+    host(fx),
+    host(sensors),
+    view_rows
 );

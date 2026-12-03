@@ -1,16 +1,18 @@
 //! The catalogue service: `catalog_spawn` (every tick) spawns one entity
 //! per `SpawnRequest` event (`ae_sdk::catalog`), in event order: the def's
-//! components (`ae_catalog`), with `Body.x/y` set to the request's
-//! position, a `Team` of the request's allyteam and a `Def` naming the def.
+//! components (`ae_catalog`), with a `Position` at the request's position
+//! (and a zero `Body` when the def has none),
+//! a `Team` of the request's allyteam, a `Def` naming the def and, for a
+//! def with a `NavAgent`, a `NavMode` (the nav service writes it).
 //! A request for a def the catalogue does not have is skipped (the same on
 //! every peer: the catalogue is part of the content hash) and counted in
 //! the service's digest part.
 
-use ae_abi::engine::{BODY, DEF, SPAWN_REQUEST, TEAM};
+use ae_abi::engine::{BODY, DEF, NAV_AGENT, NAV_MODE, POSITION, SPAWN_REQUEST, TEAM};
 use ae_catalog::Catalog;
 use ae_sdk::Component;
 use ae_sdk::catalog::{Def, SpawnRequest};
-use ae_sdk::nav::{Body, Team};
+use ae_sdk::nav::{Body, NavMode, Position, Team};
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, bytes_of, expect_component};
 use ae_sim::schema::Schema;
 use anyhow::{Result, bail, ensure};
@@ -27,7 +29,8 @@ impl CatalogPlugin {
         Self { catalog }
     }
 
-    /// Every component any def has, plus `Team` and `Def`.
+    /// Every component any def has, plus `Position`, `Body`, `Team` and `Def`, and
+    /// `NavMode` when a def has a `NavAgent`.
     fn creates(&self) -> Vec<u64> {
         let mut ids: BTreeSet<u64> = self
             .catalog
@@ -35,7 +38,10 @@ impl CatalogPlugin {
             .values()
             .flat_map(|d| d.components.iter().map(|c| c.component))
             .collect();
-        ids.extend([TEAM, DEF]);
+        if ids.contains(&NAV_AGENT) {
+            ids.insert(NAV_MODE);
+        }
+        ids.extend([POSITION, BODY, TEAM, DEF]);
         ids.into_iter().collect()
     }
 }
@@ -52,7 +58,16 @@ impl HostPlugin for CatalogPlugin {
         expect_component(schema, <SpawnRequest as ae_sdk::Event>::SCHEMA)?;
         expect_component(schema, Def::SCHEMA)?;
         expect_component(schema, Team::SCHEMA)?;
+        expect_component(schema, Position::SCHEMA)?;
         expect_component(schema, Body::SCHEMA)?;
+        if self
+            .catalog
+            .defs
+            .values()
+            .any(|d| d.components.iter().any(|c| c.component == NAV_AGENT))
+        {
+            expect_component(schema, NavMode::SCHEMA)?;
+        }
         for def in self.catalog.defs.values() {
             for c in &def.components {
                 let decl = schema.component(c.component);
@@ -102,28 +117,17 @@ impl HostSystem for Spawner {
             let tag = Def { id: def.id };
             let mut parts: Vec<(u64, Vec<u8>)> =
                 def.components.iter().map(|c| (c.component, c.bytes.clone())).collect();
-            match parts.iter_mut().find(|(id, _)| *id == BODY) {
-                Some((_, bytes)) => {
-                    let mut body: Body = unsafe { bytes.as_ptr().cast::<Body>().read_unaligned() };
-                    body.x = r.x;
-                    body.y = r.y;
-                    *bytes = bytes_of(&body).to_vec();
-                }
-                None => parts.push((
-                    BODY,
-                    bytes_of(&Body {
-                        x: r.x,
-                        y: r.y,
-                        vx: 0.0,
-                        vy: 0.0,
-                        radius: 0.0,
-                    })
-                    .to_vec(),
-                )),
-            }
-            parts.retain(|(id, _)| *id != TEAM && *id != DEF);
+            let nav = parts.iter().any(|(id, _)| *id == NAV_AGENT);
+            parts.retain(|(id, _)| ![POSITION, TEAM, DEF, NAV_MODE].contains(id));
+            parts.push((POSITION, bytes_of(&Position { x: r.x, y: r.y }).to_vec()));
             parts.push((TEAM, bytes_of(&team).to_vec()));
             parts.push((DEF, bytes_of(&tag).to_vec()));
+            if !parts.iter().any(|(id, _)| *id == BODY) {
+                parts.push((BODY, bytes_of(&Body::default()).to_vec()));
+            }
+            if nav {
+                parts.push((NAV_MODE, bytes_of(&NavMode::default()).to_vec()));
+            }
             let refs: Vec<(u64, &[u8])> = parts.iter().map(|(id, b)| (*id, b.as_slice())).collect();
             ctx.spawn(&refs)?;
             self.spawned += 1;

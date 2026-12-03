@@ -1,9 +1,11 @@
-//! The units (master's `units.rs`, the draw side): the engine's instance
-//! stream, each class drawn as a dart or as its model. The engine keeps the
-//! stream and posing's CPU side (`scene/units.rs`); here are the GPU's
-//! passes: the animation table's writes and the poses, the indirect
-//! commands' reset, the cull into the visible lists, the model lights'
-//! append (inside the `lights` pass), and the draws.
+//! The units (master's `units.rs`, the draw side): the instance rows the
+//! feed makes from the render world (`feed.rs`), each class drawn as a
+//! dart or as its model. Each frame uploads the rows, the animation
+//! table's writes, the rows' palette ranges and pose jobs and their model
+//! lights' offsets; here are the GPU's passes: the animation table's
+//! writes and the poses, the indirect commands' reset, the cull into the
+//! visible lists, the model lights' append (inside the `lights` pass), and
+//! the draws.
 
 use crate::frame::{CascadeUniforms, frustum_planes, mat, sun_direction};
 use crate::lights::LightBuffers;
@@ -17,8 +19,8 @@ use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 
 pub const MAX_CLASSES: usize = 16;
-pub const ATTRIBUTE_COUNT: u64 = 17;
-pub const POSE_CELLS: u64 = 30;
+pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
+pub const POSE_CELLS: u64 = crate::feed::POSE_CELLS as u64;
 const UNIT_VERTICES: u32 = 12;
 const PLACEMENT_WORDS: u64 = 8;
 const COMMAND_BYTES: u64 = 20;
@@ -73,6 +75,33 @@ impl Shape {
             classes,
             models,
         }
+    }
+}
+
+/// The feed's shapes from the engine's settings: the capacity, the looks,
+/// each class's model (`models.class.N=palette,bones,joints,posed`) and
+/// model lights, the palette's layout and the animation table's size.
+pub fn feed_shape(env: &Env) -> crate::feed::Shape {
+    let class = |i: usize| -> Option<crate::feed::ClassModel> {
+        let v = env.setting(&format!("models.class.{i}"))?;
+        let w: Vec<u64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (w.len() == 4).then(|| crate::feed::ClassModel {
+            palette_offset: w[0] as u32,
+            bones: w[1] as u32,
+            joints: w[2] as u32,
+            posed: w[3],
+        })
+    };
+    crate::feed::Shape {
+        capacity: env.setting_or("units.capacity", 1),
+        looks: env.setting_or("units.looks", 0),
+        models: (0..MAX_CLASSES).map(class).collect(),
+        class_lights: (0..MAX_CLASSES)
+            .map(|i| env.setting_or(&format!("models.class_lights.{i}"), 0))
+            .collect(),
+        ranges: env.setting_or("models.ranges", 0),
+        scratch: env.setting_or("models.scratch", 0),
+        cells: env.setting_or("models.cells", 0),
     }
 }
 
@@ -167,6 +196,10 @@ pub struct Units {
     writes: u32,
     light_total: u32,
     fresh: bool,
+    /// The feed's revision the uploads hold, and the frames left to write
+    /// it (one per `Upload` copy).
+    revision: u64,
+    pending: u32,
 }
 
 impl Units {
@@ -188,7 +221,9 @@ impl Units {
         let shape = Shape::new(env);
         let capacity = shape.capacity as u64;
         let storage = vk::BUFFER_STORAGE;
-        let instances = g.engine_buffer("engine.units.instances");
+        let upload =
+            |g: &mut Graph<M>, name: &'static str, bytes: u64| g.buffer(name, bytes.max(16), storage, Class::Upload);
+        let instances = upload(g, "units.instances", capacity * ATTRIBUTE_COUNT * 4);
         let visible_len = shape.models.map_or(capacity, |m| m.visible);
         let placement = visible_len.next_multiple_of(4);
         let visible = g.buffer(
@@ -269,10 +304,10 @@ impl Units {
             lights: g.engine_buffer("engine.models.lights"),
             template: g.engine_buffer("engine.models.template"),
             rest: g.engine_buffer("engine.models.rest"),
-            rows: g.engine_buffer("engine.units.rows"),
-            cells: g.engine_buffer("engine.units.anim.cells"),
-            at: g.engine_buffer("engine.units.anim.at"),
-            light_offsets: g.engine_buffer("engine.units.light_offsets"),
+            rows: upload(g, "units.rows", 3 * capacity * 4),
+            cells: upload(g, "units.anim.cells", m.cells * CELL_BYTES),
+            at: upload(g, "units.anim.at", m.cells * 4),
+            light_offsets: upload(g, "units.light_offsets", capacity * 4),
             table: g.buffer("units.anim", (m.cells * CELL_BYTES).max(16), storage, Class::State),
             pose: compute(g, "units pose", spirv!("units_pose.comp")),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
@@ -489,6 +524,8 @@ impl Units {
             writes: 0,
             light_total: 0,
             fresh: false,
+            revision: 0,
+            pending: 0,
         }
     }
 
@@ -604,32 +641,62 @@ impl Units {
         g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r, overlay)));
     }
 
+    /// This frame refracts the units (the water is drawn and refracts):
+    /// the feed's light offsets depend on it.
+    pub fn refracts(&self, c: &Config, f: &FrameData) -> bool {
+        // Master refracted only while the water was drawn.
+        self.sub.is_some() && c.ground.water_level.is_some() && f.flags & ae_render_sdk::abi::module::debug::WATER != 0
+    }
+
     pub fn update(
         &mut self,
         c: &Config,
         f: &FrameData,
+        feed: &crate::feed::Feed,
         ix: &Indices<'_>,
         unit_shadow: CascadeUniforms,
         up: &mut Uploads,
     ) {
-        self.rows = f.units.min(self.shape.capacity);
-        let [jobs, writes, lights, _] = f.reserved[0];
-        (self.jobs, self.writes, self.light_total) = (jobs, writes, lights);
+        self.rows = (feed.len() as u32).min(self.shape.capacity);
+        (self.jobs, self.writes, self.light_total) = (feed.jobs, feed.at.len() as u32, feed.lights);
         self.fresh = f.flags & FRAME_STATE_FRESH != 0;
-        // Master refracted only while the water was drawn.
-        self.refracting = self.sub.is_some()
-            && c.ground.water_level.is_some()
-            && f.flags & ae_render_sdk::abi::module::debug::WATER != 0;
+        self.refracting = self.refracts(c, f);
         if self.fresh && self.models.is_none() {
             let words = [UNIT_VERTICES, 0, 0, 0, UNIT_VERTICES, 0, 0, 0];
             up.write_pod(self.indirect, 0, &words);
         }
-        // The HUD's selection, for this stream's rows (none while the view
-        // the HUD read is another tick's).
-        let selected = crate::selected_rows(u64::from(f.tick)).unwrap_or_default();
-        let words = (self.rows.div_ceil(32) as usize).min(selected.len());
+        // The rows, their palette ranges and jobs and their lights'
+        // offsets change only with the feed: written into each `Upload`
+        // copy once after a change (every frame from a host that does not
+        // say how many copies there are).
+        if feed.revision != self.revision || self.fresh {
+            (self.revision, self.pending) = (feed.revision, f.upload_copies);
+        }
+        let write_rows = f.upload_copies == 0 || self.pending > 0;
+        self.pending = self.pending.saturating_sub(1);
+        // The rows, column by column (`capacity` words each).
+        let capacity = self.shape.capacity as u64;
+        let rows = self.rows as usize;
+        for (a, column) in feed.columns.iter().enumerate() {
+            if rows > 0 && write_rows {
+                up.write_pod(self.instances, a as u64 * capacity * 4, &column[..rows]);
+            }
+        }
+        if let Some(mi) = &self.models {
+            if write_rows {
+                up.write_pod(mi.rows, 0, &feed.row_words);
+                up.write_pod(mi.light_offsets, 0, &feed.light_offsets);
+            }
+            if !feed.at.is_empty() {
+                up.write_pod(mi.at, 0, &feed.at);
+                up.write_pod(mi.cells, 0, &feed.cells);
+            }
+        }
+        // The HUD's selection: a bit per row of its own units it picked.
+        let selected = crate::selected_bits(&feed.entities[..rows], &feed.shown[..rows]);
+        let words = selected.len();
         if words > 0 {
-            up.write_pod(self.selected, 0, &selected[..words]);
+            up.write_pod(self.selected, 0, &selected);
         }
         let g = &c.ground;
         let view_proj = mat(&f.view_proj);
@@ -671,7 +738,7 @@ impl Units {
             ],
             classes: self.shape.classes,
             unit_shadow,
-            anim: [f.tick.wrapping_sub(1), f.alpha.to_bits(), self.writes, 0],
+            anim: [(feed.tick as u32).wrapping_sub(1), f.alpha.to_bits(), self.writes, 0],
             photometry: c.photometry(),
             lists: [self.placement as u32, ix.storage_buffer(self.selected), words as u32, 0],
         };

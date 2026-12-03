@@ -54,8 +54,8 @@ if [ "$format" = yes ]; then
             printf '%s\n' "$output" >&2
         fi
         echo "pre-commit: fix them with \`tools/fmt.sh\` and stage the result." >&2
-        echo "pre-commit: (\`cargo fmt --all\` covers the workspace but follows the flecs path" >&2
-        echo "pre-commit: dependency into vendor/, which stays unformatted.)" >&2
+        echo "pre-commit: (\`cargo fmt --all\` covers the workspace but follows the ae_ecs path" >&2
+        echo "pre-commit: dependency into ae_ecs/, which is formatted in its own repository.)" >&2
         exit 1
     }
 fi

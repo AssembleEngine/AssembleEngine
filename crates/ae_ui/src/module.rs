@@ -1,6 +1,7 @@
 //! The UI half of a game's client module on the host: the `ae_ui` imports
-//! it reads the observer's rows through, and the calls to its `ae_ui_init`
-//! and `ae_ui_update` exports. The module is trusted game code and is one
+//! (the inbox, and `project`: ground points to the screen), and the calls
+//! to its `ae_ui_init` and `ae_ui_update` exports. It reads the units from
+//! the render world, as its scene half does. The module is trusted game code and is one
 //! instance with its scene half (`ae_render::module`), which owns the store,
 //! its limits and the hang guard; this module only links and calls.
 
@@ -8,49 +9,28 @@ use ae_ui_sdk::{Command, Declaration, Event, MAX_MESSAGE_BYTES, VERSION};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
-use wasmtime::{AsContext, AsContextMut, Caller, Instance, Linker, Memory, TypedFunc};
+use wasmtime::{AsContext, AsContextMut, Caller, Instance, Linker, Memory, SharedMemory, TypedFunc};
 
 pub use ae_ui_sdk::MAX_MODULE_BYTES;
 const MAX_COMMANDS: usize = 4096;
-const MISSING: u64 = u64::MAX;
 
-/// Where each row stands on the screen, in drawable pixels, by row.
-pub type Screen = Arc<[Option<[f32; 2]>]>;
-
-/// The observer's rows as a UI module reads them. The client implements it
-/// over its view table; the UI sees nothing else of the world.
-pub trait UiRows: Send + Sync {
-    /// The sim tick the rows show.
-    fn tick(&self) -> u64;
-    fn len(&self) -> usize;
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    /// Row `row` as `state << 32 | id`.
-    fn row(&self, row: usize) -> Option<u64>;
-    fn columns(&self) -> usize;
-    /// The schema field column `column` holds.
-    fn field(&self, column: usize) -> Option<u32>;
-    /// The word at `row`, `column`, when the observer sees it.
-    fn word(&self, row: usize, column: usize) -> Option<u32>;
-}
-
-pub type Rows = Arc<dyn UiRows>;
+/// Where a ground point `(x, y)` (world units on the map) stands on the
+/// screen through this frame's camera, in drawable pixels; `None` behind
+/// the camera. The client makes one per frame.
+pub type Projector = Arc<dyn Fn(f32, f32) -> Option<[f32; 2]> + Send + Sync>;
 
 /// The UI's part of the store's data: what the imports read during a call.
 #[derive(Default)]
 pub struct UiHost {
-    rows: Option<Rows>,
-    screen: Option<Screen>,
+    projector: Option<Projector>,
     inbox: Arc<[u8]>,
 }
 
 impl UiHost {
-    /// The rows (and their screen positions) the imports read until
-    /// cleared. A scene call reads them too.
-    pub fn set_rows(&mut self, rows: Option<Rows>, screen: Option<Screen>) {
-        self.rows = rows;
-        self.screen = screen;
+    /// The projector `project` answers with until replaced (a scene call
+    /// reads it too).
+    pub fn set_projector(&mut self, projector: Option<Projector>) {
+        self.projector = projector;
     }
 }
 
@@ -58,45 +38,63 @@ impl UiHost {
 pub trait HasUi: 'static {
     fn ui(&self) -> &UiHost;
     fn ui_mut(&mut self) -> &mut UiHost;
+    /// The module's memory when the host made it and the module imports it
+    /// (a shared memory); `None` when the module exports its own.
+    fn shared_memory(&self) -> Option<&SharedMemory> {
+        None
+    }
+}
+
+/// A module's memory: its own (exported) or one the host made (imported,
+/// shared).
+#[derive(Clone)]
+enum ModuleMemory {
+    Private(Memory),
+    Shared(SharedMemory),
+}
+
+impl ModuleMemory {
+    fn read(&self, store: impl AsContext, start: usize, len: usize) -> Option<Vec<u8>> {
+        let end = start.checked_add(len)?;
+        match self {
+            Self::Private(memory) => memory.data(&store).get(start..end).map(<[u8]>::to_vec),
+            Self::Shared(memory) => {
+                let cells = memory.data().get(start..end)?;
+                // SAFETY: in bounds; the module wrote its result there before
+                // returning and nothing writes it during the copy.
+                Some(unsafe { std::slice::from_raw_parts(cells.as_ptr() as *const u8, len) }.to_vec())
+            }
+        }
+    }
 }
 
 /// Add the `ae_ui` imports to `linker`.
 pub fn link<T: HasUi>(linker: &mut Linker<T>) -> Result<()> {
-    fn rows<'a, T: HasUi>(host: &'a Caller<'_, T>) -> Option<&'a dyn UiRows> {
-        host.data().ui().rows.as_deref()
-    }
-    linker.func_wrap("ae_ui", "view_available", |host: Caller<'_, T>| {
-        u32::from(rows(&host).is_some())
-    })?;
-    linker.func_wrap("ae_ui", "view_tick", |host: Caller<'_, T>| {
-        rows(&host).map_or(0, |r| r.tick())
-    })?;
-    linker.func_wrap("ae_ui", "view_rows", |host: Caller<'_, T>| {
-        rows(&host).map_or(0, |r| r.len() as u32)
-    })?;
-    linker.func_wrap("ae_ui", "view_row", |host: Caller<'_, T>, row: u32| {
-        rows(&host).and_then(|r| r.row(row as usize)).unwrap_or(MISSING)
-    })?;
-    linker.func_wrap("ae_ui", "view_columns", |host: Caller<'_, T>| {
-        rows(&host).map_or(0, |r| r.columns() as u32)
-    })?;
-    linker.func_wrap("ae_ui", "view_field", |host: Caller<'_, T>, column: u32| {
-        rows(&host).and_then(|r| r.field(column as usize)).unwrap_or(u32::MAX)
-    })?;
-    linker.func_wrap("ae_ui", "view_word", |host: Caller<'_, T>, row: u32, column: u32| {
-        rows(&host)
-            .and_then(|r| r.word(row as usize, column as usize))
-            .map_or(MISSING, u64::from)
-    })?;
-    linker.func_wrap("ae_ui", "view_screen", |host: Caller<'_, T>, row: u32| {
-        let ui = host.data().ui();
-        ui.rows
-            .as_ref()
-            .filter(|r| (row as usize) < r.len())
-            .and(ui.screen.as_ref())
-            .and_then(|screen| *screen.get(row as usize)?)
-            .map_or(MISSING, |[x, y]| u64::from(x.to_bits()) << 32 | u64::from(y.to_bits()))
-    })?;
+    linker.func_wrap(
+        "ae_ui",
+        "project",
+        |mut host: Caller<'_, T>, points: u32, n: u32, out: u32| -> u32 {
+            let Some(projector) = host.data().ui().projector.clone() else {
+                return 0;
+            };
+            let len = n as usize * 8;
+            if n as usize > MAX_PROJECT_POINTS {
+                return 0;
+            }
+            let Some(input) = read_memory(&mut host, points, len) else {
+                return 0;
+            };
+            let mut output = Vec::with_capacity(len);
+            for p in input.as_chunks::<8>().0 {
+                let x = f32::from_le_bytes(p[..4].try_into().unwrap());
+                let y = f32::from_le_bytes(p[4..].try_into().unwrap());
+                let at = projector(x, y).unwrap_or([f32::NAN; 2]);
+                output.extend_from_slice(&at[0].to_le_bytes());
+                output.extend_from_slice(&at[1].to_le_bytes());
+            }
+            if write_memory(&mut host, out, &output) { n } else { 0 }
+        },
+    )?;
     linker.func_wrap("ae_ui", "inbox_size", |host: Caller<'_, T>| {
         host.data().ui().inbox.len() as u32
     })?;
@@ -108,10 +106,7 @@ pub fn link<T: HasUi>(linker: &mut Linker<T>) -> Result<()> {
             if (capacity as usize) < inbox.len() {
                 return 0;
             }
-            let Some(memory) = host.get_export("memory").and_then(|export| export.into_memory()) else {
-                return 0;
-            };
-            if memory.write(&mut host, ptr as usize, &inbox).is_ok() {
+            if write_memory(&mut host, ptr, &inbox) {
                 inbox.len() as u32
             } else {
                 0
@@ -121,11 +116,49 @@ pub fn link<T: HasUi>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
+/// Most points one `project` call takes.
+pub const MAX_PROJECT_POINTS: usize = 1 << 20;
+
+/// `len` bytes of the module's memory (its own or the host's shared one).
+fn read_memory<T: HasUi>(host: &mut Caller<'_, T>, at: u32, len: usize) -> Option<Vec<u8>> {
+    let start = at as usize;
+    let end = start.checked_add(len)?;
+    match host.get_export("memory").and_then(|export| export.into_memory()) {
+        Some(memory) => memory.data(&host).get(start..end).map(<[u8]>::to_vec),
+        None => {
+            let memory = host.data().shared_memory()?;
+            let cells = memory.data().get(start..end)?;
+            // SAFETY: in bounds; the module handed this buffer over for the
+            // call.
+            Some(unsafe { std::slice::from_raw_parts(cells.as_ptr() as *const u8, len) }.to_vec())
+        }
+    }
+}
+
+/// Write `bytes` into the module's memory at `at`; false out of bounds.
+fn write_memory<T: HasUi>(host: &mut Caller<'_, T>, at: u32, bytes: &[u8]) -> bool {
+    match host.get_export("memory").and_then(|export| export.into_memory()) {
+        Some(memory) => memory.write(&mut *host, at as usize, bytes).is_ok(),
+        None => host.data().shared_memory().is_some_and(|memory| {
+            let Some(cells) = (at as usize)
+                .checked_add(bytes.len())
+                .and_then(|end| memory.data().get(at as usize..end))
+            else {
+                return false;
+            };
+            // SAFETY: in bounds; the module handed this buffer over for the
+            // call.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), cells.as_ptr() as *mut u8, bytes.len()) };
+            true
+        }),
+    }
+}
+
 /// A module's UI exports.
 pub struct UiExports {
     init: TypedFunc<(), u64>,
     update: TypedFunc<(), u64>,
-    memory: Memory,
+    memory: ModuleMemory,
 }
 
 impl UiExports {
@@ -140,9 +173,17 @@ impl UiExports {
             .map_err(anyhow::Error::from)
             .context("UI module version call")?;
         ensure!(version == VERSION, "UI module ABI {version}, expected {VERSION}");
-        let memory = instance
-            .get_memory(&mut store, "memory")
-            .context("UI module must export memory")?;
+        let memory = match instance.get_memory(&mut store, "memory") {
+            Some(memory) => ModuleMemory::Private(memory),
+            None => ModuleMemory::Shared(
+                store
+                    .as_context()
+                    .data()
+                    .shared_memory()
+                    .cloned()
+                    .context("UI module has no memory")?,
+            ),
+        };
         Ok(Some(Self {
             init: instance.get_typed_func(&mut store, "ae_ui_init")?,
             update: instance.get_typed_func(&mut store, "ae_ui_update")?,
@@ -152,21 +193,20 @@ impl UiExports {
 
     /// The module's declaration.
     pub fn init<T: HasUi>(&self, store: impl AsContextMut<Data = T>) -> Result<Declaration> {
-        self.call(store, &self.init, None, None, &[] as &[Event])
+        self.call(store, &self.init, None, &[] as &[Event])
             .context("UI module declaration")
     }
 
-    /// Deliver a batch of events and return the module's commands in order.
-    /// `screen` holds the screen positions of `rows`.
+    /// Deliver a batch of events and return the module's commands in order;
+    /// `project` answers with `projector` during the call.
     pub fn update<T: HasUi>(
         &self,
         store: impl AsContextMut<Data = T>,
-        rows: Option<Rows>,
-        screen: Option<Screen>,
+        projector: Option<Projector>,
         events: &[Event],
     ) -> Result<Vec<Command>> {
         let commands: Vec<Command> = self
-            .call(store, &self.update, rows, screen, events)
+            .call(store, &self.update, projector, events)
             .context("UI module update")?;
         ensure!(commands.len() <= MAX_COMMANDS, "too many UI module commands");
         Ok(commands)
@@ -176,8 +216,7 @@ impl UiExports {
         &self,
         mut store: impl AsContextMut<Data = T>,
         function: &TypedFunc<(), u64>,
-        rows: Option<Rows>,
-        screen: Option<Screen>,
+        projector: Option<Projector>,
         inbox: &[impl Serialize],
     ) -> Result<R> {
         let inbox = if inbox.is_empty() {
@@ -189,18 +228,20 @@ impl UiExports {
             inbox.len() <= MAX_MESSAGE_BYTES,
             "UI event batch exceeds its byte limit"
         );
-        // The call's rows replace the standing ones ([`UiHost::set_rows`])
-        // for its length.
+        // The call's projector replaces the standing one
+        // ([`UiHost::set_projector`]) for its length.
         let mut ctx = store.as_context_mut();
         let ui = ctx.data_mut().ui_mut();
         ui.inbox = inbox.into();
-        let standing = (
-            std::mem::replace(&mut ui.rows, rows),
-            std::mem::replace(&mut ui.screen, screen),
-        );
+        let standing = match projector {
+            Some(p) => Some(ui.projector.replace(p)),
+            None => None,
+        };
         let result = function.call(&mut ctx, ());
         let ui = ctx.data_mut().ui_mut();
-        (ui.rows, ui.screen) = standing;
+        if let Some(standing) = standing {
+            ui.projector = standing;
+        }
         ui.inbox = Arc::default();
         self.decode(&ctx, result?)
     }
@@ -215,9 +256,8 @@ impl UiExports {
         let end = start.checked_add(len).context("UI module result range overflow")?;
         let bytes = self
             .memory
-            .data(&store)
-            .get(start..end)
+            .read(&store, start, end - start)
             .context("UI module result outside memory")?;
-        serde_json::from_slice(bytes).context("decode UI module result")
+        serde_json::from_slice(&bytes).context("decode UI module result")
     }
 }

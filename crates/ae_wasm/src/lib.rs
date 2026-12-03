@@ -6,18 +6,28 @@
 //! and work in place on component columns.
 //!
 //! Rules every instance set follows (established by the M0 spikes):
-//! * Instance 0 owns the guest heap: it runs `__wasm_call_ctors`, and the
-//!   other instances' stacks and TLS blocks are allocated with its `malloc`.
+//! * Instance 0 owns the guest heap: it runs `__wasm_call_ctors`. The other
+//!   instances' stacks and TLS blocks come from the host's allocator when the
+//!   builder has one ([`InstanceSetBuilder::alloc`]: the sim's page pool),
+//!   else from instance 0's `malloc`.
 //! * Every other instance gets a private shadow stack (`__stack_pointer`)
 //!   and TLS block (`__wasm_init_tls`) before its first call. Without that it
 //!   shares instance 0's stack and has no TLS block at all.
-//! * Host-owned ranges (the column arena) are claimed by growing the memory
-//!   from the host; the guest allocator then grows around them.
+//! * The sim creates the memory at a set size, growable to a set maximum
+//!   ([`SimModule::new_memory_pages`]), and hands everything past the
+//!   module's part out from one page pool: the guest heap's pages (`ae-sdk`'s
+//!   allocator), its own ranges and the component columns. Only the pool
+//!   grows the memory, from the host. A module without the SDK keeps a
+//!   growable memory ([`SimModule::new_memory`]), and the host claims ranges
+//!   by growing it ([`claim_pages`]); the guest allocator then grows around
+//!   them.
+
+pub mod guest;
 
 use anyhow::{Context, Result, bail, ensure};
 use wasmtime::{
-    Config, Engine, ExternType, Instance as WasmInstance, Linker, Module, SharedMemory, Store, TypedFunc, Val,
-    WasmParams, WasmResults,
+    Config, Engine, ExternType, Instance as WasmInstance, Linker, MemoryType, Module, SharedMemory, Store, TypedFunc,
+    Val, WasmParams, WasmResults,
 };
 
 pub const PAGE_BYTES: u64 = 65536;
@@ -64,8 +74,7 @@ impl SimModule {
         })
     }
 
-    /// A new shared memory of the type the module imports as `env.memory`.
-    pub fn new_memory(&self) -> Result<SharedMemory> {
+    fn memory_type(&self) -> Result<MemoryType> {
         let ty = self
             .module
             .imports()
@@ -78,7 +87,43 @@ impl SimModule {
             ty.is_shared(),
             "sim module's env.memory is not shared (build for wasm32-wasip1-threads)"
         );
-        Ok(SharedMemory::new(&self.engine, ty)?)
+        Ok(ty)
+    }
+
+    /// The module's memory: its initial size and its maximum, in pages.
+    pub fn memory_limits(&self) -> Result<(u64, u64)> {
+        let ty = self.memory_type()?;
+        Ok((ty.minimum(), ty.maximum().unwrap_or(ty.minimum())))
+    }
+
+    /// Whether the module imports function `module.name`.
+    pub fn imports_func(&self, module: &str, name: &str) -> bool {
+        self.module
+            .imports()
+            .any(|i| i.module() == module && i.name() == name && matches!(i.ty(), ExternType::Func(_)))
+    }
+
+    /// A new shared memory of the type the module imports as `env.memory`,
+    /// which grows on demand.
+    pub fn new_memory(&self) -> Result<SharedMemory> {
+        Ok(SharedMemory::new(&self.engine, self.memory_type()?)?)
+    }
+
+    /// A new shared memory of `pages` pages that may grow to `max_pages`.
+    /// The module's limits must allow both (sim guests link with
+    /// `--max-memory=4294967296`).
+    pub fn new_memory_pages(&self, pages: u64, max_pages: u64) -> Result<SharedMemory> {
+        let (initial, maximum) = self.memory_limits()?;
+        ensure!(
+            initial <= pages && pages <= max_pages && max_pages <= maximum,
+            "the sim needs a memory of {pages} pages growing to {max_pages}, but the module allows \
+             {initial} to {maximum}; sim guests link with --max-memory=4294967296 (see games/sandbox/build.rs)"
+        );
+        let (pages, max_pages) = (
+            u32::try_from(pages).context("memory size")?,
+            u32::try_from(max_pages).context("memory size")?,
+        );
+        Ok(SharedMemory::new(&self.engine, MemoryType::shared(pages, max_pages))?)
     }
 }
 
@@ -180,6 +225,10 @@ pub struct InstanceSetBuilder<'a, T: 'static> {
     pub stack_bytes: u32,
     /// Defines the module's host imports (except `env.memory`).
     pub link: &'a dyn Fn(&mut Linker<T>) -> Result<()>,
+    /// Allocates `bytes` of guest memory, 16-byte aligned, for the other
+    /// instances' stacks and TLS blocks; `None` takes them from instance 0's
+    /// `malloc`.
+    pub alloc: Option<&'a dyn Fn(u32) -> Result<u32>>,
     /// Per-instance store data.
     pub data: &'a dyn Fn(usize) -> T,
 }
@@ -202,12 +251,16 @@ impl<T: 'static> InstanceSetBuilder<'_, T> {
         let mut instances = vec![owner];
         for index in 1..self.count {
             let mut instance = self.instantiate(&memory, index)?;
-            let stack = guest_malloc(&malloc, &mut instances[0], self.stack_bytes)?;
+            let take = |instances: &mut Vec<Instance<T>>, bytes: u32| match self.alloc {
+                Some(alloc) => alloc(bytes),
+                None => guest_malloc(&malloc, &mut instances[0], bytes),
+            };
+            let stack = take(&mut instances, self.stack_bytes)?;
             instance.set_global_i32("__stack_pointer", ((stack + self.stack_bytes) & !15) as i32)?;
             let size = instance.global_i32("__tls_size")? as u32;
             let align = (instance.global_i32("__tls_align")? as u32).max(1);
             if size > 0 {
-                let raw = guest_malloc(&malloc, &mut instances[0], size + align)?;
+                let raw = take(&mut instances, size + align)?;
                 instance
                     .func::<u32, ()>("__wasm_init_tls")?
                     .call(&mut instance.store, raw.next_multiple_of(align))?;

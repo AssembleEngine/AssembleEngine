@@ -277,7 +277,6 @@ mod tests {
 
     fn field(name: &str, offset: u32, size: u32, kind: u32) -> FieldDecl {
         FieldDecl {
-            id: ae_abi::name_id(name),
             name: name.into(),
             offset,
             size,
@@ -294,6 +293,8 @@ mod tests {
             align: 4,
             event: false,
             command: false,
+            interpolated: false,
+            view: 0,
             fields,
         };
         let mut components = vec![

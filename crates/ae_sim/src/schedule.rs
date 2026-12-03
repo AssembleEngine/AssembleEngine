@@ -19,7 +19,7 @@
 //! Layers only depend on the declarations, never on worker count or timing,
 //! so which layer's commands a system sees is part of the game's semantics.
 
-use ae_ecs::{Access, ComponentId};
+use ae_store::{Access, ComponentId};
 use anyhow::{Result, bail, ensure};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -40,6 +40,12 @@ pub enum Mode {
     Parallel,
     /// All of the system's ranges run on one worker, in order.
     Serial,
+    /// A stream system: outside the tick's schedule. The host runs it on
+    /// request ([`crate::runtime::Runtime::stream`]), serially, to copy
+    /// rows into a render world. It reads only (query terms `read` or
+    /// `without`, `get`s), emits and reads no events and has no cadence,
+    /// so whether and how often it runs cannot reach the sim.
+    Stream,
 }
 
 /// When a system runs.
@@ -91,7 +97,7 @@ impl Cadence {
 pub struct SystemDecl {
     pub name: String,
     /// Query terms; may be empty (the system runs once per tick, no rows).
-    pub terms: Vec<ae_ecs::Term>,
+    pub terms: Vec<ae_store::Term>,
     pub emits: Vec<u64>,
     pub reads_events: Vec<u64>,
     /// Components read of other entities during the run (`get(T)`): reads
@@ -137,7 +143,7 @@ impl SystemDecl {
         for &id in &self.gets {
             // A `get` of a component also read as a term is one read; of a
             // written one is rejected when the module loads.
-            let r = Resource::Component(ae_ecs::ComponentId(id));
+            let r = Resource::Component(ae_store::ComponentId(id));
             if seen.insert(r) {
                 reads.insert(r);
             }
@@ -168,6 +174,64 @@ pub struct Schedule {
 }
 
 pub fn compute(systems: &[SystemDecl]) -> Result<Schedule> {
+    // Stream systems stay out of the order, so the schedule (positions and
+    // so command keys, layers) is the one the module would have without
+    // them; they take positions after every scheduled system's.
+    if systems.iter().any(|s| s.mode == Mode::Stream) {
+        for s in systems.iter().filter(|s| s.mode == Mode::Stream) {
+            ensure!(
+                s.terms.iter().all(|t| t.access != Access::Write)
+                    && s.emits.is_empty()
+                    && s.reads_events.is_empty()
+                    && s.cadence == Cadence::EveryTick,
+                "stream system `{}` may only read: no write terms, events or cadence",
+                s.name
+            );
+        }
+        let scheduled: Vec<usize> = (0..systems.len())
+            .filter(|&i| systems[i].mode != Mode::Stream)
+            .collect();
+        let names: BTreeSet<&str> = scheduled.iter().map(|&i| systems[i].name.as_str()).collect();
+        for s in systems {
+            if let Some(dep) = s
+                .after
+                .iter()
+                .find(|d| !names.contains(d.as_str()) && systems.iter().any(|o| o.name == **d))
+            {
+                bail!(
+                    "system `{}` runs after stream system `{dep}`, which is not scheduled",
+                    s.name
+                );
+            }
+        }
+        let sub: Vec<SystemDecl> = scheduled.iter().map(|&i| systems[i].clone()).collect();
+        let inner = compute(&sub)?;
+        let mut position = vec![0u32; systems.len()];
+        let mut layer_of = vec![u32::MAX; systems.len()];
+        for (k, &i) in scheduled.iter().enumerate() {
+            position[i] = inner.position[k];
+            layer_of[i] = inner.layer_of[k];
+        }
+        let streams = (0..systems.len()).filter(|&i| systems[i].mode == Mode::Stream);
+        for (p, i) in (scheduled.len() as u32..).zip(streams) {
+            position[i] = p;
+        }
+        return Ok(Schedule {
+            order: inner.order.iter().map(|&k| scheduled[k]).collect(),
+            position,
+            layer_of,
+            layers: inner
+                .layers
+                .iter()
+                .map(|l| l.iter().map(|&k| scheduled[k]).collect())
+                .collect(),
+            edges: inner
+                .edges
+                .iter()
+                .map(|&(a, b, why)| (scheduled[a], scheduled[b], why))
+                .collect(),
+        });
+    }
     let count = systems.len();
     let mut by_name = BTreeMap::new();
     for (index, s) in systems.iter().enumerate() {
@@ -264,7 +328,7 @@ pub fn compute(systems: &[SystemDecl]) -> Result<Schedule> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ae_ecs::Term;
+    use ae_store::Term;
 
     fn sys(name: &str, reads: &[u64], writes: &[u64]) -> SystemDecl {
         let mut terms: Vec<Term> = reads
@@ -295,6 +359,58 @@ mod tests {
             .iter()
             .map(|l| l.iter().map(|&i| systems[i].name.clone()).collect())
             .collect()
+    }
+
+    fn stream(name: &str, reads: &[u64]) -> SystemDecl {
+        SystemDecl {
+            mode: Mode::Stream,
+            ..sys(name, reads, &[])
+        }
+    }
+
+    #[test]
+    fn stream_systems_leave_the_schedule_as_it_was() {
+        let plain = [sys("a", &[1], &[]), sys("w", &[], &[1]), sys("b", &[], &[1])];
+        let with = [
+            sys("a", &[1], &[]),
+            stream("view", &[1]),
+            sys("w", &[], &[1]),
+            sys("b", &[], &[1]),
+        ];
+        let (p, s) = (compute(&plain).unwrap(), compute(&with).unwrap());
+        assert_eq!(names(&plain, &p), names(&with, &s));
+        assert_eq!(
+            [p.position[0], p.position[1], p.position[2]],
+            [s.position[0], s.position[2], s.position[3]],
+            "the scheduled systems keep their positions"
+        );
+        assert_eq!(
+            (s.position[1], s.layer_of[1]),
+            (3, u32::MAX),
+            "the stream system comes after them all"
+        );
+        assert!(!s.order.contains(&1));
+    }
+
+    #[test]
+    fn stream_systems_only_read() {
+        let mut w = stream("view", &[]);
+        w.terms.push(Term {
+            component: ComponentId(1),
+            access: Access::Write,
+        });
+        assert!(compute(&[w]).is_err(), "a write term");
+        let mut e = stream("view", &[1]);
+        e.emits = vec![9];
+        assert!(compute(&[e]).is_err(), "an event");
+        let mut r = stream("view", &[1]);
+        r.reads_events = vec![9];
+        assert!(compute(&[r]).is_err(), "an event read");
+        let mut c = stream("view", &[1]);
+        c.cadence = Cadence::Every { n: 2, phase: 0 };
+        assert!(compute(&[c]).is_err(), "a cadence");
+        let err = compute(&[stream("view", &[1]), after(sys("a", &[1], &[]), &["view"])]).unwrap_err();
+        assert!(format!("{err}").contains("not scheduled"), "{err}");
     }
 
     #[test]

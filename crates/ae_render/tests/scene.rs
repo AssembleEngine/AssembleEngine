@@ -1,4 +1,4 @@
-//! The render contract (version 5) on the GPU, with the tiny test module in
+//! The render contract (version 6) on the GPU, with the tiny test module in
 //! `tests/scene_module`: State survives frames, Upload reaches the shader,
 //! a pass that records nothing is skipped, the tail encodes the display and
 //! reads it back. Ignored by default (needs a Vulkan 1.3 GPU and the
@@ -117,4 +117,54 @@ fn a_scene_module_keeps_state_reads_uploads_and_skips_idle_passes() {
         (0, 0),
         "validation messages (see stderr)"
     );
+}
+
+/// Not a GPU test: the module reads the render world the host attached, in
+/// its own memory, through `ae-render-sdk`'s `world` (its `update` sums
+/// component `0x20` into the upload's second word).
+#[test]
+fn the_scene_module_reads_the_render_world() -> Result<()> {
+    use ae_render::module::{DeclareTarget, SceneWasm, engine};
+    use ae_store::ComponentId;
+    use ae_store::render::RenderComponent;
+    let mut m = SceneWasm::load(&engine(), &module())?;
+    let target = DeclareTarget {
+        width: EXTENT.width,
+        height: EXTENT.height,
+        color_format: vk::Format::R8G8B8A8_SRGB,
+        flags: 0,
+        encoding: OutputEncoding::Sdr,
+        levels: DisplayLevels::FLAT,
+        working: WorkingSpace::Bt709,
+        gamut: Gamut::Bt709,
+    };
+    m.declare(&target, "", 2)?.expect("the module declares");
+    let data = FrameData {
+        width: EXTENT.width,
+        height: EXTENT.height,
+        ..FrameData::default()
+    };
+    let second = |m: &mut SceneWasm| -> Result<Vec<f32>> {
+        Ok(m.frame(&data)?
+            .uploads
+            .iter()
+            .filter(|(_, bytes)| bytes.len() == 16)
+            .map(|(_, bytes)| f32::from_le_bytes(bytes[4..8].try_into().unwrap()))
+            .collect())
+    };
+    assert_eq!(second(&mut m)?, [0.0], "no world yet");
+    let hp = RenderComponent {
+        name: "Hp".into(),
+        id: 0x20,
+        size: 4,
+        align: 4,
+    };
+    let mut writer = m.attach_render_world(&[hp])?;
+    let mut frame = writer.begin();
+    for e in 1..=100u64 {
+        frame.push(e, &[(ComponentId(0x20), &(e as u32).to_le_bytes())])?;
+    }
+    frame.publish(1);
+    assert_eq!(second(&mut m)?, [5050.0], "the sum of R's rows");
+    Ok(())
 }

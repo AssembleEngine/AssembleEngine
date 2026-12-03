@@ -6,7 +6,7 @@
 //!
 //! One runtime at a time: the column arena is process-wide.
 
-use ae_sdk::nav::{Body, NavAgent};
+use ae_sdk::nav::{NavMode, Position};
 use ae_services::nav::{Map, NavPlugin};
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use anyhow::{Result, ensure};
@@ -57,13 +57,13 @@ fn run(rt: &mut Runtime, workers: usize, param: u64) -> Result<Outcome> {
         if world.tick <= KILL_AT {
             continue;
         }
-        let bodies: BTreeMap<u64, Body> = rows(rt, &world, "Body")?;
-        let agents: BTreeMap<u64, NavAgent> = rows(rt, &world, "NavAgent")?;
+        let positions: BTreeMap<u64, Position> = rows(rt, &world, "Position")?;
+        let modes: BTreeMap<u64, NavMode> = rows(rt, &world, "NavMode")?;
         let roles: BTreeMap<u64, Role> = rows(rt, &world, "Role")?;
         for (&e, role) in &roles {
             let n = role.n;
-            let Some(b) = bodies.get(&e) else { continue };
-            out.by_role.entry(n).or_default().push(([b.x, b.y], agents[&e].mode));
+            let Some(p) = positions.get(&e) else { continue };
+            out.by_role.entry(n).or_default().push(([p.x, p.y], modes[&e].mode));
         }
     }
     out.digest = rt.digest(&world)?.total;

@@ -149,7 +149,7 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     );
 
     // Player 1 flips a bit after tick 100: caught at the checkpoint after it.
-    let (relay, _) = game(7652, 180, None, Some((1, "100:Body.x:5")));
+    let (relay, _) = game(7652, 180, None, Some((1, "100:Position.x:5")));
     let r = text(&relay);
     assert!(!relay.status.success() && r.contains("DESYNC at tick 120"), "{r}");
     std::fs::remove_dir_all(&dir).ok();

@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 ae_render_abi.workspace = true
+ae-heap.workspace = true

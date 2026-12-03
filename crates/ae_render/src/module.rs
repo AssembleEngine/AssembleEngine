@@ -5,27 +5,44 @@
 //! A game's client module is one instance with two halves: the scene (the
 //! render contract) and, when it exports `ae_ui_*`, the UI
 //! ([`ae_ui::module`]), which share the module's memory and state. It is
-//! trusted (like the sim module) but gets its own store and memory and no
-//! imports beyond the UI's `ae_ui` ones: everything it hands back is copied
+//! trusted (like the sim module) but gets its own store and memory, and no
+//! imports beyond the UI's `ae_ui` ones and the guest heap's and std's few
+//! (`ae_wasm::guest`; other WASI calls trap): everything it hands back is copied
 //! out of its memory with bounds checks, and the graph and program table
 //! are validated before use (`ae_framegraph::descriptor::decode`,
 //! `scene::replay`). A trap is an error the caller can survive: the scene
 //! keeps its last good graph. A call that runs [`HANG_SECONDS`] is stopped
 //! as a hang (wasmtime's epoch interruption, which costs the frame path
-//! far less than fuel), and its memory is bounded by [`MAX_MEMORY_BYTES`].
+//! far less than fuel).
+//!
+//! **Memory.** A module is built for `wasm32-wasip1-threads` and imports a
+//! shared `env.memory` the host makes, laid out as the sim's is
+//! (`ae_wasm::guest::GuestSpace`): the module's part, then one page pool
+//! that its heap (`ae-render-sdk` installs `ae-heap`'s) and the render
+//! world's columns share, and that alone grows the memory, up to
+//! [`MAX_MEMORY_PAGES`]. A shared memory never moves, so host structures
+//! hold addresses into it, and another thread may write the render world's
+//! pages while the module runs.
 
 use crate::colorspace::{Gamut, WorkingSpace};
 use crate::encode::{DisplayLevels, OutputEncoding};
 use ae_render_abi::module::{self as abi, DeclareInput};
-use ae_ui::module::{HasUi, Rows, Screen, UiExports, UiHost};
+use ae_store::ComponentId;
+use ae_store::render::{Query, Reader, RenderComponent, RenderWorld, Writer};
+use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
+use ae_wasm::guest::{self, GuestHeap, GuestIo, GuestPages, GuestSpace};
 use anyhow::{Context as _, Result, bail, ensure};
 use ash::vk;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
-use wasmtime::{Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
+use wasmtime::{
+    Caller, Config, Engine, ExternType, Linker, MemoryType, Module, SharedMemory, Store, StoreLimits,
+    StoreLimitsBuilder, TypedFunc,
+};
 
 /// What a module is asked to declare for: the target, the scene's flags and
 /// the output's display spec.
@@ -69,10 +86,16 @@ impl DeclareTarget {
 pub const HANG_SECONDS: u64 = 2;
 /// How often the hang guard's clock ticks.
 const EPOCH: Duration = Duration::from_millis(100);
-/// The most memory a module may grow to.
-pub const MAX_MEMORY_BYTES: usize = 1 << 30;
+/// The most memory a module's memory grows to, in 64 KiB pages (4 GiB, the
+/// wasm32 limit).
+pub const MAX_MEMORY_PAGES: u64 = 65536;
+/// The region past the module's own initial memory that wasi-libc's malloc
+/// (for libc's internal needs) takes, in 64 KiB pages (4 MiB).
+const LIBC_PAGES: u64 = 64;
+/// The page pool's page size.
+const POOL_PAGE_BYTES: usize = 4096;
 
-/// The wasmtime engine for client modules (Cranelift, private memories,
+/// The wasmtime engine for client modules (Cranelift, shared memories,
 /// epoch interruption). One per process, with one thread that advances
 /// its epoch every [`EPOCH`].
 pub fn engine() -> Engine {
@@ -81,6 +104,8 @@ pub fn engine() -> Engine {
         .get_or_init(|| {
             let mut config = Config::new();
             config.epoch_interruption(true);
+            config.wasm_threads(true);
+            config.shared_memory(true);
             let engine = Engine::new(&config).expect("the client modules' wasmtime engine");
             let ticking = engine.weak();
             std::thread::Builder::new()
@@ -98,9 +123,24 @@ pub fn engine() -> Engine {
         .clone()
 }
 
-/// The store's data: the UI's import state and the memory limits.
+/// The render world the module reads (`ae_world` imports): its reader and
+/// the queries the module made, by their sorted components.
+struct WorldLink {
+    reader: Reader,
+    queries: Vec<(Vec<u64>, Query)>,
+}
+
+/// The store's data: the UI's import state, the guest heap's, the render
+/// world's and the limits.
 struct ModuleHost {
+    world: Option<WorldLink>,
     ui: UiHost,
+    memory: SharedMemory,
+    heap: Arc<GuestHeap>,
+    pages: Arc<GuestPages>,
+    /// What the module wrote to stdout and stderr since the last call (a
+    /// panic message), for the error a trap becomes.
+    output: Vec<u8>,
     limits: StoreLimits,
 }
 
@@ -111,14 +151,33 @@ impl HasUi for ModuleHost {
     fn ui_mut(&mut self) -> &mut UiHost {
         &mut self.ui
     }
+    fn shared_memory(&self) -> Option<&SharedMemory> {
+        Some(&self.memory)
+    }
 }
 
-pub const MODULE_TARGET: &str = "wasm32-unknown-unknown";
+impl GuestIo for ModuleHost {
+    fn memory(&self) -> &SharedMemory {
+        &self.memory
+    }
+    fn heap(&self) -> Option<&GuestHeap> {
+        Some(&self.heap)
+    }
+    fn pages(&self) -> Option<&GuestPages> {
+        Some(&self.pages)
+    }
+    fn output(&mut self) -> &mut Vec<u8> {
+        &mut self.output
+    }
+}
 
-/// The flags every client module (scene and UI) is built
-/// with (`CARGO_ENCODED_RUSTFLAGS`; the caller's own flags are not passed
-/// on): 128-bit WASM SIMD.
-pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128";
+pub const MODULE_TARGET: &str = "wasm32-wasip1-threads";
+
+/// The flags every client module (scene and UI) is built with
+/// (`CARGO_ENCODED_RUSTFLAGS`, `\x1f`-separated; the caller's own flags are
+/// not passed on): 128-bit WASM SIMD, the constructors exported for the
+/// host to run, and a 4 GiB maximum memory (the target's own is 1 GiB).
+pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128\x1f-Clink-arg=--export=__wasm_call_ctors\x1f-Clink-arg=--export=__wasi_init_tp\x1f-Clink-arg=--max-memory=4294967296";
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -185,7 +244,7 @@ pub fn build_crate(dir: &Path, crate_name: &str) -> Result<Vec<u8>> {
     std::fs::read(&wasm).with_context(|| format!("read {}", wasm.display()))
 }
 
-/// What a version-5 module's `declare` returned.
+/// What a version-6 module's `declare` returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneDeclared {
     pub graph: Vec<u8>,
@@ -194,7 +253,7 @@ pub struct SceneDeclared {
     pub index_words: u32,
 }
 
-/// What a version-5 module's `frame` returned.
+/// What a version-6 module's `frame` returned.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SceneFrame {
     pub commands: Vec<u32>,
@@ -202,12 +261,15 @@ pub struct SceneFrame {
     pub uploads: Vec<(ae_render_abi::commands::Upload, Vec<u8>)>,
 }
 
-/// A loaded version-5 render module: a game's scene renderer
+/// A loaded version-6 render module: a game's scene renderer
 /// ([`ae_render_abi::module::CONTRACT_VERSION`]).
 pub struct SceneWasm {
     store: Store<ModuleHost>,
     ui: Option<UiExports>,
-    memory: Memory,
+    memory: SharedMemory,
+    /// The module's memory laid out: the pool its heap and the render
+    /// world's columns share.
+    space: Arc<GuestSpace>,
     declare: TypedFunc<(), u32>,
     frame: TypedFunc<(), u32>,
     declare_input: u32,
@@ -216,9 +278,133 @@ pub struct SceneWasm {
     pub loaded: Instant,
 }
 
-/// A call may run [`HANG_SECONDS`] from now.
+/// A call may run [`HANG_SECONDS`] from now; what the module writes from
+/// now on is the call's.
 fn guard(store: &mut Store<ModuleHost>) {
     store.set_epoch_deadline(HANG_SECONDS * 1000 / EPOCH.as_millis() as u64);
+    store.data_mut().output.clear();
+}
+
+/// Words a chunk record takes: rows, entities, then a column per component.
+const CHUNK_HEAD_WORDS: usize = 2;
+
+/// The render world imports (`ae_world`):
+///
+/// | Import | What it does |
+/// |---|---|
+/// | `acquire(out) -> u32` | make the newest published frame R; 1 and `{tick: u64, age_us: u64}` at `out`, or 0 before the first |
+/// | `query(ids, n) -> u32` | a query for rows holding all `n` component ids (`u64`s at `ids`); a handle |
+/// | `chunks(query, ids, n, out, cap) -> u32` | R's chunks the query matches: up to `cap` records at `out`, each `u32 rows, u32 entities` (offset of `rows` `u64` ids), then per component `u32` (offset of its column); returns the total |
+///
+/// Offsets are into the module's memory: R's columns live there. A module
+/// without a render world gets 0 from each; a bad handle or range traps.
+/// `ae_world::acquire`'s header: tick, age (µs), period (µs), observer
+/// (`u64`s).
+pub const FRAME_HEADER_WORDS: usize = 4;
+
+fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
+    fn trap(e: anyhow::Error) -> wasmtime::Error {
+        wasmtime::Error::msg(format!("{e:#}"))
+    }
+    fn ids(memory: &SharedMemory, at: u32, n: u32) -> Result<Vec<ComponentId>> {
+        ensure!(
+            n as usize <= ae_store::MAX_QUERY_TERMS,
+            "{n} components (at most {})",
+            ae_store::MAX_QUERY_TERMS
+        );
+        let bytes = guest::read_guest(memory, at, n as usize * 8)?;
+        Ok(bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| ComponentId(u64::from_le_bytes(*b)))
+            .collect())
+    }
+    linker.func_wrap(
+        "ae_world",
+        "acquire",
+        |mut caller: Caller<'_, ModuleHost>, out: u32| -> wasmtime::Result<u32> {
+            let host = caller.data_mut();
+            let Some(link) = host.world.as_mut() else { return Ok(0) };
+            let Some(stamp) = link.reader.refresh() else {
+                return Ok(0);
+            };
+            let age = stamp.published.elapsed().as_micros() as u64;
+            let period = stamp.period.as_micros() as u64;
+            let mut header = [0u8; 8 * FRAME_HEADER_WORDS];
+            for (k, word) in [stamp.tick, age, period, stamp.observer as u64].into_iter().enumerate() {
+                header[8 * k..8 * k + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            guest::write_guest(&host.memory, out, &header).map_err(trap)?;
+            Ok(1)
+        },
+    )?;
+    linker.func_wrap(
+        "ae_world",
+        "query",
+        |mut caller: Caller<'_, ModuleHost>, at: u32, n: u32| -> wasmtime::Result<u32> {
+            let host = caller.data_mut();
+            let wanted = ids(&host.memory, at, n).map_err(trap)?;
+            let Some(link) = host.world.as_mut() else { return Ok(0) };
+            // A component this world has none of matches no rows (a game's
+            // optional one its sim does not declare).
+            if wanted.iter().any(|&c| link.reader.world().component_size(c).is_none()) {
+                return Ok(0);
+            }
+            let mut key: Vec<u64> = wanted.iter().map(|c| c.0).collect();
+            key.sort_unstable();
+            if let Some(k) = link.queries.iter().position(|(q, _)| *q == key) {
+                return Ok(k as u32 + 1);
+            }
+            let query = link.reader.world().query(&wanted).map_err(trap)?;
+            link.queries.push((key, query));
+            Ok(link.queries.len() as u32)
+        },
+    )?;
+    linker.func_wrap(
+        "ae_world",
+        "chunks",
+        |caller: Caller<'_, ModuleHost>, query: u32, at: u32, n: u32, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let run = || -> Result<u32> {
+                let wanted = ids(&host.memory, at, n)?;
+                let Some(link) = host.world.as_ref() else { return Ok(0) };
+                let (_, query) = link
+                    .queries
+                    .get((query as usize).wrapping_sub(1))
+                    .context("no such render world query")?;
+                let Some(view) = link.reader.current() else {
+                    return Ok(0);
+                };
+                let chunks = view.chunks(*query, &wanted)?;
+                let base = host.memory.data().as_ptr() as usize;
+                let offset = |p: *const u8| (p as usize - base) as u32;
+                let words = CHUNK_HEAD_WORDS + wanted.len();
+                let mut records = Vec::with_capacity(chunks.len().min(cap as usize) * words * 4);
+                for chunk in chunks.iter().take(cap as usize) {
+                    records.extend_from_slice(&(chunk.rows as u32).to_le_bytes());
+                    records.extend_from_slice(&offset(chunk.entities.cast()).to_le_bytes());
+                    for &c in &chunk.columns {
+                        records.extend_from_slice(&offset(c).to_le_bytes());
+                    }
+                }
+                guest::write_guest(&host.memory, out, &records)?;
+                Ok(chunks.len() as u32)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    Ok(())
+}
+
+/// `error` with what the module wrote during the call (a panic's message).
+fn with_output(store: &mut Store<ModuleHost>, error: anyhow::Error) -> anyhow::Error {
+    let output = std::mem::take(&mut store.data_mut().output);
+    let text = String::from_utf8_lossy(&output);
+    match text.trim() {
+        "" => error,
+        said => error.context(format!("the module wrote: {said}")),
+    }
 }
 
 /// The most upload bytes one frame may hand over.
@@ -229,36 +415,91 @@ impl SceneWasm {
         let module = Module::new(engine, bytes)
             .map_err(anyhow::Error::from)
             .context("compiling the render module")?;
-        if let Some(import) = module.imports().find(|i| i.module() != "ae_ui") {
-            bail!(
-                "client modules import only `ae_ui`; this one imports `{}::{}`",
-                import.module(),
-                import.name()
-            );
+        let mut memory_type = None;
+        for import in module.imports() {
+            match (import.module(), import.name(), import.ty()) {
+                ("env", "memory", ExternType::Memory(ty)) => memory_type = Some(ty),
+                ("ae_ui" | "ae_world" | "wasi_snapshot_preview1", ..) => {}
+                ("env", "ae_pages_alloc" | "ae_pages_free" | "ae_sbrk", ExternType::Func(_)) => {}
+                (module, name, _) => bail!(
+                    "client modules import only `ae_ui`, `ae_world`, the guest heap's and WASI's; this one imports `{module}::{name}`"
+                ),
+            }
         }
+        let memory_type = memory_type
+            .filter(MemoryType::is_shared)
+            .context("the module imports no shared `env.memory` (build it for wasm32-wasip1-threads)")?;
+        ensure!(
+            module
+                .imports()
+                .any(|i| i.module() == "env" && i.name() == "ae_pages_alloc"),
+            "the module does not import env.ae_pages_alloc: its heap needs ae-heap's allocator (build it against ae-render-sdk)"
+        );
+        let initial_pages = memory_type.minimum();
+        let max_pages = memory_type.maximum().unwrap_or(initial_pages).min(MAX_MEMORY_PAGES);
+        let module_pages = initial_pages + LIBC_PAGES;
+        ensure!(
+            module_pages < max_pages,
+            "the module's memory may grow to {max_pages} pages, no room past its own {module_pages} \
+             (client modules link with --max-memory=4294967296: MODULE_RUSTFLAGS)"
+        );
+        let memory = SharedMemory::new(
+            engine,
+            MemoryType::shared(
+                u32::try_from(module_pages).context("memory size")?,
+                u32::try_from(max_pages).context("memory size")?,
+            ),
+        )?;
+        let space = Arc::new(GuestSpace::new(
+            memory.clone(),
+            guest::Layout {
+                initial_pages,
+                module_pages,
+                max_memory_pages: max_pages,
+                pool_page_bytes: POOL_PAGE_BYTES,
+                heap_limit: None,
+            },
+        )?);
         let mut linker = Linker::new(engine);
         ae_ui::module::link(&mut linker)?;
+        guest::link_io(&mut linker)?;
+        link_world(&mut linker)?;
         let mut store = Store::new(
             engine,
             ModuleHost {
+                world: None,
                 ui: UiHost::default(),
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(MAX_MEMORY_BYTES)
-                    .instances(1)
-                    .memories(1)
-                    .tables(1)
-                    .build(),
+                memory: memory.clone(),
+                heap: space.heap.clone(),
+                pages: space.pages.clone(),
+                output: Vec::new(),
+                limits: StoreLimitsBuilder::new().instances(1).memories(1).tables(1).build(),
             },
         );
+        linker.define(&store, "env", "memory", memory.clone())?;
+        // Clocks, files and the rest of WASI trap if called.
+        linker.define_unknown_imports_as_traps(&module)?;
         store.limiter(|host| &mut host.limits);
         guard(&mut store);
         let instance = linker
             .instantiate(&mut store, &module)
             .map_err(anyhow::Error::from)
             .context("instantiating the render module")?;
-        let memory = instance
-            .get_memory(&mut store, "memory")
-            .context("the render module exports no `memory`")?;
+        // What a reactor's `_initialize` does (a cdylib has none): wasi-libc's
+        // main-thread record first (its thread list; pthread keys walk it),
+        // then the constructors.
+        if let Ok(init_tp) = instance.get_typed_func::<(), ()>(&mut store, "__wasi_init_tp") {
+            init_tp
+                .call(&mut store, ())
+                .map_err(anyhow::Error::from)
+                .context("the render module's thread pointer")?;
+        }
+        if let Ok(ctors) = instance.get_typed_func::<(), ()>(&mut store, "__wasm_call_ctors") {
+            ctors
+                .call(&mut store, ())
+                .map_err(anyhow::Error::from)
+                .context("the render module's constructors")?;
+        }
         let mut get = |name: &str| {
             instance
                 .get_typed_func::<(), u32>(&mut store, name)
@@ -292,6 +533,7 @@ impl SceneWasm {
             store,
             ui,
             memory,
+            space,
             declare,
             frame,
             declare_input,
@@ -315,38 +557,58 @@ impl SceneWasm {
     pub fn ui_init(&mut self) -> Result<Option<ae_ui::Declaration>> {
         let Some(ui) = &self.ui else { return Ok(None) };
         guard(&mut self.store);
-        ui.init(&mut self.store).map(Some)
+        ui.init(&mut self.store)
+            .map(Some)
+            .map_err(|e| with_output(&mut self.store, e))
     }
 
     /// Deliver UI events; the module's commands in order (none without a
     /// UI).
-    pub fn ui_update(
-        &mut self,
-        rows: Option<Rows>,
-        screen: Option<Screen>,
-        events: &[ae_ui::Event],
-    ) -> Result<Vec<ae_ui::Command>> {
+    pub fn ui_update(&mut self, projector: Option<Projector>, events: &[ae_ui::Event]) -> Result<Vec<ae_ui::Command>> {
         let Some(ui) = &self.ui else { return Ok(Vec::new()) };
         guard(&mut self.store);
-        ui.update(&mut self.store, rows, screen, events)
+        ui.update(&mut self.store, projector, events)
+            .map_err(|e| with_output(&mut self.store, e))
     }
 
-    /// The rows the scene's `frame` reads through the UI's imports (the
-    /// observer's view the UI last saw).
-    pub fn set_rows(&mut self, rows: Option<Rows>) {
-        self.store.data_mut().ui.set_rows(rows, None);
+    /// The projector `project` answers with between UI updates.
+    pub fn set_projector(&mut self, projector: Option<Projector>) {
+        self.store.data_mut().ui.set_projector(projector);
     }
 
     fn bytes(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>> {
-        let data = self.memory.data(&self.store);
-        data.get(ptr as usize..ptr as usize + len as usize)
-            .map(<[u8]>::to_vec)
-            .with_context(|| {
-                format!(
-                    "{len} bytes at {ptr:#x} are outside the module's memory ({} bytes)",
-                    data.len()
-                )
-            })
+        guest::read_guest(&self.memory, ptr, len as usize).with_context(|| {
+            format!(
+                "{len} bytes at {ptr:#x} are outside the module's memory ({} bytes)",
+                self.memory.data_size()
+            )
+        })
+    }
+
+    /// The module's memory laid out: its page pool, which the render
+    /// world's columns take pages from.
+    pub fn space(&self) -> &Arc<GuestSpace> {
+        &self.space
+    }
+
+    /// Make a render world in the module's memory (its columns take pages
+    /// from the module's pool) with `components`, which the module reads
+    /// through the `ae_world` imports, and return its writer. A new world
+    /// replaces the last one.
+    pub fn attach_render_world(&mut self, components: &[RenderComponent]) -> Result<Writer> {
+        let world = Arc::new(RenderWorld::new(Box::new(self.space.pool.clone()), components)?);
+        let writer = world.writer().context("a new world's writer")?;
+        let reader = world.reader().context("a new world's reader")?;
+        self.store.data_mut().world = Some(WorldLink {
+            reader,
+            queries: Vec::new(),
+        });
+        Ok(writer)
+    }
+
+    /// Bytes of pool pages the module's heap holds.
+    pub fn heap_bytes(&self) -> usize {
+        self.space.pages.held()
     }
 
     fn words(&mut self, ptr: u32, count: u32) -> Result<Vec<u32>> {
@@ -360,13 +622,7 @@ impl SceneWasm {
     }
 
     fn write(&mut self, at: u32, bytes: &[u8]) -> Result<()> {
-        let at = at as usize;
-        self.memory
-            .data_mut(&mut self.store)
-            .get_mut(at..at + bytes.len())
-            .context("a host write is outside the module's memory")?
-            .copy_from_slice(bytes);
-        Ok(())
+        guest::write_guest(&self.memory, at, bytes).context("a host write is outside the module's memory")
     }
 
     /// Declare for a target with the client's settings (`key=value` lines)
@@ -391,7 +647,7 @@ impl SceneWasm {
         let ptr = self
             .declare
             .call(&mut self.store, ())
-            .map_err(anyhow::Error::from)
+            .map_err(|e| with_output(&mut self.store, e.into()))
             .context("render module `declare`")?;
         if ptr == 0 {
             return Ok(None);
@@ -429,7 +685,7 @@ impl SceneWasm {
         let ptr = self
             .frame
             .call(&mut self.store, ())
-            .map_err(anyhow::Error::from)
+            .map_err(|e| with_output(&mut self.store, e.into()))
             .context("render module `frame`")?;
         let out = self.words(ptr, 4)?;
         ensure!(
@@ -463,11 +719,14 @@ impl SceneWasm {
 mod tests {
     use super::*;
 
-    /// A module with the scene's exports; `declare` runs `body`.
+    /// A module with the scene's exports over a shared memory and the guest
+    /// heap's import; `declare` runs `body`.
     fn scene(imports: &str, body: &str) -> Vec<u8> {
         wat::parse_str(format!(
             r#"(module {imports}
-                 (memory (export "memory") 1)
+                 (import "env" "memory" (memory 1 65536 shared))
+                 (import "env" "ae_pages_alloc" (func $pages (param i32) (result i32)))
+                 (global $heap (export "heap") (mut i32) (i32.const 0))
                  (func (export "ae_render_version") (result i32) i32.const {version})
                  (func (export "ae_render_declare_input") (result i32) i32.const 0)
                  (func (export "ae_render_input") (result i32) i32.const 8192)
@@ -507,11 +766,89 @@ mod tests {
     }
 
     #[test]
-    fn imports_outside_the_ui_are_refused() {
-        let foreign = scene(r#"(import "wasi_snapshot_preview1" "fd_write" (func))"#, "");
+    fn the_heap_takes_pool_pages_and_the_pool_grows_the_memory() -> Result<()> {
+        // `declare` takes 64 MiB of pool pages and writes to their last byte.
+        let take = "(global.set $heap (call $pages (i32.const 0x4000000))) \
+                    (i32.store8 (i32.add (global.get $heap) (i32.const 0x3ffffff)) (i32.const 7))";
+        let mut m = SceneWasm::load(&engine(), &scene("", take))?;
+        let (base, size) = (m.memory.data().as_ptr(), m.memory.data_size());
+        assert_eq!(m.heap_bytes(), 0);
+        m.declare(&target(), "", 2)?;
+        assert_eq!(m.heap_bytes(), 64 << 20, "the heap holds the pages");
+        assert!(m.memory.data_size() >= size + (64 << 20), "the pool grew the memory");
+        assert_eq!(m.memory.data().as_ptr(), base, "a shared memory never moves");
+        Ok(())
+    }
+
+    #[test]
+    fn the_module_reads_the_render_world_in_its_memory() -> Result<()> {
+        // `declare` acquires R (header at 0xc000, result at 0xc100), makes
+        // a query for the component at 0xc200 and lists its chunks at
+        // 0xc300 (count at 0xc104).
+        let imports = r#"(import "ae_world" "acquire" (func $acquire (param i32) (result i32)))
+            (import "ae_world" "query" (func $query (param i32 i32) (result i32)))
+            (import "ae_world" "chunks" (func $chunks (param i32 i32 i32 i32 i32) (result i32)))"#;
+        let body = "(i32.store (i32.const 0xc100) (call $acquire (i32.const 0xc000))) \
+                    (i64.store (i32.const 0xc200) (i64.const 0x20)) \
+                    (i32.store (i32.const 0xc104) (call $chunks (call $query (i32.const 0xc200) (i32.const 1)) \
+                        (i32.const 0xc200) (i32.const 1) (i32.const 0xc300) (i32.const 4)))";
+        let mut m = SceneWasm::load(&engine(), &scene(imports, body))?;
+        // Without a world the imports answer 0.
+        m.declare(&target(), "", 2)?;
+        assert_eq!(m.bytes(0xc100, 8)?, [0; 8]);
+
+        let hp = RenderComponent {
+            name: "Hp".into(),
+            id: 0x20,
+            size: 4,
+            align: 4,
+        };
+        let mut writer = m.attach_render_world(&[hp])?;
+        m.declare(&target(), "", 2)?;
+        assert_eq!(m.bytes(0xc100, 4)?, [0; 4], "nothing published yet");
+        let mut frame = writer.begin();
+        for (e, v) in [(5u64, 50u32), (6, 60)] {
+            frame.push(e, &[(ComponentId(0x20), &v.to_le_bytes())])?;
+        }
+        frame.publish(9);
+        m.declare(&target(), "", 2)?;
+        let word =
+            |m: &mut SceneWasm, at: u32| -> Result<u32> { Ok(u32::from_le_bytes(m.bytes(at, 4)?.try_into().unwrap())) };
+        assert_eq!(word(&mut m, 0xc100)?, 1, "a frame");
+        assert_eq!(
+            u64::from_le_bytes(m.bytes(0xc000, 8)?.try_into().unwrap()),
+            9,
+            "its tick"
+        );
+        assert_eq!(word(&mut m, 0xc104)?, 1, "one chunk");
+        let (rows, entities, column) = (word(&mut m, 0xc300)?, word(&mut m, 0xc304)?, word(&mut m, 0xc308)?);
+        assert_eq!(rows, 2);
+        assert!(
+            entities >= m.space().pool_at && column >= m.space().pool_at,
+            "in the module's pool"
+        );
+        assert_eq!(
+            m.bytes(entities, 16)?,
+            [5u64.to_le_bytes(), 6u64.to_le_bytes()].concat()
+        );
+        assert_eq!(m.bytes(column, 8)?, [50u32.to_le_bytes(), 60u32.to_le_bytes()].concat());
+        Ok(())
+    }
+
+    #[test]
+    fn imports_outside_the_ui_are_refused() -> Result<()> {
+        let foreign = scene(r#"(import "game" "cheat" (func))"#, "");
         let error = SceneWasm::load(&engine(), &foreign).err().expect("refused");
         assert!(format!("{error:#}").contains("import only `ae_ui`"), "{error:#}");
+        // WASI beyond the few std calls traps when called, not at load.
+        let clock = scene(
+            r#"(import "wasi_snapshot_preview1" "clock_time_get" (func $clock (param i32 i64 i32) (result i32)))"#,
+            "(drop (call $clock (i32.const 0) (i64.const 0) (i32.const 0)))",
+        );
+        let mut m = SceneWasm::load(&engine(), &clock)?;
+        assert!(m.declare(&target(), "", 2).is_err(), "an unknown WASI call traps");
         let ui = scene(r#"(import "ae_ui" "view_rows" (func (result i32)))"#, "");
         assert!(SceneWasm::load(&engine(), &ui).is_ok());
+        Ok(())
     }
 }

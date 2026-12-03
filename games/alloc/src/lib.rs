@@ -2,8 +2,9 @@
 //!
 //! Every sandbox system works on the stack. Real game code uses `Vec`,
 //! `BTreeMap`, `String` and boxes, from systems that run on several worker
-//! instances at once over one shared memory and one heap (wasi-libc's
-//! malloc, behind its lock). This game exercises that:
+//! instances at once over one shared memory and one heap (`ae-sdk`'s
+//! dlmalloc on pages of the engine's pool, behind its lock). This game
+//! exercises that:
 //!
 //! * `lists` (parallel): per row, a `Vec` grown by push (realloc), sorted,
 //!   bucketed into a `BTreeMap`, formatted into a `String` and parsed back.
@@ -11,7 +12,7 @@
 //! * `blocks` (parallel, same layer as `lists`): per row, a heap block that
 //!   lives until the row's next run, so it is usually freed by a different
 //!   worker instance than the one that allocated it. One row in 128 takes
-//!   64-256 KiB, so the heap grows (`memory.grow`) from several instances at
+//!   64-256 KiB, so the heap takes pool pages from several instances at
 //!   once. Contents are checked before every free.
 //!
 //! The test reads the `bad` counts and the held block sizes from the host.

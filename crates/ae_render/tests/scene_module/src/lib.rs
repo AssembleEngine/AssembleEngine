@@ -1,13 +1,17 @@
-//! The render contract's test scene (version 5): a compute pass counts
+//! The render contract's test scene (version 6): a compute pass counts
 //! frames into a State buffer, an idle pass records nothing (and is
 //! skipped), a raster pass paints a Transient image from an Upload uniform
 //! and the counter, and a copy writes the display.
 //!
 //! Settings: `threshold=N` (the count that turns green on, default 3),
 //! `red=0|1`.
+//!
+//! It also reads the render world when the host attached one: the sum of
+//! component `0x20` (a `u32`) over R's rows goes into the upload's second
+//! word (0 without a world, as the shader expects).
 
 use ae_render_sdk::scene::*;
-use ae_render_sdk::{spirv, vk};
+use ae_render_sdk::{spirv, vk, world};
 
 struct Test {
     params: BufferId,
@@ -110,7 +114,13 @@ impl SceneModule for Test {
     }
 
     fn update(&mut self, _frame: &FrameData, _ix: &Indices<'_>, uploads: &mut Uploads) {
-        uploads.write_pod(self.params, 0, &[self.red, 0.0f32, 0.0, 1.0]);
+        let mut sum = 0u32;
+        if world::acquire().is_some() {
+            for chunk in world::Query::new(&[0x20]).chunks() {
+                sum += unsafe { chunk.column::<u32>(0) }.iter().sum::<u32>();
+            }
+        }
+        uploads.write_pod(self.params, 0, &[self.red, sum as f32, 0.0, 1.0]);
     }
 }
 

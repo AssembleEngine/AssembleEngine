@@ -1,4 +1,4 @@
-//! The render contract (version 5): what a game's render module (a WASM
+//! The render contract (version 6): what a game's render module (a WASM
 //! module with its own memory, no imports) exports and what the host and
 //! the module hand each other.
 //!
@@ -231,12 +231,12 @@ pub const EXPOSURE_BINS: u32 = 128;
 pub const SHADOW_CASCADES: u32 = 3;
 
 /// The render contract a game's scene module is built for.
-pub const CONTRACT_VERSION: u32 = 5;
+pub const CONTRACT_VERSION: u32 = 6;
 pub const DECLARE_AREA_BYTES: usize = 4096;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
 
-/// What `declare` returns the address of (version 5).
+/// What `declare` returns the address of (version 6).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeclareOutput {
@@ -251,7 +251,7 @@ pub struct DeclareOutput {
     pub reserved: [u32; 2],
 }
 
-/// What `frame` returns the address of (version 5): the command words and
+/// What `frame` returns the address of (version 6): the command words and
 /// the upload records ([`crate::commands::UPLOAD_WORDS`] words each).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -262,17 +262,23 @@ pub struct FrameOutput {
     pub upload_count: u32,
 }
 
-/// [`FrameData::flags`]: the module's `State` resources were created (or
-/// recreated) for this frame and hold zeros.
+/// [`FrameData::flags`]: some of the module's `State` or `Upload`
+/// resources were created (or recreated) for this frame: a `State` one
+/// holds zeros, an `Upload` one nothing written yet.
 pub const FRAME_STATE_FRESH: u32 = 1 << 0;
 /// [`FrameData::flags`]: the ground changed since the last frame (a terrain
 /// edit reached the heightmap): bakes over it rerun.
 pub const FRAME_GROUND_CHANGED: u32 = 1 << 1;
 /// The bits from here up are the client's debug switches (keys), passed
 /// through; their meaning is the module's.
+/// The effects may follow the sim's clock: set by a window showing live
+/// sim frames (not a readback, not a fixed time). The module then takes
+/// `lod[1]` from the render world's frame (`tick - 1 + alpha` ticks)
+/// rather than `time`.
+pub const FRAME_SIM_CLOCK: u32 = 1 << 2;
 pub const FRAME_DEBUG_SHIFT: u32 = 16;
 
-/// What the host writes before each version-5 `frame` (`#[repr(C)]`, 512
+/// What the host writes before each version-6 `frame` (`#[repr(C)]`, 512
 /// bytes). The camera is the engine's (the client moves it); everything a
 /// pass derives from it is the module's.
 #[repr(C)]
@@ -283,10 +289,9 @@ pub struct FrameData {
     pub frame: u64,
     /// [`FRAME_STATE_FRESH`], [`FRAME_GROUND_CHANGED`], debug switches.
     pub flags: u32,
-    /// The number of rows of the instance stream (`engine.units`).
+    /// Unused since the module reads the render world (its own rows,
+    /// tick and interpolation): zero.
     pub units: u32,
-    /// The sim tick of the latest capture, and the interpolation between
-    /// the last two (0..1).
     pub tick: u32,
     pub alpha: f32,
     /// Seconds since the module was loaded, and since the last frame.
@@ -298,7 +303,12 @@ pub struct FrameData {
     pub ground_spacing: f32,
     /// Bumped by every ground change.
     pub ground_revision: u32,
-    pub pad: [u32; 2],
+    /// The copies an `Upload` buffer has (one per frame in flight; 0 from
+    /// a host that does not say). A frame's writes reach one copy, its
+    /// own: a module that writes only what changed writes it this many
+    /// frames running (and again after [`FRAME_STATE_FRESH`]).
+    pub upload_copies: u32,
+    pub pad: u32,
     /// Column-major, Vulkan clip space, reverse-Z.
     pub view: [f32; 16],
     pub proj: [f32; 16],
@@ -315,8 +325,8 @@ pub struct FrameData {
     pub lod_view_proj: [f32; 16],
     /// Its eye (xyz) and pixels per world unit at distance 1 (w).
     pub lod_eye: [f32; 4],
-    /// x: the target screen-space error (px); y: the effects' time (s: the
-    /// sim time drawn when a unit stream is live, else `time`).
+    /// x: the target screen-space error (px); y: the effects' time (s:
+    /// `time`; with [`FRAME_SIM_CLOCK`] the module may take the sim's).
     pub lod: [f32; 4],
     pub reserved: [[u32; 4]; 3],
 }

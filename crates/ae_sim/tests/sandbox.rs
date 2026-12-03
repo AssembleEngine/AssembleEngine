@@ -1,8 +1,10 @@
 //! The sandbox game (`games/sandbox`) through the whole runtime: schema
 //! section, schedule layers, worker crew, commands, events and digest.
 //!
-//! The column arena is process-wide, so this file holds one test that owns
-//! the process's runtime and runs every world on it.
+//! Then the same run on a memory that starts with the module's part only,
+//! which the page pool grows as the world needs (same digest), with every
+//! pool address shifted (same digest), and the interpolated `Position`'s
+//! shadow.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig};
 use anyhow::{Result, ensure};
@@ -16,7 +18,7 @@ const STRESS: u64 = 500 << 32;
 /// Final digest (low 64 bits) of the stress run, identical in dev and
 /// release builds and at every worker count. Regenerate deliberately: run
 /// with `--nocapture` and copy the printed value.
-const EXPECTED: u64 = 0x55e3_89f5_6787_ecdd;
+const EXPECTED: u64 = 0x0df1_9cb1_c1c3_d654;
 
 struct Outcome {
     digest: u128,
@@ -124,5 +126,101 @@ fn sandbox_is_identical_at_every_worker_count() -> Result<()> {
         calm.digest != base.digest && calm.deaths < base.deaths / 4,
         "default churn should differ from stress"
     );
+    Ok(())
+}
+
+#[test]
+fn the_pool_grows_the_memory_with_the_same_digest() -> Result<()> {
+    let wasm = ae_sim::build::game("sandbox")?;
+    let defaults = RuntimeConfig::default();
+    // Room for the module's part only: the pool grows the memory for every
+    // page.
+    let cfg = RuntimeConfig {
+        range_rows: 256,
+        parallel_min_rows: 512,
+        memory_pages: defaults.module_pages,
+        ..defaults
+    };
+    let mut rt = Runtime::new(&wasm, cfg)?;
+    let start = rt.memory_bytes();
+    let r = run(&mut rt, 1, UNITS | STRESS)?;
+    let end = rt.memory_bytes();
+    eprintln!(
+        "memory {:.1} MiB at start, {:.1} MiB after the run",
+        start as f64 / (1 << 20) as f64,
+        end as f64 / (1 << 20) as f64
+    );
+    ensure!(end > start, "the pool did not grow the memory ({start} bytes)");
+    ensure!(
+        r.digest as u64 == EXPECTED,
+        "digest {:016x} differs from the pinned {EXPECTED:016x}",
+        r.digest as u64
+    );
+    Ok(())
+}
+
+/// No result depends on an address: with every page of the pool shifted
+/// (an odd number of 4 KiB pages set aside first), and a second run in the
+/// pages the first gave back, the digest is the pinned one.
+#[test]
+fn shifted_addresses_give_the_same_digest() -> Result<()> {
+    let wasm = ae_sim::build::game("sandbox")?;
+    let cfg = RuntimeConfig {
+        range_rows: 256,
+        parallel_min_rows: 512,
+        pool_skew_pages: 37,
+        ..RuntimeConfig::default()
+    };
+    let mut rt = Runtime::new(&wasm, cfg)?;
+    for workers in [1, 2] {
+        let r = run(&mut rt, workers, UNITS | STRESS)?;
+        ensure!(
+            r.digest as u64 == EXPECTED,
+            "digest {:016x} at {workers} workers differs from the pinned {EXPECTED:016x}",
+            r.digest as u64
+        );
+    }
+    Ok(())
+}
+
+/// `Position` is interpolated: after a tick its shadow holds what the
+/// position was before the tick, for every unit that was there, and a unit
+/// spawned during the tick starts with its shadow at its position.
+#[test]
+fn the_shadow_holds_the_previous_ticks_position() -> Result<()> {
+    let wasm = ae_sim::build::game("sandbox")?;
+    let mut rt = Runtime::new(&wasm, RuntimeConfig::default())?;
+    let mut world = rt.world(STRESS | 2000)?;
+    // Past the first deaths (units live about 6 s at this wear).
+    for _ in 0..200 {
+        rt.tick(&mut world, 2)?;
+    }
+    let (mut kept, mut moved, mut spawned) = (0, 0, 0);
+    for _ in 0..10 {
+        let before = rt.rows(&world, "Position")?;
+        rt.tick(&mut world, 2)?;
+        let after = rt.rows(&world, "Position")?;
+        let shadow = rt.shadow_rows(&world, "Position")?;
+        ensure!(shadow.len() == after.len(), "a shadow per position");
+        for ((e, now), (s, prev)) in after.iter().zip(&shadow) {
+            ensure!(e == s, "the same entities");
+            match before.binary_search_by_key(e, |r| r.0) {
+                Ok(i) => {
+                    ensure!(
+                        *prev == before[i].1,
+                        "entity {e:#x}: the shadow is the last tick's position"
+                    );
+                    kept += 1;
+                    moved += usize::from(prev != now);
+                }
+                Err(_) => {
+                    ensure!(prev == now, "entity {e:#x}: a new unit's shadow is its position");
+                    spawned += 1;
+                }
+            }
+        }
+    }
+    ensure!(kept > 1000 && moved > 1000, "{kept} kept, {moved} moved");
+    ensure!(spawned > 0, "stress churn spawns units");
     Ok(())
 }

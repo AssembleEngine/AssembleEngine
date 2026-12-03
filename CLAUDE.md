@@ -15,7 +15,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 AssembleEngine is an RTS-first engine. It has three parts:
 
-- a deterministic lockstep sim on an ECS (flecs, vendored),
+- a deterministic lockstep sim on an ECS (`ae_ecs`, a separate repository checked out at `ae_ecs/`;
+  see `docs/AE_ECS.md`),
 - game logic in WASM modules that run on many workers over one shared memory,
 - a Vulkan 1.3 frame-graph renderer; the game's WASM client module (`client/skirmish`: its HUD
   and its scene, one instance on the render thread) draws the scene and fills the HUD, and the
@@ -36,8 +37,8 @@ Where to look:
 Requirements:
 
 - Rust 1.98.1, pinned by `rust-toolchain.toml` with `rustfmt`, `clippy` and both wasm targets
-  (`wasm32-wasip1-threads` for sim guests, `wasm32-unknown-unknown` for client modules).
-- A C compiler, for flecs.
+  (`wasm32-wasip1-threads`, for sim guests and client modules alike).
+- The `ae_ecs` checkout at `ae_ecs/` (`git clone ~/ae_ecs.git ae_ecs`).
 - `glslc`, to build `ae_render`. Its `build.rs` compiles the shaders.
 - To run the client or the GPU tests: SDL3, a Vulkan 1.3 driver and `VK_LAYER_KHRONOS_validation`.
 
@@ -87,8 +88,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     `ae-tool bench-diff <base> <head>`, which exits 1 on a regression.
   - Set `AE_BENCH_MACHINE` so wall times are compared only within one machine.
 - The pinned toolchain (`rust-toolchain.toml`, channel 1.98.1) formats and lints: `tools/fmt.sh`
-  (`--check` is the read-only form; `cargo fmt --all` would follow the flecs path dependency into
-  `vendor/`, which stays unformatted) and `cargo clippy --workspace --all-targets -- -D warnings`.
+  (`--check` is the read-only form; `cargo fmt --all` would follow the `ae_ecs` path dependency into
+  `ae_ecs/`, which is formatted in its own repository) and `cargo clippy --workspace --all-targets -- -D warnings`.
   A clippy fix must not change bits; a float suggestion that would gets a scoped `#[allow]` with the
   reason. The pre-commit hook (`.githooks/pre-commit`, installed with `ae-tool hooks install` or
   `git config core.hooksPath .githooks`) gates both: 5 ms for a docs-only commit, and clippy on a
@@ -120,8 +121,10 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - f32 follows strict rules: no FMA, transcendentals via `libm`, NaN canonicalised. These rules
     are the sim's only: client modules (HUD and scene) may use any optimisation (SIMD, LTO; see
     `ae_render::module::MODULE_RUSTFLAGS`).
-  - flecs is built with `force_build_release` in every profile, because a debug flecs shifts entity
-    ids and therefore digests.
+  - The sim's ECS is `ae_ecs` (pure Rust): entity ids follow only from the commands applied, the
+    same in dev and release. **No result may depend on an address**: columns and the guest heap
+    share one page pool, so addresses depend on what took pages before (`pool_skew_pages` tests
+    it).
   - Tests pin digests, such as `ae_sim --test sandbox`, and the `ae_nav` golden and reference tests
     are bit-equal to pathsim. Treat a changed digest as a bug unless the change is meant to alter
     sim behaviour.
@@ -132,21 +135,33 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     a write),
   - the digest layout and saves,
   - catalogue validation,
-  - view classes (`#[field(view = ...)]`).
+  - view classes (`#[component(view = ...)]`, one per component),
+  - interpolated components' shadows (`#[component(interpolated)]`: a `<Name>.prev` column the
+    runtime fills at each tick's start; outside the digest).
 
   The engine hard-codes no component names.
-- **Native services are host systems.** `host(nav)`, `host(spatial)`, `host(nav_spawn)` and
-  `catalog_spawn` live in `ae_services`. They sit in the same schedule and follow the same
+- **Native services are host systems.** `host(nav)`, `host(spatial)`, `host(nav_spawn)`,
+  `catalog_spawn` and the stream host system `host(sensors)` (coverage for stream systems,
+  outside the tick) live in `ae_services`. They sit in the same schedule and follow the same
   read/write rules as WASM systems, and they plug in through `ae_sim::host::HostPlugin`.
 - **Dependency rules.**
   - `ae_sim` must not depend on `ae_services`.
-  - `ae_render` must not depend on `ae_sim` or `ae_view`. `ae-client` wires them together, so the
+  - `ae_render` must not depend on `ae_sim`. `ae-client` wires them together, so the
     renderer runs with no sim (`--units 0`, GPU tests).
-- **Guests never see flecs.** They talk to the engine over `ae_abi` (sim), `ae_render_abi` (a
-  client module's scene half) and `ae-ui-sdk` (its HUD half). They build for WASM.
-- **flecs edits go through patches.** Never edit `vendor/flecs-upstream/`. Changes to flecs are
-  unified diffs in `vendor/patches/`, applied into `vendor/flecs_ecs_sys/src/` (see
-  `vendor/README.md`). The column-allocator patch is why component columns live in guest memory.
+- **Guests never see the ECS.** They talk to the engine over `ae_abi` (sim), `ae_render_abi` (a
+  client module's scene half) and `ae-ui-sdk` (its HUD half). They build for WASM. A client
+  module reads the render world's R only as chunks of rows (`ae_world` imports,
+  `ae-render-sdk`'s `world`; Skirmish's module turns them into its instance rows and poses in
+  `client/skirmish/src/feed.rs`), and only a sim stream system (`#[system(stream, ..)]`) decides
+  what reaches it (Skirmish's: `games/skirmish/src/view.rs`): it gives each row a level, and
+  `ae-sdk`'s `stream` module (game-side code) picks the components whose view class shows at that
+  level (a component with no `view = ..` is `never` and never reaches the client). The engine
+  only reserves rows in the render world and runs the system's batch of copies
+  (`ae_stream_submit`, `ae_abi::stream`): no visibility rule lives in the engine.
+- **`ae_ecs` is its own repository** (`~/ae_ecs.git`, checked out at `ae_ecs/`, ignored here and
+  not formatted or linted by this repository's tools). Commit and push changes to it there. The
+  sim's component columns live in guest memory because each world takes its pages from the
+  runtime's one page pool, which the guest heap (`ae-sdk`'s dlmalloc) shares.
 - **Threads.** The sim runs at a fixed 30 Hz on its own thread. The render thread runs free and
   interpolates between the last two end-of-tick captures. Nothing in the render path may stall a
   tick. Terrain edits reach the renderer through the ground feed.

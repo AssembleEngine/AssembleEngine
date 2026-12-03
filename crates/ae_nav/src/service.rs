@@ -10,7 +10,7 @@
 //!   velocity back at the end, so the ECS is authoritative for bodies
 //!   between ticks and the service keeps only navigation bookkeeping;
 //! * movement profiles come from the caller;
-//! * no render snapshots by default (the copy layer reads the ECS).
+//! * no render snapshots by default (stream systems read the ECS).
 //!
 //! Driven with the same scenario, it gives the same state hash as the
 //! reference (`tests/service_vs_reference.rs`).
@@ -1063,7 +1063,7 @@ impl NavService {
 
     /// Terrain edits that became authoritative (visible to collision and
     /// navigation) since the last call, oldest first: what the renderer
-    /// re-uploads and the copy layer republishes. Edits queued with
+    /// re-uploads. Edits queued with
     /// [`Self::queue_terrain_patch`] land a fixed number of ticks later
     /// (`REPAIR_DELAY_MS`), together with their nav repair.
     pub fn take_terrain_changes(&mut self) -> Vec<TerrainChange> {

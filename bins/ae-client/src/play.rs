@@ -110,7 +110,7 @@ impl ClientStep for Play {
                     .world
                     .view
                     .as_ref()
-                    .and_then(|feed| feed.lock().unwrap_or_else(|p| p.into_inner()).clone());
+                    .and_then(|feed| *feed.lock().unwrap_or_else(|p| p.into_inner()));
                 let camera = {
                     let terrain = *self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
                     Some(crate::hud_camera(&terrain, &self.world.source, size))
@@ -209,7 +209,7 @@ impl Capture {
 
 impl ClientStep for Capture {
     fn step(&mut self, module: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
-        let view = self.view.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let view = *self.view.lock().unwrap_or_else(|p| p.into_inner());
         self.hud.update(module, extent, view, None::<Camera>);
         self.hud.take_frame()
     }
@@ -223,7 +223,6 @@ mod tests {
     use ae_render::terrain::heightmap::build_pyramid;
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::window::{Input, ui_keys};
-    use ae_view::{RowState, ViewTable};
     use std::sync::mpsc::channel;
 
     fn source() -> Arc<TerrainSource> {
@@ -356,7 +355,7 @@ mod tests {
     /// module, and a right click orders it, with the epoch of the view it
     /// was picked in. The sim never sees the selection itself.
     #[test]
-    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn a_hud_selection_rides_on_the_order() -> anyhow::Result<()> {
         let source = Source::from_source_game("skirmish").expect("Skirmish's UI");
         let mut rig = Rig::new(Some(source))?;
@@ -365,18 +364,45 @@ mod tests {
             let terrain = *rig.play.world.terrain.lock().unwrap();
             crate::ground_at(&terrain, &rig.play.world.source, (1600, 900), 0.5, 0.5).expect("the ground")
         };
+        // Unit 41 in the module's render world, as the stream systems write
+        // an own unit.
+        {
+            use ae_sdk::Component;
+            use ae_sdk::nav::{Body, Position, Team};
+            use ae_store::ComponentId;
+            fn bytes<T: Copy>(v: &T) -> &[u8] {
+                unsafe { std::slice::from_raw_parts((v as *const T).cast(), size_of::<T>()) }
+            }
+            let wasm = ae_sim::build::game("skirmish")?;
+            let components = ae_sim::schema::Schema::from_module(&wasm)?.render_components();
+            let mut writer = rig
+                .wasm
+                .as_mut()
+                .expect("the HUD's module")
+                .attach_render_world(&components)?;
+            let (pos, team, look) = (Position { x: at.x, y: at.y }, Team { ally: 0 }, 0u32);
+            let body = Body {
+                vx: 0.0,
+                vy: 0.0,
+                radius: 2.0,
+            };
+            let mut f = writer.begin();
+            f.push(
+                41,
+                &[
+                    (ComponentId(Position::ID), bytes(&pos)),
+                    (ComponentId(ae_abi::name_id("Position.prev")), bytes(&pos)),
+                    (ComponentId(Team::ID), bytes(&team)),
+                    (ComponentId(ae_abi::name_id("Look")), bytes(&look)),
+                    (ComponentId(Body::ID), bytes(&body)),
+                ],
+            )?;
+            f.publish_as(30, std::time::Duration::ZERO, 0);
+        }
         *rig.view.lock().unwrap() = Some(UiView {
             ally: 0,
             epoch: 3,
-            position: Some([0, 1]),
-            table: Arc::new(ViewTable {
-                tick: 30,
-                ids: vec![41],
-                state: vec![RowState::Own],
-                mask: vec![0b11],
-                columns: vec![vec![at.x.to_bits()], vec![at.y.to_bits()]],
-                fields: vec![0, 1],
-            }),
+            tick: 30,
         });
         rig.step(Vec::new());
         rig.step(click(Click::LEFT, (0.5, 0.5)).into());

@@ -18,7 +18,7 @@ use ae_render::scene::{Output, decals::Decals};
 use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
 use ae_render::terrain::info::TerrainInfo;
 use ae_render::terrain::view::{TerrainSource, TerrainView};
-use ae_render::units::{UnitClass, UnitFeed, UnitsSetup};
+use ae_render::units::{RenderLink, UnitClass, UnitsSetup};
 use ash::vk;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -109,7 +109,9 @@ impl Case {
             .with_decals(Decals::new(None, Vec::new(), DECALS));
         if self.units {
             inputs = inputs.with_units(UnitsSetup {
-                feed: Arc::new(UnitFeed::default()),
+                world: Arc::new(RenderLink::new(Vec::new())),
+                looks: 0,
+                posed: Vec::new(),
                 capacity: 4096,
                 classes: vec![
                     UnitClass {

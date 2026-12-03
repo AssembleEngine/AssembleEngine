@@ -12,8 +12,11 @@
 
 use ae_sdk::{Component, Entity, Run, Spawn, emit, schedule, system};
 
+/// Interpolated: the engine keeps the previous tick's beside it (outside
+/// the digest). Shown on radar, degraded.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
+#[component(view = "radar", interpolated)]
 pub struct Position {
     pub x: f32,
     pub y: f32,
@@ -36,6 +39,7 @@ pub struct Brain {
 
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
+#[component(view = "los")]
 pub struct Health {
     pub hp: f32,
     pub armour: f32,
@@ -211,4 +215,47 @@ fn census(run: &Run) {
     }
 }
 
-schedule!(setup, think, integrate, wear, census);
+/// The render world's rows for an observer (not part of the tick: the
+/// host runs it on request). Observer 0 owns every unit: position and
+/// health. Observer 1 sees healthy units (above 50 hp) in sight, and the
+/// others on radar only: their position rounded to 10 m, no health. The
+/// host copies what the view classes show (`Velocity` and `Brain` are
+/// `never`).
+#[system(stream, read(Position, Health))]
+fn view(run: &Run) {
+    use ae_sdk::level::{OWN, RADAR, SIGHT};
+    if run.observer() == 0 {
+        run.stream_view(&vec![OWN; run.len()], &[]);
+        return;
+    }
+    let (pos, prev, hp) = (
+        run.read::<Position>(),
+        run.read_prev::<Position>(),
+        run.read::<Health>(),
+    );
+    let round = |p: &Position| Position {
+        x: (p.x / 10.0).round() * 10.0,
+        y: (p.y / 10.0).round() * 10.0,
+    };
+    let levels: Vec<u8> = hp.iter().map(|h| if h.hp > 50.0 { SIGHT } else { RADAR }).collect();
+    let radar = |values: &[Position]| -> Vec<Position> {
+        (0..run.len())
+            .filter(|&i| levels[i] == RADAR)
+            .map(|i| round(&values[i]))
+            .collect()
+    };
+    let (now, before) = (radar(pos), radar(prev));
+    run.stream_view(&levels, &[ae_sdk::Degraded::of(&now), ae_sdk::Degraded::prev(&before)]);
+    // A made-up row (as a ghost would be) on the first range: health only,
+    // under an id no sim entity has.
+    if run.range() == 0 {
+        ae_sdk::StreamRow::new(MARKER)
+            .with(&Health { hp: 1.0, armour: 2.0 })
+            .submit();
+    }
+}
+
+/// The made-up row's id: the render world's last entity index, generation 1.
+pub const MARKER: u64 = 1 << 32 | ((1 << 20) - 1);
+
+schedule!(setup, think, integrate, wear, census, view);

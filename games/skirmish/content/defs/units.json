@@ -138,9 +138,7 @@
           "radius": 4.0
         },
         "Callins": {},
-        "NavAgent": {
-          "mode": 0
-        },
+        "NavAgent": {},
         "Orientation": {},
         "Queue": {
           "len": 0
@@ -150,6 +148,7 @@
           "los": 350.0,
           "radar": 0.0
         },
+        "WeaponCooldown": {},
         "Weapons": {}
       }
     }

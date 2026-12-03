@@ -45,10 +45,10 @@ offscreen with zero validation messages, and `ae-client` shows the crossing map'
 CBT/LEB from map-rendering, coloured by the nav materials, water as a depth tint) with RTS camera
 controls, and 10k units of the crossing game on it (Skirmish's foxes now; the crossing game is in
 `archive/`): the sim runs at 30 Hz on its own thread, an
-end-of-tick capture of `Body`/`NavAgent` feeds an instance stream, and the GPU culls and draws them
-(interpolated between ticks, ships on the water) while the render thread runs at ~2,500 fps without
-waiting for the sim. The scene and the HUD are the game's client module (one WASM, `client/skirmish`,
-render contract version 5 and UI ABI 5), run on the render thread: its scene half declares the frame
+after each tick Skirmish's stream system decides what the player sees and the engine copies it into the render world in the
+client module's memory, and the GPU culls and draws it (interpolated between ticks, ships on the
+water) while the render thread runs at ~2,500 fps without waiting for the sim. The scene and the HUD
+are the game's client module (one WASM, `client/skirmish`, render contract version 6 and UI ABI 6), run on the render thread: its scene half declares the frame
 graph, its pipelines and a callback per pass that records the pass's commands; its UI half fills the
 HUD; both share the module's state (the HUD's selection is drawn by the scene half). It is swapped
 while running when its sources change (`--client-module`). The
@@ -61,10 +61,10 @@ height-blended; procedural `temperate` and `desert` sets for now, [docs/tilesets
 `ae-client --bench all` measures fixed scenes on the GPU for `bench-diff`; `--record-threads N` records
 render passes on several threads (one command buffer per pass). M3 is complete.
 
-M4 (copy layer and fog): `ae_sensors` stamps per-allyteam line-of-sight and radar grids, `ae_view`
-builds each observer's view table by the fields' view classes (`#[field(view = ...)]`), and
+M4 (copy layer and fog): `ae_sensors` stamps per-allyteam line-of-sight and radar grids, and
 `ae-client --teams 2 --observer 0` draws the world as that allyteam sees it, with fog of war on the
-terrain. Details: [docs/PLAN.md](docs/PLAN.md) "M4 progress".
+terrain. M4's copy layer (`ae_view`) has since been replaced: the game's stream systems decide what
+reaches each player's render world (`games/skirmish/src/view.rs`, coverage from `host(sensors)`). Details: [docs/PLAN.md](docs/PLAN.md) "M4 progress".
 
 Water on wet maps defaults to `full`, with planar reflection, refraction, a displaced surface,
 riding hulls, wakes, impact rings, spray, bubbles and an underwater view. `full` is built from the
@@ -163,7 +163,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 
 | Crate | What it is | Origin |
 |---|---|---|
-| `crates/ae_ecs` | Storage and query layer; flecs behind `flecs_backend`; the column arena | ecs_sim (`flecs.rs`, vendored flecs 4.1.6 + patch) |
+| `crates/ae_store` | Storage and query layer over `ae_ecs` (its own repository, checked out at `ae_ecs/`); its worlds take column pages from the runtime's page pool in guest memory | ecs_sim (`flecs.rs`) |
 | `crates/ae_wasm` | wasmtime runtime: deterministic config, shared memory, N instances with private stacks and TLS | new, from the M0 spikes |
 | `crates/ae_abi` | Sim module ABI: run descriptor, schema section records, import names (no deps, builds for WASM) | new |
 | `crates/ae_sim` | Runtime: schema, layered schedule, worker crew, host systems, deferred commands and events keyed `{system, range, seq}`, digest, end-of-tick field captures | new; schedule and digest from ecs_sim |
@@ -188,7 +188,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
 | `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 5: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
-| `client/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-unknown-unknown`; not a workspace member) | new |
+| `client/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-wasip1-threads` over a host-made shared memory; not a workspace member) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
 | `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hooks install` | new |
@@ -198,9 +198,8 @@ captures and measurements: [docs/water.md](docs/water.md).
 ## Requirements
 
 - Rust 1.98.1, pinned by `rust-toolchain.toml` (rustup installs the channel, `rustfmt`, `clippy` and
-  both wasm targets on first use: `wasm32-wasip1-threads` for sim guests and `wasm32-unknown-unknown`
-  for render modules).
-- A C compiler for Flecs. Renderer builds also need CMake 3.16+ and a C++17 compiler for RmlUi.
+  the wasm target on first use: `wasm32-wasip1-threads`, for sim guests and client modules).
+- Renderer builds need CMake 3.16+ and a C++17 compiler for RmlUi.
 - `glslc` (shaderc) to build `ae_render`; SDL3 and a Vulkan 1.3 driver to run `ae-client` and the GPU
   tests, which also need `VK_LAYER_KHRONOS_validation`. The SPIR-V gate pins the compiler it was
   recorded with (2026.4 here); another supported glslc builds, but its binary hashes are compared
@@ -214,8 +213,7 @@ One format, `rustfmt` at `max_width = 120` (`rustfmt.toml`), on the toolchain `r
 pins, so the output does not drift between releases. `tools/fmt.sh` formats the whole tree —
 the workspace and the guest crates, which have their own manifests and are not workspace members —
 and `tools/fmt.sh --check` is its read-only form. `cargo fmt --all` alone is not the command here:
-it follows the `flecs_ecs_sys` path dependency into `vendor/`, the patched flecs copy, which stays
-unformatted.
+it follows the `ae_ecs` path dependency into `ae_ecs/`, which is formatted in its own repository.
 
 Lints are `cargo clippy --workspace --all-targets -- -D warnings`, clippy's defaults only. A fix
 must not change bits: where a suggestion would move float results (`approx_constant`,
@@ -290,7 +288,6 @@ cargo run --release -p ae-tool --features tracy -- bench nav --quick --no-save  
 
 # Spikes
 cargo run --release -p spike_parallel_guest                      # N instances over one shared memory
-cargo run --release -p spike_parallel_guest --bin flecs_columns  # flecs columns in shared memory, N guests
 cargo run --release -p spike_parallel_guest --bin multi_module   # two separately linked modules
 
 # Sim (M1)
@@ -336,7 +333,7 @@ cargo run --release -p ae-client -- --probe-display                      # the d
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
 cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
 cargo run --release -p ae-client -- --hdr hdr10 --paper-white 203 --peak 361   # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)
-cargo test --release -p ae_services --test capture                       # capturing every tick (and the craters' ground feed) leaves the digest unchanged
+cargo test --release -p ae_services --test ground_feed                   # the craters' ground feed leaves the digest unchanged
 AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   # resize/minimize cycle
 ```
 

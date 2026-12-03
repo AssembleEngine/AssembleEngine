@@ -120,7 +120,11 @@ Binaries: `ae-client`, `ae-headless` (sim only: CI, replay verify, AI host), `ae
 Engine-native: the above plus command-queue container, relation index, RNG. Game WASM: economy, weapons and
 damage, unit AI/state machines, build/factory logic, animation drivers, command semantics, victory rules.
 
-### Copy / filter layer (`ae_view`)
+### Copy / filter layer (`ae_view`, replaced 2026-12-02)
+
+Replaced by the render world: a game's stream systems decide what reaches each player
+(`games/skirmish/src/view.rs`, coverage from `host(sensors)`; `docs/AE_ECS.md`). The original
+design, kept as a record:
 
 Generalises ecs_sim's capture → filter → validate → publish (`presentation.rs`, `publish.rs`, `stage.rs`):
 end-of-tick memcpy of flagged columns → native rule executor with a view class per field
@@ -205,8 +209,8 @@ Goal: catch regressions and find bottlenecks per subsystem, without launching th
 
 | Layer | What it measures | How |
 |---|---|---|
-| Micro (`cargo bench -p <crate>`) | One function or kernel: chunk dispatch call cost, command merge, digest, column capture, view rules, flow-field build, ORCA step, grid queries, frame graph bake, barrier planning | `criterion` benches in each crate |
-| Subsystem (`ae-tool bench <name>`) | One crate driven by a synthetic world, no window, no GPU, no network: `sim-dispatch`, `nav`, `spatial`, `sensors`, `view`, `framegraph-bake`, `net-loopback` | `ae_bench` crate with seeded world generators (N entities, archetype mix, map size) so every service runs standalone. Ports `pathfinding/src/bin/navbench.rs` and `ecs_sim/examples/presentation_bench.rs`. |
+| Micro (`cargo bench -p <crate>`) | One function or kernel: chunk dispatch call cost, command merge, digest, flow-field build, ORCA step, grid queries, frame graph bake, barrier planning | `criterion` benches in each crate |
+| Subsystem (`ae-tool bench <name>`) | One crate driven by a synthetic world, no window, no GPU, no network: `sim-dispatch`, `nav`, `spatial`, `sensors`, `framegraph-bake`, `net-loopback` | `ae_bench` crate with seeded world generators (N entities, archetype mix, map size) so every service runs standalone. Ports `pathfinding/src/bin/navbench.rs` and `ecs_sim/examples/presentation_bench.rs`. |
 | Scenario (`ae-headless --bench <scenario>`) | Whole sim tick on recorded replays and scripted scenarios at 1k/10k/50k units, per worker count | Per-system and per-service time, tick median / p99 / max, scaling curve, memory |
 | GPU (`ae-client --bench <scene> --frames N`) | Per-pass GPU time on fixed camera paths | Vulkan timestamp queries per frame graph pass; runs only where a GPU runner exists |
 
@@ -284,7 +288,7 @@ E4 (after M7) map editor · E5 material, effect and state-machine graphs.
 ## Workspace (`/home/ak/AssembleEngine`)
 
 `crates/`: `ae_abi`, `ae_ecs`, `ae_wasm`, `ae_sim`, `ae_jobs`, `ae_nav`, `ae_terrain`, `ae_map`, `ae_spatial`,
-`ae_sensors`, `ae_view`, `ae_framegraph`, `ae_render`, `ae_render_abi`, `ae_vfs`, `ae_catalog`, `ae_net`,
+`ae_sensors`, `ae_framegraph`, `ae_render`, `ae_render_abi`, `ae_vfs`, `ae_catalog`, `ae_net`,
 `ae_replay`, `ae_save`, `ae_ui` (RmlUi FFI), `ae_inspect`, `ae_profile`, `ae_bench` · `sdk/`: `ae-sdk`, `ae-sdk-macros`, `ae-render-sdk` ·
 `bins/`: `ae-client`, `ae-headless`, `ae-relay`, `ae-tool`, `ae-editor` (optional) · `games/sandbox` · `spikes/`.
 
@@ -1804,7 +1808,9 @@ client change.
   squad, 10,000 rows per observer, as on the crossing map) 1.38 ms. 50k units and 8 allyteams: 3.3 ms
   for two observers.
 
-View classes in the schema, teams and sensors in the sim:
+View classes in the schema, teams and sensors in the sim (superseded 2026-11-30: the class is the
+component's, `#[component(view = ...)]`, and the mixed components were split; see "ae_ecs: replacing
+flecs"):
 - Field flags bits 8..12 carry the view class (`ae_abi::FIELD_VIEW_*`; 0 is never, so a field nobody
   classified stays hidden; the host decoder already accepted unknown flag bits).
   `#[field(view = "los")]` (`never`, `always`, `owner`, `los`, `radar`, `ghost`) sets it;
@@ -6785,7 +6791,330 @@ tail, the loaders and the map's CPU work. The plan, its progress, the missing-da
 decisions and the merge of the UI and render modules (§ One client module):
 [docs/GAME_RENDERING.md](GAME_RENDERING.md).
 
+## ae_ecs: replacing flecs (2026-11-30)
+
+`ae_ecs`, our own archetype ECS, is a separate git repository, checked out at `ae_ecs/` and ignored
+by this one; the sim runs on it since 2026-11-30. `docs/AE_ECS.md` has what is in place, the design
+for its columns in the guest's linear memory, what is left and the open decisions.
+
+Groundwork done on flecs, before the switch:
+- **Skirmish's definitions in their own crate.** Its components and events (and the constants their
+  layouts use) are `games/skirmish/components` (`ae_skirmish_components`), a path dependency of the
+  game, which re-exports them; the systems stay in `games/skirmish/src`. A client module can depend
+  on the crate later. `declare!(Look)` stays in the game: only the module's own crate puts records
+  in its schema reliably. The schema dump was identical before and after the move. `tools/fmt.sh`
+  formats a crate under a guest's directory with that guest.
+- **View classes per component.** `#[component(view = "...")]` sets the class of every field
+  (component flags bits 8..12, `ae_abi::COMPONENT_VIEW_*`, `ComponentDecl::view`);
+  `#[field(view = ...)]` is a compile error that says so. Components whose fields had different
+  classes were split, so nothing became visible to an observer that was hidden before:
+  - `Position { x, y }` (radar, new) and `Body { vx, vy, radius }` (line of sight);
+  - `NavAgent { max_speed, profile }` (line of sight) and `NavMode { mode }` (owner, new): nav reads
+    `NavAgent` and writes `NavMode`; `nav_spawn` gives both, `catalog_spawn` adds a `NavMode` to a
+    def with a `NavAgent` (and, as before, a zero `Body` to a def without one);
+  - Skirmish's `Weapon { range, damage, reload }` (line of sight) and `WeaponCooldown { ticks }`
+    (owner; content gives every unit one): `fire` now reads `Weapon`.
+  - Classified whole, since their other fields were unclassified and never shown: `Goal` and
+    `Queue` owner (their unclassified fields are wider than 4 bytes, or the owner's own data),
+    `Factory` owner (its `builds` were line of sight but 8 bytes wide, which no view table takes),
+    `Match` always (`reserved` is padding).
+  - `Position` and `NavMode` take `name_id` ids (`ae_abi::engine::POSITION`, `NAV_MODE`).
+- **Digests.** Both Skirmish goldens moved (the bot match ends at tick 10,898 instead of 10,622,
+  winner 0; the packaged run's digest): three more components mean three more cached digest queries,
+  each a flecs entity, so unit ids shift and Skirmish's id-staggered systems run on other ticks. The
+  match is the same at 1, 2 and 4 workers.
+
+The switch:
+- The flecs wrapper crate is `crates/ae_store`; its `backend` is one `ae_ecs` World with one store
+  per engine world, under the same engine types. Component ids are the schema's stable ids. The
+  engine depends on `ae_ecs` by path (`ae_ecs/`, excluded from the workspace).
+- Each world takes the runtime's claimed column range as its memory block (`ae_store::columns`),
+  one world at a time; entity columns stay on the host heap (`ae_ecs::EntityColumns::Heap`, new
+  in `ae_ecs`). The process-wide flecs arena, and with it the limit of one runtime per process,
+  are gone. The guest memory still grows as before; the no-grow design is the next memory step.
+- Digests re-pinned (entity ids start at 1): sandbox, parallel_commands, the Skirmish bot match
+  (winner 0 at tick 10,656) and the packaged run. All still agree across worker counts, and
+  sandbox and parallel_commands across dev and release. The view test's id-leak check skips
+  indices below 16, which now exist.
+- flecs stays in the tree for the structural bench's baseline only (`ae_store::flecs_backend`,
+  `vendor/`), until that is measured with the user's consent.
+- **A full column block is an error** (2026-12-01), no longer a panic: `ae_ecs`'s
+  `try_spawn_bytes`, `try_set_bytes` and `try_remove_by_id` return `OutOfMemory` before anything
+  changes, and the backend's `spawn`, `set_component` and `remove_component` pass it on, so the
+  tick's command apply fails with it. Alignments above 4 KiB are refused at registration. Digests
+  unchanged.
+- **A fixed memory layout that only the columns grow** (2026-12-01). The runtime creates the
+  guest memory at `RuntimeConfig::memory_pages` (1 GiB; Windows commits that much), growable to
+  `max_memory_pages` (4 GiB), with a fixed layout: the module's part up to `heap_pages` (768 MiB),
+  event staging, script slots, then the columns, for which the host grows the memory as worlds
+  need (`ColumnRange::growing`), up to one page below the maximum. `ae-sdk`'s `sbrk` calls
+  the host (`env.ae_sbrk`), which hands out the heap region and refuses past it; sim guests link
+  with `--max-memory=4294967296` (their `build.rs`), the target's own maximum being 1 GiB.
+  `arena_pages` is gone; `Runtime::heap_bytes` is the heap's break. Digests unchanged.
+- **Trap errors say why.** A trapping system's error names the system and carries what the guest
+  wrote to stdout or stderr (`fd_write`, up to 4 KiB per call), so panics and failed allocations
+  explain themselves (`ae_sim --test traps`, new `trap_guest`). Guests see an empty environment.
+- **One page pool per guest memory, interpolated shadows, the guest heap on dlmalloc**
+  (2026-12-01; this replaces the fixed layout above). `ae_ecs` columns are lists of pages only
+  (1,024 rows by default) and take them from a `PageSource`; the runtime's one `PagePool` (4 KiB
+  pages, past the module's part: `module_pages`, 16 MiB) serves every world's columns, event
+  staging, script slots, stacks, TLS, scratch and the guest heap, and grows the memory (1 GiB at
+  creation, 4 GiB at most) as its top rises. `ae-sdk`'s global allocator is `dlmalloc` over
+  `env.ae_pages_alloc` / `env.ae_pages_free` (host side `GuestPages`: a bit per page, a free of
+  pages the heap does not hold traps), so freed blocks give pages back (1 GiB freed leaves under
+  16 MiB held, `ae_sim --test traps`); one lock, 24 million waits at 8 workers in `guest_alloc`
+  against 23 million with wasi-libc's. No heap cap by default; `RuntimeConfig::guest_heap_limit`
+  is optional. `ScriptAlloc` is gone (the script bump arena sits inside the global allocator).
+  Addresses are no longer deterministic: no result may depend on one (`pool_skew_pages` shifts
+  every pool address; sandbox digest unchanged). `#[component(interpolated)]` adds a `<Name>.prev`
+  shadow column the runtime fills at each tick's start, outside the digest (sandbox's `Position`).
+  Digests unchanged; workspace 325 passed.
+- **flecs removed** (2026-12-01): the vendored copy (RmlUi stays in `vendor/`),
+  `ae_store::flecs_backend`, its `column_arena` test and the `flecs_columns` spike. The
+  `ecs-structural` bench runs on `ae_store::backend`; its committed baseline record is flecs's,
+  not yet compared (needs the user's consent).
+- **A client module's memory never moves** (2026-12-01): the client engine reserves 4 GiB per
+  memory with `memory_may_move(false)`, so the render world (R/M/W stores replacing
+  UnitStreamer) gets a fixed base. The memory stays private: a shared one does not link on
+  `wasm32-unknown-unknown` (its std has no atomics). Not enough on its own: the module's own
+  allocator grows the memory too, only the render thread's store can grow it, and the host's
+  slices over it would alias W's pages (`docs/AE_ECS.md` § The render world).
+- **Client modules on a shared memory** (2026-12-01; replaces the private memory above): they
+  build for `wasm32-wasip1-threads` and import a shared `env.memory` the host makes, laid out as
+  the sim's (`ae_wasm::guest::GuestSpace`, moved out of `ae_sim` with the guest heap's imports
+  and std's few WASI calls): the module's part, then one page pool for the module's heap
+  (`sdk/ae-heap`, dlmalloc over pool pages, split out of `ae-sdk`; `ae-render-sdk` installs it)
+  and the render world's columns, growing the memory to 4 GiB (was capped at 1 GiB). The host
+  runs `__wasi_init_tp` and the constructors at load. `wasm32-unknown-unknown` left the
+  toolchain. Workspace 325 passed; Skirmish's GPU tests (56), the golden plans and the scene
+  module's GPU test pass on the new modules.
+- **The render world, end to end in tests** (2026-12-01): `ae_store::render` (a triple-buffered
+  three-store world with one writer and one reader), sim stream systems (`#[system(stream)]`,
+  `Runtime::stream`; the sandbox's `view` for two observers, digest unchanged), and the client
+  module reading R in its own memory (`ae_world` imports, `ae-render-sdk::world`). `ae_ecs`
+  gained `try_reserve` / `try_commit` (`20367ba`). Not yet used by Skirmish or `ae-client`
+  (`docs/AE_ECS.md` § Not built yet).
+- **Skirmish decides what each allyteam sees** (2026-12-01): `games/skirmish/src/view.rs`'s
+  stream systems (`view_units`, `view_buildings`) put own units and units in line of sight with
+  their values, and radar-only enemies as wobbled blips (position and team only), into an
+  allyteam's render world, every row under its sim entity id. Coverage is the engine's:
+  `host(sensors)` (`ae_services::sensors`), the first stream host system (`HostDecl::stream`:
+  outside the tick, run once a tick when the frame is first streamed, outside the digest),
+  stamps it and answers stream systems' `sensors:cover` queries (`ae_sdk::nav::cover`;
+  `StreamAnswers`, which no tick system can ask). `Position`, `Orientation` and `Anim` are
+  interpolated, so their `.prev` shadows travel with them; a stream system reads them with
+  `Run::read_prev`. The render world refuses entity indices of 2^20 and up (its entity table is
+  dense by index). `ae_services --test skirmish_stream`: both allyteams' frames match the old
+  copy layer's tables tick by tick over 120 ticks (300 a side, 170 MB peak), and the digest holds
+  with streaming off, on for one and two observers, at 1 and 2 workers; the golden bot match is
+  unchanged. Not yet: `Sonar` coverage, ghosts (no Skirmish component is `ghost`).
+- **The client module reads the render world** (2026-12-02, `b9fc124`): the sim thread streams
+  each tick into the render world in the client module's memory (`ae_render::units::RenderLink`,
+  a new world on every module load); `UnitFeed`, the engine's per-frame unit buffers and
+  `ae-client`'s `Streamer` and `Poser` are gone. `client/skirmish/src/feed.rs` turns R's rows
+  into the instance attributes (state and class from the observer's allyteam, `Look`, `Ghost`;
+  `Dive`'s depth), the palette ranges, pose jobs and light offsets, and the poses: a slot's two
+  records from `Anim.prev` at `tick - 1` and `Anim` at `tick`, only the cells that change written.
+  The HUD reads R too (selection by sim entity; screen positions through the engine's `project`;
+  UI ABI 6); orders keep the observer's own entities. Render contract 6: `acquire`'s header has
+  the tick's wall length and the observer. A spectator (`u32::MAX`) sees every row as its own.
+  Tests: the feed's host tests; the 56 Skirmish GPU tests write their rows into R (55 unchanged;
+  the observer frame re-pinned, its blips now drawn at the blip radius unturned, the old hash
+  reproduced bit for bit with the old radius and turn); the golden plans unchanged; the HUD tests
+  (5, ignored by default) pass, one fixed for the shared memory that 8f23dff had left it without.
+  End to end: `ae-client --map land --units 40 --ticks 120 --capture` (spectator, foxes posed)
+  is byte-identical to the same capture from `d5a8f86`, validation clean; the golden bot match
+  and the other Skirmish digests hold with `Ghost` declared.
+  Not measured: the module's per-frame uploads of every row and the serial WASM poser, which
+  replaced a native parallel one (both inside `cpu_frame` now). Not yet run: the whole workspace
+  suite, `ae-headless`'s tests, the 10,000-fox test.
+- **The old copy layer is gone** (2026-12-02): `ae_view`, `ae_services::view::ViewPipeline`,
+  `ae_sim::capture` (`Runtime::capture`), `ae_view`'s property test, `ae_services --test view`
+  and the `view` bench suite (and its baseline record). `ae_services --test skirmish_stream` now
+  stamps its own coverage from the sim's `Position`, `Team` and `Sensor` rows and requires
+  `host(sensors)`' to equal it, then checks each allyteam's frame against the sim's rows and
+  that coverage: own, in-sight and blip rows as exact entity sets, tick by tick over 120 ticks.
+  A third test streams both allyteams through `ground_feed`'s 2,000-tick fight: every row of R
+  is a live entity, units on recycled indices reach R (79 removed, 4 recycled), digest
+  unchanged. `--test skirmish`'s spawn check reads each allyteam's own rows from a
+  render world. `--test capture` is `--test ground_feed`, without its capture half (the ground
+  feed, recycled indices and the digest with and without it stay). `ae-headless --observers K`
+  streams K render worlds after every tick and prints the median stream time with coverage
+  (`land`, 7 a side, 90 ticks: digest unchanged with and without observers). View classes
+  (`#[component(view = ..)]`) stay in the schema with no engine reader; Skirmish's stream
+  systems follow them by convention. `ae-headless`'s lockstep, replay and packages tests pass.
+- **View classes decide what a stream copies** (2026-12-02): a stream system gives each row of
+  its range a level (`Run::stream_view`: `ae_abi::level` `OWN`, `SIGHT`, `RADAR`, `HIDDEN`) and
+  the degraded values of `radar` components for the radar-only rows (`ae_sdk::Degraded`); the
+  host copies every component of the row's archetype whose class shows at the level
+  (`ae_abi::shows`), shadows with their components, into the render archetype of exactly that
+  set: per range and level one reservation and one copy per run and column
+  (`Frame::copy_runs`). The columns per (sim archetype, level) are cached in the sim `World`.
+  `Run::stream_rows` and `ae_stream_rows` are gone; Skirmish's two stream systems are one,
+  `view_rows` (every entity with `Position` and `Team`: levels and the wobble). Classes
+  reviewed: `NavAgent`, `NavMode`, `Sensor`, `Def`, `Weapon`, `Armor`, `WeaponCooldown` and
+  `RotationSnap` are `never`; `Goal`, `Factory` and `Queue` stay `owner`. Digests unchanged
+  (the sandbox's and the golden bot match; a class is not hashed). Tests: `ae_sim --test
+  stream` (no `never` component in a frame, blips' shadows degraded too),
+  `ae_services --test skirmish_stream` (`owner` components only on own rows, no `never` one
+  anywhere; the same row counts as before), `ae_store --test render` (runs and a packed column
+  across page boundaries), the `ae-client` tests and HUD tests, `ae-headless`'s tests (the
+  `--observers 2` digest unchanged), and `ae-client --map land --units 40 --ticks 120
+  --capture`, spectator and `--observer 0`, byte-identical to `0732ac1` (both stream 41 rows,
+  so they don't show radar-only rows drawn; `skirmish_stream` covers those as data). A bad
+  `ae_stream_view` copies nothing: every level's columns and degraded values are checked
+  first. `StreamRow` stays for made-up rows (ghosts); it is not class-checked (the sandbox
+  test makes one).
+- **The engine only copies** (2026-12-02): the class-and-level logic moved out of the engine into
+  `ae-sdk`'s `stream` module. The engine now gives a stream system its range's archetype table
+  (`RunDesc::stream_table`, which took the descriptor's spare word: id, sim offset, size and
+  declared view class per column) and runs one batch per call (`ae_stream_submit`): it reserves
+  rows in the render world per reservation, checks that the copies cover every row of every
+  column and of the ids once and read only the sim's memory, copies and commits. `ae_abi::level`,
+  `ae_abi::shows`, the host's per-archetype plans, `ae_stream_view` and `ae_stream_degraded` are
+  gone; `ae_sdk::level`, `ae_sdk::stream::shows`, `ae_sdk::stream::Batch` and
+  `Run::stream_columns` replace them, and `Run::stream_view` keeps its signature (Skirmish and the
+  sandbox unchanged). `ae_store::render::Frame::reserve` gives the rows to fill
+  (`Reserved::write`, `commit`). Tests: `ae_sim`'s `a_batch_copies_exactly_or_not_at_all` (a
+  gap, an overlap, a missing column, a source past memory, a column the reservation lacks, a
+  zero id: each an error that shows nothing), and the same stream, Skirmish, client, HUD and
+  headless tests as before, with the same row counts and digests; `ae-client --map land --units
+  40 --ticks 120 --capture`, spectator and `--observer 0`, byte-identical to `50bf431`.
+  At `42ff67b`: the whole workspace suite (327 passed, 90 ignored, the 10,000-fox test
+  included), the 56 Skirmish GPU tests and the 18 engine GPU tests pass, validation clean; this
+  closes the full runs stages 2 to 4 left open.
+- **Measured, 2026-12-02** (release, `rtx3060ti`, `AE_BENCH_MACHINE` set):
+  - *Stage 2's cost, A/B against `d5a8f86` run back to back* (`ae-client --bench
+    live-fox,army-fox,near-fox,army-model-lights,army,battle`): `cpu_frame` in `live-fox`
+    (16,655 posed foxes) 0.53 ms → 9.43 ms; before, the client also spent `cpu_anim_pack`
+    3.48 ms (0.94 ms posing) off the render thread, so about 4.0 → 9.4 ms in all, and all of it
+    now on the render thread. The posed-army scenes' `cpu_frame` +65–74% (`army-fox` 191 →
+    334 µs, `near-fox` 186 → 307 µs, `army-model-lights` 202 → 349 µs). GPU passes unchanged
+    but `pass/water` (its known 3 µs / 180 µs modes) and `live-fox`'s shadows +12%.
+  - *Against the committed baseline* (`ae-tool bench all`, `ae-client --bench all`): the CPU
+    baseline is `ce6f6b1`, flecs-era, so this is the first measurement of the `ae_ecs` switch:
+    `sim-dispatch` `setup_tick` +13–34%, `tick_8t` +18–28%, `apply_*` +13–28%;
+    `ecs-structural` `populate` −54%, `apply_tick_commands` −16%, `chunks` 8 → 52 (paged
+    columns); `framegraph-bake` `descriptor_decode` +14%, `spatial` `sweep360_8t` +13%. The GPU
+    baseline (`d02aafe`) shows `pass/tonemap` +3–5 µs in every scene and terrain +10–38% in the
+    scar and scorched scenes; the A/B above shows none of that from stage 2 (see "The GPU
+    drift against `d02aafe` located" below).
+    The baselines were not re-recorded.
+  - *Rerun, the same day*: both suites repeat (GPU 699 of 701 metrics unchanged run to run,
+    the two others `pass/water`'s modes; the A/B alternated old, new, old, new with the same
+    numbers each round). Run to run, `framegraph-bake` `descriptor_decode` moves 20% and
+    `sim-dispatch` `tick_8t` 12%. The A/B also shows the scenes without posed foxes slower:
+    `army` 130 → 185–205 µs, `battle` 200 → 274 µs. The desktop held the GPU at 25–54% busy
+    throughout, so only the A/B (both sides under it) is clean; the drift against the GPU
+    baseline is not.
+- **The module's unit feed fixed** (2026-12-02, `ac8e508`; found with `perf` and wasmtime's
+  perf map, only the samples under `ae_render_frame`):
+  - The poser compared animation records as slices: `memcmp`, which in a WASM module is
+    wasi-libc's byte loop, a third of the frame. Cells are compared word by word.
+  - A slot whose newer record is the previous tick's keeps it without making `prev`'s record
+    again: that record came from the `Anim` this tick's `.prev` is (the sim snapshots shadows
+    before anything moves; checked with a hard assert over 300 live ticks of `live-fox`).
+  - `feed::read` finds each optional component's rows by chunk (a chunk's entity ids are one
+    column whichever query finds it), not by a binary search per row, and sorts the keys
+    (stable: the rows come in sorted runs); the HUD's view takes the rows the scene read.
+    `build` sizes its columns once.
+  - The rows, palette ranges, pose jobs and light offsets go into each `Upload` copy once after
+    the feed changes, not every frame (about 1 MB a frame at 10,001 rows, copied twice):
+    `FrameData::upload_copies`, and `FRAME_STATE_FRESH` covers `Upload` resources being made.
+  - A/B against `d5a8f86` (`cpu_frame`, before / after): `live-fox` 0.53 ms (plus 3.46 ms
+    packing off the render thread) / 3.28 ms on it; `army` 130 / 130 µs, `army-fox` 193 / 198,
+    `near-fox` 190 / 191, `battle` 214 / 206, `army-model-lights` 201 / 209. `live-fox`'s GPU
+    passes no longer read 12% slower (the GPU idled between 9 ms CPU frames). Captures (40
+    units; a 10,001-unit battle at tick 300 against `d5a8f86`) byte-identical; the 56 Skirmish
+    and 18 engine GPU tests pass.
+- **The sim's tick cost against flecs found** (2026-12-02; `sim-dispatch` bisected over
+  `b1ed03c` flecs, `95e90e5` the switch, `7698895` the page pool and the commits after, each
+  run twice in alternation, release, `rtx3060ti`; perf profiles diffed with wasmtime's perf map
+  on the sim engine):
+  - The switch itself: `apply` −10–15%, `tick_1t` −12% against flecs, but the setup tick at 8
+    workers +25% (23 → 28–30 ms; gone at head, see below).
+  - The sandbox's interpolated `Position` (`7698895`): `get_or_create_archetype` added the
+    shadows to every spawn's signature (a `Vec` grown and a longer key hashed);
+    `ae_ecs` `7307a1b` also keeps an archetype under the signature asked for. `apply` 29.7 →
+    23 µs a tick (104 → 80 µs under stress), as with no shadow at all.
+  - Two SDK functions lost their inlining when code moved out of generics (no LTO for guests):
+    `Run::term_slot` (`ebe7035`; the sandbox's `integrate` +35%, `systems_1t` +4%) and
+    `Spawn::with_bytes` (`915759c`; a `memory.copy` call per component of each spawn, the setup
+    tick +4 ms). `89ec7f0` inlines them.
+  - Now, against `b1ed03c`: `setup_tick_8t` 23.3–23.7 / 23.0–23.2 ms, `systems_1t` 1,323–1,332
+    / 1,318 µs, `apply_1t` 23 / 24 µs (80 / 75 µs under stress). `tick_8t` stays 5–8% above
+    (249 / 230 µs): the per-tick snapshot of the `.prev` column (400 KB, serial while the crew
+    waits), the price of interpolating it.
+- **The GPU drift against `d02aafe` located** (2026-12-02; `ae-client --bench` at `d02aafe`
+  and head alternated twice, each side repeating exactly; then bisected): `army` and `orbit`
+  are not comparable (5,001 units then, 10,001 since `2fde95b`). The rest:
+  - The switch of the bench scenes to Skirmish's module (`799fdca`, against `d0e29d7` just
+    before): `pass/tonemap` 15.4 → 19.5 µs, `scar-close` terrain 136 → 165 µs, `scorched`
+    particles 3.51 → 4.49 ms. The shaders are byte-identical to the native ones (same `glslc
+    -O`), so the cost is in what the passes are given: formats, barriers, or the `Upload`
+    buffers (`CpuToGpu`) the module's passes read.
+  - `e810a09` (the lights' slices back on master's band, its frame bit-identical to master's):
+    `scorched` terrain 1.99 → 2.82 ms, particles sim 130 → 182 µs; master's terrain was
+    2.37 ms with the same band.
+  - After that, `scorched` terrain moves 2.72–2.98 ms between runs at one commit (the desktop
+    held the GPU 25–54% busy), so no later step stands out.
+- **Closing run at `23b1a45`** (2026-12-02, both full suites, release, `rtx3060ti`): the GPU
+  suite matches the morning's rerun in 700 of 701 metrics, `live-fox` `cpu_frame` 9.33 →
+  3.22 ms the exception. Against the CPU baseline (`ce6f6b1`) `bench-diff` still flags
+  `ecs-structural` `chunks` 8 → 52 (paged columns) and `digest_scan` +11%, `nav-sim`
+  `phase_jobs_wait_8t` +12%, `sim-dispatch` `apply_2t` +23% (its 1- and 8-worker figures
+  −20% and −12%), the stress `tick_8t` +12% (the serial shadow snapshot) and the sandbox's
+  command and event counts (its workload changed); `digest_scan`, `phase_jobs_wait_8t` and
+  `apply_2t` are not looked into. The baselines were not re-recorded.
+- **Field ids and `IdMap` gone** (2026-12-01): field records carry no id; the digest sorts hashed
+  fields by `name_id(name)`, the order it had (digests unchanged). `IdMap` is `SchemaTables`
+  (sizes, streams, emits, names, query ops); stable ids are the ECS ids with no table.
+
 ## TODO (open, not a priority now)
+
+- **The module's unit feed on the render thread**: 3.3 ms of `cpu_frame` on each new tick at
+  16,655 posed foxes (`build` 17%, `pack_slot` 16%, `pose` 14%, `read` 14%, `record` 14%),
+  where the native packer ran off the render thread. Next: skip rows that did not change, or
+  pack on a second module instance beside the render thread.
+- **The module's passes cost more than master's identical shaders** (measured above):
+  tonemap +4 µs, scar terrain +29 µs, scorched particles +1 ms, scorched terrain about +0.45
+  ms at master's band. Compare a pass's inputs and state with master's under a GPU profiler
+  (Nsight: memory heaps of the `Upload` buffers, formats, barriers).
+- **Zoomed out, the foxes are drawn again by the shadows and the reflection** (2026-12-02;
+  `army-fox`, 10,000 posed foxes, 2560×1440, full water, RTX 3060 Ti; only the camera's
+  distance changed). `gpu_total` 7.2 ms at 1,700 m, 9.2 ms at 2.5–5 km, 10.6–11.1 ms from
+  10 km to the 40,960 m limit (the window: 144 fps, capped, against about 100). The main
+  `units` pass is flat (2.6 ms) and `terrain` falls (1.0 → 0.47 ms); two passes grow:
+  - `units reflect` 3 µs → 2.4 ms from 10 km: the mirror cull's screen box
+    (`units_mirror_cull.glsl`, widened by `REFLECT_SHIFT`, a fraction of the screen) spans
+    kilometres of map, reaches the river, and keeps every fox on land. Next: drop units whose
+    mirrored size is under about a pixel, or bound the shift in world units.
+  - `shadows` 1.8 → 3.7 ms from 2.5 km: probably the whole disc (680 m) falling inside all
+    three cascades (`shadows.rs` `cascades`, nested about the focus and scaled with it), so
+    every fox is drawn three times (not yet checked against the cascades' sizes). Next: draw a
+    fox only into the cascades where it covers a few texels.
+  - The 2.6 ms of `units` at any distance: a distance LOD for the fox (a reduced mesh or the
+    dart) would cut it.
+- **The shadow snapshot is serial**: `snapshot_shadows` copies every `.prev` column on the
+  tick's thread while the crew waits (`sim-dispatch` `tick_8t` +8% for one 8-byte column at
+  50,000 rows). Split it by page across the crew.
+- **Smaller pages in the render world.** A render archetype holds at least a page per column
+  per store (R, M, W: 1,024 rows a page, so ~300 KB of `Anim` for one row); rare archetypes
+  (props, projectiles) would waste most of it. `ae_ecs` sets rows per page per world; the render
+  world could take 64 or 128.
+- **A stream-cost bench suite** to replace the removed `view` suite: `Runtime::stream` for K
+  observers over a synthetic battle (`ae-headless --observers` prints it meanwhile).
+
+- **A thread-friendly guest heap.** `ae-sdk`'s heap is one dlmalloc behind one spin-then-yield
+  lock for every instance (`ae_sim --test guest_alloc` counts 24 million `sched_yield` waits at 8
+  workers). Look at allocators with per-thread caches or arenas (mimalloc, rpmalloc, snmalloc or
+  dlmalloc per worker) that take their pages from the pool through `env.ae_pages_alloc`, and
+  whether a block freed on another instance stays cheap.
+- **Return freed pool pages to the OS.** Pages the pool gets back keep their physical memory and
+  the memory keeps its size. Look at `madvise(MADV_DONTNEED)` on Linux and macOS (pages read as zero
+  afterwards) and `MEM_RESET` / `DiscardVirtualMemory` on Windows (not `MEM_DECOMMIT`, whose
+  pages fault), for a run of free pages past a threshold, and what a wasmtime shared memory lets
+  the host do to its own mapping.
 
 - **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own
   commands, or have nav drop a malformed order instead of stopping the tick.

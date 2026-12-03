@@ -1,4 +1,4 @@
-//! The module table (render contract version 5): what a game's render
+//! The module table (render contract version 6): what a game's render
 //! module declares beside its frame graph. Pipelines (each pass's shaders and
 //! fixed state), samplers, the content assets the engine loads for it, and
 //! the clear values of its attachments.

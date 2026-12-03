@@ -1,0 +1,249 @@
+//! Filling a player's render world from a stream system
+//! (`#[system(stream, ..)]`). The engine only copies: it tells the system
+//! what its range's archetype holds ([`Run::stream_columns`]) and carries
+//! out one batch of reservations and copies ([`Batch`], one host call).
+//! What to copy is decided here, on the game's side:
+//!
+//! * [`Run::stream_view`]: the usual way. The system gives each row a
+//!   [`level`]; every column whose view class (`#[component(view = ..)]`)
+//!   [`shows`] at that level is copied, a shadow (`<Name>.prev`) with its
+//!   component's class, and radar-only rows take `radar` components from
+//!   the [`Degraded`] values the system made (a wobbled position).
+//! * [`Batch`]: any other rule, by hand.
+
+use crate::abi::stream::{Column, Copy, ENTITIES, Reservation, SubmitHeader, TableHeader};
+use crate::abi::{VIEW_ALWAYS, VIEW_GHOST, VIEW_LOS, VIEW_NEVER, VIEW_OWNER_ONLY, VIEW_RADAR_DEGRADED};
+use crate::{Component, Run, abi, host};
+
+/// How well a stream system's observer sees a row ([`Run::stream_view`]).
+pub mod level {
+    /// Not sent.
+    pub const HIDDEN: u8 = 0;
+    /// On radar only: `always` components, and `radar` ones as the system
+    /// degrades them.
+    pub const RADAR: u8 = 1;
+    /// In line of sight: `always`, `los`, `ghost` and `radar` components.
+    pub const SIGHT: u8 = 2;
+    /// The observer's own: every component but `never` ones.
+    pub const OWN: u8 = 3;
+}
+
+/// What a row at `level` shows of a component of view class `class`:
+/// `None` nothing, `Some(false)` its value, `Some(true)` a value the stream
+/// system degrades (a `radar` component on a radar-only row).
+pub fn shows(class: u32, level: u8) -> Option<bool> {
+    use level::{HIDDEN, OWN, RADAR, SIGHT};
+    match (class, level) {
+        (_, HIDDEN) | (VIEW_NEVER, _) => None,
+        (VIEW_ALWAYS, _) => Some(false),
+        (VIEW_RADAR_DEGRADED, RADAR) => Some(true),
+        (VIEW_RADAR_DEGRADED | VIEW_LOS | VIEW_GHOST, SIGHT | OWN) => Some(false),
+        (VIEW_OWNER_ONLY, OWN) => Some(false),
+        _ => None,
+    }
+}
+
+/// Degraded values of a `radar` component for [`Run::stream_view`]'s
+/// radar-only rows, one per such row in row order: [`Degraded::of`] for
+/// the component, [`Degraded::prev`] for an interpolated one's previous
+/// tick.
+pub struct Degraded<'a> {
+    component: u64,
+    bytes: &'a [u8],
+}
+
+impl<'a> Degraded<'a> {
+    pub fn of<T: Component>(values: &'a [T]) -> Self {
+        Self {
+            component: T::ID,
+            bytes: Self::bytes(values),
+        }
+    }
+
+    /// The previous tick's values of an interpolated component (its
+    /// `<Name>.prev` shadow).
+    pub fn prev<T: Component>(values: &'a [T]) -> Self {
+        Self {
+            component: abi::name_id_from(abi::name_id(T::NAME), ".prev"),
+            bytes: Self::bytes(values),
+        }
+    }
+
+    fn bytes<T: Component>(values: &'a [T]) -> &'a [u8] {
+        // SAFETY: components are plain `repr(C)` values.
+        unsafe { core::slice::from_raw_parts(values.as_ptr().cast::<u8>(), core::mem::size_of_val(values)) }
+    }
+}
+
+/// One stream system call's reservations and copies, sent to the engine
+/// in one host call ([`Batch::submit`]): the engine reserves the rows,
+/// checks that every copy lies in the sim's memory and that the copies
+/// cover every row of every reserved column (and the entity ids) once,
+/// copies, and makes the rows visible.
+#[derive(Default)]
+pub struct Batch {
+    reservations: Vec<Reservation>,
+    ids: Vec<u64>,
+    copies: Vec<Copy>,
+}
+
+impl Batch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `rows` rows in the render archetype of exactly `components`; the
+    /// reservation's index, for [`Batch::copy`] (whose column indices are
+    /// positions in `components`).
+    pub fn reserve(&mut self, components: &[u64], rows: usize) -> u32 {
+        self.reservations.push(Reservation {
+            first_id: self.ids.len() as u32,
+            id_count: components.len() as u32,
+            rows: rows as u32,
+            reserved: 0,
+        });
+        self.ids.extend_from_slice(components);
+        self.reservations.len() as u32 - 1
+    }
+
+    /// `rows` values from `src` (contiguous, in this module's memory) into
+    /// `column` of `reservation` (a position in its components, or
+    /// `abi::stream::ENTITIES` for the entity ids) from row `dst_row`. The
+    /// source must stay as it is until [`Batch::submit`].
+    pub fn copy(&mut self, reservation: u32, column: u32, dst_row: usize, src: *const u8, rows: usize) {
+        if rows == 0 {
+            return;
+        }
+        self.copies.push(Copy {
+            reservation,
+            column,
+            dst_row: dst_row as u32,
+            rows: rows as u32,
+            src: src as usize as u32,
+            reserved: 0,
+        });
+    }
+
+    /// Send the batch (one host call).
+    pub fn submit(self) {
+        if self.reservations.is_empty() {
+            return;
+        }
+        let header = SubmitHeader {
+            reservations: self.reservations.len() as u32,
+            ids: self.ids.len() as u32,
+            copies: self.copies.len() as u32,
+            reserved: 0,
+        };
+        let mut record = Vec::with_capacity(
+            size_of::<SubmitHeader>()
+                + size_of::<Reservation>() * self.reservations.len()
+                + 8 * self.ids.len()
+                + size_of::<Copy>() * self.copies.len(),
+        );
+        fn put<T>(record: &mut Vec<u8>, values: &[T]) {
+            // SAFETY: plain `repr(C)` records and ids.
+            record.extend_from_slice(unsafe {
+                core::slice::from_raw_parts(values.as_ptr().cast::<u8>(), core::mem::size_of_val(values))
+            });
+        }
+        put(&mut record, &[header]);
+        put(&mut record, &self.reservations);
+        put(&mut record, &self.ids);
+        put(&mut record, &self.copies);
+        unsafe { host::ae_stream_submit(record.as_ptr() as usize as u32, record.len() as u32) }
+    }
+}
+
+impl Run {
+    /// From a stream system: every column of this range's archetype (the
+    /// system's terms and all the others, shadows included) with where it
+    /// starts, its size and its view class.
+    pub fn stream_columns(&self) -> &[Column] {
+        let at = self.desc.stream_table as usize;
+        assert!(at != 0, "only a stream system has an archetype table");
+        // SAFETY: the host wrote a header and `count` columns there, 8-byte
+        // aligned.
+        unsafe {
+            let header = &*(at as *const TableHeader);
+            core::slice::from_raw_parts((at + size_of::<TableHeader>()) as *const Column, header.count as usize)
+        }
+    }
+
+    /// From a stream system: this range's rows into the render world, one
+    /// [`level`] per row (`levels.len() == self.len()`). Each row's entity
+    /// id and every column of its archetype that [`shows`] at its level
+    /// are copied (one reservation per level, one copy per run of rows and
+    /// column, all in one host call); radar-only rows take `radar`
+    /// components from `degraded`: one [`Degraded`] per such column (and
+    /// its shadow), a value per radar-only row in row order.
+    pub fn stream_view(&self, levels: &[u8], degraded: &[Degraded<'_>]) {
+        use level::{OWN, RADAR, SIGHT};
+        assert_eq!(levels.len(), self.len(), "one level per row");
+        let columns = self.stream_columns();
+        let entities = self.entities().as_ptr().cast::<u8>();
+        let mut used = vec![false; degraded.len()];
+        let mut batch = Batch::new();
+        let mut runs = Vec::new();
+        for level in [OWN, SIGHT, RADAR] {
+            runs.clear();
+            for (row, &l) in levels.iter().enumerate() {
+                if l != level {
+                    continue;
+                }
+                match runs.last_mut() {
+                    Some((first, count)) if *first + *count == row => *count += 1,
+                    _ => runs.push((row, 1)),
+                }
+            }
+            let rows: usize = runs.iter().map(|r| r.1).sum();
+            if rows == 0 {
+                continue;
+            }
+            let plan: Vec<(&Column, bool)> = columns
+                .iter()
+                .filter_map(|c| shows(c.view, level).map(|degrade| (c, degrade)))
+                .collect();
+            if plan.is_empty() {
+                continue;
+            }
+            let ids: Vec<u64> = plan.iter().map(|(c, _)| c.id).collect();
+            let r = batch.reserve(&ids, rows);
+            let mut at = 0;
+            for &(first, count) in &runs {
+                batch.copy(r, ENTITIES, at, entities.wrapping_add(first * 8), count);
+                at += count;
+            }
+            for (k, &(c, degrade)) in plan.iter().enumerate() {
+                if degrade {
+                    let Some(d) = degraded.iter().position(|d| d.component == c.id) else {
+                        panic!("radar-only rows need degraded values of component {:#x}", c.id)
+                    };
+                    assert_eq!(
+                        degraded[d].bytes.len(),
+                        rows * c.size as usize,
+                        "degraded values of {:#x}: one per radar-only row",
+                        c.id
+                    );
+                    used[d] = true;
+                    batch.copy(r, k as u32, 0, degraded[d].bytes.as_ptr(), rows);
+                    continue;
+                }
+                let mut at = 0;
+                for &(first, count) in &runs {
+                    let src = (c.offset as usize + first * c.size as usize) as *const u8;
+                    batch.copy(r, k as u32, at, src, count);
+                    at += count;
+                }
+            }
+        }
+        for (d, used) in degraded.iter().zip(&used) {
+            assert!(
+                *used || d.bytes.is_empty(),
+                "degraded values of {:#x}, which no radar-only row shows degraded",
+                d.component
+            );
+        }
+        batch.submit();
+    }
+}

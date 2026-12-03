@@ -1,4 +1,4 @@
-//! A frame's commands (render contract version 5): what a game's render
+//! A frame's commands (render contract version 6): what a game's render
 //! module's `frame` returns. One word stream for the whole frame. Each pass
 //! that records anything opens with [`Command::Pass`], and the commands up to
 //! the next one are that pass's. A pass the stream does not open records

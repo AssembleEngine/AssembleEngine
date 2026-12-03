@@ -1,4 +1,4 @@
-//! A game's scene renderer on the host (render contract version 5): the
+//! A game's scene renderer on the host (render contract version 6): the
 //! module's graph and table, the resources the host keeps for it, its
 //! pipelines, and the replay of its commands.
 //!
@@ -268,6 +268,9 @@ pub struct ModuleScene {
     frame: SceneFrame,
     ranges: Vec<Option<std::ops::Range<usize>>>,
     fresh: bool,
+    /// The copies each `Upload` buffer has (frames in flight), for
+    /// `FrameData::upload_copies`.
+    upload_copies: usize,
     limits: Option<replay::Limits>,
     layout: vk::PipelineLayout,
     /// The textures the module made ([`t::AssetKind::Texels`]), by name:
@@ -353,6 +356,7 @@ impl ModuleScene {
             frame: SceneFrame::default(),
             ranges: Vec::new(),
             fresh: false,
+            upload_copies: 0,
             limits: None,
             layout: vk::PipelineLayout::null(),
             texels: BTreeMap::new(),
@@ -366,6 +370,15 @@ impl ModuleScene {
 
     pub fn load(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Self> {
         Ok(Self::new(SceneWasm::load(engine, bytes)?))
+    }
+
+    /// Give the module a new render world with `link`'s components, in its
+    /// memory, and put the world's writer in `link` (the sim's next frame
+    /// goes there).
+    pub fn attach_render_world(&mut self, link: &crate::units::RenderLink) -> Result<()> {
+        let writer = self.wasm.attach_render_world(link.components())?;
+        link.attach(writer);
+        Ok(())
     }
 
     /// Declare the module's graph for a target and append the tail.
@@ -591,6 +604,7 @@ impl ModuleScene {
             r.live = false;
         }
         let frames = bindless_frames(bindless);
+        self.upload_copies = frames;
         for (index, kind) in kinds.iter().enumerate() {
             let desc = graph.resources[index].desc;
             let (name, upload) = match kind {
@@ -705,6 +719,7 @@ impl ModuleScene {
             data.flags |= ae_render_abi::module::FRAME_STATE_FRESH;
             self.fresh = false;
         }
+        data.upload_copies = self.upload_copies as u32;
         self.frame = self.wasm.frame(&data)?;
         let d = self.declared.as_ref().context("frame before a declaration")?;
         let mut idle = false;

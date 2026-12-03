@@ -14,9 +14,10 @@
 //! `nav_spawn`, `nav`, `spatial`) on that map, `--map-cells` cells square;
 //! the nav service's pool gets as many threads as the run's sim workers.
 //! `--teams N` gives the map's units allyteams and sensors
-//! (`NavPlugin::teams`); `--observers K` then builds K allyteams' views after
-//! every tick (`ae_services::view`) and prints the median capture +
-//! coverage time and view build time (all K together and per observer).
+//! (`NavPlugin::teams`); `--observers K` then streams K allyteams' render
+//! worlds after every tick (`Runtime::stream`: the game's stream systems
+//! and `host(sensors)`'s coverage) and prints the median stream time (all K
+//! together and per observer) and the rows each got on the last tick.
 //!
 //! `--record FILE` writes a replay of one run (with `--script orders`,
 //! synthetic player commands; with `--script bot`, the skirmish game's
@@ -49,9 +50,12 @@ mod setup;
 use ae_nav::scenario::Scenario;
 use ae_services::nav::{Map, NavPlugin};
 use ae_sim::runtime::{Runtime, RuntimeConfig, TickStats};
+use ae_store::pages::PagePool;
+use ae_store::render::RenderWorld;
 use ae_wasm::Metering;
 use anyhow::{Context, Result, bail};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K]
@@ -279,7 +283,6 @@ fn run() -> Result<bool> {
     if let Some(n) = setup.nav.as_ref().filter(|n| n.map == Map::Loaded) {
         println!("map from a package: {} cells a side", n.map_cells);
     }
-    let extent = setup.nav.as_ref().map_or(0.0, |n| n.extent());
     let mut rt = Runtime::with_hosts(wasm, cfg, setup.plugins())?;
     println!(
         "game {}: {} components, {} systems in {} layers: {}",
@@ -309,36 +312,34 @@ fn run() -> Result<bool> {
         let mut tick_ms = Vec::with_capacity(o.ticks as usize);
         let mut host_ms = Vec::with_capacity(o.ticks as usize);
         let nav_index = (0..rt.system_count()).find(|&i| rt.is_host_system(i) && rt.system_name(i) == "nav");
-        let mut view = if o.observers > 0 {
-            let pipeline = ae_services::view::ViewPipeline::new(&rt.schema, &["NavAgent"], o.teams as usize, extent)?;
-            let observers: Vec<ae_view::Observer> = (0..o.observers)
-                .map(|a| ae_view::Observer::new(a, 0x5EED + a as u64))
-                .collect();
-            Some((pipeline, observers, Vec::new(), Vec::new(), [0usize; 4]))
-        } else {
-            None
-        };
+        // One render world per observer, as each player's client has.
+        let mut writers = (0..o.observers)
+            .map(|_| -> Result<_> {
+                let world = Arc::new(RenderWorld::new(
+                    Box::new(Arc::new(PagePool::reserved(256 << 20))),
+                    &rt.render_components(),
+                )?);
+                Ok(world.writer().expect("a new world's writer"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (mut stream_ms, mut rows) = (Vec::new(), vec![0usize; writers.len()]);
         let mut view_ms = 0.0;
         let started = Instant::now();
         for t in 0..o.ticks {
             let t0 = Instant::now();
             let s = rt.tick(&mut world, w)?;
             tick_ms.push(t0.elapsed().as_secs_f64() * 1e3);
-            if let Some((pipeline, observers, capture_ms, build_ms, rows)) = view.as_mut() {
+            if !writers.is_empty() {
                 let v0 = Instant::now();
-                pipeline.capture(&rt, &world)?;
-                let v1 = Instant::now();
-                let tables = pipeline.observe(observers);
-                let v2 = Instant::now();
-                capture_ms.push((v1 - v0).as_secs_f64() * 1e3);
-                build_ms.push((v2 - v1).as_secs_f64() * 1e3);
-                *rows = [0; 4];
-                for table in &tables {
-                    for st in &table.state {
-                        rows[*st as usize] += 1;
-                    }
+                for (a, writer) in writers.iter_mut().enumerate() {
+                    let mut frame = writer.begin();
+                    rt.stream(&mut world, a as u32, &mut frame)?;
+                    rows[a] = frame.rows();
+                    frame.publish(world.tick);
                 }
-                view_ms += (v2 - v0).as_secs_f64() * 1e3;
+                let ms = v0.elapsed().as_secs_f64() * 1e3;
+                stream_ms.push(ms);
+                view_ms += ms;
             }
             if let Some(i) = nav_index {
                 host_ms.push(s.host_system_ns[i] as f64 / 1e6);
@@ -356,22 +357,16 @@ fn run() -> Result<bool> {
             }
             println!("  digest: {:.3} ms", t.elapsed().as_secs_f64() * 1e3 / 10.0);
         }
-        if let Some((_, observers, capture_ms, build_ms, rows)) = view.as_mut() {
-            let median = |v: &mut Vec<f64>| {
-                v.sort_by(f64::total_cmp);
-                v.get(v.len() / 2).copied().unwrap_or(0.0)
-            };
+        if !writers.is_empty() {
             // Steady state: the second half of the run.
-            let half = capture_ms.len() / 2;
-            let (mut c, mut b) = (capture_ms.split_off(half), build_ms.split_off(half));
-            let n = observers.len();
+            let mut steady = stream_ms.split_off(stream_ms.len() / 2);
+            steady.sort_by(f64::total_cmp);
+            let median = steady.get(steady.len() / 2).copied().unwrap_or(0.0);
+            let n = writers.len();
             println!(
-                "  {w}w views ({} teams, {n} observers, last tick rows own/seen/blip/ghost {:?} summed): capture + coverage median {:.3} ms, build {:.3} ms ({:.3} ms per observer)",
+                "  {w}w streams ({} teams, {n} observers, last tick rows {rows:?}): median {median:.3} ms ({:.3} ms per observer, coverage included)",
                 o.teams,
-                rows,
-                median(&mut c),
-                median(&mut b),
-                median(&mut b) / n as f64
+                median / n as f64
             );
         }
         let digest = rt.digest(&world)?;

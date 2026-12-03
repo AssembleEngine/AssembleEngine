@@ -1,22 +1,26 @@
 //! Components the engine's navigation and spatial services read and write.
 //!
-//! Their ids are fixed (`ae_abi::engine`) and the host checks a module's
-//! layout of each against its own copy, so a game uses these types instead
-//! of declaring look-alikes.
+//! Their ids are their type names' `name_id`s (mirrored in
+//! `ae_abi::engine`), and the host checks a module's layout of each against
+//! its own copy, so a game uses these types instead of declaring look-alikes.
 //!
-//! * [`Body`]: position, velocity and radius. The nav service writes
-//!   position and velocity of every unit with a [`NavAgent`] each tick; the
-//!   spatial index is built from every body's position.
-//! * [`NavAgent`]: a unit the nav service moves. `mode` is written back each
-//!   tick ([`mode`] values).
+//! * [`Position`] and [`Body`]: where a unit is, and its velocity and
+//!   radius. The nav service writes position and velocity of every unit
+//!   with a [`NavAgent`] each tick; the spatial index is built from every
+//!   position.
+//! * [`NavAgent`]: a unit the nav service moves. [`NavMode`] is written
+//!   back each tick ([`mode`] values); every nav agent needs one.
 //! * [`Team`] and [`Sensor`]: who owns a unit and what it sees (line of
-//!   sight and radar radii), read by the copy layer (`ae_view`) to build
-//!   each observer's view. `nav_spawn` gives them to the map's units when
-//!   the nav plugin has teams.
+//!   sight and radar radii), read by the engine's `host(sensors)` to stamp
+//!   each allyteam's coverage, which stream systems ask through [`cover`].
+//!   `nav_spawn` gives them to the map's units when the nav plugin has
+//!   teams.
 //!
-//! Fields carry their view class (`#[field(view = ...)]`): positions show
-//! on radar (wobbled), motion and kind in line of sight, orders and goals
-//! to the owner only.
+//! Components carry their view class (`#[component(view = ...)]`), one
+//! for all their fields, which decides what a stream copies to a player's
+//! render world: positions show on radar (degraded by the game), bodies in
+//! line of sight, teams always, goals to the owner only. The nav service's
+//! own state (`NavAgent`, `NavMode`) and `Sensor` are `never`.
 //!
 //! * [`Goal`]: where the map or scenario wants the unit to go. The engine
 //!   never acts on it; game systems decide when to order the unit there.
@@ -31,44 +35,49 @@
 
 use crate::{Component, Entity};
 
+/// Where a body is, world units.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0001)]
-pub struct Body {
-    #[field(view = "radar")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[component(view = "radar", interpolated)]
+pub struct Position {
     pub x: f32,
-    #[field(view = "radar")]
     pub y: f32,
-    #[field(view = "los")]
+}
+
+/// A body's velocity (world units per second) and radius.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Body {
     pub vx: f32,
-    #[field(view = "los")]
     pub vy: f32,
-    #[field(view = "los")]
     pub radius: f32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0002)]
 pub struct NavAgent {
     /// Top speed, world units per second. Read when the unit joins the
     /// service.
-    #[field(view = "los")]
     pub max_speed: f32,
     /// Movement profile (class) index of the map's profiles.
-    #[field(view = "los")]
     pub profile: u32,
-    /// [`mode`] after the last nav tick.
-    #[field(view = "owner")]
+}
+
+/// A nav agent's [`mode`] after the last nav tick (written by the nav
+/// service; the catalogue service gives one to every def with a
+/// [`NavAgent`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct NavMode {
     pub mode: u32,
 }
 
 /// The allyteam that owns an entity (observers of it see `Own` rows).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0009)]
+#[component(view = "always")]
 pub struct Team {
-    #[field(view = "always")]
     pub ally: u32,
 }
 
@@ -76,21 +85,16 @@ pub struct Team {
 /// none).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_000A)]
 pub struct Sensor {
-    #[field(view = "los")]
     pub los: f32,
-    #[field(view = "los")]
     pub radar: f32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0003)]
+#[component(view = "owner")]
 pub struct Goal {
-    #[field(view = "owner")]
     pub x: f32,
-    #[field(view = "owner")]
     pub y: f32,
     /// Group to order the unit with (0: none).
     pub group: u64,
@@ -98,7 +102,7 @@ pub struct Goal {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0004, event, command)]
+#[component(event, command)]
 pub struct MoveOrder {
     pub entity: Entity,
     /// Where the group goes (a route's end, the formation's anchor when it
@@ -185,7 +189,7 @@ pub mod order {
 /// once (say, by every unit of the group) if the copies agree.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0007, event, command)]
+#[component(event, command)]
 pub struct OrderPoint {
     pub group: u64,
     pub index: u32,
@@ -201,7 +205,7 @@ pub struct OrderPoint {
 /// start points (nothing is emitted).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_000D, event)]
+#[component(event)]
 pub struct MapStart {
     pub index: u32,
     pub count: u32,
@@ -227,7 +231,7 @@ pub const CELL_SIZE: f32 = 8.0;
 /// Values out of range or unknown `set` flags stop the tick with an error.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0005, event)]
+#[component(event)]
 pub struct TerrainEdit {
     pub x0: i32,
     pub y0: i32,
@@ -246,10 +250,10 @@ pub struct TerrainEdit {
 /// patches authoritative (visible to navigation and collision): the inclusive
 /// cell rectangle covering every cell they edited, and the terrain version
 /// after them. Versions count patches, so they skip when one repair carries
-/// several. What render and the copy layer refresh.
+/// several. What render refreshes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0006, event)]
+#[component(event)]
 pub struct TerrainChanged {
     pub version: u32,
     pub x0: i32,
@@ -280,7 +284,7 @@ pub mod changed {
 /// use, or removing one not in use, stops the tick with an error.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(id = 0xAE00_0000_0000_0008, event)]
+#[component(event)]
 pub struct CostOverlay {
     pub id: u64,
     pub x0: i32,
@@ -327,6 +331,45 @@ pub fn start_ground(x: i32, y: i32) -> i32 {
     assert!(n == 4, "the engine has no nav service (`ae_query` {n})");
     i32::from_le_bytes(out)
 }
+
+/// From a stream system: allyteam `ally`'s sensor coverage of each point
+/// (x, y) as the tick left it, a byte per point in `out` (`COVER_LOS` |
+/// `COVER_RADAR` | `COVER_SONAR` of `ae_sdk::abi::query`), from the
+/// engine's `host(sensors)` (schedule it before the stream systems). At
+/// most [`COVER_POINTS`] points a call. Only a stream system may ask: the
+/// coverage is the observers', not the sim's.
+pub fn cover(ally: u32, points: &[[f32; 2]], out: &mut [u8]) {
+    assert!(
+        points.len() <= COVER_POINTS && out.len() == points.len(),
+        "at most {COVER_POINTS} points, a byte each"
+    );
+    let mut input = [0u8; 4 + 8 * COVER_POINTS];
+    input[..4].copy_from_slice(&ally.to_le_bytes());
+    for (k, p) in points.iter().enumerate() {
+        input[4 + 8 * k..8 + 8 * k].copy_from_slice(&p[0].to_le_bytes());
+        input[8 + 8 * k..12 + 8 * k].copy_from_slice(&p[1].to_le_bytes());
+    }
+    if points.is_empty() {
+        return;
+    }
+    let op = crate::abi::name_id(crate::abi::query::SENSORS_COVER);
+    let n = unsafe {
+        crate::host::ae_query(
+            op,
+            input.as_ptr() as usize as u32,
+            (4 + 8 * points.len()) as u32,
+            out.as_mut_ptr() as usize as u32,
+            out.len() as u32,
+        )
+    };
+    assert!(
+        n as usize == points.len(),
+        "no sensor coverage (`ae_query` {n}): schedule `host(sensors)` and ask from a stream system"
+    );
+}
+
+/// Points a [`cover`] call takes (its input fits a query's 4 KiB).
+pub const COVER_POINTS: usize = 500;
 
 /// A movement class: where units of the class may go. A game declares its
 /// classes once with [`movement_classes!`](crate::movement_classes); a
@@ -419,7 +462,7 @@ macro_rules! movement_classes {
     };
 }
 
-/// [`NavAgent::mode`] values.
+/// [`NavMode::mode`] values.
 pub mod mode {
     pub const IDLE: u32 = 0;
     pub const WAITING: u32 = 1;
@@ -432,6 +475,8 @@ pub mod mode {
 const _: () = {
     assert!(<Body as Component>::ID == crate::abi::engine::BODY);
     assert!(<NavAgent as Component>::ID == crate::abi::engine::NAV_AGENT);
+    assert!(<Position as Component>::ID == crate::abi::engine::POSITION);
+    assert!(<NavMode as Component>::ID == crate::abi::engine::NAV_MODE);
     assert!(<Goal as Component>::ID == crate::abi::engine::GOAL);
     assert!(<MoveOrder as crate::Event>::ID == crate::abi::engine::MOVE_ORDER);
     assert!(<OrderPoint as crate::Event>::ID == crate::abi::engine::ORDER_POINT);
@@ -448,8 +493,10 @@ const _: () = {
 macro_rules! use_nav {
     () => {
         $crate::declare!(
+            $crate::nav::Position,
             $crate::nav::Body,
             $crate::nav::NavAgent,
+            $crate::nav::NavMode,
             $crate::nav::Goal,
             $crate::nav::Team,
             $crate::nav::Sensor,

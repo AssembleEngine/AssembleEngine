@@ -9,11 +9,8 @@
 //! * [`imports`]: the host functions sim modules call to emit commands.
 //! * [`input`]: player commands, one [`input::TickBundle`] per tick, the
 //!   only way anything outside the sim changes it.
-//! * [`capture`]: end-of-tick copies of chosen fields for consumers outside
-//!   the sim (rendering).
 
 pub mod build;
-pub mod capture;
 pub mod command;
 pub mod crew;
 pub mod digest;

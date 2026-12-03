@@ -30,6 +30,7 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The engine's colour spaces, as the module's sources included below
 /// name them (`crate::colorspace`).
@@ -877,6 +878,133 @@ fn terrain_renders_offscreen() {
     assert_clean(&gpu);
 }
 
+/// The render world's components the module reads, as Skirmish's sim
+/// declares them (`Position`, `Orientation` and their previous ticks'.
+/// `Body`, `Team`, `Look`, `Ghost`, `Dive`).
+fn unit_components() -> Vec<ae_store::render::RenderComponent> {
+    let c = |name: &str, size: u32| ae_store::render::RenderComponent {
+        name: name.into(),
+        id: ae_abi::name_id(name),
+        size,
+        align: 4,
+    };
+    vec![
+        c("Position", 8),
+        c("Position.prev", 8),
+        c("Orientation", 16),
+        c("Orientation.prev", 16),
+        c("Body", 12),
+        c("Team", 4),
+        c("Look", 4),
+        c("Ghost", 4),
+        c("Dive", 8),
+    ]
+}
+
+/// A test's instance rows (the module's attribute columns, view states
+/// included) as the rows of a render world for observer 0, which the
+/// module turns back into the same instance rows: row `r` is entity
+/// `r + 1`; its view state and class (`looks` own looks: a seen row or a
+/// ghost is drawn with look `class - looks`) give its team, `Look` and
+/// `Ghost`; `water` is its `Dive.depth`. A blip has none of its values but
+/// its position and team: the module draws it in the blip class
+/// (`2 * looks`) at the blip radius, whatever the test's row says. Panics
+/// on a row the module cannot draw from R (a pose).
+fn write_units(
+    w: &mut ae_store::render::Writer,
+    stamp: ae_store::render::Stamp,
+    columns: &[Vec<u32>; ATTRIBUTE_COUNT],
+    looks: u32,
+) {
+    use ae_render::units::{ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_RADIUS, ATTR_ROT_X, NO_POSE};
+    use ae_store::ComponentId;
+    let columns = at_rest(columns.clone());
+    let id = |name: &str| ComponentId(ae_abi::name_id(name));
+    let f32s = |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let mut frame = w.begin();
+    // Row `r` of every column (the attributes are columns, not rows).
+    #[allow(clippy::needless_range_loop)]
+    for r in 0..columns[0].len() {
+        let word = |a: usize| columns[a][r];
+        let (view, class) = (word(ATTR_VIEW), word(ATTR_CLASS));
+        assert_eq!(word(ATTR_POSE), NO_POSE, "row {r}: the tests pose no unit");
+        let pos = f32s(&[word(0), word(1)]);
+        let prev = f32s(&[word(2), word(3)]);
+        let rot = f32s(&(0..4).map(|k| word(ATTR_ROT_X + k)).collect::<Vec<_>>());
+        let prev_rot = f32s(&(0..4).map(|k| word(ATTR_PREV_ROT_X + k)).collect::<Vec<_>>());
+        let body = f32s(&[0, 0, word(ATTR_RADIUS)]);
+        let team = (if view == 0 { 0u32 } else { 1 }).to_le_bytes();
+        let look = match view {
+            0 => Some(class),
+            1 | 3 => Some(
+                class
+                    .checked_sub(looks)
+                    .unwrap_or_else(|| panic!("row {r}: a seen class ({class}) comes after the {looks} own looks")),
+            ),
+            _ => None,
+        }
+        .map(u32::to_le_bytes);
+        let dive = f32s(&[word(ATTR_WATER), 0]);
+        let mut values: Vec<(ComponentId, &[u8])> = vec![
+            (id("Position"), &pos),
+            (id("Position.prev"), &prev),
+            (id("Team"), &team),
+        ];
+        if let Some(look) = &look {
+            values.extend([
+                (id("Look"), &look[..]),
+                (id("Body"), &body[..]),
+                (id("Orientation"), &rot[..]),
+                (id("Orientation.prev"), &prev_rot[..]),
+            ]);
+        }
+        if view == 3 {
+            values.push((id("Ghost"), &[0; 4]));
+        }
+        if word(ATTR_WATER) != 0 {
+            values.push((id("Dive"), &dive));
+        }
+        frame.push(r as u64 + 1, &values).expect("a test row");
+    }
+    frame.publish_stamp(stamp);
+}
+
+/// A render world link whose every world gets `columns` (tick `tick`, no
+/// interpolation), [`write_units`].
+fn unit_world(tick: u64, columns: [Vec<u32>; ATTRIBUTE_COUNT], looks: u32) -> Arc<ae_render::units::RenderLink> {
+    Arc::new(
+        ae_render::units::RenderLink::new(unit_components()).with_frame(move |w| {
+            let stamp = ae_store::render::Stamp {
+                tick,
+                published: Instant::now(),
+                period: Duration::ZERO,
+                observer: 0,
+            };
+            write_units(w, stamp, &columns, looks);
+        }),
+    )
+}
+
+/// Publish `columns` into the module's world now (a test that changes its
+/// units between frames), published at `published` over `period`.
+fn publish_units(
+    link: &ae_render::units::RenderLink,
+    tick: u64,
+    columns: &[Vec<u32>; ATTRIBUTE_COUNT],
+    looks: u32,
+    published: Instant,
+    period: Duration,
+) {
+    let stamp = ae_store::render::Stamp {
+        tick,
+        published,
+        period,
+        observer: 0,
+    };
+    link.write(|w| write_units(w, stamp, columns, looks))
+        .expect("the module's render world");
+}
+
 /// Fill omitted poses, water depths and view states with their defaults.
 fn at_rest(mut columns: [Vec<u32>; ATTRIBUTE_COUNT]) -> [Vec<u32>; ATTRIBUTE_COUNT] {
     let n = columns[0].len();
@@ -1019,7 +1147,7 @@ fn water_covers_the_low_ground_only() {
     use ae_render::terrain::info::{TerrainInfo, VisionGrid};
     use ae_render::terrain::view::{TerrainSource, VisionFeed, VisionFrame, lod_view};
     use ae_render::thread::{TargetInfo, run_headless};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Vec2, Vec4};
 
     let gpu = gpu();
@@ -1093,15 +1221,7 @@ fn water_covers_the_low_ground_only() {
                 columns[a].push(word);
             }
         }
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, at_rest(columns), 0);
         let classes = vec![
             UnitClass {
                 gamut: ae_render::colorspace::Gamut::Bt709,
@@ -1115,7 +1235,9 @@ fn water_covers_the_low_ground_only() {
             },
         ];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes,
             min_pixels: 6.0,
@@ -1518,48 +1640,30 @@ fn the_module_draws_the_units_its_hud_selected() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
-    use ae_ui::module::{Rows, Screen, UiRows};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use ae_ui::module::Projector;
     use ae_ui::{Event, MouseButton};
     use glam::{Mat4, Vec2, Vec4};
-    use std::time::Instant;
 
-    /// Three own units, ids 11, 12 and 13, in the stream's row order, at
-    /// tick 7.
-    struct Three;
-    impl UiRows for Three {
-        fn tick(&self) -> u64 {
-            7
-        }
-        fn len(&self) -> usize {
-            3
-        }
-        fn row(&self, row: usize) -> Option<u64> {
-            (row < 3).then_some(11 + row as u64)
-        }
-        fn columns(&self) -> usize {
-            0
-        }
-        fn field(&self, _: usize) -> Option<u32> {
-            None
-        }
-        fn word(&self, _: usize, _: usize) -> Option<u32> {
-            None
-        }
+    /// The three own units (entities 1, 2 and 3 in the render world) and
+    /// where the UI is told they stand: the first at pixel (50, 50).
+    const UNITS: [(f32, f32); 3] = [(560.0, 512.0), (470.0, 440.0), (512.0, 600.0)];
+    fn projector() -> Projector {
+        Arc::new(|x: f32, y: f32| {
+            let i = UNITS.iter().position(|&(ux, uy)| ux == x && uy == y)?;
+            Some([[50.0, 50.0], [200.0, 50.0], [200.0, 200.0]][i])
+        })
     }
 
-    /// With `click`, clicks on the first unit (at pixel (50, 50) as far as
-    /// the UI is told) on its first step; then leaves the rows for the
-    /// scene.
+    /// With `click`, clicks on the first unit on its first step; then
+    /// leaves the projector for the scene.
     struct Click {
         click: bool,
         done: bool,
     }
     impl ClientStep for Click {
         fn step(&mut self, module: &mut ModuleUi<'_>, _: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
-            let rows: Rows = Arc::new(Three);
             if self.click && !std::mem::replace(&mut self.done, true) {
-                let screen: Screen = Arc::from([Some([50.0, 50.0]), Some([200.0, 50.0]), Some([200.0, 200.0])]);
                 let button = |down, click| Event::Button {
                     button: MouseButton::Left,
                     down,
@@ -1570,17 +1674,16 @@ fn the_module_draws_the_units_its_hud_selected() {
                 };
                 let commands = module
                     .update(
-                        Some(rows.clone()),
-                        Some(screen),
+                        Some(projector()),
                         &[Event::Started, button(true, false), button(false, true)],
                     )
                     .expect("the UI half");
                 assert!(
-                    commands.contains(&ae_ui::Command::select([11])),
+                    commands.contains(&ae_ui::Command::select([1])),
                     "the module picked the first unit: {commands:?}"
                 );
             }
-            module.set_rows(Some(rows));
+            module.set_projector(Some(projector()));
             None
         }
     }
@@ -1638,7 +1741,7 @@ fn the_module_draws_the_units_its_hud_selected() {
     block.validate().unwrap();
     let block = Arc::new(block);
 
-    let units = [(560.0f32, 512.0f32), (470.0, 440.0), (512.0, 600.0)];
+    let units = UNITS;
     let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
     for &(x, y) in &units {
         let words = [x, y, x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 20.0].map(f32::to_bits);
@@ -1653,17 +1756,11 @@ fn the_module_draws_the_units_its_hud_selected() {
     let mut camera = None;
     // Each unit's pixel, models or darts, with the first selected or not.
     let mut render = |models: bool, click: bool| -> Vec<[i32; 3]> {
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 7,
-            published: Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns.clone()),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(7, at_rest(columns.clone()), 0);
         let setup = UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 64,
             classes: vec![red],
             min_pixels: 28.0,
@@ -1743,10 +1840,7 @@ fn units_render_over_terrain() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{
-        ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_RADIUS, ATTR_ROT_X, ATTR_X, AnimWrites, InstanceStream, UnitClass, UnitFeed,
-        UnitsSetup,
-    };
+    use ae_render::units::{ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_RADIUS, ATTR_ROT_X, ATTR_X, UnitClass, UnitsSetup};
     use glam::{Vec2, Vec4};
     use std::time::{Duration, Instant};
 
@@ -1817,21 +1911,22 @@ fn units_render_over_terrain() {
             columns[a].push(word);
         }
     }
-    let feed = Arc::new(UnitFeed::default());
     let columns = at_rest(columns);
-    let publish = |tick, columns, published, tick_seconds| {
-        feed.publish(Arc::new(InstanceStream {
+    let feed = unit_world(7, columns.clone(), 0);
+    let publish = |tick, columns: [Vec<u32>; ATTRIBUTE_COUNT], published, tick_seconds: f32| {
+        publish_units(
+            &feed,
             tick,
+            &columns,
+            0,
             published,
-            tick_seconds,
-            sim_seconds: 0.0,
-            columns,
-            anim: AnimWrites::default(),
-        }))
+            Duration::from_secs_f32(tick_seconds),
+        )
     };
-    publish(7, columns.clone(), Instant::now(), 0.0);
     let setup = UnitsSetup {
-        feed: feed.clone(),
+        world: feed.clone(),
+        looks: 0,
+        posed: Vec::new(),
         capacity: 64,
         classes,
         min_pixels: 28.0,
@@ -1899,6 +1994,14 @@ fn units_render_over_terrain() {
     );
     // Master also read back the rows uploaded and culled (4, 3): on the
     // missing-data list.
+    // The module writes the rows only after they change, once into each
+    // `Upload` copy: the next frame (the other copy) draws the same.
+    run.frames(&mut app, 1).unwrap();
+    run.wait().unwrap();
+    assert!(
+        app.readback().unwrap() == pixels,
+        "the next frame, from the other upload copy, draws the same"
+    );
 
     let render_turn = |app: &mut App, run: &mut Headless<_>, tick, rot: [f32; 4], quarter_tick: bool| {
         let mut columns = columns.clone();
@@ -1961,7 +2064,7 @@ fn terrain_edits_reach_the_heightfield() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Vec2, Vec4};
 
     let gpu = gpu();
@@ -2002,15 +2105,7 @@ fn terrain_edits_reach_the_heightfield() {
             columns[a].push(word);
         }
     }
-    let feed = Arc::new(UnitFeed::default());
-    feed.publish(Arc::new(InstanceStream {
-        tick: 1,
-        published: std::time::Instant::now(),
-        tick_seconds: 0.0,
-        sim_seconds: 0.0,
-        columns: at_rest(columns),
-        anim: AnimWrites::default(),
-    }));
+    let feed = unit_world(1, at_rest(columns), 0);
     let classes = vec![
         UnitClass {
             gamut: ae_render::colorspace::Gamut::Bt709,
@@ -2024,7 +2119,9 @@ fn terrain_edits_reach_the_heightfield() {
         },
     ];
     let mut app = App::new(source.clone()).with_units(UnitsSetup {
-        feed,
+        world: feed,
+        looks: 0,
+        posed: Vec::new(),
         capacity: 8,
         classes,
         min_pixels: 6.0,
@@ -2504,7 +2601,7 @@ fn hills_shade_away_from_the_sun() {
     use ae_render::terrain::sun;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Vec2, Vec4};
 
     let gpu = gpu();
@@ -2574,22 +2671,16 @@ fn hills_shade_away_from_the_sun() {
                 columns[a].push(word);
             }
         }
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, at_rest(columns), 0);
         let classes = vec![UnitClass {
             gamut: ae_render::colorspace::Gamut::Bt709,
             color: [0.45, 0.45, 0.45],
             floats: false,
         }];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes,
             min_pixels: 6.0,
@@ -2831,7 +2922,7 @@ fn units_cast_shadows() {
     use ae_render::terrain::sun;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{ATTR_PREV_ROT_X, ATTR_ROT_X, AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{ATTR_PREV_ROT_X, ATTR_ROT_X, UnitClass, UnitsSetup};
     use glam::{Vec2, Vec3};
 
     let gpu = gpu();
@@ -2944,35 +3035,30 @@ fn units_cast_shadows() {
                 columns[k].push(word);
             }
         }
-        let feed = Arc::new(UnitFeed::default());
-        let publish = |tick, columns| {
-            feed.publish(Arc::new(InstanceStream {
-                tick,
-                published: std::time::Instant::now(),
-                tick_seconds: 0.0,
-                sim_seconds: 0.0,
-                columns: at_rest(columns),
-                anim: AnimWrites::default(),
-            }));
-        };
-        if prime_cache {
+        let first = if prime_cache {
             let mut old = columns.clone();
             old[ATTR_VIEW][1] = 0;
             for (i, word) in yaw(0.0, 1.0).map(f32::to_bits).into_iter().enumerate() {
                 old[ATTR_ROT_X + i][0] = word;
                 old[ATTR_PREV_ROT_X + i][0] = word;
             }
-            publish(1, old);
+            old
         } else {
-            publish(1, columns.clone());
-        }
+            columns.clone()
+        };
+        let feed = unit_world(1, first, 0);
+        let publish = |tick, columns: [Vec<u32>; ATTRIBUTE_COUNT]| {
+            publish_units(&feed, tick, &columns, 0, Instant::now(), Duration::ZERO)
+        };
         let classes = vec![UnitClass {
             gamut: ae_render::colorspace::Gamut::Bt709,
             color: [0.45, 0.45, 0.45],
             floats: false,
         }];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
-            feed: feed.clone(),
+            world: feed.clone(),
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes,
             min_pixels: 6.0,
@@ -4158,7 +4244,7 @@ fn units_draw_models() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{TargetInfo, run_headless};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Mat4, Vec2, Vec3, Vec4};
 
     let gpu = gpu();
@@ -4278,17 +4364,11 @@ fn units_draw_models() {
     // The frame and the (rows, visible) counts, with or without the units'
     // shadow map (the models' caster).
     let mut render = |shadows: bool| -> Vec<u8> {
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns.clone()),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, at_rest(columns.clone()), 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes: classes.clone(),
             min_pixels: 6.0,
@@ -4436,7 +4516,7 @@ fn units_model_shadows_culled() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Mat4, Vec2, Vec3, Vec4};
 
     let gpu = gpu();
@@ -4579,19 +4659,13 @@ fn units_model_shadows_culled() {
     ];
     let models = vec![Some(pillar.clone()), Some(pillar.clone())];
     let render = |shadows: bool, state: u32| -> Vec<u8> {
-        let feed = Arc::new(UnitFeed::default());
         let mut columns = at_rest(columns.clone());
         columns[ATTR_VIEW][0] = state;
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns,
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, columns, 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes: classes.clone(),
             min_pixels: 1.0,
@@ -4674,7 +4748,7 @@ fn speculars_follow_material_and_lights() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{TargetInfo, run_headless};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Mat4, Vec2, Vec3, Vec4};
 
     let gpu = gpu();
@@ -4774,17 +4848,11 @@ fn speculars_follow_material_and_lights() {
         columns[a].push(word);
     }
     let render = |model: Arc<Model>, light: Option<Light>, sun: f32| -> Vec<u8> {
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns.clone()),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, at_rest(columns.clone()), 0);
         let setup = UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 4,
             classes: vec![UnitClass {
                 color: [0.5; 3],
@@ -4920,7 +4988,7 @@ fn model_lights_light_the_ground() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{TargetInfo, run_headless};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Mat4, Vec2, Vec4};
 
     let gpu = gpu();
@@ -5040,15 +5108,7 @@ fn model_lights_light_the_ground() {
     };
     let mut camera = None;
     let mut render = |point: Arc<Model>, spot: Arc<Model>, unculled: bool| -> Vec<u8> {
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns.clone()),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, at_rest(columns.clone()), 0);
         let classes = vec![
             UnitClass {
                 color: [0.5; 3],
@@ -5062,7 +5122,9 @@ fn model_lights_light_the_ground() {
             },
         ];
         let setup = UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes,
             min_pixels: 8.0,
@@ -7047,7 +7109,7 @@ fn particles_cast_coloured_shadows() {
     use ae_render::terrain::sun;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Vec2, Vec3};
 
     let gpu = gpu();
@@ -7135,15 +7197,7 @@ fn particles_cast_coloured_shadows() {
         {
             columns[k].push(word);
         }
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, at_rest(columns), 0);
         let classes = vec![UnitClass {
             gamut: ae_render::colorspace::Gamut::Bt709,
             color: [0.45, 0.45, 0.45],
@@ -7151,7 +7205,9 @@ fn particles_cast_coloured_shadows() {
         }];
         let mut app = App::new(source.clone())
             .with_units(UnitsSetup {
-                feed,
+                world: feed,
+                looks: 0,
+                posed: Vec::new(),
                 capacity: 16,
                 classes,
                 min_pixels: 6.0,
@@ -7698,7 +7754,7 @@ fn decals_wrap_over_cliffs() {
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Vec2, Vec3};
 
     let gpu = gpu();
@@ -7810,22 +7866,16 @@ fn decals_wrap_over_cliffs() {
         {
             columns[k].push(word);
         }
-        let feed = Arc::new(UnitFeed::default());
-        feed.publish(Arc::new(InstanceStream {
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns: at_rest(columns),
-            anim: AnimWrites::default(),
-        }));
+        let feed = unit_world(1, at_rest(columns), 0);
         let classes = vec![UnitClass {
             gamut: ae_render::colorspace::Gamut::Bt709,
             color: [0.45, 0.45, 0.45],
             floats: false,
         }];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes,
             min_pixels: 6.0,
@@ -9451,7 +9501,7 @@ fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> 
     use ae_render::terrain::info::{TerrainInfo, VisionGrid};
     use ae_render::terrain::view::{TerrainSource, VisionFeed, VisionFrame};
     use ae_render::thread::{TargetInfo, run_headless};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
 
     let terrain = if wet {
         ae_nav::scenario::water_crossing_terrain(512)
@@ -9535,17 +9585,11 @@ fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> 
             _ => 0,             // Own or unfiltered.
         });
     }
-    let feed = Arc::new(UnitFeed::default());
-    feed.publish(Arc::new(InstanceStream {
-        tick: 1,
-        published: std::time::Instant::now(),
-        tick_seconds: 0.0,
-        sim_seconds: 0.0,
-        columns: at_rest(columns),
-        anim: AnimWrites::default(),
-    }));
+    let feed = unit_world(1, at_rest(columns), 2);
     let mut app = App::new(source).with_water().with_shadows().with_units(UnitsSetup {
-        feed,
+        world: feed,
+        looks: 2,
+        posed: Vec::new(),
         capacity: 512,
         classes,
         min_pixels: 5.0,
@@ -9991,7 +10035,7 @@ fn refraction_probe(
     shadows: bool,
 ) -> RefractionProbe {
     use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
-    use ae_render::units::{InstanceStream, UnitClass, UnitFeed};
+    use ae_render::units::UnitClass;
 
     let (heightmap, scale, offset) = Heightmap::from_cells((32, 32), |_, _| -depth, None);
     let pyramid = build_pyramid(&heightmap, scale, offset);
@@ -10011,7 +10055,6 @@ fn refraction_probe(
         .with_water_params(water)
         .with_probe("water.refraction");
     if let Some(dart) = dart {
-        let feed = Arc::new(UnitFeed::default());
         let xy = 64.0f32.to_bits();
         let columns = [
             xy,
@@ -10033,16 +10076,11 @@ fn refraction_probe(
             dart.view,
         ]
         .map(|word| vec![word]);
-        feed.publish(Arc::new(InstanceStream {
-            columns,
-            tick: 1,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            anim: Default::default(),
-        }));
+        let feed = unit_world(1, columns, 0);
         app = app.with_units(UnitsSetup {
-            feed,
+            world: feed,
+            looks: 0,
+            posed: Vec::new(),
             capacity: 4,
             classes: vec![UnitClass {
                 color: [1.0, 0.005, 0.004],
@@ -10326,7 +10364,7 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
     use ae_model::{Bone, Bounds, Joint, Material, Model};
     use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
     use ae_render::terrain::view::lod_view;
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed, UnitsSetup};
+    use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Mat4, Vec2, Vec3};
 
     let gpu = gpu();
@@ -10369,7 +10407,7 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
     };
     model_box(&mut tower, [-0.35, 0.0, -0.35], [0.35, 1.6, 0.35], 0);
     tower.validate().unwrap();
-    let feed = Arc::new(UnitFeed::default());
+    let feed = Arc::new(ae_render::units::RenderLink::new(unit_components()));
     let mut app = App::new(source.clone())
         .with_probe("water.reflection")
         .with_water()
@@ -10378,7 +10416,9 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
             ..Default::default()
         })
         .with_units(UnitsSetup {
-            feed: feed.clone(),
+            world: feed.clone(),
+            looks: 0,
+            posed: Vec::new(),
             capacity: 16,
             classes: vec![
                 UnitClass {
@@ -10438,14 +10478,7 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
                 column.push(word);
             }
         }
-        feed.publish(Arc::new(InstanceStream {
-            tick,
-            published: std::time::Instant::now(),
-            tick_seconds: 0.0,
-            sim_seconds: 0.0,
-            columns,
-            anim: AnimWrites::default(),
-        }));
+        publish_units(&feed, tick, &columns, 0, Instant::now(), Duration::ZERO);
     };
 
     app.create_offscreen(&gpu, extent).unwrap();
@@ -10542,7 +10575,7 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
 fn described_plan_matches_the_declared_one() {
     use ae_framegraph::bake;
     use ae_render::scene::describe::{Describe, graph};
-    use ae_render::units::{UnitClass, UnitFeed};
+    use ae_render::units::UnitClass;
 
     let gpu = gpu();
     {
@@ -10557,7 +10590,9 @@ fn described_plan_matches_the_declared_one() {
             .with_shadows()
             .with_particles()
             .with_units(UnitsSetup {
-                feed: Arc::new(UnitFeed::default()),
+                world: Arc::new(ae_render::units::RenderLink::new(unit_components())),
+                looks: 0,
+                posed: Vec::new(),
                 capacity: 64,
                 classes: vec![UnitClass {
                     color: [0.2, 0.4, 0.9],
@@ -10754,7 +10789,7 @@ fn fill_the_uniform_array(
 /// [`SCENE_EXTENT`].
 fn scene_app(gpu: &Arc<GpuDevice>) -> App {
     use ae_render::terrain::heightmap::{build_pyramid, generate};
-    use ae_render::units::{AnimWrites, InstanceStream, UnitClass, UnitFeed};
+    use ae_render::units::UnitClass;
 
     let heightmap = generate(257, 257, 3);
     let pyramid = build_pyramid(&heightmap, 300.0, 0.0);
@@ -10790,15 +10825,7 @@ fn scene_app(gpu: &Arc<GpuDevice>) -> App {
             columns[a].push(word);
         }
     }
-    let feed = Arc::new(UnitFeed::default());
-    feed.publish(Arc::new(InstanceStream {
-        tick: 1,
-        published: std::time::Instant::now(),
-        tick_seconds: 0.0,
-        sim_seconds: 0.0,
-        columns: at_rest(columns),
-        anim: AnimWrites::default(),
-    }));
+    let feed = unit_world(1, at_rest(columns), 0);
     let classes = vec![
         UnitClass {
             gamut: ae_render::colorspace::Gamut::Bt709,
@@ -10817,7 +10844,9 @@ fn scene_app(gpu: &Arc<GpuDevice>) -> App {
         },
     ];
     let mut app = App::new(source).with_units(UnitsSetup {
-        feed,
+        world: feed,
+        looks: 0,
+        posed: Vec::new(),
         capacity: 512,
         classes,
         min_pixels: 5.0,

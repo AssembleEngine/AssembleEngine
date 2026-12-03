@@ -20,16 +20,13 @@
 //! * `fade`: sparks (spawned by scripts) despawned [`SPARK_TICKS`] after
 //!   they were made.
 
-use ae_sdk::script::{self, Script, ScriptAlloc, Unit};
+use ae_sdk::script::{self, Script, Unit};
 use ae_sdk::{Component, Entity, Run, Spawn, schedule, system};
 
 /// Script slots (entity indices below it), each the size of [`unit`]'s
 /// future.
 pub const SLOTS: u32 = 16384;
 ae_sdk::script_slots!(SLOTS, unit);
-
-#[global_allocator]
-static ALLOC: ScriptAlloc = ScriptAlloc;
 
 /// The tick more units join.
 pub const WAVE: u64 = 40;

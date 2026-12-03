@@ -1,4 +1,4 @@
-//! A game's scene renderer (render contract version 5).
+//! A game's scene renderer (render contract version 6).
 //!
 //! The module declares its frame as function calls over a [`Graph`]: each
 //! feature adds its resources and passes and hands back the ids the next
@@ -33,7 +33,7 @@ use crate::abi;
 pub use crate::abi::commands::{Barrier, Command, CommandWriter, WHOLE_SIZE};
 pub use crate::abi::module::{
     CONTRACT_VERSION, DISPLAY_FORMAT, DISPLAY_NAME, DeclareInput, FRAME_DEBUG_SHIFT, FRAME_GROUND_CHANGED,
-    FRAME_STATE_FRESH, FrameData, Gamut, OutputEncoding, WorkingSpace, display_spec,
+    FRAME_SIM_CLOCK, FRAME_STATE_FRESH, FrameData, Gamut, OutputEncoding, WorkingSpace, display_spec,
 };
 pub use crate::abi::table::{
     ASSET_OPTIONAL, ASSET_SRGB, Asset, AssetKind, Blend, ColorTarget, DepthTarget, Extra, IndexTable, NO_INDEX,
@@ -799,7 +799,7 @@ pub mod rt {
     const _: () = assert!(RESOURCE_INDEX_WORDS == 4);
 }
 
-/// Write the version-5 render module exports for `$ty` (a [`SceneModule`]).
+/// Write the version-6 render module exports for `$ty` (a [`SceneModule`]).
 #[macro_export]
 macro_rules! scene_module {
     ($ty:ty) => {

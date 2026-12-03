@@ -1,5 +1,5 @@
 //! Skirmish's client module: its HUD (`ui.rs`, through `ae-ui-sdk`) and
-//! its scene renderer (render contract version 5), one program whose
+//! its scene renderer (render contract version 6), one program whose
 //! halves share their state. The scene is declared as one frame graph
 //! that ends at `display`. The engine gives it
 //! the ground, the units' instance stream, the camera and the content it
@@ -17,6 +17,7 @@
 mod colorspace;
 mod decals;
 mod effects;
+mod feed;
 mod frame;
 mod leb;
 mod lighting;
@@ -40,15 +41,70 @@ use ae_render_sdk::vk;
 use settings::Config;
 use terrain::{DEPTH_FORMAT, GLOW_FORMAT, SCENE_FORMAT, Targets};
 
-/// The HUD's selection as one bit per instance row, for the stream of
-/// `tick` (`None`: no view of that tick; none on the host).
-fn selected_rows(tick: u64) -> Option<Vec<u32>> {
+/// The sim's ticks a second (Skirmish's): the effects' clock.
+pub const TICKS_PER_SECOND: f64 = 30.0;
+
+/// One unit as the HUD reads it: the feed's rows of the last frame.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewRow {
+    pub entity: u64,
+    pub shown: feed::Shown,
+    pub pos: [f32; 2],
+}
+
+/// What the player sees, for the HUD: the frame's tick, its observer and
+/// rows (`None` before the first frame).
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub tick: u64,
+    pub observer: u32,
+    pub rows: Vec<ViewRow>,
+}
+
+thread_local! {
+    static VIEW: std::cell::RefCell<Option<std::rc::Rc<View>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the player sees in the render world's newest frame (`None`
+/// before the first): read again when the frame is new. Either half may
+/// ask; an acquire with nothing new keeps the frame.
+pub fn view() -> Option<std::rc::Rc<View>> {
+    let frame = ae_render_sdk::world::acquire()?;
+    if let Some(v) = VIEW.with_borrow(Clone::clone)
+        && v.tick == frame.tick
+        && v.observer == frame.observer
+    {
+        return Some(v);
+    }
+    Some(set_view(frame.tick, frame.observer, &feed::read()))
+}
+
+/// The view of `rows` (R's at `tick` for `observer`), kept for [`view`]:
+/// the scene sets it from the rows it read, so the HUD does not read R
+/// again.
+fn set_view(tick: u64, observer: u32, rows: &[feed::Row<'_>]) -> std::rc::Rc<View> {
+    let rows = rows
+        .iter()
+        .map(|r| ViewRow {
+            entity: r.entity,
+            shown: feed::shown(observer, r),
+            pos: r.pos,
+        })
+        .collect();
+    let view = std::rc::Rc::new(View { tick, observer, rows });
+    VIEW.with_borrow_mut(|v| *v = Some(view.clone()));
+    view
+}
+
+/// The HUD's selection as one bit per row (`entities`, what the observer
+/// sees of each): its own units it picked. None on the host.
+fn selected_bits(entities: &[u64], shown: &[feed::Shown]) -> Vec<u32> {
     #[cfg(target_arch = "wasm32")]
-    return ui::selected_rows(tick);
+    return ui::selected_bits(entities, shown);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = tick;
-        None
+        let _ = (entities, shown);
+        Vec::new()
     }
 }
 
@@ -59,6 +115,10 @@ mod ae_render_abi_flags {
 struct Scene {
     config: Config,
     units: Option<units::Units>,
+    /// The render world's rows for the units (with units).
+    feed: Option<feed::Feed>,
+    /// The last refraction the feed's light offsets were made for.
+    feed_refract: bool,
     shadows: Option<shadows::Shadows>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
@@ -280,9 +340,12 @@ impl SceneModule for Scene {
             vision: c.vision.map(|_| received.vision),
         };
         let post = post::Post::declare(g, &c, post_inputs, display, |s: &mut Scene| &mut s.post);
+        let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
         let mut scene = Scene {
             config: c,
             units,
+            feed,
+            feed_refract: false,
             shadows,
             lights,
             terrain,
@@ -301,6 +364,11 @@ impl SceneModule for Scene {
         // A redeclare (a resize, a new display, new settings) keeps what
         // the CPU side holds; the GPU state is kept by the host.
         if let Some(old) = previous {
+            if let (Some(new), Some(mut old)) = (scene.feed.as_mut(), old.feed) {
+                // The table's slots stay; the shapes are the new ones.
+                old.shape = std::mem::take(&mut new.shape);
+                *new = old;
+            }
             scene.explode = old.explode;
             scene.emitted = old.emitted;
             scene.lights.carry(old.lights);
@@ -315,6 +383,44 @@ impl SceneModule for Scene {
     }
 
     fn update(&mut self, f: &FrameData, ix: &Indices<'_>, up: &mut Uploads) {
+        // The units from the render world: a new frame (or a fresh table)
+        // makes the rows again; this frame's tick, interpolation and, on a
+        // live window, the effects' clock are the frame's.
+        let mut frame_data = *f;
+        let f = &mut frame_data;
+        if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
+            let fresh = f.flags & FRAME_STATE_FRESH != 0;
+            let refract = u.refracts(&self.config, f);
+            match ae_render_sdk::world::acquire() {
+                Some(frame) => {
+                    let rebuilt = frame.tick != feed.tick || frame.observer != feed.observer || fresh;
+                    if rebuilt {
+                        let rows = feed::read();
+                        feed.build(frame.tick, frame.observer, &rows, fresh);
+                        set_view(frame.tick, frame.observer, &rows);
+                    } else {
+                        feed.at.clear();
+                        feed.cells.clear();
+                    }
+                    if rebuilt || refract != self.feed_refract {
+                        feed.rows(refract);
+                        self.feed_refract = refract;
+                    }
+                    let alpha = frame.alpha();
+                    f.units = feed.len() as u32;
+                    f.tick = frame.tick as u32;
+                    f.alpha = alpha;
+                    if f.flags & FRAME_SIM_CLOCK != 0 && frame.tick > 0 {
+                        f.lod[1] = ((frame.tick as f64 - 1.0 + alpha as f64) / TICKS_PER_SECOND) as f32;
+                    }
+                }
+                None => {
+                    feed.at.clear();
+                    feed.cells.clear();
+                }
+            }
+        }
+        let f = &*f;
         // The settings' explosions, around the first frame's focus (master's
         // `--explode`): each a burst and, on land, a scar.
         let focus = glam::Vec2::new(f.focus[0], f.focus[2]);
@@ -375,9 +481,9 @@ impl SceneModule for Scene {
             }
             None => None,
         };
-        if let Some(u) = self.units.as_mut() {
+        if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
             u.ride = ride;
-            u.update(c, f, ix, unit_shadow, up);
+            u.update(c, f, feed, ix, unit_shadow, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
         if let Some(wt) = self.water.as_mut() {

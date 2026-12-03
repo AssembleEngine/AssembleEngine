@@ -1,6 +1,6 @@
 [package]
 name = "ae_client_skirmish"
-description = "Skirmish's client module: the HUD (ae-ui-sdk) and the scene renderer (render contract version 5), one program sharing its state."
+description = "Skirmish's client module: the HUD (ae-ui-sdk) and the scene renderer (render contract version 6), one program sharing its state."
 version = "0.0.1"
 edition = "2024"
 publish = false
@@ -11,6 +11,10 @@ crate-type = ["cdylib"]
 [dependencies]
 ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
 ae-ui-sdk = { path = "../../sdk/ae-ui-sdk" }
+# The sim's component types (the render world's rows): no sim heap, the
+# module keeps ae-render-sdk's.
+ae-sdk = { path = "../../sdk/ae-sdk", default-features = false, features = ["nav", "anim", "aim", "water"] }
+ae_skirmish_components = { path = "../../games/skirmish/components" }
 glam = "0.30"
 
 [build-dependencies]

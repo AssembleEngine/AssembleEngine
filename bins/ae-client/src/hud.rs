@@ -8,10 +8,9 @@ use crate::input::{self, Claims, Router, Unclaimed};
 use crate::sim::UiView;
 use ae_render::scene::ModuleUi;
 use ae_render::window::{Click, WindowEvents};
-use ae_ui::module::{Rows, Screen, UiRows};
+use ae_ui::module::Projector;
 use ae_ui::{Button, Command, Context, Event, Frame, MAX_FILE_BYTES, MouseButton};
 use ae_ui_sdk::Action;
-use ae_view::ViewTable;
 use anyhow::{Context as _, Result, ensure};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -158,35 +157,6 @@ fn stamp_tree(dir: &Path, hash: &mut DefaultHasher) {
     }
 }
 
-/// The observer's view table as the UI module reads it.
-struct ViewRows(Arc<ViewTable>);
-
-impl UiRows for ViewRows {
-    fn tick(&self) -> u64 {
-        self.0.tick
-    }
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-    fn row(&self, row: usize) -> Option<u64> {
-        let (id, state) = (*self.0.ids.get(row)?, *self.0.state.get(row)?);
-        Some((state as u64) << 32 | u64::from(id))
-    }
-    fn columns(&self) -> usize {
-        self.0.columns.len()
-    }
-    fn field(&self, column: usize) -> Option<u32> {
-        self.0.fields.get(column).map(|&field| field as u32)
-    }
-    fn word(&self, row: usize, column: usize) -> Option<u32> {
-        let bit = 1u32.checked_shl(column as u32)?;
-        if self.0.mask.get(row)? & bit == 0 {
-            return None;
-        }
-        self.0.columns.get(column)?.get(row).copied()
-    }
-}
-
 pub struct Hud {
     source: Source,
     /// The module load the UI was started for, while its UI runs (a call
@@ -198,8 +168,6 @@ pub struct Hud {
     pending: Vec<Event>,
     context: Context,
     view: Option<UiView>,
-    /// The view's rows as the module reads them.
-    rows: Option<(Arc<ViewTable>, Rows)>,
     extent: [u32; 2],
     watch: Option<Watch>,
     dirty: bool,
@@ -208,15 +176,13 @@ pub struct Hud {
     /// What the module claimed from the world's input.
     claims: Claims,
     camera: Option<Camera>,
-    /// The rows' screen positions, for this table, camera and extent.
-    screen: Option<(Arc<ViewTable>, glam::Mat4, [u32; 2], Screen)>,
-    /// The module's selection, by view id, and the observer epoch it was
+    /// The module's selection, by sim entity, and the observer epoch it was
     /// made in: the client's alone (orders carry it; the sim never sees
     /// it).
-    selection: (u64, Arc<[u32]>),
+    selection: (u64, Arc<[u64]>),
     /// Selections the module made, in order (for tests).
     #[cfg(test)]
-    choices: Vec<(u64, Arc<[u32]>)>,
+    choices: Vec<(u64, Arc<[u64]>)>,
     /// A new frame for the tail.
     frame: Option<Arc<Frame>>,
 }
@@ -251,7 +217,6 @@ impl Hud {
             pending: Vec::new(),
             context,
             view: None,
-            rows: None,
             extent: [0; 2],
             watch: watch.then(|| Watch {
                 stamp: source.stamp(),
@@ -261,7 +226,6 @@ impl Hud {
             fonts_hash: None,
             claims: Claims::default(),
             camera: None,
-            screen: None,
             selection: (0, Arc::from([])),
             #[cfg(test)]
             choices: Vec::new(),
@@ -270,7 +234,7 @@ impl Hud {
     }
 
     /// The module's selection and the observer epoch it was made in.
-    pub fn selection(&self) -> (u64, Arc<[u32]>) {
+    pub fn selection(&self) -> (u64, Arc<[u64]>) {
         self.selection.clone()
     }
 
@@ -299,7 +263,7 @@ impl Hud {
         }
         if let Some(view) = &self.view {
             self.pending.push(Event::Observer { ally: view.ally });
-            self.pending.push(Event::View { tick: view.table.tick });
+            self.pending.push(Event::View { tick: view.tick });
         }
         self.dirty = true;
         Ok(())
@@ -376,7 +340,7 @@ impl Hud {
         self.camera = camera;
         let resized = self.extent != extent;
         let observer = |view: &Option<UiView>| view.as_ref().map(|view| view.ally);
-        let tick = |view: &Option<UiView>| view.as_ref().map(|view| view.table.tick);
+        let tick = |view: &Option<UiView>| view.as_ref().map(|view| view.tick);
         let changed_observer = observer(&self.view) != observer(&view);
         let new_tick = tick(&self.view) != tick(&view);
         self.extent = extent;
@@ -394,7 +358,7 @@ impl Hud {
                 self.pending.push(Event::Observer { ally: view.ally });
             }
             if new_tick && let Some(view) = &self.view {
-                self.pending.push(Event::View { tick: view.table.tick });
+                self.pending.push(Event::View { tick: view.tick });
             }
         }
 
@@ -441,24 +405,27 @@ impl Hud {
         }
     }
 
-    /// The view's rows as the module reads them (kept while the table is).
-    fn rows(&mut self) -> Option<Rows> {
-        let table = &self.view.as_ref()?.table;
-        if let Some((kept, rows)) = &self.rows
-            && Arc::ptr_eq(kept, table)
-        {
-            return Some(rows.clone());
-        }
-        let rows: Rows = Arc::new(ViewRows(table.clone()));
-        self.rows = Some((table.clone(), rows.clone()));
-        Some(rows)
+    /// Where ground points stand on the screen through this frame's camera
+    /// (the module's `project`), in drawable pixels.
+    fn projector(&self) -> Option<Projector> {
+        let camera = self.camera.clone()?;
+        let [width, height] = self.extent.map(|side| side as f32);
+        Some(Arc::new(move |x: f32, y: f32| {
+            let clip = camera.matrix * glam::Vec4::new(x, (camera.ground)(x, y), y, 1.0);
+            (clip.w > 0.0).then(|| {
+                [
+                    (clip.x / clip.w + 1.0) * 0.5 * width,
+                    (clip.y / clip.w + 1.0) * 0.5 * height,
+                ]
+            })
+        }))
     }
 
     /// Deliver pending and markup events to the module and apply its
-    /// commands; then leave the rows for the scene half's `frame`.
+    /// commands; the projector stays for the scene half's `frame`.
     fn pump(&mut self, module: &mut ModuleUi<'_>) {
-        let rows = self.rows();
-        module.set_rows(rows.clone());
+        let projector = self.projector();
+        module.set_projector(projector.clone());
         if self.started != Some(module.generation()) {
             // No UI running: nothing to deliver to.
             self.pending.clear();
@@ -473,8 +440,7 @@ impl Hud {
             if events.is_empty() {
                 return;
             }
-            let screen = self.screen();
-            let commands = match module.update(rows.clone(), screen, &events) {
+            let commands = match module.update(projector.clone(), &events) {
                 Ok(commands) => commands,
                 Err(error) => {
                     report("Game UI stopped (until the module reloads)", &error);
@@ -515,40 +481,6 @@ impl Hud {
                 }
             }
         }
-    }
-
-    /// Where the view's rows stand on the screen through this frame's
-    /// camera, at the view's tick; kept while the table, camera and extent
-    /// are the same.
-    fn screen(&mut self) -> Option<Screen> {
-        let (view, camera) = (self.view.as_ref()?, self.camera.as_ref()?);
-        let [column_x, column_y] = view.position?;
-        if let Some((table, matrix, extent, screen)) = &self.screen
-            && Arc::ptr_eq(table, &view.table)
-            && *matrix == camera.matrix
-            && *extent == self.extent
-        {
-            return Some(screen.clone());
-        }
-        let table = &view.table;
-        let [width, height] = self.extent.map(|side| side as f32);
-        let word = |row: usize, column: usize| {
-            (table.mask[row] & (1 << column) != 0).then(|| f32::from_bits(table.columns[column][row]))
-        };
-        let screen: Screen = (0..table.len())
-            .map(|row| {
-                let (x, y) = (word(row, column_x)?, word(row, column_y)?);
-                let clip = camera.matrix * glam::Vec4::new(x, (camera.ground)(x, y), y, 1.0);
-                (clip.w > 0.0).then(|| {
-                    [
-                        (clip.x / clip.w + 1.0) * 0.5 * width,
-                        (clip.y / clip.w + 1.0) * 0.5 * height,
-                    ]
-                })
-            })
-            .collect();
-        self.screen = Some((table.clone(), camera.matrix, self.extent, screen.clone()));
-        Some(screen)
     }
 
     /// Lay the documents out and turn them into triangles for the tail.
@@ -730,9 +662,29 @@ mod tests {
     use super::*;
     use ae_render::module::SceneWasm;
     use ae_render::window::Input;
+    use ae_store::render::Writer;
     use ae_ui::Value;
-    use ae_view::{RowState, ViewTable};
     use std::sync::OnceLock;
+
+    /// What a test unit is to the observer.
+    #[derive(Clone, Copy, PartialEq)]
+    enum RowState {
+        Own,
+        Seen,
+        Blip,
+        Ghost,
+    }
+
+    /// Skirmish's render world components (the sim's schema's).
+    fn components() -> &'static [ae_store::render::RenderComponent] {
+        static COMPONENTS: OnceLock<Vec<ae_store::render::RenderComponent>> = OnceLock::new();
+        COMPONENTS.get_or_init(|| {
+            let wasm = ae_sim::build::game("skirmish").expect("build games/skirmish");
+            ae_sim::schema::Schema::from_module(&wasm)
+                .expect("its schema")
+                .render_components()
+        })
+    }
 
     /// Skirmish's client module, built once.
     fn skirmish() -> &'static [u8] {
@@ -745,14 +697,19 @@ mod tests {
     struct Rig {
         hud: Hud,
         wasm: SceneWasm,
+        /// The module's render world, as the sim writes it.
+        world: Writer,
         generation: u64,
     }
 
     impl Rig {
         fn new(source: &Source, watch: bool) -> Result<Self> {
+            let mut wasm = SceneWasm::load(&ae_render::module::engine(), skirmish())?;
+            let world = wasm.attach_render_world(components())?;
             Ok(Self {
                 hud: Hud::new(source, watch)?,
-                wasm: SceneWasm::load(&ae_render::module::engine(), skirmish())?,
+                wasm,
+                world,
                 generation: 0,
             })
         }
@@ -760,8 +717,50 @@ mod tests {
         /// Load another module instance, as a rebuild swaps one in.
         fn load(&mut self, bytes: &[u8]) -> Result<()> {
             self.wasm = SceneWasm::load(&ae_render::module::engine(), bytes)?;
+            self.world = self.wasm.attach_render_world(components())?;
             self.generation += 1;
             Ok(())
+        }
+
+        /// Publish a frame of tick `tick` for allyteam `ally`: units
+        /// `(entity, what the observer sees, x, y)` as the stream systems
+        /// write them; the view the HUD is told of.
+        fn frame(&mut self, ally: u32, epoch: u64, tick: u64, units: &[(u64, RowState, f32, f32)]) -> Option<UiView> {
+            use ae_sdk::Component;
+            use ae_sdk::nav::{Body, Position, Team};
+            use ae_store::ComponentId;
+            fn bytes<T: Copy>(v: &T) -> &[u8] {
+                unsafe { std::slice::from_raw_parts((v as *const T).cast(), size_of::<T>()) }
+            }
+            let id = |name: &str| ComponentId(ae_abi::name_id(name));
+            let mut f = self.world.begin();
+            for &(entity, state, x, y) in units {
+                let pos = Position { x, y };
+                let team = Team {
+                    ally: if state == RowState::Own { ally } else { ally + 1 },
+                };
+                let body = Body {
+                    vx: 0.0,
+                    vy: 0.0,
+                    radius: 2.0,
+                };
+                let look = 0u32;
+                let mut values: Vec<(ComponentId, &[u8])> = vec![
+                    (ComponentId(Position::ID), bytes(&pos)),
+                    (id("Position.prev"), bytes(&pos)),
+                    (ComponentId(Team::ID), bytes(&team)),
+                ];
+                if state != RowState::Blip {
+                    values.push((id("Look"), bytes(&look)));
+                    values.push((ComponentId(Body::ID), bytes(&body)));
+                }
+                if state == RowState::Ghost {
+                    values.push((id("Ghost"), bytes(&look)));
+                }
+                f.push(entity, &values).expect("a test row");
+            }
+            f.publish_as(tick, Duration::ZERO, ally);
+            Some(UiView { ally, epoch, tick })
         }
 
         fn update(&mut self, extent: [u32; 2], view: Option<UiView>, camera: Option<Camera>) {
@@ -795,7 +794,7 @@ mod tests {
     static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn skirmish_ui_binds_the_view_and_handles_markup_events() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
@@ -804,20 +803,15 @@ mod tests {
         }
 
         let mut hud = Rig::new(&source, false)?;
-        let view = |ally, tick| {
-            Some(UiView {
-                ally,
-                epoch: 0,
-                position: None,
-                table: Arc::new(ViewTable {
-                    tick,
-                    ids: vec![7, 11, 19, 23],
-                    state: vec![RowState::Own, RowState::Seen, RowState::Blip, RowState::Ghost],
-                    ..ViewTable::default()
-                }),
-            })
-        };
-        hud.update([800, 450], view(0, 90), None);
+        let units = [
+            (7, RowState::Own, 1.0, 1.0),
+            (11, RowState::Seen, 2.0, 2.0),
+            (19, RowState::Blip, 3.0, 3.0),
+            (23, RowState::Ghost, 4.0, 4.0),
+        ];
+        let view = |hud: &mut Rig, ally, tick| hud.frame(ally, 0, tick, &units);
+        let v = view(&mut hud, 0, 90);
+        hud.update([800, 450], v, None);
         assert_eq!(value(&hud, "clock"), "00:03");
         assert_eq!(value(&hud, "intel_open"), true);
         assert_eq!(value(&hud, "confirmed_pct"), 50);
@@ -877,27 +871,15 @@ mod tests {
 
         // A new observer is an event, not a restart: the module keeps its
         // state (the tab) and shows the new view.
-        hud.update([800, 450], view(1, 120), None);
+        let v = view(&mut hud, 1, 120);
+        hud.update([800, 450], v, None);
         assert_eq!(value(&hud, "clock"), "00:04");
         assert_eq!(value(&hud, "tab"), "roster");
 
         // Numbers in markup calls, such as page(1), reach the module as integers.
-        let many = ViewTable {
-            tick: 150,
-            ids: (1..=12).collect(),
-            state: vec![RowState::Own; 12],
-            ..ViewTable::default()
-        };
-        hud.update(
-            [800, 450],
-            Some(UiView {
-                ally: 1,
-                epoch: 0,
-                position: None,
-                table: Arc::new(many),
-            }),
-            None,
-        );
+        let many: Vec<_> = (1..=12).map(|e| (e, RowState::Own, e as f32, 0.0)).collect();
+        let v = hud.frame(1, 0, 150, &many);
+        hud.update([800, 450], v, None);
         click(&mut hud, INTEL, "tab-roster")?;
         // The filter kept its value over the observer change: back to all.
         click(&mut hud, INTEL, "filter")?;
@@ -910,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn the_module_gets_unclaimed_input_in_pixels_and_in_order() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
@@ -1006,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn skirmish_selects_with_the_left_button_it_claims() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
@@ -1028,25 +1010,9 @@ mod tests {
             (11, RowState::Own, 700.0, 400.0),
             (13, RowState::Seen, 510.0, 305.0),
         ];
-        let view = |ally| {
-            Some(UiView {
-                ally,
-                epoch: u64::from(ally),
-                position: Some([0, 1]),
-                table: Arc::new(ViewTable {
-                    tick: 30,
-                    ids: units.map(|unit| unit.0).into(),
-                    state: units.map(|unit| unit.1).into(),
-                    mask: vec![0b11; 4],
-                    columns: vec![
-                        units.map(|unit| f32::to_bits(unit.2)).into(),
-                        units.map(|unit| f32::to_bits(unit.3)).into(),
-                    ],
-                    fields: vec![0, 1],
-                }),
-            })
-        };
-        hud.update([800, 450], view(0), Some(camera.clone()));
+        let view = |hud: &mut Rig, ally: u32| hud.frame(ally, u64::from(ally), 30, &units);
+        let v = view(&mut hud, 0);
+        hud.update([800, 450], v, Some(camera.clone()));
         let at = |x: f32, y: f32| (x / 800.0, y / 450.0);
         let left = |down, (x, y): (f32, f32), mods| Input::Button {
             button: Click::LEFT,
@@ -1062,7 +1028,7 @@ mod tests {
             dy: 30.0,
             mods: 0,
         };
-        let chosen = |hud: &mut Rig| -> Vec<(u64, Vec<u32>)> {
+        let chosen = |hud: &mut Rig| -> Vec<(u64, Vec<u64>)> {
             std::mem::take(&mut hud.choices)
                 .into_iter()
                 .map(|(epoch, ids)| (epoch, ids.to_vec()))
@@ -1125,7 +1091,8 @@ mod tests {
         // left button, and its next pick is made in the new epoch.
         click(&mut hud, &mut router, (500.0, 300.0), 0);
         send(&mut hud, &mut router, vec![left(true, at(480.0, 290.0), 0)]);
-        hud.update([800, 450], view(1), Some(camera));
+        let v = view(&mut hud, 1);
+        hud.update([800, 450], v, Some(camera));
         assert_eq!(value(&hud, "selected"), 0);
         send(&mut hud, &mut router, vec![left(false, at(530.0, 320.0), 0)]);
         assert_eq!(chosen(&mut hud), [(0, vec![7]), (1, vec![])]);
@@ -1136,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs the wasm32-unknown-unknown target and installed outline fonts"]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn package_edits_reload_and_a_module_load_starts_the_ui_again() -> Result<()> {
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         // Skirmish's documents, run from a package directory.
@@ -1174,16 +1141,8 @@ mod tests {
             font.iter().map(|_| "ui/fonts/mono.ttf").collect::<Vec<_>>()
         );
         let mut hud = Rig::new(&source, true)?;
-        let view = Some(UiView {
-            ally: 0,
-            epoch: 0,
-            position: None,
-            table: Arc::new(ViewTable {
-                tick: 60,
-                ..ViewTable::default()
-            }),
-        });
-        hud.update([800, 450], view.clone(), None);
+        let view = hud.frame(0, 0, 60, &[]);
+        hud.update([800, 450], view, None);
         if let Some(font) = &font {
             assert!(
                 hud.context.add_font(font.clone())?.is_empty(),
@@ -1204,7 +1163,7 @@ mod tests {
         std::fs::write(package.join("ui/hud.rml"), edited)?;
         let reload = |hud: &mut Rig| {
             hud.watch.as_mut().unwrap().next = Instant::now();
-            hud.update([800, 450], view.clone(), None);
+            hud.update([800, 450], view, None);
         };
         reload(&mut hud);
         assert!(hud.context.element_rect(HUD, "added").is_some(), "the edit reloaded");
@@ -1238,7 +1197,8 @@ mod tests {
         // with the models reset.
         let bad = r#"{"models":[{"name":"hud","fields":{"ev":"int"}}]}"#;
         let wasm = wat::parse_str(format!(
-            r#"(module (memory (export "memory") 1)
+            r#"(module (import "env" "memory" (memory 17 65536 shared))
+                 (import "env" "ae_pages_alloc" (func (param i32) (result i32)))
                  (data (i32.const 0) "{}")
                  (func (export "ae_ui_version") (result i32) i32.const {})
                  (func (export "ae_ui_init") (result i64) i64.const {})

@@ -1,6 +1,10 @@
-//! Rust SDK for render modules (built for `wasm32-unknown-unknown`): a
-//! game's scene renderer under render contract version 5
-//! ([`ae_render_abi::module`]).
+//! Rust SDK for client modules (built for `wasm32-wasip1-threads` over a
+//! shared memory the engine creates): a game's scene renderer under the
+//! render contract ([`ae_render_abi::module`]).
+//!
+//! The crate installs the module's heap ([`ae_heap::PageHeap`]: dlmalloc
+//! over pages of the engine's page pool, which the render world's columns
+//! share), so a module never grows its memory itself.
 //!
 //! A module declares its frame as function calls over a [`scene::Graph`]
 //! and names its type in [`scene_module!`], which writes the exports the
@@ -13,6 +17,10 @@
 //! (`sdk/ae-render-sdk/shaders/bindless.glsl`).
 
 pub use ae_render_abi as abi;
+
+#[cfg(all(target_family = "wasm", target_os = "wasi"))]
+#[global_allocator]
+static HEAP: ae_heap::PageHeap = ae_heap::PageHeap;
 pub use ae_render_abi::module::{
     BLOOM_FORMAT, DISPLAY_FORMAT, DISPLAY_NAME, DeclareInput, EXPOSURE_BINS, EXPOSURE_FORMAT, GLOW_FORMAT, Gamut,
     OutputEncoding, SCENE_FORMAT, WorkingSpace, bloom_size, display_spec,
@@ -50,6 +58,7 @@ pub mod vk {
 }
 
 pub mod scene;
+pub mod world;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod build;

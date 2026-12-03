@@ -1,0 +1,10 @@
+[package]
+name = "ae_store"
+description = "Engine storage/query layer over ae_ecs (the backend module)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ae_ecs.workspace = true

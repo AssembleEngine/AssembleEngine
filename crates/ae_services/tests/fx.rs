@@ -18,7 +18,7 @@ use ae_model::anim::{Rig, qrot};
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::{Anim, model_id};
 use ae_sdk::fx::{Effect, seed};
-use ae_sdk::nav::Body;
+use ae_sdk::nav::{Body, Position};
 use ae_services::anim::{AnimPlugin, channels, place};
 use ae_services::fx::{FxFeed, FxPlugin};
 use ae_sim::runtime::{Runtime, RuntimeConfig};
@@ -99,6 +99,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
                 effects.len()
             );
             let bodies: Vec<(u64, Body)> = rows(&rt, &world, "Body")?;
+            let positions: Vec<(u64, Position)> = rows(&rt, &world, "Position")?;
             let anims: Vec<(u64, Anim)> = rows(&rt, &world, "Anim")?;
             let orientations: Vec<(u64, Orientation)> = rows(&rt, &world, "Orientation")?;
             ensure!(
@@ -107,6 +108,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
             for (k, e) in effects.iter().enumerate() {
                 let unit = k / 2;
                 let (entity, body) = &bodies[unit];
+                let at = &positions[unit].1;
                 let (bone, offset) = match k % 2 {
                     0 => (head, FORWARD),
                     _ => (spine, UP),
@@ -129,7 +131,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
                 let a = &anims[unit].1;
                 let o = &orientations[unit].1;
                 let (p, q) = rig.bone_frame(&channels(a), bone);
-                let (pos, rot) = place(o.rot, [body.x, body.y, body.radius / rig.footprint()], p, q);
+                let (pos, rot) = place(o.rot, [at.x, at.y, body.radius / rig.footprint()], p, q);
                 let d = qrot(rot, offset);
                 let want = [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]];
                 ensure!(e.pos == want, "tick {t}: effect {k} at {:?}, expected {want:?}", e.pos);

@@ -35,14 +35,13 @@ describes structure.
 │                deferred commands · typed events · xxh3 digest            │
 │                module and host systems read/write the same columns       │
 └───────────────────────────────────┼──────────────────────────────────────┘
-                                    │ end-of-tick capture:
-                                    │ fields the schema marks
-                                    │ with a view class
+                                    │ after each tick, outside it:
+                                    │ the game's stream systems
 ┌───────────────────────────────────▾──────────────────────────────────────┐
-│ COPY           ae_services::ViewPipeline — per observer, filtered        │
-│ (per tick)     ae_sensors coverage → ae_view tables → instance stream    │
+│ STREAM         Runtime::stream — per observer, the game decides          │
+│ (per tick)     host(sensors) coverage → rows into the render world (W)   │
 └───────────────────────────────────┬──────────────────────────────────────┘
-                                    │ instance streams, camera, UI data
+                                    │ R in the client module's memory, camera
 ┌───────────────────────────────────▾──────────────────────────────────────┐
 │ RENDER         ae_framegraph + ae_render — Vulkan 1.3, own thread        │
 │ (~free-run)    the game's render module draws; the host bakes, executes  │
@@ -53,8 +52,8 @@ Three rules explain most of the code:
 
 1. **One world is authoritative.** Only the sim's columns are hashed, saved and replayed. Views,
    render state, UI and AI are derived and may be stale, filtered or absent.
-2. **Guest code never sees flecs.** Game logic is WASM over `ae_abi`; the ECS lives behind
-   `ae_ecs`. Native services are host systems in the same schedule, ordered by the same read/write
+2. **Guest code never sees the ECS.** Game logic is WASM over `ae_abi`; the ECS (`ae_ecs`) lives
+   behind `ae_store`. Native services are host systems in the same schedule, ordered by the same read/write
    declarations.
 3. **Everything observable is derived from the schema.** The schema section in the module bytes
    drives the digest layout, saves, net codecs, catalogue validation, view classes and editor hints.
@@ -166,28 +165,34 @@ transcendentals via `libm`); NaN canonicalised.
 
 ```
 ae_sim::World
-  ├ world      flecs world; component columns in the guest's shared linear memory
-  ├ queries    per system: flecs query + stable term ids
+  ├ world      ae_ecs world, one store; component columns in the guest's shared linear memory
+  ├ queries    per system: ae_ecs query + stable term ids
   ├ applier    structural commands (spawn/despawn/add/remove), serial
   ├ events     EventStore: typed streams, per-reader seen marks, pruned per tick
-  ├ ids        IdMap: sim EntityId(u64) ↔ flecs entity, guest-visible ids are stable
+  ├ tables     SchemaTables: component sizes, streams, emits, names, query ops
   ├ spatial    SpatialIndex, replaced only in the spatial system's own layer
   ├ hosts      Box<dyn HostSystem> per scheduled host system
   └ tick, param
 ```
 
 ```
-column arena (ae_ecs::arena)
-  guest linear memory
-  ├─ host-claimed range: every component column flecs allocates
-  │    power-of-two classes, 16-byte header, deterministic free lists
-  ├─ instance 0: guest heap (malloc), __wasm_call_ctors
-  └─ instances 1..N: private shadow stack + TLS block, allocated by instance 0
+guest linear memory: 1 GiB at creation, up to 4 GiB
+  ├─ module's part, up to module_pages (16 MiB)
+  │    static data, instance 0's stack, a small region for wasi-libc's own malloc
+  │    (ae-sdk's sbrk, served by the host: env.ae_sbrk, GuestHeap)
+  ├─ page pool (ae_ecs::PagePool, 4 KiB pages; first fit, or the top, which grows the memory)
+  │    the guest heap: ae-sdk's dlmalloc over env.ae_pages_alloc / ae_pages_free (GuestPages,
+  │      no cap unless guest_heap_limit)
+  │    event staging, script slots, instances 1..N's shadow stacks and TLS, worker scratch
+  │    every live world's component columns (pages of 1024 rows; small pages split buddy-style)
+  └─ last page, unused
 ```
 
-The arena is why guest systems can write columns in place: flecs keeps its own state on the host
-heap, but its columns land in memory the guest can address. One arena per process, installed before
-the first world.
+The pool is why guest systems can write columns in place: `ae_ecs` keeps its entity index,
+archetypes, queries and entity columns on the host heap, but its component columns land in memory
+the guest can address. One pool per runtime, shared by its worlds and the guest heap; addresses
+depend on what took pages before, and no result may depend on one. Untouched pages of the memory
+take no physical memory on Linux and macOS.
 
 ---
 
@@ -237,7 +242,8 @@ boundary). The client loads `client/skirmish`, or the module `--client-module` n
 while running when its sources change; a module that fails to declare or traps keeps the last good
 graph.
 
-What the module gets from the engine are `Engine` inputs (`engine.ground.*`, `engine.units.*`,
+What the module gets from the engine are the render world (the units the sim streamed for its
+player, read as chunks of rows: `ae-render-sdk`'s `world`) and `Engine` inputs (`engine.ground.*`,
 `engine.models.*`, `engine.decals.*`, `engine.water.*`, `engine.vision`, `engine.tileset.*`),
 described and bound by the host. Its own data comes as `key=value` settings at declare time (the
 client's render options: water tiers, particle blend, decal relief, tone) and as uploads each
@@ -269,7 +275,7 @@ image description carries (203 on Wayland), and the client applies them to the
 `vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
 the tail; the module redeclares for the new display spec.
 
-### The render contract (version 5)
+### The render contract (version 6)
 
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
@@ -284,18 +290,23 @@ Shaders use the bindless form (`sdk/ae-render-sdk/shaders/bindless.glsl`): the g
 ### Draw sources are data
 
 ```
- ViewTable column ──field→attribute map──▸ InstanceStream ──▸ upload
+ sim columns ──stream system──▸ W ──publish──▸ R (the module's memory)
                                                 │
-                     engine.units.instances (the module's input)
+                         the module's feed: rows → instance attributes, poses
+                                                │
+                                     units.instances (an Upload buffer)
                                                 │
                                     the module's units cull on the GPU
                                                 │
                                     indirect draw, LOD by distance
 ```
 
-No per-unit host work per frame: the capture publishes a column, the engine copies it into the
-instance input, the module's compute pass culls and writes the indirect arguments. Transforms arrive as previous + latest and are
-interpolated in the shader.
+A stream system gives each row a level (own, in sight, radar-only, hidden); the SDK's
+`Run::stream_view` (game-side) picks the components whose view class shows at that level and sends
+one batch of reservations and copies, which the engine checks and runs; the module reads R in
+place and builds its
+instance rows on a new tick only, then culls and draws on the GPU. Transforms arrive as previous
+(the components' `.prev` shadows) + latest and are interpolated in the shader.
 
 ### Render-side subsystems
 
@@ -303,7 +314,7 @@ interpolated in the shader.
 engine (ae_render)
   terrain: heightmap, error pyramid (patched in place on GroundUpdate), hill shadows,
            material tilesets (loaded and mipped), edits from the ground feed
-  units:   instance stream, model sets and their animation tables
+  units:   the render world's link (RenderLink), the model sets
   decals:  the atlas (Recoil's scars or the generated scorch mark), its relief cones
   water:   the caustic web, detail textures, the map's water look as settings
 
@@ -340,21 +351,19 @@ Skirmish's module (client/skirmish)
 Cadences: `EveryTick`, `Every { n, phase }`, `Staggered { n }` (row filter by
 `entity_index % n`), `Once`. Cadence never changes results, only which ticks a system sees.
 
-### ECS seam (`ae_ecs`)
+### ECS seam (`ae_store`)
 
 ```
 declarations the engine uses          implementation
 ────────────────────────────          ──────────────
-declare_component  ────────────────▸  flecs_backend (vendored 4.1.6 + 2 patches)
-declare_query                         · columns via ae_ecs::arena
-chunks / for_each_chunk               · entity ids in the arena too (no per-chunk copy)
-apply_commands                        · flecs types never leave this module
-snapshot / restore
-EntityId(u64) · ComponentId(u64)      guest + ABI never see flecs
+register_component ────────────────▸  backend: an ae_ecs World with one store (ae_ecs/,
+create_query                            its own git repository)
+for_each_chunk                        · component columns in pages of the runtime's page pool
+spawn / set / remove / delete         · entity columns on the host heap (guests get a copy)
+EntityId(u64) · ComponentId(u64)      · ae_ecs types never leave the crate; guests never see them
 ```
 
-The seam is deliberately narrow so a custom ECS can replace flecs later without touching `ae_sim`,
-the SDK or any game.
+Component ids are the schema's stable ids.
 
 ### WASM boundary (`ae_wasm`, `ae_abi`, `sdk/`)
 
@@ -398,12 +407,12 @@ into the same command and event streams, and hashed as their own digest part.
  │      ├─ steer     field lookup + look-ahead walk + slot assignment │
  │      ├─ avoidance ORCA against k nearest                           │
  │      ├─ physics   integrate + collision response                   │
- │      ├─ progress  arrive / settle / give up → NavAgent.mode        │
+ │      ├─ progress  arrive / settle / give up → NavMode.mode         │
  │      └─ statuses  CommandStatus updates                            │
  └──────┬─────────────────────────────────────────────────────────────┘
-        │ Body / NavAgent rows, read and written in place
+        │ Position / Body / NavAgent / NavMode rows, read and written in place
         ▼
-   Body.x/y/vx/vy · NavAgent.mode · TerrainChanged · service digest part
+   Position.x/y · Body.vx/vy · NavMode.mode · TerrainChanged · service digest part
 ```
 
 Movement classes (declared by the game with `movement_classes!`) decide passability, speed and
@@ -425,30 +434,40 @@ rectangles for the renderer.
 Items are in query order, so hits are a function of world state only. A system that wants this
 tick's positions declares `after(spatial)`.
 
-**Sensors and the copy layer (`ae_sensors`, `ae_view`, `ae_services::view`)**
+**Sensors and what each player sees (`ae_sensors`, `host(sensors)`, stream systems)**
 
 ```
  sim columns (end of tick)
-        │ CaptureSpec: only fields with a view class in the schema
+        │ Runtime::stream(world, observer, frame), outside the tick
         ▼
- ┌──────────────┐  Body.x/y · Team.ally · Sensor.los/radar
- │ capture      │──────────────────▸ ae_sensors::Coverage
- └──────┬───────┘                    per-allyteam LOS / radar grids
-        │ rows + coverage + ally
+ ┌──────────────────┐  Position · Team.ally · Sensor.los/radar
+ │ host(sensors)    │──────────────────▸ ae_sensors::Coverage
+ │ (stream host,    │                    per-allyteam LOS / radar grids,
+ │  once a tick)    │                    stamped on the tick's first stream
+ └──────┬───────────┘
+        │ sensors:cover (ae_sdk::nav::cover), stream systems only
         ▼
  ┌──────────────────────────────────────────────────────────────────┐
- │ ae_view::Observer::build                                         │
- │   each field: a ViewClass                                        │
- │     Never · Always · OwnerOnly · Los · RadarDegraded · Ghost     │
- │   each row: a RowState                                           │
- │     Own · Seen · Blip · Ghost                                    │
- │   shows(class, state) decides the field                          │
- │   RadarDegraded: wobble = hash(tick, view id, observer)          │
- │   rows keep a stable ViewId; sim ids stay hidden                 │
+ │ the game's stream system (Skirmish: games/skirmish/src/view.rs)  │
+ │   a level per row: OWN · SIGHT · RADAR · HIDDEN                  │
+ │   RADAR rows' radar-class values, degraded (Position wobbled)    │
+ │ ae-sdk Run::stream_view (game side)                              │
+ │   reads the range's archetype table (RunDesc::stream_table:      │
+ │     id, sim offset, size, declared view class per column)        │
+ │   per level: the columns whose class shows (ae_sdk::shows),      │
+ │     a reservation, one copy per run of rows per column           │
+ │   one batch: ae_stream_submit                                    │
  └──────┬───────────────────────────────────────────────────────────┘
-        │ ViewTable (typed columns)
         ▼
-   instance stream: x/y, prev_x/prev_y, rot, prev_rot ──▸ interpolated in the shader
+ ┌──────────────────────────────────────────────────────────────────┐
+ │ engine (ae_sim::imports::submit)                                 │
+ │   reserve each reservation's rows in W's archetype {its ids}     │
+ │   check: every row of every column once, sources in sim memory   │
+ │   memcpy(sim + src, W row, rows × size), page ends split         │
+ │   commit (ids non-zero, unique, index below 2^20)                │
+ └──────┬───────────────────────────────────────────────────────────┘
+        ▼
+   W of the player's render world (R/M/W, ae_store::render)
 ```
 
 **Catalogue spawning (`ae_services::catalog`)**
@@ -459,7 +478,7 @@ tick's positions declares `after(spatial)`.
                              │   def → components + field values
                              ▼
                         one entity per request, in event order
-                        Body.x/y = request position, Team, Def
+                        Position = request position, Team, Def
 ```
 
 A missing def is skipped and counted, identically on every peer: the catalogue is part of the content
@@ -542,7 +561,7 @@ rows below.
    ae_bench             drives each subsystem standalone; writes diffable records
 
  SESSION / SERVICES
-   ae_services          nav_spawn · nav · spatial · catalog_spawn · view pipeline
+   ae_services          nav_spawn · nav · spatial · catalog_spawn · sensors
    ae_bot               SkirmishBot, commands through the normal input path
    ae_net  ae_replay    relay-paced lockstep; the command log and checkpoints
 
@@ -552,8 +571,7 @@ rows below.
    ae_model  ae_gltf    the one skinned model format; the offline glTF converter
 
  WORLDS
-   ae_sim               runtime, schedule, crew, commands, events, digest, capture
-   ae_view              view classes, observer tables, radar wobble
+   ae_sim               runtime, schedule, crew, commands, events, digest, stream
    ae_sensors           per-allyteam coverage grids
 
  NATIVE SERVICES
@@ -566,7 +584,7 @@ rows below.
    ae_render_abi        wire format, module contract, program table
 
  FOUNDATION
-   ae_ecs               seam + column arena           (vendored flecs 4.1.6)
+   ae_store             ECS seam + page pool          (ae_ecs)
    ae_wasm              wasmtime instances, shared memory, determinism
    ae_abi               schema section, imports       (no deps, builds for WASM)
    ae_profile           Tracy zones and plots; nothing without the feature
@@ -581,7 +599,7 @@ Two rules keep this from tangling:
 
 - `ae_sim` does not depend on `ae_services`. Services depend on `ae_sim` and plug in through
   `ae_sim::host::HostPlugin`.
-- `ae_render` does not depend on `ae_sim` or `ae_view`. The client wires them together, so the
+- `ae_render` does not depend on `ae_sim`. The client wires them together, so the
   renderer can run with no sim at all (`--units 0`, GPU tests).
 
 ---
@@ -597,10 +615,11 @@ Two rules keep this from tangling:
    layer merge                  key {system, range, seq}
    host(nav)                    ae_nav::NavService consumes MoveOrder as a group command
                                 cohorts → stage → flow field → steer → ORCA → physics
-   Body.x/y/vx/vy, NavAgent.mode   written in place, in the guest's columns
-   end of tick                  capture Body.x/y/vx/vy + radius + profile
-   ae_services::view            coverage → per-observer ViewTable + wobble
-   ae-client                    publish current and previous positions and rotations
+   Position, Body.vx/vy, NavMode   written in place, in the guest's columns
+   after the tick               host(sensors) coverage; Skirmish's view_rows gives each row a
+                                level, ae-sdk picks what the view classes show (and .prev),
+                                the engine copies it into W; blips' positions wobbled
+   client module                reads R: instance rows, poses
    units.cull (GPU)             frustum cull, indirect args
    units.draw                   interpolate, draw
 ```
@@ -638,7 +657,7 @@ Two rules keep this from tangling:
 | what the SDK exposes | `sdk/ae-sdk/src/lib.rs`, `sdk/ae-sdk-macros/src/lib.rs` |
 | a native service | `crates/ae_services/src/*.rs` + its crate |
 | what is hashed / saved | `crates/ae_sim/src/digest.rs`, `schema.rs` |
-| what an observer may see | `crates/ae_view/src/lib.rs`, `ae_services/src/view.rs` |
+| what an observer may see | `games/skirmish/src/view.rs` (its stream system), `crates/ae_services/src/sensors.rs` |
 | a game's UI documents, its client module's UI half, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `client/skirmish/src/ui.rs`, `bins/ae-client/src/{hud,input,play}.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp`, `crates/ae_render/src/ui.rs` and `shaders/ui*` (the UI pass) |
 | a scene pass (terrain, units, shadows, water, particles, decals, lights, post) | `client/skirmish/src/*.rs` and `shaders/`; the engine side of the contract in `crates/ae_render/src/scene/` (`mod.rs`, `replay.rs`, `pipelines.rs`), `executor.rs` |
 | an engine input the module reads (`engine.*`) | `crates/ae_render/src/scene/{ground,units,decals,game}.rs` |
@@ -651,11 +670,11 @@ Two rules keep this from tangling:
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract (version 5) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
+| the render module contract (version 6) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
-| a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_ecs/src/flecs_backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
+| a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_store/src/backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
 | effects at joints (`Effect`, the `fx` sink; nothing draws them yet: `docs/GAME_RENDERING.md` § Missing data) | `sdk/ae-sdk/src/fx.rs`, `crates/ae_services/src/fx.rs`, `bins/ae-client/src/sim.rs` |
 | a model's joint masks (its rig file) | `crates/ae_model/src/anim.rs` (`Rig::apply_rig_file`), `assets/models/khronos/Fox/Fox.rig.json` |
 
@@ -665,7 +684,7 @@ Remaining work includes `ae-editor` with the inspector/archetype/schedule views,
 async compute and runtime multi-module sims, querying the
 compositor's colour-management target primaries (an own `wp_color_management` client on SDL's
 `wl_display`, or the EDID from sysfs; the display gamut is a setting for now), and the per-worker
-bump arenas that would remove wasi-libc's heap lock from allocation-heavy guest systems.
+heap arenas that would remove the guest heap's one lock from allocation-heavy guest systems.
 
 M11 (glTF models and skinning) is just starting: the model format (`ae_model`) and the offline
 converter (`ae_gltf`) exist, and nothing draws one yet.

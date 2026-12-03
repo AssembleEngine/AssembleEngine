@@ -35,9 +35,9 @@ dependencies = [
  "ae_sensors",
  "ae_services",
  "ae_sim",
+ "ae_store",
  "ae_ui",
  "ae_vfs",
- "ae_view",
  "anyhow",
  "ash",
  "embed-resource",
@@ -63,11 +63,18 @@ dependencies = [
  "ae_replay",
  "ae_services",
  "ae_sim",
+ "ae_store",
  "ae_vfs",
- "ae_view",
  "ae_wasm",
  "anyhow",
  "embed-resource",
+]
+
+[[package]]
+name = "ae-heap"
+version = "0.0.1"
+dependencies = [
+ "dlmalloc",
 ]
 
 [[package]]
@@ -85,6 +92,7 @@ dependencies = [
 name = "ae-render-sdk"
 version = "0.0.1"
 dependencies = [
+ "ae-heap",
  "ae_render_abi",
 ]
 
@@ -92,6 +100,7 @@ dependencies = [
 name = "ae-sdk"
 version = "0.0.1"
 dependencies = [
+ "ae-heap",
  "ae-sdk-macros",
  "ae_abi",
  "libm",
@@ -145,7 +154,6 @@ name = "ae_bench"
 version = "0.0.1"
 dependencies = [
  "ae-sdk",
- "ae_ecs",
  "ae_framegraph",
  "ae_model",
  "ae_nav",
@@ -154,7 +162,7 @@ dependencies = [
  "ae_services",
  "ae_sim",
  "ae_spatial",
- "ae_view",
+ "ae_store",
  "anyhow",
  "ash",
  "rayon",
@@ -184,10 +192,19 @@ dependencies = [
 
 [[package]]
 name = "ae_ecs"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
- "anyhow",
- "flecs_ecs_sys",
+ "ae_ecs_macros",
+ "rayon",
+]
+
+[[package]]
+name = "ae_ecs_macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -271,13 +288,16 @@ dependencies = [
 name = "ae_render"
 version = "0.0.1"
 dependencies = [
+ "ae_abi",
  "ae_framegraph",
  "ae_gltf",
  "ae_model",
  "ae_nav",
  "ae_render_abi",
+ "ae_store",
  "ae_text",
  "ae_ui",
+ "ae_wasm",
  "anyhow",
  "ash",
  "glam",
@@ -321,7 +341,6 @@ dependencies = [
  "ae_abi",
  "ae_bot",
  "ae_catalog",
- "ae_ecs",
  "ae_gltf",
  "ae_model",
  "ae_nav",
@@ -329,8 +348,8 @@ dependencies = [
  "ae_sensors",
  "ae_sim",
  "ae_spatial",
+ "ae_store",
  "ae_vfs",
- "ae_view",
  "anyhow",
  "glam",
 ]
@@ -341,9 +360,9 @@ version = "0.0.1"
 dependencies = [
  "ae-sdk",
  "ae_abi",
- "ae_ecs",
  "ae_profile",
  "ae_spatial",
+ "ae_store",
  "ae_wasm",
  "anyhow",
  "wasmtime",
@@ -356,6 +375,14 @@ version = "0.0.1"
 dependencies = [
  "criterion",
  "rayon",
+]
+
+[[package]]
+name = "ae_store"
+version = "0.0.1"
+dependencies = [
+ "ae_ecs",
+ "anyhow",
 ]
 
 [[package]]
@@ -397,16 +424,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "ae_view"
-version = "0.0.1"
-dependencies = [
- "ae_sensors",
-]
-
-[[package]]
 name = "ae_wasm"
 version = "0.0.1"
 dependencies = [
+ "ae_ecs",
  "anyhow",
  "wasmtime",
 ]
@@ -1015,6 +1036,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlmalloc"
+version = "0.2.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad5208a115eaba24916f7456929832e310a81518c641f93fee4f89aa93aa3675"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1112,16 +1144,6 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
-]
-
-[[package]]
-name = "flecs_ecs_sys"
-version = "0.2.1"
-dependencies = [
- "bindgen",
- "cc",
- "libc",
- "regex",
 ]
 
 [[package]]
@@ -2474,7 +2496,6 @@ dependencies = [
 name = "spike_parallel_guest"
 version = "0.0.1"
 dependencies = [
- "ae_ecs",
  "anyhow",
  "wasmtime",
 ]

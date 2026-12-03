@@ -145,6 +145,10 @@ impl EngineInputs for GameInputs {
 }
 
 impl EngineSide for GameInputs {
+    fn render_link(&self) -> Option<Arc<crate::units::RenderLink>> {
+        self.units.as_ref().map(|u| u.setup.world.clone())
+    }
+
     /// The view's switches that are declare-time settings (the decals'
     /// relief and debug view): a change redeclares.
     fn revision(&self) -> u64 {
@@ -162,7 +166,7 @@ impl EngineSide for GameInputs {
         let ((), group) = bindless.group(|b| {
             self.ground.create(gpu, b, &mut self.set)?;
             if let Some(units) = self.units.as_mut() {
-                units.create(gpu, b, &mut self.set, frames, self.working)?;
+                units.create(gpu, b, &mut self.set, self.working)?;
             }
             if let Some(decals) = self.decals.as_mut() {
                 decals.create(gpu, b, &mut self.set)?;
@@ -261,9 +265,9 @@ impl EngineSide for GameInputs {
         // Freeze the clocks at the frame the pause begins; afterwards the
         // wall clock skips the paused interval, so resuming neither jumps
         // nor replays it.
-        let (paused, water) = {
+        let paused = {
             let view = self.view.lock().unwrap_or_else(|p| p.into_inner());
-            (view.paused, view.water)
+            view.paused
         };
         let wall_now = Instant::now();
         if paused {
@@ -272,17 +276,6 @@ impl EngineSide for GameInputs {
             self.paused_for += wall_now.saturating_duration_since(at);
         }
         let frame_now = self.paused_at.unwrap_or(wall_now);
-        let counts = self
-            .units
-            .as_mut()
-            .map(|u| {
-                u.prepare(
-                    slot,
-                    frame_now,
-                    self.refract && water && self.ground.source.info.water_level.is_some(),
-                )
-            })
-            .unwrap_or_default();
         self.ground_changed |= self.ground.apply_edits(gpu)?;
         if let Some(feed) = &self.vision
             && let Some(buffer) = self.vision_bufs.get_mut(slot)
@@ -362,6 +355,11 @@ impl EngineSide for GameInputs {
         if std::mem::take(&mut self.ground_changed) {
             flags |= m::FRAME_GROUND_CHANGED;
         }
+        // Effects follow the sim when a window shows live frames; a
+        // readback keeps `time` (deterministic captures).
+        if !self.readback && view.time.is_none() && self.units.is_some() {
+            flags |= m::FRAME_SIM_CLOCK;
+        }
         let i = &source.info;
         let target = camera.target3();
         Ok(FrameData {
@@ -381,22 +379,7 @@ impl EngineSide for GameInputs {
             clip: [camera.near(), 0.0, aspect, 0.0],
             lod_view_proj: lod_view_proj.to_cols_array(),
             lod_eye: [lod_pos.x, lod_pos.y, lod_pos.z, lod_scale],
-            // Effects follow the sim when a window shows a live stream; a
-            // readback keeps `time` (deterministic captures).
-            lod: [
-                view.tau,
-                if !self.readback && view.time.is_none() && counts.tick > 0 {
-                    counts.sim_time
-                } else {
-                    time
-                },
-                0.0,
-                0.0,
-            ],
-            units: counts.rows,
-            tick: counts.tick as u32,
-            alpha: counts.alpha,
-            reserved: [[counts.jobs, counts.writes, counts.lights, 0], [0; 4], [0; 4]],
+            lod: [view.tau, time, 0.0, 0.0],
             ..FrameData::default()
         })
     }

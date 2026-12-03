@@ -19,13 +19,13 @@
 
 use ae_abi::engine::{ANIM, BODY};
 use ae_abi::{lookup, name_id, name_id_from, query};
-use ae_ecs::Access;
 use ae_model::anim::{Channels, LAYERS, Layer, MANUAL, Manual, Rig};
 use ae_sdk::Component;
 use ae_sdk::anim::Anim;
 use ae_sdk::nav::Body;
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, expect_component};
 use ae_sim::schema::Schema;
+use ae_store::Access;
 use anyhow::{Context as _, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::sync::Arc;
