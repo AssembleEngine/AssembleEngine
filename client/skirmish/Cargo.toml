@@ -13,7 +13,7 @@ ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
 ae-ui-sdk = { path = "../../sdk/ae-ui-sdk" }
 # The sim's component types (the render world's rows): no sim heap, the
 # module keeps ae-render-sdk's.
-ae-sdk = { path = "../../sdk/ae-sdk", default-features = false, features = ["nav", "anim", "aim", "water"] }
+ae-sdk = { path = "../../sdk/ae-sdk", default-features = false, features = ["nav", "anim", "aim", "water", "fx"] }
 ae_skirmish_components = { path = "../../games/skirmish/components" }
 glam = "0.30"
 

@@ -299,7 +299,12 @@ impl EngineSide for GameInputs {
                 None => {}
             }
         }
-        let view = *self.view.lock().unwrap_or_else(|p| p.into_inner());
+        let view = {
+            let mut shared = self.view.lock().unwrap_or_else(|p| p.into_inner());
+            let view = *shared;
+            shared.shells = [[0; 4]; 3];
+            view
+        };
         let source = &self.ground.source;
         let time = view.time.unwrap_or_else(|| {
             if self.readback {
@@ -380,6 +385,7 @@ impl EngineSide for GameInputs {
             lod_view_proj: lod_view_proj.to_cols_array(),
             lod_eye: [lod_pos.x, lod_pos.y, lod_pos.z, lod_scale],
             lod: [view.tau, time, 0.0, 0.0],
+            shells: view.shells,
             ..FrameData::default()
         })
     }

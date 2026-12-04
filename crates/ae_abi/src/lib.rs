@@ -568,6 +568,28 @@ pub mod query {
     /// `TerrainEdit` counts). Input: the cell's x and y (2 × `i32`);
     /// output: the height in decimetres (`i32`). A cell off the map traps.
     pub const NAV_GROUND: &str = "nav:ground";
+    /// The water's depth at a cell as the map starts (content, as
+    /// [`NAV_GROUND`], whose height is the water's surface there). Input:
+    /// the cell's x and y (2 × `i32`); output: the depth in decimetres
+    /// (`i32`), 0 on dry ground or a map without water. A cell off the
+    /// map is clamped to it.
+    pub const NAV_WATER: &str = "nav:water";
+    /// The effects of the last ticks (`ae_services::fx`, a stream host
+    /// system: stream systems only). Input: the first tick (`u64`), then
+    /// how many of those effects to skip (`u32`) and a pad (`u32`). Output:
+    /// the effects (`ae_sdk::fx::Effect`, [`EFFECT_BYTES`] each) emitted at
+    /// that tick or later, in the order the ticks emitted them, from the
+    /// skipped ones on, as many whole ones as fit. Fewer than fit: the
+    /// last. The host keeps [`FX_KEEP_TICKS`] ticks.
+    pub const FX_RECENT: &str = "fx:recent";
+    /// The first entity index above every live sim entity's, as the tick
+    /// left them (the runtime's answer; stream systems only). Input: none;
+    /// output: the index (`u32`). A stream system's made-up rows (rows of
+    /// no sim entity) take their ids' indices from it: the render world
+    /// holds one row an index.
+    pub const STREAM_SPARE: &str = "stream:spare";
+    pub const EFFECT_BYTES: usize = 64;
+    pub const FX_KEEP_TICKS: u64 = 30;
     /// Sensor coverage as the tick left it (`ae_services::sensors`, a
     /// stream host system: stream systems only). Input: the allyteam
     /// (`u32`), then points (x, y: 2 × `f32` each); output: a byte per

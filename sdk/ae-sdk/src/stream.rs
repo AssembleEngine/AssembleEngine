@@ -156,6 +156,22 @@ impl Batch {
 }
 
 impl Run {
+    /// From a stream system: the first entity index above every live sim
+    /// entity's, as the tick left them. A made-up row (one of no sim
+    /// entity: an effect, a ghost) takes an index from here on, so that
+    /// no two rows of the frame share one.
+    pub fn spare_index(&self) -> u32 {
+        let mut out = [0u8; 4];
+        let op = abi::name_id(abi::query::STREAM_SPARE);
+        let n = unsafe { host::ae_query(op, 0, 0, out.as_mut_ptr() as usize as u32, 4) };
+        assert!(
+            n == 4,
+            "`{}` is a stream system's (`ae_query` {n})",
+            abi::query::STREAM_SPARE
+        );
+        u32::from_le_bytes(out)
+    }
+
     /// From a stream system: every column of this range's archetype (the
     /// system's terms and all the others, shadows included) with where it
     /// starts, its size and its view class.

@@ -67,9 +67,11 @@
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
-//! * `host(fx)`: the effects sink, last of the tick.
-//! * `host(sensors)`, `view_rows`, `view_bones`: outside the tick, when a
-//!   player's frame is streamed: what each player sees ([`view`]).
+//! * `host(fx)`: the effects sink, last of the tick; it keeps the last
+//!   ticks' effects for `host(fx_view)`.
+//! * `host(sensors)`, `host(fx_view)`, `view_rows`, `view_bones`,
+//!   `view_fx`: outside the tick, when a player's frame is streamed: what
+//!   each player sees ([`view`]), effects included.
 
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::{Orientation, Weapons, bone_world};
@@ -150,7 +152,7 @@ ae_sdk::script_slots!(SLOTS, with_death(unit, death));
 pub use ae_skirmish_components::*;
 
 pub mod view;
-use view::{view_bones, view_rows};
+use view::{view_bones, view_fx, view_rows};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -211,6 +213,14 @@ pub const FLASH: &str = "flash";
 pub const SMOKE: &str = "smoke";
 pub const FIRE: &str = "fire";
 pub const SPARKS: &str = "sparks";
+/// A death: the client's explosion (a flash, fire, sparks, smoke, a light
+/// and a scorch mark; over water a splash and a ring of waves instead of
+/// the mark), its counts its own (the effect's `count` is 0).
+pub const EXPLOSION: &str = "explosion";
+/// A death's explosion scale a metre of the unit's radius, within
+/// [`EXPLOSION_SCALES`] (master's `radius / 6`, 0.6 to 3).
+pub const EXPLOSION_SCALE: f32 = 1.0 / 6.0;
+pub const EXPLOSION_SCALES: (f32, f32) = (0.6, 3.0);
 /// Effect scales per metre of a unit's radius (the catalogue's effects
 /// are sized for a small vehicle's explosion at scale 1): the muzzle flash
 /// [`FLASH_OFFSET`] ahead of the fire-from bone, the impact at a hit
@@ -1000,9 +1010,16 @@ fn taken(hits: &[(u64, u32, u32)], e: u64, ally: u32) -> u32 {
         .fold(0, u32::saturating_add)
 }
 
-/// Damage lowers health; a unit without a script (a building) at 0 is
-/// despawned (a scripted one is killed by `react`).
-#[system(serial, read(Team), write(Health), get(Script), reads_events(Damage))]
+/// Damage lowers health; a unit without a script (a building) at 0
+/// explodes and is despawned (a scripted one is killed by `react`).
+#[system(
+    serial,
+    read(Team),
+    write(Health),
+    get(Script, Position, Body),
+    reads_events(Damage),
+    emits(Effect)
+)]
 fn apply(run: &Run) {
     let (teams, health, ids) = (run.read::<Team>(), run.write::<Health>(), run.entities());
     let hits = hits(run);
@@ -1013,9 +1030,29 @@ fn apply(run: &Run) {
         }
         health[i].hp = health[i].hp.saturating_sub(total);
         if health[i].hp == 0 && run.get_of::<Script>(ids[i]).is_none() {
+            if let (Some(p), Some(b)) = (run.get_of::<Position>(ids[i]), run.get_of::<Body>(ids[i])) {
+                let effect = name_id(EXPLOSION);
+                emit(&Effect {
+                    entity: ids[i],
+                    tick: run.tick(),
+                    pos: [p.x, 1.0, p.y],
+                    dir: [0.0; 3],
+                    effect,
+                    count: 0,
+                    scale: explosion_scale(b.radius),
+                    seed: fx::seed(ids[i], run.tick(), effect, 0),
+                    bone: 0,
+                    flags: 0,
+                });
+            }
             despawn(ids[i]);
         }
     }
+}
+
+/// [`EXPLOSION`]'s scale for a unit of `radius` metres.
+fn explosion_scale(radius: f32) -> f32 {
+    (EXPLOSION_SCALE * radius).clamp(EXPLOSION_SCALES.0, EXPLOSION_SCALES.1)
 }
 
 /// The crater a killed unit leaves: its cell, [`CRATER_DM_PER_M`]
@@ -1317,12 +1354,13 @@ async fn aim(u: Unit, n: Names) -> u32 {
     other
 }
 
-/// The death: the aim bones back to the clips, `Survey` once, a fall on
-/// its side, its pose held, smoke where the spine lies, a while lying
-/// still; then `Fate::Remove` despawns it.
+/// The death: an explosion at the spine, the aim bones back to the clips,
+/// `Survey` once, a fall on its side, its pose held, smoke where the spine
+/// lies, a while lying still; then `Fate::Remove` despawns it.
 async fn death(u: Unit) -> Fate {
     let n = names_of(u);
     let r = u.get::<Body>().radius;
+    u.effect_at(n.spine, [0.0; 3], name_id(EXPLOSION), 0, explosion_scale(r));
     let anim = u.anim();
     for bone in [n.spine2, n.neck, n.head] {
         anim.release(bone, RELEASE_MS);
@@ -1378,6 +1416,8 @@ schedule!(
     judge,
     host(fx),
     host(sensors),
+    host(fx_view),
     view_rows,
-    view_bones
+    view_bones,
+    view_fx
 );

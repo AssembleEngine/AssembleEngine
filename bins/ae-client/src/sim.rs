@@ -17,7 +17,7 @@ use ae_render::units::{RenderLink, UnitClass};
 use ae_sdk::Entity;
 use ae_sdk::nav::MoveOrder;
 use ae_sensors::{Bits, SensorGrid};
-use ae_services::fx::{FxFeed, FxPlugin};
+use ae_services::fx::FxPlugin;
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
 use ae_services::spatial::SpatialPlugin;
@@ -365,8 +365,6 @@ pub struct Sim {
     /// unit command stream.
     bots: Vec<ae_bot::SkirmishBot>,
     unit_command: Option<u64>,
-    /// The effects the sim's `fx` system published since the last stream.
-    fx: Option<Arc<FxFeed>>,
     /// The last stream's rows and requests.
     pub streamed: StreamStats,
 }
@@ -386,14 +384,14 @@ impl Sim {
             max_workers: o.workers,
             ..RuntimeConfig::default()
         };
-        // The effects sink, with a feed: the refactor's flashes and the
-        // death smoke become particles where the observer sees them.
-        let fx = Arc::new(FxFeed::default());
+        // The effects sink (`fx`), and `fx_view`, from which the game's
+        // stream system puts what the observer sees into the module's
+        // render world.
         let mut plugins: Vec<Arc<dyn ae_sim::host::HostPlugin>> = vec![
             Arc::new(nav),
             Arc::new(spatial),
             Arc::new(sensors),
-            Arc::new(FxPlugin::new(Some(fx.clone()))),
+            Arc::new(FxPlugin::default()),
         ];
         if !o.mounts.is_empty() {
             let mut vfs = ae_vfs::Vfs::new();
@@ -444,7 +442,6 @@ impl Sim {
             vision: None,
             bots,
             unit_command,
-            fx: Some(fx),
             streamed: StreamStats::default(),
         })
     }
@@ -578,9 +575,6 @@ impl Sim {
         if let Some(explored) = &mut self.explored {
             explored.clear();
         }
-        if let Some(fx) = &self.fx {
-            fx.take();
-        }
         Ok(())
     }
 
@@ -599,11 +593,6 @@ impl Sim {
             self.streamed = stats?;
         }
         self.publish_vision();
-        // The engine draws none of the effects: what the module should get
-        // of them is on `docs/GAME_RENDERING.md`'s missing-data list.
-        if let Some(fx) = &self.fx {
-            fx.take();
-        }
         Ok(())
     }
 

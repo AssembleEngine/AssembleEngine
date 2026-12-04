@@ -332,6 +332,29 @@ pub fn start_ground(x: i32, y: i32) -> i32 {
     i32::from_le_bytes(out)
 }
 
+/// The water's depth at cell `(x, y)` in decimetres as the map starts
+/// (content, as [`start_ground`], whose height is the water's surface
+/// there): 0 on dry ground or a map without water. A cell off the map is
+/// clamped to it (`nav:water`).
+pub fn start_water(x: i32, y: i32) -> i32 {
+    let mut input = [0u8; 8];
+    input[..4].copy_from_slice(&x.to_le_bytes());
+    input[4..].copy_from_slice(&y.to_le_bytes());
+    let mut out = [0u8; 4];
+    let op = crate::abi::name_id(crate::abi::query::NAV_WATER);
+    let n = unsafe {
+        crate::host::ae_query(
+            op,
+            input.as_ptr() as usize as u32,
+            8,
+            out.as_mut_ptr() as usize as u32,
+            4,
+        )
+    };
+    assert!(n == 4, "the engine has no nav service (`ae_query` {n})");
+    i32::from_le_bytes(out)
+}
+
 /// From a stream system: allyteam `ally`'s sensor coverage of each point
 /// (x, y) as the tick left it, a byte per point in `out` (`COVER_LOS` |
 /// `COVER_RADAR` | `COVER_SONAR` of `ae_sdk::abi::query`), from the

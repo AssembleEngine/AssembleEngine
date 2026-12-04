@@ -294,6 +294,20 @@ impl World {
         }
     }
 
+    /// One past the highest index of a live entity (1 when none is): an
+    /// id whose index is this or more names no live entity (a stream's
+    /// made-up rows, `ae_abi::query::STREAM_SPARE`).
+    pub fn spare_index(&self) -> u32 {
+        let view = self.ecs.read(0);
+        let mut top = 0;
+        for a in view.store().archetypes() {
+            for row in 0..a.len() {
+                top = top.max(a.entity(row).index());
+            }
+        }
+        top + 1
+    }
+
     /// Whether any entity has a parent or children.
     pub fn has_links(&self) -> bool {
         self.ecs.read(0).store().hierarchy_len() > 0

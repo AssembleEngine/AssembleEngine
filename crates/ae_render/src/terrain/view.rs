@@ -94,6 +94,9 @@ pub struct TerrainView {
     /// Add the bloom to the scene before the tone curve (the app's
     /// [`ToneParams::bloom`] when on; 0 when off).
     pub bloom: bool,
+    /// Explosions the client set off for the next frame (the X key,
+    /// `--exercise`; `FrameData::shells`): the frame takes them.
+    pub shells: [[u32; 4]; 3],
 }
 
 impl TerrainView {
@@ -120,7 +123,25 @@ impl TerrainView {
             shadows: true,
             paused: false,
             bloom: true,
+            shells: [[0; 4]; 3],
         }
+    }
+
+    /// Set off an explosion of `scale` at `(x, z)` in the next frame
+    /// (`water`: over water), if fewer than three are waiting; whether it
+    /// was queued.
+    pub fn shell(&mut self, x: f32, z: f32, scale: f32, seed: u32, water: bool) -> bool {
+        let Some(slot) = self.shells.iter_mut().find(|s| s[2] == 0) else {
+            return false;
+        };
+        let water = if water { ae_render_abi::module::SHELL_WATER } else { 0 };
+        *slot = [
+            x.to_bits(),
+            z.to_bits(),
+            scale.max(f32::MIN_POSITIVE).to_bits(),
+            seed & !ae_render_abi::module::SHELL_WATER | water,
+        ];
+        true
     }
 
     pub fn resolved_camera(&self, source: &TerrainSource) -> Camera {

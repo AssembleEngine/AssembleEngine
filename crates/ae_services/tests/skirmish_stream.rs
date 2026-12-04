@@ -17,10 +17,14 @@
 //!   indices), streaming both allyteams every tick leaves the digest
 //!   alone, every row of R is a live sim entity, and units on recycled
 //!   indices (a later generation) reach R.
+//! * Effects: each tick, per observer, R holds as `EffectRow`s exactly the
+//!   effects of the last `FX_TICKS` ticks whose point the allyteam has in
+//!   line of sight, under made-up ids above every live entity's index; deaths' explosions among them.
 
+use ae_sdk::fx::{Effect, EffectRow};
 use ae_sensors::{Coverage, SensorGrid, Sensors};
 use ae_services::catalog::CatalogPlugin;
-use ae_services::fx::FxPlugin;
+use ae_services::fx::{FxFeed, FxPlugin};
 use ae_services::model::ModelPlugin;
 use ae_services::nav::{Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
@@ -41,6 +45,7 @@ const MAP_CELLS: i32 = 256;
 const TICKS: u64 = 120;
 /// `games/skirmish/src/view.rs`'s.
 const WOBBLE: f32 = 96.0;
+const FX_TICKS: u64 = 3;
 
 fn id(name: &str) -> ComponentId {
     ComponentId(ae_abi::name_id(name))
@@ -75,6 +80,8 @@ struct Setup {
     wasm: Vec<u8>,
     hosts: Hosts,
     extent: f32,
+    /// Every runtime's effects, each tick's.
+    fx: Arc<FxFeed>,
 }
 
 fn setup() -> Result<Setup> {
@@ -87,6 +94,8 @@ fn setup() -> Result<Setup> {
     assert!(!models.is_empty(), "the content's fox");
     let nav = NavPlugin::new(Map::LandCrossing, MAP_CELLS);
     let extent = nav.extent();
+    let fx = Arc::new(FxFeed::default());
+    let feed = fx.clone();
     let hosts = move |sensors: SensorsPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {
         vec![
             Arc::new(nav.clone()),
@@ -94,13 +103,14 @@ fn setup() -> Result<Setup> {
             Arc::new(sensors),
             Arc::new(CatalogPlugin::new(catalog.clone())),
             Arc::new(models.clone()),
-            Arc::new(FxPlugin::new(None)),
+            Arc::new(FxPlugin::new(Some(feed.clone()))),
         ]
     };
     Ok(Setup {
         wasm,
         hosts: Box::new(hosts),
         extent,
+        fx,
     })
 }
 
@@ -355,8 +365,12 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
         }
         rt.digest(&world)?.total
     };
-    let (mut rt, mut world, _) = runtime_for(&s, 2, PARAM)?;
+    s.fx.take();
+    let (mut rt, mut world, coverage) = runtime_for(&s, 2, PARAM)?;
     let worlds = [render_world(&rt)?, render_world(&rt)?];
+    let mut effects: Vec<Effect> = Vec::new();
+    let (mut shown, mut explosions) = (0, BTreeSet::new());
+    let explosion = ae_abi::name_id("explosion");
     let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let (mut recycled, mut removed) = (BTreeSet::new(), BTreeSet::new());
@@ -370,9 +384,45 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
             frame.publish(world.tick);
         }
         let live: BTreeSet<u64> = rt.rows(&world, "Position")?.into_iter().map(|(e, _)| e).collect();
+        let t = world.tick;
+        effects.retain(|e| e.tick + FX_TICKS > t);
+        let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
+        effects.extend(s.fx.take());
         removed.extend(live_before.difference(&live).copied());
         for (o, reader) in readers.iter_mut().enumerate() {
             let view = reader.acquire().unwrap();
+            let key = |e: &EffectRow| (e.tick, e.entity.0, e.effect, e.seed, e.bone);
+            let mut want: Vec<_> = effects
+                .iter()
+                .filter(|e| {
+                    let (cx, cy) = stamped.grid.cell(e.pos[0], e.pos[2]);
+                    stamped.los[o].get(cx, cy)
+                })
+                .map(|e| key(&EffectRow::of(e, 0.0, 0)))
+                .collect();
+            let rows = frame_rows(&view, &worlds[o], "EffectRow")?;
+            let mut got = Vec::with_capacity(rows.len());
+            for (&id, bytes) in &rows {
+                ensure!(
+                    id >> 32 == 0 && live.iter().all(|&e| e & 0xffff_ffff < id),
+                    "tick {t}: effect row {id:#x}, not above every live entity's index"
+                );
+                let row: EffectRow = unsafe { bytes.as_ptr().cast::<EffectRow>().read_unaligned() };
+                ensure!(row.flags == 0, "tick {t}: no water on this map: {row:?}");
+                if row.effect == explosion {
+                    explosions.insert((row.entity.0, row.tick));
+                }
+                got.push(key(&row));
+            }
+            want.sort_unstable();
+            got.sort_unstable();
+            ensure!(
+                got == want,
+                "tick {t} observer {o}: {} effect rows, {} effects in sight",
+                got.len(),
+                want.len()
+            );
+            shown += got.len();
             bones += check_bones(
                 &rt,
                 &world,
@@ -397,10 +447,12 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     ensure!(!removed.is_empty(), "no unit was removed");
     ensure!(!recycled.is_empty(), "no unit on a recycled index reached R");
     ensure!(bones > 0, "no custom bone reached R");
+    ensure!(!explosions.is_empty(), "no death's explosion reached R");
     println!(
-        "{} removed, {} on recycled indices, {bones} custom bone rows streamed over {TICKS} ticks",
+        "{} removed, {} on recycled indices, {bones} custom bone rows, {shown} effect rows ({} explosions) streamed over {TICKS} ticks",
         removed.len(),
-        recycled.len()
+        recycled.len(),
+        explosions.len()
     );
     Ok(())
 }

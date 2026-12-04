@@ -14,7 +14,7 @@ use crate::command::{Applier, ApplyStats, Command, CommandKey, Emitted, merge};
 use crate::crew::{Batch, BatchSystem, Crew, Job, Worker, WorkerOut};
 use crate::digest::StateHash;
 use crate::events::EventStore;
-use crate::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, SpatialIndex};
+use crate::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, SpatialIndex, StreamAnswers};
 use crate::imports::{self, GuestPages, SchemaTables, StreamQueries, StreamRequest, WorkerCtx, WorldPtr};
 use crate::schedule::{self, Cadence, Mode, Schedule, SystemDecl};
 use crate::schema::{ComponentDecl, Schema, Slot};
@@ -1197,6 +1197,15 @@ impl Runtime {
                 );
             }
         }
+        // The runtime's own: where made-up rows' indices start.
+        let spare: Arc<dyn StreamAnswers> = Arc::new(Spare(w.world.spare_index()));
+        ensure!(
+            by_op
+                .insert(ae_abi::name_id(ae_abi::query::STREAM_SPARE), spare)
+                .is_none(),
+            "a stream host system answers `{}`, the runtime's",
+            ae_abi::query::STREAM_SPARE
+        );
         w.answers = Arc::new(StreamQueries(by_op));
         w.streamed = Some(w.tick);
         Ok(())
@@ -1593,4 +1602,25 @@ fn full_ranges(world: &backend::World, query: Query, range_rows: usize) -> Resul
         Ok(())
     })?;
     Ok(out)
+}
+
+/// The runtime's answer to `stream:spare` for one tick.
+struct Spare(u32);
+
+impl StreamAnswers for Spare {
+    fn ops(&self) -> Vec<u64> {
+        vec![ae_abi::name_id(ae_abi::query::STREAM_SPARE)]
+    }
+
+    fn answer(&self, _op: u64, input: &[u8], out: &mut [u8]) -> Result<usize> {
+        ensure!(
+            input.is_empty() && out.len() >= 4,
+            "{}: {} bytes in, {} out",
+            ae_abi::query::STREAM_SPARE,
+            input.len(),
+            out.len()
+        );
+        out[..4].copy_from_slice(&self.0.to_le_bytes());
+        Ok(4)
+    }
 }

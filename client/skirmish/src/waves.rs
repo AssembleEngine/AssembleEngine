@@ -2,24 +2,26 @@
 //! patch of wave texture around the camera's focus, the conforming mesh
 //! that displaces the surface by it, and the shore's travel-time field.
 //!
-//! * `water emit` copies the frame's wave sources into the particle ring,
-//!   `water splat` and `water churn` draw them additively into the raw and
-//!   churn images, `water blur` writes the filtered waves (the raw waves
-//!   and the analytic swell). The sources were the units' wakes and the
-//!   explosions' impacts, gathered by the engine: missing data for now
-//!   (`docs/GAME_RENDERING.md`), so the waves are the swell alone.
+//! * `water emit` copies the frame's wave sources (`wave_sources.rs`: the
+//!   floating hulls' wakes from the feed, the blasts of explosions on the
+//!   water from the effects) into the particle buffer, `water splat` and
+//!   `water churn` draw them additively into the raw and churn images,
+//!   `water blur` writes the filtered waves (the raw waves and the
+//!   analytic swell).
 //! * `water lod`: a CBT over the wave patch (depth 16) builds the mesh's
 //!   leaves and indirect draw.
 //! * `shore bake`: a jump flood from the waterline over the ground's
 //!   heights into the shore field, on the first frame and after a ground
 //!   change.
 
+use crate::feed::Feed;
 use crate::frame::sun_direction;
 use crate::leb::Cbt;
 use crate::params::WaterParams;
 use crate::program::slice_bytes;
 use crate::settings::Config;
 use crate::terrain::{GroundInputs, Samplers, Terrain};
+use crate::wave_sources::{self, Sources};
 use ae_render_sdk::abi::commands::Barrier;
 use ae_render_sdk::abi::module::{FRAME_GROUND_CHANGED, FRAME_STATE_FRESH, FrameData};
 use ae_render_sdk::abi::table::vk as tvk;
@@ -29,10 +31,8 @@ use glam::{Vec2, Vec3};
 
 pub const SIZE: u32 = 1024;
 pub const FORMAT: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
-pub const MAX_SOURCES: u64 = 65_536;
-const SOURCE_WORDS: u64 = 20;
-/// Sources the module can stage in one frame (none are gathered yet).
-const STAGED_SOURCES: u64 = 1024;
+const MAX_SOURCES: u64 = wave_sources::MAX_SOURCES as u64;
+const SOURCE_WORDS: u64 = wave_sources::SOURCE_WORDS as u64;
 const BLUR_TILE: u32 = 32;
 const PROTOTYPE_TEXEL: f32 = 600.0 / 2048.0;
 const MESH_DEPTH: u32 = 16;
@@ -71,6 +71,13 @@ impl Patch {
 
     pub fn push(self, push: &mut Push) {
         push.words2[..3].copy_from_slice(&[self.origin.x.to_bits(), self.origin.y.to_bits(), self.span.to_bits()]);
+    }
+
+    /// Whether `p` lies on the patch, or within `margin` of its span
+    /// outside it.
+    pub fn reaches(self, p: Vec2, margin: f32) -> bool {
+        let uv = (p - self.origin) / self.span;
+        uv.cmpge(Vec2::splat(-margin)).all() && uv.cmple(Vec2::splat(1.0 + margin)).all()
     }
 }
 
@@ -142,6 +149,9 @@ pub struct Waves {
     bake: bool,
     bake_now: bool,
     count: u32,
+    /// The live wave sources, and their words this frame.
+    pub live: Sources,
+    words: Vec<f32>,
     shore_size: (u32, u32),
     norm_level: f32,
     cell: f32,
@@ -176,12 +186,7 @@ impl Waves {
             storage,
             Class::Transient,
         );
-        let sources = g.buffer(
-            "water.sources",
-            STAGED_SOURCES * SOURCE_WORDS * 4,
-            storage,
-            Class::Upload,
-        );
+        let sources = g.buffer("water.sources", MAX_SOURCES * SOURCE_WORDS * 4, storage, Class::Upload);
         let leaves = g.buffer("water.mesh.leaves", MESH_LEAVES * 32, storage, Class::Transient);
         let indirect = g.buffer(
             "water.mesh.indirect",
@@ -395,10 +400,24 @@ impl Waves {
             norm_level,
             cell: c.ground.cell_size,
             init: Some(cbt),
+            live: Sources::default(),
+            words: Vec::new(),
         }
     }
 
-    pub fn update(&mut self, c: &Config, f: &FrameData, ix: &Indices<'_>, terrain: &Terrain, up: &mut Uploads) {
+    /// The frame's constants and wave sources: the wakes of `feed`'s
+    /// floating rows (`floats`, by class) on a new tick, the blasts
+    /// already in [`Self::live`], all uploaded.
+    pub fn update(
+        &mut self,
+        c: &Config,
+        f: &FrameData,
+        ix: &Indices<'_>,
+        terrain: &Terrain,
+        feed: Option<&Feed>,
+        floats: &[bool],
+        up: &mut Uploads,
+    ) {
         if f.flags & FRAME_STATE_FRESH != 0 {
             if let Some(cbt) = &self.init {
                 up.write(self.tree, 0, slice_bytes(&cbt.tree));
@@ -413,7 +432,20 @@ impl Waves {
         self.patch = Patch::of(f);
         self.swell = Swell::of(&c.water_params);
         self.time = f.lod[1];
-        self.count = 0;
+        let patch = self.patch;
+        let reaches = |p: Vec2| patch.reaches(p, 0.5);
+        match feed {
+            Some(feed) => {
+                let dt = (1.0 / crate::TICKS_PER_SECOND) as f32;
+                self.live.update(feed, floats, reaches, self.time, dt);
+            }
+            None => self.live.update(&Feed::default(), floats, reaches, self.time, 0.0),
+        }
+        self.live.words(&mut self.words);
+        self.count = self.live.live.len() as u32;
+        if self.count > 0 {
+            up.write(self.sources, 0, slice_bytes(&self.words));
+        }
         let g = &c.ground;
         let tp = terrain.push_block();
         let mut push = Push::default();

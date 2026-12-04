@@ -25,6 +25,8 @@ pub struct Input {
     /// The movement keys held when the batch was pumped (SDL's keyboard
     /// state is the main thread's).
     pub held: HeldKeys,
+    /// Where the cursor was (the window's fractions), if over it.
+    pub cursor: Option<(f32, f32)>,
 }
 
 /// What a step asks of the window (main thread).
@@ -49,6 +51,8 @@ pub struct World {
     pub view: Option<UiViewFeed>,
     pub water_volume: bool,
     pub observer: bool,
+    /// `--exercise`: explosions around the camera's target every second.
+    pub exercise: bool,
 }
 
 pub struct Play {
@@ -58,8 +62,11 @@ pub struct Play {
     router: Router,
     world: World,
     held: HeldKeys,
+    cursor: Option<(f32, f32)>,
     typing: bool,
     last: Instant,
+    started: Instant,
+    last_boom: Instant,
 }
 
 impl Play {
@@ -78,8 +85,11 @@ impl Play {
             router: Router::default(),
             world,
             held: HeldKeys::default(),
+            cursor: None,
             typing: false,
             last: Instant::now(),
+            started: Instant::now(),
+            last_boom: Instant::now(),
         })
     }
 
@@ -89,6 +99,7 @@ impl Play {
         for input in self.inputs.try_iter() {
             events.inputs.extend(input.events.inputs);
             self.held = input.held;
+            self.cursor = input.cursor;
         }
         events
     }
@@ -174,10 +185,22 @@ impl ClientStep for Play {
                 &self.world.sim_speed,
                 self.world.water_volume,
             );
-            // Explosions (deaths, the X key, `--exercise`'s booms) were the
-            // engine's effect gatherers: on the missing-data list.
+            // X: an explosion under the cursor; `--exercise`: three around
+            // the camera's target every second (the module draws them).
+            let seed = self.started.elapsed().as_nanos() as u32;
             if events.pressed & keys::X != 0 {
-                println!("X: explosions are on the missing-data list (docs/GAME_RENDERING.md)");
+                let at = self
+                    .cursor
+                    .and_then(|(x, y)| crate::ground_at(&view, &self.world.source, size, x, y));
+                match at {
+                    Some(at) => explode_around(&mut view, &self.world.source, at, 1, seed),
+                    None => println!("X: the cursor is not over the map; no explosion"),
+                }
+            }
+            if self.world.exercise && !self.world.sim_speed.paused() && self.last_boom.elapsed().as_secs_f32() >= 1.0 {
+                let target = view.camera.target;
+                explode_around(&mut view, &self.world.source, target, 3, seed);
+                self.last_boom = Instant::now();
             }
         }
         if self.world.observer && events.pressed & keys::Y != 0 {
@@ -188,6 +211,28 @@ impl ClientStep for Play {
                 .push(sim::UiInput::NextObserver);
         }
         self.hud.as_mut().and_then(Hud::take_frame)
+    }
+}
+
+/// `count` explosions scattered around `target` (over 120 m when more than
+/// one; seeded, master's `explode_around`), each a land explosion or, where
+/// the ground is under the map's water, a water hit: queued for the next
+/// frame (`FrameData::shells`, at most three).
+fn explode_around(view: &mut TerrainView, source: &TerrainSource, target: glam::Vec2, count: u32, seed: u32) {
+    for k in 0..count {
+        let h = (seed ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
+        let spread = if count > 1 { 120.0 } else { 0.0 };
+        let at = target
+            + glam::Vec2::new(
+                ((h & 0xffff) as f32 / 65535.0 - 0.5) * spread,
+                ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
+            );
+        let scale = 0.8 + (h % 7) as f32 * 0.2;
+        let water = source
+            .info
+            .water_level
+            .is_some_and(|level| source.height_at(at) < level);
+        view.shell(at.x, at.y, scale, h, water);
     }
 }
 
@@ -223,6 +268,7 @@ mod tests {
     use ae_render::terrain::heightmap::build_pyramid;
     use ae_render::terrain::info::TerrainInfo;
     use ae_render::window::{Input, ui_keys};
+    use std::collections::BTreeSet;
     use std::sync::mpsc::channel;
 
     fn source() -> Arc<TerrainSource> {
@@ -240,6 +286,9 @@ mod tests {
 
     struct Rig {
         play: Play,
+        terrain: Arc<Mutex<TerrainView>>,
+        source: Arc<TerrainSource>,
+        cursor: Option<(f32, f32)>,
         inputs: Sender<super::Input>,
         requests: Receiver<Request>,
         orders: UiQueue,
@@ -259,14 +308,16 @@ mod tests {
             let (inputs, received) = channel();
             let (asked, requests) = channel();
             let (orders, view, speed) = (UiQueue::default(), UiViewFeed::default(), SimSpeed::default());
+            let terrain = Arc::new(Mutex::new(terrain));
             let world = World {
-                terrain: Arc::new(Mutex::new(terrain)),
-                source,
+                terrain: terrain.clone(),
+                source: source.clone(),
                 ui: orders.clone(),
                 sim_speed: speed.clone(),
                 view: Some(view.clone()),
                 water_volume: false,
                 observer: true,
+                exercise: false,
             };
             let wasm = match hud {
                 Some(_) => Some(SceneWasm::load(
@@ -277,6 +328,9 @@ mod tests {
             };
             Ok(Self {
                 play: Play::new(received, asked, hud.map(|source| (source, false)), world)?,
+                terrain,
+                source,
+                cursor: None,
                 inputs,
                 requests,
                 orders,
@@ -295,6 +349,7 @@ mod tests {
                         ..WindowEvents::default()
                     },
                     held: HeldKeys::default(),
+                    cursor: self.cursor,
                 })
                 .unwrap();
             let mut module = ModuleUi::new(self.wasm.as_mut(), 0);
@@ -348,6 +403,33 @@ mod tests {
         assert!(matches!(rig.orders()[..], [UiInput::NextObserver]));
         rig.step(key(0, keys::PAUSE).into());
         assert!(rig.speed.paused());
+        Ok(())
+    }
+
+    /// X sets off an explosion under the cursor in the next frame (none off
+    /// the map), over water or land as the host's heights say.
+    #[test]
+    fn x_sets_off_an_explosion_under_the_cursor() -> anyhow::Result<()> {
+        let mut rig = Rig::new(None)?;
+        rig.step(key(0, keys::X).into());
+        assert_eq!(rig.terrain.lock().unwrap().shells, [[0; 4]; 3], "no cursor: none");
+        let level = rig.source.info.water_level.expect("the coast has water");
+        let mut kinds = BTreeSet::new();
+        for x in [0.2, 0.5, 0.8] {
+            rig.cursor = Some((x, 0.5));
+            rig.step(key(0, keys::X).into());
+            let shells = std::mem::take(&mut rig.terrain.lock().unwrap().shells);
+            let [s, rest @ ..] = shells;
+            assert!(
+                rest.iter().all(|r| r[2] == 0) && f32::from_bits(s[2]) > 0.0,
+                "{shells:?}"
+            );
+            let at = glam::Vec2::new(f32::from_bits(s[0]), f32::from_bits(s[1]));
+            let water = s[3] & ae_render_abi::module::SHELL_WATER != 0;
+            assert_eq!(water, rig.source.height_at(at) < level, "at {at}");
+            kinds.insert(water);
+        }
+        println!("over water, over land: {kinds:?}");
         Ok(())
     }
 

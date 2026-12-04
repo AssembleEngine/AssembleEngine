@@ -329,8 +329,16 @@ pub struct FrameData {
     /// x: the target screen-space error (px); y: the effects' time (s:
     /// `time`; with [`FRAME_SIM_CLOCK`] the module may take the sim's).
     pub lod: [f32; 4],
-    pub reserved: [[u32; 4]; 3],
+    /// Explosions the client sets off this frame (the X key,
+    /// `--exercise`), up to three: each x and z (world), its scale (bits
+    /// of `f32`; 0: none) and a seed whose [`SHELL_WATER`] bit says the
+    /// point is over water (the host's heights). What they draw is the
+    /// module's.
+    pub shells: [[u32; 4]; 3],
 }
+
+/// [`FrameData::shells`]' seed bit: over water.
+pub const SHELL_WATER: u32 = 1 << 31;
 
 /// The client's view switches in [`FrameData::flags`] (from
 /// [`FRAME_DEBUG_SHIFT`] up). They are the client's keys; what each draws is

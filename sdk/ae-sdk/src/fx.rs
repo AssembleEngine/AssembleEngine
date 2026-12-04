@@ -46,6 +46,116 @@ pub struct Effect {
 }
 
 const _: () = assert!(<Effect as Event>::ID == abi::engine::EFFECT);
+const _: () = assert!(size_of::<Effect>() == abi::query::EFFECT_BYTES);
+
+/// [`EffectRow::flags`].
+pub mod row {
+    /// The effect is over water (the map's water at its cell as the map
+    /// starts, `nav::start_water`).
+    pub const WATER: u32 = 1;
+}
+
+/// An [`Effect`] as a row of a player's render world: what a stream
+/// system ([`show`]) puts there of the effects its player sees, for the
+/// client to start. No sim entity has one.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct EffectRow {
+    /// The unit the effect belongs to.
+    pub entity: Entity,
+    /// The tick it was emitted at.
+    pub tick: u64,
+    /// [`name_id`](crate::abi::name_id) of the effect's name.
+    pub effect: u64,
+    /// As [`Effect::pos`]: world nav x, the height above the unit's ground
+    /// point, nav y.
+    pub pos: [f32; 3],
+    pub dir: [f32; 3],
+    pub count: u32,
+    pub scale: f32,
+    pub seed: u32,
+    /// Metres below the water's surface (a diving unit's `Dive`); 0 at or
+    /// above it.
+    pub depth: f32,
+    /// [`row`] flags.
+    pub flags: u32,
+    pub bone: u32,
+}
+
+impl EffectRow {
+    pub fn of(e: &Effect, depth: f32, flags: u32) -> Self {
+        Self {
+            entity: e.entity,
+            tick: e.tick,
+            effect: e.effect,
+            pos: e.pos,
+            dir: e.dir,
+            count: e.count,
+            scale: e.scale,
+            seed: e.seed,
+            depth,
+            flags,
+            bone: e.bone as u32,
+        }
+    }
+}
+
+/// From a stream system: the effects emitted at tick `since` or later
+/// that the engine's stream host system `host(fx_view)` still keeps (the
+/// last `abi::query::FX_KEEP_TICKS` ticks), in the order the ticks emitted
+/// them. Schedule `host(fx)` in the tick and `host(fx_view)` before the
+/// stream systems.
+pub fn recent(since: u64) -> Vec<Effect> {
+    const PAGE: usize = 4096 / abi::query::EFFECT_BYTES;
+    let op = abi::name_id(abi::query::FX_RECENT);
+    let mut out: Vec<Effect> = Vec::new();
+    loop {
+        let mut input = [0u8; 16];
+        input[..8].copy_from_slice(&since.to_le_bytes());
+        input[8..12].copy_from_slice(&(out.len() as u32).to_le_bytes());
+        out.reserve(PAGE);
+        // SAFETY: the host writes at most `PAGE` whole effects into the
+        // spare capacity; `set_len` covers only what it wrote.
+        let n = unsafe {
+            let at = out.as_mut_ptr().add(out.len());
+            crate::host::ae_query(
+                op,
+                input.as_ptr() as usize as u32,
+                16,
+                at as usize as u32,
+                (PAGE * abi::query::EFFECT_BYTES) as u32,
+            )
+        };
+        assert!(
+            n != abi::query::MISSING,
+            "no effects to stream: schedule `host(fx_view)` and ask from a stream system"
+        );
+        let k = n as usize / abi::query::EFFECT_BYTES;
+        // SAFETY: see above.
+        unsafe { out.set_len(out.len() + k) };
+        if k < PAGE {
+            return out;
+        }
+    }
+}
+
+/// From a stream system: `rows` into its player's render world, one row
+/// each under a made-up id: indices from [`Run::spare_index`] on (above
+/// every live sim entity's), generation 0. One stream system a frame may
+/// show effects.
+pub fn show(run: &crate::Run, rows: &[EffectRow]) {
+    use crate::stream::Batch;
+    if rows.is_empty() {
+        return;
+    }
+    let first = run.spare_index() as u64;
+    let ids: Vec<u64> = (first..first + rows.len() as u64).collect();
+    let mut batch = Batch::new();
+    let r = batch.reserve(&[<EffectRow as Component>::ID], rows.len());
+    batch.copy(r, abi::stream::ENTITIES, 0, ids.as_ptr().cast(), rows.len());
+    batch.copy(r, 0, 0, rows.as_ptr().cast(), rows.len());
+    batch.submit();
+}
 
 /// The seed of an effect: a deterministic hash of `(entity, tick, effect,
 /// bone)`, so two effects of one kind from different bones in one tick

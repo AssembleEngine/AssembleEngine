@@ -153,10 +153,12 @@ impl Game {
 /// What the bot match showed besides its result.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Watched {
-    /// Effects by name: muzzle flashes, impacts, death smoke.
+    /// Effects by name: muzzle flashes, impacts, death smoke, explosions
+    /// (a fox's death, a building's destruction).
     flashes: u64,
     impacts: u64,
     smokes: u64,
+    explosions: u64,
     /// Units seen dying, and of those, seen gone again.
     killed: u64,
     removed: u64,
@@ -307,7 +309,12 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         let mut seen = Watched::default();
         // Units seen dying, and whether they are gone since.
         let mut dying: BTreeMap<u64, bool> = BTreeMap::new();
-        let (flash, smoke, fire) = (name_id("flash"), name_id("smoke"), name_id("fire"));
+        let (flash, smoke, fire, explosion) = (
+            name_id("flash"),
+            name_id("smoke"),
+            name_id("fire"),
+            name_id("explosion"),
+        );
         for _ in 0..30000 {
             let mut bundle = TickBundle::new(world.tick);
             for b in &bots {
@@ -335,6 +342,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                     e if e == flash => seen.flashes += 1,
                     e if e == fire => seen.impacts += 1,
                     e if e == smoke => seen.smokes += 1,
+                    e if e == explosion => seen.explosions += 1,
                     _ => {}
                 }
             }
@@ -396,6 +404,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         "foxes killed into their death, smoked and removed, none shooting while dying: {seen:?}"
     );
     ensure!(
+        seen.explosions > seen.killed,
+        "every killed fox exploded, and the loser's factory: {seen:?}"
+    );
+    ensure!(
         seen.craters > 0 && seen.craters <= seen.killed,
         "killed foxes left craters (one cell each at most): {seen:?}"
     );
@@ -406,7 +418,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (1, 21918, 0x0444_d5b1_1571_8397_0a1f_4e33_5415_44fe),
+        (winner, at, d) == (1, 21918, 0x00d4_30a8_d54d_4a51_366c_fbf7_aad4_fc5e),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(

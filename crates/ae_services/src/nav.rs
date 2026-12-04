@@ -337,26 +337,36 @@ impl HostPlugin for NavPlugin {
     }
 
     fn queries(&self) -> Vec<u64> {
-        vec![name_id(query::NAV_GROUND)]
+        vec![name_id(query::NAV_GROUND), name_id(query::NAV_WATER)]
     }
 
     fn query(&self, op: u64, input: &[u8], out: &mut [u8]) -> Result<usize> {
-        ensure!(op == name_id(query::NAV_GROUND), "query {op:#x} is not nav's");
+        let water = op == name_id(query::NAV_WATER);
+        ensure!(water || op == name_id(query::NAV_GROUND), "query {op:#x} is not nav's");
+        let name = if water { query::NAV_WATER } else { query::NAV_GROUND };
         ensure!(
             input.len() == 8 && out.len() >= 4,
-            "nav:ground: {} bytes in, {} out",
+            "{name}: {} bytes in, {} out",
             input.len(),
             out.len()
         );
         let at = |k: usize| i32::from_le_bytes(input[k..k + 4].try_into().unwrap());
-        let (x, y) = (at(0), at(4));
         let t = self.start_terrain();
         let (w, h) = (t.geom.cells_x, t.geom.cells_y);
+        let (x, y) = match water {
+            true => (at(0).clamp(0, w - 1), at(4).clamp(0, h - 1)),
+            false => (at(0), at(4)),
+        };
         ensure!(
             (0..w).contains(&x) && (0..h).contains(&y),
-            "nav:ground: cell ({x}, {y}) off the {w} by {h} map"
+            "{name}: cell ({x}, {y}) off the {w} by {h} map"
         );
-        out[..4].copy_from_slice(&(t.height[(y * w + x) as usize] as i32).to_le_bytes());
+        let i = (y * w + x) as usize;
+        let value = match water {
+            true => t.water_depth.get(i).copied().unwrap_or(0),
+            false => t.height[i],
+        };
+        out[..4].copy_from_slice(&(value as i32).to_le_bytes());
         Ok(4)
     }
 

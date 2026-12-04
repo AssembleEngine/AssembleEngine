@@ -27,14 +27,22 @@
 //! **Ids.** Every row is under its sim entity id, own or not: the client
 //! names units (orders, selection) by them.
 //!
+//! **Effects** ([`view_fx`]): the sim's `Effect`s of the last [`FX_TICKS`]
+//! ticks whose point the observer has in line of sight, as `EffectRow`s
+//! under made-up ids (`ae_sdk::fx::show`); an explosion over water says
+//! so. The client starts each once, by its tick: a frame that missed the
+//! last streams still starts theirs.
+//!
 //! **Radar wobble.** A blip is moved by up to [`WOBBLE`] metres in x and y,
 //! by a hash of (observer seed, entity, tick bucket), blended over
 //! [`WOBBLE_TICKS`], so blips drift instead of jittering.
 
+use ae_sdk::abi::name_id;
 use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
 use ae_sdk::anim::BoneId;
+use ae_sdk::fx::{self, EffectRow, row};
 use ae_sdk::level::{HIDDEN, OWN, RADAR, SIGHT};
-use ae_sdk::nav::{COVER_POINTS, Position, Team, cover};
+use ae_sdk::nav::{CELL_SIZE, COVER_POINTS, Position, Team, cover, start_water};
 use ae_sdk::{Degraded, Entity, Run, parent, system};
 
 /// The observer that sees everything (no allyteam).
@@ -153,4 +161,39 @@ fn unit_level(run: &Run, ally: u32, unit: Entity) -> u8 {
     let mut bits = [0u8; 1];
     cover(ally, &[[pos.x, pos.y]], &mut bits);
     if bits[0] & COVER_LOS != 0 { SIGHT } else { HIDDEN }
+}
+
+/// Ticks of effects each stream carries ([`view_fx`]): a client that
+/// misses up to this many streams (a frame of up to 100 ms) still starts
+/// every effect.
+pub const FX_TICKS: u64 = 3;
+
+/// The effects of the last [`FX_TICKS`] ticks whose point the observer has
+/// in line of sight (every one for the spectator), as render rows; an
+/// [`EXPLOSION`](crate::EXPLOSION) over water (the map's water at its cell)
+/// is flagged so.
+#[system(stream)]
+pub fn view_fx(run: &Run) {
+    let ally = run.observer();
+    let effects = fx::recent(run.tick().saturating_sub(FX_TICKS - 1));
+    let explosion = name_id(crate::EXPLOSION);
+    let mut rows = Vec::with_capacity(effects.len());
+    let mut bits = [COVER_LOS; COVER_POINTS];
+    let mut points = Vec::with_capacity(COVER_POINTS);
+    for batch in effects.chunks(COVER_POINTS) {
+        if ally != SPECTATOR {
+            points.clear();
+            points.extend(batch.iter().map(|e| [e.pos[0], e.pos[2]]));
+            cover(ally, &points, &mut bits[..batch.len()]);
+        }
+        for (e, &b) in batch.iter().zip(&bits) {
+            if b & COVER_LOS == 0 {
+                continue;
+            }
+            let cell = |v: f32| libm::floorf(v / CELL_SIZE) as i32;
+            let water = e.effect == explosion && start_water(cell(e.pos[0]), cell(e.pos[2])) > 0;
+            rows.push(EffectRow::of(e, 0.0, if water { row::WATER } else { 0 }));
+        }
+    }
+    fx::show(run, &rows);
 }

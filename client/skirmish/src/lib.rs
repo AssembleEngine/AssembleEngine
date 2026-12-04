@@ -19,6 +19,7 @@ mod decals;
 mod effects;
 mod feed;
 mod frame;
+mod fx;
 mod leb;
 mod lighting;
 mod lights;
@@ -36,6 +37,7 @@ mod terrain;
 mod ui;
 mod units;
 mod water;
+mod wave_sources;
 mod waves;
 
 use ae_render_abi_flags::*;
@@ -139,6 +141,12 @@ struct Scene {
     per_frame: u32,
     per_frame_spread: f32,
     emitted: u32,
+    /// The effects started so far, and this frame's.
+    fx: fx::Fx,
+    started: fx::Started,
+    /// Per class: it floats on the water (`units.class.N`'s fourth word,
+    /// bit 0).
+    floats: Vec<bool>,
     post: post::Post,
 }
 
@@ -354,6 +362,11 @@ impl SceneModule for Scene {
         };
         let post = post::Post::declare(g, &c, post_inputs, display, |s: &mut Scene| &mut s.post);
         let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
+        let floats = units::Shape::new(env)
+            .classes
+            .iter()
+            .map(|c| c[3] as u32 & 1 != 0)
+            .collect();
         let mut scene = Scene {
             config: c,
             units,
@@ -372,6 +385,9 @@ impl SceneModule for Scene {
             per_frame: env.setting_or("particles.per_frame", 0),
             per_frame_spread: env.setting_or("particles.per_frame_spread", 0.0),
             emitted: 0,
+            fx: fx::Fx::default(),
+            started: fx::Started::default(),
+            floats,
             post,
         };
         // A redeclare (a resize, a new display, new settings) keeps what
@@ -384,6 +400,10 @@ impl SceneModule for Scene {
             }
             scene.explode = old.explode;
             scene.emitted = old.emitted;
+            scene.fx = old.fx;
+            if let (Some(new), Some(old)) = (scene.waves.as_mut(), old.waves) {
+                new.live = old.live;
+            }
             scene.lights.carry(old.lights);
             if let (Some(new), Some(old)) = (scene.particles.as_mut(), old.particles) {
                 new.carry(old);
@@ -401,6 +421,8 @@ impl SceneModule for Scene {
         // live window, the effects' clock are the frame's.
         let mut frame_data = *f;
         let f = &mut frame_data;
+        let water_level = self.config.ground.water_level;
+        self.started.clear();
         if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
@@ -411,6 +433,12 @@ impl SceneModule for Scene {
                         let (rows, bones) = feed::read();
                         feed.build(frame.tick, frame.observer, &rows, &bones, fresh);
                         set_view(frame.tick, frame.observer, &rows);
+                        // The sim's effects the player sees, each once; the
+                        // rows' water motion.
+                        let effects = fx::read();
+                        self.fx
+                            .start(frame.tick, frame.observer, &effects, water_level, &mut self.started);
+                        self.fx.motion(feed, &self.floats, water_level, &mut self.started);
                     } else {
                         feed.at.clear();
                         feed.cells.clear();
@@ -444,11 +472,22 @@ impl SceneModule for Scene {
             self.emitted = self.emitted.wrapping_add(1);
         }
         for (pos, scale, seed) in sites {
-            if let Some(p) = self.particles.as_mut() {
-                p.emit(&particles::explosion([pos[0], 1.0, pos[1]], true, scale, seed));
-            }
-            if let Some(d) = self.decals.as_mut() {
+            fx::explode([pos[0], 1.0, pos[1]], false, false, scale, seed, &mut self.started);
+        }
+        // The client's explosions (the X key, `--exercise`).
+        fx::shells(&f.shells, &mut self.started);
+        let started = &self.started;
+        if let Some(p) = self.particles.as_mut() {
+            p.emit(&started.bursts);
+        }
+        if let Some(d) = self.decals.as_mut() {
+            for &(pos, scale, seed) in &started.scars {
                 d.scar(pos, scale, seed);
+            }
+        }
+        if let Some(wv) = self.waves.as_mut() {
+            for &(at, radius, seed) in &started.blasts {
+                wv.live.blast(at, radius, f.lod[1], seed);
             }
         }
         let c = &self.config;
@@ -489,7 +528,7 @@ impl SceneModule for Scene {
         // water read this frame.
         let ride = match self.waves.as_mut() {
             Some(wv) => {
-                wv.update(c, f, ix, &self.terrain, up);
+                wv.update(c, f, ix, &self.terrain, self.feed.as_ref(), &self.floats, up);
                 Some((wv.patch, ix.sampled(wv.images.waves)))
             }
             None => None,

@@ -27,11 +27,13 @@
 //! by caustics; `--no-water` leaves only the tint. The hills cast the
 //! sun's shadows over the ground, the units and the water; `--no-shadows`
 //! turns them off. Units that die where the observer sees explode
-//! (particles: flash, fire, sparks, smoke; X sets one off under the mouse
-//! cursor, `--explode N` sets off N around the camera target before a
-//! capture, each only where the observer sees: an explosion is seen whole or
-//! not at all; `--no-particles` turns them off; they draw at half resolution,
-//! `--particles-full` at full) and leave a scar on the ground (a decal,
+//! (particles: flash, fire, sparks, smoke, with a light; the game's stream
+//! system decides what the observer sees and the client module draws it.
+//! X sets one off under the mouse cursor, `--explode N` sets off N around
+//! the camera target before a capture, wherever the observer looks; over
+//! water a shell throws up a column of spray instead; `--no-particles`
+//! turns them off; they draw at half resolution, `--particles-full` at
+//! full) and leave a scar on the ground (a decal,
 //! relit by its micro-height, its centre glowing like hot metal for up to
 //! two seconds; `--no-decals`). The scars are Recoil's
 //! (`assets/decals/scars`; `--scars DIR` for another set, `--scars
@@ -1604,6 +1606,7 @@ fn run(o: Options) -> Result<ExitCode> {
             view: ui_view.clone(),
             water_volume: o.water && o.water_quality.tiers().volume,
             observer: o.observer.is_some(),
+            exercise: o.exercise,
         };
         let hud = o.game_ui.clone().map(|source| (source, true));
         app = app.with_client(Box::new(move || {
@@ -1645,6 +1648,7 @@ fn run(o: Options) -> Result<ExitCode> {
             let _ = input_tx.send(play::Input {
                 events,
                 held: window.held(),
+                cursor: window.cursor(),
             });
         }
         let (mut toggle_hdr, mut toggle_vsync, mut quit_asked) = (false, false, false);
