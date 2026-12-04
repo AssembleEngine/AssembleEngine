@@ -314,7 +314,9 @@ fn generated_water_map_crossing() {
     assert_eq!(generated_crossing(4).0, hash, "thread count changed the result");
 }
 
-/// The viewer's terrain is the service's terrain.
+/// The viewer's terrain is the service's terrain, and so is the start
+/// terrain `nav:ground` answers from (`ae_services`' `NavPlugin` shares the
+/// service's rather than generating it).
 #[test]
 fn terrain_alone_equals_the_plans_terrain() {
     let (nav, _) = ae_nav::scenario::water_crossing_plan(200, 384, 1);
@@ -324,4 +326,9 @@ fn terrain_alone_equals_the_plans_terrain() {
     assert_eq!(alone.water_level, nav.terrain.water_level);
     let (land, _) = ae_nav::scenario::land_crossing_plan(200, 384, 1);
     assert_eq!(ae_nav::scenario::land_crossing_terrain(384).height, land.terrain.height);
+    let coast = ae_nav::scenario::coast_plan(200, 384, 1);
+    assert_eq!(
+        ae_nav::scenario::coast_terrain(384).digest(),
+        coast.nav.terrain.digest()
+    );
 }

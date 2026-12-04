@@ -91,8 +91,10 @@ pub struct NavPlugin {
     pub terrain: Option<Arc<ae_nav::terrain::Terrain>>,
     /// The map's start points (world units), emitted by `map_starts`.
     pub starts: Vec<[f32; 2]>,
-    /// The map's terrain as it starts, made on the first `nav:ground`
-    /// query (shared by the clones).
+    /// The map's terrain as it starts (shared by the clones): the nav
+    /// service's own when a world is built (`instantiate`), else made on the
+    /// first `nav:ground` query. Made there, a generated map took about
+    /// 0.9 s of a tick (2,560 cells a side).
     pub start: Arc<std::sync::OnceLock<Arc<ae_nav::terrain::Terrain>>>,
 }
 
@@ -360,6 +362,12 @@ impl HostPlugin for NavPlugin {
 
     fn instantiate(&self, init: &HostInit, schema: &Schema, names: &[&str]) -> Result<Vec<Box<dyn HostSystem>>> {
         let (service, plan) = self.plan(Self::units(init.param), init.workers, self.profiles(schema)?);
+        // The service's terrain before any edit is the map's start: share it
+        // rather than generate it again on the first `nav:ground` query.
+        // Edits replace the service's terrain, never change this one.
+        if !matches!(self.map, Map::Loaded) {
+            self.start.get_or_init(|| Arc::clone(&service.terrain));
+        }
         // The spawner and the stepper are separate systems over one plan.
         let mut service = Some(service);
         let mut plan = Some(plan);
