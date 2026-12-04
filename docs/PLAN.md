@@ -7143,8 +7143,27 @@ the deviations); it replaces the hybrid design (`docs/hybrid-animation.md`, supe
     Kills and shots stay within 2% of before through tick 10,000; no wave reaches a factory until
     later. The test runs up to 30,000 ticks (20,000 before). Every other change leaves the
     digests as they were.
+- Effects rewired (2026-12-04; [GAME_RENDERING.md](GAME_RENDERING.md) § Effects). The sim's
+  effects reach the client module as render-world rows Skirmish's stream system `view_fx` writes
+  (the last 3 ticks' effects in the observer's line of sight), from what `host(fx)` keeps and
+  `host(fx_view)` answers (`fx:recent`); the module starts each once, by its tick. Made-up rows
+  take their indices from the runtime's `stream:spare` (`Run::spare_index`): the render world holds
+  one row an index. Skirmish's death script and a destroyed building emit an `explosion` (the
+  module's fireball, light and scar; over water, by `nav:water`, a splash and a blast in the waves).
+  The X key and `--exercise` reach the module as `FrameData::shells` (over water by the host's
+  heights: a water hit). The module lays master's wakes, blasts, bow spray and bubbles
+  (`wave_sources.rs`, `fx.rs`). This moves the golden bot match on purpose (the new events and
+  `EffectRow` in the schema): the same winner at the same tick, 21,918, digest
+  `00d430a8d54d4a51366cfbf7aad4fc5e`, the same at 4, 1 and 2 workers; 569 explosions, one per
+  killed fox (568) and the loser's factory. Not measured yet: what `view_fx` adds to the stream
+  in the fight, and what the bursts add to the frame.
 
 ## TODO (open, not a priority now)
+
+- **Measure the effects in the fight.** `view_fx` asks `fx:recent` in pages of 64 effects and
+  `cover` in batches, per observer and stream; the module starts a burst per effect (a flash is 2
+  particles, an impact 18, an explosion about 90 and a light). Measure the stream and the frame in
+  `--battle` against `1623e30`, with the user's consent.
 
 - **Re-record the baselines** (2026-12-04): the fox scenes are measured against `53ba988` (§
   Animation redesign), but `bench/results/baseline/` still holds the fox scenes from before the

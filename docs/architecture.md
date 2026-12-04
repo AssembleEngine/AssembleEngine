@@ -138,8 +138,8 @@ A real schedule, from `games/skirmish`:
 ```
 schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(nav),
           host(spatial), scan, sort_seen, orders, face, acquire, scripts, animate, bones, fire,
-          armor, apply, react, craters, census, judge, host(fx), host(sensors), view_rows,
-          view_bones)
+          armor, apply, react, craters, census, judge, host(fx), host(sensors), host(fx_view),
+          view_rows, view_bones, view_fx)
 ```
 
 `ae-headless` prints the 15 layers it packs into:
@@ -159,7 +159,8 @@ and `acquire` writes `Weapons` and `Callins` as `face` does, so both come later.
 stream the one before emits (`DamageRequest`, `Damage`), so they take a layer each, and their
 output is still ordered by the merge key. `host(nav)`, `host(spatial)` and `host(fx)` sit in the
 list like any other system; only their body is Rust instead of WASM. The stream systems
-(`host(sensors)`, `view_rows`, `view_bones`) run outside the tick, so they are in no layer.
+(`host(sensors)`, `host(fx_view)`, `view_rows`, `view_bones`, `view_fx`) run outside the tick, so
+they are in no layer.
 
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
 thread-count input to a system; merged command order by key; events in key order; native jobs
@@ -682,7 +683,7 @@ Two rules keep this from tangling:
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
 | a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_store/src/backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
-| effects at joints (`Effect`, the `fx` sink; nothing draws them yet: `docs/GAME_RENDERING.md` § Missing data) | `sdk/ae-sdk/src/fx.rs`, `crates/ae_services/src/fx.rs`, `bins/ae-client/src/sim.rs` |
+| effects (`Effect`; the `fx` sink keeps the last ticks', `fx_view` answers the stream; `view_fx` puts what the player sees in the render world; the module starts each once) | `sdk/ae-sdk/src/fx.rs`, `crates/ae_services/src/fx.rs`, `games/skirmish/src/view.rs` (`view_fx`), `client/skirmish/src/{fx,wave_sources}.rs` |
 | animation: clip layers, custom bones, waits, the GPU pose | `sdk/ae-sdk/src/anim/`, `sdk/ae-sdk/src/{aim,script}.rs`, `games/skirmish/src/lib.rs` (`animate`, `bones`), `client/skirmish/src/{pose,feed}.rs`, `client/skirmish/shaders/units_pose.comp` (docs/animation.md) |
 | the model API (sim and client) | `crates/ae_model/src/api.rs`, `crates/ae_services/src/model.rs`, `crates/ae_render/src/module.rs` (`ae_model` imports) |
 

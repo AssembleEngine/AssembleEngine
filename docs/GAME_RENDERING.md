@@ -300,7 +300,7 @@ Rules found while porting:
   tileset are engine inputs; the seabed layers and the caustic web are generated CPU textures
   (decide when porting water).
 - Lights: the list and clusters are per-frame (`Transient`); the host's list is gone (effect
-  lights are on the missing-data list). Lasting lights (the settings' points, the
+  lights are the bursts', from the module's effects: § Effects). Lasting lights (the settings' points, the
   `lights.scatter=N` scatter, `Lights::add`, `set`, `remove`) live in a `State` store, a slot each
   (`9c65006`): `lights store` copies in the slots that changed, `lights list` copies the store and
   the frame's burst lights into the list, and the bounds step tests each light against the view's
@@ -353,7 +353,8 @@ Waves (done, `c754bfa`): `waves.rs` (patch, emit/splat/churn/blur, the mesh LOD,
 bake), the surfaces' `water_mesh*` variants, the underwater and volume `_waves` variants, units,
 casters and mirror riding the waves; the detail textures are engine inputs
 (`engine.water.static`, `.ripples`, `.foam`). `--map water --units 40 --water-quality full`
-matches master outside the HUD. The wave sources (wakes, impacts) are on the missing-data list.
+matches master outside the HUD. The wave sources (wakes, impacts) are the module's since
+§ Effects.
 
 Particles (done, `ad0b847`): `particles.rs` (pool, spawn, sim, radix sort, the water split's
 partition and underwater draw, every blend: sorted, moments, reference, volume, slices, froxels,
@@ -379,7 +380,8 @@ also takes `reference` and `volume`).
 - The water split: `--map coast --water-quality full --explode 1 --camera
   7880,10240,40,0,0.7 --capture-frames 40` (a land explosion at the waterline, water in frame)
   within 1 level. A few metres east (`7905`) master's CPU heights put the target under water and
-  it throws a water hit instead (the missing-data list).
+  it throws a water hit instead (`--explode` still sets off land explosions everywhere; the X key
+  and `--exercise` tell water by the host's heights, § Effects).
 - A redeclare (resize, display, settings) keeps the module's CPU state (`b089b8b`): the
   particles' queue, clocks, ring head and lights, the decals, the light scatter, the settings'
   explosions gone off. Not yet tested on a resize (with the window).
@@ -565,20 +567,52 @@ Exceptions to the boundary, for the user to decide:
 
 | What | Master's source | What the module does meanwhile |
 | --- | --- | --- |
-| Explosions (unit deaths, shells), weapon fire | client `sim.rs` effects → `ParticleFeed` | bursts from `particles.explode=N` only |
-| The X key's explosion under the cursor | client input → `ParticleFeed` | none (the key prints so) |
-| Water hits (a shell over water: a column, spray, impact rings) | `Effects::hit_water`, by CPU heights | `particles.explode` sets off land explosions everywhere (no CPU heights to tell water) |
-| Wakes and impacts (the wave sources) | client `WaterFeed` | the waves are the swell alone |
-| Scorch marks (unit deaths, shells) | client `Effects` → `DecalFeed` | scars under `particles.explode`'s explosions only |
 | Terrain, units and lights counts readbacks (the window title's leaves and drawn, the bench's `leaves`, `drawn`, `units_visible`, `units_cascade*`, `water_triangles`, `lights`, `anim_*` uploads) | `HostRead` passes, `TerrainApp` stats | not shown or reported |
-| `--exercise`'s explosions every second | client → `ParticleFeed` | none (the resizes still run) |
 | GPU readbacks the scene tests checked: the units' rows culled, each cascade's model units, the skinning palettes (master's `units_pose_models` compared them with the sim's poses: not ported), the light list's count | `TerrainApp::last_unit_counts`, `last_unit_cascade_counts`, `last_unit_poses`, `light_stats` | the tests keep their pixel checks only |
 | An unculled lights reference (every light at every pixel) | `TerrainApp::with_unculled_lights` | none: `model_lights_light_the_ground` checks determinism only |
-| The sim's `fx` effects (the refactor's flashes, death smoke: named effects at a position) | client `sim.rs` `fx_bursts` → `ParticleFeed` | drained; nothing drawn |
-| Floating units' wakes and bow spray, submerged units' bubbles | client `sim.rs` `emit_water_motion` | none |
 
 Selection state needs no entry: the HUD's selection is the client module's own state, which its
-scene half draws (§ One client module).
+scene half draws (§ One client module). The effects' entries (explosions, weapon fire, the X key,
+water hits, wakes and impacts, scorch marks, `--exercise`'s explosions, the sim's `fx` effects, bow
+spray and bubbles) are served since § Effects.
+
+### Effects
+
+The sim's effects reach the module the way its units do:
+through a stream system, which alone decides what the player sees.
+
+- **The sim.** Systems and scripts emit `Effect` events (a muzzle flash, an impact's fire and sparks,
+  death smoke; Skirmish's death script and a destroyed building now emit an `explosion`, scaled by
+  the radius). `host(fx)`, last of the tick, drains them as before (its cursor is in the digest)
+  and keeps the last 30 ticks' (`FX_KEEP_TICKS`); the stream host system `host(fx_view)` answers
+  `fx:recent` from them. The engine applies no visibility rule.
+- **The stream.** Skirmish's `view_fx` asks for the effects of the last 3 ticks (`FX_TICKS`), keeps
+  those whose point the observer has in line of sight (`cover`, batched; all for the spectator),
+  flags an explosion over water (`nav:water`, the map's water depth at its cell), and writes them as
+  `EffectRow` rows (`ae_sdk::fx::show`). Made-up rows need ids no sim row of the frame has: the
+  render world holds one row an index, so the runtime answers `stream:spare` (`Run::spare_index`,
+  one past the highest live sim index) and the rows take indices from there.
+- **The module** (`client/skirmish/src/fx.rs`). R carries each effect for 3 ticks, so a frame that
+  missed streams still finds it; the module starts each once, by its tick (a new observer or an
+  earlier tick starts what R holds). A catalogue name is a burst; `explosion` is the composite: the
+  fireball (with its light), and on land a scar, on water a splash and a blast in the waves, under
+  it bubbles at the diver's depth. Unknown names are warned about once.
+- **The client's explosions.** The X key (under the cursor) and `--exercise` (three around the
+  target every second) queue up to three shells a frame in `FrameData::shells` (x, z, scale, a seed
+  whose top bit says the host's heights put the point under water). A shell over water is a water
+  hit (a column of spray, a splash, a blast in the waves, no fireball or scar). They go off
+  wherever the observer looks (master's needed sight; they reveal nothing).
+- **The water's motion** (master's, from the rows): every 5 ticks a moving floating hull (its
+  class's `units.class.N` fourth word, bit 0) throws bow spray and a diving one bubbles, and on each
+  tick floating hulls near the wave patch lay their wakes (`wave_sources.rs`, master's `wake` and
+  `blast`). The module keeps the live wave sources (at most 65,536) and uploads them each frame.
+  Skirmish has no floating or diving unit, so in Skirmish only the explosions' blasts reach the
+  waves.
+- Tests: `ae_services --test skirmish_stream` (each tick, per observer, R's effect rows are exactly
+  the last 3 ticks' effects in the allyteam's sight, under ids above every live entity's; 79 death
+  explosions in its 2,000-tick fight), `ae_services --test skirmish` (569 explosions in the golden
+  match: 568 killed foxes and the loser's factory; the golden re-pinned, same winner and tick), the
+  module's host tests (`fx::`, `wave_sources::`), and the client step's X key over land and water.
 
 ## One client module (HUD and scene)
 

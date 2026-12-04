@@ -76,9 +76,9 @@ instead of a fireball. Use
 `--water-reflection half|full` for the reflection's resolution. `reflect` adds planar reflection to
 M7's analytic surface and `refract` adds the shaded seabed and submerged hulls. A device that
 lacks a required rich image format or usage falls back to `m7`. O toggles water in the client,
-and `--no-water` starts without it. Skirmish's render module draws every tier; the wakes, impact
-rings and shell splashes wait on data the module does not get yet (the missing-data list in
-[docs/GAME_RENDERING.md](docs/GAME_RENDERING.md)). On the coast, Crossing's submarines (now in
+and `--no-water` starts without it. Skirmish's client module draws every tier, with the floating
+hulls' wakes, bow spray and bubbles from the rows it reads and the impact rings and shell splashes
+of explosions on the water. On the coast, Crossing's submarines (now in
 `archive/`) dived and surfaced as they sailed. With an observer, Y cycles it.
 A map package's optional `water` object sets
 absorption, the shallow and deep colours, wind, swell, foam, caustics and the submerged-unit aids,
@@ -90,7 +90,9 @@ package sets its own. `--capture-seconds S` keeps the sim running for S seconds 
 live wakes and rings. The hills cast the
 sun's shadows over the ground, the units and the water (a heightfield, exact at any distance; H
 toggles, `--no-shadows`), and the units cast theirs through a cascaded shadow map (to become a virtual
-shadow map later). Units that die where the player sees explode: GPU particles (flash, fire, sparks,
+shadow map later). Units that die where the player sees explode (the game's death script emits
+the effect; the game's stream system puts the effects the player sees into the client module's render
+world, which starts each once), as do muzzle flashes, impacts and death smoke: GPU particles (flash, fire, sparks,
 smoke) sorted back to front and faded softly into the ground (X sets one off under the mouse cursor, `--no-particles`; drawn at half resolution and composited with a depth-aware upsample, `--particles-full`; comparison blends with `--particle-blend moments|slices|froxels|packets`); smoke and
 dust cast coloured shadows on the ground, the units and the water (with the units' shadows). Each
 explosion leaves a scar (Recoil's, in `assets/decals/scars`), a decal the terrain's shader paints
