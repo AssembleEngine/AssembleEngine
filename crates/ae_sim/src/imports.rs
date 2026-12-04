@@ -186,7 +186,23 @@ pub struct StreamCtx {
     pub frame: FramePtr,
     /// The tick's stream answers (`ae_query`).
     pub answers: Arc<StreamQueries>,
+    /// The process's channels (`ae_store::channel`), for `ae_channel_begin`.
+    pub channels: ae_store::channel::Channels,
+    /// The channel turn the system holds, between `ae_channel_begin` and
+    /// `ae_channel_commit` (the worker releases one left open).
+    pub turn: Option<ChannelTurn>,
 }
+
+/// A stream system's turn on a channel: the bytes `ae_channel_read` hands
+/// over (the outbox's length as a `u32`, the outbox, the shared buffer).
+#[derive(Debug)]
+pub struct ChannelTurn {
+    pub channel: Arc<ae_store::channel::Channel>,
+    pub staged: Vec<u8>,
+}
+
+/// The most bytes one channel send may carry.
+pub const MAX_SEND_BYTES: usize = ae_abi::channel::MAX_SEND_BYTES;
 
 impl GuestIo for WorkerCtx {
     fn memory(&self) -> &SharedMemory {
@@ -611,7 +627,108 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
             Ok(())
         },
     )?;
+    link_channels(linker)?;
     ae_wasm::guest::link_io(linker)?;
+    Ok(())
+}
+
+/// The channel imports (`ae_abi::channel`): `ae_channel_send` from systems
+/// in the tick; `ae_channel_begin`, `ae_channel_read`, `ae_channel_commit`
+/// and `ae_channel_release` from stream systems.
+fn link_channels(linker: &mut Linker<WorkerCtx>) -> Result<()> {
+    use ae_store::channel::Side;
+    linker.func_wrap(
+        "env",
+        "ae_channel_send",
+        |mut caller: Caller<'_, WorkerCtx>, channel: u64, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let mut run = || -> Result<()> {
+                ensure!(
+                    caller.data().stream.is_none(),
+                    "a stream system sent on a channel; a stream system only reads"
+                );
+                ensure!(len as usize <= MAX_SEND_BYTES, "a channel send of {len} bytes");
+                let data = caller.data().memory.read(ptr, len as usize)?;
+                caller.data_mut().commands.push_send(channel, data)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "ae_channel_begin",
+        |mut caller: Caller<'_, WorkerCtx>, channel: u64| -> wasmtime::Result<u32> {
+            let mut run = || -> Result<u32> {
+                let stream = caller
+                    .data_mut()
+                    .stream
+                    .as_mut()
+                    .context("only a stream system takes a channel turn")?;
+                ensure!(stream.turn.is_none(), "a channel turn is already open");
+                let Some(c) = stream.channels.get(channel) else {
+                    return Ok(ae_abi::channel::MISSING);
+                };
+                let turn = c.begin(Side::Sim);
+                let mut staged = Vec::with_capacity(4 + turn.sent.len() + turn.shared.len());
+                staged.extend_from_slice(&(turn.sent.len() as u32).to_le_bytes());
+                staged.extend_from_slice(&turn.sent);
+                staged.extend_from_slice(&turn.shared);
+                let n = staged.len() as u32;
+                stream.turn = Some(ChannelTurn { channel: c, staged });
+                Ok(n)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "ae_channel_read",
+        |caller: Caller<'_, WorkerCtx>, out: u32| -> wasmtime::Result<()> {
+            let run = || -> Result<()> {
+                let ctx = caller.data();
+                let turn = ctx
+                    .stream
+                    .as_ref()
+                    .and_then(|s| s.turn.as_ref())
+                    .context("no channel turn to read")?;
+                let dst = ctx
+                    .memory
+                    .range(out, turn.staged.len())
+                    .context("channel read output")?;
+                // The output buffer is the calling system's own memory.
+                unsafe { std::ptr::copy_nonoverlapping(turn.staged.as_ptr(), dst, turn.staged.len()) };
+                Ok(())
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "ae_channel_commit",
+        |mut caller: Caller<'_, WorkerCtx>, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let mut run = || -> Result<()> {
+                let shared = caller.data().memory.read(ptr, len as usize)?;
+                let turn = caller
+                    .data_mut()
+                    .stream
+                    .as_mut()
+                    .and_then(|s| s.turn.take())
+                    .context("no channel turn to commit")?;
+                ensure!(turn.channel.commit(Side::Sim, shared), "the channel turn was lost");
+                Ok(())
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "ae_channel_release",
+        |mut caller: Caller<'_, WorkerCtx>| -> wasmtime::Result<()> {
+            if let Some(turn) = caller.data_mut().stream.as_mut().and_then(|s| s.turn.take()) {
+                turn.channel.release(Side::Sim);
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 

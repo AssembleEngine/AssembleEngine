@@ -11,7 +11,6 @@
 //! The column arena is process-wide, so this file holds one test.
 
 use ae_services::catalog::CatalogPlugin;
-use ae_services::fx::FxPlugin;
 use ae_services::model::ModelPlugin;
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
@@ -46,7 +45,6 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
             Arc::new(spatial),
             Arc::new(CatalogPlugin::new(catalog.clone())),
             Arc::new(models.clone()),
-            Arc::new(FxPlugin::new(None)),
         ]
     };
     let cfg = RuntimeConfig {

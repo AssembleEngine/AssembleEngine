@@ -100,11 +100,18 @@ impl Def {
     }
 }
 
-/// Every concrete def, resolved, by id.
+/// Every concrete def, resolved, by id, and the content's data files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalog {
     pub defs: BTreeMap<u64, Def>,
+    /// The files under [`DATA_DIR`] by path, as bytes: the game's own data
+    /// (weapons, effects), which game code parses (`content:read`). The
+    /// catalogue does not read them.
+    pub data: BTreeMap<String, std::sync::Arc<[u8]>>,
 }
+
+/// Where the content keeps the game's own data files.
+pub const DATA_DIR: &str = "data";
 
 impl Catalog {
     pub fn get(&self, name: &str) -> Option<&Def> {
@@ -122,7 +129,12 @@ impl Catalog {
             ));
         }
         ensure!(!files.is_empty(), "no catalogue files under {dir}/");
-        Self::resolve(&files, schema)
+        let mut catalog = Self::resolve(&files, schema)?;
+        for path in vfs.list(DATA_DIR, "json")? {
+            let bytes = vfs.read(&path)?;
+            catalog.data.insert(path, bytes.into());
+        }
+        Ok(catalog)
     }
 
     /// Merge files, follow `extends`, check against `schema`, build bytes.

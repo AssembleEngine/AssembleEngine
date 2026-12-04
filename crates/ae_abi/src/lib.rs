@@ -475,10 +475,6 @@ pub mod engine {
     /// fire-from bones, aim requests and answers (M14;
     /// `ae_sdk::aim::Weapons`).
     pub const WEAPONS: u64 = super::name_id("Weapons");
-    /// Event `Effect { entity, tick: u64, pos, dir: [f32; 3], effect: u64,
-    /// count: u32, scale: f32, seed: u32, bone: u16, flags: u16 }`: a
-    /// particle effect at a bone, in the world (M14; `ae_sdk::fx::Effect`).
-    pub const EFFECT: u64 = super::name_id("Effect");
     /// `Dying { killed_at: u64, cause: u32, flags: u32 }`: a unit killed,
     /// excluded by `without(Dying)` from spatial and nav (M14;
     /// `ae_sdk::life::Dying`).
@@ -529,6 +525,32 @@ pub mod lookup {
     pub const MISSING: u32 = u32::MAX;
 }
 
+/// Channels (`ae_store::channel`): content-blind connections from the sim
+/// to render, by name id. The engine never reads what they carry.
+///
+/// | Import | From | What it does |
+/// |---|---|---|
+/// | `ae_channel_send(channel: u64, ptr, len)` | a system in the tick | append a record to the channel's outbox (dropped when the process has no such channel); outboxes merge in key order |
+/// | `ae_channel_begin(channel: u64) -> u32` | a stream system | take the sim's turn (waits for the render side's): the bytes [`ae_channel_read`](READ) hands over, or [`MISSING`] |
+/// | `ae_channel_read(out)` | a stream system | the turn's bytes: the outbox's length (`u32`), the outbox (records framed as a `u32` length and the bytes), then the shared buffer |
+/// | `ae_channel_commit(ptr, len)` | a stream system | the new shared buffer; drops the outbox records the turn took and ends it |
+/// | `ae_channel_release()` | a stream system | ends the turn with the buffer and the outbox unchanged |
+///
+/// A turn not committed when the system returns (or traps) ends with the
+/// buffer unchanged. The client module's side is `ae_render_abi`'s
+/// `ae_channel` imports.
+pub mod channel {
+    pub const SEND: &str = "ae_channel_send";
+    pub const BEGIN: &str = "ae_channel_begin";
+    pub const READ: &str = "ae_channel_read";
+    pub const COMMIT: &str = "ae_channel_commit";
+    pub const RELEASE: &str = "ae_channel_release";
+    /// What `ae_channel_begin` returns for a channel the process lacks.
+    pub const MISSING: u32 = u32::MAX;
+    /// The most bytes one send carries.
+    pub const MAX_SEND_BYTES: usize = 64 << 10;
+}
+
 /// Queries (`ae_query(op, input, input_len, out, out_len) -> u32`): pure
 /// functions host plugins answer for module systems (`HostPlugin::query`),
 /// by op id (`name_id` of the op's name). The return is the bytes written
@@ -574,22 +596,19 @@ pub mod query {
     /// (`i32`), 0 on dry ground or a map without water. A cell off the
     /// map is clamped to it.
     pub const NAV_WATER: &str = "nav:water";
-    /// The effects of the last ticks (`ae_services::fx`, a stream host
-    /// system: stream systems only). Input: the first tick (`u64`), then
-    /// how many of those effects to skip (`u32`) and a pad (`u32`). Output:
-    /// the effects (`ae_sdk::fx::Effect`, [`EFFECT_BYTES`] each) emitted at
-    /// that tick or later, in the order the ticks emitted them, from the
-    /// skipped ones on, as many whole ones as fit. Fewer than fit: the
-    /// last. The host keeps [`FX_KEEP_TICKS`] ticks.
-    pub const FX_RECENT: &str = "fx:recent";
+    /// A content file's bytes (`ae_services::catalog`: the files under
+    /// `data/` the catalogue loaded with its defs; content, so in the
+    /// content hash). Input: the byte offset (`u64`), then the path (UTF-8,
+    /// such as `data/effects.json`). Output: the file's bytes from the
+    /// offset on, as many as fit; fewer than fit: the end. A file the
+    /// catalogue does not have traps; [`MISSING`] means no catalogue.
+    pub const CONTENT_READ: &str = "content:read";
     /// The first entity index above every live sim entity's, as the tick
     /// left them (the runtime's answer; stream systems only). Input: none;
     /// output: the index (`u32`). A stream system's made-up rows (rows of
     /// no sim entity) take their ids' indices from it: the render world
     /// holds one row an index.
     pub const STREAM_SPARE: &str = "stream:spare";
-    pub const EFFECT_BYTES: usize = 64;
-    pub const FX_KEEP_TICKS: u64 = 30;
     /// Sensor coverage as the tick left it (`ae_services::sensors`, a
     /// stream host system: stream systems only). Input: the allyteam
     /// (`u32`), then points (x, y: 2 × `f32` each); output: a byte per

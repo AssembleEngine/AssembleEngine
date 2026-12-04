@@ -17,7 +17,6 @@ use ae_render::units::{RenderLink, UnitClass};
 use ae_sdk::Entity;
 use ae_sdk::nav::MoveOrder;
 use ae_sensors::{Bits, SensorGrid};
-use ae_services::fx::FxPlugin;
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
 use ae_services::spatial::SpatialPlugin;
@@ -63,6 +62,9 @@ pub struct SimOptions {
     /// `--model`: classes drawn with a model (and the animation service's
     /// models, by name).
     pub models: Vec<crate::models::ClassModel>,
+    /// The channels the sim sends on and the client module reads (the
+    /// game's effects); the default has none.
+    pub channels: ae_store::channel::Channels,
 }
 
 /// A player's action from the window, in world coordinates.
@@ -384,15 +386,8 @@ impl Sim {
             max_workers: o.workers,
             ..RuntimeConfig::default()
         };
-        // The effects sink (`fx`), and `fx_view`, from which the game's
-        // stream system puts what the observer sees into the module's
-        // render world.
-        let mut plugins: Vec<Arc<dyn ae_sim::host::HostPlugin>> = vec![
-            Arc::new(nav),
-            Arc::new(spatial),
-            Arc::new(sensors),
-            Arc::new(FxPlugin::default()),
-        ];
+        let mut plugins: Vec<Arc<dyn ae_sim::host::HostPlugin>> =
+            vec![Arc::new(nav), Arc::new(spatial), Arc::new(sensors)];
         if !o.mounts.is_empty() {
             let mut vfs = ae_vfs::Vfs::new();
             for m in &o.mounts {
@@ -404,7 +399,10 @@ impl Sim {
         }
         let models = o.models_by_name()?;
         plugins.push(Arc::new(ae_services::model::ModelPlugin::shared(models)));
-        let rt = Runtime::with_hosts(&wasm, cfg, plugins)?;
+        let mut rt = Runtime::with_hosts(&wasm, cfg, plugins)?;
+        // What the game sends to the client module (its effects), read by
+        // its stream systems.
+        rt.set_channels(o.channels.clone());
         let world = rt.world_for(o.param(), o.workers)?;
         let observer = match o.observer {
             Some(ally) => {

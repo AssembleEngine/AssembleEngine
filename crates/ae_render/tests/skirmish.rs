@@ -42,7 +42,16 @@ mod colorspace {
 #[path = "../../../client/skirmish/src/effects.rs"]
 #[allow(dead_code)]
 mod effects;
-use effects::{EFFECTS, EffectDef, effect};
+use effects::{Catalogue, EffectDef};
+
+/// The game's particle kinds by index (`content/data/effects.json`'s
+/// order), as the tests start them.
+mod effect {
+    pub const FLASH: u32 = 0;
+    pub const FIRE: u32 = 1;
+    pub const SPARKS: u32 = 2;
+    pub const SMOKE: u32 = 3;
+}
 
 /// The tests' frame graph and its readback copy (`tests/support/demo.rs`).
 #[allow(dead_code)]
@@ -53,8 +62,19 @@ mod demo;
 #[path = "../../../client/skirmish/src/lighting.rs"]
 mod lighting;
 
+/// The game's particle kinds (the module's default catalogue).
 fn default_effects() -> Vec<EffectDef> {
-    EFFECTS.to_vec()
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content/data/effects.json");
+    let c = Catalogue::parse(&std::fs::read(path).unwrap()).unwrap();
+    for (name, k) in [
+        ("flash", effect::FLASH),
+        ("fire", effect::FIRE),
+        ("sparks", effect::SPARKS),
+        ("smoke", effect::SMOKE),
+    ] {
+        assert_eq!(c.kind(name), Some(k), "particle kind `{name}`");
+    }
+    c.kinds
 }
 
 /// `count` particles of `effect` at `pos` (the module's `Burst`).
@@ -242,6 +262,12 @@ fn assert_clean(gpu: &GpuDevice) {
 }
 
 /// Skirmish's module, built once per test process.
+/// The game's content files, as the client reads them (its effects).
+fn content() -> ae_store::channel::Content {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content");
+    Arc::new(move |path: &str| std::fs::read(dir.join(path)).ok())
+}
+
 fn module() -> Vec<u8> {
     static WASM: OnceLock<Vec<u8>> = OnceLock::new();
     WASM.get_or_init(|| ae_render::module::build("skirmish").expect("build client/skirmish"))
@@ -598,7 +624,8 @@ impl App {
             Tail::new(Output::Readback, self.spec),
             Box::new(inputs),
             Box::new(NoAssets),
-        );
+        )
+        .with_content(Some(content()), Default::default());
         if let Some(frames) = self.ui.clone() {
             app = app.with_client(Box::new(move || {
                 Ok(Box::new(Publish(frames)) as Box<dyn ae_render::scene::ClientStep>)

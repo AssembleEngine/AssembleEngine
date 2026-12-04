@@ -56,6 +56,12 @@ pub mod fx;
 #[cfg(feature = "life")]
 pub mod life;
 
+#[cfg(feature = "expire")]
+pub mod expire;
+
+pub mod channel;
+pub mod content;
+
 #[cfg(feature = "script")]
 pub mod script;
 
@@ -307,6 +313,11 @@ mod host {
         pub fn ae_lookup(scope: u64, name: u64) -> u32;
         #[allow(dead_code)]
         pub fn ae_query(op: u64, input: u32, input_len: u32, out: u32, out_len: u32) -> u32;
+        pub fn ae_channel_send(channel: u64, data: u32, len: u32);
+        pub fn ae_channel_begin(channel: u64) -> u32;
+        pub fn ae_channel_read(out: u32);
+        pub fn ae_channel_commit(data: u32, len: u32);
+        pub fn ae_channel_release();
     }
 }
 
@@ -363,6 +374,21 @@ mod host {
     }
     #[allow(dead_code)]
     pub unsafe fn ae_query(_: u64, _: u32, _: u32, _: u32, _: u32) -> u32 {
+        native()
+    }
+    pub unsafe fn ae_channel_send(_: u64, _: u32, _: u32) {
+        native()
+    }
+    pub unsafe fn ae_channel_begin(_: u64) -> u32 {
+        native()
+    }
+    pub unsafe fn ae_channel_read(_: u32) {
+        native()
+    }
+    pub unsafe fn ae_channel_commit(_: u32, _: u32) {
+        native()
+    }
+    pub unsafe fn ae_channel_release() {
         native()
     }
 }

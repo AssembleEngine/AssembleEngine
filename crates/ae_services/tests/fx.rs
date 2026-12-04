@@ -1,29 +1,31 @@
-//! Effects at joints (M14 step 6, B) on the `fx_guest` test module: units
-//! turned their own way (a third tilted) emit a `"flash"` at the head and a
-//! `"smoke"` at the spine every tick. No clip plays and no bone is custom,
-//! so the bones are where the model's rest pose puts them (the sim never
-//! samples clips). The `fx` host system drains the stream into `FxFeed`.
+//! Effects at joints (M14 step 6, B) and channels on the `fx_guest` test
+//! module: units turned their own way (a third tilted) send a `"flash"` at
+//! the head and a `"smoke"` at the spine every tick on the `fx` channel
+//! (`ae_sdk::channel`). No clip plays and no bone is custom, so the bones
+//! are where the model's rest pose puts them (the sim never samples
+//! clips). The test reads the channel's outbox each tick.
 //!
-//! Checked at 8 and 1 workers (most first), the world and the feed the
+//! Checked at 8 and 1 workers (most first), the world and the outbox the
 //! same:
-//! * two effects a unit a tick, in key order (entity ascending, flash then
-//!   smoke);
+//! * two records a unit a tick, in key order (entity ascending, flash then
+//!   smoke), over small ranges split across workers;
 //! * each `pos` is the bone's world position plus its offset, the rest
 //!   pose fitted to the unit's radius and turned by its orientation (here
 //!   from the model in f32 matrices, within a rounding tolerance of the
 //!   guest's); `dir` is the unit's forward; the seed is the hash of entity,
 //!   tick, effect and bone;
-//! * the world digests are equal.
+//! * the world digests are equal, and equal to a run with no channel (the
+//!   sends dropped).
 //!
 //! One runtime at a time: the column arena is process-wide.
 
 use ae_model::Model;
 use ae_sdk::aim::Orientation;
-use ae_sdk::fx::{Effect, seed};
+use ae_sdk::fx::seed;
 use ae_sdk::nav::{Body, Position};
-use ae_services::fx::{FxFeed, FxPlugin};
 use ae_services::model::ModelPlugin;
 use ae_sim::runtime::{Runtime, RuntimeConfig};
+use ae_store::channel::Channels;
 use anyhow::{Result, ensure};
 use glam::{Mat4, Quat, Vec3};
 use std::path::Path;
@@ -55,6 +57,19 @@ fn rest_position(m: &Model, bone: usize) -> Vec3 {
 
 fn close(a: [f32; 3], b: [f32; 3], scale: f32) -> bool {
     a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1e-5 * scale.max(1.0))
+}
+
+/// `fx_guest`'s `Mark`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mark {
+    entity: u64,
+    tick: u64,
+    effect: u64,
+    pos: [f32; 3],
+    dir: [f32; 3],
+    seed: u32,
+    bone: u32,
 }
 
 fn decode<T: Copy>(bytes: &[u8]) -> T {
@@ -90,25 +105,30 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
         tick_hz: HZ,
         ..RuntimeConfig::default()
     };
-    let feed = Arc::new(FxFeed::default());
-    let mut rt = Runtime::with_hosts(
-        &wasm,
-        cfg,
-        vec![Arc::new(models), Arc::new(FxPlugin::new(Some(feed.clone())))],
-    )?;
+    let channels = Channels::new();
+    let channel = channels.get(ae_sdk::abi::name_id("fx")).unwrap();
+    let mut rt = Runtime::with_hosts(&wasm, cfg, vec![Arc::new(models)])?;
     let param = UNITS | (30u64 << 16) | (30u64 << 24);
+    let unheard = {
+        let mut world = rt.world_for(param, max)?;
+        for _ in 0..TICKS {
+            rt.tick(&mut world, max)?;
+        }
+        rt.digest(&world)?.total
+    };
+    rt.set_channels(channels);
 
     let mut order = vec![max];
     order.extend([1, 2, 4, 8].into_iter().filter(|&w| w < max));
-    let mut base: Option<(usize, u128, Vec<Effect>)> = None;
+    let mut base: Option<(usize, u128, Vec<Mark>)> = None;
     for &w in &order {
         let mut world = rt.world_for(param, w)?;
-        let mut got: Vec<Effect> = Vec::new();
+        let mut got: Vec<Mark> = Vec::new();
         for t in 1..=TICKS {
             rt.tick(&mut world, w)?;
             let tick = world.tick;
             ensure!(tick == t, "tick {tick}, expected {t}");
-            let effects = feed.take();
+            let effects: Vec<Mark> = channel.take_sent().iter().map(|r| decode(r)).collect();
             ensure!(
                 effects.len() == 2 * UNITS as usize,
                 "tick {t}: {} effects",
@@ -127,20 +147,19 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
                     _ => (spine, UP),
                 };
                 ensure!(
-                    e.entity.0 == *entity,
+                    e.entity == *entity,
                     "tick {t}: effect {k} for {} expected {entity}",
-                    e.entity.0
+                    e.entity
                 );
                 // `run.tick()` is the tick being computed (0 for the first); the
                 // world's and the stream's is one more.
                 ensure!(
-                    e.tick == t - 1 && e.bone == bone,
+                    e.tick == t - 1 && e.bone == bone as u32,
                     "tick {t}: effect {k} tick {} bone {} expected {} {bone}",
                     e.tick,
                     e.bone,
                     t - 1
                 );
-                ensure!(e.count == if k % 2 == 0 { 2 } else { 1 }, "tick {t}: effect {k} count");
                 let facing = Quat::from_array(orientations[unit].1.rot);
                 let v = facing * (rest_position(&model, bone as usize) * (body.radius / footprint));
                 let d = facing * Vec3::from(offset);
@@ -157,7 +176,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
                     e.dir
                 );
                 ensure!(
-                    e.seed == seed(e.entity, t - 1, e.effect, bone),
+                    e.seed == seed(ae_sdk::Entity(e.entity), t - 1, e.effect, bone),
                     "tick {t}: effect {k} seed {}",
                     e.seed
                 );
@@ -169,6 +188,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
             got.extend(effects);
         }
         let digest = rt.digest(&world)?.total;
+        ensure!(digest == unheard, "{w} workers: sending changed the digest");
         match &base {
             None => base = Some((w, digest, got.clone())),
             Some((w0, d0, g0)) => {
@@ -176,7 +196,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
                     digest == *d0,
                     "{w} workers: digest {digest:016x}, {w0} workers {d0:016x}"
                 );
-                ensure!(got == *g0, "{w} workers: the feed differs from {w0} workers");
+                ensure!(got == *g0, "{w} workers: the outbox differs from {w0} workers");
             }
         }
         eprintln!(

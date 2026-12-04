@@ -22,9 +22,7 @@
           "profile": 1
         },
         "Weapon": {
-          "damage": 60,
-          "range": 220.0,
-          "reload": 30
+          "weapon": "big_fox_gun"
         }
       }
     },
@@ -81,9 +79,7 @@
           "profile": 0
         },
         "Weapon": {
-          "damage": 24,
-          "range": 160.0,
-          "reload": 12
+          "weapon": "fox_gun"
         }
       }
     },
@@ -108,15 +104,16 @@
           "profile": 4
         },
         "Weapon": {
-          "damage": 34,
-          "range": 180.0,
-          "reload": 18
+          "weapon": "marsh_fox_gun"
         }
       }
     },
     "structure": {
       "abstract": true,
       "components": {
+        "Death": {
+          "weapon": "structure_death"
+        },
         "Health": {
           "hp": 1000,
           "max": 1000
@@ -135,6 +132,9 @@
           "radius": 4.0
         },
         "Callins": {},
+        "Death": {
+          "weapon": "unit_death"
+        },
         "Layers": {
           "model": "fox"
         },

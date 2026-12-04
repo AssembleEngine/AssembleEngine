@@ -5,6 +5,7 @@
 //! [`backend`], except the page pool ([`pages`]) a world's columns come from.
 
 pub mod backend;
+pub mod channel;
 pub mod render;
 
 /// Where a world's component columns live: pages from a [`pages::PagePool`]

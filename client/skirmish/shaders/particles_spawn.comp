@@ -77,6 +77,26 @@ void main() {
     float a2 = rand01(rng) * 6.2831853;
     vec3 off = vec3(sqrt(1.0 - z2 * z2) * cos(a2), z2, sqrt(1.0 - z2 * z2) * sin(a2)) * pow(rand01(rng), 1.0 / 3.0) * motion.w * scale;
     float life = mix(shape.z, shape.w, rand01(rng));
+    // An effect started late: the particle `age` seconds on, in closed form
+    // of the simulation's step (gravity down, then drag): with drag k,
+    // v(t) = (v0 + g/k up) e^-kt - g/k up.
+    float age = min(s.age.x, life);
+    vec3 vel = dir * speed;
+    vec3 moved = vec3(0.0);
+    if (age > 0.0) {
+        vec4 physics = u.effects[e + 4u];
+        float g = physics.x, k = physics.y;
+        vec3 down = vec3(0.0, g, 0.0);
+        if (k > 1e-4) {
+            float decay = exp(-k * age);
+            vec3 lead = vel + down / k;
+            moved = lead * (1.0 - decay) / k - down / k * age;
+            vel = lead * decay - down / k;
+        } else {
+            moved = vel * age - 0.5 * down * age * age;
+            vel -= down * age;
+        }
+    }
     uint slot = (u.pool.w + t) % u.pool.x;
 #ifdef WATER_SPLIT
     vec3 position = origin + off;
@@ -85,10 +105,10 @@ void main() {
     if (surfaceSpawn && u.effects[e + 4u].z > 0.5) {
         position.y = max(position.y, waterSurfaceAt(position.xz) + s.posScale.y);
     }
-    particles[slot].posAge = vec4(position, 0.0);
+    particles[slot].posAge = vec4(position + moved, age);
 #else
-    particles[slot].posAge = vec4(origin + off, 0.0);
+    particles[slot].posAge = vec4(origin + off + moved, age);
 #endif
-    particles[slot].velLife = vec4(dir * speed, life);
+    particles[slot].velLife = vec4(vel, life);
     particles[slot].info = uvec4(s.info.x & 0xffffu, rng, floatBitsToUint(scale), 0u);
 }

@@ -12,6 +12,7 @@ ae_sensors.workspace = true
 ae_ui.workspace = true
 ae-ui-sdk.workspace = true
 ae_vfs.workspace = true
+ae_store.workspace = true
 ae_catalog.workspace = true
 ae_bot.workspace = true
 ae_map.workspace = true

@@ -783,7 +783,9 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     // has it (a live scene's sim ticks on).
     let mut link = None;
     let mut live = None;
+    let channels = ae_store::channel::Channels::new();
     if let Some(mut s) = sim_options(&o) {
+        s.channels = channels.clone();
         let l = s.render_link()?;
         inputs = inputs.with_units(units_setup(&s, l.clone())?);
         if scene.live {
@@ -808,7 +810,8 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         Tail::new(Output::Readback, spec),
         Box::new(inputs),
         Box::new(NoAssets),
-    );
+    )
+    .with_content(crate::content_reader(&o)?, channels);
     let extent = ash::vk::Extent2D {
         width: b.size.0,
         height: b.size.1,

@@ -79,6 +79,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) PARTICLES_ACCESS buf
 struct Spawn {
     vec4 posScale;
     uvec4 info; // effect (bit 16: on the ground), count, first index in this frame's spawns, seed
+    vec4 age;   // x: seconds old at spawn (an effect started late)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Spawns { Spawn spawns[]; } ae_Spawns[];
 #define spawns ae_Spawns[AE_BUF(4)].spawns

@@ -9,7 +9,8 @@
 //! * [`spatial::SpatialPlugin`]: `spatial` rebuilds the spatial index from
 //!   every `Body`, for module systems' `ae_sdk::spatial_radius` queries.
 //! * [`catalog::CatalogPlugin`]: `catalog_spawn` spawns catalogue defs
-//!   from `SpawnRequest` events, with their allyteam and position.
+//!   from `SpawnRequest` events, with their allyteam and position, and
+//!   it answers `content:read` with the content's data files.
 //! * [`model::ModelPlugin`]: no systems; publishes the content models'
 //!   clip and bone names for lookups and answers the model queries
 //!   (`ae_abi::query::MODEL_*`) `ae_sdk::anim` builds on.
@@ -18,7 +19,6 @@
 //!   streamed, for stream systems' `ae_sdk::nav::cover` queries.
 
 pub mod catalog;
-pub mod fx;
 pub mod model;
 pub mod nav;
 pub mod sensors;

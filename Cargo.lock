@@ -353,6 +353,7 @@ dependencies = [
  "ae_vfs",
  "anyhow",
  "glam",
+ "serde_json",
 ]
 
 [[package]]

@@ -62,7 +62,12 @@ pub struct Batch {
     pub world: WorldPtr,
     /// A stream run's observer and the tick's stream answers (`None`: a
     /// tick layer).
-    pub stream: Option<(u32, Arc<crate::imports::StreamQueries>, crate::imports::FramePtr)>,
+    pub stream: Option<(
+        u32,
+        Arc<crate::imports::StreamQueries>,
+        crate::imports::FramePtr,
+        ae_store::channel::Channels,
+    )>,
     next: AtomicUsize,
     failed: AtomicBool,
 }
@@ -100,6 +105,8 @@ impl Batch {
 pub struct WorkerOut {
     pub commands: Vec<(CommandKey, Command)>,
     pub events: Vec<Emitted>,
+    /// Channel sends (channel name id, bytes).
+    pub sends: Vec<Emitted>,
     /// Fuel per batch system (zero without metering).
     pub fuel: Vec<u64>,
     pub calls: u64,
@@ -137,12 +144,14 @@ impl Worker {
         ctx.stream = batch
             .stream
             .as_ref()
-            .map(|(observer, answers, frame)| crate::imports::StreamCtx {
+            .map(|(observer, answers, frame, channels)| crate::imports::StreamCtx {
                 observer: *observer,
                 requests: Vec::new(),
                 rows: 0,
                 frame: *frame,
                 answers: answers.clone(),
+                channels: channels.clone(),
+                turn: None,
             });
         if let Err(e) = self.run_jobs(batch, &mut out) {
             batch.failed.store(true, Ordering::Relaxed);
@@ -157,6 +166,7 @@ impl Worker {
         }
         out.commands = ctx.commands.take();
         out.events = ctx.commands.take_events();
+        out.sends = ctx.commands.take_sends();
         out
     }
 
@@ -223,18 +233,29 @@ impl Worker {
                 } else {
                     0
                 };
-                self.funcs[sys.module]
-                    .call(&mut self.instance.store, self.desc)
-                    .map_err(|e| {
-                        let output = &self.instance.store.data().output;
-                        let said = String::from_utf8_lossy(output);
-                        let said = said.trim_end();
-                        if said.is_empty() {
-                            anyhow!("system `{}` trapped: {e:?}", sys.name)
-                        } else {
-                            anyhow!("system `{}` trapped: {said}\n{e:?}", sys.name)
-                        }
-                    })?;
+                let called = self.funcs[sys.module].call(&mut self.instance.store, self.desc);
+                // A channel turn is a call's: one left open (the system
+                // returned without ending it, or trapped) ends unchanged.
+                if let Some(turn) = self
+                    .instance
+                    .store
+                    .data_mut()
+                    .stream
+                    .as_mut()
+                    .and_then(|s| s.turn.take())
+                {
+                    turn.channel.release(ae_store::channel::Side::Sim);
+                }
+                called.map_err(|e| {
+                    let output = &self.instance.store.data().output;
+                    let said = String::from_utf8_lossy(output);
+                    let said = said.trim_end();
+                    if said.is_empty() {
+                        anyhow!("system `{}` trapped: {e:?}", sys.name)
+                    } else {
+                        anyhow!("system `{}` trapped: {said}\n{e:?}", sys.name)
+                    }
+                })?;
                 if self.metered {
                     out.fuel[job.system] += before - self.instance.store.get_fuel()?;
                 }

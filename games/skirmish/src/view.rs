@@ -27,20 +27,22 @@
 //! **Ids.** Every row is under its sim entity id, own or not: the client
 //! names units (orders, selection) by them.
 //!
-//! **Effects** ([`view_fx`]): the sim's `Effect`s of the last [`FX_TICKS`]
-//! ticks whose point the observer has in line of sight, as `EffectRow`s
-//! under made-up ids (`ae_sdk::fx::show`); an explosion over water says
-//! so. The client starts each once, by its tick: a frame that missed the
-//! last streams still starts theirs.
+//! **Effects** ([`view_fx`], [`view_fx_lasting`]): not rows but records
+//! on the `fx` channel's shared buffer, which the client module takes
+//! turns on: the effects of no lifetime sent this tick, and each lasting
+//! effect's entity from the first tick the observer sees it until it
+//! expires, each once (the client acknowledges a record by the tick it
+//! first drew it at). An effect over water says so.
 //!
 //! **Radar wobble.** A blip is moved by up to [`WOBBLE`] metres in x and y,
 //! by a hash of (observer seed, entity, tick bucket), blended over
 //! [`WOBBLE_TICKS`], so blips drift instead of jittering.
 
-use ae_sdk::abi::name_id;
+use crate::{FX_CHANNEL, FX_WATER, Fx, FxRecord, fx_read, fx_write};
 use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
 use ae_sdk::anim::BoneId;
-use ae_sdk::fx::{self, EffectRow, row};
+use ae_sdk::channel;
+use ae_sdk::expire::Expires;
 use ae_sdk::level::{HIDDEN, OWN, RADAR, SIGHT};
 use ae_sdk::nav::{CELL_SIZE, COVER_POINTS, Position, Team, cover, start_water};
 use ae_sdk::{Degraded, Entity, Run, parent, system};
@@ -163,37 +165,114 @@ fn unit_level(run: &Run, ally: u32, unit: Entity) -> u8 {
     if bits[0] & COVER_LOS != 0 { SIGHT } else { HIDDEN }
 }
 
-/// Ticks of effects each stream carries ([`view_fx`]): a client that
-/// misses up to this many streams (a frame of up to 100 ms) still starts
-/// every effect.
-pub const FX_TICKS: u64 = 3;
-
-/// The effects of the last [`FX_TICKS`] ticks whose point the observer has
-/// in line of sight (every one for the spectator), as render rows; an
-/// [`EXPLOSION`](crate::EXPLOSION) over water (the map's water at its cell)
-/// is flagged so.
-#[system(stream)]
-pub fn view_fx(run: &Run) {
-    let ally = run.observer();
-    let effects = fx::recent(run.tick().saturating_sub(FX_TICKS - 1));
-    let explosion = name_id(crate::EXPLOSION);
-    let mut rows = Vec::with_capacity(effects.len());
-    let mut bits = [COVER_LOS; COVER_POINTS];
-    let mut points = Vec::with_capacity(COVER_POINTS);
-    for batch in effects.chunks(COVER_POINTS) {
-        if ally != SPECTATOR {
-            points.clear();
-            points.extend(batch.iter().map(|e| [e.pos[0], e.pos[2]]));
-            cover(ally, &points, &mut bits[..batch.len()]);
-        }
-        for (e, &b) in batch.iter().zip(&bits) {
-            if b & COVER_LOS == 0 {
-                continue;
-            }
-            let cell = |v: f32| libm::floorf(v / CELL_SIZE) as i32;
-            let water = e.effect == explosion && start_water(cell(e.pos[0]), cell(e.pos[2])) > 0;
-            rows.push(EffectRow::of(e, 0.0, if water { row::WATER } else { 0 }));
+/// Whether the observer sees each point (x, nav y): line of sight to its
+/// cell (every one for the spectator).
+fn seen(ally: u32, points: &[[f32; 2]]) -> Vec<bool> {
+    let mut out = vec![true; points.len()];
+    if ally == SPECTATOR {
+        return out;
+    }
+    let mut bits = [0u8; COVER_POINTS];
+    for (batch, out) in points.chunks(COVER_POINTS).zip(out.chunks_mut(COVER_POINTS)) {
+        cover(ally, batch, &mut bits[..batch.len()]);
+        for (o, &b) in out.iter_mut().zip(&bits) {
+            *o = b & COVER_LOS != 0;
         }
     }
-    fx::show(run, &rows);
+    out
+}
+
+/// [`FX_WATER`] when the map's water covers `pos`'s cell as it starts.
+fn water_flag(pos: [f32; 3]) -> u32 {
+    let cell = |v: f32| libm::floorf(v / CELL_SIZE) as i32;
+    if start_water(cell(pos[0]), cell(pos[2])) > 0 {
+        FX_WATER
+    } else {
+        0
+    }
+}
+
+/// The sim's turn on the [`FX_CHANNEL`]: the effects of no lifetime sent
+/// this tick whose point the observer sees join the shared buffer, and
+/// what has expired leaves it (an effect of no lifetime stays one
+/// stream). A new observer empties it: [`view_fx_lasting`] adds what it
+/// sees again, and the client starts those part way.
+#[system(stream)]
+pub fn view_fx(run: &Run) {
+    let Some(mut turn) = channel::begin(FX_CHANNEL) else {
+        return;
+    };
+    let ally = run.observer();
+    let now = run.tick();
+    let (mut header, mut records) = fx_read(&turn.shared);
+    if header.observer != ally.wrapping_add(1) {
+        header.observer = ally.wrapping_add(1);
+        records.clear();
+    }
+    records.retain(|r| r.expires >= now);
+    // Sends of ticks no stream took (a sim that ran ahead) are past.
+    let sent: Vec<FxRecord> = turn.sent_values::<FxRecord>().filter(|r| r.expires >= now).collect();
+    let points: Vec<[f32; 2]> = sent.iter().map(|r| [r.pos[0], r.pos[2]]).collect();
+    for (r, seen) in sent.iter().zip(seen(ally, &points)) {
+        if seen {
+            records.push(FxRecord {
+                flags: r.flags | water_flag(r.pos),
+                ..*r
+            });
+        }
+    }
+    turn.shared = fx_write(&header, &records);
+    turn.commit();
+}
+
+/// Each lasting effect ([`Fx`]) the observer sees and the shared buffer
+/// does not hold yet joins it, with its start: the client starts it part
+/// way when it came into sight late. Runs after [`view_fx`] (which keeps
+/// the buffer's observer).
+#[system(stream, read(Fx, Expires))]
+pub fn view_fx_lasting(run: &Run) {
+    let (effects, expires, ids) = (run.read::<Fx>(), run.read::<Expires>(), run.entities());
+    let rows: Vec<usize> = run.rows().collect();
+    let points: Vec<[f32; 2]> = rows.iter().map(|&i| [effects[i].pos[0], effects[i].pos[2]]).collect();
+    let visible: Vec<usize> = rows
+        .iter()
+        .zip(seen(run.observer(), &points))
+        .filter_map(|(&i, s)| s.then_some(i))
+        .collect();
+    if visible.is_empty() {
+        return;
+    }
+    let Some(mut turn) = channel::begin(FX_CHANNEL) else {
+        return;
+    };
+    let (header, mut records) = fx_read(&turn.shared);
+    let mut held: Vec<u64> = records.iter().map(|r| r.id).filter(|&id| id != 0).collect();
+    held.sort_unstable();
+    let before = records.len();
+    for i in visible {
+        let (e, id) = (&effects[i], ids[i].0);
+        if held.binary_search(&id).is_ok() {
+            continue;
+        }
+        records.push(FxRecord {
+            id,
+            start: e.start,
+            expires: expires[i].at,
+            ack: 0,
+            pos: e.pos,
+            scale: e.scale,
+            dir: e.dir,
+            depth: e.depth,
+            from: e.from.0,
+            to: e.to.0,
+            effect: e.effect,
+            seed: e.seed,
+            flags: water_flag(e.pos),
+            reserved: 0,
+        });
+    }
+    if records.len() != before {
+        turn.shared = fx_write(&header, &records);
+        turn.commit();
+    }
 }

@@ -16,6 +16,9 @@ ae-ui-sdk = { path = "../../sdk/ae-ui-sdk" }
 ae-sdk = { path = "../../sdk/ae-sdk", default-features = false, features = ["nav", "anim", "aim", "water", "fx"] }
 ae_skirmish_components = { path = "../../games/skirmish/components" }
 glam = "0.30"
+# The game's effects (`content/data/effects.json`), parsed at first use.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 # The host tests read the Fox through the model API's encoding.

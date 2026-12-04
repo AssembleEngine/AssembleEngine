@@ -168,6 +168,8 @@ pub struct Runtime {
     pool: Arc<PagePool>,
     /// The pool pages the guest heap holds (`ae-sdk`'s allocator).
     pages: Arc<GuestPages>,
+    /// The process's channels to render (none: sends are dropped).
+    channels: ae_store::channel::Channels,
 }
 
 /// What a [`Runtime::stream`] did.
@@ -524,7 +526,15 @@ impl Runtime {
             layer_labels,
             pool,
             pages,
+            channels: Default::default(),
         })
+    }
+
+    /// The channels the module's systems send on and its stream systems
+    /// take turns on (`ae_abi::channel`). Sends on a channel not here are
+    /// dropped; nothing of the sim depends on them.
+    pub fn set_channels(&mut self, channels: ae_store::channel::Channels) {
+        self.channels = channels;
     }
 
     /// Switch [`RuntimeConfig::overlap_hosts`] (results never change).
@@ -810,6 +820,7 @@ impl Runtime {
             }
             let mut commands = Vec::new();
             let mut events: Vec<Emitted> = Vec::new();
+            let mut sends: Vec<Emitted> = Vec::new();
             // Host systems' queries are read here, on the coordinating
             // thread; their runs then touch only their own rows, which no
             // module system of the layer writes.
@@ -852,6 +863,7 @@ impl Runtime {
                     let WorkerOut {
                         commands: c,
                         events: e,
+                        sends: m,
                         fuel,
                         calls,
                         error,
@@ -863,6 +875,7 @@ impl Runtime {
                     }
                     commands.push(c);
                     events.extend(e);
+                    sends.extend(m);
                     stats.calls += calls;
                     for (k, f) in fuel.into_iter().enumerate() {
                         stats.fuel[index_of[k]] += f;
@@ -890,6 +903,18 @@ impl Runtime {
             let applied = w.applier.apply(&mut w.world, &commands)?;
             add_stats(&mut stats.apply, &applied);
             w.events.append(&events)?;
+            if !sends.is_empty() {
+                sends.sort_unstable_by_key(|(key, channel, _)| (*key, *channel));
+                ensure!(
+                    sends.windows(2).all(|p| p[0].0 != p[1].0),
+                    "duplicate channel send key: a work range ran twice"
+                );
+                for (_, channel, bytes) in &sends {
+                    if let Some(c) = self.channels.get(*channel) {
+                        c.send([bytes.as_slice()]);
+                    }
+                }
+            }
             stats.apply_ns += started.elapsed().as_nanos() as u64;
         }
         w.events.prune();
@@ -1079,7 +1104,7 @@ impl Runtime {
             // SAFETY: the frame outlives the run (we wait for it below);
             // only the stream system's one worker uses it meanwhile.
             let frame_ptr = imports::FramePtr((&raw mut *frame).cast());
-            batch.stream = Some((observer, w.answers.clone(), frame_ptr));
+            batch.stream = Some((observer, w.answers.clone(), frame_ptr, self.channels.clone()));
             let name = s.name.clone();
             let mut requests = Vec::new();
             for out in self.crew.run(Arc::new(batch), 1) {

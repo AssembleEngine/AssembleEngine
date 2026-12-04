@@ -23,7 +23,7 @@
 //! A burst's light (its effect's `light`) is a point light in the frame's
 //! list while it lasts; on the ground it is lifted on the GPU.
 
-use crate::effects::{EFFECTS, EffectDef, effect};
+use crate::effects::EffectDef;
 use crate::frame::{CascadeUniforms, frustum_planes, mat, sun_direction};
 use crate::lights::{Light, LightBuffers};
 use crate::program::{bytes_of, slice_bytes};
@@ -116,7 +116,9 @@ impl Blend {
     }
 }
 
-/// `count` particles of `effect` at `pos` (on the ground: `pos.y` above it).
+/// `count` particles of `effect` (a particle kind) at `pos` (on the
+/// ground: `pos.y` above it), `age` seconds old as they spawn (an effect
+/// started late: they start where they would be by then).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Burst {
     pub pos: [f32; 3],
@@ -125,25 +127,7 @@ pub struct Burst {
     pub count: u32,
     pub scale: f32,
     pub seed: u32,
-}
-
-/// An explosion: a flash, fire, sparks and smoke (master's `explosion`).
-pub fn explosion(pos: [f32; 3], ground: bool, scale: f32, seed: u32) -> [Burst; 4] {
-    let n = |base: f32| (base * scale.clamp(0.5, 4.0)).round() as u32;
-    let burst = |effect, count, seed| Burst {
-        pos,
-        ground,
-        effect,
-        count,
-        scale,
-        seed,
-    };
-    [
-        burst(effect::FLASH, 2, seed),
-        burst(effect::FIRE, n(24.0), seed ^ 0x9e37_79b9),
-        burst(effect::SPARKS, n(40.0), seed ^ 0x7f4a_7c15),
-        burst(effect::SMOKE, n(20.0), seed ^ 0x2545_f491),
-    ]
+    pub age: f32,
 }
 
 /// `count` explosion sites scattered around `target` (x, z, scale, seed),
@@ -185,6 +169,7 @@ fn parse_bursts(text: &str) -> Vec<Burst> {
                 count: u(5)?,
                 scale: f(6)?,
                 seed: u(7)?,
+                age: 0.0,
             })
         })
         .collect()
@@ -343,6 +328,8 @@ struct FrameUbo {
 struct SpawnRecord {
     pos: [f32; 4],
     info: [u32; 4],
+    /// The burst's age (seconds), then padding.
+    age: [f32; 4],
 }
 
 /// The pool's buffers and the frame's uploads.
@@ -472,10 +459,11 @@ impl Particles {
         let capacity = env
             .setting_or("particles.capacity", MAX_CAPACITY)
             .clamp(1, MAX_CAPACITY);
-        // The catalogue, or the settings' own (`particles.effects`, tests).
+        // The game's particle kinds, or the settings' own
+        // (`particles.effects`, tests).
         let catalogue = env
             .setting("particles.effects")
-            .map_or_else(|| EFFECTS.to_vec(), parse_effects);
+            .map_or_else(|| crate::fx::catalogue().kinds.clone(), parse_effects);
         let effects: Vec<EffectDef> = catalogue
             .iter()
             .take(MAX_EFFECTS)
@@ -1392,14 +1380,15 @@ impl Particles {
                 continue;
             }
             if def.light.is_some() {
-                self.burst_lights.push((*b, self.sim_time));
+                self.burst_lights.push((*b, self.sim_time - b.age));
             }
             records.push(SpawnRecord {
                 pos: [b.pos[0], b.pos[1], b.pos[2], b.scale],
                 info: [b.effect | (b.ground as u32) << 16, count, total, b.seed],
+                age: [b.age, 0.0, 0.0, 0.0],
             });
             total += count;
-            self.alive_until = self.alive_until.max(self.sim_time + def.max_life());
+            self.alive_until = self.alive_until.max(self.sim_time + def.max_life() - b.age);
         }
         let head = self.head;
         self.head = (self.head + total) % self.capacity;

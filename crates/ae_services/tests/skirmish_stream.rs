@@ -17,20 +17,23 @@
 //!   indices), streaming both allyteams every tick leaves the digest
 //!   alone, every row of R is a live sim entity, and units on recycled
 //!   indices (a later generation) reach R.
-//! * Effects: each tick, per observer, R holds as `EffectRow`s exactly the
-//!   effects of the last `FX_TICKS` ticks whose point the allyteam has in
-//!   line of sight, under made-up ids above every live entity's index; deaths' explosions among them.
+//! * Effects, on each observer's `fx` channel (a hub each; what the tick
+//!   sent goes to both): after each stream, the shared buffer holds
+//!   exactly the tick's effects of no lifetime whose point the allyteam
+//!   has in line of sight, and every lasting effect's entity (`Fx`, each
+//!   death's explosion) the allyteam sees, each a live `Fx` entity, each
+//!   once; a record the client acknowledged (stamped here as the client
+//!   would) keeps its `ack` on later streams.
 
-use ae_sdk::fx::{Effect, EffectRow};
 use ae_sensors::{Coverage, SensorGrid, Sensors};
 use ae_services::catalog::CatalogPlugin;
-use ae_services::fx::{FxFeed, FxPlugin};
 use ae_services::model::ModelPlugin;
 use ae_services::nav::{Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use ae_store::ComponentId;
+use ae_store::channel::{Channel, Channels, Side};
 use ae_store::pages::PagePool;
 use ae_store::render::{RenderWorld, View};
 use anyhow::{Result, ensure};
@@ -45,7 +48,45 @@ const MAP_CELLS: i32 = 256;
 const TICKS: u64 = 120;
 /// `games/skirmish/src/view.rs`'s.
 const WOBBLE: f32 = 96.0;
-const FX_TICKS: u64 = 3;
+
+/// Skirmish's `FxRecord` (96 bytes) as this test reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rec {
+    id: u64,
+    start: u64,
+    expires: u64,
+    ack: u64,
+    pos: [f32; 3],
+    flags: u32,
+    bytes: [u8; 96],
+}
+
+fn rec(b: &[u8]) -> Rec {
+    let u = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let f = |at: usize| f32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    Rec {
+        id: u(0),
+        start: u(8),
+        expires: u(16),
+        ack: u(24),
+        pos: [f(32), f(36), f(40)],
+        flags: u32::from_le_bytes(b[88..92].try_into().unwrap()),
+        bytes: b.try_into().unwrap(),
+    }
+}
+
+/// The `fx` channel's shared buffer: its header's observer (plus one) and
+/// its records.
+fn shared(bytes: &[u8]) -> (u32, Vec<Rec>) {
+    if bytes.len() < 8 {
+        return (0, Vec::new());
+    }
+    let observer = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    (
+        observer,
+        bytes[8..].as_chunks::<96>().0.iter().map(|r| rec(r)).collect(),
+    )
+}
 
 fn id(name: &str) -> ComponentId {
     ComponentId(ae_abi::name_id(name))
@@ -80,8 +121,6 @@ struct Setup {
     wasm: Vec<u8>,
     hosts: Hosts,
     extent: f32,
-    /// Every runtime's effects, each tick's.
-    fx: Arc<FxFeed>,
 }
 
 fn setup() -> Result<Setup> {
@@ -94,8 +133,6 @@ fn setup() -> Result<Setup> {
     assert!(!models.is_empty(), "the content's fox");
     let nav = NavPlugin::new(Map::LandCrossing, MAP_CELLS);
     let extent = nav.extent();
-    let fx = Arc::new(FxFeed::default());
-    let feed = fx.clone();
     let hosts = move |sensors: SensorsPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {
         vec![
             Arc::new(nav.clone()),
@@ -103,14 +140,12 @@ fn setup() -> Result<Setup> {
             Arc::new(sensors),
             Arc::new(CatalogPlugin::new(catalog.clone())),
             Arc::new(models.clone()),
-            Arc::new(FxPlugin::new(Some(feed.clone()))),
         ]
     };
     Ok(Setup {
         wasm,
         hosts: Box::new(hosts),
         extent,
-        fx,
     })
 }
 
@@ -365,64 +400,93 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
         }
         rt.digest(&world)?.total
     };
-    s.fx.take();
     let (mut rt, mut world, coverage) = runtime_for(&s, 2, PARAM)?;
     let worlds = [render_world(&rt)?, render_world(&rt)?];
-    let mut effects: Vec<Effect> = Vec::new();
-    let (mut shown, mut explosions) = (0, BTreeSet::new());
-    let explosion = ae_abi::name_id("explosion");
+    // An `fx` channel each observer: the tick sends on the first, and what
+    // it sent goes to both.
+    let hubs = [Channels::new(), Channels::new()];
+    let fx: Vec<Arc<Channel>> = hubs.iter().map(|h| h.get(ae_abi::name_id("fx")).unwrap()).collect();
+    let (mut transient, mut lasting) = (0, BTreeSet::new());
+    let mut acked: [BTreeMap<u64, u64>; 2] = Default::default();
     let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let (mut recycled, mut removed) = (BTreeSet::new(), BTreeSet::new());
     let mut live_before: BTreeSet<u64> = BTreeSet::new();
     let mut bones = 0;
     for _ in 0..TICKS {
+        rt.set_channels(hubs[0].clone());
         rt.tick(&mut world, 2)?;
+        let sent: Vec<Rec> = fx[0].take_sent().iter().map(|r| rec(r)).collect();
+        for c in &fx {
+            c.send(sent.iter().map(|r| &r.bytes[..]));
+        }
         for (o, writer) in writers.iter_mut().enumerate() {
+            rt.set_channels(hubs[o].clone());
             let mut frame = writer.begin();
             rt.stream(&mut world, o as u32, &mut frame)?;
             frame.publish(world.tick);
         }
         let live: BTreeSet<u64> = rt.rows(&world, "Position")?.into_iter().map(|(e, _)| e).collect();
+        let effects: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Fx")?.into_iter().collect();
         let t = world.tick;
-        effects.retain(|e| e.tick + FX_TICKS > t);
         let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
-        effects.extend(s.fx.take());
         removed.extend(live_before.difference(&live).copied());
         for (o, reader) in readers.iter_mut().enumerate() {
             let view = reader.acquire().unwrap();
-            let key = |e: &EffectRow| (e.tick, e.entity.0, e.effect, e.seed, e.bone);
-            let mut want: Vec<_> = effects
-                .iter()
-                .filter(|e| {
-                    let (cx, cy) = stamped.grid.cell(e.pos[0], e.pos[2]);
-                    stamped.los[o].get(cx, cy)
-                })
-                .map(|e| key(&EffectRow::of(e, 0.0, 0)))
-                .collect();
-            let rows = frame_rows(&view, &worlds[o], "EffectRow")?;
-            let mut got = Vec::with_capacity(rows.len());
-            for (&id, bytes) in &rows {
-                ensure!(
-                    id >> 32 == 0 && live.iter().all(|&e| e & 0xffff_ffff < id),
-                    "tick {t}: effect row {id:#x}, not above every live entity's index"
-                );
-                let row: EffectRow = unsafe { bytes.as_ptr().cast::<EffectRow>().read_unaligned() };
-                ensure!(row.flags == 0, "tick {t}: no water on this map: {row:?}");
-                if row.effect == explosion {
-                    explosions.insert((row.entity.0, row.tick));
-                }
-                got.push(key(&row));
-            }
+            let sees = |x: f32, y: f32| {
+                let (cx, cy) = stamped.grid.cell(x, y);
+                stamped.los[o].get(cx, cy)
+            };
+            let (observer, records) = shared(&fx[o].shared());
+            ensure!(
+                observer == o as u32 + 1,
+                "tick {t}: the buffer is observer {observer}'s"
+            );
+            let key = |r: &Rec| r.bytes;
+            let mut want: Vec<_> = sent.iter().filter(|r| sees(r.pos[0], r.pos[2])).map(key).collect();
+            let mut got: Vec<_> = records.iter().filter(|r| r.id == 0).map(key).collect();
             want.sort_unstable();
             got.sort_unstable();
             ensure!(
                 got == want,
-                "tick {t} observer {o}: {} effect rows, {} effects in sight",
+                "tick {t} observer {o}: {} effects of no lifetime, {} sent in sight",
                 got.len(),
                 want.len()
             );
-            shown += got.len();
+            transient += got.len();
+            let held: Vec<&Rec> = records.iter().filter(|r| r.id != 0).collect();
+            let ids: BTreeSet<u64> = held.iter().map(|r| r.id).collect();
+            ensure!(ids.len() == held.len(), "tick {t} observer {o}: a lasting effect twice");
+            for r in &held {
+                ensure!(
+                    effects.contains_key(&r.id) && r.expires >= t && r.start < t && r.flags == 0,
+                    "tick {t} observer {o}: {r:?} is no live lasting effect"
+                );
+                if let Some(&at) = acked[o].get(&r.id) {
+                    ensure!(r.ack == at, "tick {t} observer {o}: {:#x} lost its ack", r.id);
+                }
+                lasting.insert(r.id);
+            }
+            for (e, bytes) in &effects {
+                let x = f32::from_le_bytes(bytes[8..12].try_into().unwrap());
+                let y = f32::from_le_bytes(bytes[16..20].try_into().unwrap());
+                ensure!(
+                    !sees(x, y) || ids.contains(e),
+                    "tick {t} observer {o}: lasting effect {e:#x} in sight, not in the buffer"
+                );
+            }
+            // The client's turn: it acknowledges what it has not drawn.
+            let mut turn = fx[o].begin(Side::Render);
+            for r in turn.shared[8..].as_chunks_mut::<96>().0 {
+                if r[24..32] == [0; 8] {
+                    r[24..32].copy_from_slice(&t.to_le_bytes());
+                    let id = u64::from_le_bytes(r[..8].try_into().unwrap());
+                    if id != 0 {
+                        acked[o].insert(id, t);
+                    }
+                }
+            }
+            fx[o].commit(Side::Render, turn.shared);
             bones += check_bones(
                 &rt,
                 &world,
@@ -447,12 +511,65 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     ensure!(!removed.is_empty(), "no unit was removed");
     ensure!(!recycled.is_empty(), "no unit on a recycled index reached R");
     ensure!(bones > 0, "no custom bone reached R");
-    ensure!(!explosions.is_empty(), "no death's explosion reached R");
+    ensure!(!lasting.is_empty(), "no death's explosion reached the channel");
+    ensure!(transient > 0, "no effect of no lifetime reached the channel");
     println!(
-        "{} removed, {} on recycled indices, {bones} custom bone rows, {shown} effect rows ({} explosions) streamed over {TICKS} ticks",
+        "{} removed, {} on recycled indices, {bones} custom bone rows, {transient} effects of no lifetime and {} explosions on the channel over {TICKS} ticks",
         removed.len(),
         recycled.len(),
-        explosions.len()
+        lasting.len()
     );
+    Ok(())
+}
+
+/// A new observer on the same `fx` channel (the client's Y): the buffer is
+/// emptied and holds only what the new allyteam sees, every lasting effect
+/// unacknowledged again, so the client starts it part way.
+#[test]
+fn a_new_observer_starts_the_fx_buffer_over() -> Result<()> {
+    const UNITS: u64 = 200;
+    const PARAM: u64 = 500 << 24 | UNITS << 40;
+    let s = setup()?;
+    let (mut rt, mut world, coverage) = runtime_for(&s, 2, PARAM)?;
+    let world_r = render_world(&rt)?;
+    let mut writer = world_r.writer().unwrap();
+    let hub = Channels::new();
+    let fx = hub.get(ae_abi::name_id("fx")).unwrap();
+    rt.set_channels(hub);
+    let mut stream = |rt: &mut Runtime, world: &mut World, o: u32| -> Result<()> {
+        let mut frame = writer.begin();
+        rt.stream(world, o, &mut frame)?;
+        frame.publish(world.tick);
+        Ok(())
+    };
+    // Observer 0 until it holds a lasting effect, all acknowledged.
+    let mut ticks = 0;
+    loop {
+        rt.tick(&mut world, 2)?;
+        stream(&mut rt, &mut world, 0)?;
+        let mut turn = fx.begin(Side::Render);
+        for r in turn.shared[8..].as_chunks_mut::<96>().0 {
+            r[24..32].copy_from_slice(&world.tick.to_le_bytes());
+        }
+        fx.commit(Side::Render, turn.shared);
+        let (_, records) = shared(&fx.shared());
+        if records.iter().any(|r| r.id != 0) {
+            break;
+        }
+        ticks += 1;
+        ensure!(ticks < 2000, "no lasting effect in 2,000 ticks");
+    }
+    // Observer 1, on the same channel, the next tick.
+    rt.tick(&mut world, 2)?;
+    stream(&mut rt, &mut world, 1)?;
+    let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
+    let (observer, records) = shared(&fx.shared());
+    ensure!(observer == 2, "the buffer is observer 1's: {observer}");
+    for r in &records {
+        let (cx, cy) = stamped.grid.cell(r.pos[0], r.pos[2]);
+        ensure!(stamped.los[1].get(cx, cy), "{r:?}: not in observer 1's sight");
+        ensure!(r.ack == 0, "{r:?}: still acknowledged");
+    }
+    println!("after {ticks} ticks, {} records for the new observer", records.len());
     Ok(())
 }

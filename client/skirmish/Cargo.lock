@@ -59,6 +59,8 @@ dependencies = [
  "ae_model",
  "ae_skirmish_components",
  "glam",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -11,13 +11,13 @@
 //! * `start` (tick 0): the units with a `Position`, a `Body`, `Layers` on the Fox and a
 //!   mixed `Orientation`.
 //! * `emit`: a `"flash"` 0.3 m along `FORWARD` from the head, then a
-//!   `"smoke"` 0.2 m up from the spine, both `Effect` events.
-//! * `host(fx)`: the engine drains them (last, as designed).
+//!   `"smoke"` 0.2 m up from the spine, both [`Mark`]s sent on the `fx`
+//!   channel (`ae_sdk::channel`).
 
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::{Orientation, rotation};
 use ae_sdk::anim::{self, Axis, BoneAnim, BoneId, Layers, deg, model_id};
-use ae_sdk::fx::{Effect, effect_at};
+use ae_sdk::fx::{at_bone, seed};
 use ae_sdk::nav::{Body, Position};
 use ae_sdk::{Run, Spawn, schedule, system};
 
@@ -26,6 +26,22 @@ pub const MODEL: &str = "fox";
 /// The effects' names (the client maps them to the catalogue's indices).
 pub const FLASH: &str = "flash";
 pub const SMOKE: &str = "smoke";
+/// The channel the marks go on.
+pub const CHANNEL: &str = "fx";
+
+/// An effect at a bone, as this module sends it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub entity: u64,
+    pub tick: u64,
+    pub effect: u64,
+    pub pos: [f32; 3],
+    pub dir: [f32; 3],
+    pub seed: u32,
+    pub bone: u32,
+}
+
 /// The bones they start at, by name (the model service resolves them).
 pub const HEAD: &str = "b_Head_05";
 pub const SPINE: &str = "b_Spine01_02";
@@ -61,12 +77,7 @@ fn start(run: &Run) {
     }
 }
 
-#[system(
-    read(Position, Body, Layers, Orientation),
-    get(BoneId, BoneAnim),
-    emits(Effect),
-    after(start)
-)]
+#[system(read(Position, Body, Layers, Orientation), get(BoneId, BoneAnim), after(start))]
 fn emit(run: &Run) {
     let (positions, bodies, layers, orientations, ids) = (
         run.read::<Position>(),
@@ -82,11 +93,25 @@ fn emit(run: &Run) {
     };
     let (flash, smoke) = (name_id(FLASH), name_id(SMOKE));
     let forward = Axis::FORWARD.v.map(|v| 0.3 * v);
+    let (tick, channel) = (run.tick(), name_id(CHANNEL));
     for i in run.rows() {
         let (m, p, b, o) = (layers[i].model, &positions[i], &bodies[i], &orientations[i]);
-        effect_at(ids[i], m, run.tick(), head, forward, p, b, o, flash, 2, 1.0);
-        effect_at(ids[i], m, run.tick(), spine, [0.0, 0.2, 0.0], p, b, o, smoke, 1, 0.5);
+        for (bone, offset, effect) in [(head, forward, flash), (spine, [0.0, 0.2, 0.0], smoke)] {
+            let at = at_bone(ids[i], m, tick, bone, offset, p, b, o);
+            ae_sdk::channel::send_value(
+                channel,
+                &Mark {
+                    entity: ids[i].0,
+                    tick,
+                    effect,
+                    pos: at.pos,
+                    dir: at.dir,
+                    seed: seed(ids[i], tick, effect, bone),
+                    bone: bone as u32,
+                },
+            );
+        }
     }
 }
 
-schedule!(start, emit, host(fx));
+schedule!(start, emit);

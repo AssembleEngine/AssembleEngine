@@ -195,6 +195,10 @@ pub struct SceneApp {
     /// presenting app's output follows the swapchain's colour space.
     hdr: Option<Arc<Mutex<crate::encode::HdrSettings>>>,
     display_gamut: Option<crate::colorspace::Gamut>,
+    /// What every module load gets: the content's files (`ae_content`)
+    /// and the sim's channels (`ae_channel`).
+    content: Option<ae_store::channel::Content>,
+    channels: ae_store::channel::Channels,
 }
 
 impl SceneApp {
@@ -217,7 +221,30 @@ impl SceneApp {
             frames: 0,
             hdr: None,
             display_gamut: None,
+            content: None,
+            channels: Default::default(),
         }
+    }
+
+    /// The content files and the sim's channels each module load gets.
+    pub fn with_content(
+        mut self,
+        content: Option<ae_store::channel::Content>,
+        channels: ae_store::channel::Channels,
+    ) -> Self {
+        self.content = content;
+        self.channels = channels;
+        self
+    }
+
+    fn load_scene(&self, bytes: &[u8]) -> Result<ModuleScene> {
+        let mut scene = ModuleScene::load(&self.engine, bytes)?;
+        scene.wasm().set_content(self.content.clone());
+        scene.wasm().set_channels(self.channels.clone());
+        if let Some(link) = self.inputs.render_link() {
+            scene.attach_render_world(&link)?;
+        }
+        Ok(scene)
     }
 
     /// Present with the window's HDR settings (the levels follow them) and
@@ -342,10 +369,7 @@ impl RenderApp for SceneApp {
         }
         self.inputs.create(gpu, bindless, frames_in_flight)?;
         if self.scene.is_none() {
-            let mut scene = ModuleScene::load(&self.engine, &self.wasm).context("the scene module")?;
-            if let Some(link) = self.inputs.render_link() {
-                scene.attach_render_world(&link)?;
-            }
+            let scene = self.load_scene(&self.wasm).context("the scene module")?;
             self.scene = Some(scene);
         }
         self.cached = None;
@@ -360,12 +384,7 @@ impl RenderApp for SceneApp {
         let gpu = self.gpu.clone().context("declare before create")?;
         if let Some(bytes) = self.reload.lock().unwrap().take() {
             unsafe { gpu.device.device_wait_idle() }?;
-            let loaded = ModuleScene::load(&self.engine, &bytes).and_then(|mut scene| {
-                if let Some(link) = self.inputs.render_link() {
-                    scene.attach_render_world(&link)?;
-                }
-                Ok(scene)
-            });
+            let loaded = self.load_scene(&bytes);
             match loaded {
                 Ok(scene) => {
                     if let Some(mut old) = self.scene.replace(scene) {

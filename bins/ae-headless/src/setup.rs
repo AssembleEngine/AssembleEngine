@@ -173,10 +173,10 @@ impl Setup {
     }
 
     /// The host plugins: nav and spatial with a map, the catalogue with
-    /// content defs, the model service with content models, the effects sink (no
-    /// feed: nothing draws them here).
+    /// content defs (and data files), the model service with content
+    /// models. No channels: what the sim sends to render is dropped.
     pub fn plugins(&self) -> Vec<Arc<dyn HostPlugin>> {
-        let mut plugins: Vec<Arc<dyn HostPlugin>> = vec![Arc::new(ae_services::fx::FxPlugin::default())];
+        let mut plugins: Vec<Arc<dyn HostPlugin>> = Vec::new();
         if let Some(n) = &self.nav {
             plugins.push(Arc::new(n.clone()));
             plugins.push(Arc::new(SpatialPlugin::square(n.extent(), 64.0)));

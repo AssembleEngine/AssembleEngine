@@ -850,7 +850,30 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         wasm: o.wasm.clone(),
         loaded_map: o.loaded_map.clone(),
         models: o.models.clone(),
+        channels: Default::default(),
     })
+}
+
+/// The content's files for the client module (`ae_content::read`): the
+/// mounts and `--content`, in the sim's order; Skirmish's own content when
+/// neither is given (a scene with no units still has the game's effects);
+/// `None` without content.
+fn content_reader(o: &Options) -> Result<Option<ae_store::channel::Content>> {
+    let mut vfs = ae_vfs::Vfs::new();
+    let mut any = false;
+    for m in &o.mounts {
+        vfs.mount(m)?;
+        any = true;
+    }
+    if let Some(dir) = &o.content {
+        vfs.mount(dir)?;
+        any = true;
+    }
+    if !any && o.game == "skirmish" {
+        vfs.mount(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content"))?;
+        any = true;
+    }
+    Ok(any.then(|| -> ae_store::channel::Content { Arc::new(move |path: &str| vfs.read(path).ok()) }))
 }
 
 /// The units for the renderer: the render world the sim streams into
@@ -1340,7 +1363,9 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     let ui_view: Arc<Mutex<Option<sim::UiView>>> = Arc::default();
     let mut sim_note = String::new();
     let mut live = None;
+    let channels = ae_store::channel::Channels::new();
     if let Some(mut s) = sim_options(o) {
+        s.channels = channels.clone();
         let started = Instant::now();
         let ground = Arc::new(GroundFeed::default());
         let link = s.render_link()?;
@@ -1389,7 +1414,8 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         Tail::new(Output::Readback, spec),
         Box::new(inputs),
         Box::new(NoAssets),
-    );
+    )
+    .with_content(content_reader(o)?, channels);
     let extent = ash::vk::Extent2D {
         width: 1280,
         height: 720,
@@ -1556,7 +1582,9 @@ fn run(o: Options) -> Result<ExitCode> {
     let (mut thread, terrain, module) = {
         use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
         let mut inputs = scene_inputs(source.clone(), &o, false)?;
+        let channels = ae_store::channel::Channels::new();
         if let Some(mut s) = sim_options(&o) {
+            s.channels = channels.clone();
             let link = s.render_link()?;
             inputs = inputs.with_units(units_setup(&s, link.clone())?);
             let vision = observer_vision(&s);
@@ -1597,7 +1625,8 @@ fn run(o: Options) -> Result<ExitCode> {
             Box::new(inputs),
             Box::new(NoAssets),
         )
-        .with_hdr(hdr_settings.clone(), o.display_gamut);
+        .with_hdr(hdr_settings.clone(), o.display_gamut)
+        .with_content(content_reader(&o)?, channels);
         let world = play::World {
             terrain: terrain.clone(),
             source: source.clone(),
@@ -2062,6 +2091,7 @@ mod tests {
             wasm: None,
             loaded_map: None,
             models: Vec::new(),
+            channels: Default::default(),
         };
         let mut s = sim::Sim::new(&o, None).expect("the sim");
         s.tick().expect("a tick");
@@ -2148,6 +2178,7 @@ mod tests {
             wasm: None,
             loaded_map: None,
             models: Vec::new(),
+            channels: Default::default(),
         };
         let vision = observer_vision(&o).expect("an observer has a vision feed");
         let mut o = o;

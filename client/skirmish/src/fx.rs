@@ -1,48 +1,35 @@
 //! The effects the module starts:
 //!
-//! * the sim's: the `EffectRow`s Skirmish's stream system (`view_fx` in
-//!   `games/skirmish/src/view.rs`) puts in the render world, the effects
-//!   of the last ticks whose point the player sees. R carries each for a
-//!   few ticks, so a frame that missed streams still finds them; each is
-//!   started once, by its tick ([`Fx::start`]). A name of the catalogue
-//!   (`effects::EFFECTS`, by [`NAMES`]) is a burst of it; [`EXPLOSION`]
-//!   is the composite ([`explode`]);
-//! * the client's: the X key's and `--exercise`'s explosions
-//!   (`FrameData::shells`, [`shell`]): a land explosion, or over water a
-//!   water hit (a column, a splash and a blast in the waves);
+//! * the sim's: the records on the game's `fx` channel, which Skirmish's
+//!   stream systems keep (`games/skirmish/src/view.rs`): each frame
+//!   ([`Fx::take`]) the module takes its turn, acknowledges each record it
+//!   has not drawn yet once the frame shows its tick (`ack`, the tick),
+//!   and starts it as far into its life as the frame is past its start (a
+//!   lasting effect the player saw late starts part way);
+//! * the client's: the X key's and `--exercise`'s shells
+//!   (`FrameData::shells`, [`Fx::shells`]): an `explosion` on land, a
+//!   `water_hit` on the water, and the settings' explosions;
 //! * the water motion of the rows ([`Fx::motion`], master's): a floating
 //!   hull's bow spray, a diving unit's bubbles.
 //!
-//! What a frame starts ([`Started`]) goes to the particles, the decals and
-//! the waves.
+//! An effect is its layers in the catalogue (`effects::catalogue`, the
+//! game's `content/data/effects.json`): bursts and emitters of particle
+//! kinds, scorch marks and blasts in the waves, each on the surfaces it
+//! names. A started effect runs ([`Fx::advance`]) until its last layer is
+//! done. What a frame starts ([`Started`]) goes to the particles, the
+//! decals and the waves.
 
-use crate::effects::effect;
+use crate::effects::{Catalogue, FILE, Layer, LayerKind, surface};
 use crate::feed::{
     ATTR_CLASS, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_VIEW, ATTR_WATER, ATTR_X, ATTR_Y, Feed, VIEW_SEEN,
 };
-use crate::particles::{Burst, explosion};
-use ae_sdk::abi::name_id;
-use ae_sdk::fx::{EffectRow, row};
+use crate::particles::Burst;
+use ae_skirmish_components::{FX_CHANNEL, FX_WATER, FxRecord, fx_read, fx_write};
 use glam::Vec2;
 
-/// The catalogue's effects by name (`effects::EFFECTS`' order).
-pub const NAMES: [&str; 9] = [
-    "flash",
-    "fire",
-    "sparks",
-    "smoke",
-    "dust",
-    "bubble",
-    "splash",
-    "bow_spray",
-    "water_column",
-];
-/// The explosion: a flash, fire, sparks and smoke, with a light; on land a
-/// scorch mark, on the water a splash and a blast in the waves, under it
-/// bubbles. The effect's `count` is unused.
+/// The client's shells: on land, on the water.
 pub const EXPLOSION: &str = "explosion";
-/// A blast's crater radius and a scar's size, metres a unit of scale.
-pub const BLAST_RADIUS: f32 = 3.5;
+pub const WATER_HIT: &str = "water_hit";
 /// Ticks between water-motion bursts (master's 0.16 s).
 pub const MOTION_TICKS: u64 = 5;
 
@@ -52,10 +39,11 @@ pub use ae_render_sdk::abi::module::SHELL_WATER;
 #[derive(Debug, Default, PartialEq)]
 pub struct Started {
     pub bursts: Vec<Burst>,
-    /// Scorch marks: where (x, z), the explosion's scale, its seed.
+    /// Scorch marks: where (x, z), the size, the seed.
     pub scars: Vec<([f32; 2], f32, u32)>,
-    /// Blasts in the waves: where (x, z), the crater radius, the seed.
-    pub blasts: Vec<([f32; 2], f32, u32)>,
+    /// Blasts in the waves: where (x, z), the crater radius, the seed, and
+    /// how long ago it went off (seconds).
+    pub blasts: Vec<([f32; 2], f32, u32, f32)>,
 }
 
 impl Started {
@@ -66,70 +54,262 @@ impl Started {
     }
 }
 
-/// The started ticks and the warnings given.
-#[derive(Debug, Default)]
+/// The game's catalogue (read at the first call; empty, with a warning,
+/// when the module has no content or the file is bad).
+pub fn catalogue() -> &'static Catalogue {
+    static CATALOGUE: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
+    CATALOGUE.get_or_init(|| {
+        let Some(bytes) = ae_render_sdk::content::read(FILE) else {
+            eprintln!("no {FILE} in the content: no effects");
+            return Catalogue::default();
+        };
+        Catalogue::parse(&bytes).unwrap_or_else(|e| {
+            eprintln!("{e}: no effects");
+            Catalogue::default()
+        })
+    })
+}
+
+/// Where a started effect is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    /// x, the height (above the ground or the water where `ground`; else
+    /// the world's), z.
+    pub pos: [f32; 3],
+    pub ground: bool,
+    /// A [`surface`] bit: the layers that show.
+    pub surface: u8,
+    pub scale: f32,
+    pub seed: u32,
+    /// The entities a `follow` or `along` layer uses (0: none).
+    pub from: u64,
+    pub to: u64,
+}
+
+impl Placed {
+    /// A record's place: under the water at its depth (world height), over
+    /// it (`FX_WATER`), or on land.
+    pub fn of(r: &FxRecord, water: Option<f32>) -> Self {
+        let (pos, ground, surface) = if r.depth > 0.0 {
+            let y = water.unwrap_or(0.0) - r.depth + r.pos[1];
+            ([r.pos[0], y, r.pos[2]], false, surface::UNDERWATER)
+        } else if r.flags & FX_WATER != 0 {
+            (r.pos, true, surface::WATER)
+        } else {
+            (r.pos, true, surface::GROUND)
+        };
+        Self {
+            pos,
+            ground,
+            surface,
+            scale: r.scale,
+            seed: r.seed,
+            from: r.from,
+            to: r.to,
+        }
+    }
+
+    /// On land (`water` false) or on the water at `(x, z)`, `y` above it.
+    pub fn at(x: f32, y: f32, z: f32, water: bool, scale: f32, seed: u32) -> Self {
+        Self {
+            pos: [x, y, z],
+            ground: true,
+            surface: if water { surface::WATER } else { surface::GROUND },
+            scale,
+            seed,
+            from: 0,
+            to: 0,
+        }
+    }
+}
+
+/// An effect running: its layers fire as its time passes.
+#[derive(Clone, Debug)]
+struct Running {
+    effect: u32,
+    at: Placed,
+    /// The module clock when it started (its time 0).
+    t0: f32,
+    /// Per layer: fired (a burst), or particles emitted (an emitter; `None`
+    /// until its first frame).
+    fired: Vec<bool>,
+    emitted: Vec<Option<u32>>,
+}
+
+#[derive(Debug)]
 pub struct Fx {
-    /// The observer and the newest tick whose effects were started.
-    started: Option<(u32, u64)>,
-    /// Effect names not in the catalogue, warned about once.
-    warned: Vec<u64>,
+    cat: &'static Catalogue,
+    running: Vec<Running>,
+    /// The observer the running effects are for.
+    observer: Option<u32>,
     /// The tick of the last water motion.
     motion: Option<u64>,
+    bubble: Option<u32>,
+    bow_spray: Option<u32>,
+    explosion: Option<u32>,
+    water_hit: Option<u32>,
+}
+
+impl Default for Fx {
+    fn default() -> Self {
+        Self::with(catalogue())
+    }
+}
+
+/// The particles a burst layer makes at `scale` (scaled ones within 0.5
+/// to 4 of it, rounded).
+fn count(l: &Layer, scale: f32) -> u32 {
+    match l.scaled {
+        true => (l.count as f32 * scale.clamp(0.5, 4.0)).round() as u32,
+        false => l.count,
+    }
 }
 
 impl Fx {
-    /// Start the effects of `rows` (R's at `tick` for `observer`) newer
-    /// than the last started. A new observer, or a tick before the last
-    /// (a new match), starts what R holds. `water`: the map's water level.
-    pub fn start(&mut self, tick: u64, observer: u32, rows: &[EffectRow], water: Option<f32>, out: &mut Started) {
-        let after = match self.started {
-            Some((o, t)) if o == observer && t <= tick => t,
-            _ => 0,
-        };
-        for r in rows.iter().filter(|r| r.tick > after) {
-            self.one(r, water, out);
+    pub fn with(cat: &'static Catalogue) -> Self {
+        Self {
+            cat,
+            running: Vec::new(),
+            observer: None,
+            motion: None,
+            bubble: cat.kind("bubble"),
+            bow_spray: cat.kind("bow_spray"),
+            explosion: cat.effect(EXPLOSION),
+            water_hit: cat.effect(WATER_HIT),
         }
-        self.started = Some((observer, tick.max(after)));
     }
 
-    fn one(&mut self, r: &EffectRow, water: Option<f32>, out: &mut Started) {
-        // Under the water: at the diver's depth below the surface.
-        let submerged = r.depth > 0.0;
-        let pos = match submerged {
-            true => [r.pos[0], water.unwrap_or(0.0) - r.depth + r.pos[1], r.pos[2]],
-            false => r.pos,
-        };
-        if r.effect == name_id(EXPLOSION) {
-            explode(pos, submerged, r.flags & row::WATER != 0, r.scale, r.seed, out);
+    /// The module's turn on the `fx` channel (on the engine only) for a
+    /// frame showing `tick` at `alpha` for `observer`, the module clock at
+    /// `now`: each record not drawn yet whose tick the frame shows is
+    /// acknowledged (`ack = tick`) and started as far into its life as the
+    /// frame is past its start. A new observer drops what runs.
+    pub fn take(&mut self, tick: u64, alpha: f32, observer: u32, now: f32, water: Option<f32>) {
+        let Some(mut turn) = ae_render_sdk::channel::begin(FX_CHANNEL) else {
             return;
-        }
-        let Some(k) = NAMES.iter().position(|n| name_id(n) == r.effect) else {
-            if !self.warned.contains(&r.effect) {
-                self.warned.push(r.effect);
-                eprintln!(
-                    "effect {:#018x} is not one of {}, {EXPLOSION}: skipped",
-                    r.effect,
-                    NAMES.join(", ")
-                );
+        };
+        let (header, mut records) = fx_read(&turn.shared);
+        let mut new = Vec::new();
+        for r in &mut records {
+            if r.ack == 0 && r.start < tick {
+                r.ack = tick;
+                new.push(*r);
             }
+        }
+        if !new.is_empty() {
+            turn.shared = fx_write(&header, &records);
+            turn.commit();
+        }
+        self.from_records(&new, tick, alpha, observer, now, water);
+    }
+
+    /// Start `records` (just acknowledged) for a frame at `tick` and
+    /// `alpha`: the frame draws `tick - 1 + alpha`, a record's effect began
+    /// at its `start`.
+    pub fn from_records(
+        &mut self,
+        records: &[FxRecord],
+        tick: u64,
+        alpha: f32,
+        observer: u32,
+        now: f32,
+        water: Option<f32>,
+    ) {
+        if self.observer != Some(observer) {
+            self.running.clear();
+            self.observer = Some(observer);
+        }
+        let rate = crate::TICKS_PER_SECOND as f32;
+        for r in records {
+            let elapsed = ((tick as f32 - 1.0 + alpha - r.start as f32) / rate).max(0.0);
+            self.start(r.effect, Placed::of(r, water), now - elapsed);
+        }
+    }
+
+    /// Start effect `effect` at `at`, its time 0 at module clock `t0`; an
+    /// index the catalogue lacks is skipped.
+    pub fn start(&mut self, effect: u32, at: Placed, t0: f32) {
+        let Some(e) = self.cat.effects.get(effect as usize) else {
             return;
         };
-        out.bursts.push(Burst {
-            pos,
-            ground: !submerged,
-            effect: k as u32,
-            count: r.count,
-            scale: r.scale,
-            seed: r.seed,
+        self.running.push(Running {
+            effect,
+            at,
+            t0,
+            fired: vec![false; e.layers.len()],
+            emitted: vec![None; e.layers.len()],
         });
     }
 
+    /// The frame's shells (`FrameData::shells`): x, z, scale as `f32` bits
+    /// (scale 0: none), then the seed, its top bit [`SHELL_WATER`]. On land
+    /// an explosion, on the water a water hit.
+    pub fn shells(&mut self, words: &[[u32; 4]], now: f32) {
+        for w in words {
+            let scale = f32::from_bits(w[2]);
+            if scale > 0.0 {
+                let (x, z) = (f32::from_bits(w[0]), f32::from_bits(w[1]));
+                self.shell(x, z, scale, w[3] & !SHELL_WATER, w[3] & SHELL_WATER != 0, now);
+            }
+        }
+    }
+
+    /// A shell at `(x, z)`: an explosion on land, a water hit over `water`.
+    pub fn shell(&mut self, x: f32, z: f32, scale: f32, seed: u32, water: bool, now: f32) {
+        let (effect, y) = match water {
+            true => (self.water_hit, 0.0),
+            false => (self.explosion, 1.0),
+        };
+        if let Some(e) = effect {
+            self.start(e, Placed::at(x, y, z, water, scale, seed), now);
+        }
+    }
+
+    /// Fire what is due of the running effects at module clock `now`
+    /// (`feed`: where `follow` and `along` layers' entities are, at
+    /// `alpha`); drop the finished ones.
+    pub fn advance(&mut self, now: f32, feed: Option<&Feed>, alpha: f32, out: &mut Started) {
+        let cat = self.cat;
+        self.running.retain_mut(|r| {
+            let e = &cat.effects[r.effect as usize];
+            let t = now - r.t0;
+            let mut done = true;
+            for (k, l) in e.layers.iter().enumerate() {
+                if l.on & r.at.surface == 0 {
+                    continue;
+                }
+                let since = t - l.delay;
+                if l.rate > 0.0 {
+                    let due = (l.rate * since.clamp(0.0, l.duration)) as u32;
+                    // A late start skips what it would have emitted.
+                    let from = *r.emitted[k].get_or_insert(due);
+                    if due > from {
+                        fire(cat, l, &r.at, due - from, 0.0, feed, alpha, out);
+                        r.emitted[k] = Some(due);
+                    }
+                    done &= since >= l.duration;
+                } else if !r.fired[k] {
+                    if since < 0.0 {
+                        done = false;
+                        continue;
+                    }
+                    r.fired[k] = true;
+                    let n = count(l, r.at.scale);
+                    fire(cat, l, &r.at, n, since, feed, alpha, out);
+                }
+            }
+            !done
+        });
+    }
     /// Every [`MOTION_TICKS`] of `feed`'s ticks, the rows the observer
     /// owns or sees that moved: a floating hull (`floats`, by class)
     /// throws spray at its bow, a diving one (its `Dive` depth) bubbles
     /// behind it. Only on a map with water (`water`, its level).
     pub fn motion(&mut self, feed: &Feed, floats: &[bool], water: Option<f32>, out: &mut Started) {
         let Some(level) = water else { return };
+        let (Some(bubble), Some(bow_spray)) = (self.bubble, self.bow_spray) else {
+            return;
+        };
         if feed.tick == 0
             || self
                 .motion
@@ -155,9 +335,9 @@ impl Fx {
             let radius = f(ATTR_RADIUS, r).clamp(1.0, 12.0);
             let bow = travel.normalize() * radius;
             let (at, y, kind, ground) = if depth > 0.0 {
-                (p - bow * 0.75, level - depth, effect::BUBBLE, false)
+                (p - bow * 0.75, level - depth, bubble, false)
             } else if floats {
-                (p + bow * 0.7, 0.65, effect::BOW_SPRAY, true)
+                (p + bow * 0.7, 0.65, bow_spray, true)
             } else {
                 continue;
             };
@@ -168,192 +348,214 @@ impl Fx {
                 count: 3,
                 scale: (radius / 3.0).clamp(0.7, 1.8),
                 seed: feed.tick as u32 ^ at.x.to_bits().rotate_left(13) ^ at.y.to_bits(),
+                age: 0.0,
             });
         }
     }
 }
 
-/// An explosion of size `scale` at `pos` (on the ground: `pos.y` above
-/// it, or above the water's surface where that is higher; `submerged`:
-/// world height): the fireball, and on land (`!water`) a scorch mark, on
-/// the water a splash and a blast in the waves, under it bubbles.
-pub fn explode(pos: [f32; 3], submerged: bool, water: bool, scale: f32, seed: u32, out: &mut Started) {
-    out.bursts.extend(explosion(pos, !submerged, scale, seed));
-    let n = (12.0 * scale.clamp(0.5, 4.0)) as u32;
-    let splash = |effect, y, ground| Burst {
-        pos: [pos[0], y, pos[2]],
-        ground,
-        effect,
-        count: n,
-        scale,
-        seed: seed ^ 0x2dc8_ee67,
-    };
-    if submerged {
-        out.bursts.push(splash(effect::BUBBLE, pos[1], false));
-    } else if water {
-        out.bursts.push(splash(effect::SPLASH, 0.7, true));
-        out.blasts.push(([pos[0], pos[2]], BLAST_RADIUS * scale, seed));
-    } else {
-        out.scars.push(([pos[0], pos[2]], scale, seed));
-    }
+/// Where entity `e` is in `feed` at `alpha` (x, z), if it is there.
+fn entity_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<Vec2> {
+    let feed = feed?;
+    let row = feed.entities.iter().position(|&x| x == e)?;
+    let c = &feed.columns;
+    let f = |attr: usize| f32::from_bits(c[attr][row]);
+    let prev = Vec2::new(f(ATTR_PREV_X), f(ATTR_PREV_Y));
+    Some(prev.lerp(Vec2::new(f(ATTR_X), f(ATTR_Y)), alpha))
 }
 
-/// A shell landing at `at` (x, z) with `scale` and `seed`: a land
-/// explosion, or over `water` (master's `hit_water`) no fireball and no
-/// mark but a column of spray, a splash and a blast in the waves.
-pub fn shell(at: [f32; 2], scale: f32, seed: u32, water: bool, out: &mut Started) {
-    if !water {
-        explode([at[0], 1.0, at[1]], false, false, scale, seed, out);
-        return;
+/// Layer `l` of an effect at `at`, `age` seconds after it was due: `n`
+/// particles (a burst or an emitter's share), a scar or a blast. A burst
+/// whose particles would all be dead is skipped.
+#[allow(clippy::too_many_arguments)]
+fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<&Feed>, alpha: f32, out: &mut Started) {
+    let seed = at.seed ^ l.seed;
+    let (mut x, mut z) = (at.pos[0], at.pos[2]);
+    if l.follow
+        && let Some(p) = entity_at(feed, at.from, alpha)
+    {
+        (x, z) = (p.x, p.y);
     }
-    let n = |base: f32| (base * scale.clamp(0.5, 4.0)).round() as u32;
-    out.bursts.push(Burst {
-        pos: [at[0], 0.5, at[1]],
-        ground: true,
-        effect: effect::WATER_COLUMN,
-        count: n(36.0),
-        scale,
-        seed,
-    });
-    out.bursts.push(Burst {
-        pos: [at[0], 0.7, at[1]],
-        ground: true,
-        effect: effect::SPLASH,
-        count: n(24.0),
-        scale,
-        seed: seed ^ 0x2dc8_ee67,
-    });
-    out.blasts.push((at, BLAST_RADIUS * scale, seed));
-}
-
-/// The frame's shells (`FrameData::shells`): x, z, scale as `f32` bits
-/// (scale 0: none), then the seed, its top bit [`SHELL_WATER`].
-pub fn shells(words: &[[u32; 4]], out: &mut Started) {
-    for w in words {
-        let scale = f32::from_bits(w[2]);
-        if scale > 0.0 {
-            let at = [f32::from_bits(w[0]), f32::from_bits(w[1])];
-            shell(at, scale, w[3] & !SHELL_WATER, w[3] & SHELL_WATER != 0, out);
+    match l.kind {
+        LayerKind::Scar(size) => out.scars.push(([x, z], size * at.scale, seed)),
+        LayerKind::Blast(radius) => out.blasts.push(([x, z], radius * at.scale, seed, age)),
+        LayerKind::Particles(kind) => {
+            let Some(def) = cat.kinds.get(kind as usize) else {
+                return;
+            };
+            if n == 0 || age >= def.max_life() {
+                return;
+            }
+            let (y, ground) = match l.y {
+                Some(y) => (y, true),
+                None => (at.pos[1], at.ground),
+            };
+            let burst = |pos: Vec2, count: u32, k: u32| Burst {
+                pos: [pos.x, y, pos.y],
+                ground,
+                effect: kind,
+                count,
+                scale: at.scale * l.scale,
+                seed: seed ^ k.wrapping_mul(0x9e37_79b9),
+                age,
+            };
+            let ends = (l.along)
+                .then(|| entity_at(feed, at.from, alpha).zip(entity_at(feed, at.to, alpha)))
+                .flatten();
+            match ends {
+                // A beam: up to 8 bursts spread from one end to the other.
+                Some((a, b)) => {
+                    let parts = n.min(8);
+                    for k in 0..parts {
+                        let share = n / parts + u32::from(k < n % parts);
+                        let t = (k as f32 + 0.5) / parts as f32;
+                        out.bursts.push(burst(a.lerp(b, t), share, k));
+                    }
+                }
+                None => out.bursts.push(burst(Vec2::new(x, z), n, 0)),
+            }
         }
     }
-}
-
-/// The effect rows of R as the last [`ae_render_sdk::world::acquire`]
-/// left it (on the engine only).
-pub fn read() -> Vec<EffectRow> {
-    use ae_render_sdk::world::Query;
-    use ae_sdk::Component;
-    let mut rows = Vec::new();
-    for chunk in Query::new(&[EffectRow::ID]).chunks() {
-        // SAFETY: the column holds `EffectRow`s (the sim's layout).
-        rows.extend_from_slice(unsafe { chunk.column::<EffectRow>(0) });
-    }
-    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ae_sdk::Entity;
 
-    fn row(tick: u64, name: &str, flags: u32, depth: f32) -> EffectRow {
-        EffectRow {
-            entity: Entity(7),
-            tick,
-            effect: name_id(name),
+    fn cat() -> &'static Catalogue {
+        static CAT: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
+        CAT.get_or_init(|| {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../games/skirmish/content/data/effects.json"
+            );
+            Catalogue::parse(&std::fs::read(path).unwrap()).unwrap()
+        })
+    }
+
+    fn record(start: u64, name: &str, flags: u32, depth: f32) -> FxRecord {
+        FxRecord {
+            start,
             pos: [10.0, 2.0, 20.0],
-            dir: [1.0, 0.0, 0.0],
-            count: 5,
             scale: 1.0,
-            seed: tick as u32,
-            depth,
+            effect: cat().effect(name).unwrap(),
+            seed: start as u32,
             flags,
-            bone: 3,
+            depth,
+            ..FxRecord::default()
         }
     }
 
+    fn kinds(out: &Started) -> Vec<u32> {
+        out.bursts.iter().map(|b| b.effect).collect()
+    }
+
     #[test]
-    fn each_effect_starts_once_by_its_tick() {
-        let mut fx = Fx::default();
+    fn a_record_starts_as_far_in_as_the_frame_is_past_it() {
+        let c = cat();
+        let mut fx = Fx::with(c);
         let mut out = Started::default();
-        // R carries a few ticks: the first frame starts them all.
-        fx.start(
-            11,
-            0,
-            &[row(10, "flash", 0, 0.0), row(11, "fire", 0, 0.0)],
-            None,
-            &mut out,
-        );
-        assert_eq!(out.bursts.len(), 2);
-        let b = out.bursts[1];
-        assert_eq!(
-            (b.effect, b.count, b.pos, b.ground, b.seed),
-            (effect::FIRE, 5, [10.0, 2.0, 20.0], true, 11)
-        );
-        // The next frame's R repeats tick 11 and brings 12 and 13 (a frame
-        // missed a stream): only those start.
+        // Tick 10's impact, drawn at tick 11 (alpha 0): just begun.
+        fx.from_records(&[record(10, "impact", 0, 0.0)], 11, 0.0, 0, 5.0, None);
+        fx.advance(5.0, None, 0.0, &mut out);
+        let (fire, sparks) = (c.kind("fire").unwrap(), c.kind("sparks").unwrap());
+        assert_eq!(kinds(&out), [fire, sparks]);
+        assert_eq!(out.bursts[0].age, 0.0);
+        assert_eq!((out.bursts[0].count, out.bursts[0].scale), (6, 0.1));
+        // Done: a later frame fires nothing again.
         out.clear();
-        let r = [
-            row(11, "fire", 0, 0.0),
-            row(12, "smoke", 0, 0.0),
-            row(13, "sparks", 0, 0.0),
-        ];
-        fx.start(13, 0, &r, None, &mut out);
-        let effects: Vec<u32> = out.bursts.iter().map(|b| b.effect).collect();
-        assert_eq!(effects, [effect::SMOKE, effect::SPARKS]);
-        // The same frame again starts nothing.
-        out.clear();
-        fx.start(13, 0, &r, None, &mut out);
+        fx.advance(5.1, None, 0.0, &mut out);
         assert!(out.bursts.is_empty());
-        // Another observer's R starts what it holds.
-        fx.start(13, 1, &r, None, &mut out);
-        assert_eq!(out.bursts.len(), 3);
-        // An unknown name is skipped.
-        out.clear();
-        fx.start(14, 1, &[row(14, "confetti", 0, 0.0)], None, &mut out);
-        assert_eq!(out, Started::default());
+        // An explosion seen 15 ticks (0.5 s) late: its bursts are half a
+        // second old, the flash (0.2 s at most) already gone.
+        fx.from_records(&[record(100, "explosion", 0, 0.0)], 116, 0.0, 0, 9.0, None);
+        fx.advance(9.0, None, 0.0, &mut out);
+        assert!(!kinds(&out).contains(&c.kind("flash").unwrap()));
+        assert!(out.bursts.iter().all(|b| (b.age - 0.5).abs() < 1e-4));
+        assert_eq!(out.scars.len(), 1, "on land, its scar");
     }
 
     #[test]
     fn an_explosion_scars_the_land_and_blasts_the_water() {
-        let mut fx = Fx::default();
+        let c = cat();
+        let mut fx = Fx::with(c);
         let mut out = Started::default();
-        fx.start(1, 0, &[row(1, EXPLOSION, 0, 0.0)], Some(5.0), &mut out);
-        let effects: Vec<u32> = out.bursts.iter().map(|b| b.effect).collect();
-        assert_eq!(effects, [effect::FLASH, effect::FIRE, effect::SPARKS, effect::SMOKE]);
+        fx.from_records(&[record(1, "explosion", 0, 0.0)], 2, 0.0, 0, 0.0, Some(5.0));
+        fx.advance(0.0, None, 0.0, &mut out);
+        let named = |n: &str| c.kind(n).unwrap();
+        assert_eq!(
+            kinds(&out),
+            [named("flash"), named("fire"), named("sparks"), named("smoke")]
+        );
         assert_eq!(out.scars, [([10.0, 20.0], 1.0, 1)]);
         assert!(out.blasts.is_empty());
         // Over water: a splash and a blast, no mark.
         out.clear();
-        fx.start(2, 0, &[row(2, EXPLOSION, row::WATER, 0.0)], Some(5.0), &mut out);
-        assert_eq!(out.bursts.len(), 5);
-        assert_eq!(out.bursts[4].effect, effect::SPLASH);
+        fx.from_records(&[record(2, "explosion", FX_WATER, 0.0)], 3, 0.0, 0, 0.0, Some(5.0));
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert_eq!(kinds(&out).last(), Some(&named("splash")));
+        assert_eq!(out.bursts.last().unwrap().pos[1], 0.7);
+        assert_eq!(out.blasts.len(), 1);
         assert!(out.scars.is_empty());
-        assert_eq!(out.blasts, [([10.0, 20.0], BLAST_RADIUS, 2)]);
-        // Under it: at the diver's depth, bubbles, neither.
+        // Under it: bubbles at the diver's depth, nothing on the surface.
         out.clear();
-        fx.start(3, 0, &[row(3, EXPLOSION, row::WATER, 4.0)], Some(5.0), &mut out);
-        assert!(out.bursts.iter().all(|b| !b.ground && b.pos[1] == 5.0 - 4.0 + 2.0));
-        assert_eq!(out.bursts[4].effect, effect::BUBBLE);
-        assert!(out.scars.is_empty() && out.blasts.is_empty());
+        fx.from_records(&[record(3, "explosion", 0, 4.0)], 4, 0.0, 0, 0.0, Some(5.0));
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert_eq!(kinds(&out).last(), Some(&named("bubble")));
+        let b = out.bursts.last().unwrap();
+        assert_eq!((b.pos[1], b.ground), (5.0 - 4.0 + 2.0, false));
+        assert!(out.blasts.is_empty() && out.scars.is_empty());
     }
 
     #[test]
     fn a_shell_over_water_throws_a_column_and_no_fireball() {
+        let c = cat();
+        let mut fx = Fx::with(c);
         let mut out = Started::default();
-        let words = [
-            [1.0f32.to_bits(), 2.0f32.to_bits(), 1.0f32.to_bits(), 9 | SHELL_WATER],
-            [3.0f32.to_bits(), 4.0f32.to_bits(), 2.0f32.to_bits(), 8],
-            [0; 4],
-        ];
-        shells(&words, &mut out);
-        assert_eq!(out.bursts[0].effect, effect::WATER_COLUMN);
-        assert_eq!(out.bursts[1].effect, effect::SPLASH);
-        assert_eq!(out.blasts, [([1.0, 2.0], BLAST_RADIUS, 9)]);
-        assert_eq!(out.bursts.len(), 2 + 4, "the land shell's explosion");
-        assert_eq!(out.scars, [([3.0, 4.0], 2.0, 8)]);
+        fx.shell(3.0, 4.0, 1.0, 9, true, 0.0);
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert_eq!(
+            kinds(&out),
+            [c.kind("water_column").unwrap(), c.kind("splash").unwrap()]
+        );
+        assert_eq!(out.blasts.len(), 1);
+        out.clear();
+        fx.shell(3.0, 4.0, 1.0, 9, false, 0.0);
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert_eq!(out.bursts.len(), 4);
+        assert_eq!(out.scars.len(), 1);
     }
 
+    #[test]
+    fn a_delayed_layer_waits_and_an_emitter_skips_what_a_late_start_missed() {
+        static CAT: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
+        let c = CAT.get_or_init(|| {
+            Catalogue::parse(
+                br#"{"particles": [{"name": "p", "gamut": "bt709", "color_start": [1,1,1,1], "color_end": [1,1,1,0],
+                    "size": [1,1], "life": [1,1], "speed": [1,1], "up": 0, "spread": 0, "gravity": 0, "drag": 0,
+                    "emissive": false, "emission": [0,0], "cover": 0, "fade_in": 0}],
+                    "effects": [{"name": "e", "life": 2, "layers": [
+                        {"particles": "p", "count": 3, "delay": 0.5},
+                        {"particles": "p", "rate": 10, "duration": 1}]}]}"#,
+            )
+            .unwrap()
+        });
+        let mut fx = Fx::with(c);
+        let mut out = Started::default();
+        let at = Placed::at(0.0, 0.0, 0.0, false, 1.0, 0);
+        // Started 0.3 s ago: the emitter skips its first 3, the burst waits.
+        fx.start(0, at, -0.3);
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert!(out.bursts.is_empty());
+        fx.advance(0.25, None, 0.0, &mut out);
+        let counts: Vec<u32> = out.bursts.iter().map(|b| b.count).collect();
+        assert_eq!(counts, [3, 2], "the burst at 0.5 s, the emitter's 4th and 5th");
+        assert!((out.bursts[0].age - 0.05).abs() < 1e-5);
+        out.clear();
+        fx.advance(5.0, None, 0.0, &mut out);
+        assert_eq!(out.bursts.iter().map(|b| b.count).sum::<u32>(), 5);
+        assert!(fx.running.is_empty(), "done");
+    }
     #[test]
     fn floating_hulls_spray_and_divers_bubble() {
         use crate::feed::{ATTRIBUTE_COUNT, Shown};
@@ -382,11 +584,17 @@ mod tests {
             feed.entities.push(k as u64 + 1);
             feed.shown.push(Shown::Own);
         }
-        let mut fx = Fx::default();
+        let mut fx = Fx::with(cat());
         let mut out = Started::default();
         fx.motion(&feed, &[false, true], Some(0.0), &mut out);
         let kinds: Vec<(u32, bool)> = out.bursts.iter().map(|b| (b.effect, b.ground)).collect();
-        assert_eq!(kinds, [(effect::BOW_SPRAY, true), (effect::BUBBLE, false)]);
+        assert_eq!(
+            kinds,
+            [
+                (cat().kind("bow_spray").unwrap(), true),
+                (cat().kind("bubble").unwrap(), false)
+            ]
+        );
         assert!(out.bursts[0].pos[0] > 10.0, "spray at the bow");
         assert!(
             out.bursts[1].pos[0] < 20.0 && out.bursts[1].pos[1] == -3.0,

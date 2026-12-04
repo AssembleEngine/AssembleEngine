@@ -43,8 +43,11 @@ pub struct CommandBuffer {
     current: Option<(u32, u32)>,
     seq: u32,
     event_seq: u32,
+    send_seq: u32,
     entries: Vec<(CommandKey, Command)>,
     events: Vec<Emitted>,
+    /// Channel sends: channel name id and the record's bytes.
+    sends: Vec<Emitted>,
 }
 
 impl CommandBuffer {
@@ -53,6 +56,7 @@ impl CommandBuffer {
         self.current = Some((system, range));
         self.seq = 0;
         self.event_seq = 0;
+        self.send_seq = 0;
     }
 
     /// Record an event under the current range's key. Events have their own
@@ -76,6 +80,29 @@ impl CommandBuffer {
 
     pub fn take_events(&mut self) -> Vec<Emitted> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Record a channel send under the current range's key (its own
+    /// sequence, like events').
+    pub fn push_send(&mut self, channel: u64, bytes: Vec<u8>) -> Result<()> {
+        let (system, range) = self
+            .current
+            .ok_or_else(|| anyhow::anyhow!("channel send outside a system call"))?;
+        self.sends.push((
+            CommandKey {
+                system,
+                range,
+                seq: self.send_seq,
+            },
+            channel,
+            bytes,
+        ));
+        self.send_seq += 1;
+        Ok(())
+    }
+
+    pub fn take_sends(&mut self) -> Vec<Emitted> {
+        std::mem::take(&mut self.sends)
     }
 
     pub fn push(&mut self, command: Command) -> Result<()> {

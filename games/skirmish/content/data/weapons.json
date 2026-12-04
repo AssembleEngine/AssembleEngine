@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "weapons": {
+    "fox_gun": {
+      "range": 160.0,
+      "damage": 24,
+      "reload": 0.4,
+      "fire": "muzzle_flash",
+      "hit": "impact"
+    },
+    "big_fox_gun": {
+      "range": 220.0,
+      "damage": 60,
+      "reload": 1.0,
+      "fire": "muzzle_flash",
+      "hit": "impact"
+    },
+    "marsh_fox_gun": {
+      "range": 180.0,
+      "damage": 34,
+      "reload": 0.6,
+      "fire": "muzzle_flash",
+      "hit": "impact"
+    },
+    "unit_death": {
+      "hit": "explosion"
+    },
+    "structure_death": {
+      "hit": "explosion"
+    }
+  }
+}

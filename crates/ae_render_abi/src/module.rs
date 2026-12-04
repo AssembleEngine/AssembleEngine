@@ -464,3 +464,23 @@ pub mod model {
     pub const TRACK: u32 = 4;
     pub const MISSING: u32 = u32::MAX;
 }
+
+/// The channel and content imports: the module's side of the sim's
+/// channels (`ae_abi::channel`; the bytes are the game's) and the game's
+/// content files.
+///
+/// | Import | What it does |
+/// |---|---|
+/// | `ae_channel::begin(channel: u64) -> u32` | take the render side's turn (waits while the sim's stream pass holds the channel): the shared buffer's length, or [`channel::MISSING`] for a channel the process lacks |
+/// | `ae_channel::read(out)` | the shared buffer, at `out` |
+/// | `ae_channel::commit(ptr, len)` | the new shared buffer; ends the turn |
+/// | `ae_channel::release()` | ends the turn, the buffer unchanged |
+/// | `ae_content::read(path, len, out, cap) -> u32` | the size of content file `path` (UTF-8, `len` bytes), or [`channel::MISSING`]; its bytes at `out` when they fit in `cap` |
+///
+/// A turn not committed when the call returns (or traps) ends with the
+/// buffer unchanged.
+pub mod channel {
+    pub const CHANNEL_MODULE: &str = "ae_channel";
+    pub const CONTENT_MODULE: &str = "ae_content";
+    pub const MISSING: u32 = u32::MAX;
+}

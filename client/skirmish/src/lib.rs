@@ -423,6 +423,9 @@ impl SceneModule for Scene {
         let f = &mut frame_data;
         let water_level = self.config.ground.water_level;
         self.started.clear();
+        // The frame the sim's effects are drawn at: its tick, alpha and
+        // observer.
+        let mut shown = None;
         if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
@@ -433,11 +436,7 @@ impl SceneModule for Scene {
                         let (rows, bones) = feed::read();
                         feed.build(frame.tick, frame.observer, &rows, &bones, fresh);
                         set_view(frame.tick, frame.observer, &rows);
-                        // The sim's effects the player sees, each once; the
-                        // rows' water motion.
-                        let effects = fx::read();
-                        self.fx
-                            .start(frame.tick, frame.observer, &effects, water_level, &mut self.started);
+                        // The rows' water motion.
                         self.fx.motion(feed, &self.floats, water_level, &mut self.started);
                     } else {
                         feed.at.clear();
@@ -454,6 +453,7 @@ impl SceneModule for Scene {
                     if f.flags & FRAME_SIM_CLOCK != 0 && frame.tick > 0 {
                         f.lod[1] = ((frame.tick as f64 - 1.0 + alpha as f64) / TICKS_PER_SECOND) as f32;
                     }
+                    shown = Some((frame.tick, alpha, frame.observer));
                 }
                 None => {
                     feed.at.clear();
@@ -462,6 +462,12 @@ impl SceneModule for Scene {
             }
         }
         let f = &*f;
+        // The effects' clock; the sim's effects the player sees, each once
+        // (the `fx` channel).
+        let now = f.lod[1];
+        if let Some((tick, alpha, observer)) = shown {
+            self.fx.take(tick, alpha, observer, now, water_level);
+        }
         // The settings' explosions, around the first frame's focus (master's
         // `--explode`): each a burst and, on land, a scar.
         let focus = glam::Vec2::new(f.focus[0], f.focus[2]);
@@ -472,10 +478,12 @@ impl SceneModule for Scene {
             self.emitted = self.emitted.wrapping_add(1);
         }
         for (pos, scale, seed) in sites {
-            fx::explode([pos[0], 1.0, pos[1]], false, false, scale, seed, &mut self.started);
+            self.fx.shell(pos[0], pos[1], scale, seed, false, now);
         }
         // The client's explosions (the X key, `--exercise`).
-        fx::shells(&f.shells, &mut self.started);
+        self.fx.shells(&f.shells, now);
+        let alpha = shown.map_or(1.0, |s| s.1);
+        self.fx.advance(now, self.feed.as_ref(), alpha, &mut self.started);
         let started = &self.started;
         if let Some(p) = self.particles.as_mut() {
             p.emit(&started.bursts);
@@ -486,8 +494,8 @@ impl SceneModule for Scene {
             }
         }
         if let Some(wv) = self.waves.as_mut() {
-            for &(at, radius, seed) in &started.blasts {
-                wv.live.blast(at, radius, f.lod[1], seed);
+            for &(at, radius, seed, age) in &started.blasts {
+                wv.live.blast(at, radius, f.lod[1] - age, seed);
             }
         }
         let c = &self.config;

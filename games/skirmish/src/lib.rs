@@ -67,17 +67,23 @@
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
-//! * `host(fx)`: the effects sink, last of the tick; it keeps the last
-//!   ticks' effects for `host(fx_view)`.
-//! * `host(sensors)`, `host(fx_view)`, `view_rows`, `view_bones`,
-//!   `view_fx`: outside the tick, when a player's frame is streamed: what
-//!   each player sees ([`view`]), effects included.
+//! * `expire`: lasting effects' entities whose time is up are despawned.
+//! * `host(sensors)`, `view_rows`, `view_bones`, `view_fx`,
+//!   `view_fx_lasting`: outside the tick, when a player's frame is
+//!   streamed: what each player sees ([`view`]), effects included (on the
+//!   `fx` channel).
+//!
+//! Effects ([`effect`]): a weapon (`content/data/weapons.json`, [`data`])
+//! names its muzzle effect (`fire`) and its impact (`hit`); a unit's
+//! death is a weapon too (`Death`), whose `hit` is its explosion. An
+//! effect of no lifetime is a record on the `fx` channel; a lasting one
+//! (the explosion) is an entity of its own until it expires.
 
-use ae_sdk::abi::name_id;
 use ae_sdk::aim::{Orientation, Weapons, bone_world};
 use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Layers, aim_angle, deg};
 use ae_sdk::catalog::{SpawnRequest, def_id};
-use ae_sdk::fx::{self, Effect};
+use ae_sdk::expire::{Expires, despawn_expired};
+use ae_sdk::fx;
 use ae_sdk::life::{self, Dying, Fate};
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainEdit, mode,
@@ -151,8 +157,10 @@ ae_sdk::script_slots!(SLOTS, with_death(unit, death));
 
 pub use ae_skirmish_components::*;
 
+pub mod data;
+pub mod effect;
 pub mod view;
-use view::{view_bones, view_fx, view_rows};
+use view::{view_bones, view_fx, view_fx_lasting, view_rows};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -208,28 +216,18 @@ pub const CRATER_DM_PER_M: f32 = 2.0;
 /// fallen unit lies, so every one is still there for its batch.
 pub const CRATER_EVERY: u64 = 60;
 const _: () = assert!(CRATER_EVERY * 1000 < LIE_MS as u64 * 30);
-/// Effects, by name in the client's catalogue.
-pub const FLASH: &str = "flash";
-pub const SMOKE: &str = "smoke";
-pub const FIRE: &str = "fire";
-pub const SPARKS: &str = "sparks";
-/// A death: the client's explosion (a flash, fire, sparks, smoke, a light
-/// and a scorch mark; over water a splash and a ring of waves instead of
-/// the mark), its counts its own (the effect's `count` is 0).
-pub const EXPLOSION: &str = "explosion";
+/// A fallen unit's smoke (`content/data/effects.json`), at the scale of
+/// its radius.
+pub const WRECK_SMOKE: &str = "wreck_smoke";
 /// A death's explosion scale a metre of the unit's radius, within
-/// [`EXPLOSION_SCALES`] (master's `radius / 6`, 0.6 to 3).
+/// [`EXPLOSION_SCALES`] (master's `radius / 6`, 0.6 to 3). Muzzle and
+/// impact effects take the unit's radius as their scale; their layers
+/// size themselves from it.
 pub const EXPLOSION_SCALE: f32 = 1.0 / 6.0;
 pub const EXPLOSION_SCALES: (f32, f32) = (0.6, 3.0);
-/// Effect scales per metre of a unit's radius (the catalogue's effects
-/// are sized for a small vehicle's explosion at scale 1): the muzzle flash
-/// [`FLASH_OFFSET`] ahead of the fire-from bone, the impact at a hit
-/// unit's chest, and the smoke of a fallen one.
-pub const FLASH_SCALE: f32 = 0.05;
+/// The muzzle effect's place: ahead of the fire-from bone, metres a metre
+/// of the unit's radius.
 pub const FLASH_OFFSET: f32 = 0.3;
-pub const IMPACT_FIRE_SCALE: f32 = 0.1;
-pub const IMPACT_SPARKS_SCALE: f32 = 0.15;
-pub const SMOKE_SCALE: f32 = 0.15;
 
 const DT: f32 = 1.0 / 30.0;
 
@@ -292,6 +290,7 @@ fn start(run: &Run) {
     if run.tick() != 0 {
         return;
     }
+    data::check(&[WRECK_SMOKE]);
     let units = match (run.param() >> 40) & 0xFFFF {
         0 => START_UNITS,
         n => n,
@@ -534,7 +533,7 @@ fn orders(run: &Run) {
         }
         let (kind, hx, hy) = (q.kind[0], q.x[0], q.y[0]);
         if kind == command::ATTACK && (e.0 + tick).is_multiple_of(8) {
-            let w = weapons[i];
+            let w = data::weapon(weapons[i].weapon);
             let reach = w.range * ACQUIRE;
             let best = near
                 .get_or_insert_with(|| Near::new(seen))
@@ -853,7 +852,12 @@ fn acquire(run: &Run) {
     let tick = run.tick();
     let mut cache = NameCache(None);
     for i in run.rows() {
-        let (me, at, b, r) = (teams[i].ally, positions[i], bodies[i], weapon[i].range);
+        let (me, at, b, r) = (
+            teams[i].ally,
+            positions[i],
+            bodies[i],
+            data::weapon(weapon[i].weapon).range,
+        );
         // The nearest enemy in range; ties keep the first seen.
         let best = near.nearest_enemy(me, at.x, at.y, r);
         let aim = &mut aims[i];
@@ -898,23 +902,24 @@ fn acquire(run: &Run) {
 
 /// Every unit's script and, once it is killed, its death.
 #[system(
-    read(Position, Body, Orientation, Layers),
+    read(Position, Body, Orientation, Layers, Death),
     write(Script, Callins, Weapons),
     get(BoneId, BoneAnim),
-    emits(Effect, AnimCmd)
+    emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
     script::resume_with_death(run, unit, death, CAP_MS);
 }
 
 /// A weapon off cooldown, with a target and its aim answered by the
-/// script, fires: a `DamageRequest`, a muzzle flash, and `FIRED`.
+/// script, fires: a `DamageRequest`, its `fire` effect at the muzzle, and
+/// `FIRED`.
 #[system(
     serial,
     read(Team, Position, Body, Layers, Orientation, Weapons, Aim, Weapon),
     write(WeaponCooldown, Callins),
     get(BoneId, BoneAnim),
-    emits(DamageRequest, Effect),
+    emits(DamageRequest),
     without(Dying)
 )]
 fn fire(run: &Run) {
@@ -931,8 +936,9 @@ fn fire(run: &Run) {
         run.write::<Callins>(),
         run.entities(),
     );
+    let tick = run.tick();
     for i in run.rows() {
-        let (w, cooldown) = (&weapons[i], &mut cooldowns[i].ticks);
+        let cooldown = &mut cooldowns[i].ticks;
         if *cooldown > 0 {
             *cooldown -= 1;
             continue;
@@ -941,26 +947,39 @@ fn fire(run: &Run) {
         if target == Entity(0) || !aimed[i].is_aimed(0) {
             continue;
         }
+        let w = data::weapon(weapons[i].weapon);
         emit(&DamageRequest {
             target,
             amount: w.damage,
             ally: teams[i].ally,
+            weapon: weapons[i].weapon,
         });
         *cooldown = w.reload;
-        let r = bodies[i].radius;
-        fx::effect_at(
-            ids[i],
-            layers[i].model,
-            run.tick(),
-            aimed[i].fire_from[0],
-            [FLASH_OFFSET * r, 0.0, 0.0],
-            &positions[i],
-            &bodies[i],
-            &orientations[i],
-            name_id(FLASH),
-            2,
-            FLASH_SCALE * r,
-        );
+        if let Some(effect) = w.fire {
+            let r = bodies[i].radius;
+            let bone = aimed[i].fire_from[0];
+            let at = fx::at_bone(
+                ids[i],
+                layers[i].model,
+                tick,
+                bone,
+                [FLASH_OFFSET * r, 0.0, 0.0],
+                &positions[i],
+                &bodies[i],
+                &orientations[i],
+            );
+            let seed = fx::seed(ids[i], tick, effect as u64, bone);
+            effect::spawn(
+                tick,
+                effect,
+                effect::At {
+                    dir: at.dir,
+                    from: ids[i],
+                    to: target,
+                    ..effect::At::new(at.pos, r, seed)
+                },
+            );
+        }
         posts[i].post(callin::FIRED);
     }
 }
@@ -983,31 +1002,36 @@ fn armor(run: &Run) {
                 target: r.target,
                 amount: r.amount.saturating_sub(armors[i].value).max(1),
                 ally: r.ally,
+                weapon: r.weapon,
             });
         }
     }
 }
 
-/// This tick's damage: `(target, shooter's allyteam, amount)`, sorted.
-fn hits(run: &Run) -> Vec<(u64, u32, u32)> {
-    let mut hits: Vec<(u64, u32, u32)> = run
+/// This tick's damage: `(target, shooter's allyteam, amount, shooter's
+/// weapon)`, sorted.
+fn hits(run: &Run) -> Vec<(u64, u32, u32, u64)> {
+    let mut hits: Vec<(u64, u32, u32, u64)> = run
         .events::<Damage>()
         .iter()
-        .map(|d| (d.target.0, d.ally, d.amount))
+        .map(|d| (d.target.0, d.ally, d.amount, d.weapon))
         .collect();
     hits.sort_unstable();
     hits
 }
 
-/// The damage `e` takes from enemies of `ally` this tick.
-fn taken(hits: &[(u64, u32, u32)], e: u64, ally: u32) -> u32 {
+/// The hits `e` takes from enemies of `ally` this tick.
+fn hits_on(hits: &[(u64, u32, u32, u64)], e: u64, ally: u32) -> impl Iterator<Item = &(u64, u32, u32, u64)> {
     let from = hits.partition_point(|h| h.0 < e);
     hits[from..]
         .iter()
-        .take_while(|h| h.0 == e)
-        .filter(|h| h.1 != ally)
-        .map(|h| h.2)
-        .fold(0, u32::saturating_add)
+        .take_while(move |h| h.0 == e)
+        .filter(move |h| h.1 != ally)
+}
+
+/// The damage `e` takes from enemies of `ally` this tick.
+fn taken(hits: &[(u64, u32, u32, u64)], e: u64, ally: u32) -> u32 {
+    hits_on(hits, e, ally).map(|h| h.2).fold(0, u32::saturating_add)
 }
 
 /// Damage lowers health; a unit without a script (a building) at 0
@@ -1016,9 +1040,8 @@ fn taken(hits: &[(u64, u32, u32)], e: u64, ally: u32) -> u32 {
     serial,
     read(Team),
     write(Health),
-    get(Script, Position, Body),
-    reads_events(Damage),
-    emits(Effect)
+    get(Script, Position, Body, Death),
+    reads_events(Damage)
 )]
 fn apply(run: &Run) {
     let (teams, health, ids) = (run.read::<Team>(), run.write::<Health>(), run.entities());
@@ -1031,28 +1054,31 @@ fn apply(run: &Run) {
         health[i].hp = health[i].hp.saturating_sub(total);
         if health[i].hp == 0 && run.get_of::<Script>(ids[i]).is_none() {
             if let (Some(p), Some(b)) = (run.get_of::<Position>(ids[i]), run.get_of::<Body>(ids[i])) {
-                let effect = name_id(EXPLOSION);
-                emit(&Effect {
-                    entity: ids[i],
-                    tick: run.tick(),
-                    pos: [p.x, 1.0, p.y],
-                    dir: [0.0; 3],
-                    effect,
-                    count: 0,
-                    scale: explosion_scale(b.radius),
-                    seed: fx::seed(ids[i], run.tick(), effect, 0),
-                    bone: 0,
-                    flags: 0,
-                });
+                let death = run.get_of::<Death>(ids[i]).map(|d| d.weapon);
+                explode(ids[i], death, run.tick(), [p.x, 1.0, p.y], b.radius, 0);
             }
             despawn(ids[i]);
         }
     }
 }
 
-/// [`EXPLOSION`]'s scale for a unit of `radius` metres.
+/// An explosion's scale for a unit of `radius` metres.
 fn explosion_scale(radius: f32) -> f32 {
     (EXPLOSION_SCALE * radius).clamp(EXPLOSION_SCALES.0, EXPLOSION_SCALES.1)
+}
+
+/// `unit`'s death weapon (`death`, a [`Death::weapon`]) fires where it
+/// dies: its `hit` effect at `pos`, sized by the unit's `radius`.
+fn explode(unit: Entity, death: Option<u64>, tick: u64, pos: [f32; 3], radius: f32, bone: u16) {
+    let Some(effect) = death.and_then(|w| data::weapon(w).hit) else {
+        return;
+    };
+    let seed = fx::seed(unit, tick, effect as u64, bone);
+    let at = effect::At {
+        from: unit,
+        ..effect::At::new(pos, explosion_scale(radius), seed)
+    };
+    effect::spawn(tick, effect, at);
 }
 
 /// The crater a killed unit leaves: its cell, [`CRATER_DM_PER_M`]
@@ -1082,7 +1108,6 @@ fn crater(p: Position, b: Body) -> TerrainEdit {
     write(Callins),
     get(Dying, BoneId, BoneAnim),
     reads_events(Damage),
-    emits(Effect),
     without(Dying)
 )]
 fn react(run: &Run) {
@@ -1098,28 +1123,32 @@ fn react(run: &Run) {
     );
     let hits = hits(run);
     let mut cache = NameCache(None);
+    let tick = run.tick();
     for i in run.rows() {
-        if taken(&hits, ids[i].0, teams[i].ally) == 0 {
+        // The first hit's weapon shows its impact (the hits sort by
+        // allyteam, amount and weapon).
+        let Some(&(_, _, _, weapon)) = hits_on(&hits, ids[i].0, teams[i].ally).next() else {
             continue;
-        }
+        };
         let r = bodies[i].radius;
         let model = layers[i].model;
-        if let Some(n) = cache.of(model) {
-            for (effect, count, scale) in [(FIRE, 6, IMPACT_FIRE_SCALE), (SPARKS, 12, IMPACT_SPARKS_SCALE)] {
-                fx::effect_at(
-                    ids[i],
-                    model,
-                    run.tick(),
-                    n.spine2,
-                    [0.0; 3],
-                    &positions[i],
-                    &bodies[i],
-                    &orientations[i],
-                    name_id(effect),
-                    count,
-                    scale * r,
-                );
-            }
+        if let (Some(n), Some(effect)) = (cache.of(model), data::weapon(weapon).hit) {
+            let at = fx::at_bone(
+                ids[i],
+                model,
+                tick,
+                n.spine2,
+                [0.0; 3],
+                &positions[i],
+                &bodies[i],
+                &orientations[i],
+            );
+            let seed = fx::seed(ids[i], tick, effect as u64, n.spine2);
+            let at = effect::At {
+                from: ids[i],
+                ..effect::At::new(at.pos, r, seed)
+            };
+            effect::spawn(tick, effect, at);
         }
         posts[i].post(callin::HIT);
         if health[i].hp == 0 {
@@ -1354,13 +1383,14 @@ async fn aim(u: Unit, n: Names) -> u32 {
     other
 }
 
-/// The death: an explosion at the spine, the aim bones back to the clips,
+/// The death: its death weapon's explosion at the spine, the aim bones back to the clips,
 /// `Survey` once, a fall on its side, its pose held, smoke where the spine
 /// lies, a while lying still; then `Fate::Remove` despawns it.
 async fn death(u: Unit) -> Fate {
     let n = names_of(u);
     let r = u.get::<Body>().radius;
-    u.effect_at(n.spine, [0.0; 3], name_id(EXPLOSION), 0, explosion_scale(r));
+    let at = u.at_bone(n.spine, [0.0; 3]);
+    explode(u.entity(), Some(u.get::<Death>().weapon), u.tick(), at.pos, r, n.spine);
     let anim = u.anim();
     for bone in [n.spine2, n.neck, n.head] {
         anim.release(bone, RELEASE_MS);
@@ -1373,7 +1403,14 @@ async fn death(u: Unit) -> Fate {
     // crossfade left it).
     let layer = gait(&u.get::<Layers>()).0;
     u.anim().layer(layer).speed(0.0);
-    u.effect_at(n.spine, [0.0, 0.2 * r, 0.0], name_id(SMOKE), 8, SMOKE_SCALE * r);
+    let at = u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]);
+    let smoke = data::effect_id(WRECK_SMOKE);
+    let seed = fx::seed(u.entity(), u.tick(), smoke as u64, n.spine);
+    let at = effect::At {
+        from: u.entity(),
+        ..effect::At::new(at.pos, r, seed)
+    };
+    effect::spawn(u.tick(), smoke, at);
     u.sleep(LIE_MS).await;
     Fate::Remove
 }
@@ -1389,6 +1426,12 @@ fn animate(run: &Run) {
 #[system(read(BoneAnim))]
 fn bones(run: &Run) {
     anim::reap(run);
+}
+
+/// Lasting effects whose time is up are despawned (`ae_sdk::expire`).
+#[system(read(Expires))]
+fn expire(run: &Run) {
+    despawn_expired(run);
 }
 
 schedule!(
@@ -1414,10 +1457,10 @@ schedule!(
     craters,
     census,
     judge,
-    host(fx),
+    expire,
     host(sensors),
-    host(fx_view),
     view_rows,
     view_bones,
-    view_fx
+    view_fx,
+    view_fx_lasting
 );

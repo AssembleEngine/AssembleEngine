@@ -15,7 +15,6 @@
 use ae_abi::engine::TERRAIN_EDIT;
 use ae_sdk::nav::Position;
 use ae_services::catalog::CatalogPlugin;
-use ae_services::fx::FxPlugin;
 use ae_services::model::ModelPlugin;
 use ae_services::nav::{Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
@@ -64,7 +63,6 @@ fn run(script: Script<'_>) -> Result<Outcome> {
             Arc::new(sensors),
             Arc::new(CatalogPlugin::new(catalog)),
             Arc::new(models),
-            Arc::new(FxPlugin::new(None)),
         ],
     )?;
     let stream = rt

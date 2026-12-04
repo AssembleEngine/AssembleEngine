@@ -16,10 +16,12 @@
 //!   foxes gather at the rally points, the bots attack-move waves at the
 //!   enemy base, and the match ends with a winner at a pinned tick and
 //!   digest (the golden), the same at 1, 2 and 4 workers over small row
-//!   ranges. On the way the foxes run and idle, every shot leaves a muzzle
-//!   flash at the shooter's head, a fox at 0 health is killed into its
-//!   death script (`Dying`, never shooting again) and removed when the
-//!   script ends.
+//!   ranges. On the way the foxes run and idle, every shot sends its
+//!   weapon's muzzle flash on the `fx` channel (read here from the
+//!   channel's outbox), a hit its impact; a fox at 0 health is killed into
+//!   its death script (`Dying`, never shooting again), its death weapon's
+//!   explosion a lasting effect entity (`Fx`), and removed when the script
+//!   ends.
 //! * Ten thousand foxes stand in their disc while a few enemies circle it:
 //!   answered aims point where they were asked, fallen foxes lie for the
 //!   death script's sleep in ticks, the entity indices stay inside the
@@ -33,13 +35,13 @@ use ae_model::Model;
 use ae_sdk::abi::name_id;
 use ae_sdk::anim::{BoneAnim, BoneId, Layers, Rest, math};
 use ae_services::catalog::CatalogPlugin;
-use ae_services::fx::{FxFeed, FxPlugin};
 use ae_services::model::{ModelPlugin, affine_rows};
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use ae_store::ComponentId;
+use ae_store::channel::{Channel, Channels};
 use ae_store::pages::PagePool;
 use ae_store::render::RenderWorld;
 use anyhow::{Result, ensure};
@@ -88,6 +90,50 @@ fn decode<T: Copy>(bytes: &[u8]) -> T {
     unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
 }
 
+/// The game's `fx` channel, as a test reads what the sim sends on it (the
+/// outbox; no stream pass takes it).
+struct FxTap {
+    channels: Channels,
+    channel: Arc<Channel>,
+    /// `content/data/effects.json`'s effect names, by index.
+    names: Vec<String>,
+}
+
+impl FxTap {
+    fn new(vfs: &ae_vfs::Vfs) -> Result<Self> {
+        let file: serde_json::Value = serde_json::from_slice(&vfs.read("data/effects.json")?)?;
+        let names = file["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_string())
+            .collect();
+        let channels = Channels::new();
+        let channel = channels.get(name_id("fx")).unwrap();
+        Ok(Self {
+            channels,
+            channel,
+            names,
+        })
+    }
+
+    /// What the ticks since the last call sent: each record's effect name
+    /// and `from` entity (Skirmish's `FxRecord`: `from` at byte 64, the
+    /// effect's index at 80).
+    fn take(&self) -> Vec<(&str, u64)> {
+        self.channel
+            .take_sent()
+            .iter()
+            .map(|r| {
+                assert_eq!(r.len(), 96, "an FxRecord");
+                let from = u64::from_le_bytes(r[64..72].try_into().unwrap());
+                let effect = u32::from_le_bytes(r[80..84].try_into().unwrap());
+                (self.names[effect as usize].as_str(), from)
+            })
+            .collect()
+    }
+}
+
 /// The game, its content's catalogue and models.
 struct Game {
     wasm: Vec<u8>,
@@ -121,18 +167,19 @@ impl Game {
         self.models.model(name_id("fox")).expect("the content's fox").clone()
     }
 
-    fn runtime(&self, cfg: RuntimeConfig, fx: Option<Arc<FxFeed>>) -> Result<Runtime> {
+    fn runtime(&self, cfg: RuntimeConfig, fx: Option<&FxTap>) -> Result<Runtime> {
         self.runtime_with_ground(cfg, fx, None)
     }
 
-    /// With nav publishing its landed ground changes to `ground`.
+    /// With nav publishing its landed ground changes to `ground`, and the
+    /// `fx` channel `fx` taps.
     fn runtime_with_ground(
         &self,
         cfg: RuntimeConfig,
-        fx: Option<Arc<FxFeed>>,
+        fx: Option<&FxTap>,
         ground: Option<Arc<GroundFeed>>,
     ) -> Result<Runtime> {
-        Runtime::with_hosts(
+        let mut rt = Runtime::with_hosts(
             &self.wasm,
             cfg,
             vec![
@@ -144,9 +191,12 @@ impl Game {
                 Arc::new(ae_services::sensors::SensorsPlugin::new(self.nav.extent())),
                 Arc::new(CatalogPlugin::new(self.catalog.clone())),
                 Arc::new(self.models.clone()),
-                Arc::new(FxPlugin::new(fx)),
             ],
-        )
+        )?;
+        if let Some(fx) = fx {
+            rt.set_channels(fx.channels.clone());
+        }
+        Ok(rt)
     }
 }
 
@@ -295,9 +345,9 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             parallel_min_rows: 1,
             ..RuntimeConfig::default()
         };
-        let feed = Arc::new(FxFeed::default());
+        let fx = FxTap::new(&game.vfs)?;
         let ground = Arc::new(GroundFeed::default());
-        let mut rt = game.runtime_with_ground(cfg, Some(feed.clone()), Some(ground.clone()))?;
+        let mut rt = game.runtime_with_ground(cfg, Some(&fx), Some(ground.clone()))?;
         let mut world = rt.world_for(param, workers)?;
         let bots = SkirmishBot::pair(&rt)?;
         let start = ae_nav::scenario::land_crossing_terrain((EXTENT / 8) as i32);
@@ -309,12 +359,8 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         let mut seen = Watched::default();
         // Units seen dying, and whether they are gone since.
         let mut dying: BTreeMap<u64, bool> = BTreeMap::new();
-        let (flash, smoke, fire, explosion) = (
-            name_id("flash"),
-            name_id("smoke"),
-            name_id("fire"),
-            name_id("explosion"),
-        );
+        // Lasting effects' entities seen (each death's explosion).
+        let mut lasting: BTreeSet<u64> = BTreeSet::new();
         for _ in 0..30000 {
             let mut bundle = TickBundle::new(world.tick);
             for b in &bots {
@@ -331,20 +377,18 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                 }
                 states.insert(e, state);
             }
-            let effects = feed.take();
-            let shooters: BTreeSet<u64> = effects
-                .iter()
-                .filter(|f| f.effect == flash)
-                .map(|f| f.entity.0)
-                .collect();
+            let effects = fx.take();
+            let shooters: BTreeSet<u64> = effects.iter().filter(|f| f.0 == "muzzle_flash").map(|f| f.1).collect();
             for f in &effects {
-                match f.effect {
-                    e if e == flash => seen.flashes += 1,
-                    e if e == fire => seen.impacts += 1,
-                    e if e == smoke => seen.smokes += 1,
-                    e if e == explosion => seen.explosions += 1,
+                match f.0 {
+                    "muzzle_flash" => seen.flashes += 1,
+                    "impact" => seen.impacts += 1,
+                    "wreck_smoke" => seen.smokes += 1,
                     _ => {}
                 }
+            }
+            for (e, _) in rt.rows(&world, "Fx")? {
+                seen.explosions += lasting.insert(e) as u64;
             }
             // A unit may fire in the tick it is killed (`fire` runs before
             // `react`), never after.
@@ -418,7 +462,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (1, 21918, 0x00d4_30a8_d54d_4a51_366c_fbf7_aad4_fc5e),
+        (winner, at, d) == (1, 21000, 0xbcfe_5748_f14c_f338_772f_cccb_c0e1_b3f2),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -640,15 +684,13 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     let fox = game.fox();
     let head = fox.bone("b_Head_05").unwrap();
     let param = MANY_SIDE << 24 | MANY << 40 | CIRCLING << 56;
-    let smoke = name_id("smoke");
-    let flash = name_id("flash");
     let run = |workers: usize| -> Result<Many> {
         let cfg = RuntimeConfig {
             max_workers: 4,
             ..RuntimeConfig::default()
         };
-        let feed = Arc::new(FxFeed::default());
-        let mut rt = game.runtime(cfg, Some(feed.clone()))?;
+        let fx = FxTap::new(&game.vfs)?;
+        let mut rt = game.runtime(cfg, Some(&fx))?;
         let stream = rt
             .schema
             .components
@@ -694,10 +736,10 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
             }
             rt.tick_with(&mut world, workers, &bundle)?;
             let tick = world.tick;
-            for f in feed.take() {
-                if f.effect == smoke {
-                    smoked.insert(f.entity.0, tick);
-                } else if f.effect == flash {
+            for (effect, from) in fx.take() {
+                if effect == "wreck_smoke" {
+                    smoked.insert(from, tick);
+                } else if effect == "muzzle_flash" {
                     out.flashes += 1;
                 }
             }

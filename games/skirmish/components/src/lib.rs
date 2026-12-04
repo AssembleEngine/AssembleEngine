@@ -5,6 +5,9 @@
 
 #![no_std]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
 use ae_sdk::{Component, Entity};
 
 /// Hit points.
@@ -41,14 +44,123 @@ pub struct Armor {
     pub value: u32,
 }
 
-/// A unit's weapon, as content gives it.
+/// A unit's weapon: the `name_id` of its name in `content/data/weapons.json`
+/// (content gives it by name).
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 pub struct Weapon {
-    pub range: f32,
-    pub damage: u32,
-    /// Ticks between shots.
-    pub reload: u32,
+    pub weapon: u64,
+}
+
+/// The weapon a unit's death fires (its `hit` effect where it dies): the
+/// `name_id` of its name in `content/data/weapons.json`.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Death {
+    pub weapon: u64,
+}
+
+/// The channel the effects go to the client on (`ae_sdk::channel`).
+pub const FX_CHANNEL: u64 = ae_sdk::abi::name_id("fx");
+
+/// [`FxRecord::flags`]: the effect is over water (the map's water at its
+/// cell as the map starts).
+pub const FX_WATER: u32 = 1;
+
+/// An effect as the sim and the client module pass it on the
+/// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made
+/// by the stream systems from a lasting effect's entity ([`Fx`]). The
+/// channel's shared buffer is a [`FxHeader`] and then these.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FxRecord {
+    /// The lasting effect's entity; 0 for one of no lifetime.
+    pub id: u64,
+    /// The tick it started at.
+    pub start: u64,
+    /// The last tick (a stream's world tick) it is kept at.
+    pub expires: u64,
+    /// The tick the client module first drew it at; 0: not yet.
+    pub ack: u64,
+    /// World nav x, the height above the ground point, nav y.
+    pub pos: [f32; 3],
+    /// Multiplies the layers' sizes, speeds and spreads (the effect's
+    /// `scale` from game code, such as a unit's radius).
+    pub scale: f32,
+    pub dir: [f32; 3],
+    /// Metres below the water's surface (0 at or above it).
+    pub depth: f32,
+    /// Entities a layer may follow (`from`) or span (`from` → `to`); 0:
+    /// none.
+    pub from: u64,
+    pub to: u64,
+    /// The effect's index in `content/data/effects.json`.
+    pub effect: u32,
+    pub seed: u32,
+    /// [`FX_WATER`].
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+/// The head of the [`FX_CHANNEL`]'s shared buffer: whom its records are
+/// for (an observer switch empties it).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FxHeader {
+    /// The observer plus one (0: none yet).
+    pub observer: u32,
+    pub reserved: u32,
+}
+
+/// The [`FX_CHANNEL`]'s shared buffer: its header and records (an empty or
+/// malformed buffer is a fresh one).
+pub fn fx_read(bytes: &[u8]) -> (FxHeader, Vec<FxRecord>) {
+    const H: usize = size_of::<FxHeader>();
+    const R: usize = size_of::<FxRecord>();
+    if bytes.len() < H || !(bytes.len() - H).is_multiple_of(R) {
+        return (FxHeader::default(), Vec::new());
+    }
+    // SAFETY: plain data, read unaligned from bytes of the right size.
+    let header = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast::<FxHeader>()) };
+    let records = bytes[H..]
+        .chunks_exact(R)
+        .map(|r| unsafe { core::ptr::read_unaligned(r.as_ptr().cast::<FxRecord>()) })
+        .collect();
+    (header, records)
+}
+
+/// [`fx_read`]'s inverse.
+pub fn fx_write(header: &FxHeader, records: &[FxRecord]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(size_of::<FxHeader>() + size_of_val(records));
+    // SAFETY: `#[repr(C)]` plain data with no padding.
+    unsafe {
+        out.extend_from_slice(core::slice::from_raw_parts(
+            (header as *const FxHeader).cast::<u8>(),
+            size_of::<FxHeader>(),
+        ));
+        out.extend_from_slice(core::slice::from_raw_parts(records.as_ptr().cast::<u8>(), size_of_val(records)));
+    }
+    out
+}
+
+const _: () = assert!(size_of::<FxRecord>() == 96 && size_of::<FxHeader>() == 8);
+
+/// A lasting effect (an `effects.json` `life` above 0): an entity of its
+/// own with this and an `Expires`, no `Position` or `Body`, so nothing
+/// targets, senses or streams it as a unit. The stream systems send it
+/// once the observer sees it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct Fx {
+    pub start: u64,
+    pub pos: [f32; 3],
+    pub scale: f32,
+    pub dir: [f32; 3],
+    pub depth: f32,
+    pub from: Entity,
+    pub to: Entity,
+    pub effect: u32,
+    pub seed: u32,
 }
 
 /// Ticks until the unit's [`Weapon`] may fire again (0: ready). Every unit
@@ -218,6 +330,9 @@ pub struct DamageRequest {
     pub amount: u32,
     /// The shooter's allyteam.
     pub ally: u32,
+    /// The shooter's weapon ([`Weapon::weapon`]): its `hit` effect shows
+    /// where it hits.
+    pub weapon: u64,
 }
 
 #[repr(C)]
@@ -227,6 +342,7 @@ pub struct Damage {
     pub target: Entity,
     pub amount: u32,
     pub ally: u32,
+    pub weapon: u64,
 }
 
 #[repr(C)]

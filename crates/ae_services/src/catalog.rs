@@ -47,6 +47,26 @@ impl CatalogPlugin {
 }
 
 impl HostPlugin for CatalogPlugin {
+    fn queries(&self) -> Vec<u64> {
+        vec![ae_abi::name_id(ae_abi::query::CONTENT_READ)]
+    }
+
+    /// `content:read`: a data file's bytes from an offset
+    /// (`ae_abi::query::CONTENT_READ`).
+    fn query(&self, op: u64, input: &[u8], out: &mut [u8]) -> Result<usize> {
+        ensure!(op == ae_abi::name_id(ae_abi::query::CONTENT_READ), "query {op:#x}");
+        ensure!(input.len() >= 8, "content:read: {} input bytes", input.len());
+        let offset = u64::from_le_bytes(input[..8].try_into().unwrap()) as usize;
+        let path = std::str::from_utf8(&input[8..])?;
+        let Some(bytes) = self.catalog.data.get(path) else {
+            bail!("content:read: the content has no `{path}`");
+        };
+        let rest = bytes.get(offset..).unwrap_or_default();
+        let n = rest.len().min(out.len());
+        out[..n].copy_from_slice(&rest[..n]);
+        Ok(n)
+    }
+
     fn systems(&self) -> Vec<HostDecl> {
         let mut spawn = HostDecl::new("catalog_spawn");
         spawn.reads_events = vec![SPAWN_REQUEST];

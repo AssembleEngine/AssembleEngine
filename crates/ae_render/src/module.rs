@@ -28,6 +28,7 @@ use crate::colorspace::{Gamut, WorkingSpace};
 use crate::encode::{DisplayLevels, OutputEncoding};
 use ae_render_abi::module::{self as abi, DeclareInput};
 use ae_store::ComponentId;
+use ae_store::channel::{Channel, Channels, Content, Side};
 use ae_store::render::{Query, Reader, RenderComponent, RenderWorld, Writer};
 use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
 use ae_wasm::guest::{self, GuestHeap, GuestIo, GuestPages, GuestSpace};
@@ -145,6 +146,12 @@ struct ModuleHost {
     /// panic message), for the error a trap becomes.
     output: Vec<u8>,
     limits: StoreLimits,
+    /// The process's channels (`ae_channel` imports) and the turn the
+    /// module holds, with the bytes `read` hands over.
+    channels: Channels,
+    turn: Option<(Arc<Channel>, Vec<u8>)>,
+    /// The content's files (`ae_content::read`); `None`: none.
+    content: Option<Content>,
 }
 
 impl HasUi for ModuleHost {
@@ -482,6 +489,108 @@ fn link_model(linker: &mut Linker<ModuleHost>) -> Result<()> {
     Ok(())
 }
 
+/// The channel and content imports (`ae_render_abi::module::channel`):
+///
+/// | Import | What it does |
+/// |---|---|
+/// | `ae_channel::begin(channel: u64) -> u32` | take the render side's turn on the channel (waits for the sim's); the shared buffer's length, or `MISSING` |
+/// | `ae_channel::read(out)` | the shared buffer, at `out` |
+/// | `ae_channel::commit(ptr, len)` | the new shared buffer; ends the turn |
+/// | `ae_channel::release()` | ends the turn, the buffer unchanged |
+/// | `ae_content::read(path, len, out, cap) -> u32` | the content file's size, or `MISSING`; its bytes at `out` when they fit in `cap` |
+///
+/// A turn not committed when the call returns (or traps) ends with the
+/// buffer unchanged.
+fn link_channels(linker: &mut Linker<ModuleHost>) -> Result<()> {
+    use abi::channel::{CHANNEL_MODULE, CONTENT_MODULE, MISSING};
+    fn trap(e: anyhow::Error) -> wasmtime::Error {
+        wasmtime::Error::msg(format!("{e:#}"))
+    }
+    linker.func_wrap(
+        CHANNEL_MODULE,
+        "begin",
+        |mut caller: Caller<'_, ModuleHost>, channel: u64| -> wasmtime::Result<u32> {
+            let host = caller.data_mut();
+            if host.turn.is_some() {
+                return Err(trap(anyhow::anyhow!("a channel turn is already open")));
+            }
+            let Some(c) = host.channels.get(channel) else {
+                return Ok(MISSING);
+            };
+            let turn = c.begin(Side::Render);
+            let n = turn.shared.len() as u32;
+            host.turn = Some((c, turn.shared));
+            Ok(n)
+        },
+    )?;
+    linker.func_wrap(
+        CHANNEL_MODULE,
+        "read",
+        |caller: Caller<'_, ModuleHost>, out: u32| -> wasmtime::Result<()> {
+            let host = caller.data();
+            let run = || -> Result<()> {
+                let (_, bytes) = host.turn.as_ref().context("no channel turn to read")?;
+                guest::write_guest(&host.memory, out, bytes)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        CHANNEL_MODULE,
+        "commit",
+        |mut caller: Caller<'_, ModuleHost>, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let host = caller.data_mut();
+            let mut run = || -> Result<()> {
+                let shared = guest::read_guest(&host.memory, ptr, len as usize)?;
+                let (c, _) = host.turn.take().context("no channel turn to commit")?;
+                ensure!(c.commit(Side::Render, shared), "the channel turn was lost");
+                Ok(())
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        CHANNEL_MODULE,
+        "release",
+        |mut caller: Caller<'_, ModuleHost>| -> wasmtime::Result<()> {
+            end_turn_of(caller.data_mut());
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        CONTENT_MODULE,
+        "read",
+        |caller: Caller<'_, ModuleHost>, path: u32, len: u32, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let run = || -> Result<u32> {
+                let path = guest::read_guest(&host.memory, path, len as usize)?;
+                let path = std::str::from_utf8(&path)?;
+                let Some(bytes) = host.content.as_ref().and_then(|c| c(path)) else {
+                    return Ok(MISSING);
+                };
+                if bytes.len() <= cap as usize {
+                    guest::write_guest(&host.memory, out, &bytes)?;
+                }
+                Ok(bytes.len() as u32)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    Ok(())
+}
+
+/// End a channel turn the module left open (it trapped, or returned
+/// without committing): the buffer stays as it was.
+fn end_turn(store: &mut Store<ModuleHost>) {
+    end_turn_of(store.data_mut());
+}
+
+fn end_turn_of(host: &mut ModuleHost) {
+    if let Some((c, _)) = host.turn.take() {
+        c.release(Side::Render);
+    }
+}
+
 /// `error` with what the module wrote during the call (a panic's message).
 fn with_output(store: &mut Store<ModuleHost>, error: anyhow::Error) -> anyhow::Error {
     let output = std::mem::take(&mut store.data_mut().output);
@@ -504,10 +613,10 @@ impl SceneWasm {
         for import in module.imports() {
             match (import.module(), import.name(), import.ty()) {
                 ("env", "memory", ExternType::Memory(ty)) => memory_type = Some(ty),
-                ("ae_ui" | "ae_world" | "ae_model" | "wasi_snapshot_preview1", ..) => {}
+                ("ae_ui" | "ae_world" | "ae_model" | "ae_channel" | "ae_content" | "wasi_snapshot_preview1", ..) => {}
                 ("env", "ae_pages_alloc" | "ae_pages_free" | "ae_sbrk", ExternType::Func(_)) => {}
                 (module, name, _) => bail!(
-                    "client modules import only `ae_ui`, `ae_world`, `ae_model`, the guest heap's and WASI's; this one imports `{module}::{name}`"
+                    "client modules import only `ae_ui`, `ae_world`, `ae_model`, `ae_channel`, `ae_content`, the guest heap's and WASI's; this one imports `{module}::{name}`"
                 ),
             }
         }
@@ -550,6 +659,7 @@ impl SceneWasm {
         guest::link_io(&mut linker)?;
         link_world(&mut linker)?;
         link_model(&mut linker)?;
+        link_channels(&mut linker)?;
         let mut store = Store::new(
             engine,
             ModuleHost {
@@ -560,6 +670,9 @@ impl SceneWasm {
                 pages: space.pages.clone(),
                 output: Vec::new(),
                 limits: StoreLimitsBuilder::new().instances(1).memories(1).tables(1).build(),
+                channels: Channels::default(),
+                turn: None,
+                content: None,
             },
         );
         linker.define(&store, "env", "memory", memory.clone())?;
@@ -632,6 +745,17 @@ impl SceneWasm {
         m.bytes(declare_input, abi::DECLARE_AREA_BYTES as u32)
             .context("the declaration input is outside the module's memory")?;
         Ok(m)
+    }
+
+    /// The channels the module takes turns on (`ae_channel`), shared with
+    /// the sim that sends on them.
+    pub fn set_channels(&mut self, channels: Channels) {
+        self.store.data_mut().channels = channels;
+    }
+
+    /// The content files the module reads (`ae_content::read`).
+    pub fn set_content(&mut self, content: Option<Content>) {
+        self.store.data_mut().content = content;
     }
 
     /// The module has a UI half.
@@ -773,9 +897,9 @@ impl SceneWasm {
     pub fn frame(&mut self, data: &abi::FrameData) -> Result<SceneFrame> {
         self.write(self.input, &data.to_bytes())?;
         guard(&mut self.store);
-        let ptr = self
-            .frame
-            .call(&mut self.store, ())
+        let called = self.frame.call(&mut self.store, ());
+        end_turn(&mut self.store);
+        let ptr = called
             .map_err(|e| with_output(&mut self.store, e.into()))
             .context("render module `frame`")?;
         let out = self.words(ptr, 4)?;

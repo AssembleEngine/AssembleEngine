@@ -13,7 +13,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-ae-sdk = { path = "../../sdk/ae-sdk", features = ["nav", "catalog", "anim", "aim", "fx", "life"] }
+ae-sdk = { path = "../../sdk/ae-sdk", features = ["nav", "catalog", "anim", "aim", "fx", "life", "expire"] }
+# The game's data files (`content/data/*.json`), parsed once at first use.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 libm = "0.2.16"
 ae_skirmish_components = { path = "components" }
 

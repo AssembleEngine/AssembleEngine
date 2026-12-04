@@ -36,9 +36,12 @@ anim = ["dep:libm"]
 # world positions, weapon aim requests. Opt-in like nav (its components
 # take entity ids in every module that compiles them).
 aim = ["anim", "nav"]
-# Effects at joints (`ae_sdk::fx`, M14): the `Effect` event and the helper
-# that emits one at a bone. Opt-in like aim; needs it.
+# Effects at joints (`ae_sdk::fx`, M14): where a bone is in the world, for
+# an effect there, and effect seeds. Needs aim.
 fx = ["aim"]
+# Entities that end at a frame (`ae_sdk::expire`): the `Expires` component
+# and the despawn. Opt-in like nav (its component takes an entity id).
+expire = []
 # Death (`ae_sdk::life`, M14): the `Dying` component, `kill` and the death
 # script. Opt-in like aim; its script needs the coroutine API.
 life = ["aim", "script"]
