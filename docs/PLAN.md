@@ -7111,30 +7111,38 @@ the deviations); it replaces the hybrid design (`docs/hybrid-animation.md`, supe
   (`bench/results/baseline/gpu-*-fox.json`, from `2fde95b`) are not re-recorded.
 - The sim's side in a fight (2026-12-04). `--battle` (10,000 foxes a side, 8 workers, RTX 3060 Ti
   machine idle, two alternating 75 s rounds, ticks 1,650 to 2,050, about 17,700 alive and 7,000
-  bones), tick plus stream in ms:
+  bones), in ms a tick:
 
-  | | `54b431f` (before the redesign) | the redesign | now |
-  |---|---|---|---|
-  | game systems | 13.1 | 21.2 | 18.0 |
-  | of them `scripts` | 0.9 | 4.4 | 2.1 |
-  | of them `animate` | none | 2.9 | 2.5 |
-  | nav | 13.2 | 12.8 | 12.8 |
-  | stream | 4.7 | 3.6 | 3.7 |
-  | tick plus stream | 35.2 | 40.7 | 37.7 |
+  | | `54b431f` (before the redesign) | the redesign | + calls, bones, aim | + parallel, no allocations |
+  |---|---|---|---|---|
+  | game systems | 12.5 | 21.2 | 18.0 | 6.7 |
+  | of them `orders` + `acquire` (a layer) | 8.6 | 10.0 | 10.6 | 2.3 |
+  | of them `scripts` | 0.7 | 4.4 | 2.1 | 1.0 |
+  | of them `animate` | none | 2.9 | 2.5 | 0.8 |
+  | nav | 13.2 | 12.8 | 12.8 | 13.0 |
+  | stream | 4.7 | 3.6 | 3.7 | 3.7 |
+  | tick plus stream | 34.5 | 40.7 | 37.7 | 26.7 |
 
-  Before the armies meet, a tick is 18.5 ms (19.5 before, 24 at `54b431f`). Three changes made
-  the "now" column:
+  The fight now keeps 1x: 127 to 144 of 2,164 ticks ran late in the 75 s, against 828 to 1,134
+  at `54b431f`. Before the armies meet, a tick plus stream is 15.3 ms (22.7 at `54b431f`). Nav is
+  the largest part of the fight's tick. What made the last two columns:
   - Host calls check guest ranges against a size each worker caches (`ae_wasm::guest::GuestView`),
     and ask the shared memory, whose size is behind a lock every worker takes, only past it. That
     lock was about 7% of the sim threads in the fight.
-  - `Bones::of` reads once per call and `rest`/`rest_chain` once per worker
-    ([animation.md](animation.md) § 17); the digests did not move.
+  - `Bones::of` reads once per call into buffers each worker refills in place, and `rest` and the
+    chains are fetched once per worker ([animation.md](animation.md) § 17). Allocating a unit's
+    bones per call had made `animate` contend on the guest heap's lock.
+  - `apply` reuses one entry buffer from unit to unit.
+  - `orders` and `acquire` are no longer `serial`: each ran all ranges on one worker, `acquire`'s
+    nearest-enemy search for every unit every tick. A system's commands and events are keyed by
+    range, not worker, so the results are the same.
   - A fox's script answers an aim request its head already points along (within `AIM_COS`, 2°)
     without turning the chain (`head_on`). This moves the golden bot match on purpose: allyteam 1
     wins at tick 21,918 (it was allyteam 0 at 11,140), digest
     `0444d5b1157183970a1f4e33541544fe`, the same in dev and release and at 4, 1 and 2 workers.
     Kills and shots stay within 2% of before through tick 10,000; no wave reaches a factory until
-    later. The test runs up to 30,000 ticks (20,000 before).
+    later. The test runs up to 30,000 ticks (20,000 before). Every other change leaves the
+    digests as they were.
 
 ## TODO (open, not a priority now)
 
@@ -7198,7 +7206,8 @@ the deviations); it replaces the hybrid design (`docs/hybrid-animation.md`, supe
 - **Craters and the renderer.** A repair's ground update covers the rectangle of all its edits, and
   a crater batch (`CRATER_EVERY`) spreads over a whole front, so each makes one wide update;
   measure what a 10,000-fox battle costs there.
-- **Nav in a battle.** At 4 workers the fight's tick is 30 to 33 ms. Local avoidance is the
+- **Nav in a battle.** At 4 workers the fight's tick is 30 to 33 ms; at 8 (2026-12-04) nav is
+  13 ms of the fight's 26.7 ms tick plus stream, its largest part. Local avoidance is the
   largest nav phase (about 5.5 ms, `Grid::nearest`). Each chaser gets its own move order to its
   target's exact position, re-sent when the target moves 32 m, so hundreds of single-unit
   commands, cohorts and fields run at once; sharing destinations would cut that.

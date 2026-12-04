@@ -545,8 +545,9 @@ Where it differs from the design, or fills in what §16 left open:
   released one. In a synced chain (`bone_world` and the GPU's `S`), a released ancestor counts as
   at rest. The released bone itself fades from its held channels back to the clips.
 - **Lookups in the sim:** `Bones::of` reads a unit's bones from the host once per system call
-  (a call sees its layer's start throughout) and shares them (`Rc<Bones>`); `rest` and
-  `rest_chain` ask the model API once per worker for the run. Both caches sit behind a
+  (a call sees its layer's start throughout) and shares them (`Rc<Bones>`), in one of 8 buffers
+  per worker refilled in place (no allocation); `rest` and the chains (`rest_chain`) ask the
+  model API once per worker for the run. Both caches sit behind a
   per-instance pointer: a `thread_local!` with a destructor never returns on
   `wasm32-wasip1-threads`, and what they hold is allocated off a script's poll arena
   (`script::off_arena`), since it outlives the poll.
