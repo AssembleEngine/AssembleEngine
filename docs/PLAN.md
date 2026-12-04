@@ -7222,6 +7222,12 @@ As built (one step):
 Deviations from the design:
 - The data files are `content/data/*.json`: the catalogue parses every file under `defs/`.
 - Channels are made on first use by name, so no engine binary names a game's channel.
+- On an observer switch the module wipes its particles (`Particles::wipe`) before what the new
+  observer sees starts again, so nothing draws twice; a lasting effect it already started lays no
+  second scar or blast.
+- CLAUDE.md's rule that nothing in the render path stalls a tick has a temporary exception for this
+  experiment: the stream pass may wait for the module's turn on the channel, until the turn is
+  measured.
 - A weapon's `hit` is shown at the hit unit's chest by the first enemy hit of the tick (the damage
   events carry the weapon), not once per hit.
 - The module's ack is stamped by the module itself (the engine never reads a record).

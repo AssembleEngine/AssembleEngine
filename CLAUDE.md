@@ -166,6 +166,11 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
 - **Threads.** The sim runs at a fixed 30 Hz on its own thread. The render thread runs free and
   interpolates between the last two end-of-tick captures. Nothing in the render path may stall a
   tick. Terrain edits reach the renderer through the ground feed.
+  - **Temporary exception: the `fx` channel experiment** (`docs/PLAN.md` § Events and effects
+    redesign). The sim's stream pass may wait for the client module's channel turn: the module
+    copies the shared buffer in and out under the channel's lock (`ae_store::channel`). The
+    exception covers that copy only, and holds until the turn's cost is measured (with the user's
+    consent). Then either keep it, as a bounded wait, or replace the lock.
 
 ## Conventions
 

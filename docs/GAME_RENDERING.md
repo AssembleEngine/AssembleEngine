@@ -608,7 +608,8 @@ decides what goes on it, as it does for rows.
   its life as the frame is past its start. A lasting effect seen late starts part way: its bursts
   spawn aged, and the spawn shader moves each particle where the simulation's step would have it by
   then (gravity, then exponential drag, in closed form). An emitter skips what it would have
-  emitted. A new observer drops what runs.
+  emitted. A new observer drops what runs and wipes the particles, so what it sees starts again
+  without drawing twice; a lasting effect already started lays no second scar or blast.
 - **The client's explosions.** The X key (under the cursor) and `--exercise` (three around the
   target every second) queue up to three shells a frame in `FrameData::shells` (x, z, scale, a seed
   whose top bit says the host's heights put the point under water). A shell is the catalogue's
