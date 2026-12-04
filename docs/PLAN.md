@@ -6656,8 +6656,11 @@ test guests.
 - Craters. A killed fox sets its cell to the map's starting ground less 2 dm a metre of its radius
   (`TerrainEdit` with `HEIGHT`), so repeated deaths on one cell never dig deeper. The starting
   ground comes from a new query, `nav:ground` (`ae_abi::query::NAV_GROUND`, SDK
-  `ae_sdk::nav::start_ground`): `NavPlugin` answers it from its map, generated once on the first
-  query, so it stays a pure function of content. In the bot match 155 cells end up below the map's
+  `ae_sdk::nav::start_ground`): `NavPlugin` answers it from its map, so it stays a pure function of
+  content. The map is the nav service's terrain as the world is built (shared, as edits replace
+  the service's terrain rather than change it). Generated on the first query instead, as at
+  first, a 2,560-cell map took 0.93 s of the `--battle` tick that landed the first craters (tick
+  960, RTX 3060 Ti machine, 8 workers): a stall about 0.5 s before the armies met. In the bot match 155 cells end up below the map's
   ground after 210 kills. The golden moved again on purpose: allyteam 0 wins at tick 10,622, digest
   `92508e19025de9f143ffee765f20fa60`, the same in dev and release and at 4, 1 and 2 workers.
 - Tests moved onto Skirmish:
