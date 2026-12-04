@@ -7109,6 +7109,32 @@ the deviations); it replaces the hybrid design (`docs/hybrid-animation.md`, supe
   feed skipped unchanged slots and records and the culls queued by subgroup, `live-fox`'s
   `cpu_frame` was 4.91 ms and its `units cull` 20.5–20.8 µs. The committed baselines
   (`bench/results/baseline/gpu-*-fox.json`, from `2fde95b`) are not re-recorded.
+- The sim's side in a fight (2026-12-04). `--battle` (10,000 foxes a side, 8 workers, RTX 3060 Ti
+  machine idle, two alternating 75 s rounds, ticks 1,650 to 2,050, about 17,700 alive and 7,000
+  bones), tick plus stream in ms:
+
+  | | `54b431f` (before the redesign) | the redesign | now |
+  |---|---|---|---|
+  | game systems | 13.1 | 21.2 | 18.0 |
+  | of them `scripts` | 0.9 | 4.4 | 2.1 |
+  | of them `animate` | none | 2.9 | 2.5 |
+  | nav | 13.2 | 12.8 | 12.8 |
+  | stream | 4.7 | 3.6 | 3.7 |
+  | tick plus stream | 35.2 | 40.7 | 37.7 |
+
+  Before the armies meet, a tick is 18.5 ms (19.5 before, 24 at `54b431f`). Three changes made
+  the "now" column:
+  - Host calls check guest ranges against a size each worker caches (`ae_wasm::guest::GuestView`),
+    and ask the shared memory, whose size is behind a lock every worker takes, only past it. That
+    lock was about 7% of the sim threads in the fight.
+  - `Bones::of` reads once per call and `rest`/`rest_chain` once per worker
+    ([animation.md](animation.md) § 17); the digests did not move.
+  - A fox's script answers an aim request its head already points along (within `AIM_COS`, 2°)
+    without turning the chain (`head_on`). This moves the golden bot match on purpose: allyteam 1
+    wins at tick 21,918 (it was allyteam 0 at 11,140), digest
+    `0444d5b1157183970a1f4e33541544fe`, the same in dev and release and at 4, 1 and 2 workers.
+    Kills and shots stay within 2% of before through tick 10,000; no wave reaches a factory until
+    later. The test runs up to 30,000 ticks (20,000 before).
 
 ## TODO (open, not a priority now)
 
