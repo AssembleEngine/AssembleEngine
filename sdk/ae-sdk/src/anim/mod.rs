@@ -791,16 +791,17 @@ struct ModelCache {
 }
 
 /// A bone's chain to the root, each with its rest local ([`rest_chain`]).
-type Chain = Rc<[(u16, Affine)]>;
-/// A unit's bones as one call read them.
-type KeptBones = (Entity, Rc<Bones>);
+pub(crate) type Chain = Rc<[(u16, Affine)]>;
+/// A unit's bones as a call read them: the call, the unit, the bones. The
+/// buffer is refilled in place for another unit once nothing else holds it.
+type KeptBones = (u64, Entity, Rc<Bones>);
 
 /// This worker's caches: [`ModelCache`] and the current call's [`Bones`].
 #[derive(Default)]
 struct Caches {
     model: RefCell<ModelCache>,
-    /// The call they were read in, and per unit its bones, newest last.
-    bones: RefCell<(u64, Vec<KeptBones>)>,
+    /// Up to [`BONES_KEPT`] units' bones, and the slot to refill next.
+    bones: RefCell<(Vec<KeptBones>, usize)>,
 }
 
 std::thread_local! {
@@ -841,18 +842,23 @@ pub const MAX_CHAIN: usize = 32;
 /// Bone `bone`'s chain from itself to the root, each with its rest local
 /// as a 3x4 matrix, into `out`; the bones written (0 for no such bone).
 pub fn rest_chain(model: u64, bone: u16, out: &mut [(u16, Affine); MAX_CHAIN]) -> usize {
-    let chain = caches().model.borrow().chains.get(&(model, bone)).cloned();
-    let chain = chain.unwrap_or_else(|| {
-        let mut all = [(0u16, math::IDENTITY); MAX_CHAIN];
-        let n = query_chain(model, bone, &mut all);
-        off_arena(|| {
-            let chain: Chain = all[..n].into();
-            caches().model.borrow_mut().chains.insert((model, bone), chain.clone());
-            chain
-        })
-    });
+    let chain = chain(model, bone);
     out[..chain.len()].copy_from_slice(&chain);
     chain.len()
+}
+
+/// [`rest_chain`], shared: this worker's copy of the model's answer.
+pub(crate) fn chain(model: u64, bone: u16) -> Chain {
+    if let Some(c) = caches().model.borrow().chains.get(&(model, bone)) {
+        return c.clone();
+    }
+    let mut all = [(0u16, math::IDENTITY); MAX_CHAIN];
+    let n = query_chain(model, bone, &mut all);
+    off_arena(|| {
+        let chain: Chain = all[..n].into();
+        caches().model.borrow_mut().chains.insert((model, bone), chain.clone());
+        chain
+    })
 }
 
 fn query_chain(model: u64, bone: u16, out: &mut [(u16, Affine); MAX_CHAIN]) -> usize {
@@ -902,29 +908,46 @@ impl Bones {
 
     fn kept(unit: Entity, call: u64) -> Rc<Bones> {
         let mut kept = caches().bones.borrow_mut();
-        if kept.0 != call {
-            *kept = (call, Vec::new());
-        }
-        if let Some((_, b)) = kept.1.iter().find(|(u, _)| *u == unit) {
+        let (slots, next) = &mut *kept;
+        if let Some((_, _, b)) = slots.iter().find(|(c, u, _)| *c == call && *u == unit) {
             return b.clone();
         }
-        let b = Rc::new(Self::read(unit));
-        if kept.1.len() == BONES_KEPT {
-            kept.1.remove(0);
+        let k = if slots.len() < BONES_KEPT {
+            slots.push((call, unit, Rc::new(Bones::empty())));
+            slots.len() - 1
+        } else {
+            let k = *next;
+            *next = (k + 1) % BONES_KEPT;
+            k
+        };
+        let slot = &mut slots[k];
+        (slot.0, slot.1) = (call, unit);
+        match Rc::get_mut(&mut slot.2) {
+            Some(b) => b.read(unit),
+            None => {
+                let mut b = Bones::empty();
+                b.read(unit);
+                slot.2 = Rc::new(b);
+            }
         }
-        kept.1.push((unit, b.clone()));
-        b
+        slot.2.clone()
     }
 
-    fn read(unit: Entity) -> Bones {
-        let mut kids = [Entity(0); MAX_BONES];
-        let n = crate::children(unit, &mut kids).min(MAX_BONES);
-        let mut b = Bones {
+    fn empty() -> Bones {
+        Bones {
             len: 0,
             entity: [Entity(0); MAX_BONES],
             bone: [0; MAX_BONES],
             anim: [BoneAnim::default(); MAX_BONES],
-        };
+        }
+    }
+
+    /// Refill with `unit`'s bones: the first `len` entries only.
+    fn read(&mut self, unit: Entity) {
+        let mut kids = [Entity(0); MAX_BONES];
+        let n = crate::children(unit, &mut kids).min(MAX_BONES);
+        let b = self;
+        b.len = 0;
         for &kid in &kids[..n] {
             let (Some(id), Some(anim)) = (get::<BoneId>(kid), get::<BoneAnim>(kid)) else {
                 continue;
@@ -934,7 +957,6 @@ impl Bones {
             b.anim[b.len] = anim;
             b.len += 1;
         }
-        b
     }
 
     /// The record of `bone`: its custom one, else a released one (fading,
@@ -994,8 +1016,8 @@ pub struct Synced {
 /// clip-driven bone counts as at rest), composed as 3x4 matrices. `None`
 /// for no such model or bone.
 pub fn synced(model: u64, bones: &Bones, bone: u16, now: u64, goal: bool) -> Option<Synced> {
-    let mut chain = [(0u16, math::IDENTITY); MAX_CHAIN];
-    let n = rest_chain(model, bone, &mut chain);
+    let links = chain(model, bone);
+    let n = links.len();
     if n == 0 {
         return None;
     }
@@ -1003,7 +1025,7 @@ pub fn synced(model: u64, bones: &Bones, bone: u16, now: u64, goal: bool) -> Opt
     let (mut g, mut r) = (math::IDENTITY, math::IDENTITY);
     let (mut gp, mut rp) = (g, r);
     for k in (0..n).rev() {
-        let (b, rest_local) = chain[k];
+        let (b, rest_local) = links[k];
         let local = match bones.custom(b) {
             Some(a) => {
                 let rest = rest(model, b)?;

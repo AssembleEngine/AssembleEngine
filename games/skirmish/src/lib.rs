@@ -450,7 +450,6 @@ fn push(q: &mut Queue, kind: u32, x: f32, y: f32) {
 /// Runs after `scan` (this tick's `Presence`); nav takes its orders next
 /// tick. A dying unit takes no orders.
 #[system(
-    serial,
     read(Team, Position, NavMode, Weapon),
     write(Queue),
     reads_events(UnitCommand, Seen, Base),
@@ -821,7 +820,6 @@ fn face(run: &Run) {
 /// `b_Spine02_03` if it has a model, else half its radius up) and `AIM`
 /// is posted; a target lost posts [`LOST`].
 #[system(
-    serial,
     read(Team, Position, Body, Weapon, Layers, Orientation),
     write(Aim, Weapons, Callins),
     get(Position, Body, Layers, Orientation, BoneId, BoneAnim),

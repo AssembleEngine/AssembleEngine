@@ -40,13 +40,16 @@ pub fn apply(run: &Run) {
     }
     mine.sort_unstable();
     let fs = frame_seconds();
+    // One unit's entries at a time: the buffer passes from unit to unit.
+    let mut entries = Vec::new();
     for group in mine.chunk_by(|a, b| a.0 == b.0) {
         let row = group[0].0 as usize;
+        entries.clear();
         let mut u = UnitState {
             unit: ids[row],
             model: layers[row].model,
             bones: None,
-            entries: Vec::new(),
+            entries,
             finished: false,
             fs,
         };
@@ -57,6 +60,7 @@ pub fn apply(run: &Run) {
         if u.finished {
             posts[row].post(callin::ANIM_FINISHED);
         }
+        entries = u.entries;
     }
 }
 
@@ -172,8 +176,8 @@ impl UnitState {
 
     /// The rest global's 3x3 part of the bone (`parent`: of its parent).
     fn rest_mat3(&self, bone: u16, parent: bool) -> Mat3 {
-        let mut chain = [(0u16, math::IDENTITY); MAX_CHAIN];
-        let n = rest_chain(self.model, bone, &mut chain);
+        let chain = chain(self.model, bone);
+        let n = chain.len();
         let mut g = math::IDENTITY;
         let first = if parent { 1 } else { 0 };
         for k in (first..n).rev() {
