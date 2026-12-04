@@ -578,41 +578,59 @@ spray and bubbles) are served since § Effects.
 
 ### Effects
 
-The sim's effects reach the module the way its units do:
-through a stream system, which alone decides what the player sees.
+The sim's effects reach the module on a channel (`ae_store::channel`, `ae_abi::channel`): a
+content-blind connection from the sim to render that the engine never reads. A stream system alone
+decides what goes on it, as it does for rows.
 
-- **The sim.** Systems and scripts emit `Effect` events (a muzzle flash, an impact's fire and sparks,
-  death smoke; Skirmish's death script and a destroyed building now emit an `explosion`, scaled by
-  the radius). `host(fx)`, last of the tick, drains them as before (its cursor is in the digest)
-  and keeps the last 30 ticks' (`FX_KEEP_TICKS`); the stream host system `host(fx_view)` answers
-  `fx:recent` from them. The engine applies no visibility rule.
-- **The stream.** Skirmish's `view_fx` asks for the effects of the last 3 ticks (`FX_TICKS`), keeps
-  those whose point the observer has in line of sight (`cover`, batched; all for the spectator),
-  flags an explosion over water (`nav:water`, the map's water depth at its cell), and writes them as
-  `EffectRow` rows (`ae_sdk::fx::show`). Made-up rows need ids no sim row of the frame has: the
-  render world holds one row an index, so the runtime answers `stream:spare` (`Run::spare_index`,
-  one past the highest live sim index) and the rows take indices from there.
-- **The module** (`client/skirmish/src/fx.rs`). R carries each effect for 3 ticks, so a frame that
-  missed streams still finds it; the module starts each once, by its tick (a new observer or an
-  earlier tick starts what R holds). A catalogue name is a burst; `explosion` is the composite: the
-  fireball (with its light), and on land a scar, on water a splash and a blast in the waves, under
-  it bubbles at the diver's depth. Unknown names are warned about once.
+- **The registry** is the game's data, which game code parses (`ae_sdk::content` through the
+  catalogue service's `content:read`, `ae_render_sdk::content` through `ae_content::read`).
+  Skirmish's `content/data/weapons.json` gives each weapon its range, damage, reload (seconds) and
+  the effects it fires (`fire`, at the muzzle) and shows where it hits (`hit`). A unit names its
+  weapon (`Weapon`) and its death (`Death`, a weapon whose `hit` is its explosion).
+  `content/data/effects.json` lists the particle kinds (the GPU's table) and the effects. Each
+  effect has a `life` (seconds) and layers. A layer is a burst or an emitter of a kind, a scar or a
+  blast in the waves. It can have a delay, a height, the surfaces it shows on (`ground`, `water`,
+  `underwater`), and can follow the effect's `from` entity or spread from it to its `to`. Game code
+  asks an effect's index by name. An unknown name stops the match at its first tick.
+- **The sim** (`games/skirmish/src/effect.rs`). An effect of no lifetime (a muzzle flash, an
+  impact, a fallen fox's smoke) is a record (`FxRecord`) sent on the `fx` channel in the tick
+  (`ae_sdk::channel::send`). The runtime merges the workers' sends in key order into the channel's
+  outbox. A lasting one (the explosion, 1.5 s) is an entity of its own: `Fx` and an `Expires`, no
+  `Position` or `Body`, so nothing targets, senses or streams it as a unit. `expire` despawns it.
+  Sends never change the sim: with no channel (headless, replays) they are dropped.
+- **The stream** (`view.rs`). `view_fx` takes the sim's turn on the channel (`begin`, `commit`).
+  It appends the outbox's records whose point the observer has in line of sight (all for the
+  spectator), flagging one over water (`nav:water`). It drops what has expired, and empties the
+  buffer for a new observer. `view_fx_lasting` adds each `Fx` entity the observer sees and the
+  buffer lacks, with its start. Each record is sent once and kept until it expires.
+- **The module** (`client/skirmish/src/fx.rs`). Each frame it takes its turn. It acknowledges each
+  record not drawn yet once the frame shows its tick (`ack`, that tick), and starts it as far into
+  its life as the frame is past its start. A lasting effect seen late starts part way: its bursts
+  spawn aged, and the spawn shader moves each particle where the simulation's step would have it by
+  then (gravity, then exponential drag, in closed form). An emitter skips what it would have
+  emitted. A new observer drops what runs.
 - **The client's explosions.** The X key (under the cursor) and `--exercise` (three around the
   target every second) queue up to three shells a frame in `FrameData::shells` (x, z, scale, a seed
-  whose top bit says the host's heights put the point under water). A shell over water is a water
-  hit (a column of spray, a splash, a blast in the waves, no fireball or scar). They go off
-  wherever the observer looks (master's needed sight; they reveal nothing).
+  whose top bit says the host's heights put the point under water). A shell is the catalogue's
+  `explosion`, or over water its `water_hit` (a column of spray, a splash, a blast in the waves, no
+  fireball or scar). They go off wherever the observer looks.
 - **The water's motion** (master's, from the rows): every 5 ticks a moving floating hull (its
   class's `units.class.N` fourth word, bit 0) throws bow spray and a diving one bubbles, and on each
   tick floating hulls near the wave patch lay their wakes (`wave_sources.rs`, master's `wake` and
   `blast`). The module keeps the live wave sources (at most 65,536) and uploads them each frame.
   Skirmish has no floating or diving unit, so in Skirmish only the explosions' blasts reach the
   waves.
-- Tests: `ae_services --test skirmish_stream` (each tick, per observer, R's effect rows are exactly
-  the last 3 ticks' effects in the allyteam's sight, under ids above every live entity's; 79 death
-  explosions in its 2,000-tick fight), `ae_services --test skirmish` (569 explosions in the golden
-  match: 568 killed foxes and the loser's factory; the golden re-pinned, same winner and tick), the
-  module's host tests (`fx::`, `wave_sources::`), and the client step's X key over land and water.
+- Tests:
+  - `ae_services --test fx`: channel sends in key order, the same at every worker count, and the
+    digest the same with no channel.
+  - `ae_services --test skirmish_stream`: each tick, per observer, the shared buffer holds exactly
+    the tick's effects of no lifetime in the allyteam's sight and every lasting effect it sees,
+    once each. Acks persist. 1,888 such effects and 79 explosions in its 2,000-tick fight.
+  - `ae_services --test skirmish`: flashes, impacts, smoke and every death's explosion in the golden
+    match.
+  - The module's host tests (`effects::`, `fx::`: late starts, surfaces, delays, emitters).
+- Not built: colour and size curves (a layer keeps the kind's start and end values), particle budgets
+  and LOD, projectiles. Nothing uses `follow` or `along` yet (no beam weapon).
 
 ## One client module (HUD and scene)
 

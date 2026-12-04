@@ -90,9 +90,11 @@ package sets its own. `--capture-seconds S` keeps the sim running for S seconds 
 live wakes and rings. The hills cast the
 sun's shadows over the ground, the units and the water (a heightfield, exact at any distance; H
 toggles, `--no-shadows`), and the units cast theirs through a cascaded shadow map (to become a virtual
-shadow map later). Units that die where the player sees explode (the game's death script emits
-the effect; the game's stream system puts the effects the player sees into the client module's render
-world, which starts each once), as do muzzle flashes, impacts and death smoke: GPU particles (flash, fire, sparks,
+shadow map later). Units that die where the player sees explode (a death is a weapon whose
+hit is a lasting explosion; weapons and effects are the game's data, `content/data/*.json`; the game's
+stream systems put the effects the player sees on the `fx` channel, and the client module
+acknowledges each and starts it, part way when it was seen late), as do muzzle flashes, impacts and
+death smoke: GPU particles (flash, fire, sparks,
 smoke) sorted back to front and faded softly into the ground (X sets one off under the mouse cursor, `--no-particles`; drawn at half resolution and composited with a depth-aware upsample, `--particles-full`; comparison blends with `--particle-blend moments|slices|froxels|packets`); smoke and
 dust cast coloured shadows on the ground, the units and the water (with the units' shadows). Each
 explosion leaves a scar (Recoil's, in `assets/decals/scars`), a decal the terrain's shader paints
@@ -122,7 +124,7 @@ send commands as events, which the game's `animate` system applies to that state
 despawns released bones once their fade ends); nothing samples clips on the CPU: the client's
 `units pose` pass does it on the GPU, for the units the cull keeps only ([docs/animation.md](docs/animation.md)). Units have a synced
 `Orientation` (a quaternion, drawn with tilt), systems can read other units' components (`get`),
-effects at a bone go through the `Effect` stream and an `fx` sink to the client's particles, and a
+effects at a bone go to the client's particles on a channel (`ae_sdk::channel`, content-blind), and a
 killed unit (`Dying`, excluded by `without(Dying)` from spatial queries and nav) runs its death
 script under a time cap. `games/duel` was the test game (walk, stop, run, a two-step aim while
 running, three shots that hit and kill the target, its death); it is in `archive/` now, and

@@ -7158,12 +7158,104 @@ the deviations); it replaces the hybrid design (`docs/hybrid-animation.md`, supe
   killed fox (568) and the loser's factory. Not measured yet: what `view_fx` adds to the stream
   in the fight, and what the bursts add to the frame.
 
+## Events and effects redesign (2026-12-04, built)
+
+Agreed with the user in a design review (Q1–Q62). It replaces `host(fx)`, `host(fx_view)`,
+`fx:recent`, the 30-tick ring, `view_fx`'s 3-tick resend and `EffectRow` (§ above, "Effects
+rewired").
+
+- **`channel`: a content-blind connection from the sim to render.** A channel is named
+  (`name_id`) and moves bytes the engine never reads (`ae_store::channel`).
+  - In the tick, any module system may `channel::send(name, bytes)`. The runtime merges the
+    workers' sends in key order `{system, range, seq}` into the channel's outbox. Sends return
+    nothing and change nothing of the sim, so a digest is the same with or without a consumer.
+  - A process that wants channels makes a hub (`ae-client` does); a channel is made at its first
+    use, one per name a process. Without a hub (headless, replays, the relay) a send is dropped.
+  - The shared buffer is a `Vec<u8>` behind a lock that both sides wait on. `begin` takes the
+    lock and copies the outbox (the sim side only) and the buffer into the guest. `commit`
+    writes the buffer back, clears the outbox (the sim side) and releases the lock. Both sides
+    are guests, so the copy is unavoidable. A call that traps or returns without `commit` has
+    its lock released by the host.
+  - The sim side is a stream system (`begin`, `read`, `commit`). The render side is the client
+    module once a frame (`ae_channel` imports).
+- **Content files are read by game code.** The engine hands over bytes (the sim through the
+  catalogue service's `content:read` query, the client module through `ae_content::read`) and
+  never parses them. The files are in the content hash. Skirmish's `content/data/weapons.json`
+  and `content/data/effects.json` sit outside `defs/`, which the catalogue parses.
+- **Registry.** `weapons.json`: a weapon's range, damage, reload (seconds) and the effects it
+  fires (`fire`, `hit`). Units name one weapon, and a death is a weapon. `effects.json`: an
+  ordered list of effects. Each has `life` (seconds, 0 = transient) and visual layers (a
+  particle kind, a scar or a blast in the waves; a count, a delay, an emission rate and
+  duration, a surface `on: ground | water | underwater | air`). It also lists the particle
+  kinds, the GPU table. Game code asks an effect's index by name once and caches it; an
+  unknown name fails at load.
+- **Spawning.** Game code decides per effect (Skirmish: `fx::spawn`):
+  - `life == 0`: a record sent on the channel in the tick;
+  - `life > 0`: an ECS entity spawned by game code with only its own components (the effect
+    record and `Expires { at }`), no `Position`, `Body` or `Team`, so nothing targets,
+    senses or streams it as a unit. `ae-sdk`'s `expire` despawns it at its frame. Definitions
+    are in seconds; frames are only internal.
+- **Delivery.** The records are game-defined. Skirmish's stream systems keep the buffer:
+  - they append the visible transient records of the outbox, and each lasting entity on the
+    first tick it is visible (it starts part way, by `start`);
+  - they drop expired records;
+  - on an observer switch they reset every ack and keep only what the new observer sees.
+
+  Each frame, the module stamps `ack` on the records with none, by the tick it draws, and
+  starts them. Nothing is sent twice; a record leaves only when it expires.
+- **Visuals.** An effect starts `elapsed` seconds in: the spawn shader ages each particle in
+  closed form (gravity, then exponential drag), and an emitter skips what it would already have
+  emitted. A layer may follow the record's `from` entity, or spawn along `from` → `to` (a beam).
+
+As built (one step):
+
+| Piece | Where |
+|---|---|
+| The channel and its hub (`Channels`: a channel is made at its first use; the default has none), `Content` | `crates/ae_store/src/channel.rs` |
+| Sends merged in key order, the stream side's turn (`ae_channel_send`, `_begin`, `_read`, `_commit`), a turn left open released by the worker | `crates/ae_sim/src/{command,crew,imports,runtime}.rs`, `ae_abi::channel` |
+| The module's side (`ae_channel::begin`, `read`, `commit`; `ae_content::read`), released after each `frame`; every module load gets the content and the channels (`SceneApp::with_content`) | `crates/ae_render/src/module.rs`, `scene/app.rs`, `ae_render_abi::module::channel`, `sdk/ae-render-sdk/src/{channel,content}.rs` |
+| `content:read`: the catalogue keeps the files under `data/` | `crates/ae_catalog`, `crates/ae_services/src/catalog.rs` |
+| `channel`, `content`, `expire` (feature), `fx` (bone points and seeds only: the `Effect` event is gone) | `sdk/ae-sdk/src/` |
+| Weapons and effects tables, `effect::spawn`, `Death`, damage carrying the shooter's weapon, `expire`, `view_fx`, `view_fx_lasting` | `games/skirmish/src/{data,effect,lib,view}.rs`, `components` (`FxRecord`, `FxHeader`, `Fx`) |
+| The catalogue from `effects.json`, the runner (acks, late starts, surfaces, delays, emitters, `follow`, `along`), aged bursts, the spawn shader's closed form | `client/skirmish/src/{effects,fx,particles}.rs`, `shaders/particles_spawn.comp` |
+
+Deviations from the design:
+- The data files are `content/data/*.json`: the catalogue parses every file under `defs/`.
+- Channels are made on first use by name, so no engine binary names a game's channel.
+- A weapon's `hit` is shown at the hit unit's chest by the first enemy hit of the tick (the damage
+  events carry the weapon), not once per hit.
+- The module's ack is stamped by the module itself (the engine never reads a record).
+
+Checked:
+- The golden bot match moves on purpose: winner 1 at tick 21,000 (was 21,918), digest
+  `bcfe5748f14cf338772fcccbc0e1b3f2`, the same at 4, 1 and 2 workers. The explosions' entities take
+  entity ids, which reorders later spawns. With the explosion made transient (`life` 0), the match
+  ends at 21,918 as before: the weapon table, the damage events and the channel leave the game as
+  it was.
+- `ae_services --test fx` (sends in key order at every worker count; the digest the same with no
+  channel), `--test skirmish_stream` (per observer and tick, the buffer is exactly what the observer
+  sees; acks persist; 1,888 effects of no lifetime and 79 explosions in 2,000 ticks; a new observer
+  on the same channel gets an emptied buffer with only what it sees, unacknowledged), the module's
+  host tests (late starts, surfaces, delays, emitters), the Skirmish GPU suite (57), and one
+  `ae-client` capture of a fight (200 a side, 600 ticks, then 4 s streamed): 11 records on the
+  channel, all acknowledged by the module, 10 of them lasting explosions. The README's `--units 0
+  --explode 12` capture draws its explosions from the content, with 0 validation messages.
+  Not checked: the spawn shader's aged particles against a simulated burst (the path ran in the
+  capture, unchecked), `follow` and `along`.
+
+Not built: colour and size curves baked into a lookup texture (layers keep the start and end
+values), particle budgets and LOD (dropped spawns are not counted yet), projectiles. Nothing uses
+`follow` or `along` yet: there is no beam weapon. Not measured: what the channel and the stream
+pass cost, and what aged bursts cost on the GPU. The channel's lock can make the sim's stream pass
+wait for the module's turn (a copy of the buffer, microseconds by design; not measured).
+
 ## TODO (open, not a priority now)
 
-- **Measure the effects in the fight.** `view_fx` asks `fx:recent` in pages of 64 effects and
-  `cover` in batches, per observer and stream; the module starts a burst per effect (a flash is 2
-  particles, an impact 18, an explosion about 90 and a light). Measure the stream and the frame in
-  `--battle` against `1623e30`, with the user's consent.
+- **Measure the effects in the fight.** Each stream pass takes the `fx` channel's lock, asks
+  `cover` for the tick's sends and the lasting effects, and copies the buffer in and out; the
+  module copies it each frame and starts a burst per layer (a flash is 2 particles, an impact 18, an
+  explosion about 90 and a light). Measure the stream, the lock's waits and the frame in `--battle`
+  against `1623e30`, with the user's consent.
 
 - **Re-record the baselines** (2026-12-04): the fox scenes are measured against `53ba988` (§
   Animation redesign), but `bench/results/baseline/` still holds the fox scenes from before the
