@@ -93,7 +93,7 @@ struct Entry {
 struct UnitState {
     unit: Entity,
     model: u64,
-    bones: Option<Bones>,
+    bones: Option<Rc<Bones>>,
     entries: Vec<Entry>,
     /// A waited record was replaced or cancelled.
     finished: bool,

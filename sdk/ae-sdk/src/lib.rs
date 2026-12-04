@@ -116,6 +116,18 @@ unsafe impl<T: Field, const N: usize> Field for [T; N] {
     const KIND: u32 = T::KIND | abi::FIELD_ARRAY;
 }
 
+std::thread_local! {
+    /// This worker's system calls so far (each instance has its own).
+    static CALL: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The current system call on this worker: keys what may be kept for one
+/// call only, as reads give the layer's start throughout a call
+/// ([`anim::Bones::of`]).
+pub(crate) fn call() -> u64 {
+    CALL.with(core::cell::Cell::get)
+}
+
 /// One system call: a range of rows and the columns of the system's terms.
 pub struct Run {
     desc: &'static RunDesc,
@@ -126,6 +138,7 @@ impl Run {
     /// `desc` must be the descriptor offset the host passed to the system export.
     #[doc(hidden)]
     pub unsafe fn from_desc(desc: u32) -> Self {
+        CALL.with(|c| c.set(c.get() + 1));
         Self {
             desc: unsafe { &*(desc as usize as *const RunDesc) },
         }

@@ -308,7 +308,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         // Units seen dying, and whether they are gone since.
         let mut dying: BTreeMap<u64, bool> = BTreeMap::new();
         let (flash, smoke, fire) = (name_id("flash"), name_id("smoke"), name_id("fire"));
-        for _ in 0..20000 {
+        for _ in 0..30000 {
             let mut bundle = TickBundle::new(world.tick);
             for b in &bots {
                 b.commands(&rt, &world, &mut bundle.commands)?;
@@ -406,7 +406,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (0, 11140, 0xcdf8_bb34_1248_f8d3_95b9_a389_ae88_f7db),
+        (winner, at, d) == (1, 21918, 0x0444_d5b1_1571_8397_0a1f_4e33_5415_44fe),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(

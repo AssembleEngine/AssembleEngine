@@ -45,8 +45,18 @@ mod apply;
 #[cfg(feature = "script")]
 pub use apply::{apply, reap};
 
+#[cfg(feature = "script")]
+use crate::script::off_arena;
+/// No scripts, no poll arena: allocations are the heap's already.
+#[cfg(not(feature = "script"))]
+fn off_arena<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
 use crate::{Component, Entity, abi};
+use core::cell::{Cell, RefCell};
 use math::{Affine, Mat3, Quat, Vec3};
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 pub const LAYERS: usize = 4;
 
@@ -763,6 +773,54 @@ pub struct Rest {
 
 /// Bone `bone`'s rest local transform, or `None` for no such bone.
 pub fn rest(model: u64, bone: u16) -> Option<Rest> {
+    if let Some(r) = caches().model.borrow().rests.get(&(model, bone)).copied() {
+        return r;
+    }
+    let r = query_rest(model, bone);
+    off_arena(|| caches().model.borrow_mut().rests.insert((model, bone), r));
+    r
+}
+
+/// A model's data never changes while the sim runs, so each worker asks
+/// the host for a bone's rest and chain once ([`rest`], [`rest_chain`]):
+/// aiming asks for the same few bones many times a tick.
+#[derive(Default)]
+struct ModelCache {
+    rests: BTreeMap<(u64, u16), Option<Rest>>,
+    chains: BTreeMap<(u64, u16), Chain>,
+}
+
+/// A bone's chain to the root, each with its rest local ([`rest_chain`]).
+type Chain = Rc<[(u16, Affine)]>;
+/// A unit's bones as one call read them.
+type KeptBones = (Entity, Rc<Bones>);
+
+/// This worker's caches: [`ModelCache`] and the current call's [`Bones`].
+#[derive(Default)]
+struct Caches {
+    model: RefCell<ModelCache>,
+    /// The call they were read in, and per unit its bones, newest last.
+    bones: RefCell<(u64, Vec<KeptBones>)>,
+}
+
+std::thread_local! {
+    // A pointer, not the caches: a thread-local with a destructor registers
+    // it through a pthread key, which never returns on
+    // `wasm32-wasip1-threads`. Made once per instance, kept for its life.
+    static CACHES: Cell<*const Caches> = const { Cell::new(core::ptr::null()) };
+}
+
+fn caches() -> &'static Caches {
+    CACHES.with(|c| {
+        if c.get().is_null() {
+            c.set(off_arena(|| Box::leak(Box::new(Caches::default()))));
+        }
+        // SAFETY: leaked above, never freed; this instance's alone.
+        unsafe { &*c.get() }
+    })
+}
+
+fn query_rest(model: u64, bone: u16) -> Option<Rest> {
     let mut out = [0u32; 11];
     let [lo, hi] = model_words(model);
     if query(abi::query::MODEL_BONE, &[lo, hi, bone as u32], &mut out) < 11 {
@@ -783,6 +841,21 @@ pub const MAX_CHAIN: usize = 32;
 /// Bone `bone`'s chain from itself to the root, each with its rest local
 /// as a 3x4 matrix, into `out`; the bones written (0 for no such bone).
 pub fn rest_chain(model: u64, bone: u16, out: &mut [(u16, Affine); MAX_CHAIN]) -> usize {
+    let chain = caches().model.borrow().chains.get(&(model, bone)).cloned();
+    let chain = chain.unwrap_or_else(|| {
+        let mut all = [(0u16, math::IDENTITY); MAX_CHAIN];
+        let n = query_chain(model, bone, &mut all);
+        off_arena(|| {
+            let chain: Chain = all[..n].into();
+            caches().model.borrow_mut().chains.insert((model, bone), chain.clone());
+            chain
+        })
+    });
+    out[..chain.len()].copy_from_slice(&chain);
+    chain.len()
+}
+
+fn query_chain(model: u64, bone: u16, out: &mut [(u16, Affine); MAX_CHAIN]) -> usize {
     let mut words = [0u32; 1 + 13 * MAX_CHAIN];
     let [lo, hi] = model_words(model);
     let n = query(abi::query::MODEL_CHAIN, &[lo, hi, bone as u32], &mut words);
@@ -811,8 +884,39 @@ pub struct Bones {
     pub anim: [BoneAnim; MAX_BONES],
 }
 
+/// How many units' [`Bones`] a worker keeps for its current call: a
+/// unit's script and `acquire` (a shooter and its target) ask a few
+/// units' at a time, each many times.
+const BONES_KEPT: usize = 8;
+
 impl Bones {
-    pub fn of(unit: Entity) -> Bones {
+    /// `unit`'s custom bones. Read from the host once per system call: a
+    /// call sees the layer's start throughout, so later asks in the same
+    /// call give the same bones.
+    pub fn of(unit: Entity) -> Rc<Bones> {
+        let call = crate::call();
+        // The current call's units' bones, newest last. Kept past a
+        // script's poll, so off its arena.
+        off_arena(|| Self::kept(unit, call))
+    }
+
+    fn kept(unit: Entity, call: u64) -> Rc<Bones> {
+        let mut kept = caches().bones.borrow_mut();
+        if kept.0 != call {
+            *kept = (call, Vec::new());
+        }
+        if let Some((_, b)) = kept.1.iter().find(|(u, _)| *u == unit) {
+            return b.clone();
+        }
+        let b = Rc::new(Self::read(unit));
+        if kept.1.len() == BONES_KEPT {
+            kept.1.remove(0);
+        }
+        kept.1.push((unit, b.clone()));
+        b
+    }
+
+    fn read(unit: Entity) -> Bones {
         let mut kids = [Entity(0); MAX_BONES];
         let n = crate::children(unit, &mut kids).min(MAX_BONES);
         let mut b = Bones {

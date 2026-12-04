@@ -1211,9 +1211,32 @@ async fn unit(u: Unit) {
             next |= relax(u, n).await;
         }
         if u.get::<Weapons>().wants_aim(0) {
-            next |= aim(u, n).await;
+            // A request the head already points along (a re-ask at the same
+            // target, `acquire`'s every `AIM_EVERY` ticks) is answered as
+            // is; only one it does not turns the chain.
+            if head_on(u, n) {
+                u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));
+            } else {
+                next |= aim(u, n).await;
+            }
         }
     }
+}
+
+/// The head points within [`AIM_COS`] of weapon 0's last request.
+fn head_on(u: Unit, n: Names) -> bool {
+    let f = bone_world(
+        u.entity(),
+        u.get::<Layers>().model,
+        n.head,
+        u.tick(),
+        &u.get::<Position>(),
+        &u.get::<Body>(),
+        &u.get::<Orientation>(),
+    )
+    .dir(Axis::FORWARD);
+    let d = u.get::<Weapons>().dir(0);
+    f[0] * d[0] + f[1] * d[1] + f[2] * d[2] >= AIM_COS
 }
 
 /// The head jerked up and back, then given back to the clips.
@@ -1288,19 +1311,7 @@ async fn aim(u: Unit, n: Names) -> u32 {
         // The body carries the chain while it turns: answer the newest
         // request once the head points along it, else go round the chain
         // again.
-        let f = bone_world(
-            u.entity(),
-            u.get::<Layers>().model,
-            n.head,
-            u.tick(),
-            &u.get::<Position>(),
-            &u.get::<Body>(),
-            &u.get::<Orientation>(),
-        )
-        .dir(Axis::FORWARD);
-        let w = u.get::<Weapons>();
-        let d = w.dir(0);
-        if f[0] * d[0] + f[1] * d[1] + f[2] * d[2] < AIM_COS {
+        if !head_on(u, n) {
             continue;
         }
         u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));

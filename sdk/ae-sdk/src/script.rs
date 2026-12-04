@@ -933,6 +933,20 @@ fn bump_leave() {
     });
 }
 
+/// Run `f` with the poll's arena off: what it allocates comes from the
+/// heap and may outlive the poll (a cache kept across calls). It must not
+/// free or grow a block of the arena.
+pub(crate) fn off_arena<R>(f: impl FnOnce() -> R) -> R {
+    let saved = BUMP.with(|b| b.get());
+    if !saved.on {
+        return f();
+    }
+    BUMP.with(|b| b.set(Bump { on: false, ..saved }));
+    let r = f();
+    BUMP.with(|b| b.set(saved));
+    r
+}
+
 /// A block from an earlier poll was freed or grown: something allocated in
 /// a script was kept across an `await`.
 #[inline(never)]
