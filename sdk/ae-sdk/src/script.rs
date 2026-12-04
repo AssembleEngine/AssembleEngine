@@ -47,7 +47,7 @@
 //!   It writes only its own unit's components (the system's `write` terms);
 //!   spawns and events go through the usual commands.
 //! * **Waiting.** The engine's futures set the row's wake tick
-//!   ([`Unit::sleep`], [`Unit::sleep_ticks`], [`Unit::next_tick`], and the
+//!   ([`Unit::sleep`], and the
 //!   waits that check every tick: [`Unit::until`] and the animation ones)
 //!   or its wait mask ([`Unit::callin`]). A poll that returns `Pending`
 //!   having set neither awaited something that is not the engine's and
@@ -81,7 +81,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use std::alloc::Layout;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A unit's coroutine. Spawn a unit with `Script::default()` (and
 /// `Callins::default()` if anything posts it callins); [`resume`] does the
@@ -154,6 +154,9 @@ pub mod callin {
     pub const HIT: u32 = 1 << 4;
     /// The unit was killed.
     pub const KILLED: u32 = 1 << 5;
+    /// A command replaced or cancelled an animation record a script waits
+    /// for (`ae_sdk::anim`): the waits look again.
+    pub const ANIM_FINISHED: u32 = 1 << 6;
     /// The first of the game's own kinds.
     pub const GAME: u32 = 1 << 16;
     pub const ALL: u32 = u32::MAX;
@@ -270,27 +273,7 @@ pub fn instance_tag() -> u32 {
     TAG.with(|t| t as *const u8 as usize as u32)
 }
 
-/// The sim's ticks a second (`ae_abi::sim::TICK_HZ`).
-pub fn tick_hz() -> u32 {
-    static HZ: AtomicU32 = AtomicU32::new(0);
-    match HZ.load(Ordering::Relaxed) {
-        0 => {
-            let hz = unsafe { crate::host::ae_lookup(crate::abi::sim::SCOPE, crate::abi::sim::TICK_HZ) };
-            assert!(
-                hz != crate::abi::lookup::MISSING && hz > 0,
-                "the host gives no tick rate"
-            );
-            HZ.store(hz, Ordering::Relaxed);
-            hz
-        }
-        hz => hz,
-    }
-}
-
-/// Ticks of `ms` milliseconds, rounded up: `ceil(ms × rate / 1000)`.
-pub fn ms_ticks(ms: u32) -> u64 {
-    (ms as u64 * tick_hz() as u64).div_ceil(1000)
-}
+pub use crate::{ms_ticks, tick_hz};
 
 /// The unit a script runs for: its components in the row being polled.
 /// Copy it freely; it holds nothing.
@@ -349,22 +332,15 @@ impl Unit {
         (n != 0).then(|| unsafe { out.assume_init() })
     }
 
-    /// Wait `ms` milliseconds (at least one tick): [`ms_ticks`].
+    /// Wait `ms` milliseconds, rounded up to whole frames at the game's
+    /// frame rate ([`ms_ticks`]), and at least one frame: `sleep(0)` waits
+    /// for the next frame. The only sleep: game code counts time in
+    /// milliseconds, never in frames (the game picks its frame rate).
     pub fn sleep(&self, ms: u32) -> Sleep {
-        self.sleep_ticks(ms_ticks(ms))
-    }
-
-    /// Wait `ticks` ticks (at least one).
-    pub fn sleep_ticks(&self, ticks: u64) -> Sleep {
         Sleep {
-            ticks: ticks.max(1),
+            ticks: ms_ticks(ms).max(1),
             until: 0,
         }
-    }
-
-    /// Wait for the next tick.
-    pub fn next_tick(&self) -> Sleep {
-        self.sleep_ticks(1)
     }
 
     /// Wait until `done()` (checked now, then once a tick).
@@ -383,7 +359,7 @@ impl Unit {
 #[cfg(feature = "aim")]
 impl Unit {
     /// A world direction in its frame, by its `Orientation` (a term of the
-    /// resuming system): what an aim request gives, as `Anim::dir_in`
+    /// resuming system): what an aim request gives, as `anim::dir_in`
     /// takes it.
     pub fn to_unit(&self, dir: [f32; 3]) -> [f32; 3] {
         self.get::<crate::aim::Orientation>().to_unit(dir)
@@ -392,28 +368,122 @@ impl Unit {
 
 #[cfg(feature = "anim")]
 impl Unit {
-    /// Wait for `bone`'s turn (or spin up) to finish (`Anim::turned`; the
-    /// resuming system reads `Anim`). A turn set this poll has not started.
-    pub fn turned(&self, bone: u16) -> Until<impl FnMut() -> bool> {
-        let u = *self;
-        self.until(move || u.get::<crate::anim::Anim>().turned(bone))
+    /// Its animation commands, issued at this tick (the resuming system
+    /// declares `emits(AnimCmd)`).
+    pub fn anim(&self) -> crate::anim::Animator {
+        crate::anim::Animator::new(self.entity(), self.tick())
     }
 
-    /// Wait for `bone`'s move to arrive (`Anim::moved`).
-    pub fn moved(&self, bone: u16) -> Until<impl FnMut() -> bool> {
-        let u = *self;
-        self.until(move || u.get::<crate::anim::Anim>().moved(bone))
+    /// Wait for `bone`'s rotation (a turn, or a spin-down after
+    /// `stop_spin`) to finish: `true` when it did, `false` when a command
+    /// replaced or cancelled it first, or for a spin (it has no end) or a
+    /// bone that is not custom. It sleeps until the known end frame (a
+    /// command replacing it wakes it early through
+    /// `callin::ANIM_FINISHED`). The resuming system declares `get(BoneId,
+    /// BoneAnim)`, `emits(AnimCmd)` and `write(Callins)`.
+    pub fn turned(&self, bone: u16) -> AnimWait {
+        AnimWait::new(crate::anim::channel::ROTATION, bone)
     }
 
-    /// Wait for `layer`'s clip to end (`Anim::ended`: a clip played once,
-    /// at its end). A clip played this poll has not.
-    pub fn ended(&self, layer: usize) -> Until<impl FnMut() -> bool> {
-        let u = *self;
-        self.until(move || u.get::<crate::anim::Anim>().ended(layer))
+    /// Wait for `bone`'s move to arrive (as [`Unit::turned`]).
+    pub fn moved(&self, bone: u16) -> AnimWait {
+        AnimWait::new(crate::anim::channel::TRANSLATION, bone)
+    }
+
+    /// Wait for `bone`'s scale to arrive (as [`Unit::turned`]).
+    pub fn scaled(&self, bone: u16) -> AnimWait {
+        AnimWait::new(crate::anim::channel::SCALE, bone)
+    }
+
+    /// Wait for `layer`'s clip, played `once`, to reach its end: `true`
+    /// then, `false` when the layer was played over or stopped first, or
+    /// at once for a looping, ping-pong or held clip. The resuming system
+    /// reads `Layers`.
+    pub fn ended(&self, layer: usize) -> AnimWait {
+        AnimWait::new(crate::anim::channel::LAYER, layer as u16)
     }
 }
 
-/// [`Unit::sleep_ticks`].
+/// [`Unit::turned`], [`Unit::moved`], [`Unit::scaled`], [`Unit::ended`].
+#[cfg(feature = "anim")]
+#[must_use = "a wait does nothing unless awaited"]
+pub struct AnimWait {
+    channel: u8,
+    /// The bone, or the layer.
+    slot: u16,
+    /// Its `WAIT` command is out.
+    registered: bool,
+}
+
+#[cfg(feature = "anim")]
+impl AnimWait {
+    fn new(channel: u8, slot: u16) -> Self {
+        Self {
+            channel,
+            slot,
+            registered: false,
+        }
+    }
+}
+
+#[cfg(feature = "anim")]
+impl Future for AnimWait {
+    type Output = bool;
+
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<bool> {
+        use crate::anim::{Bones, Layers, channel, clip_duration, frame_seconds, mode, wait_flags};
+        let c = cx();
+        let anim = crate::anim::Animator::new(c.entity, c.tick);
+        let wake = |due: u64| {
+            c.due.set(c.due.get().min(due));
+            if c.callins {
+                c.waits.set(c.waits.get() | callin::ANIM_FINISHED);
+            }
+        };
+        if !self.registered {
+            // Its command applies this tick: look from the next.
+            anim.wait(self.channel, self.slot);
+            self.registered = true;
+            wake(c.tick + 1);
+            return Poll::Pending;
+        }
+        let fs = frame_seconds();
+        let (flags, end, endless, idle) = if self.channel == channel::LAYER {
+            let layers = Unit::default().get::<Layers>();
+            let Some(l) = layers.layer.get(self.slot as usize).copied() else {
+                return Poll::Ready(false);
+            };
+            let end = l.end_frame(clip_duration(layers.model, l.clip), fs);
+            let endless = l.clip == 0 || l.mode != mode::ONCE || l.speed == 0.0;
+            (l.flags, end, endless, false)
+        } else {
+            let bones = Bones::of(c.entity);
+            let Some(i) = bones.find(self.slot) else {
+                return Poll::Ready(false);
+            };
+            let a = &bones.anim[i];
+            if a.is_released() {
+                return Poll::Ready(false);
+            }
+            let s = a.channel(self.channel);
+            (s.flags, s.end_frame(fs), s.is_endless(), !s.is_active())
+        };
+        let done = |result: bool| {
+            anim.clear(self.channel, self.slot);
+            Poll::Ready(result)
+        };
+        if flags & wait_flags::SUPERSEDED != 0 || endless {
+            return done(false);
+        }
+        if idle || c.tick >= end {
+            return done(true);
+        }
+        wake(end);
+        Poll::Pending
+    }
+}
+
+/// [`Unit::sleep`].
 #[must_use = "a sleep does nothing unless awaited"]
 pub struct Sleep {
     ticks: u64,

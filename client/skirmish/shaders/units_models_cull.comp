@@ -1,10 +1,10 @@
 #version 460
 // units_cull.comp for a renderer with models: a unit of a class with a
-// model is tested with its model's bounding sphere (with manual joints
-// shown, POSE_MANUAL in its pose, the one covering any turn: models.rs
-// turned_sphere) and appended to its
+// model is tested with its model's bounding sphere and appended to its
 // class's region of the visible list, counted in each of the class's
-// commands (one per primitive, classCommands); the others as darts.
+// commands (one per primitive, classCommands), and queued for the pose
+// (queuePose, then flushPose once per invocation after the cull; a row with
+// POSE_ALWAYS is queued whatever draws it); the others as darts.
 // With SUB (refraction frames), blips and ghosts go to the water
 // overlay's commands instead of the camera's (appendOverlay).
 // Every row's placement goes to the end of the visible list (placeUnit,
@@ -53,6 +53,7 @@ void appendOverlay(uint i, ModelClass mc) {
         atomicAdd(cmdWords[at + countWord(classCommands[mc.cmd.x + k])], 1u);
     }
     visible[draws[first].visibleBase + u.counts.y - 1u - slot] = i;
+    queuePose(i);
 }
 #endif
 
@@ -66,11 +67,11 @@ void appendMirror(uint i, ModelClass mc) {
         atomicAdd(mirrorWords[countWord(classCommands[mc.cmd.x + k])], 1u);
     }
     mirrorVisible[draws[first].visibleBase + slot] = i;
+    queuePose(i);
 }
 #endif
 
-void main() {
-    uint i = gl_GlobalInvocationID.x;
+void cull(uint i) {
     if (i >= u.counts.x) {
         return;
     }
@@ -80,6 +81,10 @@ void main() {
     Unit unit = loadUnit(i);
     placeUnit(UNIT_VISIBLE_INDEX, i, unit);
     ModelClass mc = modelClasses[unit.cls];
+    uint pose = attru(ATTR_POSE, i);
+    if (pose != NO_POSE && (pose & POSE_ALWAYS) != 0u) {
+        queuePose(i);
+    }
 #ifndef MIRROR
     if (mirrorListsBound() && eligible(i)) {
         Unit m = mirrorUnit(unit, i);
@@ -92,10 +97,6 @@ void main() {
             }
         } else {
             vec4 s = mc.sphere;
-            uint p = attru(ATTR_POSE, i);
-            if (mc.fit.y > 0.0 && p != NO_POSE && (p & POSE_MANUAL) != 0u) {
-                s = vec4(mc.sphere.xyz * mc.fit.z, mc.fit.y);
-            }
             vec3 c = place(m, s.xyz);
             float mr = s.w * m.size + rideMargin(m);
             if (mirrorReachesWater(c, mr) && inMirrorView(c, mr)) {
@@ -121,14 +122,7 @@ void main() {
         }
         return;
     }
-    // Manual joints can reach past the clips' sphere: a unit with any
-    // shown (in either record: its pose's POSE_MANUAL, so the cull does
-    // not read the animation table) takes the sphere covering any turn.
     vec4 sphere = mc.sphere;
-    uint pose = attru(ATTR_POSE, i);
-    if (mc.fit.y > 0.0 && pose != NO_POSE && (pose & POSE_MANUAL) != 0u) {
-        sphere = vec4(mc.sphere.xyz * mc.fit.z, mc.fit.y);
-    }
     vec3 centre = place(unit, sphere.xyz);
     float r = sphere.w * unit.size + rideMargin(unit);
 #ifdef MIRROR
@@ -142,4 +136,10 @@ void main() {
 #endif
         append(i, mc, 0u);
     }
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    cull(i);
+    flushPose(i);
 }

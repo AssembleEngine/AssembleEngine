@@ -461,13 +461,6 @@ pub mod engine {
     /// Event `MapStart { index, count: u32, x, y, extent: f32, reserved }`:
     /// a start point of the loaded map (the nav plugin's `map_starts`).
     pub const MAP_START: u64 = super::name_id("MapStart");
-    /// `Anim { model: u64, ... }`: a unit's animation channels (M14; the
-    /// layout is `ae_sdk::anim::Anim`'s).
-    pub const ANIM: u64 = super::name_id("Anim");
-    /// `Bounds { min, max: [f32; 3] }`: the box of a unit's posed mesh in
-    /// its model's space, as `ae_sdk::anim::Anim::update_bounds` last
-    /// measured it.
-    pub const BOUNDS: u64 = super::name_id("Bounds");
     /// `Script { state, polls: u32, due: u64, ... }`: a unit's coroutine
     /// (M14; the layout is `ae_sdk::script::Script`'s).
     pub const SCRIPT: u64 = super::name_id("Script");
@@ -524,16 +517,14 @@ pub mod script {
 }
 
 /// Name lookups (`ae_lookup(scope, name)`): host plugins publish names in
-/// scopes, a module asks for them by hashes. The animation service's
-/// scope is the model's id ([`name_id`] of its name), its names
-/// [`name_id_from`] one of these prefixes and the name.
+/// scopes, a module asks for them by hashes. The model service's scope is
+/// the model's id ([`name_id`] of its name), its names [`name_id_from`]
+/// one of these prefixes and the name.
 pub mod lookup {
     /// A clip, numbered from 1.
     pub const CLIP: &str = "clip:";
-    /// A bone.
+    /// A bone, numbered from 0 (the model's root).
     pub const BONE: &str = "bone:";
-    /// A joint mask, numbered from 1.
-    pub const MASK: &str = "mask:";
     /// What the lookup returns for a name it does not have.
     pub const MISSING: u32 = u32::MAX;
 }
@@ -545,20 +536,34 @@ pub mod lookup {
 pub mod query {
     /// What `ae_query` returns for an op no plugin answers.
     pub const MISSING: u32 = u32::MAX;
-    /// `ae_model::anim::Rig::dir_in`. Input: the unit's `Anim` value, then
-    /// the bone (`u32`) and the direction (3 × `f32`); output: 3 × `f32`.
-    pub const ANIM_DIR_IN: &str = "anim:dir_in";
-    /// `ae_model::anim::Rig::bounds`. Input: the unit's `Anim` value;
-    /// output: the box's min then max (6 × `f32`), all zeros for a model
-    /// the plugin does not have.
-    pub const ANIM_BOUNDS: &str = "anim:bounds";
-    /// `ae_model::anim::Rig::bone_frame` placed in the world. Input: the
-    /// unit's `Anim` value, then the bone (`u32`), the unit's ground point
-    /// and radius (x, y, radius: 3 × `f32`, from `Position` and `Body`) and its
-    /// facing (4 × `f32`); output: the bone's origin in the world (3 ×
-    /// `f32`; height above the unit's ground point) and its rotation from
-    /// the unit's frame at rest to the world (4 × `f32`).
-    pub const ANIM_BONE_WORLD: &str = "anim:bone_world";
+    /// A model's shape (`ae_services::model`; content, read once at
+    /// load). Input: the model id (`u64`). Output: bones (`u32`), clips
+    /// (`u32`), the footprint (`f32`, `ae_model::footprint` of the rest
+    /// bounds), then the rest bounds' min and max (6 × `f32`): 36 bytes.
+    /// An unknown model writes nothing (0 bytes).
+    pub const MODEL_INFO: &str = "model:info";
+    /// A clip. Input: the model id (`u64`), the clip (`u32`, from 1).
+    /// Output: its duration in seconds (`f32`) and its tracks (`u32`); 0
+    /// bytes for no such clip.
+    pub const MODEL_CLIP: &str = "model:clip";
+    /// A bone's chain to the root. Input: the model id (`u64`), the bone
+    /// (`u32`). Output: the bones from it to the root (`u32` count), then
+    /// per bone its index (`u32`) and its rest local transform as a 3x4
+    /// matrix, rows first (12 × `f32`), as many as fit; 0 bytes for no such
+    /// bone.
+    pub const MODEL_CHAIN: &str = "model:chain";
+    /// A bone's rest local as translation, rotation (xyzw) and scale.
+    /// Input: the model id (`u64`), the bone (`u32`). Output: its parent
+    /// (`u32`, `u32::MAX` for the root), then 10 × `f32`; 0 bytes for no
+    /// such bone. The TRS is approximate where the rest is not one (see
+    /// `ae_model::Bone`).
+    pub const MODEL_BONE: &str = "model:bone";
+    /// A clip's track on a bone. Input: the model id (`u64`), the clip
+    /// (`u32`, from 1), the bone (`u32`). Output: its presence bits and key
+    /// count (2 × `u32`; 0 and 0 where the clip does not animate the
+    /// bone), then as many of its keys as fit (48 bytes each,
+    /// `ae_model::Key`).
+    pub const MODEL_TRACK: &str = "model:track";
     /// The map's ground height at a cell as the map starts (content: no
     /// `TerrainEdit` counts). Input: the cell's x and y (2 × `i32`);
     /// output: the height in decimetres (`i32`). A cell off the map traps.

@@ -131,13 +131,13 @@
       "abstract": true,
       "components": {
         "Aim": {},
-        "Anim": {
-          "model": "fox"
-        },
         "Body": {
           "radius": 4.0
         },
         "Callins": {},
+        "Layers": {
+          "model": "fox"
+        },
         "NavAgent": {},
         "Orientation": {},
         "Queue": {

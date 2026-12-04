@@ -376,7 +376,9 @@ impl ModuleScene {
     /// memory, and put the world's writer in `link` (the sim's next frame
     /// goes there).
     pub fn attach_render_world(&mut self, link: &crate::units::RenderLink) -> Result<()> {
-        let writer = self.wasm.attach_render_world(link.components())?;
+        let writer = self
+            .wasm
+            .attach_render_world(link.components(), link.models().clone())?;
         link.attach(writer);
         Ok(())
     }

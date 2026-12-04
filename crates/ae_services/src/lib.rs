@@ -10,16 +10,16 @@
 //!   every `Body`, for module systems' `ae_sdk::spatial_radius` queries.
 //! * [`catalog::CatalogPlugin`]: `catalog_spawn` spawns catalogue defs
 //!   from `SpawnRequest` events, with their allyteam and position.
-//! * [`anim::AnimPlugin`]: `anim` advances every unit's animation channels
-//!   (`ae_sdk::anim::Anim`) with its model, and publishes the models' clip,
-//!   bone and mask names for lookups.
+//! * [`model::ModelPlugin`]: no systems; publishes the content models'
+//!   clip and bone names for lookups and answers the model queries
+//!   (`ae_abi::query::MODEL_*`) `ae_sdk::anim` builds on.
 //! * [`sensors::SensorsPlugin`]: `sensors`, a stream host system, stamps
 //!   every allyteam's sensor coverage once a tick when the frame is first
 //!   streamed, for stream systems' `ae_sdk::nav::cover` queries.
 
-pub mod anim;
 pub mod catalog;
 pub mod fx;
+pub mod model;
 pub mod nav;
 pub mod sensors;
 pub mod spatial;

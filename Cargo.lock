@@ -288,6 +288,7 @@ dependencies = [
 name = "ae_render"
 version = "0.0.1"
 dependencies = [
+ "ae-sdk",
  "ae_abi",
  "ae_framegraph",
  "ae_gltf",

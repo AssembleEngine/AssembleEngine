@@ -871,24 +871,21 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>) -> Result<UnitsSetup>
     // With an observer the classes end with the blips'.
     let blip = s.observer.map(|_| classes.len() - 1);
     let models = models::per_class(&s.models, classes.len(), blip);
-    // Each class's model posed by the sim's rig of that name (its clips
-    // and masks), made as the sim makes it; the module poses a unit whose
-    // `Anim` names that model.
-    let rigs: Vec<(String, Arc<ae_model::anim::Rig>)> = s.rigs()?.into_iter().map(|(n, r)| (n, Arc::new(r))).collect();
+    // Each class's model by name; the module poses a unit whose `Layers`
+    // names that model (its clips through the `ae_model` imports).
     let names = models::names_per_class(&s.models, classes.len(), blip);
-    let rig_of = |name: &Option<String>| rigs.iter().find(|(n, _)| Some(n) == name.as_ref());
     Ok(UnitsSetup {
         world: link,
         looks: s.own_classes().len() as u32,
         posed: names
             .iter()
-            .map(|name| rig_of(name).map(|(n, _)| ae_sdk::anim::model_id(n)))
+            .map(|name| name.as_deref().map(ae_sdk::anim::model_id))
             .collect(),
         capacity: s.unit_capacity(),
         classes,
         min_pixels: 7.0,
+        tick_hz: (1.0 / ae_nav::math::TICK_SECONDS).round() as u32,
         models,
-        rigs: names.iter().map(|name| rig_of(name).map(|(_, r)| r.clone())).collect(),
     })
 }
 

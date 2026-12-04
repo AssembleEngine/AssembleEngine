@@ -1,12 +1,13 @@
 //! Aiming in the world (feature `aim`, M14): a unit's [`Orientation`] (its
 //! frame's orientation, synced), where its bones are in the world
-//! ([`Anim::bone_world`]), and its [`Weapons`] (aim-from and fire-from
-//! bones, aim requests and answers). Opt-in, as `nav`: every component
-//! compiled takes an entity id in the module, used or not.
+//! ([`bone_world`]), and its [`Weapons`] (aim-from and fire-from bones, aim
+//! requests and answers). Opt-in, as `nav`: every component compiled takes
+//! an entity id in the module, used or not.
 
-use crate::anim::{Anim, Axis, norm};
+use crate::anim::math::{self, Mat3, norm, qconj, qmul, qnorm, qrot};
+use crate::anim::{Axis, Bones, model_info, synced};
 use crate::nav::{Body, Position};
-use crate::{Component, abi};
+use crate::{Component, Entity, abi};
 
 /// A unit's orientation: the rotation from its frame (x forward, y up, z
 /// right: the model's) to the world's (nav x, up, nav y; the renderer's x,
@@ -139,14 +140,15 @@ impl Weapons {
     }
 }
 
-/// Where a bone is in the world ([`Anim::bone_world`]).
+/// Where a bone is in the world ([`bone_world`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoneWorld {
     /// Its origin: nav x, height above the unit's ground point, nav y.
     pub pos: [f32; 3],
-    /// The rotation from the unit's frame at rest to the world, as the
-    /// bone carries it.
-    pub rot: [f32; 4],
+    /// From the unit's frame at rest to the world, as the bone carries it
+    /// (the unit's facing, and the bone's motion from its rest; scale and
+    /// all), rows first.
+    pub basis: Mat3,
 }
 
 impl BoneWorld {
@@ -154,81 +156,62 @@ impl BoneWorld {
     /// pointing, e.g. [`Axis::FORWARD`]) points now, in the world.
     pub fn dir(&self, axis: Axis) -> [f32; 3] {
         assert!(!axis.bone, "BoneWorld::dir takes an axis in the unit's frame");
-        qrot(self.rot, norm(axis.v))
+        norm(math::mat3_apply(&self.basis, axis.v))
+    }
+
+    /// `offset` in the unit-frame axes, as the bone carries them.
+    pub fn point(&self, offset: [f32; 3]) -> [f32; 3] {
+        math::mat3_apply(&self.basis, offset)
     }
 }
 
-impl Anim {
-    /// Where `bone` is in the world for a unit at `pos`, of `body`'s radius,
-    /// with `orientation`,
-    /// as these channels pose it (commands not yet taken by the engine do
-    /// not count, as for [`Anim::bounds`]): the model fitted to the unit's
-    /// radius as the renderer draws it, from the unit's ground point (the
-    /// sim has no terrain height: heights are above that point). Where
-    /// aim directions are measured from, and shots leave from.
-    pub fn bone_world(&self, bone: u16, pos: &Position, body: &Body, orientation: &Orientation) -> BoneWorld {
-        const N: usize = size_of::<Anim>();
-        let mut input = [0u8; N + 32];
-        // SAFETY: `Anim` is plain data (`repr(C)`, no padding read back).
-        input[..N].copy_from_slice(unsafe { core::slice::from_raw_parts((self as *const Anim).cast::<u8>(), N) });
-        let words = [
-            bone as u32,
-            pos.x.to_bits(),
-            pos.y.to_bits(),
-            body.radius.to_bits(),
-            orientation.rot[0].to_bits(),
-            orientation.rot[1].to_bits(),
-            orientation.rot[2].to_bits(),
-            orientation.rot[3].to_bits(),
-        ];
-        for (k, w) in words.iter().enumerate() {
-            input[N + 4 * k..N + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
-        }
-        let mut out = [0f32; 7];
-        let op = abi::name_id(abi::query::ANIM_BONE_WORLD);
-        let n = unsafe {
-            crate::host::ae_query(
-                op,
-                input.as_ptr() as usize as u32,
-                input.len() as u32,
-                out.as_mut_ptr() as usize as u32,
-                28,
-            )
+/// Where `bone` of `unit` (on model `model`) is in the world at frame
+/// `now`, for a unit at `pos`, of `body`'s radius, with `orientation`: the
+/// sim's view of the pose ([`crate::anim::synced`]: custom bones and rest
+/// locals; a clip-driven bone counts as at rest), the model fitted to the
+/// unit's radius as the renderer draws it, from the unit's ground point
+/// (the sim has no terrain height: heights are above that point). Where aim
+/// directions are measured from, and shots leave from. The calling system
+/// declares `get(BoneId, BoneAnim)`.
+pub fn bone_world(
+    unit: Entity,
+    model: u64,
+    bone: u16,
+    now: u64,
+    pos: &Position,
+    body: &Body,
+    orientation: &Orientation,
+) -> BoneWorld {
+    bone_world_of(model, &Bones::of(unit), bone, now, pos, body, orientation)
+}
+
+/// [`bone_world`] with the unit's custom bones read already.
+pub fn bone_world_of(
+    model: u64,
+    bones: &Bones,
+    bone: u16,
+    now: u64,
+    pos: &Position,
+    body: &Body,
+    orientation: &Orientation,
+) -> BoneWorld {
+    let facing = math::quat_mat3(orientation.rot);
+    let (Some(info), Some(s)) = (model_info(model), synced(model, bones, bone, now, false)) else {
+        return BoneWorld {
+            pos: [pos.x, 0.0, pos.y],
+            basis: facing,
         };
-        assert!(n == 28, "the engine has no animation service (`ae_query` {})", n);
-        BoneWorld {
-            pos: [out[0], out[1], out[2]],
-            rot: [out[3], out[4], out[5], out[6]],
-        }
-    }
-}
-
-fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    let [ax, ay, az, aw] = a;
-    let [bx, by, bz, bw] = b;
-    [
-        aw * bx + ax * bw + ay * bz - az * by,
-        aw * by - ax * bz + ay * bw + az * bx,
-        aw * bz + ax * by - ay * bx + az * bw,
-        aw * bw - ax * bx - ay * by - az * bz,
-    ]
-}
-
-fn qconj(q: [f32; 4]) -> [f32; 4] {
-    [-q[0], -q[1], -q[2], q[3]]
-}
-
-fn qnorm(q: [f32; 4]) -> [f32; 4] {
-    let n = libm::sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    if n > 0.0 {
-        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    };
+    let k = if info.footprint > 0.0 {
+        body.radius / info.footprint
     } else {
-        [0.0, 0.0, 0.0, 1.0]
+        1.0
+    };
+    let p = [s.global[3] * k, s.global[7] * k, s.global[11] * k];
+    let v = qrot(orientation.rot, p);
+    let carried = math::mat3_mul(&math::mat3(&s.global), &math::mat3_inverse(&math::mat3(&s.rest_global)));
+    BoneWorld {
+        pos: [pos.x + v[0], v[1], pos.y + v[2]],
+        basis: math::mat3_mul(&facing, &carried),
     }
-}
-
-/// `v` rotated by `q` (as `ae_model::anim::qrot`).
-pub(crate) fn qrot(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let r = qmul(qmul(q, [v[0], v[1], v[2], 0.0]), qconj(q));
-    [r[0], r[1], r[2]]
 }

@@ -15,6 +15,7 @@
 //!   against them, and the model set sizes the records' table.
 
 use ae_store::render::{RenderComponent, Writer};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// The attributes of an instance stream, in column order. Positions are on
@@ -24,10 +25,8 @@ use std::sync::{Arc, Mutex};
 /// normalised, zero: the identity), and `prev_rot` the previous tick's,
 /// which the shaders slerp to `rot` by the frame's interpolation alpha;
 /// `class` is a `u32` indexing [`UnitsSetup::classes`]. `pose` (a `u32`)
-/// is where a unit with a model finds its two animation records in the
-/// animation table (what the module wrote there; see
-/// [`RECORD_CELLS`]), with [`POSE_MANUAL`] set when either record shows a
-/// manual joint, or [`NO_POSE`] for the rest pose. `water` is depth in
+/// is the module's: where a posed unit's animation data is in its
+/// animation table, or [`NO_POSE`] for the rest pose. `water` is depth in
 /// metres below the surface (zero on land or at the surface). `view` is
 /// the `u32` observer state: Own=0, Seen=1, Blip=2, Ghost=3. Unfiltered
 /// streams use Own. All attributes other than `class`, `pose` and `view`
@@ -75,39 +74,10 @@ pub const ATTR_VIEW: usize = 16;
 pub const VIEW_SEEN: u32 = 1;
 /// The `pose` of a unit drawn at its model's rest pose.
 pub const NO_POSE: u32 = u32::MAX;
-/// Set in a `pose` other than [`NO_POSE`] when either of the unit's
-/// records shows a manual joint: the cull takes the sphere covering any
-/// turn (`models::turned_sphere`) from it, not from the table. The rest
-/// is the first record's cell ([`pose_cell`]); a table never reaches
-/// `1 << 31` cells.
-pub const POSE_MANUAL: u32 = 1 << 31;
+/// Set in a `pose` other than [`NO_POSE`] when the module's cull poses the
+/// unit whatever draws it (its model lights ride its joints).
+pub const POSE_ALWAYS: u32 = 1 << 31;
 
-/// The first record cell of `pose` (not [`NO_POSE`]), without
-/// [`POSE_MANUAL`].
-pub const fn pose_cell(pose: u32) -> u32 {
-    pose & !POSE_MANUAL
-}
-
-/// A cell of the animation table: four 32-bit words (a vec4 on the GPU).
-pub type Cell = [u32; 4];
-
-/// Cells of one animation record: what a unit's model does at a tick, as
-/// the pose needs it (its `ae_model::anim::Channels` less what only moves
-/// them on). A posed unit has two from its `pose`, each stamped with its
-/// tick; it is drawn between their poses at the drawn tick (`tick - 1 +
-/// alpha`; before the older or past the newer, at that one). The cells
-/// (`shaders/units_pose.comp` reads them):
-/// * 0: (tick, manual entries shown `n`, bit mask of instant manual entries, 0);
-/// * 1..=4: per layer (clip `| mask << 16`, mode `| kind << 8`, weight,
-///   phase), floats as their bits; clip 0 is an empty layer;
-/// * 5, 6: per manual entry `k < n` word `k`: bone `| kind << 16`;
-/// * 7..=14: per manual entry `k < n` its value (a quaternion, or xyz).
-///
-/// The entries are the channels' that show (not empty, not waiting for
-/// their start: `Manual::shows`), in order.
-pub const RECORD_CELLS: usize = 15;
-/// Cells of a posed unit's two records.
-pub const POSE_CELLS: usize = 2 * RECORD_CELLS;
 /// Classes with their own colour; higher class ids use the last one.
 pub const MAX_CLASSES: usize = 16;
 
@@ -115,9 +85,12 @@ pub const MAX_CLASSES: usize = 16;
 type WriteFrame = Box<dyn Fn(&mut Writer) + Send + Sync>;
 
 /// The render world between the sim thread and the module: its
-/// components, and the writer of the world the module now reads.
+/// components, the writer of the world the module now reads, and the
+/// models the module may ask about (the `ae_model` imports).
 pub struct RenderLink {
     components: Vec<RenderComponent>,
+    /// By model id (`ae_sdk::anim::model_id` of the name).
+    models: Arc<BTreeMap<u64, Arc<ae_model::Model>>>,
     writer: Mutex<Option<Writer>>,
     /// Written into each new world as it attaches (a static scene's
     /// frame).
@@ -128,9 +101,20 @@ impl RenderLink {
     pub fn new(components: Vec<RenderComponent>) -> Self {
         Self {
             components,
+            models: Arc::default(),
             writer: Mutex::new(None),
             on_attach: None,
         }
+    }
+
+    /// The models the module may ask about, by id.
+    pub fn with_models(mut self, models: BTreeMap<u64, Arc<ae_model::Model>>) -> Self {
+        self.models = Arc::new(models);
+        self
+    }
+
+    pub fn models(&self) -> &Arc<BTreeMap<u64, Arc<ae_model::Model>>> {
+        &self.models
     }
 
     /// A link that writes a frame into each new world as it attaches: a
@@ -183,7 +167,7 @@ pub struct UnitsSetup {
     /// with an observer the same looks seen, then the blip (the module
     /// picks a row's class from its look and what the observer sees).
     pub looks: u32,
-    /// Per class: the model id (`ae_sdk::anim::model_id`) whose `Anim` the
+    /// Per class: the model id (`ae_sdk::anim::model_id`) whose `Layers` the
     /// module poses the class's units by (none: drawn at rest).
     pub posed: Vec<Option<u64>>,
     /// Instances per frame; rows beyond it are not drawn.
@@ -192,14 +176,14 @@ pub struct UnitsSetup {
     /// Units smaller than this on screen are drawn this large (pixels,
     /// across), so they stay visible from far away.
     pub min_pixels: f32,
+    /// The sim's frames a second: the animation records' anchors are sim
+    /// frames, so the module times them by it (`units.tick_hz`).
+    pub tick_hz: u32,
     /// A model per class (`models[class]`, [`crate::models`]); a class
     /// without one (or beyond the list) is drawn as a dart. A model's
     /// class colour is not used. Empty: darts only, and the renderer is
     /// exactly the darts' one.
     pub models: Vec<Option<Arc<ae_model::Model>>>,
-    /// The rig each model is posed by (`rigs[class]`: the sim's, with its
-    /// masks); none or beyond the list: one made from the model.
-    pub rigs: Vec<Option<Arc<ae_model::anim::Rig>>>,
 }
 
 #[cfg(test)]
@@ -259,6 +243,6 @@ mod tests {
         }
         assert_eq!(define("VIEW_SEEN"), VIEW_SEEN);
         assert_eq!(define("NO_POSE"), NO_POSE);
-        assert_eq!(define("POSE_MANUAL"), POSE_MANUAL);
+        assert_eq!(define("POSE_ALWAYS"), POSE_ALWAYS);
     }
 }

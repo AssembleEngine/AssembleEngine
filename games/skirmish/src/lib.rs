@@ -40,14 +40,19 @@
 //!   acquisition range, then goes on. Nothing moves to attack on its own:
 //!   players and bots (`ae_bot`) send the attacks.
 //! * `face`: a fox turns toward where it moves, or, standing, toward its
-//!   target ([`TURN_RATE`]); it runs (`Run`, by the metre) while it moves
-//!   and idles (`Survey`) while it stands.
+//!   target ([`TURN_RATE`]); it runs (`Run`, its pace following the ground
+//!   speed, [`RUN_PER_METRE`]) while it moves and idles (`Survey`) while it
+//!   stands (`AnimCmd`s).
 //! * `acquire`: a fox takes the nearest enemy in weapon range as its
 //!   target (`Aim`) and asks weapon 0 to point from its aim-from bone at
 //!   the target's chest, on a new target and every [`AIM_EVERY`] ticks
 //!   (posting `AIM`); losing it posts [`LOST`].
 //! * `scripts`: every fox's script and death (`resume_with_death`).
-//! * `host(anim)`: the engine advances the channels.
+//! * `animate`: the tick's `AnimCmd`s folded into each unit's clip layers
+//!   (`Layers`) and its custom bones, child entities with a `BoneId` and a
+//!   `BoneAnim` (`ae_sdk::anim::apply`); `bones` despawns released bones
+//!   whose fade has ended (`ae_sdk::anim::reap`). The sim never samples a
+//!   clip: the client poses every visible unit on the GPU.
 //! * `fire` → `armor` → `apply` → `react`: a weapon off cooldown whose
 //!   aim the script has answered shoots its target (`DamageRequest`, a
 //!   muzzle flash at the fire-from bone, `FIRED`); armor reduces each
@@ -63,14 +68,14 @@
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
 //! * `host(fx)`: the effects sink, last of the tick.
-//! * `host(sensors)`, `view_rows`: outside the tick,
-//!   when a player's frame is streamed: what each player sees ([`view`]).
+//! * `host(sensors)`, `view_rows`, `view_bones`: outside the tick, when a
+//!   player's frame is streamed: what each player sees ([`view`]).
 
 use ae_sdk::abi::name_id;
-use ae_sdk::aim::{Orientation, Weapons};
-use ae_sdk::anim::{self, Anim, Axis, aim_angle, deg};
+use ae_sdk::aim::{Orientation, Weapons, bone_world};
+use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Layers, aim_angle, deg};
 use ae_sdk::catalog::{SpawnRequest, def_id};
-use ae_sdk::fx::Effect;
+use ae_sdk::fx::{self, Effect};
 use ae_sdk::life::{self, Dying, Fate};
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainEdit, mode,
@@ -145,7 +150,7 @@ ae_sdk::script_slots!(SLOTS, with_death(unit, death));
 pub use ae_skirmish_components::*;
 
 pub mod view;
-use view::view_rows;
+use view::{view_bones, view_rows};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -186,6 +191,10 @@ pub const RUN_FROM: f32 = 1.0;
 pub const STAND_BELOW: f32 = 0.4;
 /// `Run` clip seconds per metre, times the radius.
 pub const RUN_PER_METRE: f32 = 0.6;
+/// A running unit's clip speed is set again when the ground speed asks
+/// for one this far off (a fraction): each change is a command and a
+/// layer upload, so small drifts are left alone.
+pub const PACE_SLACK: f32 = 0.1;
 /// The death script's cap, milliseconds.
 pub const CAP_MS: u32 = 8000;
 /// How long a fallen unit lies before it is removed, milliseconds.
@@ -724,26 +733,52 @@ fn turn_toward(o: Orientation, dx: f32, dy: f32, step: f32) -> (Orientation, f32
     (Orientation::along(libm::cosf(h), libm::sinf(h)), turn.abs())
 }
 
+/// The gait's layer and clip: the top of layers 0 and 1 that plays (0:
+/// none).
+fn gait(l: &Layers) -> (usize, u16) {
+    match l.playing(1) {
+        0 => (0, l.playing(0)),
+        c => (1, c),
+    }
+}
+
+/// The gait crossfaded to `clip` over `ms` on two layers: over the clip
+/// on layer 0, `clip` fades in on layer 1; under one on layer 1, `clip`
+/// starts on layer 0 and layer 1 fades out. (A clip played over another on
+/// one layer would fade in from the rest pose.) Its command, to adjust.
+fn crossfade(anim: &Animator, l: &Layers, clip: u16, ms: u32) -> anim::Cmd {
+    match gait(l) {
+        (_, 0) => anim.play(0, clip),
+        (0, _) => anim.play(1, clip).blend_in(ms),
+        _ => {
+            anim.stop(1, ms);
+            anim.play(0, clip)
+        }
+    }
+}
+
 /// Facing and gait: a moving unit turns toward its velocity, a standing
-/// one toward its target; it runs while it moves and idles while it
-/// stands. A new clip takes back the bones the script turned (`play`), and
-/// a body turning faster than [`RESOLVE_TURN`] carries the aim chain off
-/// its solve, so then a unit that has a target is asked to aim again: it
-/// answers (and fires) once its body has settled.
+/// one toward its target; it runs while it moves, at a pace that follows
+/// its ground speed, and idles while it stands. A body turning faster than
+/// [`RESOLVE_TURN`] carries the aim chain off its solve, so then a unit
+/// that has a target is asked to aim again: it answers (and fires) once
+/// its body has settled.
 #[system(
-    read(Position, Body, Aim),
-    write(Orientation, Anim, Weapons, Callins),
+    read(Position, Body, Aim, Layers),
+    write(Orientation, Weapons, Callins),
+    emits(AnimCmd),
     without(Dying)
 )]
 fn face(run: &Run) {
-    let (positions, bodies, aims, orientations, anims, weapons, posts) = (
+    let (positions, bodies, aims, layers, orientations, weapons, posts, ids) = (
         run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Aim>(),
+        run.read::<Layers>(),
         run.write::<Orientation>(),
-        run.write::<Anim>(),
         run.write::<Weapons>(),
         run.write::<Callins>(),
+        run.entities(),
     );
     let mut cache = NameCache(None);
     for i in run.rows() {
@@ -759,27 +794,20 @@ fn face(run: &Run) {
         } else if aim.target != Entity(0) {
             (*o, turned) = turn_toward(*o, aim.x - p.x, aim.y - p.y, TURN_RATE * DT);
         }
-        let a = &mut anims[i];
-        let Some(n) = cache.of(a.model) else { continue };
-        let running = a.playing(0) == n.run;
-        let clip = if !running && speed2 > RUN_FROM * RUN_FROM {
-            Some(n.run)
-        } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || a.playing(0) == 0 {
-            Some(n.survey)
-        } else {
-            None
-        };
-        match clip {
-            Some(c) if c == n.run => {
-                a.play(0, n.run).per_metre(RUN_PER_METRE / b.radius).blend_in(200);
-            }
-            Some(_) => {
-                a.play(0, n.survey).blend_in(300);
-            }
-            None if turned <= RESOLVE_TURN => continue,
-            None => {}
+        let l = &layers[i];
+        let Some(n) = cache.of(l.model) else { continue };
+        let anim = Animator::new(ids[i], run.tick());
+        let (layer, clip) = gait(l);
+        let running = clip == n.run;
+        let pace = libm::sqrtf(speed2) * RUN_PER_METRE / b.radius;
+        if !running && speed2 > RUN_FROM * RUN_FROM {
+            crossfade(&anim, l, n.run, 200).speed(pace);
+        } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || clip == 0 {
+            let _ = crossfade(&anim, l, n.survey, 300);
+        } else if running && (l.layer[layer].speed - pace).abs() > PACE_SLACK * pace {
+            anim.layer(layer).speed(pace);
         }
-        if aim.target != Entity(0) {
+        if turned > RESOLVE_TURN && aim.target != Entity(0) {
             let w = &mut weapons[i];
             w.ask(0, w.dir(0));
             posts[i].post(callin::AIM);
@@ -794,19 +822,19 @@ fn face(run: &Run) {
 /// is posted; a target lost posts [`LOST`].
 #[system(
     serial,
-    read(Team, Position, Body, Weapon, Anim, Orientation),
+    read(Team, Position, Body, Weapon, Layers, Orientation),
     write(Aim, Weapons, Callins),
-    get(Position, Body, Anim, Orientation),
+    get(Position, Body, Layers, Orientation, BoneId, BoneAnim),
     reads_events(Seen),
     without(Dying)
 )]
 fn acquire(run: &Run) {
-    let (teams, positions, bodies, weapon, anims, orientations, aims, weapons, posts, ids) = (
+    let (teams, positions, bodies, weapon, layers, orientations, aims, weapons, posts, ids) = (
         run.read::<Team>(),
         run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Weapon>(),
-        run.read::<Anim>(),
+        run.read::<Layers>(),
         run.read::<Orientation>(),
         run.write::<Aim>(),
         run.write::<Weapons>(),
@@ -842,19 +870,19 @@ fn acquire(run: &Run) {
             continue;
         }
         let chest = match (
-            run.get_of::<Anim>(p.entity),
+            run.get_of::<Layers>(p.entity),
             run.get_of::<Position>(p.entity),
             run.get_of::<Body>(p.entity),
             run.get_of::<Orientation>(p.entity),
         ) {
-            (Some(a), Some(tp), Some(tb), Some(to)) => match cache.of(a.model) {
-                Some(n) => a.bone_world(n.spine2, &tp, &tb, &to).pos,
+            (Some(l), Some(tp), Some(tb), Some(to)) => match cache.of(l.model) {
+                Some(n) => bone_world(p.entity, l.model, n.spine2, tick, &tp, &tb, &to).pos,
                 None => [p.x, p.radius * 0.5, p.y],
             },
             _ => [p.x, p.radius * 0.5, p.y],
         };
         let w = &mut weapons[i];
-        let from = anims[i].bone_world(w.aim_from[0], &at, &b, &orientations[i]).pos;
+        let from = bone_world(ids[i], layers[i].model, w.aim_from[0], tick, &at, &b, &orientations[i]).pos;
         w.ask(0, [chest[0] - from[0], chest[1] - from[1], chest[2] - from[2]]);
         posts[i].post(callin::AIM);
     }
@@ -862,9 +890,10 @@ fn acquire(run: &Run) {
 
 /// Every unit's script and, once it is killed, its death.
 #[system(
-    read(Position, Body, Orientation),
-    write(Script, Callins, Anim, Weapons),
-    emits(Effect)
+    read(Position, Body, Orientation, Layers),
+    write(Script, Callins, Weapons),
+    get(BoneId, BoneAnim),
+    emits(Effect, AnimCmd)
 )]
 fn scripts(run: &Run) {
     script::resume_with_death(run, unit, death, CAP_MS);
@@ -874,17 +903,18 @@ fn scripts(run: &Run) {
 /// script, fires: a `DamageRequest`, a muzzle flash, and `FIRED`.
 #[system(
     serial,
-    read(Team, Position, Body, Anim, Orientation, Weapons, Aim, Weapon),
+    read(Team, Position, Body, Layers, Orientation, Weapons, Aim, Weapon),
     write(WeaponCooldown, Callins),
+    get(BoneId, BoneAnim),
     emits(DamageRequest, Effect),
     without(Dying)
 )]
 fn fire(run: &Run) {
-    let (teams, positions, bodies, anims, orientations, aimed, aims, weapons, cooldowns, posts, ids) = (
+    let (teams, positions, bodies, layers, orientations, aimed, aims, weapons, cooldowns, posts, ids) = (
         run.read::<Team>(),
         run.read::<Position>(),
         run.read::<Body>(),
-        run.read::<Anim>(),
+        run.read::<Layers>(),
         run.read::<Orientation>(),
         run.read::<Weapons>(),
         run.read::<Aim>(),
@@ -910,8 +940,9 @@ fn fire(run: &Run) {
         });
         *cooldown = w.reload;
         let r = bodies[i].radius;
-        anims[i].effect_at(
+        fx::effect_at(
             ids[i],
+            layers[i].model,
             run.tick(),
             aimed[i].fire_from[0],
             [FLASH_OFFSET * r, 0.0, 0.0],
@@ -1012,20 +1043,20 @@ fn crater(p: Position, b: Body) -> TerrainEdit {
 /// script runs), and `craters` gives it its [`crater`].
 #[system(
     serial,
-    read(Team, Health, Position, Body, Anim, Orientation),
+    read(Team, Health, Position, Body, Layers, Orientation),
     write(Callins),
-    get(Dying),
+    get(Dying, BoneId, BoneAnim),
     reads_events(Damage),
     emits(Effect),
     without(Dying)
 )]
 fn react(run: &Run) {
-    let (teams, health, positions, bodies, anims, orientations, posts, ids) = (
+    let (teams, health, positions, bodies, layers, orientations, posts, ids) = (
         run.read::<Team>(),
         run.read::<Health>(),
         run.read::<Position>(),
         run.read::<Body>(),
-        run.read::<Anim>(),
+        run.read::<Layers>(),
         run.read::<Orientation>(),
         run.write::<Callins>(),
         run.entities(),
@@ -1037,10 +1068,12 @@ fn react(run: &Run) {
             continue;
         }
         let r = bodies[i].radius;
-        if let Some(n) = cache.of(anims[i].model) {
+        let model = layers[i].model;
+        if let Some(n) = cache.of(model) {
             for (effect, count, scale) in [(FIRE, 6, IMPACT_FIRE_SCALE), (SPARKS, 12, IMPACT_SPARKS_SCALE)] {
-                anims[i].effect_at(
+                fx::effect_at(
                     ids[i],
+                    model,
                     run.tick(),
                     n.spine2,
                     [0.0; 3],
@@ -1127,16 +1160,25 @@ fn judge(run: &Run) {
 const WAKE: u32 = callin::AIM | callin::FIRED | callin::HIT | LOST;
 
 fn names_of(u: Unit) -> Names {
-    let model = u.get::<Anim>().model;
+    let model = u.get::<Layers>().model;
     names(model).unwrap_or_else(|| panic!("model {model:#x} lacks a clip or bone the script uses (is it {MODEL}?)"))
 }
 
-/// `wait`, or the first callin of [`WAKE`] (its bits; 0: `wait` ended).
-async fn or_callin(u: Unit, wait: impl Future<Output = ()>) -> u32 {
+/// `wait`, or the first callin of [`WAKE`] (its bits; 0: `wait` ended, as
+/// it did or not).
+async fn or_callin<T>(u: Unit, wait: impl Future<Output = T>) -> u32 {
     match race(wait, u.callin(WAKE)).await {
-        Either::Left(()) => 0,
+        Either::Left(_) => 0,
         Either::Right(k) => k,
     }
+}
+
+/// How long a bone the script gives back to the clips fades over, ms.
+const RELEASE_MS: u32 = 200;
+
+/// `dir` (in the unit's frame) as `bone` sees it ([`anim::dir_in`]).
+fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
+    anim::dir_in(u.entity(), u.get::<Layers>().model, bone, u.tick(), dir)
 }
 
 /// A unit's script (the gait is `face`'s): it aims weapon 0 when asked,
@@ -1158,11 +1200,11 @@ async fn unit(u: Unit) {
         };
         if c & callin::FIRED != 0 {
             // The kick: the head up and back; the next aim turns it again.
-            u.update(|a: &mut Anim| {
-                a.turn_by(n.head, Axis::RIGHT, deg(-6.0), deg(720.0)).ramp(deg(3600.0));
-            });
+            u.anim()
+                .turn_by(n.head, Axis::RIGHT, deg(-6.0), deg(720.0))
+                .ramp(deg(3600.0));
         }
-        if c & callin::HIT != 0 && !u.get::<Anim>().is_manual(n.spine2) {
+        if c & callin::HIT != 0 && !anim::is_custom(u.entity(), n.spine2) {
             next |= flinch(u, n).await;
         }
         if c & LOST != 0 {
@@ -1176,19 +1218,19 @@ async fn unit(u: Unit) {
 
 /// The head jerked up and back, then given back to the clips.
 async fn flinch(u: Unit, n: Names) -> u32 {
-    u.update(|a: &mut Anim| {
-        a.turn_by(n.head, Axis::RIGHT, deg(-15.0), deg(720.0)).ramp(deg(3600.0));
-    });
+    u.anim()
+        .turn_by(n.head, Axis::RIGHT, deg(-15.0), deg(720.0))
+        .ramp(deg(3600.0));
     let k = or_callin(u, u.turned(n.head)).await;
     if k != 0 {
         return k;
     }
-    u.update(|a: &mut Anim| {
-        a.turn_by(n.head, Axis::RIGHT, deg(15.0), deg(240.0)).ramp(deg(1200.0));
-    });
+    u.anim()
+        .turn_by(n.head, Axis::RIGHT, deg(15.0), deg(240.0))
+        .ramp(deg(1200.0));
     let k = or_callin(u, u.turned(n.head)).await;
     if k == 0 {
-        u.update(|a: &mut Anim| a.release(n.head));
+        u.anim().release(n.head, RELEASE_MS);
     }
     k
 }
@@ -1196,23 +1238,20 @@ async fn flinch(u: Unit, n: Names) -> u32 {
 /// The aim bones turned back to rest, then given back to the clips
 /// (unless a callin comes first: its bits).
 async fn relax(u: Unit, n: Names) -> u32 {
-    u.update(|a: &mut Anim| {
-        for bone in [n.spine2, n.neck, n.head] {
-            if a.is_manual(bone) {
-                a.turn(bone, Axis::UP, 0.0, deg(180.0)).ramp(deg(720.0));
-            }
+    let anim = u.anim();
+    for bone in [n.spine2, n.neck, n.head] {
+        if anim::is_custom(u.entity(), bone) {
+            anim.turn(bone, Axis::UP, 0.0, deg(180.0)).ramp(deg(720.0));
         }
-    });
+    }
     let k = or_callin(u, async {
         join(u.turned(n.spine2), join(u.turned(n.neck), u.turned(n.head))).await;
     })
     .await;
     if k == 0 {
-        u.update(|a: &mut Anim| {
-            for bone in [n.spine2, n.neck, n.head] {
-                a.release(bone);
-            }
-        });
+        for bone in [n.spine2, n.neck, n.head] {
+            u.anim().release(bone, RELEASE_MS);
+        }
     }
     k
 }
@@ -1226,16 +1265,16 @@ async fn aim(u: Unit, n: Names) -> u32 {
     while u.get::<Weapons>().wants_aim(0) {
         for bone in [n.spine2, n.neck, n.head] {
             loop {
-                let d = u.to_unit(u.get::<Weapons>().dir(0));
-                u.update(|a: &mut Anim| {
-                    if bone == n.spine2 {
-                        let yaw = aim_angle(Axis::UP, Axis::FORWARD, a.dir_in(bone, d));
-                        a.turn(bone, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
-                    } else {
-                        let d = a.dir_in(bone, d);
-                        a.turn_toward(bone, Axis::FORWARD, d, deg(720.0)).ramp(deg(3600.0));
-                    }
-                });
+                // As the bone sees it, its parents where they are going.
+                let d = dir_in(u, bone, u.to_unit(u.get::<Weapons>().dir(0)));
+                if bone == n.spine2 {
+                    let yaw = aim_angle(Axis::UP, Axis::FORWARD, d);
+                    u.anim().turn(bone, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
+                } else {
+                    u.anim()
+                        .turn_toward(bone, Axis::FORWARD, d, deg(720.0))
+                        .ramp(deg(3600.0));
+                }
                 let k = or_callin(u, u.turned(bone)).await;
                 other |= k & !callin::AIM;
                 if k & LOST != 0 {
@@ -1246,13 +1285,20 @@ async fn aim(u: Unit, n: Names) -> u32 {
                 }
             }
         }
-        // The idle clip and the body carry the chain while it turns:
-        // answer the newest request once the head points along it, else go
-        // round the chain again.
-        let (a, w) = (u.get::<Anim>(), u.get::<Weapons>());
-        let f = a
-            .bone_world(n.head, &u.get::<Position>(), &u.get::<Body>(), &u.get::<Orientation>())
-            .dir(Axis::FORWARD);
+        // The body carries the chain while it turns: answer the newest
+        // request once the head points along it, else go round the chain
+        // again.
+        let f = bone_world(
+            u.entity(),
+            u.get::<Layers>().model,
+            n.head,
+            u.tick(),
+            &u.get::<Position>(),
+            &u.get::<Body>(),
+            &u.get::<Orientation>(),
+        )
+        .dir(Axis::FORWARD);
+        let w = u.get::<Weapons>();
         let d = w.dir(0);
         if f[0] * d[0] + f[1] * d[1] + f[2] * d[2] < AIM_COS {
             continue;
@@ -1268,21 +1314,34 @@ async fn aim(u: Unit, n: Names) -> u32 {
 async fn death(u: Unit) -> Fate {
     let n = names_of(u);
     let r = u.get::<Body>().radius;
-    u.update(|a: &mut Anim| {
-        for bone in [n.spine2, n.neck, n.head] {
-            a.release(bone);
-        }
-        a.play(0, n.survey).once().blend_in(200);
-        a.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
-    });
+    let anim = u.anim();
+    for bone in [n.spine2, n.neck, n.head] {
+        anim.release(bone, RELEASE_MS);
+    }
+    let l = u.get::<Layers>();
+    crossfade(&anim, &l, n.survey, 200).once();
+    anim.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
     u.turned(n.root).await;
-    // Down: the pose holds while it lies.
-    u.update(|a: &mut Anim| {
-        a.layer(0).speed(0.0);
-    });
+    // Down: the pose holds while it lies (`Survey`'s layer, as the
+    // crossfade left it).
+    let layer = gait(&u.get::<Layers>()).0;
+    u.anim().layer(layer).speed(0.0);
     u.effect_at(n.spine, [0.0, 0.2 * r, 0.0], name_id(SMOKE), 8, SMOKE_SCALE * r);
     u.sleep(LIE_MS).await;
     Fate::Remove
+}
+
+/// The tick's animation commands, from `face` and the scripts: each unit's
+/// clip layers and custom bones (`ae_sdk::anim::apply`).
+#[system(write(Layers, Callins), get(BoneId, BoneAnim), reads_events(AnimCmd))]
+fn animate(run: &Run) {
+    anim::apply(run);
+}
+
+/// Released bones whose fade has ended, despawned.
+#[system(read(BoneAnim))]
+fn bones(run: &Run) {
+    anim::reap(run);
 }
 
 schedule!(
@@ -1299,7 +1358,8 @@ schedule!(
     face,
     acquire,
     scripts,
-    host(anim),
+    animate,
+    bones,
     fire,
     armor,
     apply,
@@ -1309,5 +1369,6 @@ schedule!(
     judge,
     host(fx),
     host(sensors),
-    view_rows
+    view_rows,
+    view_bones
 );

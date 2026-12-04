@@ -112,64 +112,37 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   classes. Opaque and masked commands in a multi-draw each per cascade; the masked caster tests
   alpha as the camera does, so what is masked away casts no shadow. The graphs declare the reset
   and the cull before the shadows.
-- **Poses** (M14, hybrid animation, `docs/hybrid-animation.md`; replaced the CPU-posed joint
-  keys of step 3, which replaced the GPU-baked clips): the GPU evaluates each unit's pose from
-  its sim animation channels; nothing is posed on the CPU (the pose is presentation; the sim
-  answers its own joint questions, `Rig::dir_in`, and its bounds on demand, `Rig::bounds`).
-  The models' animation table (binding 8, `models::animation`) holds each model's clips as the **sim's own bake**
-  (`ae_model::anim::Rig::clip_table`: per clip its frames at 60/s, a track word per bone, keys
-  as translation, rotation, scale), its masks (a weight word per bone) and its rest transforms,
-  from the rig the renderer is given per class (`UnitsSetup::rigs`: the client's are the sim's,
-  made by `SimOptions::rigs` as the sim makes them, masks included; none: `Rig::new` of the
-  model). The client
-  (`poser.rs`) packs each posed unit's `Anim` into an **animation record** of 15 16-byte cells
-  (`units::RECORD_CELLS`: the tick and the shown manual entries' count; per layer clip, mask,
-  mode, kind, weight, phase; per shown manual entry its bone, kind and value). A posed unit
-  has a slot of two records, each stamped with its tick, the same while it stays posed; each
-  tick its record is compared with the newer one: the same (standing, a clip held) and nothing
-  is written; otherwise it goes over the older one when the newer is the last tick's (only the
-  cells that differ), or the newer is stamped the last tick first when it is older (it held so
-  since). Units are packed in parallel (rayon). Streams carry the writes
-  (`InstanceStream::anim`, `units::AnimWrites`); the `UnitFeed` keeps them until the renderer
-  takes them, each cell once at its newest value (`UnitFeed::take`), so every stream must be
-  published (`publish_reusing` hands taken batches' memory back). A renderer that missed
-  writes (its first take with no whole table pending, a frame dropped after staging, too many
-  batches untaken) makes the feed ask the producer for the whole table (`wants_whole`; the
-  packer writes its mirror, `reset`). The stream's `pose` attribute is the unit's first cell
-  (`units::NO_POSE`: the rest pose). The palette holds 3x4 matrices (rows, 48 bytes): each
-  model's rest palette at its head (written once; units at rest point there), then a range per
-  posed unit, then the pose pass's scratch. Each frame the render thread stages the cells it
-  took (host visible, per slot, bindings 10 and 11); when a new tick arrives it gives each row
-  its offset and lists the posed units (pose jobs). The `units pose` pass (`units.pose`,
-  compute, before the shadows and the draws) first scatters the staged cells into the units'
-  animation table (`units_anim_writes.comp`; device local, one for all frame slots, with
-  barriers against the earlier frames' reads, binding 9), then runs one invocation per job
-  (`units_pose.comp`): each bone evaluated from each record as `Rig::pose` does (rest, then
-  the layers in order: the clip at its phase by its play mode, two frames lerped; blended by
-  weight × mask weight, at most 1, or its change from the clip's first frame added; then a
-  bone with a shown manual entry takes its rest transform with the entries' values), drawn
-  between the two records' transforms at the drawn tick (the stream's tick − 1 plus the
-  interpolation weight; tick differences in integers; lerp and nlerp the short way, held at
-  the older before it and the newer past it; only one record evaluated then), a bone neither
-  record poses at its rest matrix; the hierarchy walked in place, each joint's bone times its
-  inverse bind. So a pose is the lerp of the two ticks' poses, as the joint keys drew it (a
-  spin faster than half a turn a tick shows wrong, as it did). The vertex shader only blends
-  up to four matrices (`palette[offset + joint]`), normals by the cofactor matrix (right under
-  non-uniform scale). Memory: the palette is sized for every unit posed with the largest
-  posable model (capacity × (joints + bones) × 48 bytes; Fox, 10 000 units: 23 MB), the units'
-  animation table for two records per unit (480 bytes; 10 000 units: 4.8 MB, device local),
-  and per frame slot staging for as many writes (4.8 MB + 4 bytes a cell, host visible); the
-  CPU mirror is as large as the table. The Fox's clips take 0.6 MB of the models' table.
-- **Cull sphere**: a model with clips is culled with a sphere covering every vertex in every baked
-  frame of every clip, 5% larger (motion between frames), for all units of its class. A unit with
-  a manual joint shown in either of its animation records is culled (camera and cascades) with a
-  sphere that also covers any bone turned any way (`models::turned_sphere`, the class's `fit.yz`;
-  the reach, `ae_model::pose::turned_reach`: each bone's longest translation and largest scale
-  over the rest pose and every clip frame, a clip's change from its first frame added once for
-  additive layers, chained from the root; Fox: 180 model units from its origin against the clips'
-  92 about their centre). Manual moves and scales are not bounded (a move can go anywhere), nor
-  additive layers stacked on a unit without manual joints. Measured: 5 more Foxes drawn in
-  `army-fox`, 34 in `near-fox`, `gpu_total` within its spread.
+- **Poses** (docs/animation.md, which replaced the hybrid design of `docs/hybrid-animation.md`):
+  the sim holds each unit's clip layers (`Layers`) and its custom bones (child entities with
+  `BoneId` and `BoneAnim`) as closed forms of time; it never samples a clip. Skirmish's render
+  module poses on the GPU what a view draws, at the drawn time (`client/skirmish/src/pose.rs` has
+  the layouts and a CPU reference):
+  - **Clip table:** packed once per declare from the model API (`ae_model` imports): per model its
+    rest TRS, its clips' durations, a directory per (clip, bone), and each track's key times then
+    its keys (`ae_model::Key`, 48 bytes).
+  - **Animation table:** per posed unit a slot holding its four layers and its bone map, then a
+    pool of custom records, each channel's speed profile solved on the CPU. The module keeps a
+    mirror and uploads only the cells that changed; a unit's cells change only when the sim gives
+    it a command. The engine's part is the bone and joint table (`models::animation`: rest locals,
+    parents, inverse binds).
+  - **Order:** every cull (the camera's, the water overlay's, the reflection's, each shadow
+    cascade's) queues the rows it appends, once each, and counts an indirect dispatch's groups.
+    `units pose` then scatters the frame's cells, and one invocation per queued row walks the
+    bones parents first:
+    - the layers are blended over the rest TRS (each clip sampled by a binary search over its
+      track's times);
+    - a custom bone takes its synced chain's 3x3, and its translation under its drawn parent;
+    - a fade blends the two;
+    - then each joint's bone times its inverse bind goes into the row's palette range.
+  - **Model lights:** a row whose class has model lights is posed whether or not a view draws it,
+    and the lights pass runs after the pose.
+  - **Skinning:** the vertex shader only blends up to four matrices (`palette[offset + joint]`),
+    normals by the cofactor matrix (right under non-uniform scale).
+  - **Memory:** the palette is sized for every unit posed with the largest posable model
+    (capacity × (joints + bones) × 48 bytes; Fox, 10 000 units: 23 MB).
+- **Cull sphere**: a model with clips is culled with a sphere covering every vertex in every frame
+  of every clip, 5% larger (motion between frames), for all units of its class. A custom bone's
+  turn is not bounded: a head turned past that sphere can be culled at the screen's edge.
 - **Fit and frame**: model space is the dart's local frame (+X along the heading, +Y up, +Z to the
   right). The model's footprint radius (its rest bounds' largest extent from the origin along x or
   z) is drawn at the unit's drawn size, so the minimum pixel size applies as for darts.
@@ -189,22 +162,14 @@ Tests (`crates/ae_render/tests/gpu.rs`, validation on): `units_draw_models`, a p
 the test (opaque front, masked right side, a block masked away), the Fox and a dart in one frame,
 without and with the units' shadow map; front and right land where the heading puts them (not
 turned, not mirrored), the mask discards, the Fox shows its texture, the blocks cast shadows and
-the masked-away block none. `units_pose_models`: a base-and-arm model built in the test (two
-clips, one moving the base and so the arm; its rig given a mask), the Fox and BoxAnimated with
-animation records (ticks 5 and 7, some stored newer first): one layer in every play mode, a loop
-across its wrap, two layers blended and weighted, an additive layer on the mask, a weight-0
-layer, a clip and a mask the model lacks, manual turns, moves and scales (one not shown yet),
-a turn's records on opposite hemispheres; published as a stale whole table and then the records
-as writes over it, units at rest and with records not in the table, drawn half way between the
-records and on the newer; every row's palette read back equals the sim's (`Rig::pose` of each
-record's channels, lerped, `Rig::globals`, `Rig::palette`) to 1e-3 relative (checked to fail
-with the additive rotation or the manual rotations dropped from the shader); the arm is drawn
-where its pose puts it; a unit with a manual joint whose clips' sphere is off screen and whose
-sphere covering any turn is not is drawn (checked to fail without it); a unit whose rest sphere is off screen but whose arm reaches in is drawn. `units_model_shadows_culled`: a pillar far outside every
+the masked-away block none. `units_pose_matches_the_cpu_reference` (`tests/skirmish.rs`): two
+Foxes, one crossfading Walk into Run, with custom heads fully and half faded in; the palette,
+animation table and clip table read back, and every joint equals the module's CPU reference
+(`client/skirmish/src/pose.rs`) to 1e-3 relative (measured 5.4e-5). `units_model_shadows_culled`: a pillar far outside every
 cascade is counted in none; a pillar off screen toward the sun is in a cascade and shadows the
-ground in view (checked to fail when the cascades take only the units the camera sees). `ae_model` tests: baked clips against the sampler (linear
-translation, rotation across hemispheres, a duration not a whole number of frames, looping) and
-the animated reach.
+ground in view (checked to fail when the cascades take only the units the camera sees). The
+module's host tests (`client/skirmish/src/pose_tests.rs`) tie the reference to the Fox's keys,
+to the sim's synced chain and to `Segment::distance`.
 
 ## The client
 
@@ -215,58 +180,27 @@ ae-client --game scripted --model assets/models/khronos/Fox/Fox.glb
 
 `--model` draws class CLASS with the model; without CLASS every class (but the observer's blips).
 A glTF is converted once by `ae-tool model convert` into `target/models/<name>.aemodel` (again when
-the glTF is newer); the client does not link the converter. The model is also an animation model
-of the sim's (`ae_services::anim`), named by the file's lower-case stem (`Fox.glb`: `fox`), next
-to the content's `models/*.aemodel`. Units whose `Anim` names their class's model are posed by
-their channels after every tick (the raw capture; not yet an observer's view); the rest stand at
-the rest pose. What units play is the game's: `--game scripted` (M14's test game) walks and
-stands Foxes, blending the clips by the animation service and turning their heads. `--clip`
-(M11's client-side clip choice) is gone.
+the glTF is newer); the client does not link the converter. The model is also one of the sim's
+(`ae_services::model::ModelPlugin`), named by the file's lower-case stem (`Fox.glb`: `fox`),
+next to the content's `models/*.aemodel`; the renderer gets the same models (`RenderLink`), which
+the scene module reads through the model API. Units whose `Layers` names their class's model are
+posed as above; the rest stand at the rest pose. What units play is the game's. `--clip` (M11's
+client-side clip choice) is gone.
 
 ## Benches
 
-`ae-client --bench army-fox,live-fox,near-fox` (`bins/ae-client/src/bench.rs`): since M14 step 3
-they run the `scripted` game (10 000 Foxes on a 12 m grid under the `army` camera, walking and
-standing, animated by the sim) instead of the crossing army playing `--clip`, so the pose pass
-poses all 10 000 each frame; `near-fox` with a closer camera. `army-fox` and `near-fox` draw one
-tick (the whole animation table uploaded once); `live-fox` keeps the sim running, a tick every
-second frame, packed and uploaded as when playing. They also report `model_setup`
-(`ModelSet::new` for the Fox: geometry, texture upload, clip tables, cull spheres),
-`cpu_anim_pack` (the client's time to read the channels and pack the units' records, per
-stream), `anim_cells` (the table, 16-byte cells) and `anim_writes` (cells written a tick);
-`live-fox` also `cpu_anim_publish` (the feed keeping a tick's writes, on the sim thread),
-`cpu_anim_upload` (the render thread's time to take and stage them) and
-`anim_cells_uploaded`. The sim ticks in the `--warmup` frames and the measured ones only, so the
-workload does not follow the frame rate.
+`ae-client --bench army-fox,live-fox,near-fox` (`bins/ae-client/src/bench.rs`) run Skirmish
+with 10 000 Foxes under the `army` camera, animated by the sim; `near-fox` has a closer camera.
+`army-fox` and `near-fox` draw one tick. `live-fox` keeps the sim running, a tick every second
+frame. They also report `model_setup` (`ModelSet::new` for the Fox: geometry, texture upload, cull
+spheres). The sim ticks in the `--warmup` frames and the measured ones only, so the workload does
+not follow the frame rate.
 
-M14 (RTX 3060 Ti, 24 threads, 2026-11-17; `live-fox` for the last two rows):
-
-| | CPU a tick | Written a tick | Upload (render thread) | `units pose` |
-|---|---|---|---|---|
-| Joint keys, first cut (every key, one thread) | 18.8 ms posing | 540 000 keys (26 MB) | not measured | 0.39 ms |
-| Joint keys in parallel (every key) | ~10 ms posing | 540 000 keys | not measured | 0.39 ms |
-| Joint keys: lines, slots, unchanged skipped | 6.5 ms posing | 154 000 keys (7.4 MB) | 1.1 ms | 0.43 ms (scatter included) |
-| Hybrid: records, clips sampled on the GPU | 1.3–1.8 ms packing | 28 500 cells (0.57 MB) | 0.12 ms | 0.37 ms (scatter included) |
-| Hybrid, the rows borrowed, packed per block of slots | 0.9–1.1 ms packing | 28 500 cells (0.57 MB) | 0.12 ms | 0.37 ms (scatter included) |
-
-The CPU time is reading the units' `Anim` rows (536 bytes each), matching them to the stream and
-packing; no bone is evaluated. Since 2026-11-18 the stream borrows the `Anim` column in place
-(`Runtime::chunks`, 0.013 ms) and the poser packs blocks of 512 slots in parallel (about 0.6
-ms, bound by memory: 2.8 MB of `Anim` fields and 4.8 MB of records a tick; 0.68 ms on one
-thread); the rest of `cpu_anim_pack` is the stream's other rows. Under 0.3 ms needs a smaller
-animation state to read (a trimmed or split `Anim`, a schema change). A walking Fox writes its record's tick and its layers' phases a
-tick (about three cells). The `units pose` pass samples the clips for both records only while
-the drawn tick is between them. `gpu_total` (baselines, `bench/results/baseline/gpu-*-fox.json`):
-8.5 ms `army-fox`, 8.6 ms `live-fox`, 7.1 ms `near-fox` (re-baselined 2026-11-18), mostly the
-shadows (no earlier baseline of the `scripted` scenes to compare: the old ones were of the
-crossing army). The cull spheres for manual joints cost `units cull` 6.9 → 9.7 µs while the
-cull read the animation table, 7.3 µs since it reads the pose attribute's `POSE_MANUAL` bit;
-the 0.3–0.4 ms rise of `gpu_total` in the baselines of eaa0fa7 was not the cull. About half of
-`live-fox`'s and `near-fox`'s was `pass/water`, which has two modes (the baselines before
-eaa0fa7 had it at 174 µs in `army-fox` and 3–4 µs in the other two; about 180 µs in every run
-since); the rest, and all of `army-fox`'s (water 174 → 185 µs), is not explained. Validation clean
-(`live-fox` and the GPU tests). A `--capture` of the scripted game shows the Foxes mid-stride
-and standing, as the sim plays them.
+The pose of docs/animation.md, against the commit before it (2026-12-04, RTX 3060 Ti, medians
+of two alternated rounds): `units pose` 398 → 292 µs in `live-fox`, 338 → 180 µs in `near-fox`
+(only the rows the culls keep are posed), `units cull` 1–2 µs more, `live-fox`'s `cpu_frame`
+3.20 → 2.82 ms. The table and its conditions: docs/PLAN.md § Animation redesign. The committed
+baselines (`bench/results/baseline/gpu-*-fox.json`) predate it.
 
 The M11 numbers (the crossing army playing `--clip`):
 

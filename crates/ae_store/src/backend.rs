@@ -215,9 +215,106 @@ impl World {
         Ok(())
     }
 
-    /// Delete an entity; `false` when it was not alive.
+    /// Delete an entity and every descendant it has in the hierarchy;
+    /// `false` when it was not alive.
     pub fn delete_entity(&mut self, entity: EntityId) -> bool {
         entity.0 != 0 && self.ecs.view(0).despawn(ecs_entity(entity))
+    }
+
+    /// Spawn an entity holding `components` as the last child of `parent`
+    /// ([`Self::spawn`], then [`Self::set_parent`]). `Ok(None)`, with
+    /// nothing spawned, when `parent` is not alive.
+    pub fn spawn_child(&mut self, parent: EntityId, components: &[(ComponentId, &[u8])]) -> Result<Option<EntityId>> {
+        if !self.entity_alive(parent) {
+            return Ok(None);
+        }
+        let child = self.spawn(components)?;
+        self.ecs.view(0).set_parent(ecs_entity(child), ecs_entity(parent));
+        Ok(Some(child))
+    }
+
+    /// Make `child` the last child of `parent`, or a root when `parent` is
+    /// null. `false`, with nothing changed, when an entity is not alive or
+    /// `child` is `parent` or one of its ancestors.
+    pub fn set_parent(&mut self, child: EntityId, parent: EntityId) -> bool {
+        if !self.entity_alive(child) {
+            return false;
+        }
+        if parent.0 == 0 {
+            self.ecs.view(0).remove_parent(ecs_entity(child));
+            return true;
+        }
+        if !self.entity_alive(parent) {
+            return false;
+        }
+        let mut at = Some(parent);
+        while let Some(a) = at {
+            if a == child {
+                return false;
+            }
+            at = self.parent(a);
+        }
+        self.ecs.view(0).set_parent(ecs_entity(child), ecs_entity(parent));
+        true
+    }
+
+    /// The parent of `entity`, if it is alive and has one.
+    pub fn parent(&self, entity: EntityId) -> Option<EntityId> {
+        if !self.entity_alive(entity) {
+            return None;
+        }
+        self.ecs.read(0).parent(ecs_entity(entity)).map(|p| EntityId(p.id()))
+    }
+
+    /// The children of `entity` appended to `out`, in the order they were
+    /// linked.
+    pub fn children(&self, entity: EntityId, out: &mut Vec<EntityId>) {
+        if !self.entity_alive(entity) {
+            return;
+        }
+        out.extend(self.ecs.read(0).children(ecs_entity(entity)).map(|c| EntityId(c.id())));
+    }
+
+    /// `(child, parent)` appended to `out` for each of `ids` that is alive
+    /// and has a parent (a streamer's batch: one read of the world).
+    pub fn parents_of(&self, ids: &[u64], out: &mut Vec<(u64, u64)>) {
+        let view = self.ecs.read(0);
+        let store = view.store();
+        if store.hierarchy_len() == 0 {
+            return;
+        }
+        for &id in ids {
+            let e = ae_ecs::Entity::from_raw(id);
+            if id != 0
+                && store.is_alive(e)
+                && let Some(p) = store.parent(e)
+            {
+                out.push((id, p.id()));
+            }
+        }
+    }
+
+    /// Whether any entity has a parent or children.
+    pub fn has_links(&self) -> bool {
+        self.ecs.read(0).store().hierarchy_len() > 0
+    }
+
+    /// `f(child, parent)` for every entity that has a parent, in table
+    /// order (archetypes, then rows).
+    pub fn each_parent_link(&self, mut f: impl FnMut(EntityId, EntityId)) {
+        let view = self.ecs.read(0);
+        let store = view.store();
+        if store.hierarchy_len() == 0 {
+            return;
+        }
+        for archetype in store.archetypes() {
+            for row in 0..archetype.len() {
+                let child = archetype.entity(row);
+                if let Some(parent) = store.parent(child) {
+                    f(EntityId(child.id()), EntityId(parent.id()));
+                }
+            }
+        }
     }
 
     /// `component` of `entity` in place, or `None` when the entity is not

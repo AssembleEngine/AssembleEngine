@@ -137,24 +137,29 @@ A real schedule, from `games/skirmish`:
 
 ```
 schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(nav),
-          host(spatial), scan, orders, face, acquire, scripts, host(anim), fire, armor, apply,
-          react, census, judge, host(fx))
+          host(spatial), scan, sort_seen, orders, face, acquire, scripts, animate, bones, fire,
+          armor, apply, react, craters, census, judge, host(fx), host(sensors), view_rows,
+          view_bones)
 ```
 
-`ae-headless` prints the 14 layers it packs into:
+`ae-headless` prints the 15 layers it packs into:
 
 ```
-map_starts publish_bases | start | produce | catalog_spawn | nav census | spatial scan face judge
-  | orders acquire | scripts | anim | fire | armor | apply | react | fx
+map_starts publish_bases bones | start | produce | catalog_spawn | nav census
+  | spatial scan face craters judge | sort_seen | orders acquire | scripts | animate | fire
+  | armor | apply | react | fx
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
-neither and shares the first. `orders` and `acquire` read the `Presence` stream `scan` emits, and
-`acquire` writes `Weapons` and `Callins` as `face` does, so both come a layer later. `fire`,
-`armor`, `apply` and `react` each read the stream the one before emits (`DamageRequest`, `Damage`),
-so they take a layer each, and their output is still ordered by the merge key. `host(nav)`,
-`host(spatial)`, `host(anim)` and `host(fx)` sit in the list like any other system; only their body
-is Rust instead of WASM.
+neither and shares the first, as does `bones` (it reads only `BoneAnim`, and despawns the released
+custom bones whose fade has ended). `orders` and `acquire` read what `scan` and `sort_seen` make,
+and `acquire` writes `Weapons` and `Callins` as `face` does, so both come later. `animate` folds the
+`AnimCmd` events that `face` and the scripts emit into `Layers` and the bone entities
+(docs/animation.md), so it follows `scripts`. `fire`, `armor`, `apply` and `react` each read the
+stream the one before emits (`DamageRequest`, `Damage`), so they take a layer each, and their
+output is still ordered by the merge key. `host(nav)`, `host(spatial)` and `host(fx)` sit in the
+list like any other system; only their body is Rust instead of WASM. The stream systems
+(`host(sensors)`, `view_rows`, `view_bones`) run outside the tick, so they are in no layer.
 
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
 thread-count input to a system; merged command order by key; events in key order; native jobs
@@ -275,7 +280,7 @@ image description carries (203 on Wayland), and the client applies them to the
 `vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
 the tail; the module redeclares for the new display spec.
 
-### The render contract (version 6)
+### The render contract (version 7)
 
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
@@ -285,7 +290,9 @@ returns the command words and the uploads (`ae_render_abi::commands`). Resource 
 `Transient` (the graph's, may alias), `State` (kept from frame to frame, zeroed when made),
 `Upload` (written by the module from its CPU side, one copy per frame in flight) and `Engine`.
 Shaders use the bindless form (`sdk/ae-render-sdk/shaders/bindless.glsl`): the global set and a
-128-byte push block.
+128-byte push block. Version 7 adds the imports `ae_world` `parents` and `children` (the render
+world's hierarchy) and `ae_model` `query` (a loaded model's bones, clips and tracks, which the
+module packs into its clip table).
 
 ### Draw sources are data
 
@@ -670,13 +677,14 @@ Two rules keep this from tangling:
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract (version 6) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
+| the render module contract (version 7) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
 | a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_store/src/backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
 | effects at joints (`Effect`, the `fx` sink; nothing draws them yet: `docs/GAME_RENDERING.md` § Missing data) | `sdk/ae-sdk/src/fx.rs`, `crates/ae_services/src/fx.rs`, `bins/ae-client/src/sim.rs` |
-| a model's joint masks (its rig file) | `crates/ae_model/src/anim.rs` (`Rig::apply_rig_file`), `assets/models/khronos/Fox/Fox.rig.json` |
+| animation: clip layers, custom bones, waits, the GPU pose | `sdk/ae-sdk/src/anim/`, `sdk/ae-sdk/src/{aim,script}.rs`, `games/skirmish/src/lib.rs` (`animate`, `bones`), `client/skirmish/src/{pose,feed}.rs`, `client/skirmish/shaders/units_pose.comp` (docs/animation.md) |
+| the model API (sim and client) | `crates/ae_model/src/api.rs`, `crates/ae_services/src/model.rs`, `crates/ae_render/src/module.rs` (`ae_model` imports) |
 
 ## Not built yet
 

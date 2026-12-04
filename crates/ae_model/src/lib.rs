@@ -17,9 +17,11 @@
 //!   per vertex: pieces, merged per material by
 //!   [`Model::merge_primitives`]) or skinned (four joints and weights).
 //! * **Textures** are KTX2 files in a GPU format ([`ktx`]).
-//! * **Clips** are glTF's animations as data: keyframes per bone and path,
-//!   with their interpolation ([`pose`] samples them, and bakes them at a
-//!   fixed rate for the renderer).
+//! * **Clips** are glTF's animations cooked into [`Track`]s, one per clip
+//!   and animated bone: [`Key`]s whose translation, rotation and scale
+//!   share their times, sampled linearly, with [`presence`] bits for the
+//!   channels the clip animates (`ae_gltf` does the cook; [`pose`] samples
+//!   them on the CPU for tests and tools).
 //! * **Lights** are glTF's punctual lights (`KHR_lights_punctual`): each
 //!   rides the joint of the node that carries it and shines along that
 //!   node's local -Z (glTF's convention). Their colour is already in the
@@ -33,7 +35,7 @@
 //! length (u32), the header (JSON, padded to 16 bytes), then the blob; the
 //! header's [`Range`]s are byte ranges in the blob, 16-byte aligned.
 
-pub mod anim;
+pub mod api;
 pub mod ktx;
 pub mod pose;
 
@@ -46,7 +48,7 @@ use serde::{Deserialize, Serialize};
 compile_error!("ae_model assumes a little-endian host");
 
 pub const MAGIC: [u8; 8] = *b"AEMODEL\0";
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Influences per vertex.
 pub const MAX_INFLUENCES: usize = 4;
 
@@ -303,47 +305,54 @@ pub struct Texture {
     pub ktx2: Range,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Path {
-    Translation,
-    Rotation,
-    Scale,
+/// One key of a [`Track`]: the bone's local translation, rotation and
+/// scale at `time`. 48 bytes, three `vec4`s on the GPU.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Key {
+    pub position: [f32; 3],
+    /// Seconds from the clip's start.
+    pub time: f32,
+    /// A unit quaternion, xyzw; on the hemisphere of the key before.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    /// Reserved (0).
+    pub flags: u32,
 }
 
-impl Path {
-    pub fn components(self) -> usize {
-        match self {
-            Path::Rotation => 4,
-            _ => 3,
-        }
-    }
+pub const KEY_BYTES: usize = std::mem::size_of::<Key>();
+const _: () = assert!(KEY_BYTES == 48);
+
+/// [`Track::presence`] bits: the channels a clip animates on its bone. A
+/// channel without its bit holds the bone's rest value in every key and
+/// must not be applied over the layers below.
+pub mod presence {
+    pub const T: u8 = 1;
+    pub const R: u8 = 2;
+    pub const S: u8 = 4;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Interpolation {
-    Step,
-    Linear,
-    /// Values are (in-tangent, value, out-tangent) per key.
-    CubicSpline,
-}
-
+/// One clip on one bone: keys whose translation, rotation and scale share
+/// their times, increasing, sampled linearly (lerp, and slerp or nlerp for
+/// the rotation) between keys and held before the first and after the
+/// last. A bone the clip does not animate has no track.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Channel {
+pub struct Track {
     pub bone: u32,
-    pub path: Path,
-    pub interpolation: Interpolation,
-    /// Key times (f32, seconds, increasing) in the blob.
-    pub times: Range,
-    /// Key values (f32) in the blob.
-    pub values: Range,
+    /// [`presence`] bits, never 0.
+    pub presence: u8,
+    /// Its keys: in the file, a byte range of the blob; in memory, a range
+    /// of [`Model::keys`] in keys.
+    pub keys: Range,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub name: String,
-    /// The last key time over all channels.
+    /// The last key time over all tracks, seconds.
     pub duration: f32,
-    pub channels: Vec<Channel>,
+    /// By ascending bone, one per animated bone.
+    pub tracks: Vec<Track>,
 }
 
 /// A model's footprint radius: how far its rest box reaches across the
@@ -397,10 +406,10 @@ pub struct Model {
     /// KTX2 files, one per [`Model::textures`] entry.
     pub texture_names: Vec<String>,
     pub textures: Vec<Vec<u8>>,
-    /// Channels' `times` and `values` are ranges in `clip_data`, in f32s
-    /// (not bytes) while in memory.
+    /// Tracks' `keys` are ranges of `keys`, in keys (not bytes), while in
+    /// memory.
     pub clips: Vec<Clip>,
-    pub clip_data: Vec<f32>,
+    pub keys: Vec<Key>,
     /// At the rest pose.
     pub bounds: Bounds,
 }
@@ -410,8 +419,25 @@ fn align16(n: usize) -> usize {
 }
 
 impl Model {
-    pub fn clip_floats(&self, r: Range) -> &[f32] {
-        &self.clip_data[r.offset as usize..(r.offset + r.len) as usize]
+    /// A track's keys.
+    pub fn track_keys(&self, t: &Track) -> &[Key] {
+        &self.keys[t.keys.offset as usize..(t.keys.offset + t.keys.len) as usize]
+    }
+
+    /// The clip named `name`.
+    pub fn clip(&self, name: &str) -> Option<usize> {
+        self.clips.iter().position(|c| c.name == name)
+    }
+
+    /// The bone named `name`.
+    pub fn bone(&self, name: &str) -> Option<usize> {
+        self.bones.iter().position(|b| b.name == name)
+    }
+
+    /// `clip`'s track on `bone`, if it animates it.
+    pub fn track(&self, clip: usize, bone: u32) -> Option<&Track> {
+        let tracks = &self.clips.get(clip)?.tracks;
+        tracks.binary_search_by_key(&bone, |t| t.bone).ok().map(|i| &tracks[i])
     }
 
     /// The vertices as bytes (for upload).
@@ -609,36 +635,42 @@ impl Model {
             }
         }
         for c in &self.clips {
-            for ch in &c.channels {
+            ensure!(
+                c.tracks.windows(2).all(|w| w[0].bone < w[1].bone),
+                "clip {}: tracks not by ascending bone",
+                c.name
+            );
+            for t in &c.tracks {
                 ensure!(
-                    (ch.bone as usize) < self.bones.len(),
+                    (t.bone as usize) < self.bones.len(),
                     "clip {}: bone out of range",
                     c.name
                 );
                 ensure!(
-                    ch.times.offset + ch.times.len <= self.clip_data.len() as u64
-                        && ch.values.offset + ch.values.len <= self.clip_data.len() as u64,
-                    "clip {}: data out of range",
-                    c.name
-                );
-                let keys = ch.times.len as usize;
-                let per = ch.path.components()
-                    * if ch.interpolation == Interpolation::CubicSpline {
-                        3
-                    } else {
-                        1
-                    };
-                ensure!(
-                    keys > 0 && ch.values.len as usize == keys * per,
-                    "clip {}: {} keys but {} values",
+                    t.presence != 0 && t.presence & !(presence::T | presence::R | presence::S) == 0,
+                    "clip {}: bone {} has presence bits {:#x}",
                     c.name,
-                    keys,
-                    ch.values.len
+                    t.bone,
+                    t.presence
                 );
                 ensure!(
-                    self.clip_floats(ch.times).windows(2).all(|w| w[0] <= w[1]),
-                    "clip {}: key times not increasing",
-                    c.name
+                    t.keys.len > 0 && t.keys.offset + t.keys.len <= self.keys.len() as u64,
+                    "clip {}: bone {}'s keys out of range",
+                    c.name,
+                    t.bone
+                );
+                let keys = self.track_keys(t);
+                ensure!(
+                    keys.windows(2).all(|w| w[0].time < w[1].time) && keys.iter().all(|k| k.time >= 0.0),
+                    "clip {}: bone {}'s key times not increasing",
+                    c.name,
+                    t.bone
+                );
+                ensure!(
+                    keys.last().is_some_and(|k| k.time <= c.duration),
+                    "clip {}: bone {} has keys past the clip's end",
+                    c.name,
+                    t.bone
                 );
             }
         }
@@ -668,23 +700,41 @@ impl Model {
                 ktx2: put(t),
             })
             .collect();
-        let clip_bytes: Vec<u8> = self.clip_data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let clip_base = put(&clip_bytes).offset;
-        let bytes_of = |r: Range| Range {
-            offset: clip_base + r.offset * 4,
-            len: r.len * 4,
-        };
+        let key_bytes: Vec<u8> = self
+            .keys
+            .iter()
+            .flat_map(|k| {
+                let words = [
+                    k.position[0].to_bits(),
+                    k.position[1].to_bits(),
+                    k.position[2].to_bits(),
+                    k.time.to_bits(),
+                    k.rotation[0].to_bits(),
+                    k.rotation[1].to_bits(),
+                    k.rotation[2].to_bits(),
+                    k.rotation[3].to_bits(),
+                    k.scale[0].to_bits(),
+                    k.scale[1].to_bits(),
+                    k.scale[2].to_bits(),
+                    k.flags,
+                ];
+                words.into_iter().flat_map(u32::to_le_bytes)
+            })
+            .collect();
+        let key_base = put(&key_bytes).offset;
         let clips = self
             .clips
             .iter()
             .map(|c| Clip {
-                channels: c
-                    .channels
+                tracks: c
+                    .tracks
                     .iter()
-                    .map(|ch| Channel {
-                        times: bytes_of(ch.times),
-                        values: bytes_of(ch.values),
-                        ..ch.clone()
+                    .map(|t| Track {
+                        keys: Range {
+                            offset: key_base + t.keys.offset * KEY_BYTES as u64,
+                            len: t.keys.len * KEY_BYTES as u64,
+                        },
+                        ..t.clone()
                     })
                     .collect(),
                 ..c.clone()
@@ -751,31 +801,25 @@ impl Model {
             textures.push(slice(t.ktx2, "texture")?.to_vec());
             texture_names.push(t.name.clone());
         }
-        // Clip data: every channel's ranges, rebased onto one f32 vector.
-        let mut clip_data = Vec::new();
+        // Keys: every track's range, rebased onto one vector of keys.
+        let mut keys = Vec::new();
         let mut clips = Vec::new();
         for c in &header.clips {
-            let mut channels = Vec::new();
-            for ch in &c.channels {
-                let mut floats = |r: Range| -> Result<Range> {
-                    let b = slice(r, "clip")?;
-                    ensure!(b.len() % 4 == 0, "clip data not whole f32s");
-                    let start = clip_data.len() as u64;
-                    clip_data.extend(b.as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)));
-                    Ok(Range {
+            let mut tracks = Vec::new();
+            for t in &c.tracks {
+                let b = slice(t.keys, "keys")?;
+                ensure!(b.len() % KEY_BYTES == 0, "clip {}: key data not whole keys", c.name);
+                let start = keys.len() as u64;
+                keys.extend(b.as_chunks::<KEY_BYTES>().0.iter().map(|c| key_from_le(c)));
+                tracks.push(Track {
+                    keys: Range {
                         offset: start,
-                        len: (b.len() / 4) as u64,
-                    })
-                };
-                let times = floats(ch.times)?;
-                let values = floats(ch.values)?;
-                channels.push(Channel {
-                    times,
-                    values,
-                    ..ch.clone()
+                        len: (b.len() / KEY_BYTES) as u64,
+                    },
+                    ..t.clone()
                 });
             }
-            clips.push(Clip { channels, ..c.clone() });
+            clips.push(Clip { tracks, ..c.clone() });
         }
         let model = Model {
             bones: header.bones,
@@ -788,7 +832,7 @@ impl Model {
             texture_names,
             textures,
             clips,
-            clip_data,
+            keys,
             bounds: header.bounds,
         };
         model.validate()?;
@@ -808,6 +852,17 @@ fn vertex_from_le(b: &[u8]) -> Vertex {
         color: [h(28), h(29), h(30), h(31)],
         joints: [h(32), h(33), h(34), h(35)],
         weights: [h(36), h(37), h(38), h(39)],
+    }
+}
+
+fn key_from_le(b: &[u8]) -> Key {
+    let f = |i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+    Key {
+        position: [f(0), f(1), f(2)],
+        time: f(3),
+        rotation: [f(4), f(5), f(6), f(7)],
+        scale: [f(8), f(9), f(10)],
+        flags: u32::from_le_bytes(b[44..48].try_into().unwrap()),
     }
 }
 

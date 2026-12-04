@@ -20,9 +20,6 @@ ShadowCaster currentCaster(uint row) {
     if (model.cmd.y != 0u) {
         vec4 sphere = model.sphere;
         uint pose = attru(ATTR_POSE, row);
-        if (model.fit.y > 0.0 && pose != NO_POSE && (pose & POSE_MANUAL) != 0u) {
-            sphere = vec4(model.sphere.xyz * model.fit.z, model.fit.y);
-        }
         dynamic = pose != NO_POSE;
         centre = place(unit, sphere.xyz);
         radius = sphere.w * unit.size;

@@ -271,7 +271,7 @@ pub struct App {
     decals: Option<DecalsSetup>,
     /// More `key=value` lines for the module.
     pub settings: String,
-    probe: Option<Probe>,
+    probes: Vec<Probe>,
     app: Option<SceneApp>,
 }
 
@@ -287,8 +287,9 @@ impl ae_render::scene::ClientStep for Publish {
     }
 }
 
-/// A copy of one of the module's images (mip 0, layer 0) after the frame,
-/// as master's tests read a target before the surface sampled it.
+/// A copy of one of the module's images (mip 0, layer 0) or buffers after
+/// the frame, as master's tests read a target before the surface sampled
+/// it.
 struct Probe {
     name: String,
     gpu: Option<Arc<GpuDevice>>,
@@ -323,7 +324,7 @@ impl App {
             particles: false,
             decals: None,
             settings: String::new(),
-            probe: None,
+            probes: Vec::new(),
             app: None,
         }
     }
@@ -496,10 +497,10 @@ impl App {
     }
 
     /// The water tiers asked for.
-    /// Copy the module's image `name` to the host after each frame
-    /// ([`Self::probed`]).
+    /// Copy the module's image or buffer `name` to the host after each
+    /// frame ([`Self::probed`]).
     pub fn with_probe(mut self, name: &str) -> Self {
-        self.probe = Some(Probe {
+        self.probes.push(Probe {
             name: name.into(),
             gpu: None,
             buffer: None,
@@ -508,9 +509,15 @@ impl App {
         self
     }
 
-    /// The probed image's texels, tightly packed.
+    /// The first probe's image texels, tightly packed.
     pub fn probed(&mut self) -> Option<Vec<u8>> {
-        self.probe.as_mut()?.buffer.as_mut()?.mapped().map(|d| d.to_vec())
+        self.probes.first_mut()?.buffer.as_mut()?.mapped().map(|d| d.to_vec())
+    }
+
+    /// The probe of `name`: its texels or the buffer's bytes.
+    pub fn probed_named(&mut self, name: &str) -> Option<Vec<u8>> {
+        let p = self.probes.iter_mut().find(|p| p.name == name)?;
+        p.buffer.as_mut()?.mapped().map(|d| d.to_vec())
     }
 
     pub fn water_tiers(&self) -> WaterTiers {
@@ -620,7 +627,7 @@ impl RenderApp for App {
         frames: usize,
     ) -> Result<()> {
         self.build()?;
-        if let Some(p) = self.probe.as_mut() {
+        for p in &mut self.probes {
             p.gpu = Some(gpu.clone());
         }
         self.inner().create(gpu, bindless, target, frames)
@@ -646,38 +653,44 @@ impl RenderApp for App {
         bindless: &mut Bindless,
     ) -> Result<(FrameGraph<GamePass>, Option<ResourceId>)> {
         let (mut graph, backbuffer) = self.inner().declare(target, bindless)?;
-        if let Some(probe) = self.probe.as_mut() {
+        for probe in &mut self.probes {
             use ae_framegraph::{PassKind, ResourceDesc, Role};
             use ae_render::scene::tail::TailPass;
-            let image = graph
+            let resource = graph
                 .resources
                 .iter()
                 .position(|r| r.name == probe.name)
                 .map(|i| ResourceId(i as u32))
-                .ok_or_else(|| anyhow::anyhow!("no image {}", probe.name))?;
-            let ResourceDesc::Image(desc) = &mut graph.resources[image.index()].desc else {
-                anyhow::bail!("{} is a buffer", probe.name);
-            };
-            desc.usage |= vk::ImageUsageFlags::TRANSFER_SRC;
-            let texel = match desc.format {
-                vk::Format::R16G16B16A16_SFLOAT => 8,
-                vk::Format::R32G32B32A32_SFLOAT => 16,
-                vk::Format::R16G16_SFLOAT => 4,
-                f => {
-                    assert!(
-                        matches!(
-                            f,
-                            vk::Format::R8G8B8A8_UNORM
-                                | vk::Format::R8G8B8A8_SRGB
-                                | vk::Format::B10G11R11_UFLOAT_PACK32
-                                | vk::Format::R32_SFLOAT
-                        ),
-                        "probe format {f:?}"
-                    );
-                    4
+                .ok_or_else(|| anyhow::anyhow!("no image or buffer {}", probe.name))?;
+            let size = match &mut graph.resources[resource.index()].desc {
+                ResourceDesc::Image(desc) => {
+                    desc.usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+                    let texel = match desc.format {
+                        vk::Format::R16G16B16A16_SFLOAT => 8,
+                        vk::Format::R32G32B32A32_SFLOAT => 16,
+                        vk::Format::R16G16_SFLOAT => 4,
+                        f => {
+                            assert!(
+                                matches!(
+                                    f,
+                                    vk::Format::R8G8B8A8_UNORM
+                                        | vk::Format::R8G8B8A8_SRGB
+                                        | vk::Format::B10G11R11_UFLOAT_PACK32
+                                        | vk::Format::R32_SFLOAT
+                                ),
+                                "probe format {f:?}"
+                            );
+                            4
+                        }
+                    };
+                    u64::from(desc.width) * u64::from(desc.height) * texel
+                }
+                ResourceDesc::Buffer(desc) => {
+                    desc.usage |= vk::BufferUsageFlags::TRANSFER_SRC;
+                    desc.size
                 }
             };
-            let size = u64::from(desc.width) * u64::from(desc.height) * texel;
+            let is_image = matches!(graph.resources[resource.index()].desc, ResourceDesc::Image(_));
             let gpu = probe.gpu.clone().expect("created");
             if probe.buffer.as_ref().is_none_or(|b| b.size != size) {
                 if let Some(mut b) = probe.buffer.take() {
@@ -691,23 +704,37 @@ impl RenderApp for App {
                 probe.buffer = Some(OwnedBuffer::new(&gpu, desc, MemoryLocation::GpuToCpu, "probe")?);
             }
             let buffer = graph.buffer(
-                "probe",
+                format!("probe {}", probe.name),
                 BufferDesc {
                     size,
                     usage: vk::BufferUsageFlags::TRANSFER_DST,
                 },
                 ResourceClass::External,
             );
+            let copy = match is_image {
+                true => TailPass::Readback {
+                    image: resource,
+                    buffer,
+                },
+                false => TailPass::CopyBuffer {
+                    src: resource,
+                    dst: buffer,
+                },
+            };
             graph
                 .pass(
-                    "probe copy",
+                    format!("probe copy {}", probe.name),
                     PassKind::Transfer,
-                    GamePass::Tail(TailPass::Readback { image, buffer }),
+                    GamePass::Tail(copy),
                 )
-                .access(image, Role::TransferSrc)
+                .access(resource, Role::TransferSrc)
                 .discard(buffer, Role::TransferDst);
             graph
-                .pass("probe read", PassKind::Transfer, GamePass::Tail(TailPass::HostRead))
+                .pass(
+                    format!("probe read {}", probe.name),
+                    PassKind::Transfer,
+                    GamePass::Tail(TailPass::HostRead),
+                )
                 .access(buffer, Role::HostRead)
                 .root();
             probe.id = Some(buffer);
@@ -724,9 +751,7 @@ impl RenderApp for App {
     }
 
     fn external(&self, resource: ResourceId, slot: usize) -> Option<Binding> {
-        if let Some(p) = &self.probe
-            && p.id == Some(resource)
-        {
+        if let Some(p) = self.probes.iter().find(|p| p.id == Some(resource)) {
             let b = p.buffer.as_ref()?;
             return Some(Binding::Buffer(ae_render::executor::BufferBinding {
                 buffer: b.buffer,
@@ -751,8 +776,10 @@ impl RenderApp for App {
         if let Some(app) = self.app.as_mut() {
             app.destroy(gpu);
         }
-        if let Some(mut b) = self.probe.as_mut().and_then(|p| p.buffer.take()) {
-            b.destroy(gpu);
+        for p in &mut self.probes {
+            if let Some(mut b) = p.buffer.take() {
+                b.destroy(gpu);
+            }
         }
     }
 }
@@ -1239,10 +1266,10 @@ fn water_covers_the_low_ground_only() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes,
             min_pixels: 6.0,
             models: Vec::new(),
-            rigs: Vec::new(),
         });
         if r.water {
             app = app.with_water();
@@ -1762,10 +1789,10 @@ fn the_module_draws_the_units_its_hud_selected() {
             looks: 0,
             posed: Vec::new(),
             capacity: 64,
+            tick_hz: 30,
             classes: vec![red],
             min_pixels: 28.0,
             models: if models { vec![Some(block.clone())] } else { Vec::new() },
-            rigs: Vec::new(),
         };
         let mut app = App::new(source.clone()).with_units(setup).with_step(Box::new(move || {
             Ok(Box::new(Click { click, done: false }) as Box<dyn ClientStep>)
@@ -1928,10 +1955,10 @@ fn units_render_over_terrain() {
         looks: 0,
         posed: Vec::new(),
         capacity: 64,
+        tick_hz: 30,
         classes,
         min_pixels: 28.0,
         models: Vec::new(),
-        rigs: Vec::new(),
     };
     let mut app = App::new(source.clone()).with_units(setup);
     let camera = {
@@ -2123,10 +2150,10 @@ fn terrain_edits_reach_the_heightfield() {
         looks: 0,
         posed: Vec::new(),
         capacity: 8,
+        tick_hz: 30,
         classes,
         min_pixels: 6.0,
         models: Vec::new(),
-        rigs: Vec::new(),
     });
     let camera = {
         let view = app.view();
@@ -2682,10 +2709,10 @@ fn hills_shade_away_from_the_sun() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes,
             min_pixels: 6.0,
             models: Vec::new(),
-            rigs: Vec::new(),
         });
         if r.shadows {
             app = app.with_shadows();
@@ -3060,10 +3087,10 @@ fn units_cast_shadows() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes,
             min_pixels: 6.0,
             models: Vec::new(),
-            rigs: Vec::new(),
         });
         if shadows {
             app = app.with_shadows();
@@ -4370,10 +4397,10 @@ fn units_draw_models() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes: classes.clone(),
             min_pixels: 6.0,
             models: models.clone(),
-            rigs: Vec::new(),
         });
         if shadows {
             app = app.with_shadows();
@@ -4499,6 +4526,272 @@ fn units_draw_models() {
     assert!(
         (luma(&pixels, open) - luma(&shaded, open)).abs() <= 6,
         "open ground unchanged"
+    );
+    assert_clean(&gpu);
+}
+
+/// The units' pose on the GPU (the module's `units_pose.comp`) against
+/// its CPU reference (`client/skirmish/src/pose.rs`, included) on the
+/// buffers the frame read: 200 Foxes walking, every other one blending Run
+/// in on layer 1, each with its head turned by a custom bone (anchors and
+/// fades spread, so some are faded in, some half way and mid-turn). Every
+/// joint of each one's palette range matches. The pose queue
+/// (`units.posing`, filled by the culls a subgroup at a time) holds each
+/// row once, and its groups are ceil(count / 64): 200 rows cross
+/// subgroups, mark words and groups.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn units_pose_matches_the_cpu_reference() {
+    #[path = "../../../client/skirmish/src/pose.rs"]
+    #[allow(dead_code)]
+    mod pose;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{ATTR_POSE, NO_POSE, POSE_ALWAYS, UnitClass, UnitsSetup};
+    use ae_sdk::anim::{BoneAnim, BoneId, Layer, Layers, Segment, model_id, segment_kind};
+    use ae_store::ComponentId;
+    use glam::Vec2;
+
+    fn bytes<T: Copy>(v: &T) -> Vec<u8> {
+        unsafe { std::slice::from_raw_parts((v as *const T).cast::<u8>(), size_of::<T>()) }.to_vec()
+    }
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
+    }
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let fox = Arc::new(
+        ae_gltf::convert_file(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb"),
+        )
+        .unwrap()
+        .model,
+    );
+    let id = model_id("fox");
+    let head = fox.bone("b_Head_05").unwrap();
+    let clip = |name: &str| fox.clip(name).unwrap() as u16 + 1;
+    let tick = 100u64;
+    let mut walking = Layers::new(id);
+    walking.layer[0] = Layer {
+        anchor: 40,
+        clip: clip("Walk"),
+        speed: 1.0,
+        w_to: 1.0,
+        ..Layer::default()
+    };
+    let mut blending = walking;
+    blending.layer[1] = Layer {
+        anchor: 90,
+        w_anchor: 95,
+        clip: clip("Run"),
+        speed: 1.0,
+        w_to: 1.0,
+        w_seconds: 0.5,
+        ..Layer::default()
+    };
+    let turn = |anchor: u64, fade_anchor: u64| BoneAnim {
+        rotation: Segment {
+            anchor,
+            start: fox.bones[head].rotation,
+            dir: [0.0, 1.0, 0.0],
+            length: 1.2,
+            top: 2.0,
+            accel: 4.0,
+            decel: 4.0,
+            kind: segment_kind::TURN,
+            ..Segment::default()
+        },
+        fade_anchor,
+        w_to: 1.0,
+        fade: 0.5,
+        ..BoneAnim::default()
+    };
+    let units: Vec<_> = (0..200u64)
+        .map(|k| {
+            let (x, y) = (400.0 + (k % 20) as f32 * 12.0, 470.0 + (k / 20) as f32 * 10.0);
+            let layers = if k % 2 == 0 { walking } else { blending };
+            (x, y, layers, turn(60 + k % 37, 50 + k % 45))
+        })
+        .collect();
+    let bone_id = |unit: u64| unit + 10_000;
+    let c = |name: &str, size: usize, align: u32| ae_store::render::RenderComponent {
+        name: name.into(),
+        id: ae_abi::name_id(name),
+        size: size as u32,
+        align,
+    };
+    let mut components = unit_components();
+    components.extend([
+        c("Layers", size_of::<Layers>(), 8),
+        c("BoneId", size_of::<BoneId>(), 4),
+        c("BoneAnim", size_of::<BoneAnim>(), 8),
+    ]);
+    let cid = |name: &str| ComponentId(ae_abi::name_id(name));
+    let pushed = units.clone();
+    let world = ae_render::units::RenderLink::new(components)
+        .with_models([(id, fox.clone())].into_iter().collect())
+        .with_frame(move |w| {
+            let mut frame = w.begin();
+            let mut links = Vec::new();
+            for (k, (x, y, layers, anim)) in pushed.iter().enumerate() {
+                let f = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+                let (pos, rot) = (f(&[*x, *y]), f(&yaw(1.0, 0.0)));
+                let (body, layers) = (f(&[0.0, 0.0, 40.0]), bytes(layers));
+                let (team, look) = (0u32.to_le_bytes(), 0u32.to_le_bytes());
+                let unit = k as u64 + 1;
+                frame
+                    .push(
+                        unit,
+                        &[
+                            (cid("Position"), &pos[..]),
+                            (cid("Position.prev"), &pos[..]),
+                            (cid("Team"), &team[..]),
+                            (cid("Look"), &look[..]),
+                            (cid("Body"), &body[..]),
+                            (cid("Orientation"), &rot[..]),
+                            (cid("Orientation.prev"), &rot[..]),
+                            (cid("Layers"), &layers[..]),
+                        ],
+                    )
+                    .unwrap();
+                let bone = bytes(&BoneId {
+                    bone: head as u16,
+                    reserved: 0,
+                });
+                let anim = bytes(anim);
+                frame
+                    .push(
+                        bone_id(unit),
+                        &[(cid("BoneId"), &bone[..]), (cid("BoneAnim"), &anim[..])],
+                    )
+                    .unwrap();
+                links.push((bone_id(unit), unit));
+            }
+            frame.link(&links);
+            frame.publish_stamp(ae_store::render::Stamp {
+                tick,
+                published: Instant::now(),
+                period: Duration::ZERO,
+                observer: 0,
+            });
+        });
+    let capacity = 256u32;
+    let mut app = App::new(source)
+        .with_units(UnitsSetup {
+            world: Arc::new(world),
+            looks: 0,
+            posed: vec![Some(id)],
+            capacity,
+            tick_hz: 30,
+            classes: vec![UnitClass {
+                color: [0.5; 3],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: false,
+            }],
+            min_pixels: 6.0,
+            models: vec![Some(fox.clone())],
+        })
+        .with_probe("units.palette")
+        .with_probe("units.anim")
+        .with_probe("units.clips")
+        .with_probe("units.rows")
+        .with_probe("units.instances")
+        .with_probe("units.posing");
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = Vec2::new(512.0, 512.0);
+        view.camera.pitch = 1.4;
+        view.camera.distance = 700.0;
+        view.fog = false;
+    }
+    let target = TargetInfo {
+        extent: vk::Extent2D {
+            width: 320,
+            height: 240,
+        },
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    run_headless(&gpu, &mut app, target, 4, config()).unwrap();
+    let palette: Vec<f32> = words(&app.probed_named("units.palette").unwrap())
+        .into_iter()
+        .map(f32::from_bits)
+        .collect();
+    let cells: Vec<[u32; 4]> = words(&app.probed_named("units.anim").unwrap())
+        .as_chunks::<4>()
+        .0
+        .to_vec();
+    let clips = words(&app.probed_named("units.clips").unwrap());
+    let rows = words(&app.probed_named("units.rows").unwrap());
+    let instances = words(&app.probed_named("units.instances").unwrap());
+    let posing = words(&app.probed_named("units.posing").unwrap());
+    ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+    let (groups, count) = (posing[0], posing[3]);
+    let marks = capacity.div_ceil(32) as usize;
+    let mut queued: Vec<u32> = posing[4 + marks..4 + marks + count as usize].to_vec();
+    queued.sort_unstable();
+    assert_eq!(
+        queued,
+        (0..units.len() as u32).collect::<Vec<_>>(),
+        "every Fox (all in view) queued once"
+    );
+    assert_eq!(groups, count.div_ceil(64), "the pose's groups for {count} rows");
+    for row in 0..units.len() {
+        assert_ne!(posing[4 + row / 32] & 1 << (row % 32), 0, "row {row}'s mark bit");
+    }
+    let mut anim = Vec::new();
+    let [first_bone, bones, first_joint, _] = ae_render::models::animation(&fox, &mut anim);
+    let model = pose::ModelPose {
+        first_bone,
+        bones,
+        first_joint,
+        joints: fox.joints.len() as u32,
+    };
+    let frame = pose::Frame {
+        now: tick as u32 - 1,
+        frac: 1.0,
+        frame_seconds: 1.0 / 30.0,
+        pool: capacity * pose::slot_cells(bones) as u32,
+    };
+    let mut heads = Vec::new();
+    for row in 0..units.len() {
+        let p = instances[ATTR_POSE * capacity as usize + row];
+        assert_ne!(p, NO_POSE, "row {row} is posed");
+        let (globals, want) = pose::reference(&clips, &anim, &cells, model, clips[0], p & !POSE_ALWAYS, &frame);
+        let at = rows[row] as usize;
+        let mut worst = 0.0f32;
+        for (j, want) in want.iter().enumerate() {
+            let got = &palette[12 * (at + j)..12 * (at + j + 1)];
+            for (g, w) in got.iter().zip(want) {
+                worst = worst.max((g - w).abs() / (1.0 + w.abs()));
+            }
+        }
+        assert!(
+            worst < 1e-3,
+            "row {row}: the GPU's palette is the reference's ({worst:e})"
+        );
+        heads.push(globals[head]);
+    }
+    // Rows 0 and 44 both walk; 44's turn is 6 ticks into its fade (0.4).
+    assert!(
+        heads[0].iter().zip(&heads[44]).any(|(a, b)| (a - b).abs() > 1e-2),
+        "the heads differ (faded in and part way)"
     );
     assert_clean(&gpu);
 }
@@ -4667,10 +4960,10 @@ fn units_model_shadows_culled() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes: classes.clone(),
             min_pixels: 1.0,
             models: models.clone(),
-            rigs: Vec::new(),
         });
         if shadows {
             app = app.with_shadows();
@@ -4854,6 +5147,7 @@ fn speculars_follow_material_and_lights() {
             looks: 0,
             posed: Vec::new(),
             capacity: 4,
+            tick_hz: 30,
             classes: vec![UnitClass {
                 color: [0.5; 3],
                 gamut: ae_render::colorspace::Gamut::Bt709,
@@ -4861,7 +5155,6 @@ fn speculars_follow_material_and_lights() {
             }],
             min_pixels: 8.0,
             models: vec![Some(model)],
-            rigs: Vec::new(),
         };
         let mut app = App::new(source.clone()).with_units(setup).with_tone(ToneParams {
             sun_illuminance: sun,
@@ -5126,10 +5419,10 @@ fn model_lights_light_the_ground() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes,
             min_pixels: 8.0,
             models: vec![Some(point), Some(spot)],
-            rigs: Vec::new(),
         };
         // Master also drew an unculled reference here: the module has
         // none.
@@ -7209,10 +7502,10 @@ fn particles_cast_coloured_shadows() {
                 looks: 0,
                 posed: Vec::new(),
                 capacity: 16,
+                tick_hz: 30,
                 classes,
                 min_pixels: 6.0,
                 models: Vec::new(),
-                rigs: Vec::new(),
             })
             .with_tone(ae_render::scene::game::ToneParams {
                 bloom: 0.0,
@@ -7877,10 +8170,10 @@ fn decals_wrap_over_cliffs() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes,
             min_pixels: 6.0,
             models: Vec::new(),
-            rigs: Vec::new(),
         });
         if decals != Decals::None {
             let feed = Arc::new(DecalFeed::default());
@@ -9591,10 +9884,10 @@ fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> 
         looks: 2,
         posed: Vec::new(),
         capacity: 512,
+        tick_hz: 30,
         classes,
         min_pixels: 5.0,
         models: Vec::new(),
-        rigs: Vec::new(),
     });
     if observer {
         // The observer's vision, as the client attaches it: a fixed feed of
@@ -10082,6 +10375,7 @@ fn refraction_probe(
             looks: 0,
             posed: Vec::new(),
             capacity: 4,
+            tick_hz: 30,
             classes: vec![UnitClass {
                 color: [1.0, 0.005, 0.004],
                 gamut: ae_render::colorspace::Gamut::Bt709,
@@ -10093,7 +10387,6 @@ fn refraction_probe(
             } else {
                 Vec::new()
             },
-            rigs: Vec::new(),
         });
     }
     if shadows {
@@ -10420,6 +10713,7 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
             looks: 0,
             posed: Vec::new(),
             capacity: 16,
+            tick_hz: 30,
             classes: vec![
                 UnitClass {
                     color: [1.0, 0.001, 0.001],
@@ -10430,7 +10724,6 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
             ],
             min_pixels: 1.0,
             models: vec![Some(Arc::new(tower)), None],
-            rigs: Vec::new(),
         });
     let extent = vk::Extent2D {
         width: 321,
@@ -10594,6 +10887,7 @@ fn described_plan_matches_the_declared_one() {
                 looks: 0,
                 posed: Vec::new(),
                 capacity: 64,
+                tick_hz: 30,
                 classes: vec![UnitClass {
                     color: [0.2, 0.4, 0.9],
                     gamut: Gamut::Bt709,
@@ -10601,7 +10895,6 @@ fn described_plan_matches_the_declared_one() {
                 }],
                 min_pixels: 1.0,
                 models: Vec::new(),
-                rigs: Vec::new(),
             });
         let target = target(160, 90);
         let mut executor = Executor::<GamePass>::new(gpu.clone(), config()).unwrap();
@@ -10848,10 +11141,10 @@ fn scene_app(gpu: &Arc<GpuDevice>) -> App {
         looks: 0,
         posed: Vec::new(),
         capacity: 512,
+        tick_hz: 30,
         classes,
         min_pixels: 5.0,
         models: Vec::new(),
-        rigs: Vec::new(),
     });
     {
         let view = app.view();

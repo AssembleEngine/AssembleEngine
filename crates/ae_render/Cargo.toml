@@ -36,3 +36,5 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 # generator (the same map as the client's `--map coast`). Test-only: the
 # renderer library itself stays independent of the sim side.
 ae_nav.workspace = true
+# The pose test writes `Layers` and `BoneAnim` rows (the sim's layouts).
+ae-sdk = { workspace = true, features = ["anim"] }

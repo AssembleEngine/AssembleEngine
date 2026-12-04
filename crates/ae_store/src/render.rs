@@ -21,6 +21,12 @@
 //! components, and made-up rows such as radar blips); entity ids are
 //! whatever the writer gives, unique and non-zero within a frame.
 //!
+//! **Parent links.** A frame carries the links its writer gives
+//! ([`Frame::link`], the sim's streamer: each streamed row's parent in the
+//! sim), applied when it is published to the rows both ends of which are
+//! in it; the reader asks a row's parent ([`View::parents`]) or children
+//! ([`View::children`]). A cleared W has none.
+//!
 //! Guest-chosen data never panics the writer: a full pool, a duplicate or
 //! null entity id, an unknown component or a wrong size is an error, and
 //! the row batch it was in is left out.
@@ -186,6 +192,7 @@ impl Writer {
             index,
             archetypes: HashMap::new(),
             rows: 0,
+            links: Vec::new(),
         }
     }
 
@@ -298,6 +305,8 @@ pub struct Frame<'a> {
     /// Archetype by its components, sorted.
     archetypes: HashMap<Vec<u64>, ArchetypeId>,
     rows: usize,
+    /// `(child, parent)` links to apply at publication.
+    links: Vec<(u64, u64)>,
 }
 
 impl Frame<'_> {
@@ -461,6 +470,12 @@ impl Frame<'_> {
         self.rows
     }
 
+    /// Link each `(child, parent)` when the frame is published, where both
+    /// are rows of it then (a parent the writer left out drops the link).
+    pub fn link(&mut self, links: &[(u64, u64)]) {
+        self.links.extend_from_slice(links);
+    }
+
     /// Finish the frame for sim tick `tick` (no interpolation, observer 0):
     /// it becomes M, the newest frame the reader can take.
     pub fn publish(self, tick: u64) {
@@ -481,8 +496,19 @@ impl Frame<'_> {
     /// caller's: a test's fixed interpolation).
     pub fn publish_stamp(self, stamp: Stamp) {
         let Self {
-            world, store, index, ..
+            world,
+            mut store,
+            index,
+            links,
+            ..
         } = self;
+        if !links.is_empty() {
+            let (children, parents): (Vec<_>, Vec<_>) = links
+                .iter()
+                .map(|&(c, p)| (ae_ecs::Entity::from_raw(c), ae_ecs::Entity::from_raw(p)))
+                .unzip();
+            store.set_parents(&children, &parents);
+        }
         drop(store);
         *world.stamps[index].lock().unwrap() = Some(stamp);
         let mut guard = world.roles.lock().unwrap();
@@ -559,6 +585,28 @@ impl View<'_> {
     /// Rows in the frame.
     pub fn rows(&self) -> usize {
         self.store.entity_count()
+    }
+
+    /// The parent of each of `ids` into `out` (same length): its id, or 0
+    /// for a row without one or not in the frame.
+    pub fn parents(&self, ids: &[u64], out: &mut [u64]) {
+        assert_eq!(ids.len(), out.len(), "one parent per id");
+        let none = self.store.store().hierarchy_len() == 0;
+        for (&id, slot) in ids.iter().zip(out) {
+            let e = ae_ecs::Entity::from_raw(id);
+            *slot = match none || id == 0 || !self.store.is_alive(e) {
+                true => 0,
+                false => self.store.parent(e).map_or(0, |p| p.id()),
+            };
+        }
+    }
+
+    /// The children of `entity` appended to `out`, in link order.
+    pub fn children(&self, entity: u64, out: &mut Vec<u64>) {
+        let e = ae_ecs::Entity::from_raw(entity);
+        if entity != 0 && self.store.is_alive(e) {
+            out.extend(self.store.children(e).map(|c| c.id()));
+        }
     }
 
     /// The rows `query` matches, as chunks (one page each) with a column

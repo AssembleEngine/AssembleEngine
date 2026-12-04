@@ -1,11 +1,12 @@
 //! The units (master's `units.rs`, the draw side): the instance rows the
 //! feed makes from the render world (`feed.rs`), each class drawn as a
 //! dart or as its model. Each frame uploads the rows, the animation
-//! table's writes, the rows' palette ranges and pose jobs and their model
-//! lights' offsets; here are the GPU's passes: the animation table's
-//! writes and the poses, the indirect commands' reset, the cull into the
-//! visible lists, the model lights' append (inside the `lights` pass), and
-//! the draws.
+//! table's writes, the rows' palette ranges and their model lights'
+//! offsets; here are the GPU's passes: the indirect commands' reset, the
+//! cull into the visible lists (every view's append queues the rows it
+//! draws for the pose, as the shadows' cull does), the animation table's
+//! writes and the poses of the queued rows (`pose.rs`), the model lights'
+//! append (inside the `lights` pass), and the draws.
 
 use crate::frame::{CascadeUniforms, frustum_planes, mat, sun_direction};
 use crate::lights::LightBuffers;
@@ -20,7 +21,6 @@ use ae_render_sdk::{spirv, vk};
 
 pub const MAX_CLASSES: usize = 16;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
-pub const POSE_CELLS: u64 = crate::feed::POSE_CELLS as u64;
 const UNIT_VERTICES: u32 = 12;
 const PLACEMENT_WORDS: u64 = 8;
 const COMMAND_BYTES: u64 = 20;
@@ -37,7 +37,6 @@ pub struct ModelShape {
     pub palette: u64,
     pub rest: u64,
     pub template: u64,
-    pub cells: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -67,7 +66,6 @@ impl Shape {
             palette: env.setting_or("models.palette", 64),
             rest: env.setting_or("models.rest", 0),
             template: env.setting_or("models.template", 32),
-            cells: env.setting_or("models.cells", 0),
         });
         Self {
             capacity: env.setting_or("units.capacity", 1),
@@ -101,7 +99,7 @@ pub fn feed_shape(env: &Env) -> crate::feed::Shape {
             .collect(),
         ranges: env.setting_or("models.ranges", 0),
         scratch: env.setting_or("models.scratch", 0),
-        cells: env.setting_or("models.cells", 0),
+        tick_hz: env.setting_or("units.tick_hz", 30),
     }
 }
 
@@ -121,6 +119,9 @@ struct FrameUbo {
     anim: [u32; 4],
     photometry: [f32; 4],
     lists: [u32; 4],
+    /// The pose's: the custom records' first cell, the frame's seconds
+    /// (bits), the palette's first scratch entry, the most bones.
+    pose: [u32; 4],
 }
 
 /// The engine's model and stream inputs.
@@ -143,6 +144,12 @@ struct ModelInputs {
     light_offsets: BufferId,
     /// The module's animation table.
     table: BufferId,
+    /// The clip table (`pose.rs`) and its staging copy.
+    clips: BufferId,
+    clips_upload: BufferId,
+    /// The rows to pose this frame: the indirect dispatch's groups, 1, 1,
+    /// their count; a bit per row (queued); the rows.
+    posing: BufferId,
     pose: PipelineId,
     scatter: PipelineId,
     append: PipelineId,
@@ -191,6 +198,10 @@ pub struct Units {
     samplers: Samplers,
     lights: LightBuffers,
     push: Push,
+    /// The feed's shape (the animation table's layout).
+    feed: crate::feed::Shape,
+    /// The clip table's words (written when the state is fresh).
+    clip_words: Vec<u32>,
     rows: u32,
     jobs: u32,
     writes: u32,
@@ -219,11 +230,29 @@ impl Units {
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) -> Self {
         let shape = Shape::new(env);
+        let feed = feed_shape(env);
         let capacity = shape.capacity as u64;
+        // The clip table, packed from the engine's models (none without a
+        // render world: nothing is posed).
+        let classes: Vec<u64> = feed.models.iter().map(|m| m.map_or(0, |m| m.posed)).collect();
+        let clip_words = match feed.max_bones() {
+            0 => Vec::new(),
+            _ => crate::pose::pack_clips(&classes, &mut |op, model, args, cap| {
+                ae_render_sdk::model::query(op, model, args, cap)
+            }),
+        };
+        let table_cells = feed.table_cells() as u64;
         let storage = vk::BUFFER_STORAGE;
         let upload =
             |g: &mut Graph<M>, name: &'static str, bytes: u64| g.buffer(name, bytes.max(16), storage, Class::Upload);
-        let instances = upload(g, "units.instances", capacity * ATTRIBUTE_COUNT * 4);
+        // TRANSFER_SRC on the buffers the engine's pose test probes.
+        let probed = storage | vk::BUFFER_TRANSFER_SRC;
+        let instances = g.buffer(
+            "units.instances",
+            (capacity * ATTRIBUTE_COUNT * 4).max(16),
+            probed,
+            Class::Upload,
+        );
         let visible_len = shape.models.map_or(capacity, |m| m.visible);
         let placement = visible_len.next_multiple_of(4);
         let visible = g.buffer(
@@ -292,7 +321,7 @@ impl Units {
                 extra: Extra::default(),
             })
         };
-        let models = shape.models.map(|m| ModelInputs {
+        let models = shape.models.map(|_| ModelInputs {
             vertices: g.engine_buffer("engine.models.vertices"),
             indices: g.engine_buffer("engine.models.indices"),
             materials: g.engine_buffer("engine.models.materials"),
@@ -304,11 +333,29 @@ impl Units {
             lights: g.engine_buffer("engine.models.lights"),
             template: g.engine_buffer("engine.models.template"),
             rest: g.engine_buffer("engine.models.rest"),
-            rows: upload(g, "units.rows", 3 * capacity * 4),
-            cells: upload(g, "units.anim.cells", m.cells * CELL_BYTES),
-            at: upload(g, "units.anim.at", m.cells * 4),
+            rows: g.buffer("units.rows", (capacity * 4).max(16), probed, Class::Upload),
+            cells: upload(g, "units.anim.cells", table_cells * CELL_BYTES),
+            at: upload(g, "units.anim.at", table_cells * 4),
             light_offsets: upload(g, "units.light_offsets", capacity * 4),
-            table: g.buffer("units.anim", (m.cells * CELL_BYTES).max(16), storage, Class::State),
+            table: g.buffer("units.anim", (table_cells * CELL_BYTES).max(16), probed, Class::State),
+            clips: g.buffer(
+                "units.clips",
+                (clip_words.len() as u64 * 4).max(16),
+                probed | vk::BUFFER_TRANSFER_DST,
+                Class::State,
+            ),
+            clips_upload: g.buffer(
+                "units.clips.upload",
+                (clip_words.len() as u64 * 4).max(16),
+                vk::BUFFER_TRANSFER_SRC,
+                Class::Upload,
+            ),
+            posing: g.buffer(
+                "units.posing",
+                16 + 4 * (capacity.div_ceil(32) + capacity),
+                probed | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
+                Class::State,
+            ),
             pose: compute(g, "units pose", spirv!("units_pose.comp")),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
             append: compute(g, "units lights", spirv!("units_lights.comp")),
@@ -412,41 +459,45 @@ impl Units {
             crate::reflect::UnitMirror::declare_sizes(g, (placement + PLACEMENT_WORDS * capacity) * 4, indirect_bytes)
         });
         if let Some(mi) = models {
-            // The rest palettes at the palette's head, once.
+            // The rest palettes at the palette's head, and the clip table,
+            // once.
             g.add_pass(
                 Pass::transfer("units rest")
                     .transfer_src(mi.rest)
+                    .transfer_src(mi.clips_upload)
                     .transfer_dst(palette)
+                    .transfer_dst(mi.clips)
                     .executes(move |m: &mut M, r| {
                         let u = get(m);
                         if u.fresh {
                             r.copy(mi.rest, 0, u.palette, 0, WHOLE_SIZE);
+                            if !u.clip_words.is_empty() {
+                                r.copy(mi.clips_upload, 0, mi.clips, 0, WHOLE_SIZE);
+                            }
                         }
                     }),
             );
-            let pose = Pass::compute("units pose")
-                .read(instances, cs)
-                .access(palette, Role::StorageBufferReadWrite(cs))
-                .read(mi.rows, cs)
-                .read(mi.anim, cs)
-                .read(mi.classes, cs)
-                .read_write(mi.table, cs)
-                .read(mi.cells, cs)
-                .read(mi.at, cs)
-                .uniform(frame, cs)
-                .uniform(table, cs);
-            g.add_pass(pose.executes(move |m: &mut M, r| get(m).record_pose(r)));
         }
         g.add_pass(
             match models {
-                Some(mi) => Pass::transfer("units reset").transfer_src(mi.template),
+                Some(mi) => Pass::transfer("units reset")
+                    .transfer_src(mi.template)
+                    .discard(mi.posing, Role::TransferDst),
                 None => Pass::transfer("units reset"),
             }
             .transfer_dst(indirect)
             .executes(move |m: &mut M, r| {
                 let u = get(m);
                 match &u.models {
-                    Some(mi) => r.copy(mi.template, 0, u.indirect, 0, WHOLE_SIZE),
+                    Some(mi) => {
+                        r.copy(mi.template, 0, u.indirect, 0, WHOLE_SIZE);
+                        // No rows queued: 0 groups (of 1 x 1), none
+                        // counted, no bits.
+                        let marks = u.shape.capacity.div_ceil(32) as u64;
+                        r.fill(mi.posing, 0, 4, 0);
+                        r.fill(mi.posing, 4, 8, 1);
+                        r.fill(mi.posing, 12, 4 + 4 * marks, 0);
+                    }
                     None => {
                         for count in [4, DART_COMMAND_BYTES + 4] {
                             r.fill(u.indirect, count, 4, 0);
@@ -487,7 +538,8 @@ impl Units {
                 .read(mi.classes, cs)
                 .read(mi.draws, cs)
                 .read(mi.commands, cs)
-                .read(mi.rows, cs);
+                .read(mi.rows, cs)
+                .read_write(mi.posing, cs);
         }
         g.add_pass(
             ground
@@ -519,6 +571,8 @@ impl Units {
             samplers,
             lights,
             push: Push::default(),
+            feed,
+            clip_words,
             rows: 0,
             jobs: 0,
             writes: 0,
@@ -544,16 +598,40 @@ impl Units {
         self.models.map(|m| m.indices)
     }
 
-    /// A compute pass's reads of the model tables (the shadows' cull).
+    /// A compute pass's reads of the model tables, and the pose's queue
+    /// it appends to (the shadows' cull).
     pub fn model_reads<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
         match &self.models {
             Some(mi) => pass
                 .read(mi.classes, stage)
                 .read(mi.draws, stage)
                 .read(mi.commands, stage)
-                .read(mi.rows, stage),
+                .read(mi.rows, stage)
+                .read_write(mi.posing, stage),
             None => pass,
         }
+    }
+
+    /// The pose of the rows every view's cull queued (after the culls,
+    /// the shadows' included; before the lights and the draws): the
+    /// animation table's writes, then each queued row's bones.
+    pub fn declare_pose<M: 'static>(&self, g: &mut Graph<M>, get: impl Fn(&mut M) -> &mut Units + Copy + 'static) {
+        let Some(mi) = self.models else { return };
+        let cs = ShaderStage::Compute;
+        let pose = Pass::compute("units pose")
+            .read(self.instances, cs)
+            .access(self.palette, Role::StorageBufferReadWrite(cs))
+            .read(mi.rows, cs)
+            .read(mi.anim, cs)
+            .read(mi.classes, cs)
+            .read_write(mi.table, cs)
+            .read(mi.cells, cs)
+            .read(mi.at, cs)
+            .read(mi.clips, cs)
+            .read(mi.posing, cs)
+            .uniform(self.frame, cs)
+            .uniform(self.table, cs);
+        g.add_pass(pose.executes(move |m: &mut M, r| get(m).record_pose(r)));
     }
 
     /// A raster pass's reads of the models (the shadow casters).
@@ -687,6 +765,9 @@ impl Units {
                 up.write_pod(mi.rows, 0, &feed.row_words);
                 up.write_pod(mi.light_offsets, 0, &feed.light_offsets);
             }
+            if self.fresh && !self.clip_words.is_empty() {
+                up.write_pod(mi.clips_upload, 0, &self.clip_words);
+            }
             if !feed.at.is_empty() {
                 up.write_pod(mi.at, 0, &feed.at);
                 up.write_pod(mi.cells, 0, &feed.cells);
@@ -741,6 +822,12 @@ impl Units {
             anim: [(feed.tick as u32).wrapping_sub(1), f.alpha.to_bits(), self.writes, 0],
             photometry: c.photometry(),
             lists: [self.placement as u32, ix.storage_buffer(self.selected), words as u32, 0],
+            pose: [
+                self.feed.pool() as u32,
+                self.feed.frame_seconds().to_bits(),
+                self.feed.scratch,
+                self.feed.max_bones(),
+            ],
         };
         up.write(self.frame, 0, bytes_of(&ubo));
         if self.mirror.is_some()
@@ -778,6 +865,8 @@ impl Units {
                 ix.storage_buffer(mi.class_lights),
                 ix.storage_buffer(mi.lights),
                 ix.storage_buffer(mi.light_offsets),
+                ix.storage_buffer(mi.clips),
+                ix.storage_buffer(mi.posing),
             ]);
         }
         up.write(self.table, 0, slice_bytes(&handles));
@@ -808,14 +897,16 @@ impl Units {
             r.bind(mi.scatter);
             r.push(&self.with_words([0; 4]));
             r.dispatch(self.writes.div_ceil(64), 1, 1);
-            r.barrier(Barrier::compute());
         }
-        if self.rows == 0 || self.jobs == 0 {
+        if self.rows == 0 || self.jobs == 0 || self.clip_words.is_empty() {
             return;
         }
+        // The culls queued the rows and counted the groups.
+        r.barrier(Barrier::compute());
+        r.barrier(Barrier::compute_to_indirect());
         r.bind(mi.pose);
-        r.push(&self.with_words([self.jobs, 0, 0, 0]));
-        r.dispatch(self.jobs.div_ceil(64), 1, 1);
+        r.push(&self.with_words([0; 4]));
+        r.dispatch_indirect(mi.posing, 0);
     }
 
     /// The model lights' append, inside the `lights` pass; whether it ran.

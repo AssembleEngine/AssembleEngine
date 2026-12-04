@@ -7070,10 +7070,58 @@ The switch:
   fields by `name_id(name)`, the order it had (digests unchanged). `IdMap` is `SchemaTables`
   (sizes, streams, emits, names, query ops); stable ids are the ECS ids with no table.
 
+## Animation redesign (2026-12-04)
+
+Built as designed in [docs/animation.md](animation.md) (its § 17 "As built" has the code table and
+the deviations); it replaces the hybrid design (`docs/hybrid-animation.md`, superseded):
+- One track form (T/R/S) for every clip; `ae_model`'s model API (`ae_model::api::query`) answers
+  the sim's `MODEL_*` queries and the client module's `ae_model` `query` import (render contract
+  7, which also adds the world's `parents` and `children` imports).
+- `host(anim)` and `ae_model::anim` are gone, and so are rig files and masks. A unit's synced
+  state is `Layers` (up to four clip layers: clip, start, speed, fade) and custom bones as child
+  entities (`BoneId` + `BoneAnim`, whose turns, moves and spins are solved curves). Commands are
+  events, waits return a bool, and time is `sleep(ms)` only.
+- The client module packs the clip table once at declare (`client/skirmish/src/pose.rs`) and
+  the animation table per tick (`feed.rs`: slots of four layers and a bone map, custom records
+  in a pool of 2 per unit of capacity). A unit that keeps its slot and its `Layers` writes no
+  layer cells, a bone that keeps its record and its `BoneAnim` solves no profile again, and a
+  bone map is written only while it names a record or just stopped naming one. The culls queue
+  the rows they keep, in any view, into `units.posing` a subgroup at a time (`flushPose`: one
+  atomic OR per mark word, one atomic add for the slots); `units pose` runs after the shadow
+  pages, by `dispatch_indirect`, for those rows only (and always for classes with model lights).
+- Checked: `pose.rs`'s CPU reference against fox.aemodel (4 host tests) and the GPU pose against
+  it (`ae_render --test skirmish` `units_pose_matches_the_cpu_reference`: 200 foxes, layers mid
+  fade, head turns faded in and part way; each row queued once, the groups ceil(count / 64)).
+- Measured (2026-12-04, RTX 3060 Ti, `ae-client --bench`, the commit before the redesign
+  `53ba988` and the result alternated, two rounds each, medians; the desktop idle):
+
+  | scene | `units pose` | `units cull` | `cpu_frame` | `gpu_total` |
+  |---|---|---|---|---|
+  | `live-fox` | 398 → 291–293 µs | 16.3–16.4 → 17.6–18.2 µs | 3.20–3.23 → 2.82 ms | 5.49 → 5.40–5.56 ms |
+  | `army-fox` | 338–340 → 244 µs | 14.7 → 15.8–16.3 µs | 186 → 179–187 µs | 4.90 → 4.84–4.86 ms |
+  | `near-fox` | 338–339 → 179–180 µs | 12.2–12.4 → 13.2–13.6 µs | 174 → 180–184 µs | 3.70 → 3.55–3.57 ms |
+  | `army-model-lights` | 335–338 → 246 µs | 14.3–14.5 → 16.1–16.3 µs | 199 → 202–208 µs | 7.32 → 7.25–7.27 ms |
+
+  `live-fox` streams 19,218 rows against 16,655: its custom bones are rows of R. Before the
+  feed skipped unchanged slots and records and the culls queued by subgroup, `live-fox`'s
+  `cpu_frame` was 4.91 ms and its `units cull` 20.5–20.8 µs. The committed baselines
+  (`bench/results/baseline/gpu-*-fox.json`, from `2fde95b`) are not re-recorded.
+
 ## TODO (open, not a priority now)
 
+- **Re-record the baselines** (2026-12-04): the fox scenes are measured against `53ba988` (§
+  Animation redesign), but `bench/results/baseline/` still holds the fox scenes from before the
+  client module (with `cpu_anim_pack`, which no run reports now); re-record them with the user's
+  consent.
+- **A culled unit's custom bones**: the pose runs for the rows the cull keeps, and the cull uses
+  the clip frame's sphere (the turned sphere was removed), so a head turned far outside it could
+  be culled while visible. Not seen on the fox; check on a model with long custom chains.
+- **The custom-record pool** is shared by all units and holds 2 records per unit of capacity (at
+  least 16); once it is full, further custom bones get no record and pose from their clips. Size
+  it from the content, or grow it.
 - **The module's unit feed on the render thread**: 3.3 ms of `cpu_frame` on each new tick at
-  16,655 posed foxes (`build` 17%, `pack_slot` 16%, `pose` 14%, `read` 14%, `record` 14%),
+  16,655 posed foxes (`build` 17%, `pack_slot` 16%, `pose` 14%, `read` 14%, `record` 14%;
+  measured before the animation redesign, which replaced `pack_slot` and `pose`),
   where the native packer ran off the render thread. Next: skip rows that did not change, or
   pack on a second module instance beside the render thread.
 - **The module's passes cost more than master's identical shaders** (measured above):
@@ -7153,7 +7201,8 @@ The switch:
 - Units: upload rarely changing per-unit data (Recoil's `UpdateList`) as dirty ranges in a buffer
   apart from the per-tick positions. This needs a stable per-entity slot (stream rows are rebuilt
   in entity order every tick, so a row index is good for one tick only), allocated and freed as
-  `poser.rs` already does for the animation table, with the slot index as an instance attribute.
+  the module's `Poser` (`client/skirmish/src/feed.rs`) already does for the animation table, with
+  the slot index as an instance attribute.
 - **CI: GitHub Actions, the CPU half** (requested 2026-11-22 as GitLab; the remote is GitHub,
   so it is `.github/workflows/ci.yml`, built 2026-11-27). It runs on pushes to `master`, on
   pull requests and on manual dispatch, with stale runs cancelled:
@@ -7239,20 +7288,12 @@ this choice is the first task of that work, before each feature grows its own co
     and the wasm size if it ever runs guest-side. The dependency enters with the first feature that
     needs it, as that feature's first task.
 
-From the M14 hybrid animation work (2026-11-18); each needs a decision before it is done.
+From the M14 animation work (2026-11-18; the hybrid design was replaced on 2026-12-04, see
+§ Animation redesign); each needs a decision before it is done.
 
-- **Animation pack under 0.3 ms.** `live-fox` `cpu_anim_pack` is 0.9–1.1 ms; the poser's
-  0.6 ms is bound by memory (2.8 MB of `Anim` fields, 4.8 MB of records a tick). Next lever: a
-  smaller animation state for the renderer to read (a trimmed or split `Anim`: a schema change).
-- **`Bounds` at creation.** Should the engine guarantee it (filled when a unit with an `Anim`
+- **`Bounds` at creation.** Should the engine guarantee it (filled when a unit with a model
   is spawned, the catalogue spawner included), rather than each game measuring once?
 - **`Bounds` units.** Model space today; metres (scaled by the unit's size) instead?
-- **Hybrid animation phases not done** (`docs/hybrid-animation.md`): phase 1 (instance
-  columns copied once a tick), the integer phases of phase 2 (re-pin digests), phase 4 (a
-  synced facing for aim and fire, a schema change), phase 5's pose after the cull, phase 6
-  (analytic phases).
-- **`SimOptions::rigs()` bakes every rig twice** (once for the sim, once for the renderer);
-  build once and share.
 - **The eaa0fa7 `gpu_total` rise** in the fox scenes not explained by `pass/water` (all of
   `army-fox`'s, about half of the others'); `pass/water`'s two modes (3–4 vs about 180 µs)
   not investigated. `cliffs`' `pass/exposure meter` has the same kind of two modes (19 or

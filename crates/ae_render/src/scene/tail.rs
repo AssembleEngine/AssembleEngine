@@ -27,8 +27,18 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TailPass {
     Ui,
-    Encode { display: ResourceId },
-    Readback { image: ResourceId, buffer: ResourceId },
+    Encode {
+        display: ResourceId,
+    },
+    Readback {
+        image: ResourceId,
+        buffer: ResourceId,
+    },
+    /// A copy of a buffer (a test's probe of one of the module's).
+    CopyBuffer {
+        src: ResourceId,
+        dst: ResourceId,
+    },
     HostRead,
     Present,
 }
@@ -359,6 +369,14 @@ impl Tail {
                         &[region],
                     )
                 };
+            }
+            TailPass::CopyBuffer { src, dst } => {
+                let (src, dst) = (ctx.buffer(src)?, ctx.buffer(dst)?);
+                let region = vk::BufferCopy::default()
+                    .src_offset(src.offset)
+                    .dst_offset(dst.offset)
+                    .size(src.size.min(dst.size));
+                unsafe { ctx.device.cmd_copy_buffer(ctx.cmd, src.buffer, dst.buffer, &[region]) };
             }
             TailPass::HostRead | TailPass::Present => {}
         }

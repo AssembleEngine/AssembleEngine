@@ -1,5 +1,8 @@
 # Hybrid animation — GPU clip playback, CPU aim/fire, on-demand bounds
 
+> **Superseded** by [animation.md](animation.md) (built 2026-12-04).
+> Kept as history and for its measured baseline (§2).
+
 > Since the move to game-side rendering ([GAME_RENDERING.md](GAME_RENDERING.md)), the passes,
 > pipelines and shaders this page describes are Skirmish's render module (`client/skirmish`); the
 > engine keeps the loaders, the CPU textures and the map's CPU work. Names of engine code from

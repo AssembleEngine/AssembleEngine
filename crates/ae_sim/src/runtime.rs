@@ -1261,6 +1261,15 @@ impl Runtime {
             total.merge(&part);
             parts.push((c.name.clone(), part.finish(), part.rows()));
         }
+        // Parent links: one row per child, its parent's id as the value.
+        let mut links = StateHash::new();
+        w.world.each_parent_link(|child, parent| {
+            links.add_row(child.0, ae_abi::name_id("(parent)"), &parent.0.to_le_bytes())
+        });
+        if links.rows() > 0 {
+            total.merge(&links);
+            parts.push(("(hierarchy)".into(), links.finish(), links.rows()));
+        }
         let events = w.events.digest();
         total.merge(&events);
         parts.push(("(events)".into(), events.finish(), w.events.held() as u64));
@@ -1305,6 +1314,12 @@ impl Runtime {
         w.world.delete_query(q);
         r?;
         Ok(n)
+    }
+
+    /// `entity`'s parent (a host's inspection, as [`Self::rows`]); `None`
+    /// for a root or a dead entity.
+    pub fn parent(&self, w: &World, entity: u64) -> Option<u64> {
+        w.world.parent(ae_store::EntityId(entity)).map(|p| p.0)
     }
 
     /// Every live row of a component, by name: `(entity, value bytes)`,
@@ -1536,6 +1551,7 @@ fn add_stats(t: &mut ApplyStats, s: &ApplyStats) {
     t.added += s.added;
     t.overwritten += s.overwritten;
     t.removed += s.removed;
+    t.parented += s.parented;
     t.ignored += s.ignored;
 }
 

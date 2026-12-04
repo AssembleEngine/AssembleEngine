@@ -48,7 +48,7 @@ controls, and 10k units of the crossing game on it (Skirmish's foxes now; the cr
 after each tick Skirmish's stream system decides what the player sees and the engine copies it into the render world in the
 client module's memory, and the GPU culls and draws it (interpolated between ticks, ships on the
 water) while the render thread runs at ~2,500 fps without waiting for the sim. The scene and the HUD
-are the game's client module (one WASM, `client/skirmish`, render contract version 6 and UI ABI 6), run on the render thread: its scene half declares the frame
+are the game's client module (one WASM, `client/skirmish`, render contract version 7 and UI ABI 6), run on the render thread: its scene half declares the frame
 graph, its pipelines and a callback per pass that records the pass's commands; its UI half fills the
 HUD; both share the module's state (the HUD's selection is drawn by the scene half). It is swapped
 while running when its sources change (`--client-module`). The
@@ -114,9 +114,11 @@ M14 (unit scripts) is done. A unit's model is driven by a script: a plain Rust `
 unit, its future in a deterministic slot of the shared memory and resumed on any worker (callins,
 `race`/`join`, waits on turns and clips), so a walk, an aim in steps, a shot with a muzzle flash at
 a joint and a death fall are all synced and replay bit-identically. The pose is a pure function of
-synced channels (clips by layer and mask, manual joint turns/moves/scales); the animation service
-advances it on the CPU and the client's `units pose` pass builds the palettes. Masks come from a
-rig file beside the model (`Fox.rig.json`: upper and lower bodies). Units have a synced
+synced state: up to four clip layers per unit (a clip, a start time, a speed, a fade) and custom
+bones, child entities (`BoneId` + `BoneAnim`) whose turns, moves and spins are solved curves. Scripts
+send commands as events, which the game's `animate` system applies to that state (`bones`
+despawns released bones once their fade ends); nothing samples clips on the CPU: the client's
+`units pose` pass does it on the GPU, for the units the cull keeps only ([docs/animation.md](docs/animation.md)). Units have a synced
 `Orientation` (a quaternion, drawn with tilt), systems can read other units' components (`get`),
 effects at a bone go through the `Effect` stream and an `fx` sink to the client's particles, and a
 killed unit (`Dying`, excluded by `without(Dying)` from spatial queries and nav) runs its death
@@ -186,7 +188,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); the scene host (`scene`: the render module's graph, commands and engine inputs, and the tail: UI, encode, present or readback); the map's CPU side (`terrain`: heights, error pyramid, hill shadows, edits, tilesets); loaders (models, decal atlas); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
-| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 5: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
+| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 7: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
 | `client/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-wasip1-threads` over a host-made shared memory; not a workspace member) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |

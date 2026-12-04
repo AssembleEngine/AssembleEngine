@@ -475,9 +475,11 @@ fn sparse_strip_and_clip() {
     assert_eq!(m.clips.len(), 1);
     let clip = &m.clips[0];
     assert_eq!(
-        (clip.name.as_str(), clip.duration, clip.channels.len()),
-        ("spin", 1.0, 2)
+        (clip.name.as_str(), clip.duration, clip.tracks.len()),
+        ("spin", 1.0, 1),
+        "one track: the node's rotation and translation"
     );
+    assert_eq!(clip.tracks[0].presence, ae_model::presence::T | ae_model::presence::R);
     let mut p = pose::Pose::rest(&m);
     p.sample(&m, 0, 0.5);
     assert!(p.rotation[1].abs_diff_eq(glam::Quat::from_rotation_y(0.5), 1e-5));

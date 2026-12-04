@@ -11,4 +11,5 @@ void append(uint i, ModelClass mc, uint l) {
         atomicAdd(cmdWords[countWord(classCommands[mc.cmd.x + k] + shift)], 1u);
     }
     visible[draws[first].visibleBase + l * u.counts.y + slot] = i;
+    queuePose(i);
 }

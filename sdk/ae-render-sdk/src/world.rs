@@ -148,6 +148,35 @@ impl Chunk {
     }
 }
 
+/// Each of `ids`' parent in R (0: a root, or not in R), in order.
+pub fn parents(ids: &[u64]) -> Vec<u64> {
+    let mut out = vec![0u64; ids.len()];
+    if !ids.is_empty() {
+        unsafe {
+            host::parents(
+                ids.as_ptr() as usize as u32,
+                ids.len() as u32,
+                out.as_mut_ptr() as usize as u32,
+            )
+        };
+    }
+    out
+}
+
+/// `entity`'s children in R.
+pub fn children(entity: u64) -> Vec<u64> {
+    let mut cap = 8usize;
+    loop {
+        let mut out = vec![0u64; cap];
+        let n = unsafe { host::children(entity, out.as_mut_ptr() as usize as u32, cap as u32) } as usize;
+        if n <= cap {
+            out.truncate(n);
+            return out;
+        }
+        cap = n;
+    }
+}
+
 #[cfg(target_family = "wasm")]
 mod host {
     #[link(wasm_import_module = "ae_world")]
@@ -155,6 +184,8 @@ mod host {
         pub fn acquire(out: u32) -> u32;
         pub fn query(ids: u32, n: u32) -> u32;
         pub fn chunks(query: u32, ids: u32, n: u32, out: u32, cap: u32) -> u32;
+        pub fn parents(ids: u32, n: u32, out: u32);
+        pub fn children(entity: u64, out: u32, cap: u32) -> u32;
     }
 }
 
@@ -169,6 +200,10 @@ mod host {
         0
     }
     pub unsafe fn chunks(_: u32, _: u32, _: u32, _: u32, _: u32) -> u32 {
+        0
+    }
+    pub unsafe fn parents(_: u32, _: u32, _: u32) {}
+    pub unsafe fn children(_: u64, _: u32, _: u32) -> u32 {
         0
     }
 }

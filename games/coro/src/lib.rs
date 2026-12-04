@@ -88,7 +88,7 @@ fn start(run: &Run) {
 async fn pulse(u: Unit, seed: u64, n: u64) {
     let mut x = seed;
     for _ in 0..n {
-        u.next_tick().await;
+        u.sleep(0).await;
         x = mix(x ^ u.tick());
         u.update(|c: &mut Counter| c.sum ^= x);
     }
@@ -102,7 +102,8 @@ async fn unit(u: Unit) {
     let rounds = 4 + (acc % 6) as u32;
     for k in 0..rounds {
         let wait = 1 + acc % 9;
-        u.sleep_ticks(wait).await;
+        // `wait` ticks, as milliseconds that round up to them.
+        u.sleep((wait * 1000 / ae_sdk::tick_hz() as u64) as u32).await;
         hist[k as usize % 8] += wait as u32;
         acc = mix(acc ^ u.tick() ^ (k as u64) << 48);
         // Heap inside one poll: made and dropped before the next `await`.
@@ -128,7 +129,7 @@ async fn unit(u: Unit) {
         if k == 1 && param & (BAD_READ | BAD_DROP) != 0 {
             // Against the rule: a block kept across an `await`.
             let kept = vec![7u64; 4];
-            u.next_tick().await;
+            u.sleep(0).await;
             let wrong = kept.iter().any(|&x| x != 7) as u32;
             u.update(|c: &mut Counter| c.bad += wrong);
             if param & BAD_DROP == 0 {

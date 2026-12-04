@@ -10,9 +10,9 @@
 //!
 //! The column arena is process-wide, so this file holds one test.
 
-use ae_services::anim::AnimPlugin;
 use ae_services::catalog::CatalogPlugin;
 use ae_services::fx::FxPlugin;
+use ae_services::model::ModelPlugin;
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::runtime::{Runtime, RuntimeConfig};
@@ -35,7 +35,8 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     let mut vfs = ae_vfs::Vfs::new();
     vfs.mount_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
     let catalog = Arc::new(ae_catalog::Catalog::load(&vfs, "defs", &schema)?);
-    let anim = AnimPlugin::from_content(&vfs, 1.0 / 30.0)?.expect("the content's fox");
+    let models = ModelPlugin::from_content(&vfs)?;
+    assert!(!models.is_empty(), "the content's fox");
     let nav = NavPlugin::new(Map::LandCrossing, MAP_CELLS);
     let spatial = SpatialPlugin::square(nav.extent(), 64.0);
     let hosts = |nav: NavPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {
@@ -44,7 +45,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
             Arc::new(nav),
             Arc::new(spatial),
             Arc::new(CatalogPlugin::new(catalog.clone())),
-            Arc::new(anim.clone()),
+            Arc::new(models.clone()),
             Arc::new(FxPlugin::new(None)),
         ]
     };

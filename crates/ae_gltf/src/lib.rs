@@ -13,8 +13,9 @@
 //!   where absent and a normal map needs it), TEXCOORD_0/1, COLOR_0,
 //!   JOINTS_0/1 + WEIGHTS_0/1 (the four strongest kept, renormalised);
 //!   sparse accessors;
-//! * animations as clips (translation, rotation, scale; their keys and
-//!   interpolation as they are);
+//! * animations as clips, cooked into tracks ([`cook`]: per clip and bone,
+//!   keys whose translation, rotation and scale share their times; step
+//!   and cubic-spline channels made linear);
 //! * `KHR_lights_punctual`: point and spot lights become
 //!   [`ae_model::ModelLight`]s on the joint of the node carrying them
 //!   (their colour already in the engine's units). Directional lights are
@@ -25,17 +26,18 @@
 //! directional lights, unknown optional extensions. Refused: any required
 //! extension besides the four above (Draco and meshopt among them).
 
+pub mod cook;
 mod mesh;
 mod optimize;
 pub mod textures;
 
 use ae_model::{
-    AlphaMode, Bone, Bounds, Channel, Clip, DEFAULT_SOURCE_RADIUS, Filter, GLTF_TO_ENGINE, Interpolation, Joint,
-    LightKind, Material, Model, ModelLight, Path as BonePath, Primitive, Range, Sampler, TextureRef, UvTransform, Wrap,
-    pose,
+    AlphaMode, Bone, Bounds, Clip, DEFAULT_SOURCE_RADIUS, Filter, GLTF_TO_ENGINE, Joint, LightKind, Material, Model,
+    ModelLight, Primitive, Range, Sampler, TextureRef, Track, UvTransform, Wrap, pose,
 };
 use anyhow::{Context as _, Result, bail, ensure};
 use base64::Engine as _;
+use cook::{Interpolation, Path as BonePath, Tolerances};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 use std::path::Path;
@@ -56,13 +58,23 @@ pub struct Converted {
 
 /// Converts the file at `path` (external buffers and images relative to it).
 pub fn convert_file(path: &Path) -> Result<Converted> {
+    convert_file_with(path, &Tolerances::default())
+}
+
+/// [`convert_file`] with the cook's tolerances for cubic-spline clips.
+pub fn convert_file_with(path: &Path, tolerances: &Tolerances) -> Result<Converted> {
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    convert(&bytes, path.parent())
+    convert_with(&bytes, path.parent(), tolerances)
 }
 
 /// Converts glTF or GLB bytes; `base` resolves relative URIs (`None`: only
 /// embedded data allowed).
 pub fn convert(bytes: &[u8], base: Option<&Path>) -> Result<Converted> {
+    convert_with(bytes, base, &Tolerances::default())
+}
+
+/// [`convert`] with the cook's tolerances for cubic-spline clips.
+pub fn convert_with(bytes: &[u8], base: Option<&Path>, tolerances: &Tolerances) -> Result<Converted> {
     let gltf = gltf::Gltf::from_slice_without_validation(bytes).context("glTF parse")?;
     let blob = gltf.blob;
     let json = gltf.document.into_json();
@@ -92,6 +104,7 @@ pub fn convert(bytes: &[u8], base: Option<&Path>) -> Result<Converted> {
         joint_of: HashMap::new(),
         texture_of: HashMap::new(),
         material_of: HashMap::new(),
+        tolerances: *tolerances,
     };
     c.run()?;
     let mut model = c.model;
@@ -169,6 +182,7 @@ struct Converter<'a> {
     texture_of: HashMap<(usize, bool), u32>,
     /// glTF material (None: the default) -> model material.
     material_of: HashMap<Option<usize>, u32>,
+    tolerances: Tolerances,
 }
 
 impl<'a> Converter<'a> {
@@ -580,7 +594,8 @@ impl<'a> Converter<'a> {
             .name()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("clip{}", a.index()));
-        let mut channels = Vec::new();
+        // Per bone, its channels (a later channel on the same path wins).
+        let mut by_bone: std::collections::BTreeMap<u32, Vec<cook::Channel>> = Default::default();
         let mut duration = 0.0f32;
         for ch in a.channels() {
             let target = ch.target();
@@ -597,13 +612,14 @@ impl<'a> Converter<'a> {
                 .with_context(|| format!("clip {name}: no key times"))?
                 .collect();
             use gltf::animation::util::ReadOutputs as O;
-            let (path, values): (BonePath, Vec<f32>) = match reader
+            let v3 = |v: [f32; 3]| glam::Vec4::new(v[0], v[1], v[2], 0.0);
+            let (path, values): (BonePath, Vec<glam::Vec4>) = match reader
                 .read_outputs()
                 .with_context(|| format!("clip {name}: no key values"))?
             {
-                O::Translations(it) => (BonePath::Translation, it.flatten().collect()),
-                O::Rotations(it) => (BonePath::Rotation, it.into_f32().flatten().collect()),
-                O::Scales(it) => (BonePath::Scale, it.flatten().collect()),
+                O::Translations(it) => (BonePath::Translation, it.map(v3).collect()),
+                O::Rotations(it) => (BonePath::Rotation, it.into_f32().map(glam::Vec4::from).collect()),
+                O::Scales(it) => (BonePath::Scale, it.map(v3).collect()),
                 O::MorphTargetWeights(_) => {
                     self.warn(format!("clip {name}: morph target weights dropped"));
                     continue;
@@ -614,12 +630,11 @@ impl<'a> Converter<'a> {
                 gltf::animation::Interpolation::Linear => Interpolation::Linear,
                 gltf::animation::Interpolation::CubicSpline => Interpolation::CubicSpline,
             };
-            let per = path.components()
-                * if interpolation == Interpolation::CubicSpline {
-                    3
-                } else {
-                    1
-                };
+            let per = if interpolation == Interpolation::CubicSpline {
+                3
+            } else {
+                1
+            };
             ensure!(
                 !times.is_empty() && values.len() == times.len() * per,
                 "clip {name}: {} keys, {} values",
@@ -627,35 +642,44 @@ impl<'a> Converter<'a> {
                 values.len()
             );
             ensure!(
-                times.windows(2).all(|w| w[0] <= w[1]),
-                "clip {name}: key times not increasing"
+                times.windows(2).all(|w| w[0] <= w[1]) && times[0] >= 0.0,
+                "clip {name}: key times not increasing from 0"
             );
             duration = duration.max(*times.last().unwrap());
-            let data = &mut self.model.clip_data;
-            let t = Range {
-                offset: data.len() as u64,
-                len: times.len() as u64,
-            };
-            data.extend(&times);
-            let v = Range {
-                offset: data.len() as u64,
-                len: values.len() as u64,
-            };
-            data.extend(&values);
-            channels.push(Channel {
-                bone,
+            let channels = by_bone.entry(bone).or_default();
+            if let Some(i) = channels.iter().position(|c| c.path == path) {
+                self.warn(format!(
+                    "clip {name}: two {path:?} channels on bone {bone}, the first dropped"
+                ));
+                channels.remove(i);
+            }
+            channels.push(cook::Channel {
                 path,
                 interpolation,
-                times: t,
-                values: v,
+                times,
+                values,
             });
         }
-        if !channels.is_empty() {
-            self.model.clips.push(Clip {
-                name,
-                duration,
-                channels,
+        let mut tracks = Vec::new();
+        for (bone, channels) in by_bone {
+            let b = &self.model.bones[bone as usize];
+            let rest = (b.translation, b.rotation, b.scale);
+            let Some((presence, keys)) = cook::track(rest, &channels, &self.tolerances) else {
+                continue;
+            };
+            let offset = self.model.keys.len() as u64;
+            self.model.keys.extend_from_slice(&keys);
+            tracks.push(Track {
+                bone,
+                presence,
+                keys: Range {
+                    offset,
+                    len: keys.len() as u64,
+                },
             });
+        }
+        if !tracks.is_empty() {
+            self.model.clips.push(Clip { name, duration, tracks });
         }
         Ok(())
     }

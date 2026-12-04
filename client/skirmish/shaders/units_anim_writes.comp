@@ -1,8 +1,7 @@
 #version 460
-// The frame's writes into the units' animation table (units.pose, before
-// the poses): one invocation per cell (units.rs write_frame stages them
-// from UnitFeed::take). The table lives across frames; only what changed
-// comes.
+// The frame's writes into the units' animation table (units pose, before
+// the poses): one invocation per cell (src/feed.rs stages the cells that
+// changed). The table lives across frames; only what changed comes.
 #define POSE
 #define ANIM_WRITES
 #include "units_common.glsl"
@@ -15,5 +14,5 @@ void main() {
     if (i >= u.anim.z) {
         return;
     }
-    records[stagedAt[i]] = staged[i];
+    animCells[stagedAt[i]] = staged[i];
 }

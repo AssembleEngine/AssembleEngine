@@ -25,6 +25,13 @@ pub enum Command {
     /// Add the component, or overwrite it if present.
     Add(EntityId, ComponentId, Vec<u8>),
     Remove(EntityId, ComponentId),
+    /// New entity with these components, the last child of the entity (no
+    /// entity when it is gone).
+    SpawnChild(EntityId, Vec<(ComponentId, Vec<u8>)>),
+    /// Make the first entity the last child of the second, or a root when
+    /// the second is null (a no-op when an entity is gone, or when the
+    /// first is the second or one of its ancestors).
+    SetParent(EntityId, EntityId),
 }
 
 /// An event emitted by a system: stream id and the event's bytes.
@@ -125,6 +132,7 @@ pub struct ApplyStats {
     pub added: u64,
     pub overwritten: u64,
     pub removed: u64,
+    pub parented: u64,
     /// Commands on entities that were already gone, or removes of absent
     /// components: deterministic no-ops.
     pub ignored: u64,
@@ -170,6 +178,23 @@ impl Applier {
                     if world.has_component(*entity, *component) {
                         world.remove_component(*entity, *component)?;
                         stats.removed += 1;
+                    } else {
+                        stats.ignored += 1;
+                    }
+                }
+                Command::SpawnChild(parent, components) => {
+                    let parts: Vec<(ComponentId, &[u8])> =
+                        components.iter().map(|(c, bytes)| (*c, bytes.as_slice())).collect();
+                    if world.spawn_child(*parent, &parts)?.is_some() {
+                        stats.spawned += 1;
+                        stats.parented += 1;
+                    } else {
+                        stats.ignored += 1;
+                    }
+                }
+                Command::SetParent(child, parent) => {
+                    if world.set_parent(*child, *parent) {
+                        stats.parented += 1;
                     } else {
                         stats.ignored += 1;
                     }

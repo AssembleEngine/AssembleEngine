@@ -24,14 +24,15 @@
 #define ATTR_PREV_ROT_W 11u
 #define ATTR_RADIUS 12u
 #define ATTR_CLASS 13u
-// The unit's first animation record cell (ae_render::units::NO_POSE: at rest),
-// POSE_MANUAL set when either record shows a manual joint.
+// A posed unit's slot in the animation table (its first cell; src/pose.rs),
+// POSE_ALWAYS set when the cull poses it whatever draws it (its model
+// lights ride its joints); ae_render::units::NO_POSE: at rest.
 #define ATTR_POSE 14u
 #define ATTR_WATER 15u
 #define ATTR_VIEW 16u
 #define VIEW_SEEN 1u
 #define NO_POSE 0xffffffffu
-#define POSE_MANUAL 0x80000000u
+#define POSE_ALWAYS 0x80000000u
 #define MAX_CLASSES 16u
 
 // Buffers: the handle table holds the frame block, the instances, the
@@ -55,6 +56,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     uvec4 anim;               // x: the tick drawn from (the stream's - 1); y: the fraction past it (float bits); z: animation table writes
     vec4 photometry;          // x: exposure, y: unused, z: sun lux, w: sky lux
     uvec4 lists;              // x: the placement records' first word in each visible list (placedUnit); y: the selection's buffer (bindless index); z: its words (0: none selected)
+    uvec4 pose;               // x: the custom records' first cell; y: seconds a sim frame (float bits); z: the palette's first scratch entry; w: the most bones of a posed model
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).

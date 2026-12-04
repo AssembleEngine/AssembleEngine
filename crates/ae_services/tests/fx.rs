@@ -1,28 +1,31 @@
 //! Effects at joints (M14 step 6, B) on the `fx_guest` test module: units
 //! turned their own way (a third tilted) emit a `"flash"` at the head and a
-//! `"smoke"` at the spine every tick, after the animation service. The
-//! `fx` host system drains the stream into `FxFeed`.
+//! `"smoke"` at the spine every tick. No clip plays and no bone is custom,
+//! so the bones are where the model's rest pose puts them (the sim never
+//! samples clips). The `fx` host system drains the stream into `FxFeed`.
 //!
 //! Checked at 8 and 1 workers (most first), the world and the feed the
 //! same:
 //! * two effects a unit a tick, in key order (entity ascending, flash then
 //!   smoke);
-//! * each `pos` is the bone's world position plus its offset, as
-//!   `Rig::bone_frame` and `place` compute it; `dir` is the bone's world
-//!   forward; the seed is the hash of entity, tick, effect and bone;
+//! * each `pos` is the bone's world position plus its offset, the rest
+//!   pose fitted to the unit's radius and turned by its orientation (here
+//!   from the model in f32 matrices, within a rounding tolerance of the
+//!   guest's); `dir` is the unit's forward; the seed is the hash of entity,
+//!   tick, effect and bone;
 //! * the world digests are equal.
 //!
 //! One runtime at a time: the column arena is process-wide.
 
-use ae_model::anim::{Rig, qrot};
+use ae_model::Model;
 use ae_sdk::aim::Orientation;
-use ae_sdk::anim::{Anim, model_id};
 use ae_sdk::fx::{Effect, seed};
 use ae_sdk::nav::{Body, Position};
-use ae_services::anim::{AnimPlugin, channels, place};
 use ae_services::fx::{FxFeed, FxPlugin};
+use ae_services::model::ModelPlugin;
 use ae_sim::runtime::{Runtime, RuntimeConfig};
 use anyhow::{Result, ensure};
+use glam::{Mat4, Quat, Vec3};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -34,13 +37,24 @@ const SPINE: &str = "b_Spine01_02";
 const FORWARD: [f32; 3] = [0.3, 0.0, 0.0];
 const UP: [f32; 3] = [0.0, 0.2, 0.0];
 
-fn fox() -> Rig {
+fn fox() -> Model {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb");
-    let mut rig = Rig::new(&ae_gltf::convert_file(&path).unwrap().model);
-    // The masks from content, as the plugin and the renderer get them.
-    rig.apply_rig_file(&std::fs::read(path.with_extension("rig.json")).unwrap())
-        .unwrap();
-    rig
+    ae_gltf::convert_file(&path).unwrap().model
+}
+
+/// Bone `bone`'s rest position in model space.
+fn rest_position(m: &Model, bone: usize) -> Vec3 {
+    let mut g = Mat4::IDENTITY;
+    let mut b = Some(bone as u32);
+    while let Some(k) = b {
+        g = Mat4::from_cols_array(&m.bones[k as usize].rest) * g;
+        b = m.bones[k as usize].parent;
+    }
+    g.w_axis.truncate()
+}
+
+fn close(a: [f32; 3], b: [f32; 3], scale: f32) -> bool {
+    a.iter().zip(&b).all(|(x, y)| (x - y).abs() <= 1e-5 * scale.max(1.0))
 }
 
 fn decode<T: Copy>(bytes: &[u8]) -> T {
@@ -61,9 +75,11 @@ fn rows<T: Copy>(rt: &Runtime, world: &ae_sim::runtime::World, component: &str) 
 fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fx_guest/Cargo.toml");
     let wasm = ae_sim::build::build_guest(&manifest, "ae_services_fx_guest")?;
-    let anim = AnimPlugin::new([("fox".to_string(), fox())], 1.0 / HZ as f32);
-    let rig = anim.rig(model_id("fox")).unwrap().clone();
-    let (head, spine) = (rig.bone(HEAD).unwrap(), rig.bone(SPINE).unwrap());
+    let model = fox();
+    let bone = |name: &str| model.bone(name).unwrap() as u16;
+    let (head, spine) = (bone(HEAD), bone(SPINE));
+    let footprint = ae_model::footprint(&model.bounds);
+    let models = ModelPlugin::new([("fox".to_string(), model.clone())]);
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let max = cores.clamp(1, 8);
     // Small ranges, so the rows of one tick are split across workers.
@@ -78,7 +94,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
     let mut rt = Runtime::with_hosts(
         &wasm,
         cfg,
-        vec![Arc::new(anim), Arc::new(FxPlugin::new(Some(feed.clone())))],
+        vec![Arc::new(models), Arc::new(FxPlugin::new(Some(feed.clone())))],
     )?;
     let param = UNITS | (30u64 << 16) | (30u64 << 24);
 
@@ -100,11 +116,8 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
             );
             let bodies: Vec<(u64, Body)> = rows(&rt, &world, "Body")?;
             let positions: Vec<(u64, Position)> = rows(&rt, &world, "Position")?;
-            let anims: Vec<(u64, Anim)> = rows(&rt, &world, "Anim")?;
             let orientations: Vec<(u64, Orientation)> = rows(&rt, &world, "Orientation")?;
-            ensure!(
-                bodies.len() == UNITS as usize && anims.len() == bodies.len() && orientations.len() == bodies.len()
-            );
+            ensure!(bodies.len() == UNITS as usize && orientations.len() == bodies.len());
             for (k, e) in effects.iter().enumerate() {
                 let unit = k / 2;
                 let (entity, body) = &bodies[unit];
@@ -128,16 +141,18 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
                     t - 1
                 );
                 ensure!(e.count == if k % 2 == 0 { 2 } else { 1 }, "tick {t}: effect {k} count");
-                let a = &anims[unit].1;
-                let o = &orientations[unit].1;
-                let (p, q) = rig.bone_frame(&channels(a), bone);
-                let (pos, rot) = place(o.rot, [at.x, at.y, body.radius / rig.footprint()], p, q);
-                let d = qrot(rot, offset);
-                let want = [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]];
-                ensure!(e.pos == want, "tick {t}: effect {k} at {:?}, expected {want:?}", e.pos);
-                let dir = qrot(rot, [1.0, 0.0, 0.0]);
+                let facing = Quat::from_array(orientations[unit].1.rot);
+                let v = facing * (rest_position(&model, bone as usize) * (body.radius / footprint));
+                let d = facing * Vec3::from(offset);
+                let want = [at.x + v.x + d.x, v.y + d.y, at.y + v.z + d.z];
                 ensure!(
-                    e.dir == dir,
+                    close(e.pos, want, at.x.abs().max(at.y.abs())),
+                    "tick {t}: effect {k} at {:?}, expected {want:?}",
+                    e.pos
+                );
+                let dir = (facing * Vec3::X).to_array();
+                ensure!(
+                    close(e.dir, dir, 1.0),
                     "tick {t}: effect {k} direction {:?}, expected {dir:?}",
                     e.dir
                 );

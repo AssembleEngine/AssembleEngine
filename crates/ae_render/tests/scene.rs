@@ -159,7 +159,7 @@ fn the_scene_module_reads_the_render_world() -> Result<()> {
         size: 4,
         align: 4,
     };
-    let mut writer = m.attach_render_world(&[hp])?;
+    let mut writer = m.attach_render_world(&[hp], Default::default())?;
     let mut frame = writer.begin();
     for e in 1..=100u64 {
         frame.push(e, &[(ComponentId(0x20), &(e as u32).to_le_bytes())])?;

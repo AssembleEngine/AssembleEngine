@@ -10,13 +10,19 @@
 //! * **in sight** when the allyteam has line of sight to its cell
 //!   (`ae_sdk::nav::cover`, the engine's `host(sensors)`): `always`, `los`
 //!   and `radar` components (`Team`, `Position`, `Body`, `Look`, `Health`,
-//!   `Orientation`, `Anim`, ...);
+//!   `Orientation`, `Layers`, ...);
 //! * a **blip** when the allyteam only has radar there: `always` ones
 //!   (`Team`) and `radar` ones as this system degrades them (`Position`
 //!   and its previous tick, wobbled);
 //! * otherwise absent.
 //!
 //! The [`SPECTATOR`] observer sees every row as its own.
+//!
+//! **Custom bones** (child entities with a `BoneId` and a `BoneAnim`, which
+//! the client's pose pass reads beside their unit's `Layers`) go at their
+//! unit's level as [`view_bones`] finds it: own, in sight, or absent (a
+//! blip is drawn without a pose). The render world links each to its
+//! unit, as the sim does.
 //!
 //! **Ids.** Every row is under its sim entity id, own or not: the client
 //! names units (orders, selection) by them.
@@ -26,9 +32,10 @@
 //! [`WOBBLE_TICKS`], so blips drift instead of jittering.
 
 use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
+use ae_sdk::anim::BoneId;
 use ae_sdk::level::{HIDDEN, OWN, RADAR, SIGHT};
 use ae_sdk::nav::{COVER_POINTS, Position, Team, cover};
-use ae_sdk::{Degraded, Run, system};
+use ae_sdk::{Degraded, Entity, Run, parent, system};
 
 /// The observer that sees everything (no allyteam).
 pub const SPECTATOR: u32 = u32::MAX;
@@ -110,4 +117,40 @@ pub fn view_rows(run: &Run) {
         });
     }
     run.stream_view(&levels, &[Degraded::of(&now), Degraded::prev(&before)]);
+}
+
+/// Every custom bone at its unit's level for the observer: own, in sight
+/// (line of sight to the unit's cell), else absent. Bones of the same unit
+/// are near in rows, so a unit's level is asked once per run of them.
+#[system(stream, read(BoneId), get(Position, Team))]
+pub fn view_bones(run: &Run) {
+    let ally = run.observer();
+    let ids = run.entities();
+    let mut levels = vec![HIDDEN; run.len()];
+    let mut last: Option<(Entity, u8)> = None;
+    for (i, level) in levels.iter_mut().enumerate() {
+        let Some(unit) = parent(ids[i]) else { continue };
+        *level = match last {
+            Some((u, l)) if u == unit => l,
+            _ => {
+                let l = unit_level(run, ally, unit);
+                last = Some((unit, l));
+                l
+            }
+        };
+    }
+    run.stream_view(&levels, &[]);
+}
+
+/// `unit`'s level for observer `ally`, its radar level counted as hidden.
+fn unit_level(run: &Run, ally: u32, unit: Entity) -> u8 {
+    let (Some(team), Some(pos)) = (run.get_of::<Team>(unit), run.get_of::<Position>(unit)) else {
+        return HIDDEN;
+    };
+    if ally == SPECTATOR || team.ally == ally {
+        return OWN;
+    }
+    let mut bits = [0u8; 1];
+    cover(ally, &[[pos.x, pos.y]], &mut bits);
+    if bits[0] & COVER_LOS != 0 { SIGHT } else { HIDDEN }
 }

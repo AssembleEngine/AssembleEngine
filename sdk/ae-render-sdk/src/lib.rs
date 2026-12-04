@@ -57,6 +57,7 @@ pub mod vk {
     pub const BUFFER_INDIRECT: u32 = 0x100;
 }
 
+pub mod model;
 pub mod scene;
 pub mod world;
 

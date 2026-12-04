@@ -125,6 +125,7 @@ pub fn render_graph(args: &[String]) -> Result<()> {
             looks: 0,
             posed: Vec::new(),
             capacity: units,
+            tick_hz: 30,
             classes: vec![
                 UnitClass {
                     color: [0.8, 0.8, 0.8],
@@ -135,7 +136,6 @@ pub fn render_graph(args: &[String]) -> Result<()> {
             ],
             min_pixels: 1.0,
             models: Vec::new(),
-            rigs: Vec::new(),
         });
     }
     if let (Some(tiers), Some(_)) = (tiers, level) {

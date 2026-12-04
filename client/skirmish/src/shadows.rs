@@ -186,7 +186,8 @@ pub struct Shadows {
 }
 
 impl Shadows {
-    /// The pages and the casters (after the units' cull and the lights).
+    /// The pages and the casters' cull (after the units' cull, before
+    /// their pose); [`Self::declare_casters`] draws them.
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
         units: &Units,
@@ -326,6 +327,28 @@ impl Shadows {
             let (s, u) = get(m);
             s.record_pages(r, u)
         }));
+        Self {
+            maps,
+            cache,
+            reset,
+            mark,
+            allocate,
+            clear,
+            cull,
+            casters,
+            riding,
+            casting: false,
+        }
+    }
+
+    /// The casters (after the units' pose and the lights).
+    pub fn declare_casters<M: 'static>(
+        &self,
+        g: &mut Graph<M>,
+        units: &Units,
+        get: impl Fn(&mut M) -> (&mut Shadows, &Units) + Copy + 'static,
+    ) {
+        let maps = self.maps;
         let vs = ShaderStage::Vertex;
         let gs = ShaderStage::Graphics;
         let mut draw = Pass::raster("shadows")
@@ -344,18 +367,6 @@ impl Shadows {
             let (s, u) = get(m);
             s.record_casters(r, u)
         }));
-        Self {
-            maps,
-            cache,
-            reset,
-            mark,
-            allocate,
-            clear,
-            cull,
-            casters,
-            riding,
-            casting: false,
-        }
     }
 
     pub fn update(&mut self, casting: bool) {

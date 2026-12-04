@@ -9,7 +9,7 @@
 //! ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
 //! ae-tool map-export land|water CELLS DIR [NAME]  # a generated map as a map package
 //! ae-tool unpack-list FILE             # an archive's files and content hash
-//! ae-tool model convert IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
+//! ae-tool model convert [--rotation-deg 3 --linear-pct 1 --linear-floor 1e-4 --min-spacing 0.0167] IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
 //! ae-tool model info FILE.aemodel      # its parts, sizes and load time
 //! ae-tool capture-diff DIR-A DIR-B      # compare AE_TEST_CAPTURE_DIR PPMs byte for byte
 //! ae-tool render-graph [MODULE] [...]  # a render module's baked frame graph as .dot, no GPU
@@ -37,7 +37,7 @@ const USAGE: &str = "usage:
   ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...
   ae-tool map-export land|water CELLS DIR [NAME]
   ae-tool unpack-list FILE
-  ae-tool model convert IN.gltf|IN.glb OUT.aemodel
+  ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] IN.gltf|IN.glb OUT.aemodel
   ae-tool model info FILE.aemodel
   ae-tool capture-diff DIR-A DIR-B
   ae-tool render-graph [MODULE] [--map land|water] [--map-cells N] [--units N] [--water-quality off|m7|reflect|refract|full]
@@ -83,27 +83,56 @@ fn catalog_fmt(files: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `model convert IN OUT` / `model info FILE`.
+/// `model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F]
+/// [--min-spacing S] IN OUT` / `model info FILE`. The flags are the cook's
+/// tolerances for cubic-spline clips (`ae_gltf::cook::Tolerances`).
 fn model(args: &[String]) -> Result<()> {
-    match args {
-        [cmd, input, output] if cmd == "convert" => {
-            let start = std::time::Instant::now();
-            let converted = ae_gltf::convert_file(Path::new(input)).with_context(|| input.clone())?;
-            for w in &converted.warnings {
-                eprintln!("warning: {w}");
+    if args.first().is_some_and(|c| c == "convert") {
+        let mut tol = ae_gltf::cook::Tolerances::default();
+        let mut files = Vec::new();
+        let mut it = args[1..].iter();
+        while let Some(a) = it.next() {
+            let mut value = |name: &str| -> Result<f32> {
+                let v = it.next().with_context(|| format!("{name} needs a value"))?;
+                let v: f32 = v.parse().with_context(|| format!("{name} {v}"))?;
+                ensure!(v.is_finite() && v > 0.0, "{name} must be positive");
+                Ok(v)
+            };
+            match a.as_str() {
+                "--rotation-deg" => tol.rotation_degrees = value(a)?,
+                "--linear-pct" => tol.linear_fraction = value(a)? / 100.0,
+                "--linear-floor" => tol.linear_floor = value(a)?,
+                "--min-spacing" => tol.min_spacing = value(a)?,
+                _ => files.push(a.clone()),
             }
-            let bytes = converted.model.to_bytes();
-            std::fs::write(output, &bytes).with_context(|| format!("write {output}"))?;
-            println!(
-                "{output}: {} bytes, converted in {:.1} ms",
-                bytes.len(),
-                start.elapsed().as_secs_f64() * 1e3
-            );
-            model_info(output)
         }
-        [cmd, file] if cmd == "info" => model_info(file),
-        _ => bail!("usage: ae-tool model convert IN OUT | ae-tool model info FILE"),
+        let [input, output] = files.as_slice() else {
+            bail!(
+                "usage: ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] IN OUT"
+            );
+        };
+        return convert_model(input, output, &tol);
     }
+    match args {
+        [cmd, file] if cmd == "info" => model_info(file),
+        _ => bail!("usage: ae-tool model convert [flags] IN OUT | ae-tool model info FILE"),
+    }
+}
+
+fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances) -> Result<()> {
+    let start = std::time::Instant::now();
+    let converted = ae_gltf::convert_file_with(Path::new(input), tol).with_context(|| input.to_string())?;
+    for w in &converted.warnings {
+        eprintln!("warning: {w}");
+    }
+    let bytes = converted.model.to_bytes();
+    std::fs::write(output, &bytes).with_context(|| format!("write {output}"))?;
+    println!(
+        "{output}: {} bytes, converted in {:.1} ms",
+        bytes.len(),
+        start.elapsed().as_secs_f64() * 1e3
+    );
+    model_info(output)
 }
 
 fn model_info(file: &str) -> Result<()> {
@@ -170,7 +199,15 @@ fn model_info(file: &str) -> Result<()> {
         );
     }
     for c in &m.clips {
-        println!("  clip {}: {:.2} s, {} channels", c.name, c.duration, c.channels.len());
+        let keys: u64 = c.tracks.iter().map(|t| t.keys.len).sum();
+        println!(
+            "  clip {}: {:.2} s, {} tracks, {} keys ({} bytes)",
+            c.name,
+            c.duration,
+            c.tracks.len(),
+            keys,
+            keys as usize * ae_model::KEY_BYTES
+        );
     }
     Ok(())
 }

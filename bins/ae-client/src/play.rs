@@ -379,7 +379,7 @@ mod tests {
                 .wasm
                 .as_mut()
                 .expect("the HUD's module")
-                .attach_render_world(&components)?;
+                .attach_render_world(&components, Default::default())?;
             let (pos, team, look) = (Position { x: at.x, y: at.y }, Team { ally: 0 }, 0u32);
             let body = Body {
                 vx: 0.0,

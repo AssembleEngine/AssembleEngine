@@ -10,7 +10,7 @@ ae_abi.workspace = true
 ae-sdk-macros.workspace = true
 # The module's heap (`ae_sdk::heap`): dlmalloc over pages of the engine's page pool.
 ae-heap.workspace = true
-# `anim`'s aiming helpers (atan2, sqrt without std; the same bits everywhere).
+# `anim`'s arithmetic (sin, cos, atan2, sqrt without std; the same bits everywhere).
 libm = { version = "0.2.16", optional = true }
 
 [features]
@@ -29,8 +29,8 @@ water = []
 rotation-snap = []
 # Catalogue spawning (`ae_sdk::catalog`): spawn requests and def ids. Needs nav.
 catalog = ["nav"]
-# Animation channels (`ae_sdk::anim`, M14), advanced by the engine's `anim`
-# service.
+# Animation (`ae_sdk::anim`): clip layers, custom bones, their commands and
+# the sim's view of the pose; with `script`, the apply system and the waits.
 anim = ["dep:libm"]
 # Aiming in the world (`ae_sdk::aim`, M14): a unit's synced orientation, bones'
 # world positions, weapon aim requests. Opt-in like nav (its components

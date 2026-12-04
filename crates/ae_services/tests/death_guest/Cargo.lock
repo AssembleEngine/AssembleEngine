@@ -3,12 +3,19 @@
 version = 4
 
 [[package]]
+name = "ae-heap"
+version = "0.0.1"
+dependencies = [
+ "dlmalloc",
+]
+
+[[package]]
 name = "ae-sdk"
 version = "0.0.1"
 dependencies = [
+ "ae-heap",
  "ae-sdk-macros",
  "ae_abi",
- "dlmalloc",
  "libm",
 ]
 

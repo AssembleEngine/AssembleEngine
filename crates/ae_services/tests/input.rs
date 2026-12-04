@@ -14,9 +14,9 @@
 
 use ae_abi::engine::TERRAIN_EDIT;
 use ae_sdk::nav::Position;
-use ae_services::anim::AnimPlugin;
 use ae_services::catalog::CatalogPlugin;
 use ae_services::fx::FxPlugin;
+use ae_services::model::ModelPlugin;
 use ae_services::nav::{Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::{Command, TickBundle};
@@ -46,7 +46,8 @@ fn run(script: Script<'_>) -> Result<Outcome> {
     let mut vfs = ae_vfs::Vfs::new();
     vfs.mount_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
     let catalog = Arc::new(ae_catalog::Catalog::load(&vfs, "defs", &schema)?);
-    let anim = AnimPlugin::from_content(&vfs, 1.0 / 30.0)?.expect("the content's fox");
+    let models = ModelPlugin::from_content(&vfs)?;
+    assert!(!models.is_empty(), "the content's fox");
     let nav = NavPlugin::new(Map::LandCrossing, 256);
     let spatial = SpatialPlugin::square(nav.extent(), 64.0);
     let sensors = ae_services::sensors::SensorsPlugin::new(nav.extent());
@@ -62,7 +63,7 @@ fn run(script: Script<'_>) -> Result<Outcome> {
             Arc::new(spatial),
             Arc::new(sensors),
             Arc::new(CatalogPlugin::new(catalog)),
-            Arc::new(anim),
+            Arc::new(models),
             Arc::new(FxPlugin::new(None)),
         ],
     )?;

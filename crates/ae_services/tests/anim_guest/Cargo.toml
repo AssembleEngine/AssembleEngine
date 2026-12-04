@@ -1,0 +1,21 @@
+# The animation test module for crates/ae_services/tests/anim.rs (waits,
+# same-frame conflicts, released bones taken again), built by the test
+# itself for wasm32-wasip1-threads. Not part of the main workspace.
+[package]
+name = "ae_services_anim_guest"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ae-sdk = { path = "../../../../sdk/ae-sdk", features = ["anim", "script"] }
+libm = "0.2.16"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+
+[workspace]

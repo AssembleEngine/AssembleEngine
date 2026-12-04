@@ -705,7 +705,7 @@ mod tests {
     impl Rig {
         fn new(source: &Source, watch: bool) -> Result<Self> {
             let mut wasm = SceneWasm::load(&ae_render::module::engine(), skirmish())?;
-            let world = wasm.attach_render_world(components())?;
+            let world = wasm.attach_render_world(components(), Default::default())?;
             Ok(Self {
                 hud: Hud::new(source, watch)?,
                 wasm,
@@ -717,7 +717,7 @@ mod tests {
         /// Load another module instance, as a rebuild swaps one in.
         fn load(&mut self, bytes: &[u8]) -> Result<()> {
             self.wasm = SceneWasm::load(&ae_render::module::engine(), bytes)?;
-            self.world = self.wasm.attach_render_world(components())?;
+            self.world = self.wasm.attach_render_world(components(), Default::default())?;
             self.generation += 1;
             Ok(())
         }

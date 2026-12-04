@@ -271,7 +271,8 @@ Considered, not taken:
   - *Skirmish on it* (2026-12-02): its stream system (`view_rows` since the view-class copy) decides what each allyteam sees
     (`games/skirmish/src/view.rs`; coverage from `host(sensors)`, a stream host system); the
     client module reads R for its units and its HUD (`client/skirmish/src/feed.rs`), with
-    `Anim` and `Anim.prev` for the poses; `ae-client` hands the module load's writer to the
+    `Layers` and the custom bone rows (`BoneId`, `BoneAnim`, each linked to its unit) for the
+    poses (docs/animation.md); `ae-client` hands the module load's writer to the
     sim thread through `ae_render::units::RenderLink`. `UnitFeed` is gone; render contract 6
     (the frame header carries the tick's length and the observer), UI ABI 6. The old copy
     layer (`ae_view`, `ae_services::view`, `ae_sim::capture`) is gone.

@@ -14,17 +14,13 @@
 //!   discards loses early depth), so the camera draws with two multi-draws.
 //! * Poses: the palette (`units.palette`) holds 3x4 matrices (rows). Its
 //!   head is each model's rest palette, written once; a unit at rest
-//!   points at it. A unit with animation records (its channels at two
-//!   ticks, `crate::units::RECORD_CELLS`) gets a range of its own, which
-//!   the pose pass (`shaders/units_pose.comp`) fills each frame: each bone
-//!   evaluated from its model's clips as the sim's `Rig::pose` does, lerped
-//!   between the records at the drawn time, the hierarchy walked, the
-//!   inverse binds applied, once per unit and bone (vertices only blend
-//!   matrices). The animation table ([`ModelSet::anim`], [`animation`])
-//!   holds the bones, joints, and the rig's clips (the sim's bake), masks
-//!   and rest transforms. A model with clips is culled with a sphere that
-//!   covers every clip frame; a unit with manual joints shown with one
-//!   that also covers any bone turned any way ([`turned_sphere`]).
+//!   points at it. A posed unit gets a range of its own, which the scene
+//!   module's pose pass fills (docs/animation.md §9, §12). The engine's
+//!   part is the bone and joint table ([`animation`]: the rest locals and
+//!   parents, the inverse binds); the clips reach the module through the
+//!   model API (`ae_render_abi::module::model`), which packs them in its
+//!   own layout. A model with clips is culled with a sphere that covers
+//!   every clip frame.
 //! * A model is fitted to the unit: its footprint radius (the largest
 //!   distance of its rest bounds from the origin along x or z) is drawn at
 //!   the unit's drawn size, as the dart's body radius is. Model space is
@@ -41,7 +37,6 @@ use crate::device::GpuDevice;
 use crate::memory::{OwnedBuffer, OwnedImage};
 use crate::pipeline;
 use crate::upload;
-use ae_model::anim::Rig;
 use ae_model::{AlphaMode, Filter, Model, Sampler, TextureRef, Wrap, ktx};
 use anyhow::{Context as _, Result, ensure};
 use ash::vk;
@@ -112,12 +107,10 @@ struct GpuClass {
     /// First entry in the class-commands list, commands (0: no model, a
     /// dart), rest palette offset, joints.
     cmd: [u32; 4],
-    /// x: 1 / footprint radius; y: the radius of the sphere a unit with
-    /// manual joints is culled with (0: as the others), z: its centre as a
-    /// multiple of `sphere`'s ([`turned_sphere`]).
+    /// x: 1 / footprint radius.
     fit: [f32; 4],
     /// In the animation table (vec4s): the first bone, bones, the first
-    /// joint, the clips' head.
+    /// joint, 0.
     pose: [u32; 4],
 }
 
@@ -213,27 +206,6 @@ pub struct ModelSet {
     pub class_model: Vec<Option<usize>>,
 }
 
-/// The sphere a unit with manual joints shown is culled with: the one
-/// enclosing the model's `sphere` (centre, radius) and the sphere about the
-/// model's origin of radius `reach` (`ae_model::pose::turned_reach`: any
-/// bone turned any way), 1% larger; as (radius, centre as a multiple of
-/// `sphere`'s centre). (0, 0) without reach (a model without joints).
-pub fn turned_sphere(sphere: [f32; 4], reach: f32) -> [f32; 2] {
-    if reach <= 0.0 {
-        return [0.0, 0.0];
-    }
-    let (d, r) = (glam::Vec3::new(sphere[0], sphere[1], sphere[2]).length(), sphere[3]);
-    let (radius, along) = if reach >= d + r {
-        (reach, 0.0)
-    } else if r >= d + reach {
-        (r, 1.0)
-    } else {
-        let radius = 0.5 * (d + r + reach);
-        (radius, (radius - reach) / d)
-    };
-    [radius * 1.01, along]
-}
-
 /// glTF's sampler as Vulkan's.
 fn sampler_info(s: &Sampler) -> vk::SamplerCreateInfo<'static> {
     let filter = |f: Filter| match f {
@@ -278,24 +250,14 @@ pub fn rows(m: Mat4) -> [f32; 12] {
     out
 }
 
-/// Append `model`'s bones and joints, and `rig`'s clips, masks and rest
-/// transforms, to the animation table; its `GpuClass::pose`. The layout
-/// (vec4s; "words" are 32-bit, four a vec4, indexed from the table's
-/// start; `shaders/units_models.glsl`):
+/// Append `model`'s bones and joints to the animation table; its
+/// `GpuClass::pose`. The layout (vec4s; `shaders/units_models.glsl`):
 /// * bones: rest matrix rows 0..2, then (parent, 0, 0, 0);
-/// * joints: inverse bind rows 0..2, then (bone, 0, 0, 0);
-/// * at `pose.w`, the clips' head: (clips, masks, first rest vec4, mask
-///   word), then per clip two vec4s: (frames, rate, duration, tracks),
-///   (first key vec4, track-of word, 0, 0);
-/// * per clip a word per bone: its track, or `u32::MAX` (not animated);
-/// * per mask a word per bone: its weight (`f32` bits);
-/// * per bone its rest transform: (translation, 0), rotation, (scale, 0);
-/// * per clip its keys, frame by frame, track by track: three vec4s as
-///   the rest transforms.
+/// * joints: inverse bind rows 0..2, then (bone, 0, 0, 0).
 ///
-/// The clips are `rig`'s bake ([`ae_model::anim::Rig::clip_table`]): the
-/// sim's own keys, not baked again here.
-pub fn animation(model: &Model, rig: &Rig, anim: &mut Vec<[f32; 4]>) -> [u32; 4] {
+/// The clips are not here: the scene module packs them from the model API
+/// (`ae_render_abi` model imports) in its own layout.
+pub fn animation(model: &Model, anim: &mut Vec<[f32; 4]>) -> [u32; 4] {
     let word = |u: u32| f32::from_bits(u);
     let bone_base = anim.len() as u32;
     for b in &model.bones {
@@ -317,55 +279,7 @@ pub fn animation(model: &Model, rig: &Rig, anim: &mut Vec<[f32; 4]>) -> [u32; 4]
             [word(j.bone), 0.0, 0.0, 0.0],
         ]);
     }
-    let bones = rig.bones();
-    let clips: Vec<_> = (1..=rig.clip_names().len() as u16)
-        .filter_map(|c| rig.clip_table(c))
-        .collect();
-    let masks = rig.masks();
-    // Words after the head, in vec4s: track-of words, mask words.
-    let head = anim.len();
-    let words_at = head + 1 + 2 * clips.len();
-    let word_count = (clips.len() + masks.len()) * bones;
-    let rest_at = words_at + word_count.div_ceil(4);
-    let mut keys_at = rest_at + 3 * bones;
-    anim.push([
-        word(clips.len() as u32),
-        word(masks.len() as u32),
-        word(rest_at as u32),
-        word((4 * words_at + clips.len() * bones) as u32),
-    ]);
-    for (c, clip) in clips.iter().enumerate() {
-        anim.push([
-            word(clip.frames),
-            clip.rate,
-            clip.duration,
-            word(clip.tracks.len() as u32),
-        ]);
-        anim.push([word(keys_at as u32), word((4 * words_at + c * bones) as u32), 0.0, 0.0]);
-        keys_at += 3 * clip.keys.len();
-    }
-    let mut words = vec![u32::MAX; word_count.next_multiple_of(4)];
-    for (c, clip) in clips.iter().enumerate() {
-        for (i, &b) in clip.tracks.iter().enumerate() {
-            words[c * bones + b as usize] = i as u32;
-        }
-    }
-    for (k, m) in masks.iter().enumerate() {
-        for (b, w) in m.weights.iter().enumerate() {
-            words[(clips.len() + k) * bones + b] = w.to_bits();
-        }
-    }
-    anim.extend(
-        words
-            .chunks(4)
-            .map(|w| [word(w[0]), word(w[1]), word(w[2]), word(w[3])]),
-    );
-    let trs = |p: &ae_model::anim::Trs| [[p.t[0], p.t[1], p.t[2], 0.0], p.r, [p.s[0], p.s[1], p.s[2], 0.0]];
-    anim.extend(rig.rest().iter().flat_map(trs));
-    for clip in &clips {
-        anim.extend(clip.keys.iter().flat_map(trs));
-    }
-    [bone_base, model.bones.len() as u32, joint_base, head as u32]
+    [bone_base, model.bones.len() as u32, joint_base, 0]
 }
 
 /// Images made so far, destroyed if building fails. Samplers are the
@@ -512,15 +426,12 @@ impl ModelSet {
         capacity as u64 * (1 + Self::REGIONS as u64 * self.classes.len() as u64)
     }
 
-    /// `models[class]` for each unit class (`None`: a dart), posed by
-    /// `rigs[class]` (the sim's rig of that model: its clips and masks;
-    /// none or beyond the list: one made from the model, without masks);
-    /// `capacity` units per visible-list region.
+    /// `models[class]` for each unit class (`None`: a dart); `capacity`
+    /// units per visible-list region.
     pub fn new(
         gpu: &GpuDevice,
         bindless: &mut Bindless,
         models: &[Option<Arc<Model>>],
-        rigs: &[Option<Arc<Rig>>],
         capacity: u32,
         max_classes: usize,
     ) -> Result<Self> {
@@ -535,7 +446,7 @@ impl ModelSet {
             image_indices: Vec::new(),
             image_of: Vec::new(),
         };
-        match Self::build(gpu, models, rigs, capacity, max_classes, &mut tex) {
+        match Self::build(gpu, models, capacity, max_classes, &mut tex) {
             Ok(set) => Ok(set),
             Err(err) => {
                 tex.destroy();
@@ -547,7 +458,6 @@ impl ModelSet {
     fn build(
         gpu: &GpuDevice,
         models: &[Option<Arc<Model>>],
-        rigs: &[Option<Arc<Rig>>],
         capacity: u32,
         max_classes: usize,
         tex: &mut Textures<'_>,
@@ -566,14 +476,13 @@ impl ModelSet {
             rest_offset: u32,
             pose: [u32; 4],
             sphere: [f32; 4],
-            turned: [f32; 2],
             lights: Vec<GpuModelLight>,
         }
         let mut posed: Vec<Posed> = Vec::new();
         let mut anim: Vec<[f32; 4]> = Vec::new();
         let mut rest: Vec<f32> = Vec::new();
         let (mut max_joints, mut max_bones) = (0u32, 0u32);
-        for (c, model) in models.iter().enumerate().take(max_classes) {
+        for model in models.iter().take(max_classes) {
             let Some(model) = model else { continue };
             if unique.iter().any(|u| Arc::ptr_eq(u, model)) {
                 continue;
@@ -595,17 +504,7 @@ impl ModelSet {
             }
             let rest_offset = (rest.len() / 12) as u32;
             rest.extend(ae_model::pose::rest_palette(model).iter().flat_map(|p| rows(*p)));
-            let rig = match rigs.get(c) {
-                Some(Some(rig)) => rig.clone(),
-                _ => Arc::new(Rig::new(model)),
-            };
-            ensure!(
-                rig.bones() == model.bones.len(),
-                "a rig of {} bones for a model of {}",
-                rig.bones(),
-                model.bones.len()
-            );
-            let pose = animation(model, &rig, &mut anim);
+            let pose = animation(model, &mut anim);
             let (footprint, mut sphere) = fit(model);
             if !model.clips.is_empty() {
                 let reach = ae_model::pose::animated_radius(model, glam::Vec3::new(sphere[0], sphere[1], sphere[2]));
@@ -616,7 +515,6 @@ impl ModelSet {
                 max_bones = max_bones.max(model.bones.len() as u32);
             }
             let sphere = sphere.map(|v| v / footprint);
-            let turned = turned_sphere(sphere, ae_model::pose::turned_reach(model) / footprint);
             let lights = model
                 .lights
                 .iter()
@@ -643,7 +541,6 @@ impl ModelSet {
                 rest_offset,
                 pose,
                 sphere,
-                turned,
                 lights,
             });
             unique.push(model.clone());
@@ -690,14 +587,13 @@ impl ModelSet {
                 rest_offset,
                 pose,
                 sphere,
-                turned,
                 lights,
             } = &posed[m];
             let joints = model.joints.len() as u32;
             table[c] = GpuClass {
                 sphere: *sphere,
                 cmd: [0, model.primitives.len() as u32, *rest_offset, joints],
-                fit: [1.0 / footprint, turned[0], turned[1], 0.0],
+                fit: [1.0 / footprint, 0.0, 0.0, 0.0],
                 pose: *pose,
             };
             if !lights.is_empty() {

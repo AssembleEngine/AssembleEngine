@@ -103,7 +103,8 @@ let units   = add_units(&mut g, scene, depth, &terrain);
   the bloom are whole images inside one engine pass, which become graph images and passes of
   their own. No scene pass uses a stencil test (only the UI's clip mask, which stays in the
   tail), nor 3D or cube images, nor `draw_indirect_count`.
-- Content: a module has no imports and loads no files. `declare` returns an asset table (content
+- Content: a module loads no files (since contract 7 it reads a loaded model's bones and clips
+  through the `ae_model` `query` import). `declare` returns an asset table (content
   path and kind: texture, texture array, model) and the engine loads each through its loaders
   (`ae_vfs`, `ae_model::ktx`, `ae_gltf`, `upload::image_mipped`) and gives the handle as an
   `Engine` input. Loaders now inside files that move (the scar images in `decals.rs`, the unit

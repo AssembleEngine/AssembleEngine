@@ -1,7 +1,7 @@
 //! The skirmish game spawning from its content: the catalogue
 //! (`games/skirmish/content/defs/`) is loaded through the VFS, checked
 //! against the game's schema, and the catalogue service spawns the
-//! `SpawnRequest`s of the game's `start` system; the animation service has
+//! `SpawnRequest`s of the game's `start` system; the model service has
 //! the content's fox (`content/models/fox.aemodel`).
 //! * Each allyteam gets one factory at its base and its starting foxes
 //!   around it (the roster: three `fox`, two `big_fox`, one `marsh_fox`),
@@ -29,11 +29,12 @@
 
 use ae_bot::SkirmishBot;
 use ae_catalog::{Catalog, def_id};
+use ae_model::Model;
 use ae_sdk::abi::name_id;
-use ae_sdk::anim::Anim;
-use ae_services::anim::AnimPlugin;
+use ae_sdk::anim::{BoneAnim, BoneId, Layers, Rest, math};
 use ae_services::catalog::CatalogPlugin;
 use ae_services::fx::{FxFeed, FxPlugin};
+use ae_services::model::{ModelPlugin, affine_rows};
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::TickBundle;
@@ -87,12 +88,12 @@ fn decode<T: Copy>(bytes: &[u8]) -> T {
     unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
 }
 
-/// The game, its content's catalogue and animation models.
+/// The game, its content's catalogue and models.
 struct Game {
     wasm: Vec<u8>,
     vfs: ae_vfs::Vfs,
     catalog: Arc<Catalog>,
-    anim: AnimPlugin,
+    models: ModelPlugin,
     nav: NavPlugin,
 }
 
@@ -103,15 +104,21 @@ impl Game {
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
         let catalog = Arc::new(Catalog::load(&vfs, "defs", &schema)?);
-        let anim = AnimPlugin::from_content(&vfs, TICK_SECONDS)?.expect("the content's fox");
+        let models = ModelPlugin::from_content(&vfs)?;
+        ensure!(!models.is_empty(), "the content's fox");
         let nav = NavPlugin::new(Map::LandCrossing, (EXTENT / 8) as i32);
         Ok(Self {
             wasm,
             vfs,
             catalog,
-            anim,
+            models,
             nav,
         })
+    }
+
+    /// The content's fox.
+    fn fox(&self) -> Arc<Model> {
+        self.models.model(name_id("fox")).expect("the content's fox").clone()
     }
 
     fn runtime(&self, cfg: RuntimeConfig, fx: Option<Arc<FxFeed>>) -> Result<Runtime> {
@@ -136,7 +143,7 @@ impl Game {
                 Arc::new(SpatialPlugin::square(self.nav.extent(), 64.0)),
                 Arc::new(ae_services::sensors::SensorsPlugin::new(self.nav.extent())),
                 Arc::new(CatalogPlugin::new(self.catalog.clone())),
-                Arc::new(self.anim.clone()),
+                Arc::new(self.models.clone()),
                 Arc::new(FxPlugin::new(fx)),
             ],
         )
@@ -273,8 +280,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     // tick, digest and effects at 4, 1 and 2 workers, and the pinned golden
     // (debug and release builds agree). A gameplay change moves it: re-pin
     // it on purpose and say so in the commit.
-    let rig = game.anim.rig(name_id("fox")).expect("the fox rig").clone();
-    let (survey, run_clip) = (rig.clip("Survey").unwrap(), rig.clip("Run").unwrap());
+    let fox = game.fox();
+    // `Layers` number clips from 1.
+    let clip = |name: &str| fox.clip(name).unwrap() as u16 + 1;
+    let (survey, run_clip) = (clip("Survey"), clip("Run"));
     // Small row ranges, so the parallel systems (`face`, `scripts`) and
     // every serial one run over many ranges, and up to 4 workers share them.
     let decisive = |workers: usize| -> Result<(u32, u64, u128, Watched)> {
@@ -346,9 +355,8 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                         seen.removed += 1;
                     }
                 }
-                for (_, a) in rt.rows(&world, "Anim")? {
-                    let a: Anim = decode(&a);
-                    match a.clip[0] {
+                for (_, l) in rt.rows(&world, "Layers")? {
+                    match gait(&decode(&l)) {
                         c if c == survey => seen.idle += 1,
                         c if c == run_clip => seen.running += 1,
                         _ => {}
@@ -398,7 +406,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (0, 10656, 0x0bc6_3408_6b8a_da89_3464_7e48_eddd_8784),
+        (winner, at, d) == (0, 11140, 0xcdf8_bb34_1248_f8d3_95b9_a389_ae88_f7db),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -478,8 +486,18 @@ fn unit_commands_queue_and_advance() -> Result<()> {
     Ok(())
 }
 
+/// The gait clip a fox shows: the top of its two gait layers that is
+/// playing (Skirmish's crossfade puts the new clip on layer 1 over layer
+/// 0, or under it on layer 0 while layer 1 fades out).
+fn gait(l: &Layers) -> u16 {
+    match l.playing(1) {
+        0 => l.playing(0),
+        c => c,
+    }
+}
+
 /// The content's fox is the Khronos Fox converted by `ae-tool model
-/// convert` in this engine's format, with its rig file beside it: after a
+/// convert` in this engine's format: after a
 /// format or converter change, convert it again
 /// (`ae-tool model convert assets/models/khronos/Fox/Fox.glb
 /// games/skirmish/content/models/fox.aemodel`).
@@ -492,10 +510,6 @@ fn the_content_fox_is_the_converted_khronos_fox() -> Result<()> {
     ensure!(
         std::fs::read(content.join("fox.aemodel"))? == fresh,
         "games/skirmish/content/models/fox.aemodel is stale: convert Fox.glb again"
-    );
-    ensure!(
-        std::fs::read(content.join("fox.rig.json"))? == std::fs::read(source.with_extension("rig.json"))?,
-        "the content's fox.rig.json differs from Fox.rig.json"
     );
     Ok(())
 }
@@ -511,10 +525,10 @@ const MANY_TICKS: u64 = 600;
 /// `games/skirmish`'s `LIE_MS` at 30 Hz: a fallen fox's smoke goes up as
 /// it starts to lie, and it is removed `ceil(3000 × 30 / 1000)` ticks later.
 const LIE_TICKS: u64 = 90;
-/// How far an answered aim's head may point off the asked direction: the
-/// script answers within 2° (`AIM_COS`), and the clips advance after it in
-/// the same tick (measured: 4.1° at worst, 0.4° on average).
-const ANSWERED_AIM_BOUND: f32 = 5.0;
+/// How far an answered aim's head may point off the asked direction, as
+/// the sim sees the head (custom bones over rest locals: clips do not
+/// move it): the script answers within 2° (`AIM_COS`).
+const ANSWERED_AIM_BOUND: f32 = 2.0;
 
 /// What the many-fox match showed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -534,22 +548,63 @@ struct Many {
     top_index: u32,
 }
 
-/// How far the head points from `dir`, degrees.
+/// A unit's custom bones as the world holds them: `BoneId` and
+/// `BoneAnim` rows by their parent unit.
+fn custom_bones(rt: &Runtime, world: &World) -> Result<BTreeMap<u64, BTreeMap<u16, BoneAnim>>> {
+    let anims: BTreeMap<u64, Vec<u8>> = rt.rows(world, "BoneAnim")?.into_iter().collect();
+    let mut out: BTreeMap<u64, BTreeMap<u16, BoneAnim>> = BTreeMap::new();
+    for (e, id) in rt.rows(world, "BoneId")? {
+        let unit = rt.parent(world, e).expect("a bone has its unit");
+        let id: BoneId = decode(&id);
+        out.entry(unit).or_default().insert(id.bone, decode(&anims[&e]));
+    }
+    Ok(out)
+}
+
+/// How far the head points from `dir`, degrees, as the sim sees it at
+/// frame `now`: each bone up the chain its custom local if it has one (not
+/// released), else its rest local, composed as 3x4 matrices
+/// (`ae_sdk::anim::synced`), then turned by the unit's orientation
+/// (`ae_sdk::aim::bone_world`), computed here with `ae_sdk::anim`'s maths.
 fn head_off(
-    rig: &ae_model::anim::Rig,
-    head: u16,
-    a: &Anim,
-    pos: &ae_sdk::nav::Position,
-    b: &ae_sdk::nav::Body,
+    fox: &Model,
+    head: usize,
+    bones: Option<&BTreeMap<u16, BoneAnim>>,
+    now: u64,
     o: &ae_sdk::aim::Orientation,
     dir: [f32; 3],
 ) -> f32 {
-    use ae_services::anim::{channels, place};
-    let (p, q) = rig.bone_frame(&channels(a), head);
-    let (_, rot) = place(o.rot, [pos.x, pos.y, b.radius / rig.footprint()], p, q);
-    let f = ae_model::anim::qrot(rot, [1.0, 0.0, 0.0]);
+    let mut chain = vec![head];
+    while let Some(p) = fox.bones[*chain.last().unwrap()].parent {
+        chain.push(p as usize);
+    }
+    let (mut g, mut r) = (math::IDENTITY, math::IDENTITY);
+    for &b in chain.iter().rev() {
+        let bone = &fox.bones[b];
+        let rest_local = affine_rows(&bone.rest);
+        let custom = bones.and_then(|c| c.get(&(b as u16))).filter(|a| !a.is_released());
+        let local = match custom {
+            Some(a) => {
+                let rest = Rest {
+                    parent: bone.parent.unwrap_or(u32::MAX),
+                    translation: bone.translation,
+                    rotation: bone.rotation,
+                    scale: bone.scale,
+                };
+                let (t, q, s) = a.local(&rest, now, false, TICK_SECONDS);
+                math::trs(t, q, s)
+            }
+            None => rest_local,
+        };
+        g = math::mul(&g, &local);
+        r = math::mul(&r, &rest_local);
+    }
+    let carried = math::mat3_mul(&math::mat3(&g), &math::mat3_inverse(&math::mat3(&r)));
+    let basis = math::mat3_mul(&math::quat_mat3(o.rot), &carried);
+    let f = math::mat3_apply(&basis, [1.0, 0.0, 0.0]);
     let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-    ((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / n)
+    let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+    ((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / (n * fl))
         .clamp(-1.0, 1.0)
         .acos()
         .to_degrees()
@@ -560,8 +615,8 @@ fn head_off(
 /// around the disc, 100 m out): the foxes in range take them as targets,
 /// aim and fire, the circling ones fire back and die. Checked:
 /// * every answered aim's head points along the asked direction, within
-///   the measured bound, from the rig, channels and orientation in the
-///   world (computed here, not by the game);
+///   the bound, from the model, the custom bones and the orientation in
+///   the world (computed here, not by the game);
 /// * every fallen fox lies `LIE_TICKS` from its smoke to its removal (the
 ///   death script's `sleep(LIE_MS)` in ticks);
 /// * the entity indices stay below the game's script slots;
@@ -570,8 +625,8 @@ fn head_off(
 fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
     let game = Game::new()?;
-    let rig = game.anim.rig(name_id("fox")).expect("the fox rig").clone();
-    let head = rig.bone("b_Head_05").unwrap();
+    let fox = game.fox();
+    let head = fox.bone("b_Head_05").unwrap();
     let param = MANY_SIDE << 24 | MANY << 40 | CIRCLING << 56;
     let smoke = name_id("smoke");
     let flash = name_id("flash");
@@ -646,18 +701,12 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
             if !answered.is_empty() {
                 let of =
                     |name: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(&world, name)?.into_iter().collect()) };
-                let (anims, positions, bodies, orientations) =
-                    (of("Anim")?, of("Position")?, of("Body")?, of("Orientation")?);
+                let orientations = of("Orientation")?;
+                let custom = custom_bones(&rt, &world)?;
                 for (e, w) in &answered {
-                    let err = head_off(
-                        &rig,
-                        head,
-                        &decode(&anims[e]),
-                        &decode(&positions[e]),
-                        &decode(&bodies[e]),
-                        &decode(&orientations[e]),
-                        w.dir(0),
-                    );
+                    // Answered in the tick just run (`run.tick()`, one
+                    // before the world's).
+                    let err = head_off(&fox, head, custom.get(e), tick - 1, &decode(&orientations[e]), w.dir(0));
                     out.answered += 1;
                     out.worst = out.worst.max(err);
                     errors += err as f64;

@@ -1,148 +1,161 @@
-//! The animation service's pieces that need no game: the Fox's rig file
-//! (upper and lower masks) and the aiming helpers (`aim_angle`,
-//! `turn_toward`, the `anim:dir_in` query). Skirmish's tests drive the
-//! service in a game (`skirmish.rs`); the `scripted` game's walk-and-stand
-//! test is in `archive/`.
+//! Animation in the sim (docs/animation.md §14) on the `anim_guest` test
+//! module: units on the Fox, each scripted through one case by its role,
+//! log what their waits returned and where their bones point as the sim
+//! sees them. Checked, the same at every worker count:
+//! * a turn waited for to its end returns true, its bone at the goal;
+//! * a wait on a record another command replaces returns false: a turn of
+//!   the same bone, a spin, a release with a fade or at once; a spin has no
+//!   end (false at once) and its spin-down ends;
+//! * a `once` clip ends; played over, its wait returns false; a looping
+//!   clip's at once;
+//! * commands to one bone in one frame resolve in merge order: in one poll
+//!   the later; from a later system, that one;
+//! * a bone released and taken again on the tick `reap` despawns it is one
+//!   live bone where the new turn puts it;
+//! * waits on, and a release of, a bone that is not custom return false and
+//!   change nothing;
+//! * released bones are despawned once faded, and the digests are equal.
+//!
+//! One runtime at a time: the column arena is process-wide.
 
-use ae_model::anim::Rig;
-use ae_sdk::anim::Anim;
-use ae_services::anim::AnimPlugin;
+use ae_sdk::anim::{BoneAnim, BoneId};
+use ae_services::model::ModelPlugin;
+use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use anyhow::{Result, ensure};
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
-const TICK: f32 = 1.0 / 30.0;
+const TICKS: u64 = 150;
+const ROLES: u32 = 10;
+const TRUE: u32 = 1;
+const FALSE: u32 = 2;
 
-fn fox() -> Rig {
+/// The guest's `Log`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Log {
+    results: [u32; 8],
+    ticks: [u32; 8],
+    yaws: [i32; 4],
+    waits: u32,
+    yawed: u32,
+    done: u32,
+    reserved: u32,
+}
+
+fn decode<T: Copy>(bytes: &[u8]) -> T {
+    assert_eq!(bytes.len(), size_of::<T>());
+    unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
+}
+
+/// Each unit's role and log, and its bones' `(bone, released)`.
+type Outcome = BTreeMap<u64, (u32, Log, Vec<(u16, bool)>)>;
+
+fn outcome(rt: &Runtime, world: &World) -> Result<Outcome> {
+    let roles: BTreeMap<u64, [u32; 2]> = rt
+        .rows(world, "Role")?
+        .into_iter()
+        .map(|(e, b)| (e, decode(&b)))
+        .collect();
+    let anims: BTreeMap<u64, BoneAnim> = rt
+        .rows(world, "BoneAnim")?
+        .into_iter()
+        .map(|(e, b)| (e, decode(&b)))
+        .collect();
+    let mut bones: BTreeMap<u64, Vec<(u16, bool)>> = BTreeMap::new();
+    for (e, id) in rt.rows(world, "BoneId")? {
+        let unit = rt.parent(world, e).expect("a bone has its unit");
+        let id: BoneId = decode(&id);
+        bones.entry(unit).or_default().push((id.bone, anims[&e].is_released()));
+    }
+    let mut out = Outcome::new();
+    for (e, log) in rt.rows(world, "Log")? {
+        out.insert(e, (roles[&e][0], decode(&log), bones.remove(&e).unwrap_or_default()));
+    }
+    ensure!(bones.is_empty(), "bones of units that are gone: {bones:?}");
+    Ok(out)
+}
+
+fn check(out: &Outcome, head: u16) -> Result<()> {
+    let near = |got: i32, want: i32| (got - want).abs() <= 20;
+    let mut seen = [0u32; ROLES as usize];
+    for (e, (role, log, bones)) in out {
+        seen[*role as usize] += 1;
+        let waits = &log.results[..log.waits as usize];
+        let yaws = &log.yaws[..log.yawed as usize];
+        let heads: Vec<bool> = bones.iter().filter(|b| b.0 == head).map(|b| b.1).collect();
+        let what = format!("unit {e:#x}, role {role}: {log:?}, bones {bones:?}");
+        ensure!(log.done != 0, "{what}: its case did not end");
+        match role {
+            0 => ensure!(
+                waits == [TRUE] && log.ticks[0] >= 15 && near(yaws[0], 90_000) && heads == [false],
+                "{what}: a turn waited to its end"
+            ),
+            1 => ensure!(
+                waits == [FALSE, TRUE] && near(yaws[0], -30_000),
+                "{what}: retargeted by a turn"
+            ),
+            2 => ensure!(waits == [FALSE, FALSE, TRUE], "{what}: replaced by a spin, spun down"),
+            3 | 4 => ensure!(waits == [FALSE] && heads.is_empty(), "{what}: released"),
+            5 => ensure!(waits == [TRUE, FALSE, FALSE], "{what}: clip layers"),
+            6 => ensure!(near(yaws[0], 60_000), "{what}: the later of one poll's turns"),
+            7 => ensure!(near(yaws[0], 50_000), "{what}: the later system's turn"),
+            8 => ensure!(
+                near(yaws[0], 40_000) && heads == [false],
+                "{what}: one live head after the retake"
+            ),
+            _ => ensure!(
+                waits == [FALSE, FALSE] && bones.is_empty(),
+                "{what}: waits on a bone that is not custom"
+            ),
+        }
+    }
+    ensure!(seen.iter().all(|&n| n > 0), "every role ran: {seen:?}");
+    Ok(())
+}
+
+#[test]
+fn waits_conflicts_and_released_bones_the_same_at_any_worker_count() -> Result<()> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/anim_guest/Cargo.toml");
+    let wasm = ae_sim::build::build_guest(&manifest, "ae_services_anim_guest")?;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb");
-    let mut rig = Rig::new(&ae_gltf::convert_file(&path).unwrap().model);
-    // The masks from content, as the plugin and the renderer get them.
-    rig.apply_rig_file(&std::fs::read(path.with_extension("rig.json")).unwrap())
-        .unwrap();
-    rig
-}
-
-/// The Fox's rig file: the spine subtree holds the neck, head and arms; the
-/// hip's own children (minus the spine) the tail and the legs; the two do
-/// not overlap.
-#[test]
-fn the_fox_rig_file_separates_upper_and_lower() {
-    let rig = fox();
-    let (upper, lower) = (rig.mask("upper").unwrap(), rig.mask("lower").unwrap());
-    let weights = |k: u16| &rig.masks()[k as usize - 1].weights[..];
-    let (u, l) = (weights(upper), weights(lower));
-    let bone = |name: &str| rig.bone(name).unwrap() as usize;
-    for name in [
-        "b_Spine01_02",
-        "b_Spine02_03",
-        "b_Neck_04",
-        "b_Head_05",
-        "b_RightUpperArm_06",
-    ] {
-        assert_eq!(u[bone(name)], 1.0, "{name} is upper");
-        assert_eq!(l[bone(name)], 0.0, "{name} is not lower");
+    let fox = ae_gltf::convert_file(&path)?.model;
+    let head = fox.bone("b_Head_05").unwrap() as u16;
+    let models = ModelPlugin::new([("fox".to_string(), fox)]);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let max = cores.clamp(1, 8);
+    // Small ranges, so one tick's units are split across workers.
+    let cfg = RuntimeConfig {
+        max_workers: max,
+        range_rows: 16,
+        parallel_min_rows: 1,
+        tick_hz: 30,
+        ..RuntimeConfig::default()
+    };
+    let mut rt = Runtime::with_hosts(&wasm, cfg, vec![Arc::new(models)])?;
+    let mut order = vec![max];
+    order.extend([1, 2, 4].into_iter().filter(|&w| w < max));
+    let mut base: Option<(usize, u128, Outcome)> = None;
+    for &w in &order {
+        let mut world = rt.world_for(0, w)?;
+        for _ in 0..TICKS {
+            rt.tick(&mut world, w)?;
+        }
+        let out = outcome(&rt, &world)?;
+        check(&out, head)?;
+        let digest = rt.digest(&world)?.total;
+        match &base {
+            None => base = Some((w, digest, out)),
+            Some((w0, d0, o0)) => {
+                ensure!(
+                    digest == *d0,
+                    "{w} workers: digest {digest:032x}, {w0} workers {d0:032x}"
+                );
+                ensure!(out == *o0, "{w} workers: the logs differ from {w0} workers");
+            }
+        }
+        eprintln!("{w} worker(s): digest {digest:032x}");
     }
-    for name in ["b_Hip_01", "b_Tail01_012", "b_LeftLeg01_015", "b_RightFoot02_022"] {
-        assert_eq!(l[bone(name)], 1.0, "{name} is lower");
-        assert_eq!(u[bone(name)], 0.0, "{name} is not upper");
-    }
-    assert!(u.iter().zip(l).all(|(a, b)| a * b == 0.0), "no bone is both");
-    assert_eq!(
-        (u[bone("b_Root_00")], l[bone("b_Root_00")]),
-        (0.0, 0.0),
-        "the root is neither"
-    );
-}
-
-/// Aiming helpers: `aim_angle` and `turn_toward` (pure SDK math), and the
-/// `anim:dir_in` query, whose bytes give `Rig::dir_in`.
-#[test]
-fn aiming_helpers() -> Result<()> {
-    use ae_sdk::anim::{Axis, aim_angle};
-    use ae_sim::host::HostPlugin;
-    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
-    ensure!(
-        (aim_angle(Axis::UP, Axis::FORWARD, [0.0, 0.0, -1.0]) - FRAC_PI_2).abs() < 1e-6,
-        "left is a positive turn about up"
-    );
-    ensure!(
-        (aim_angle(Axis::RIGHT, Axis::FORWARD, [1.0, 1.0, 0.3]) - FRAC_PI_4).abs() < 1e-6,
-        "up 45°, sideways ignored"
-    );
-    ensure!(
-        aim_angle(Axis::UP, Axis::FORWARD, [0.0, 1.0, 0.0]) == 0.0,
-        "along the axis"
-    );
-    // turn_toward: the goal's axis and angle take forward onto the direction.
-    let d = [0.36, 0.48, -0.8];
-    let mut a = Anim::new(0);
-    a.turn_toward(3, Axis::FORWARD, d, 1.0);
-    let [x, y, z, angle] = a.goal[0];
-    let (s, c) = angle.sin_cos();
-    // Rodrigues on (1, 0, 0).
-    let p = [1.0f32, 0.0, 0.0];
-    let k = [x, y, z];
-    let kxp = [
-        k[1] * p[2] - k[2] * p[1],
-        k[2] * p[0] - k[0] * p[2],
-        k[0] * p[1] - k[1] * p[0],
-    ];
-    let kp = k[0];
-    let r: Vec<f32> = (0..3).map(|i| p[i] * c + kxp[i] * s + k[i] * kp * (1.0 - c)).collect();
-    ensure!(
-        r.iter().zip(d).all(|(a, b)| (a - b).abs() < 1e-5),
-        "forward turned onto {d:?}: {r:?}"
-    );
-    ensure!(
-        a.manual_flags[0] & ae_sdk::anim::manual_flags::SHORT != 0,
-        "the short way"
-    );
-    // The query's bytes against the rig, on a Fox mid-clip with a turned neck.
-    let plugin = AnimPlugin::new([("fox".to_string(), fox())], TICK);
-    let rig = plugin.rig(ae_sdk::anim::model_id("fox")).unwrap().clone();
-    let (head, neck) = (rig.bone("b_Head_05").unwrap(), rig.bone("b_Neck_04").unwrap());
-    let mut a = Anim::new(ae_sdk::anim::model_id("fox"));
-    a.play(0, rig.clip("Survey").unwrap()).at(1.3);
-    a.turn(neck, Axis::UP, 0.5, 1.0);
-    let mut input = vec![0u8; size_of::<Anim>()];
-    input.copy_from_slice(unsafe { std::slice::from_raw_parts((&a as *const Anim).cast::<u8>(), size_of::<Anim>()) });
-    input.extend_from_slice(&(head as u32).to_le_bytes());
-    for v in [0.6f32, 0.0, -0.8] {
-        input.extend_from_slice(&v.to_le_bytes());
-    }
-    let op = ae_abi::name_id(ae_abi::query::ANIM_DIR_IN);
-    let bounds_op = ae_abi::name_id(ae_abi::query::ANIM_BOUNDS);
-    ensure!(plugin.queries() == vec![op, bounds_op, ae_abi::name_id(ae_abi::query::ANIM_BONE_WORLD)]);
-    // anim:bounds: the rig's box as min then max; zeros for an unknown model.
-    let mut out = [0u8; 24];
-    ensure!(plugin.query(bounds_op, &input[..size_of::<Anim>()], &mut out)? == 24);
-    let got: Vec<f32> = out
-        .chunks(4)
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-        .collect();
-    let want = rig.bounds(&ae_services::anim::channels(&a));
-    ensure!(got[..3] == want.min && got[3..] == want.max, "{got:?} vs {want:?}");
-    let unknown = Anim::new(5);
-    let bytes = unsafe { std::slice::from_raw_parts((&unknown as *const Anim).cast::<u8>(), size_of::<Anim>()) };
-    ensure!(plugin.query(bounds_op, bytes, &mut out)? == 24 && out == [0; 24]);
-    ensure!(
-        plugin.query(bounds_op, &input, &mut out).is_err(),
-        "the wrong input length is an error"
-    );
-    let mut out = [0u8; 12];
-    ensure!(plugin.query(op, &input, &mut out)? == 12);
-    let got: Vec<f32> = out
-        .chunks(4)
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
-        .collect();
-    let want = rig.dir_in(&ae_services::anim::channels(&a), head, [0.6, 0.0, -0.8]);
-    ensure!(got == want, "{got:?} vs {want:?}");
-    ensure!(
-        (want[0] - 0.6).abs() > 1e-3 || (want[2] + 0.8).abs() > 1e-3,
-        "the clip and the neck turn move it: {want:?}"
-    );
-    ensure!(
-        plugin.query(op, &input[..10], &mut out).is_err(),
-        "short input is an error, not a panic"
-    );
     Ok(())
 }

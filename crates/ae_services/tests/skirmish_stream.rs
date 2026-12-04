@@ -19,9 +19,9 @@
 //!   indices (a later generation) reach R.
 
 use ae_sensors::{Coverage, SensorGrid, Sensors};
-use ae_services::anim::AnimPlugin;
 use ae_services::catalog::CatalogPlugin;
 use ae_services::fx::FxPlugin;
+use ae_services::model::ModelPlugin;
 use ae_services::nav::{Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
 use ae_services::spatial::SpatialPlugin;
@@ -83,7 +83,8 @@ fn setup() -> Result<Setup> {
     let mut vfs = ae_vfs::Vfs::new();
     vfs.mount_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
     let catalog = Arc::new(ae_catalog::Catalog::load(&vfs, "defs", &schema)?);
-    let anim = AnimPlugin::from_content(&vfs, 1.0 / 30.0)?.expect("the content's fox");
+    let models = ModelPlugin::from_content(&vfs)?;
+    assert!(!models.is_empty(), "the content's fox");
     let nav = NavPlugin::new(Map::LandCrossing, MAP_CELLS);
     let extent = nav.extent();
     let hosts = move |sensors: SensorsPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {
@@ -92,7 +93,7 @@ fn setup() -> Result<Setup> {
             Arc::new(SpatialPlugin::square(nav.extent(), 64.0)),
             Arc::new(sensors),
             Arc::new(CatalogPlugin::new(catalog.clone())),
-            Arc::new(anim.clone()),
+            Arc::new(models.clone()),
             Arc::new(FxPlugin::new(None)),
         ]
     };
@@ -164,6 +165,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
     let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let mut totals = [[0usize; 3]; 2];
+    let mut bones = 0;
     for _ in 0..TICKS {
         rt.tick(&mut world, 2)?;
         for (o, writer) in writers.iter_mut().enumerate() {
@@ -173,7 +175,8 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
         }
         let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
         let rows = |c: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(&world, c)?.into_iter().collect()) };
-        let (sim_pos, sim_hp, sim_anim, sim_team) = (rows("Position")?, rows("Health")?, rows("Anim")?, rows("Team")?);
+        let (sim_pos, sim_hp, sim_anim, sim_team) =
+            (rows("Position")?, rows("Health")?, rows("Layers")?, rows("Team")?);
         // The coverage, stamped here from the sim's rows.
         let sensors = rows("Sensor")?;
         let (mut x, mut y, mut ally_of, mut los, mut radar) = (vec![], vec![], vec![], vec![], vec![]);
@@ -217,7 +220,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
             let prev = frame_rows(&view, w, "Position.prev")?;
             let look = frame_rows(&view, w, "Look")?;
             let hp = frame_rows(&view, w, "Health")?;
-            let anim = frame_rows(&view, w, "Anim")?;
+            let anim = frame_rows(&view, w, "Layers")?;
             let team = frame_rows(&view, w, "Team")?;
             let owner = owner_only
                 .iter()
@@ -272,7 +275,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
                         );
                     }
                     if let Some(a) = sim_anim.get(&e) {
-                        ensure!(anim[&e] == *a, "unit {e:#x}'s channels");
+                        ensure!(anim[&e] == *a, "unit {e:#x}'s layers");
                     }
                 } else {
                     got[2].insert(e);
@@ -287,6 +290,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
                     );
                 }
             }
+            bones += check_bones(&rt, &world, &view, w, &format!("tick {} observer {o}", world.tick))?;
             for (kind, name) in ["own", "in sight", "blips"].iter().enumerate() {
                 ensure!(
                     got[kind] == want[kind],
@@ -299,11 +303,37 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
             }
         }
     }
-    println!("own/in sight/blips over the run: {totals:?}");
+    println!("own/in sight/blips over the run: {totals:?}; {bones} custom bones");
     for t in totals {
         ensure!(t.iter().all(|&n| n > 0), "every kind of row shows up: {totals:?}");
     }
     Ok(())
+}
+
+/// A frame's custom bones against the sim's: a bone row is in the frame
+/// exactly when its unit's `Layers` is (both `los`: `view_bones` streams a
+/// bone at its unit's level), and the render world links it to its unit as
+/// the sim does. The bones in the frame.
+fn check_bones(rt: &Runtime, world: &World, view: &View<'_>, w: &RenderWorld, what: &str) -> Result<usize> {
+    let layers = frame_rows(view, w, "Layers")?;
+    let bones: Vec<u64> = frame_rows(view, w, "BoneId")?.into_keys().collect();
+    let mut parents = vec![0; bones.len()];
+    view.parents(&bones, &mut parents);
+    for (&b, &p) in bones.iter().zip(&parents) {
+        let unit = rt.parent(world, b);
+        ensure!(
+            unit == Some(p) && layers.contains_key(&p),
+            "{what}: bone {b:#x} linked to {p:#x} in the frame, {unit:?} in the sim"
+        );
+    }
+    for (b, _) in rt.rows(world, "BoneId")? {
+        let unit = rt.parent(world, b).expect("a bone has its unit");
+        ensure!(
+            !layers.contains_key(&unit) || bones.contains(&b),
+            "{what}: unit {unit:#x} is in the frame without its bone {b:#x}"
+        );
+    }
+    Ok(bones.len())
 }
 
 fn ally(team: &[u8]) -> u32 {
@@ -331,6 +361,7 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let (mut recycled, mut removed) = (BTreeSet::new(), BTreeSet::new());
     let mut live_before: BTreeSet<u64> = BTreeSet::new();
+    let mut bones = 0;
     for _ in 0..TICKS {
         rt.tick(&mut world, 2)?;
         for (o, writer) in writers.iter_mut().enumerate() {
@@ -342,6 +373,13 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
         removed.extend(live_before.difference(&live).copied());
         for (o, reader) in readers.iter_mut().enumerate() {
             let view = reader.acquire().unwrap();
+            bones += check_bones(
+                &rt,
+                &world,
+                &view,
+                &worlds[o],
+                &format!("tick {} observer {o}", world.tick),
+            )?;
             for &e in frame_rows(&view, &worlds[o], "Team")?.keys() {
                 ensure!(
                     live.contains(&e),
@@ -358,8 +396,9 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     ensure!(rt.digest(&world)?.total == plain, "streaming changed the match");
     ensure!(!removed.is_empty(), "no unit was removed");
     ensure!(!recycled.is_empty(), "no unit on a recycled index reached R");
+    ensure!(bones > 0, "no custom bone reached R");
     println!(
-        "{} removed, {} on recycled indices streamed over {TICKS} ticks",
+        "{} removed, {} on recycled indices, {bones} custom bone rows streamed over {TICKS} ticks",
         removed.len(),
         recycled.len()
     );

@@ -9,6 +9,10 @@
 //! | `ae_remove(entity: u64, component: u64)` | remove a component |
 //! | `ae_emit(stream: u64, data: u32, len: u32)` | emit an event |
 //! | `ae_get(entity: u64, component: u64, out: u32, len: u32) -> u32` | copy a component of another entity (1), or 0 when absent |
+//! | `ae_spawn_child(parent: u64, record: u32, len: u32)` | spawn an entity from a spawn record as the last child of `parent` (nothing when `parent` is gone) |
+//! | `ae_set_parent(child: u64, parent: u64)` | make `child` the last child of `parent`, or a root for parent 0 (a no-op when an entity is gone or it would close a cycle) |
+//! | `ae_parent(entity: u64) -> u64` | its parent, 0 for none (as the layer started: links change only when commands apply) |
+//! | `ae_children(entity: u64, out: u32, cap: u32) -> u32` | its children in link order: up to `cap` ids written to `out`, the count returned |
 //! | `ae_spatial_radius(x: f32, y: f32, r: f32, out: u32, cap: u32) -> u32` | entities near a point, from the host's spatial index |
 //! | `ae_lookup(scope: u64, name: u64) -> u32` | a name host plugins published (`HostPlugin::names`), `u32::MAX` when missing |
 //! | `ae_query(op: u64, input: u32, input_len: u32, out: u32, out_len: u32) -> u32` | a pure function a host plugin answers (`HostPlugin::query`), or, for a stream system, a stream host system's answer (`StreamAnswers`): bytes written, `u32::MAX` for an unknown op |
@@ -19,6 +23,8 @@
 //! | `ae_pages_free(addr: u32, bytes: u32)` | give pages from `ae_pages_alloc` back (traps on pages the heap does not hold) |
 //! | `ae_sbrk(increment: i32) -> u32` | wasi-libc's own malloc's break, in a small fixed region |
 //! | `wasi_snapshot_preview1::sched_yield()` | yield the thread (the guest heap's lock waits with it) |
+//!
+//! A despawn takes the entity's descendants with it.
 //!
 //! Spawn record (little-endian): `u32 count, u32 reserved`, then `count`
 //! entries of `u64 component, u32 len, u32 reserved, len bytes padded to 8`.
@@ -296,6 +302,88 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
     )?;
     linker.func_wrap(
         "env",
+        "ae_spawn_child",
+        |mut caller: Caller<'_, WorkerCtx>, parent: u64, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let mut run = || -> Result<()> {
+                ensure!(
+                    len as usize <= 16 + MAX_SPAWN_COMPONENTS * (16 + MAX_COMPONENT_BYTES),
+                    "spawn record too large"
+                );
+                let record = read_guest(&caller.data().memory, ptr, len as usize)?;
+                let mut components = parse_spawn(&record)?;
+                if caller.data().ids.is_some() {
+                    for (component, data) in &mut components {
+                        *component = caller.data().component(component.0, Some(data.len()))?;
+                    }
+                    components.sort_by_key(|(c, _)| *c);
+                }
+                caller
+                    .data_mut()
+                    .commands
+                    .push(Command::SpawnChild(EntityId(parent), components))
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "ae_set_parent",
+        |mut caller: Caller<'_, WorkerCtx>, child: u64, parent: u64| -> wasmtime::Result<()> {
+            caller
+                .data_mut()
+                .commands
+                .push(Command::SetParent(EntityId(child), EntityId(parent)))
+                .map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "ae_parent",
+        |caller: Caller<'_, WorkerCtx>, entity: u64| -> wasmtime::Result<u64> {
+            let run = || -> Result<u64> {
+                let world = caller.data().world.context("`ae_parent` outside a system call")?;
+                // SAFETY: `ctx.world` is set only while its batch runs.
+                let world = unsafe { world.get() };
+                Ok(world.parent(EntityId(entity)).map_or(0, |p| p.0))
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        "ae_children",
+        |caller: Caller<'_, WorkerCtx>, entity: u64, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let run = || -> Result<u32> {
+                let ctx = caller.data();
+                let world = ctx.world.context("`ae_children` outside a system call")?;
+                // SAFETY: `ctx.world` is set only while its batch runs.
+                let world = unsafe { world.get() };
+                let mut children = Vec::new();
+                world.children(EntityId(entity), &mut children);
+                let n = children.len().min(cap as usize);
+                let end = out as usize + 8 * n;
+                ensure!(
+                    end <= ctx.memory.data_size(),
+                    "children output {out:#x}+{} is out of bounds",
+                    8 * n
+                );
+                // The output buffer is the calling system's own memory.
+                for (k, c) in children[..n].iter().enumerate() {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            c.0.to_le_bytes().as_ptr(),
+                            (ctx.memory.data().as_ptr() as *mut u8).add(out as usize + 8 * k),
+                            8,
+                        )
+                    };
+                }
+                Ok(children.len() as u32)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
         "ae_despawn",
         |mut caller: Caller<'_, WorkerCtx>, entity: u64| -> wasmtime::Result<()> {
             caller
@@ -519,13 +607,24 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
         |mut caller: Caller<'_, WorkerCtx>, ptr: u32, len: u32| -> wasmtime::Result<()> {
             let record = read_guest(&caller.data().memory, ptr, len as usize).map_err(trap)?;
             let memory = caller.data().memory.clone();
+            // SAFETY: `ctx.world` is set only while its batch runs.
+            let world = caller.data().world.map(|w| unsafe { w.get() });
             let (stream, _) = streaming(&mut caller).map_err(trap)?;
             // SAFETY: `FramePtr`'s promise: the frame is ours for the run.
             let frame = unsafe { &mut *stream.frame.0 };
             // SAFETY: the sim's memory, which nothing writes during a
             // stream run.
             let sim = unsafe { std::slice::from_raw_parts(memory.data().as_ptr() as *const u8, memory.data_size()) };
-            stream.rows += submit(frame, sim, &record).map_err(trap)?;
+            // The rows' parents in the sim go with them (only when the sim
+            // has any links).
+            let world = world.filter(|w| w.has_links());
+            let mut ids = world.map(|_| Vec::new());
+            stream.rows += submit(frame, sim, &record, ids.as_mut()).map_err(trap)?;
+            if let (Some(world), Some(ids)) = (world, ids) {
+                let mut links = Vec::new();
+                world.parents_of(&ids, &mut links);
+                frame.link(&links);
+            }
             Ok(())
         },
     )?;
@@ -619,8 +718,13 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 /// per reservation, reserve its rows, check and run its copies from the
 /// sim's memory `sim`, check that they cover every row of every column
 /// once, and commit. A bad batch is an error; reservations before the bad
-/// one stay. Rows committed.
-pub(crate) fn submit(frame: &mut ae_store::render::Frame<'_>, sim: &[u8], record: &[u8]) -> Result<usize> {
+/// one stay. Rows committed; with `ids`, their entity ids appended to it.
+pub(crate) fn submit(
+    frame: &mut ae_store::render::Frame<'_>,
+    sim: &[u8],
+    record: &[u8],
+    mut ids_out: Option<&mut Vec<u64>>,
+) -> Result<usize> {
     use ae_abi::stream::{Copy, ENTITIES, Reservation, SubmitHeader};
     const HEADER: usize = size_of::<SubmitHeader>();
     const RESERVATION: usize = size_of::<Reservation>();
@@ -734,6 +838,13 @@ pub(crate) fn submit(frame: &mut ae_store::render::Frame<'_>, sim: &[u8], record
         }
         // SAFETY: every row of every column was written once (checked).
         unsafe { reserved.commit() }.with_context(|| format!("reservation {r}"))?;
+        if let Some(out) = ids_out.as_deref_mut() {
+            for c in copies.iter().filter(|c| c.column == ENTITIES) {
+                let at = c.src as usize;
+                let bytes = &sim[at..at + 8 * c.rows as usize];
+                out.extend(bytes.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)));
+            }
+        }
         rows += want;
     }
     Ok(rows)
@@ -830,7 +941,7 @@ mod submit_tests {
         for (k, copies) in bad.iter().enumerate() {
             let mut frame = writer.begin();
             let r = record(&[reservation(4)], &[HP], copies);
-            assert!(submit(&mut frame, &sim, &r).is_err(), "bad batch {k} was taken");
+            assert!(submit(&mut frame, &sim, &r, None).is_err(), "bad batch {k} was taken");
             assert_eq!(frame.rows(), 0, "bad batch {k} left rows");
         }
         // Two copies for the ids (rows 0..2, 2..4), one for the hp.
@@ -840,7 +951,7 @@ mod submit_tests {
             &[HP],
             &[copy(0, 0, 4, 32), copy(ENTITIES, 2, 2, 16), copy(ENTITIES, 0, 2, 0)],
         );
-        assert_eq!(submit(&mut frame, &sim, &good).unwrap(), 4);
+        assert_eq!(submit(&mut frame, &sim, &good, None).unwrap(), 4);
         frame.publish(1);
         let mut reader = world.reader().unwrap();
         let view = reader.acquire().unwrap();

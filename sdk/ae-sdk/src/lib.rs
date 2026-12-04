@@ -283,11 +283,14 @@ mod host {
         pub fn ae_remove(entity: u64, component: u64);
         pub fn ae_emit(stream: u64, data: u32, len: u32);
         pub fn ae_get(entity: u64, component: u64, out: u32, len: u32) -> u32;
+        pub fn ae_spawn_child(parent: u64, record: u32, len: u32);
+        pub fn ae_set_parent(child: u64, parent: u64);
+        pub fn ae_parent(entity: u64) -> u64;
+        pub fn ae_children(entity: u64, out: u32, cap: u32) -> u32;
         pub fn ae_stream_observer() -> u32;
         pub fn ae_stream_submit(record: u32, len: u32);
         pub fn ae_stream_row(record: u32, len: u32);
         pub fn ae_spatial_radius(x: f32, y: f32, r: f32, out: u32, cap: u32) -> u32;
-        #[allow(dead_code)]
         pub fn ae_lookup(scope: u64, name: u64) -> u32;
         #[allow(dead_code)]
         pub fn ae_query(op: u64, input: u32, input_len: u32, out: u32, out_len: u32) -> u32;
@@ -318,6 +321,18 @@ mod host {
     pub unsafe fn ae_get(_: u64, _: u64, _: u32, _: u32) -> u32 {
         native()
     }
+    pub unsafe fn ae_spawn_child(_: u64, _: u32, _: u32) {
+        native()
+    }
+    pub unsafe fn ae_set_parent(_: u64, _: u64) {
+        native()
+    }
+    pub unsafe fn ae_parent(_: u64) -> u64 {
+        native()
+    }
+    pub unsafe fn ae_children(_: u64, _: u32, _: u32) -> u32 {
+        native()
+    }
     pub unsafe fn ae_stream_observer() -> u32 {
         native()
     }
@@ -330,7 +345,6 @@ mod host {
     pub unsafe fn ae_spatial_radius(_: f32, _: f32, _: f32, _: u32, _: u32) -> u32 {
         native()
     }
-    #[allow(dead_code)]
     pub unsafe fn ae_lookup(_: u64, _: u64) -> u32 {
         native()
     }
@@ -344,8 +358,60 @@ fn bytes_of<T: Copy>(value: &T) -> (u32, u32) {
     (value as *const T as usize as u32, size_of::<T>() as u32)
 }
 
+/// The sim's frames a second (`ae_abi::sim::TICK_HZ`), the game's choice:
+/// game code counts time in milliseconds or seconds and converts with it.
+pub fn tick_hz() -> u32 {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static HZ: AtomicU32 = AtomicU32::new(0);
+    match HZ.load(Ordering::Relaxed) {
+        0 => {
+            let hz = unsafe { host::ae_lookup(abi::sim::SCOPE, abi::sim::TICK_HZ) };
+            assert!(hz != abi::lookup::MISSING && hz > 0, "the host gives no tick rate");
+            HZ.store(hz, Ordering::Relaxed);
+            hz
+        }
+        hz => hz,
+    }
+}
+
+/// Frames of `ms` milliseconds, rounded up: `ceil(ms × rate / 1000)`.
+pub fn ms_ticks(ms: u32) -> u64 {
+    (ms as u64 * tick_hz() as u64).div_ceil(1000)
+}
+
+/// Despawn `entity` and its descendants (its children, theirs, ...) when
+/// the system's commands apply.
 pub fn despawn(entity: Entity) {
     unsafe { host::ae_despawn(entity.0) }
+}
+
+/// Make `child` the last child of `parent` when the system's commands
+/// apply (nothing when either is gone, or when `child` is `parent` or one
+/// of its ancestors). A despawn takes the children with it.
+pub fn set_parent(child: Entity, parent: Entity) {
+    unsafe { host::ae_set_parent(child.0, parent.0) }
+}
+
+/// Make `child` a root when the system's commands apply.
+pub fn remove_parent(child: Entity) {
+    unsafe { host::ae_set_parent(child.0, 0) }
+}
+
+/// The parent of `entity`, as the system's layer started (links change
+/// only where commands apply).
+pub fn parent(entity: Entity) -> Option<Entity> {
+    match unsafe { host::ae_parent(entity.0) } {
+        0 => None,
+        p => Some(Entity(p)),
+    }
+}
+
+/// The children of `entity` in link order, as the system's layer started:
+/// the first `out.len()` of them written to `out`, and their count, which
+/// may be larger.
+pub fn children(entity: Entity, out: &mut [Entity]) -> usize {
+    let (ptr, cap) = (out.as_mut_ptr() as usize as u32, out.len() as u32);
+    unsafe { host::ae_children(entity.0, ptr, cap) as usize }
 }
 
 /// Add `value` to `entity`, or overwrite it.
@@ -426,6 +492,15 @@ impl Spawn {
         abi::put_u32(self.bytes(), 0, count);
         let (ptr, len) = (self.buf.as_ptr() as usize as u32, self.len as u32);
         unsafe { host::ae_spawn(ptr, len) }
+    }
+
+    /// Spawn it as the last child of `parent` (nothing when `parent` is
+    /// gone by the time the commands apply).
+    pub fn submit_child(mut self, parent: Entity) {
+        let count = self.count;
+        abi::put_u32(self.bytes(), 0, count);
+        let (ptr, len) = (self.buf.as_ptr() as usize as u32, self.len as u32);
+        unsafe { host::ae_spawn_child(parent.0, ptr, len) }
     }
 }
 

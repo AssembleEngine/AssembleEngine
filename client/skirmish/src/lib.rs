@@ -1,5 +1,5 @@
 //! Skirmish's client module: its HUD (`ui.rs`, through `ae-ui-sdk`) and
-//! its scene renderer (render contract version 6), one program whose
+//! its scene renderer (render contract version 7), one program whose
 //! halves share their state. The scene is declared as one frame graph
 //! that ends at `display`. The engine gives it
 //! the ground, the units' instance stream, the camera and the content it
@@ -24,6 +24,9 @@ mod lighting;
 mod lights;
 mod params;
 mod particles;
+mod pose;
+#[cfg(test)]
+mod pose_tests;
 mod post;
 mod program;
 mod reflect;
@@ -76,7 +79,7 @@ pub fn view() -> Option<std::rc::Rc<View>> {
     {
         return Some(v);
     }
-    Some(set_view(frame.tick, frame.observer, &feed::read()))
+    Some(set_view(frame.tick, frame.observer, &feed::read().0))
 }
 
 /// The view of `rows` (R's at `tick` for `observer`), kept for [`view`]:
@@ -146,6 +149,10 @@ fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
 
 fn units_of(s: &mut Scene) -> &mut units::Units {
     s.units.as_mut().expect("units")
+}
+
+fn shadows_of(s: &mut Scene) -> (&mut shadows::Shadows, &units::Units) {
+    (s.shadows.as_mut().expect("shadows"), s.units.as_ref().expect("units"))
 }
 
 fn particles_of(s: &mut Scene) -> &particles::Particles {
@@ -227,7 +234,8 @@ impl SceneModule for Scene {
             })
         });
         let wave_images = waves.as_ref().map(|w| w.images);
-        // The units' poses and cull, before anything draws them; the
+        // The units' cull (every view's, the shadows' after it), then the
+        // pose of the rows they queued, before anything draws them; the
         // lights' pass appends their model lights.
         let units = c.units.then(|| {
             units::Units::declare(
@@ -243,6 +251,14 @@ impl SceneModule for Scene {
                 units_of,
             )
         });
+        // The units' shadows' pages and cull, before the pose.
+        let shadows = match (&units, maps) {
+            (Some(u), Some(maps)) => Some(shadows::Shadows::declare(g, u, maps, shadows_of)),
+            _ => None,
+        };
+        if let Some(u) = &units {
+            u.declare_pose(g, units_of);
+        }
         g.add_pass(
             lights
                 .store_pass()
@@ -262,12 +278,9 @@ impl SceneModule for Scene {
             .particles
             .then(|| particles::Particles::declare(g, &c, env, ground, samplers, lights.buffers, targets, split));
         // The units' shadows, before anything samples the pool.
-        let shadows = match (&units, maps) {
-            (Some(u), Some(maps)) => Some(shadows::Shadows::declare(g, u, maps, |s: &mut Scene| {
-                (s.shadows.as_mut().expect("shadows"), s.units.as_ref().expect("units"))
-            })),
-            _ => None,
-        };
+        if let (Some(s), Some(u)) = (&shadows, &units) {
+            s.declare_casters(g, u, shadows_of);
+        }
         // The particles' coloured shadows, with the units'.
         if let (Some(p), Some(maps)) = (&particles, maps) {
             p.declare_shadows(g, maps.color, particles_of);
@@ -395,8 +408,8 @@ impl SceneModule for Scene {
                 Some(frame) => {
                     let rebuilt = frame.tick != feed.tick || frame.observer != feed.observer || fresh;
                     if rebuilt {
-                        let rows = feed::read();
-                        feed.build(frame.tick, frame.observer, &rows, fresh);
+                        let (rows, bones) = feed::read();
+                        feed.build(frame.tick, frame.observer, &rows, &bones, fresh);
                         set_view(frame.tick, frame.observer, &rows);
                     } else {
                         feed.at.clear();

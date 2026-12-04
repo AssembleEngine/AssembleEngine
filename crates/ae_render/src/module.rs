@@ -33,6 +33,7 @@ use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
 use ae_wasm::guest::{self, GuestHeap, GuestIo, GuestPages, GuestSpace};
 use anyhow::{Context as _, Result, bail, ensure};
 use ash::vk;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -128,6 +129,8 @@ pub fn engine() -> Engine {
 struct WorldLink {
     reader: Reader,
     queries: Vec<(Vec<u64>, Query)>,
+    /// The models the `ae_model` imports answer about, by id.
+    models: Arc<BTreeMap<u64, Arc<ae_model::Model>>>,
 }
 
 /// The store's data: the UI's import state, the guest heap's, the render
@@ -295,6 +298,8 @@ const CHUNK_HEAD_WORDS: usize = 2;
 /// | `acquire(out) -> u32` | make the newest published frame R; 1 and `{tick: u64, age_us: u64}` at `out`, or 0 before the first |
 /// | `query(ids, n) -> u32` | a query for rows holding all `n` component ids (`u64`s at `ids`); a handle |
 /// | `chunks(query, ids, n, out, cap) -> u32` | R's chunks the query matches: up to `cap` records at `out`, each `u32 rows, u32 entities` (offset of `rows` `u64` ids), then per component `u32` (offset of its column); returns the total |
+/// | `parents(ids, n, out)` | the parent in R of each of the `n` `u64` ids at `ids`, as `n` `u64`s at `out` (0: none, or not in R) |
+/// | `children(entity, out, cap) -> u32` | `entity`'s children in R in link order: up to `cap` `u64` ids at `out`; returns the count |
 ///
 /// Offsets are into the module's memory: R's columns live there. A module
 /// without a render world gets 0 from each; a bad handle or range traps.
@@ -394,6 +399,86 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
             run().map_err(trap)
         },
     )?;
+    linker.func_wrap(
+        "ae_world",
+        "parents",
+        |caller: Caller<'_, ModuleHost>, at: u32, n: u32, out: u32| -> wasmtime::Result<()> {
+            let host = caller.data();
+            let run = || -> Result<()> {
+                let bytes = guest::read_guest(&host.memory, at, n as usize * 8)?;
+                let ids: Vec<u64> = bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|b| u64::from_le_bytes(*b))
+                    .collect();
+                let mut parents = vec![0u64; ids.len()];
+                if let Some(view) = host.world.as_ref().and_then(|l| l.reader.current()) {
+                    view.parents(&ids, &mut parents);
+                }
+                let bytes: Vec<u8> = parents.iter().flat_map(|p| p.to_le_bytes()).collect();
+                guest::write_guest(&host.memory, out, &bytes)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "ae_world",
+        "children",
+        |caller: Caller<'_, ModuleHost>, entity: u64, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let run = || -> Result<u32> {
+                let mut kids = Vec::new();
+                if let Some(view) = host.world.as_ref().and_then(|l| l.reader.current()) {
+                    view.children(entity, &mut kids);
+                }
+                let bytes: Vec<u8> = kids.iter().take(cap as usize).flat_map(|c| c.to_le_bytes()).collect();
+                guest::write_guest(&host.memory, out, &bytes)?;
+                Ok(kids.len() as u32)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    Ok(())
+}
+
+/// The model imports (`ae_model`; `ae_render_abi::module::model`).
+fn link_model(linker: &mut Linker<ModuleHost>) -> Result<()> {
+    fn trap(e: anyhow::Error) -> wasmtime::Error {
+        wasmtime::Error::msg(format!("{e:#}"))
+    }
+    use abi::model;
+    use ae_model::api::{self, Op};
+    linker.func_wrap(
+        model::IMPORT_MODULE,
+        "query",
+        |caller: Caller<'_, ModuleHost>, op: u32, at: u32, len: u32, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let run = || -> Result<u32> {
+                let op = match op {
+                    model::INFO => Op::Info,
+                    model::CLIP => Op::Clip,
+                    model::CHAIN => Op::Chain,
+                    model::BONE => Op::Bone,
+                    model::TRACK => Op::Track,
+                    _ => bail!("no model query {op}"),
+                };
+                let input = guest::read_guest(&host.memory, at, len as usize)?;
+                let Some(m) = host
+                    .world
+                    .as_ref()
+                    .and_then(|l| l.models.get(&api::model_id(&input).ok()?))
+                else {
+                    return Ok(model::MISSING);
+                };
+                let mut bytes = vec![0u8; cap as usize];
+                let n = api::query(m, op, &input, &mut bytes)?;
+                guest::write_guest(&host.memory, out, &bytes[..n])?;
+                Ok(n as u32)
+            };
+            run().map_err(trap)
+        },
+    )?;
     Ok(())
 }
 
@@ -419,10 +504,10 @@ impl SceneWasm {
         for import in module.imports() {
             match (import.module(), import.name(), import.ty()) {
                 ("env", "memory", ExternType::Memory(ty)) => memory_type = Some(ty),
-                ("ae_ui" | "ae_world" | "wasi_snapshot_preview1", ..) => {}
+                ("ae_ui" | "ae_world" | "ae_model" | "wasi_snapshot_preview1", ..) => {}
                 ("env", "ae_pages_alloc" | "ae_pages_free" | "ae_sbrk", ExternType::Func(_)) => {}
                 (module, name, _) => bail!(
-                    "client modules import only `ae_ui`, `ae_world`, the guest heap's and WASI's; this one imports `{module}::{name}`"
+                    "client modules import only `ae_ui`, `ae_world`, `ae_model`, the guest heap's and WASI's; this one imports `{module}::{name}`"
                 ),
             }
         }
@@ -464,6 +549,7 @@ impl SceneWasm {
         ae_ui::module::link(&mut linker)?;
         guest::link_io(&mut linker)?;
         link_world(&mut linker)?;
+        link_model(&mut linker)?;
         let mut store = Store::new(
             engine,
             ModuleHost {
@@ -595,13 +681,18 @@ impl SceneWasm {
     /// from the module's pool) with `components`, which the module reads
     /// through the `ae_world` imports, and return its writer. A new world
     /// replaces the last one.
-    pub fn attach_render_world(&mut self, components: &[RenderComponent]) -> Result<Writer> {
+    pub fn attach_render_world(
+        &mut self,
+        components: &[RenderComponent],
+        models: Arc<BTreeMap<u64, Arc<ae_model::Model>>>,
+    ) -> Result<Writer> {
         let world = Arc::new(RenderWorld::new(Box::new(self.space.pool.clone()), components)?);
         let writer = world.writer().context("a new world's writer")?;
         let reader = world.reader().context("a new world's reader")?;
         self.store.data_mut().world = Some(WorldLink {
             reader,
             queries: Vec::new(),
+            models,
         });
         Ok(writer)
     }
@@ -803,7 +894,7 @@ mod tests {
             size: 4,
             align: 4,
         };
-        let mut writer = m.attach_render_world(&[hp])?;
+        let mut writer = m.attach_render_world(&[hp], Default::default())?;
         m.declare(&target(), "", 2)?;
         assert_eq!(m.bytes(0xc100, 4)?, [0; 4], "nothing published yet");
         let mut frame = writer.begin();

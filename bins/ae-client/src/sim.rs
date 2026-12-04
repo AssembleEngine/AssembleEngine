@@ -10,7 +10,6 @@
 //! The player's orders name sim entities (the module's selection): an
 //! order moves only the observer's own units.
 
-use ae_model::anim::Rig;
 use ae_nav::math::TICK_SECONDS;
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
@@ -18,7 +17,6 @@ use ae_render::units::{RenderLink, UnitClass};
 use ae_sdk::Entity;
 use ae_sdk::nav::MoveOrder;
 use ae_sensors::{Bits, SensorGrid};
-use ae_services::anim::AnimPlugin;
 use ae_services::fx::{FxFeed, FxPlugin};
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
@@ -172,43 +170,26 @@ const SKIRMISH_LOOKS: [[f32; 3]; 4] = [
 const ENEMY_TINT: [f32; 3] = [0.95, 0.15, 0.1];
 
 impl SimOptions {
-    /// The sim's animation models by name: the `--model` ones, then the
-    /// content's (`models/*.aemodel`) not named so. The renderer poses
-    /// with the same rigs (`UnitsSetup::rigs`), so it samples the sim's
-    /// clips and masks; both sides make them here.
-    pub fn rigs(&self) -> Result<Vec<(String, Rig)>> {
-        let mut rigs: Vec<(String, Rig)> = self
-            .models
-            .iter()
-            .map(|m| {
-                let mut rig = Rig::new(&m.model);
-                if let Some(json) = &m.rig {
-                    rig.apply_rig_file(json)
-                        .with_context(|| format!("model {}'s rig file", m.name))?;
-                }
-                Ok((m.name.clone(), rig))
-            })
-            .collect::<Result<_>>()?;
+    /// The models by name: the `--model` ones, then the content's
+    /// (`models/*.aemodel`) not named so. The sim's model service and the
+    /// render link (the scene module's `ae_model` imports) get the same.
+    pub fn models_by_name(&self) -> Result<Vec<(String, Arc<ae_model::Model>)>> {
+        let mut out: Vec<(String, Arc<ae_model::Model>)> =
+            self.models.iter().map(|m| (m.name.clone(), m.model.clone())).collect();
         if !self.mounts.is_empty() {
             let mut vfs = ae_vfs::Vfs::new();
             for m in &self.mounts {
                 vfs.mount(m)?;
             }
             for f in vfs.list("models", "aemodel")? {
-                let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
                 let name = f.trim_start_matches("models/").trim_end_matches(".aemodel").to_string();
-                if !rigs.iter().any(|(n, _)| *n == name) {
-                    let mut rig = Rig::new(&model);
-                    let rig_file = format!("models/{name}.rig.json");
-                    if vfs.exists(&rig_file) {
-                        rig.apply_rig_file(&vfs.read(&rig_file)?)
-                            .with_context(|| format!("model {name}'s rig file"))?;
-                    }
-                    rigs.push((name, rig));
+                if !out.iter().any(|(n, _)| *n == name) {
+                    let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
+                    out.push((name, Arc::new(model)));
                 }
             }
         }
-        Ok(rigs)
+        Ok(out)
     }
 
     /// The sim module's bytes: `--wasm`'s, or `games/<game>` built once.
@@ -220,10 +201,18 @@ impl SimOptions {
         Ok(self.wasm.clone().unwrap())
     }
 
-    /// The render world's link, with the sim module's components.
+    /// The render world's link, with the sim module's components and the
+    /// models (the scene module asks about them: `ae_model` imports).
     pub fn render_link(&mut self) -> Result<Arc<RenderLink>> {
         let schema = ae_sim::schema::Schema::from_module(&self.module()?)?;
-        Ok(Arc::new(RenderLink::new(schema.render_components())))
+        let models = self
+            .models_by_name()?
+            .into_iter()
+            .map(|(n, m)| (ae_sdk::anim::model_id(&n), m))
+            .collect();
+        Ok(Arc::new(
+            RenderLink::new(schema.render_components()).with_models(models),
+        ))
     }
 
     fn plugin(&self) -> NavPlugin {
@@ -415,7 +404,8 @@ impl Sim {
             let catalog = ae_catalog::Catalog::load(&vfs, "defs", &schema).context("the content's catalogue")?;
             plugins.push(Arc::new(ae_services::catalog::CatalogPlugin::new(Arc::new(catalog))));
         }
-        plugins.push(Arc::new(AnimPlugin::new(o.rigs()?, TICK_SECONDS)));
+        let models = o.models_by_name()?;
+        plugins.push(Arc::new(ae_services::model::ModelPlugin::shared(models)));
         let rt = Runtime::with_hosts(&wasm, cfg, plugins)?;
         let world = rt.world_for(o.param(), o.workers)?;
         let observer = match o.observer {

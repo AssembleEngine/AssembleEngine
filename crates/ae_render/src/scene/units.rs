@@ -21,7 +21,7 @@ use crate::colorspace::WorkingSpace;
 use crate::device::GpuDevice;
 use crate::memory::OwnedBuffer;
 use crate::models::{self, ModelSet};
-use crate::units::{MAX_CLASSES, POSE_CELLS, UnitsSetup};
+use crate::units::{MAX_CLASSES, UnitsSetup};
 use anyhow::{Context as _, Result};
 use ash::vk;
 use std::fmt::Write as _;
@@ -33,7 +33,6 @@ pub struct Units {
     template: Option<OwnedBuffer>,
     rest: Option<OwnedBuffer>,
     classes: [[f32; 4]; MAX_CLASSES],
-    table_cells: usize,
 }
 
 impl Units {
@@ -44,7 +43,6 @@ impl Units {
             template: None,
             rest: None,
             classes: [[0.8, 0.8, 0.8, 0.0]; MAX_CLASSES],
-            table_cells: 0,
         }
     }
 
@@ -60,17 +58,7 @@ impl Units {
         let capacity = self.setup.capacity;
         anyhow::ensure!(capacity > 0, "unit capacity 0");
         let model_set = if self.setup.models.iter().any(Option::is_some) {
-            Some(
-                ModelSet::new(
-                    gpu,
-                    bindless,
-                    &self.setup.models,
-                    &self.setup.rigs,
-                    capacity,
-                    MAX_CLASSES,
-                )
-                .context("unit models")?,
-            )
+            Some(ModelSet::new(gpu, bindless, &self.setup.models, capacity, MAX_CLASSES).context("unit models")?)
         } else {
             None
         };
@@ -85,7 +73,6 @@ impl Units {
             }
         }
         self.classes = classes;
-        self.table_cells = capacity as usize * POSE_CELLS;
         let storage = vk::BufferUsageFlags::STORAGE_BUFFER;
         if let Some(s) = &model_set {
             let g = &s.geometry;
@@ -145,6 +132,7 @@ impl Units {
         let capacity = self.setup.capacity;
         let _ = writeln!(s, "units.capacity={capacity}");
         let _ = writeln!(s, "units.min_pixels={}", self.setup.min_pixels);
+        let _ = writeln!(s, "units.tick_hz={}", self.setup.tick_hz);
         for (i, c) in self.classes.iter().enumerate() {
             let _ = writeln!(s, "units.class.{i}={},{},{},{}", c[0], c[1], c[2], c[3]);
         }
@@ -158,7 +146,6 @@ impl Units {
             let _ = writeln!(s, "models.palette={}", entries * models::PALETTE_ENTRY_BYTES);
             let _ = writeln!(s, "models.rest={}", m.rest_palettes().len());
             let _ = writeln!(s, "models.template={}", m.template.len());
-            let _ = writeln!(s, "models.cells={}", self.table_cells);
             let (ranges, scratch, _) = m.palette_layout(capacity);
             let _ = writeln!(s, "models.ranges={ranges}");
             let _ = writeln!(s, "models.scratch={scratch}");

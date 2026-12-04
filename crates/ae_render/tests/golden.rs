@@ -113,6 +113,7 @@ impl Case {
                 looks: 0,
                 posed: Vec::new(),
                 capacity: 4096,
+                tick_hz: 30,
                 classes: vec![
                     UnitClass {
                         color: [0.2, 0.4, 0.9],
@@ -123,7 +124,6 @@ impl Case {
                 ],
                 min_pixels: 1.0,
                 models: Vec::new(),
-                rigs: Vec::new(),
             });
         }
         if let Some(tiers) = self.water {

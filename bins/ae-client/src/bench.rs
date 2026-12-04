@@ -53,14 +53,13 @@
 //!
 //! The units are darts but in the `-fox` scenes, which draw the content's
 //! Fox (`content/models/fox.aemodel`), animated by the sim (the clips the
-//! foxes' scripts and `face` play, their aim turns): the client packs
-//! every unit's channels into animation records and the `units pose` pass
-//! evaluates their clips and builds every palette each frame. They also
-//! report `model_setup`, the CPU (and upload) time of building the
-//! renderer's model set (`ModelSet::new`: geometry, textures, clip tables,
-//! cull spheres), median of 5. The module packs the units' channels into
-//! animation records from the render world each new tick, inside
-//! `cpu_frame`. `live-fox` keeps the sim ticking (every second frame, in
+//! foxes' scripts and `face` play, their aim turns): the module uploads
+//! what changed of the units' layers and custom bones from the render
+//! world each new tick (inside `cpu_frame`), and the `units pose` pass
+//! poses the rows a view draws (docs/animation.md). They also report
+//! `model_setup`, the CPU (and upload) time of building the renderer's
+//! model set (`ModelSet::new`: geometry, textures, cull spheres), median
+//! of 5. `live-fox` keeps the sim ticking (every second frame, in
 //! the `--warmup` frames and the measured ones), each tick streamed into
 //! the module's render world on the bench's thread. Info `units`: the rows
 //! streamed.
@@ -985,7 +984,6 @@ fn model_setup(gpu: &Arc<GpuDevice>, s: &super::sim::SimOptions) -> Result<Sampl
             gpu,
             &mut bindless,
             &per_class,
-            &[],
             s.unit_capacity(),
             ae_render::units::MAX_CLASSES,
         )?;

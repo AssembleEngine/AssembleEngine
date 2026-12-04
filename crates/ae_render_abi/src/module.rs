@@ -1,6 +1,7 @@
-//! The render contract (version 6): what a game's render module (a WASM
-//! module with its own memory, no imports) exports and what the host and
-//! the module hand each other.
+//! The render contract (version 7): what a game's render module (a WASM
+//! module with its own memory; among its imports are the render world's rows
+//! and hierarchy, `ae_world`, and the loaded models, `ae_model`) exports and
+//! what the host and the module hand each other.
 //!
 //! A module declares its whole scene: a frame graph that ends by writing
 //! `display` ([`display_spec`], RGBA16F, linear light in units of paper
@@ -231,7 +232,7 @@ pub const EXPOSURE_BINS: u32 = 128;
 pub const SHADOW_CASCADES: u32 = 3;
 
 /// The render contract a game's scene module is built for.
-pub const CONTRACT_VERSION: u32 = 6;
+pub const CONTRACT_VERSION: u32 = 7;
 pub const DECLARE_AREA_BYTES: usize = 4096;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
@@ -432,4 +433,26 @@ mod tests {
         assert_eq!(WorkingSpace::from_wire(2), None);
         assert_eq!(Gamut::from_wire(3), None);
     }
+}
+
+/// The model imports (`ae_model`, docs/animation.md §4): the models of the
+/// render link (`ae_render::units::RenderLink::with_models`), the same
+/// answers as a sim guest's `MODEL_*` queries (`ae_model::api`).
+///
+/// | Import | What it does |
+/// |---|---|
+/// | `query(op, input, len, out, cap) -> u32` | answer query `op` ([`model::INFO`] ..) for the input at `input` (`len` bytes: the model id as a `u64`, then the query's words) into `out` (up to `cap` bytes); the bytes written, or [`model::MISSING`] for no such model |
+pub mod model {
+    pub const IMPORT_MODULE: &str = "ae_model";
+    /// Bones, clips, footprint, rest bounds.
+    pub const INFO: u32 = 0;
+    /// A clip's duration and track count.
+    pub const CLIP: u32 = 1;
+    /// A bone's chain of rest locals to the root.
+    pub const CHAIN: u32 = 2;
+    /// A bone's parent and rest TRS.
+    pub const BONE: u32 = 3;
+    /// A clip's track of a bone: presence, key count, keys.
+    pub const TRACK: u32 = 4;
+    pub const MISSING: u32 = u32::MAX;
 }

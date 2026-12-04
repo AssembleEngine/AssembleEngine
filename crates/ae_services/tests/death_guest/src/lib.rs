@@ -76,7 +76,7 @@ async fn unit(u: Unit) {
         // kill.
         return;
     }
-    u.sleep_ticks(1 << 40).await;
+    u.sleep(u32::MAX).await;
 }
 
 async fn death(u: Unit) -> Fate {

@@ -1,6 +1,6 @@
 [package]
 name = "ae_client_skirmish"
-description = "Skirmish's client module: the HUD (ae-ui-sdk) and the scene renderer (render contract version 6), one program sharing its state."
+description = "Skirmish's client module: the HUD (ae-ui-sdk) and the scene renderer (render contract version 7), one program sharing its state."
 version = "0.0.1"
 edition = "2024"
 publish = false
@@ -16,6 +16,10 @@ ae-ui-sdk = { path = "../../sdk/ae-ui-sdk" }
 ae-sdk = { path = "../../sdk/ae-sdk", default-features = false, features = ["nav", "anim", "aim", "water"] }
 ae_skirmish_components = { path = "../../games/skirmish/components" }
 glam = "0.30"
+
+[dev-dependencies]
+# The host tests read the Fox through the model API's encoding.
+ae_model = { path = "../../crates/ae_model" }
 
 [build-dependencies]
 ae-render-sdk = { path = "../../sdk/ae-render-sdk" }
