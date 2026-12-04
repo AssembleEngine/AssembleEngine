@@ -423,6 +423,8 @@ pub struct Particles {
     /// particles, the push base.
     active: bool,
     clear: bool,
+    /// Clear the pool at the next update ([`Particles::wipe`]).
+    wipe: bool,
     casting: bool,
     spawned: (u32, u32),
     push: Push,
@@ -734,6 +736,7 @@ impl Particles {
             frames: 0,
             active: false,
             clear: false,
+            wipe: false,
             casting: false,
             spawned: (0, 0),
             push: Push::default(),
@@ -757,6 +760,13 @@ impl Particles {
         self.alive_until = old.alive_until;
         self.burst_lights = old.burst_lights;
         self.frames = old.frames;
+    }
+
+    /// Drop every live particle and burst light, and the bursts not spawned
+    /// yet, at the next update (a new observer: what it sees starts again).
+    pub fn wipe(&mut self) {
+        self.wipe = true;
+        self.pending.clear();
     }
 
     /// Queue bursts for the next frame.
@@ -1360,7 +1370,7 @@ impl Particles {
         self.sim_time += dt;
         // A pool made again (its state zeroed) after the first frame: start
         // over (master cleared it when its feed was cleared).
-        self.clear = f.flags & FRAME_STATE_FRESH != 0 && self.frames > 0;
+        self.clear = (f.flags & FRAME_STATE_FRESH != 0 && self.frames > 0) || std::mem::take(&mut self.wipe);
         self.frames += 1;
         if self.clear {
             self.burst_lights.clear();

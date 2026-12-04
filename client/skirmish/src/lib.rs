@@ -465,8 +465,13 @@ impl SceneModule for Scene {
         // The effects' clock; the sim's effects the player sees, each once
         // (the `fx` channel).
         let now = f.lod[1];
-        if let Some((tick, alpha, observer)) = shown {
-            self.fx.take(tick, alpha, observer, now, water_level);
+        if let Some((tick, alpha, observer)) = shown
+            && self.fx.take(tick, alpha, observer, now, water_level)
+            && let Some(p) = self.particles.as_mut()
+        {
+            // A new observer: what it sees starts again, so what the last
+            // one saw goes (else it draws twice).
+            p.wipe();
         }
         // The settings' explosions, around the first frame's focus (master's
         // `--explode`): each a burst and, on land, a scar.

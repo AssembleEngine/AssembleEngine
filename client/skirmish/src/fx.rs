@@ -134,6 +134,9 @@ struct Running {
     /// until its first frame).
     fired: Vec<bool>,
     emitted: Vec<Option<u32>>,
+    /// Its scars and blasts are already on the ground and in the waves (a
+    /// lasting effect started again for a new observer).
+    marked: bool,
 }
 
 #[derive(Debug)]
@@ -142,6 +145,9 @@ pub struct Fx {
     running: Vec<Running>,
     /// The observer the running effects are for.
     observer: Option<u32>,
+    /// The lasting effects (their entities) whose scars and blasts were
+    /// laid, while the channel holds them.
+    marked: std::collections::BTreeSet<u64>,
     /// The tick of the last water motion.
     motion: Option<u64>,
     bubble: Option<u32>,
@@ -171,6 +177,7 @@ impl Fx {
             cat,
             running: Vec::new(),
             observer: None,
+            marked: Default::default(),
             motion: None,
             bubble: cat.kind("bubble"),
             bow_spray: cat.kind("bow_spray"),
@@ -183,10 +190,12 @@ impl Fx {
     /// frame showing `tick` at `alpha` for `observer`, the module clock at
     /// `now`: each record not drawn yet whose tick the frame shows is
     /// acknowledged (`ack = tick`) and started as far into its life as the
-    /// frame is past its start. A new observer drops what runs.
-    pub fn take(&mut self, tick: u64, alpha: f32, observer: u32, now: f32, water: Option<f32>) {
+    /// frame is past its start. A new observer drops what runs; true then
+    /// (the caller wipes the particles: what the new observer sees starts
+    /// again).
+    pub fn take(&mut self, tick: u64, alpha: f32, observer: u32, now: f32, water: Option<f32>) -> bool {
         let Some(mut turn) = ae_render_sdk::channel::begin(FX_CHANNEL) else {
-            return;
+            return false;
         };
         let (header, mut records) = fx_read(&turn.shared);
         let mut new = Vec::new();
@@ -199,13 +208,17 @@ impl Fx {
         if !new.is_empty() {
             turn.shared = fx_write(&header, &records);
             turn.commit();
+        } else {
+            drop(turn);
         }
-        self.from_records(&new, tick, alpha, observer, now, water);
+        self.marked.retain(|id| records.iter().any(|r| r.id == *id));
+        self.from_records(&new, tick, alpha, observer, now, water)
     }
 
     /// Start `records` (just acknowledged) for a frame at `tick` and
     /// `alpha`: the frame draws `tick - 1 + alpha`, a record's effect began
-    /// at its `start`.
+    /// at its `start`. True when `observer` is new (what ran is dropped).
+    /// A lasting effect started before lays no second scar or blast.
     pub fn from_records(
         &mut self,
         records: &[FxRecord],
@@ -214,7 +227,8 @@ impl Fx {
         observer: u32,
         now: f32,
         water: Option<f32>,
-    ) {
+    ) -> bool {
+        let switched = self.observer.is_some_and(|o| o != observer);
         if self.observer != Some(observer) {
             self.running.clear();
             self.observer = Some(observer);
@@ -222,8 +236,13 @@ impl Fx {
         let rate = crate::TICKS_PER_SECOND as f32;
         for r in records {
             let elapsed = ((tick as f32 - 1.0 + alpha - r.start as f32) / rate).max(0.0);
+            let marked = r.id != 0 && !self.marked.insert(r.id);
             self.start(r.effect, Placed::of(r, water), now - elapsed);
+            if let Some(run) = self.running.last_mut() {
+                run.marked = marked;
+            }
         }
+        switched
     }
 
     /// Start effect `effect` at `at`, its time 0 at module clock `t0`; an
@@ -238,6 +257,7 @@ impl Fx {
             t0,
             fired: vec![false; e.layers.len()],
             emitted: vec![None; e.layers.len()],
+            marked: false,
         });
     }
 
@@ -275,7 +295,8 @@ impl Fx {
             let t = now - r.t0;
             let mut done = true;
             for (k, l) in e.layers.iter().enumerate() {
-                if l.on & r.at.surface == 0 {
+                let mark = matches!(l.kind, LayerKind::Scar(_) | LayerKind::Blast(_));
+                if l.on & r.at.surface == 0 || (mark && r.marked) {
                     continue;
                 }
                 let since = t - l.delay;
@@ -473,6 +494,28 @@ mod tests {
         assert!(!kinds(&out).contains(&c.kind("flash").unwrap()));
         assert!(out.bursts.iter().all(|b| (b.age - 0.5).abs() < 1e-4));
         assert_eq!(out.scars.len(), 1, "on land, its scar");
+    }
+
+    #[test]
+    fn a_new_observer_restarts_what_it_sees_without_a_second_scar() {
+        let c = cat();
+        let mut fx = Fx::with(c);
+        let mut out = Started::default();
+        let boom = FxRecord {
+            id: 0x1_0000_0007,
+            ..record(10, "explosion", 0, 0.0)
+        };
+        assert!(!fx.from_records(&[boom], 11, 0.0, 0, 1.0, None), "the first observer");
+        fx.advance(1.0, None, 0.0, &mut out);
+        assert_eq!(out.scars.len(), 1);
+        // Observer 1 sees it 6 ticks later: its bursts again, no scar.
+        out.clear();
+        assert!(fx.from_records(&[boom], 17, 0.0, 1, 1.2, None), "a switch");
+        fx.advance(1.2, None, 0.0, &mut out);
+        assert!(!out.bursts.is_empty() && out.scars.is_empty());
+        assert!(out.bursts.iter().all(|b| (b.age - 0.2).abs() < 1e-4));
+        // The same observer again is no switch.
+        assert!(!fx.from_records(&[], 18, 0.0, 1, 1.3, None));
     }
 
     #[test]
