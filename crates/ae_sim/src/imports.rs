@@ -45,8 +45,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use wasmtime::{Caller, Linker, SharedMemory};
 
-use ae_wasm::guest::GuestIo;
 pub use ae_wasm::guest::{GuestHeap, GuestPages, OUTPUT_BYTES, read_guest, sched_yields};
+use ae_wasm::guest::{GuestIo, GuestView};
 
 pub const MAX_SPAWN_COMPONENTS: usize = 32;
 pub const MAX_COMPONENT_BYTES: usize = 4096;
@@ -127,7 +127,8 @@ impl WorldPtr {
 
 /// Store data of one sim worker instance.
 pub struct WorkerCtx {
-    pub memory: SharedMemory,
+    /// The sim's memory, as this worker's host calls check ranges in it.
+    pub memory: GuestView,
     pub commands: CommandBuffer,
     pub ids: Option<Arc<SchemaTables>>,
     /// The spatial index of the current batch, if a host system built one.
@@ -189,7 +190,7 @@ pub struct StreamCtx {
 
 impl GuestIo for WorkerCtx {
     fn memory(&self) -> &SharedMemory {
-        &self.memory
+        self.memory.shared()
     }
     fn heap(&self) -> Option<&GuestHeap> {
         self.heap.as_deref()
@@ -205,7 +206,7 @@ impl GuestIo for WorkerCtx {
 impl WorkerCtx {
     pub fn new(memory: SharedMemory) -> Self {
         Self {
-            memory,
+            memory: GuestView::new(memory),
             commands: CommandBuffer::default(),
             ids: None,
             spatial: None,
@@ -287,7 +288,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     len as usize <= 16 + MAX_SPAWN_COMPONENTS * (16 + MAX_COMPONENT_BYTES),
                     "spawn record too large"
                 );
-                let record = read_guest(&caller.data().memory, ptr, len as usize)?;
+                let record = caller.data().memory.read(ptr, len as usize)?;
                 let mut components = parse_spawn(&record)?;
                 if caller.data().ids.is_some() {
                     for (component, data) in &mut components {
@@ -309,7 +310,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     len as usize <= 16 + MAX_SPAWN_COMPONENTS * (16 + MAX_COMPONENT_BYTES),
                     "spawn record too large"
                 );
-                let record = read_guest(&caller.data().memory, ptr, len as usize)?;
+                let record = caller.data().memory.read(ptr, len as usize)?;
                 let mut components = parse_spawn(&record)?;
                 if caller.data().ids.is_some() {
                     for (component, data) in &mut components {
@@ -361,21 +362,10 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                 let mut children = Vec::new();
                 world.children(EntityId(entity), &mut children);
                 let n = children.len().min(cap as usize);
-                let end = out as usize + 8 * n;
-                ensure!(
-                    end <= ctx.memory.data_size(),
-                    "children output {out:#x}+{} is out of bounds",
-                    8 * n
-                );
+                let dst = ctx.memory.range(out, 8 * n).context("children output")?;
                 // The output buffer is the calling system's own memory.
                 for (k, c) in children[..n].iter().enumerate() {
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            c.0.to_le_bytes().as_ptr(),
-                            (ctx.memory.data().as_ptr() as *mut u8).add(out as usize + 8 * k),
-                            8,
-                        )
-                    };
+                    unsafe { std::ptr::copy_nonoverlapping(c.0.to_le_bytes().as_ptr(), dst.add(8 * k), 8) };
                 }
                 Ok(children.len() as u32)
             };
@@ -399,7 +389,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
         |mut caller: Caller<'_, WorkerCtx>, entity: u64, component: u64, ptr: u32, len: u32| -> wasmtime::Result<()> {
             let mut run = || -> Result<()> {
                 ensure!(len as usize <= MAX_COMPONENT_BYTES, "component of {len} bytes");
-                let data = read_guest(&caller.data().memory, ptr, len as usize)?;
+                let data = caller.data().memory.read(ptr, len as usize)?;
                 let component = caller.data().component(component, Some(data.len()))?;
                 caller
                     .data_mut()
@@ -448,7 +438,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     declared,
                     "system at position {system} emits stream {stream:#x} without declaring it in `emits`"
                 );
-                let data = read_guest(&caller.data().memory, ptr, len as usize)?;
+                let data = caller.data().memory.read(ptr, len as usize)?;
                 caller.data_mut().commands.push_event(stream, data)
             };
             run().map_err(trap)
@@ -470,14 +460,8 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                 );
                 index.grid.radius_one(ae_spatial::Circle { x, y, r }, &mut ctx.hits);
                 let n = ctx.hits.len().min(cap as usize);
-                let end = out as usize + n * 8;
-                ensure!(
-                    end <= ctx.memory.data_size(),
-                    "spatial query output {out:#x}+{} is out of bounds",
-                    n * 8
-                );
+                let dst = ctx.memory.range(out, n * 8).context("spatial query output")?;
                 // The output buffer is the calling system's own memory.
-                let dst = unsafe { (ctx.memory.data().as_ptr() as *mut u8).add(out as usize) };
                 for (k, &item) in ctx.hits[..n].iter().enumerate() {
                     unsafe {
                         dst.add(k * 8)
@@ -519,21 +503,11 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                 let Some(src) = world.get_component(EntityId(entity), id) else {
                     return Ok(0);
                 };
-                let end = out as usize + len as usize;
-                ensure!(
-                    end <= ctx.memory.data_size(),
-                    "get output {out:#x}+{len} is out of bounds"
-                );
+                let dst = ctx.memory.range(out, len as usize).context("get output")?;
                 // The output buffer is the calling system's own memory; the
                 // source is its column (guest memory), which nothing writes
                 // structurally until the layer's sync point.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        src,
-                        (ctx.memory.data().as_ptr() as *mut u8).add(out as usize),
-                        len as usize,
-                    )
-                };
+                unsafe { std::ptr::copy_nonoverlapping(src, dst, len as usize) };
                 Ok(1)
             };
             run().map_err(trap)
@@ -561,7 +535,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     input_len as usize <= MAX_QUERY_BYTES && out_len as usize <= MAX_QUERY_BYTES,
                     "query of {input_len} -> {out_len} bytes"
                 );
-                let data = read_guest(&ctx.memory, input, input_len as usize)?;
+                let data = ctx.memory.read(input, input_len as usize)?;
                 let mut result = vec![0u8; out_len as usize];
                 let n = match (answer, plugin) {
                     (Some(answer), _) => answer.answer(op, &data, &mut result)?,
@@ -569,19 +543,9 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     (None, None) => unreachable!(),
                 };
                 ensure!(n <= result.len(), "query {op:#x} wrote past its output");
-                let end = out as usize + n;
-                ensure!(
-                    end <= ctx.memory.data_size(),
-                    "query output {out:#x}+{n} is out of bounds"
-                );
+                let dst = ctx.memory.range(out, n).context("query output")?;
                 // The output buffer is the calling system's own memory.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        result.as_ptr(),
-                        (ctx.memory.data().as_ptr() as *mut u8).add(out as usize),
-                        n,
-                    )
-                };
+                unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), dst, n) };
                 Ok(n as u32)
             };
             run().map_err(trap)
@@ -605,8 +569,8 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
         "env",
         "ae_stream_submit",
         |mut caller: Caller<'_, WorkerCtx>, ptr: u32, len: u32| -> wasmtime::Result<()> {
-            let record = read_guest(&caller.data().memory, ptr, len as usize).map_err(trap)?;
-            let memory = caller.data().memory.clone();
+            let record = caller.data().memory.read(ptr, len as usize).map_err(trap)?;
+            let memory = caller.data().memory.shared().clone();
             // SAFETY: `ctx.world` is set only while its batch runs.
             let world = caller.data().world.map(|w| unsafe { w.get() });
             let (stream, _) = streaming(&mut caller).map_err(trap)?;
@@ -633,7 +597,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
         "ae_stream_row",
         |mut caller: Caller<'_, WorkerCtx>, ptr: u32, len: u32| -> wasmtime::Result<()> {
             let run = || -> Result<StreamRequest> {
-                let record = read_guest(&caller.data().memory, ptr, len as usize)?;
+                let record = caller.data().memory.read(ptr, len as usize)?;
                 ensure!(record.len() >= 8, "stream row record truncated");
                 let entity = u64::from_le_bytes(record[..8].try_into().unwrap());
                 Ok(StreamRequest::Row {

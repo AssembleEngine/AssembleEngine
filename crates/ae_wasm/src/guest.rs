@@ -382,6 +382,54 @@ pub fn link_io<T: GuestIo>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
+/// One instance's view of a shared guest memory, for host calls' bounds
+/// checks: its base and the largest size it has seen. A shared memory never
+/// moves or shrinks, so a range within that size is in bounds without
+/// asking the memory, whose size sits behind a lock every instance takes
+/// (`SharedMemory::data_size`): about 7% of a 10,000-a-side battle's sim
+/// threads when every host call asked it. Only a range past the size seen
+/// asks, and keeps the answer.
+pub struct GuestView {
+    memory: SharedMemory,
+    base: GuestMemory,
+    seen: AtomicUsize,
+}
+
+impl GuestView {
+    pub fn new(memory: SharedMemory) -> Self {
+        Self {
+            base: GuestMemory::of(&memory),
+            seen: AtomicUsize::new(memory.data_size()),
+            memory,
+        }
+    }
+
+    pub fn shared(&self) -> &SharedMemory {
+        &self.memory
+    }
+
+    /// The host pointer of guest range `ptr..ptr + len`, or an error when
+    /// the range is outside the memory.
+    pub fn range(&self, ptr: u32, len: usize) -> Result<*mut u8> {
+        let end = ptr as usize + len;
+        if end > self.seen.load(Ordering::Relaxed) {
+            let size = self.memory.data_size();
+            self.seen.store(size, Ordering::Relaxed);
+            ensure!(end <= size, "guest range {ptr:#x}+{len} is out of bounds");
+        }
+        Ok(self.base.ptr(ptr))
+    }
+
+    /// Copy `len` bytes at guest offset `ptr`, bounds-checked.
+    pub fn read(&self, ptr: u32, len: usize) -> Result<Vec<u8>> {
+        let src = self.range(ptr, len)?;
+        let mut out = vec![0u8; len];
+        // SAFETY: as `read_guest`.
+        unsafe { std::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), len) };
+        Ok(out)
+    }
+}
+
 /// Copy `len` bytes at guest offset `ptr`, bounds-checked.
 pub fn read_guest(memory: &SharedMemory, ptr: u32, len: usize) -> Result<Vec<u8>> {
     let end = ptr as usize + len;
@@ -421,6 +469,20 @@ pub fn write_guest(memory: &SharedMemory, ptr: u32, bytes: &[u8]) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_follows_the_memory_as_it_grows() {
+        let engine = wasmtime::Engine::new(&crate::sim_config(crate::Metering::None)).unwrap();
+        let memory = SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 4)).unwrap();
+        let view = GuestView::new(memory.clone());
+        let page = 65536;
+        assert!(view.range(0, page).is_ok());
+        assert!(view.range(1, page).is_err(), "past the one page");
+        memory.grow(1).unwrap();
+        assert!(view.range(1, page).is_ok(), "the second page, seen once asked");
+        assert!(view.range(page as u32, page + 1).is_err(), "past the two pages");
+        assert_eq!(view.range(8, 4).unwrap(), unsafe { view.base.base().add(8) });
+    }
 
     #[test]
     fn the_guest_heap_gives_back_only_its_own_pages() {
