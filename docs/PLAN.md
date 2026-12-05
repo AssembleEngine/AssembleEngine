@@ -7703,7 +7703,23 @@ can change without reconverting the content.
 - Captures of `--battle` from 700 and 220 m (deterministic: one build twice is byte-identical)
   differ from the previous layout's in scattered single pixels at unit edges (24,000 and 38,000 of
   921,600; 1,000 by more than 8 levels), with zero validation messages. Both GPU suites pass.
-- Not measured yet: frame times (the benchmark waits for the user's go-ahead).
+- Frame time (2026-12-05, `e0787a1` against `d6cf44f`, release, RTX 3060 Ti, 1280×720,
+  `battle-mech` at the full water tier with shadows, `--unit-min-pixels 2`; two rounds a layout,
+  alternated, each layout with its own module; medians in ms, the rounds' mean):
+
+  | view | levels | `gpu_total` old → new | `units` | `shadows` |
+  |---|---|---|---|---|
+  | 3,600 m | on (2 px) | 2.53 → 2.53 | 0.189 → 0.192 | 0.232 → 0.230 |
+  | 1,800 m | on | 1.89 → 1.89 | 0.089 → 0.090 | 0.188 → 0.189 |
+  | 700 m | on | 2.81 → 2.78 | 0.599 → 0.586 | 0.778 → 0.772 |
+  | 3,600 m | off (every mech full) | 43.3 → 43.3 | 18.62 → 18.64 | 22.24 → 22.20 |
+  | 700 m | off | 16.43 → 16.19 | 6.18 → 6.06 | 8.81 → 8.70 |
+
+  Rounds agree within about 1%. `bench-diff` finds no regression and no improvement in any of
+  the five. Halving the vertex bytes and splitting the streams changed frame time by 2% at most,
+  even with every mech at full detail: the attribute fetch is not what limits the units' and the
+  shadows' passes. What does (the skinning's four palette rows a vertex, primitive setup) was not
+  measured here.
 
 ## TODO (open, not a priority now)
 
@@ -7724,8 +7740,8 @@ can change without reconverting the content.
     0.01 UV; which side is right was not checked.
   - Errors are measured at the rest pose. Running clips move the legs, so the real error is
     larger.
-- **Unit vertices** ("Unit vertices: one stream per attribute, packed"): measure `battle-mech`
-  (shadows on) against the interleaved layout with `bench-diff`. Positions relative to each
+- **Unit vertices** ("Unit vertices: one stream per attribute, packed"; frame time unchanged,
+  memory 60% less): find what limits the units' vertex work, since the fetch is not it. Positions relative to each
   primitive's box (unorm16, or f16 about its centre) would cut their error 2 to 20 times if f16
   ever shows.
   - There is no hysteresis: a unit at a threshold may switch levels from frame to frame, and each
