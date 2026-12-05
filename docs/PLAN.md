@@ -7861,8 +7861,39 @@ bench, three interleaved repeats against the unculled build:
 At 700 m the frame gains 0.24 ms (−8%; `bench-diff`: `units` −13.8%, `shadows` −20.2%), most of
 the experiment's 0.29 ms; at 3,600 m it is unchanged (`bench-diff`: no regression). Against the
 unculled frames: 10 pixels differ in the 45 m close-up, 309 at 150 m, none at full detail
-(`--unit-lod-pixels 0`). Validation clean, the GPU suites pass. Its timing is not measured yet (the experiment's −17% and
-−23% at 700 m drew no doubled triangles).
+(`--unit-lod-pixels 0`). Validation clean, the GPU suites pass.
+
+## Unit levels of detail: one texture island a triangle (2026-12-05)
+
+The Fox at level 2 drew white and dark bars across its flank, haunch and tail (the L key's tint
+showed them through its 30%). Its texture is an atlas: the body, legs, ears and tail are separate
+islands, with olive filler between them and white strips at their edges. meshoptimizer collapses
+across seams (`Permissive`; the flat-shaded Fox has a seam at every edge), so a coarse triangle
+can cover parts of the surface that lie in different islands; `transfer` gave each corner the
+wedge nearest it, its three corners could pick three islands, and the interpolated UVs swept
+across the atlas. Most such corners had found a wedge: the Fox's corners with no wedge are 0.8%
+at level 1 and 2.2% at level 2, but 33 of level 1's 296 triangles and 70 of level 2's 152 spanned
+more than 0.15 of the texture (up to 0.86; the full mesh's widest is 0.13).
+
+- **Built** (`ae_gltf::lod::transfer`): the full mesh's faces are joined into texture islands by
+  their vertices of equal rest position and `uv0`. Each level triangle takes the island of its
+  primitive's face nearest its centre (turned within 60° of it if one is). Its corners prefer a
+  wedge in that island and share it as before; a corner with none keeps the nearest wedge's other
+  attributes and takes the UVs of the island's nearest point (unshared), and so does a corner
+  with no wedge at all. Triangles and errors are unchanged: only UVs, and the sharing, are.
+- **Measured** (`ae-tool model convert`, corners off their triangle's island): the Fox 1.9, 9.0,
+  19.2, 27.5% at levels 1–4; the mechs 1.1–2.0% at level 1, up to 35–49% at their coarsest.
+  Vertices over all levels: the Fox +2%, the mechs +5–7% (Mike 13,143 → 14,085). The Fox's
+  level 2: 37 triangles span more than 0.15, every one inside one island, at most 0.40.
+- **Seen** (45 m close-up, `--unit-lod-pixels` 30, 100 and 400, against the old models): the
+  Fox's bars are gone at levels 2 and 4. On the near mech, whose level 3 drew dark plates with
+  orange chevrons where the full mesh has a white, rusted front panel with a lens, the level now
+  draws the panel. A few coarse triangles still stretch one island's texture (a dark sliver under
+  the Fox's belly at level 2). Validation clean.
+- **Tests**: `a_level_triangle_takes_its_uvs_from_one_texture_island` (a field in two islands, u
+  offset by 2): with the wedge choice of before, a level-1 triangle's u ran from 0.44 to 2.56.
+  The workspace tests and the GPU suites (59 and 18) pass on the reconverted models.
+- The content's five models are reconverted (`fox.aemodel` and, with `--stance Idle`, the mechs).
 
 ## TODO (open, not a priority now)
 
@@ -7877,8 +7908,9 @@ unculled frames: 10 pixels differ in the 45 m close-up, 309 at 150 m, none at fu
     over the shared vertices (level 3: 114 vertices, not 216), which is about 35 µs of
     `army-fox`'s shadows.
   - Corners with no wedge (0.2–23% a level on the mechs) still take the nearest point's
-    attributes, and a coarse triangle between such corners can cross parts of the atlas.
-    Splitting such triangles at the seams, or baking a texture per level, is untried. Of the
+    attributes, but their UVs come from their triangle's texture island ("one texture island a
+    triangle"). A coarse triangle over several islands still stretches its one island's texture;
+    splitting such triangles at the seams, or baking a texture per level, is untried. Of the
     wedge-copied corners, 0–1.1% differ from the old nearest-point sample by more than 15° or
     0.01 UV; which side is right was not checked.
   - Errors are measured at the rest pose. Running clips move the legs, so the real error is
