@@ -7226,8 +7226,8 @@ Deviations from the design:
   observer sees starts again, so nothing draws twice; a lasting effect it already started lays no
   second scar or blast.
 - CLAUDE.md's rule that nothing in the render path stalls a tick has a temporary exception for this
-  experiment: the stream pass may wait for the module's turn on the channel, until the turn is
-  measured.
+  experiment: the stream pass may wait for the module's turn on the channel. The turn is measured
+  (below); the exception holds until the user decides.
 - A weapon's `hit` is shown at the hit unit's chest by the first enemy hit of the tick (the damage
   events carry the weapon), not once per hit.
 - The module's ack is stamped by the module itself (the engine never reads a record).
@@ -7249,11 +7249,49 @@ Checked:
   Not checked: the spawn shader's aged particles against a simulated burst (the path ran in the
   capture, unchecked), `follow` and `along`.
 
+Measured (2026-12-05; RTX 3060 Ti, 24 threads, release; the desktop and a browser running, the GPU
+15–20% busy before the runs):
+- **The channel's turns.** `AE_CHANNEL_STATS=10 ae-client --battle --units 10000`, 120 s each:
+  observer 0 with mailbox, observer 0 with FIFO, and everything seen with mailbox. A hub made with
+  `Channels::measured` counts each side's turns, which waited and on whom, the wait (`begin`'s
+  call to holding the lock) and the hold (to `commit` or `release`), as means, p99 (within a factor
+  of two) and maxima, and the buffer's bytes. The three runs agree. Once the armies meet, about
+  40 s in:
+
+  | | sim side | render side |
+  |---|---|---|
+  | Turns | 60 a second (`view_fx`, one `view_fx_lasting` range a tick) | 120 to 190 a second (one a frame) |
+  | Turns that waited | 0 to 3 of 600 in 10 s (at most 0.5%), always on the render side | 0 to 6 of about 1,300 (at most 0.5%), always on the sim side |
+  | Wait when it waited | 6 to 34 µs | 2 to 53 µs |
+  | Hold: mean, p99, max | 20, 45 to 65, 88 µs | 10, 33 to 65, mostly under 260 µs |
+  | Shared buffer at `begin` | about 33 KB, 39 KB at most (about 400 records of 96 bytes) | the same |
+
+  - The longest sim wait, 34 µs, is 0.1% of a 33 ms tick. The sim never waited on itself: the
+    ranges of `view_fx_lasting` do not collide.
+  - Three render holds in the mailbox run took 1.1, 2.8 and 3.5 ms, most likely the render thread
+    descheduled while holding the lock. No sim turn met one; one that did would wait as long.
+  - `view_fx` holds the lock through its `seen()` query and two copies of about 38 KB through the
+    guest, which make most of its 20 µs.
+  - Before the armies meet, the buffer is its 8-byte header, and both sides hold it for 1 to 2 µs.
+  - The battle's ticks take 17 to 22 ms and up to 247 of them ran late a run: the fight's own
+    cost (`capture + stream` 2.6 to 5.4 ms a tick), not the channel's.
+- **Before and after.** `ebb4fcb` (before the redesign) against the redesign, built from the same
+  `ae_ecs` and run alternately in one session; the before suite started while a build was still
+  winding down (load average about 10):
+  - `ae-client --bench all`: `bench-diff` shows 745 of 747 metrics unchanged.
+  - `live-fox`, three pairs: `gpu_total` the same (5,579 to 5,631 µs before, 5,593 to 5,611 µs
+    after). `cpu_frame` 2% higher (means 2,703 and 2,761 µs; a spread of ±100% a run, a tolerance
+    of 50%). The battle differs slightly: explosions take entity ids, 19,088 units streamed
+    against 19,185.
+  - `ae-tool bench sim-dispatch`: `bench-diff` flags `tick_1t` of the stress case (+11%, a
+    median whose spread is ±45%). Its mean is the same (1.461 and 1.470 ms), so this is noise.
+
 Not built: colour and size curves baked into a lookup texture (layers keep the start and end
 values), particle budgets and LOD (dropped spawns are not counted yet), projectiles. Nothing uses
-`follow` or `along` yet: there is no beam weapon. Not measured: what the channel and the stream
-pass cost, and what aged bursts cost on the GPU. The channel's lock can make the sim's stream pass
-wait for the module's turn (a copy of the buffer, microseconds by design; not measured).
+`follow` or `along` yet: there is no beam weapon. Not measured: what aged bursts cost on the GPU on
+their own. The lock stays until the user decides between keeping it as a bounded wait (CLAUDE.md's
+temporary exception) and replacing it. Shortening the sim's hold is possible: `view_fx` could run
+`seen()` on the outbox before it takes the turn.
 
 ## TODO (open, not a priority now)
 

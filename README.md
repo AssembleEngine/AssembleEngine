@@ -335,6 +335,7 @@ cargo run --release -p ae-client -- --tileset desert                     # anoth
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
+AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
 cargo run --release -p ae-client -- --probe-display                      # the display's HDR state and the surface's colour spaces, then exit

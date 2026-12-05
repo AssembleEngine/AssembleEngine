@@ -169,8 +169,9 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - **Temporary exception: the `fx` channel experiment** (`docs/PLAN.md` § Events and effects
     redesign). The sim's stream pass may wait for the client module's channel turn: the module
     copies the shared buffer in and out under the channel's lock (`ae_store::channel`). The
-    exception covers that copy only, and holds until the turn's cost is measured (with the user's
-    consent). Then either keep it, as a bounded wait, or replace the lock.
+    exception covers that copy only. Measured on 2026-12-05 (PLAN.md, same section): in a
+    10,000-a-side battle at most 0.5% of the sim's turns waited, 34 µs at worst. It holds until
+    the user decides between keeping it, as a bounded wait, and replacing the lock.
 
 ## Conventions
 
