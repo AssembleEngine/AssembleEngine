@@ -28,7 +28,8 @@
 //! `--bench-water-quality off|m7|reflect|refract|full` overrides a scene's
 //! water tier (the coast scenes default to `full`) and `--bench-reflection
 //! half|full` selects the reflection targets' divisor, for the M16.21 tier
-//! and reflection comparisons.
+//! and reflection comparisons. The client's `--camera X,Z,DIST,YAW,PITCH`
+//! replaces a scene's camera, and `--no-shadows` turns the shadows off.
 //!
 //! `--bench-output sdr|hdr10|scrgb` renders the readback in that encoding
 //! (M13: the HDR graph adds `post.encode` and a 10-bit or 16F target); the
@@ -51,7 +52,11 @@
 //! particle pool is in its steady state when measuring) at seeded places
 //! around the camera target; time advances 1/60 s a frame.
 //!
-//! The units are darts but in the `-fox` scenes, which draw the content's
+//! `battle-mech` is `ae-client --battle` instead: both bots, every unit in
+//! its own look (no observer), the skirmish's mechs, the sim still at tick
+//! 300, from `--battle`'s camera.
+//!
+//! The units are darts but in the `-fox` scenes and `battle-mech`, which draw the content's
 //! Fox (`content/models/fox.aemodel`) for every unit look, under each
 //! look's model name (the game's units wear mechs), animated by the sim
 //! (the clips the scripts and `face` play, their aim turns): the module uploads
@@ -115,6 +120,11 @@ pub struct BenchOptions {
     /// `--bench-reflection`: the reflection targets' divisor (2 is the
     /// half-resolution default, 1 full).
     pub reflection_scale: u32,
+    /// `--camera`: overrides the scene's camera (a fixed path stays fixed,
+    /// an orbit turns around it).
+    pub camera: Option<[f32; 5]>,
+    /// `--no-shadows` clears it.
+    pub shadows: bool,
 }
 
 impl Default for BenchOptions {
@@ -138,6 +148,8 @@ impl Default for BenchOptions {
             size: (1280, 720),
             water_quality: None,
             reflection_scale: 2,
+            camera: None,
+            shadows: true,
         }
     }
 }
@@ -303,7 +315,7 @@ const SCAR_CLOSE: Scene = Scene {
     model_lights: false,
 };
 
-const SCENES: [Scene; 22] = [
+const SCENES: [Scene; 23] = [
     SCAR_CLOSE,
     Scene {
         name: "scar-orbit",
@@ -478,6 +490,22 @@ const SCENES: [Scene; 22] = [
         model_lights: false,
     },
     Scene {
+        name: "battle-mech",
+        about: "as ae-client --battle: 10,000 mechs a side (the skirmish models) at tick 300 on a 3,600 m square, every unit in its own look, the sim still; from --battle's camera",
+        map: MapKind::Water,
+        map_cells: 2560,
+        units: 10_000,
+        tileset: Some("temperate"),
+        camera: super::BATTLE_CAMERA,
+        path: Path::Fixed,
+        explosions: 0,
+        spread: 600.0,
+        fox: false,
+        live: false,
+        lights: 0,
+        model_lights: false,
+    },
+    Scene {
         name: "near-fox",
         about: "as army-fox, closer (fewer units, larger on screen)",
         map: MapKind::Water,
@@ -593,7 +621,13 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
         units: scene.units,
         ..Default::default()
     };
-    if o.units > 0 {
+    if scene.name == "battle-mech" {
+        // As `ae-client --battle`: both bots, every unit in its own look.
+        super::skirmish_defaults(&mut o, true, false)?;
+        o.observer = None;
+        o.own_bot = true;
+        o.param = Some(super::BATTLE_SIDE << 24 | (o.units as u64) << 40);
+    } else if o.units > 0 {
         // Seen by allyteam 0: only allyteam 1 has a bot.
         super::skirmish_defaults(&mut o, false, true)?;
         o.observer = Some(0);
@@ -621,7 +655,8 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     o.reflection_scale = b.reflection_scale;
     o.map_cells = scene.map_cells;
     o.tileset = scene.tileset.map(str::to_string);
-    o.camera = Some(scene.camera);
+    o.camera = Some(b.camera.unwrap_or(scene.camera));
+    o.shadows = b.shadows;
     if scene.name == "water-under" {
         // The eye is about 3 m below the 42 m surface, facing up into it.
         o.camera_focus = Some(57.5);

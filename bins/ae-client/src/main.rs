@@ -1597,6 +1597,8 @@ fn run(o: Options) -> Result<ExitCode> {
             unit_lod_pixels: o.unit_lod_pixels,
             unit_min_pixels: o.unit_min_pixels,
             decal_relief: o.decal_relief,
+            camera: o.camera,
+            shadows: o.shadows,
             ..b.clone()
         });
     }
