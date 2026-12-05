@@ -243,14 +243,20 @@ fn model_info(file: &str) -> Result<()> {
     let footprint = m.footprint();
     for l in 0..m.levels() {
         let (mut triangles, mut vertices) = (0u32, 0u32);
+        let (mut pieces, mut open_pieces, mut open, mut doubled) = (0u32, 0u32, 0u32, 0u32);
         for p in 0..m.primitives.len() {
             let r = m.level_primitive(l, p);
             triangles += r.index_count / 3;
             vertices += r.vertex_count;
+            let (_, s) = m.culled_indices(l, p);
+            pieces += s.pieces;
+            open_pieces += s.open_pieces;
+            open += s.open_triangles;
+            doubled += if s.doubled { s.open_triangles } else { 0 };
         }
         let error = if l == 0 { 0.0 } else { m.lods[l - 1].error };
         println!(
-            "  level {l}: {triangles} triangles, {vertices} vertices, {:.3} vertices/triangle, error {error:.4}, error/F {:.4}",
+            "  level {l}: {triangles} triangles, {vertices} vertices, {:.3} vertices/triangle, error {error:.4}, error/F {:.4}; {open_pieces} of {pieces} pieces open ({open} triangles), {doubled} doubled for back-face culling",
             vertices as f32 / triangles.max(1) as f32,
             error / footprint
         );

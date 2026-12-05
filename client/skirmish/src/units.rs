@@ -327,27 +327,37 @@ impl Units {
                 spec: Vec::new(),
             })
         };
+        let pipeline =
+            |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8], cull: u32| {
+                g.pipeline(&Pipeline::Graphics {
+                    name,
+                    vertex,
+                    fragment,
+                    topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                    polygon: tvk::POLYGON_FILL,
+                    cull,
+                    depth: Some(DepthTarget {
+                        format: DEPTH_FORMAT,
+                        test: true,
+                        write: true,
+                        compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                    }),
+                    colors: vec![
+                        ColorTarget::new(SCENE_FORMAT, Blend::Off),
+                        ColorTarget::new(GLOW_FORMAT, Blend::Off),
+                    ],
+                    flags: 0,
+                    extra: Extra::default(),
+                })
+            };
+        // The darts draw both sides; the models cull back faces (their
+        // double-sided materials' open pieces come twice, reversed:
+        // `ae_model::Model::culled_indices`).
         let raster = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
-            g.pipeline(&Pipeline::Graphics {
-                name,
-                vertex,
-                fragment,
-                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
-                polygon: tvk::POLYGON_FILL,
-                cull: tvk::CULL_NONE,
-                depth: Some(DepthTarget {
-                    format: DEPTH_FORMAT,
-                    test: true,
-                    write: true,
-                    compare: tvk::COMPARE_GREATER_OR_EQUAL,
-                }),
-                colors: vec![
-                    ColorTarget::new(SCENE_FORMAT, Blend::Off),
-                    ColorTarget::new(GLOW_FORMAT, Blend::Off),
-                ],
-                flags: 0,
-                extra: Extra::default(),
-            })
+            pipeline(g, name, vertex, fragment, tvk::CULL_NONE)
+        };
+        let culled = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
+            pipeline(g, name, vertex, fragment, tvk::CULL_BACK)
         };
         let models = shape.models.map(|_| ModelInputs {
             vertices: g.engine_buffer("engine.models.vertices"),
@@ -387,13 +397,13 @@ impl Units {
             pose: compute(g, "units pose", spirv!("units_pose.comp")),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
             append: compute(g, "units lights", spirv!("units_lights.comp")),
-            opaque: raster(
+            opaque: culled(
                 g,
                 "units models",
                 spirv!("units_models.vert"),
                 spirv!("units_models_opaque.frag"),
             ),
-            masked: raster(
+            masked: culled(
                 g,
                 "units models masked",
                 spirv!("units_models.vert"),
@@ -414,13 +424,13 @@ impl Units {
         let riding = waves.map(|_| {
             [
                 raster(g, "units darts riding", spirv!("units_wave.vert"), spirv!("units.frag")),
-                raster(
+                culled(
                     g,
                     "units models riding",
                     spirv!("units_models_wave.vert"),
                     spirv!("units_models_opaque.frag"),
                 ),
-                raster(
+                culled(
                     g,
                     "units models masked riding",
                     spirv!("units_models_wave.vert"),
@@ -443,13 +453,13 @@ impl Units {
             darts: raster(g, "units darts sub", spirv!("units_sub.vert"), spirv!("units_sub.frag")),
             models: models.map(|_| {
                 [
-                    raster(
+                    culled(
                         g,
                         "units models sub",
                         spirv!("units_models_sub.vert"),
                         spirv!("units_models_opaque_sub.frag"),
                     ),
-                    raster(
+                    culled(
                         g,
                         "units models masked sub",
                         spirv!("units_models_sub.vert"),
@@ -466,13 +476,13 @@ impl Units {
                         spirv!("units_wave_sub.vert"),
                         spirv!("units_sub.frag"),
                     ),
-                    raster(
+                    culled(
                         g,
                         "units models riding sub",
                         spirv!("units_models_wave_sub.vert"),
                         spirv!("units_models_opaque_sub.frag"),
                     ),
-                    raster(
+                    culled(
                         g,
                         "units models masked riding sub",
                         spirv!("units_models_wave_sub.vert"),

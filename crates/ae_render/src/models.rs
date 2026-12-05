@@ -569,8 +569,10 @@ impl ModelSet {
                             words.extend_from_slice(&block.words);
                             let mut record = GpuDraw::default();
                             record.streams(&block.streams, base);
-                            let list = model.level_indices(level, p);
-                            indices.extend_from_slice(list);
+                            // Drawn with back faces culled: double-sided
+                            // materials keep their open pieces two-sided.
+                            let (list, _) = model.culled_indices(level, p);
+                            indices.extend_from_slice(&list);
                             Ok((record, first, list.len() as u32))
                         })
                         .collect::<Result<_>>()

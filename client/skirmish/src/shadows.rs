@@ -223,28 +223,35 @@ impl Shadows {
         let allocate = compute(g, "shadow allocate", spirv!("shadow_allocate.comp"));
         let clear = compute(g, "shadow clear", spirv!("shadow_clear.comp"));
         let cull = models.then(|| compute(g, "shadow cull", spirv!("shadow_cull.comp")));
-        let caster = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
-            g.pipeline(&Pipeline::Graphics {
-                name,
-                vertex,
-                fragment,
-                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
-                polygon: tvk::POLYGON_FILL,
-                cull: tvk::CULL_NONE,
-                depth: None,
-                colors: Vec::new(),
-                flags: 0,
-                extra: Extra::default(),
-            })
-        };
+        // The darts cast both sides; the models one (their double-sided
+        // materials' open pieces come twice, reversed, as in the camera's
+        // draw, units.rs). The light's view is mirrored (its up axis runs
+        // down the map), so the faces toward the sun wind clockwise there:
+        // culling the front ones drops the far sides, which never win the
+        // depth, and leaves the map as it was.
+        let caster =
+            |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8], cull: u32| {
+                g.pipeline(&Pipeline::Graphics {
+                    name,
+                    vertex,
+                    fragment,
+                    topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                    polygon: tvk::POLYGON_FILL,
+                    cull,
+                    depth: None,
+                    colors: Vec::new(),
+                    flags: 0,
+                    extra: Extra::default(),
+                })
+            };
         // Each set: [plain, SUB] (submerged rows cast from their depth while
         // the water refracts), and riding the waves when the hulls do.
         let set = |g: &mut Graph<M>, names: [&'static str; 3], code: [(&'static [u8], &'static [u8]); 3]| {
-            let dart = caster(g, names[0], code[0].0, code[0].1);
+            let dart = caster(g, names[0], code[0].0, code[0].1, tvk::CULL_NONE);
             let model = models.then(|| {
                 [
-                    caster(g, names[1], code[1].0, code[1].1),
-                    caster(g, names[2], code[2].0, code[2].1),
+                    caster(g, names[1], code[1].0, code[1].1, tvk::CULL_FRONT),
+                    caster(g, names[2], code[2].0, code[2].1, tvk::CULL_FRONT),
                 ]
             });
             Casters { dart, model }

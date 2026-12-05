@@ -413,3 +413,68 @@ fn merge_by_material_and_layout() {
     m.primitives[1].layout = Layout::Rigid;
     assert!(m.validate().is_err());
 }
+
+/// A primitive over `positions` (one vertex each, or split along a seam
+/// when listed twice) and `indices`, in a material double-sided or not.
+fn faces_model(positions: &[[f32; 3]], indices: &[u32], double_sided: bool) -> Model {
+    let mut m = sample_model();
+    m.vertices = positions
+        .iter()
+        .map(|&position| Vertex {
+            position,
+            ..m.vertices[0]
+        })
+        .collect();
+    m.indices = indices.to_vec();
+    m.primitives[0].vertex_count = positions.len() as u32;
+    m.primitives[0].index_count = indices.len() as u32;
+    m.lods.clear();
+    m.materials[0].double_sided = double_sided;
+    m
+}
+
+#[test]
+fn back_faces_double_only_open_pieces() {
+    let tet = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    // Outward-wound faces of the tetrahedron.
+    let faces = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3];
+    let (list, sides) = faces_model(&tet, &faces, true).culled_indices(0, 0);
+    assert_eq!(list, faces, "a closed surface draws one-sided");
+    assert_eq!((sides.pieces, sides.open_pieces, sides.open_triangles), (1, 0, 0));
+
+    // A seam (vertex 4 at vertex 0's position, -0.0 against 0.0) does not
+    // open it.
+    let mut seamed = tet.to_vec();
+    seamed.push([-0.0, 0.0, 0.0]);
+    let split = [0, 2, 1, 4, 1, 3, 0, 3, 2, 1, 2, 3];
+    let (list, sides) = faces_model(&seamed, &split, true).culled_indices(0, 0);
+    assert_eq!((list.len(), sides.open_pieces), (12, 0));
+
+    // A flipped face opens it: every triangle is doubled.
+    let flipped = [0, 1, 2, 0, 1, 3, 0, 3, 2, 1, 2, 3];
+    let (list, sides) = faces_model(&tet, &flipped, true).culled_indices(0, 0);
+    assert_eq!((list.len(), sides.open_pieces, sides.open_triangles), (24, 1, 4));
+
+    // The tetrahedron and a separate sheet of two triangles: the sheet
+    // alone is doubled, reversed, after the primitive's own triangles.
+    let mut both = tet.to_vec();
+    both.extend([[5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [5.0, 1.0, 0.0], [6.0, 1.0, 0.0]]);
+    let mut indices = faces.to_vec();
+    indices.extend([4, 5, 6, 5, 7, 6]);
+    let (list, sides) = faces_model(&both, &indices, true).culled_indices(0, 0);
+    assert_eq!(&list[..18], &indices[..]);
+    assert_eq!(&list[18..], &[4, 6, 5, 5, 6, 7]);
+    assert_eq!((sides.pieces, sides.open_pieces, sides.open_triangles), (2, 1, 2));
+    assert!(sides.doubled);
+
+    // One-sided material: glTF culls its back faces, nothing is doubled.
+    let (list, sides) = faces_model(&both, &indices, false).culled_indices(0, 0);
+    assert_eq!(list, indices);
+    assert_eq!((sides.open_triangles, sides.doubled), (2, false));
+
+    // A degenerate triangle neither opens a piece nor is doubled.
+    let mut degenerate = faces.to_vec();
+    degenerate.extend([0, 0, 1]);
+    let (list, sides) = faces_model(&tet, &degenerate, true).culled_indices(0, 0);
+    assert_eq!((list.len(), sides.open_pieces), (15, 0));
+}

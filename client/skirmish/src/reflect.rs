@@ -149,26 +149,32 @@ impl Reflection {
         };
         let prepare = compute(g, "cbt prepare mirror", spirv!("cbt_prepare_mirror.comp"));
         let cull = compute(g, "cbt update mirror", spirv!("cbt_update_mirror.comp"));
-        let mirrored =
-            |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8], extra: Extra| {
-                g.pipeline(&Pipeline::Graphics {
-                    name,
-                    vertex,
-                    fragment,
-                    topology: tvk::TOPOLOGY_TRIANGLE_LIST,
-                    polygon: tvk::POLYGON_FILL,
-                    cull: tvk::CULL_NONE,
-                    depth: Some(DepthTarget {
-                        format: DEPTH_FORMAT,
-                        test: true,
-                        write: true,
-                        compare: tvk::COMPARE_GREATER_OR_EQUAL,
-                    }),
-                    colors: vec![ColorTarget::new(SCENE_FORMAT, Blend::Off)],
-                    flags: PIPELINE_DYNAMIC_FRONT_FACE,
-                    extra,
-                })
-            };
+        // Drawn with the winding flipped (`front_face(true)`): the unit
+        // models cull back faces as the camera's draw does (units.rs).
+        let mirrored = |g: &mut Graph<M>,
+                        name: &'static str,
+                        vertex: &'static [u8],
+                        fragment: &'static [u8],
+                        extra: Extra,
+                        cull: u32| {
+            g.pipeline(&Pipeline::Graphics {
+                name,
+                vertex,
+                fragment,
+                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                polygon: tvk::POLYGON_FILL,
+                cull,
+                depth: Some(DepthTarget {
+                    format: DEPTH_FORMAT,
+                    test: true,
+                    write: true,
+                    compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                }),
+                colors: vec![ColorTarget::new(SCENE_FORMAT, Blend::Off)],
+                flags: PIPELINE_DYNAMIC_FRONT_FACE,
+                extra,
+            })
+        };
         let draw = mirrored(
             g,
             "terrain mirror",
@@ -188,6 +194,7 @@ impl Reflection {
                     offset: 0,
                 }],
             },
+            tvk::CULL_NONE,
         );
         let unit_pipelines = units
             .and_then(|u| u.mirror.map(|mirror| (u, mirror)))
@@ -198,6 +205,7 @@ impl Reflection {
                     spirv!("units_mirror.vert"),
                     spirv!("units_mirror.frag"),
                     Extra::default(),
+                    tvk::CULL_NONE,
                 );
                 let models = u.shape.models.map(|_| {
                     [
@@ -207,6 +215,7 @@ impl Reflection {
                             spirv!("units_models_mirror.vert"),
                             spirv!("units_models_opaque_mirror.frag"),
                             Extra::default(),
+                            tvk::CULL_BACK,
                         ),
                         mirrored(
                             g,
@@ -214,6 +223,7 @@ impl Reflection {
                             spirv!("units_models_mirror.vert"),
                             spirv!("units_models_masked_mirror.frag"),
                             Extra::default(),
+                            tvk::CULL_BACK,
                         ),
                     ]
                 });
