@@ -12,9 +12,9 @@ converted. The pack's License.txt:
 [SPDX license identifier: "CC0-1.0"]
 
 Each was exported from the pack's `.blend` with its `Idle`, `Run`, `Shoot` and `Death` actions
-(`tools/blender/export_glb.py`), then converted standing in `Idle`:
+(`tools/blender/export_glb.py`) to `assets/models/quaternius/`, then converted standing in `Idle`:
 
 ```sh
 blender -b Stan.blend --python tools/blender/export_glb.py -- stan.glb Idle Run Shoot Death
-ae-tool model convert --stance Idle stan.glb games/skirmish/content/models/stan.aemodel
+ae-tool model convert --stance Idle assets/models/quaternius/stan.glb games/skirmish/content/models/stan.aemodel
 ```
