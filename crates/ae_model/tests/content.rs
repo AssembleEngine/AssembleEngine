@@ -1,6 +1,7 @@
 //! The GPU packing (`ae_model::gpu`) on the game's models: how far each
 //! attribute strays from the f32 vertices, at every level of detail.
 
+use ae_model::pose::{Pose, globals, key_times, palette, skin};
 use ae_model::{Model, ktx};
 use glam::Vec3;
 use std::path::Path;
@@ -16,6 +17,24 @@ struct Worst {
     uv_texels: f32,
     color: f32,
     weight: f32,
+    /// Position error over the footprint in the frames of every clip
+    /// (the weights' rounding shows once the bones move apart).
+    posed: f32,
+}
+
+/// Palettes of every clip at up to 8 of its key times.
+fn clip_palettes(m: &Model) -> Vec<Vec<glam::Mat4>> {
+    let mut out = Vec::new();
+    for clip in 0..m.clips.len() {
+        let times = key_times(m, clip);
+        let step = times.len().div_ceil(8).max(1);
+        for &t in times.iter().step_by(step) {
+            let mut pose = Pose::rest(m);
+            pose.sample(m, clip, t);
+            out.push(palette(m, &globals(m, &pose.locals(m))));
+        }
+    }
+    out
 }
 
 fn measure(m: &Model) -> Worst {
@@ -34,7 +53,9 @@ fn measure(m: &Model) -> Worst {
         uv_texels: 0.0,
         color: 0.0,
         weight: 0.0,
+        posed: 0.0,
     };
+    let palettes = clip_palettes(m);
     let mut abs = 0.0f32;
     for level in 0..m.levels() {
         for p in 0..m.primitives.len() {
@@ -44,6 +65,9 @@ fn measure(m: &Model) -> Worst {
                 let want = &m.vertices[(prim.first_vertex + i) as usize];
                 let got = block.streams.vertex(&block.words, i);
                 abs = abs.max(Vec3::from(got.position).distance(Vec3::from(want.position)));
+                for pal in &palettes {
+                    w.posed = w.posed.max(skin(&got, pal).distance(skin(want, pal)) / footprint);
+                }
                 let angle = |a: [f32; 3], b: [f32; 3]| {
                     let (a, b) = (Vec3::from(a), Vec3::from(b));
                     if b.length() < 1e-6 {
@@ -109,14 +133,16 @@ fn the_games_models_pack_within_their_bounds() {
         let w = measure(&m);
         let name = path.file_stem().unwrap().to_string_lossy();
         println!(
-            "{name}: position {:.2e} of the footprint ({:.3} of level 1's error), normal {:.3}°, tangent {:.3}°, uv {:.3} texels, colour {:.4}, weight {:.4}",
-            w.position, w.position_lod, w.normal_deg, w.tangent_deg, w.uv_texels, w.color, w.weight
+            "{name}: position {:.2e} of the footprint ({:.2e} in the clips' frames) ({:.3} of level 1's error), normal {:.3}°, tangent {:.3}°, uv {:.3} texels, colour {:.4}, weight {:.4}",
+            w.position, w.posed, w.position_lod, w.normal_deg, w.tangent_deg, w.uv_texels, w.color, w.weight
         );
         // f16 keeps 11 bits: half an ulp is 2^-12 to 2^-11 of a coordinate,
         // and a mech's mesh reaches about 2.5 times its footprint (the arms
         // of its T-pose): about 1e-3 of the footprint, 3 to 8% of level 1's
         // error (2026-12-05).
         assert!(w.position < 1.5e-3, "{name}");
+        // In the clips' frames too (8-bit weights; up to 1.17e-3, 2026-12-05).
+        assert!(w.posed < 1.5e-3, "{name}");
         assert!(
             w.position_lod < 0.1,
             "{name}: the packing within a tenth of level 1's error"

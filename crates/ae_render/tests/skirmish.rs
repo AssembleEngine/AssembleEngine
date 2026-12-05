@@ -4348,6 +4348,14 @@ fn units_draw_models() {
     model_box(&mut blocks, [0.55, 0.0, -0.3], [1.0, 0.6, 0.3], 0);
     model_box(&mut blocks, [-0.3, 0.0, 0.55], [0.3, 0.6, 1.0], 1);
     model_box(&mut blocks, [-0.4, 0.0, -0.4], [0.4, 1.2, 0.4], 2);
+    // The red and blue blocks' vertices vary in colour alpha and uv1, so
+    // their colour and uv1 streams are not left out (ae_model::gpu) and the
+    // shaders decode them: an opaque block ignores alpha, and 0.9 stays
+    // over the blue block's cutoff (its camera and shadow alpha tests).
+    for (i, v) in blocks.vertices[..48].iter_mut().enumerate() {
+        v.color[3] = if i % 2 == 0 { 65535 } else { 59000 };
+        v.uv1 = [i as f32 * 0.25, 1.0];
+    }
     blocks.bounds = ae_model::Bounds {
         min: [-0.4, 0.0, -0.4],
         max: [1.0, 1.2, 1.0],
