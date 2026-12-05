@@ -191,13 +191,14 @@ pub struct Factory {
     pub builds: u64,
     pub builds_2: u64,
     pub builds_3: u64,
+    pub builds_4: u64,
     pub metal: u32,
     pub income: u32,
     pub cost: u32,
     pub build_ticks: u32,
     /// Ticks into the unit being built (0: idle).
     pub progress: u32,
-    /// Which of its defs it builds next (0, 1, 2).
+    /// Which of its defs it builds next (0 to 3).
     pub next: u32,
     /// The tick it starts earning metal (the match opens with its
     /// starting units alone).

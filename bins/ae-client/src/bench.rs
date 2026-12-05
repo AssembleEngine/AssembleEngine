@@ -52,8 +52,9 @@
 //! around the camera target; time advances 1/60 s a frame.
 //!
 //! The units are darts but in the `-fox` scenes, which draw the content's
-//! Fox (`content/models/fox.aemodel`), animated by the sim (the clips the
-//! foxes' scripts and `face` play, their aim turns): the module uploads
+//! Fox (`content/models/fox.aemodel`) for every unit look, under each
+//! look's model name (the game's units wear mechs), animated by the sim
+//! (the clips the scripts and `face` play, their aim turns): the module uploads
 //! what changed of the units' layers and custom bones from the render
 //! world each new tick (inside `cpu_frame`), and the `units pose` pass
 //! poses the rows a view draws (docs/animation.md). They also report
@@ -97,6 +98,10 @@ pub struct BenchOptions {
     pub particles_full: bool,
     /// `--particle-blend`.
     pub particle_blend: &'static str,
+    /// `--unit-lod-pixels` (0: every unit model at its full level).
+    pub unit_lod_pixels: f32,
+    /// `--unit-min-pixels`.
+    pub unit_min_pixels: f32,
     pub decal_relief: ae_render::decals::DecalReliefSettings,
     pub scar_count: Option<u32>,
     pub scar_spread: Option<f32>,
@@ -124,6 +129,8 @@ impl Default for BenchOptions {
             record_threads: 1,
             particles_full: false,
             particle_blend: "sorted",
+            unit_lod_pixels: 2.0,
+            unit_min_pixels: super::UNIT_MIN_PIXELS,
             decal_relief: Default::default(),
             scar_count: None,
             scar_spread: None,
@@ -599,6 +606,8 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     }
     o.particles_full = b.particles_full;
     o.particle_blend = b.particle_blend;
+    o.unit_lod_pixels = b.unit_lod_pixels;
+    o.unit_min_pixels = b.unit_min_pixels;
     o.decal_relief = b.decal_relief;
     if scene.name.starts_with("scar-") || b.scar_count.is_some() {
         o.particles = false;
@@ -738,7 +747,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
             env!("CARGO_MANIFEST_DIR"),
             "/../../games/skirmish/content"
         ))];
-        cache.fox = Some(models::from_content(&content, "fox", &super::FOX_LOOKS)?);
+        cache.fox = Some(super::fox_looks(&content)?);
     }
     if scene.model_lights && cache.fox_light.is_none() {
         // One lit model, shared by the looks.
@@ -787,7 +796,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     if let Some(mut s) = sim_options(&o) {
         s.channels = channels.clone();
         let l = s.render_link()?;
-        inputs = inputs.with_units(units_setup(&s, l.clone())?);
+        inputs = inputs.with_units(units_setup(&s, l.clone(), o.unit_min_pixels)?);
         if scene.live {
             let mut sim = super::sim::Sim::new(&s, None)?;
             for _ in 0..o.ticks {

@@ -128,7 +128,7 @@ effects at a bone go to the client's particles on a channel (`ae_sdk::channel`, 
 killed unit (`Dying`, excluded by `without(Dying)` from spatial queries and nav) runs its death
 script under a time cap. `games/duel` was the test game (walk, stop, run, a two-step aim while
 running, three shots that hit and kill the target, its death); it is in `archive/` now, and
-Skirmish's foxes carry the aim, fire and death. Details: [docs/PLAN.md](docs/PLAN.md) "M14" and "M14 step 6".
+Skirmish's units (Quaternius' CC0 mechs since 2026-12-05, the Fox before) carry the aim, fire and death. Details: [docs/PLAN.md](docs/PLAN.md) "M14" and "M14 step 6".
 
 M15 (bindless resources) is done. Every pass reads its images,
 samplers, buffers and storage images from one global descriptor set per frame slot
@@ -180,7 +180,7 @@ captures and measurements: [docs/water.md](docs/water.md).
 | `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
-| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are three scripted Foxes (sizes and movement classes) that aim before they fire and die by script; a match can start with 10,000 of them a side (the client's default) | new |
+| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `games/alloc` | Guest heap allocation probe for `tests/guest_alloc.rs` | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |
@@ -335,6 +335,9 @@ cargo run --release -p ae-client -- --tileset desert                     # anoth
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
+cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
+cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units at their own size at any distance (default 7: a unit smaller on screen is drawn 7 px across)
+cargo run --release -p ae-client -- --map land --map-cells 256 --units 500 --camera 505,615,45,0.6,0.35 --capture-seconds 80 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in

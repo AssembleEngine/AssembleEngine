@@ -93,7 +93,7 @@ fn effects_at_joints_follow_the_pose_the_same_at_any_worker_count() -> Result<()
     let model = fox();
     let bone = |name: &str| model.bone(name).unwrap() as u16;
     let (head, spine) = (bone(HEAD), bone(SPINE));
-    let footprint = ae_model::footprint(&model.bounds);
+    let footprint = model.footprint();
     let models = ModelPlugin::new([("fox".to_string(), model.clone())]);
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let max = cores.clamp(1, 8);

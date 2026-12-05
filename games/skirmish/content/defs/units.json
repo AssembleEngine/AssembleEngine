@@ -14,6 +14,9 @@
           "hp": 520,
           "max": 520
         },
+        "Layers": {
+          "model": "mike"
+        },
         "Look": {
           "class": 2
         },
@@ -40,6 +43,7 @@
           "builds": "fox",
           "builds_2": "big_fox",
           "builds_3": "marsh_fox",
+          "builds_4": "gunner",
           "cost": 600,
           "income": 10,
           "metal": 0,
@@ -71,6 +75,9 @@
           "hp": 160,
           "max": 160
         },
+        "Layers": {
+          "model": "leela"
+        },
         "Look": {
           "class": 1
         },
@@ -80,6 +87,34 @@
         },
         "Weapon": {
           "weapon": "fox_gun"
+        }
+      }
+    },
+    "gunner": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 3
+        },
+        "Body": {
+          "radius": 3.0
+        },
+        "Health": {
+          "hp": 220,
+          "max": 220
+        },
+        "Layers": {
+          "model": "stan"
+        },
+        "Look": {
+          "class": 4
+        },
+        "NavAgent": {
+          "max_speed": 20.0,
+          "profile": 0
+        },
+        "Weapon": {
+          "weapon": "gunner_gun"
         }
       }
     },
@@ -95,6 +130,9 @@
         "Health": {
           "hp": 260,
           "max": 260
+        },
+        "Layers": {
+          "model": "george"
         },
         "Look": {
           "class": 3
@@ -134,9 +172,6 @@
         "Callins": {},
         "Death": {
           "weapon": "unit_death"
-        },
-        "Layers": {
-          "model": "fox"
         },
         "NavAgent": {},
         "Orientation": {},

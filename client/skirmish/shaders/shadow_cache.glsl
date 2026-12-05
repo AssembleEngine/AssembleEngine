@@ -2,7 +2,7 @@ struct ShadowCaster {
     vec4 positionSize;
     vec4 rotation;
     vec4 bounds;
-    uvec4 state; // class + 1 when eligible, and whether it can change without moving
+    uvec4 state; // class + 1 when eligible, whether it can change without moving, its level of detail
 };
 
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ShadowCache {

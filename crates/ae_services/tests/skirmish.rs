@@ -2,9 +2,10 @@
 //! (`games/skirmish/content/defs/`) is loaded through the VFS, checked
 //! against the game's schema, and the catalogue service spawns the
 //! `SpawnRequest`s of the game's `start` system; the model service has
-//! the content's fox (`content/models/fox.aemodel`).
+//! the content's models (the four mechs the defs name, and the Fox).
 //! * Each allyteam gets one factory at its base and its starting foxes
-//!   around it (the roster: three `fox`, two `big_fox`, one `marsh_fox`),
+//!   around it (the roster: two `fox`, two `gunner`, one `big_fox`, one
+//!   `marsh_fox`),
 //!   with the def's values (health, radius, sensors, nav agent and its
 //!   movement class) and its `Team`.
 //! * Each allyteam's render world (`Runtime::stream`, Skirmish's stream
@@ -52,6 +53,16 @@ use std::sync::Arc;
 const UNITS: u64 = 6;
 const EXTENT: u64 = 2048;
 const TICK_SECONDS: f32 = 1.0 / 30.0;
+
+/// A unit model's clips (as `Layers` numbers them, from 1) and the bone
+/// that points along its aim, with where it points at rest.
+struct Rig {
+    model: Arc<Model>,
+    idle: u16,
+    run: u16,
+    muzzle: usize,
+    pointing: [f32; 3],
+}
 
 /// Rows of a component: `(entity, bytes)`.
 type Rows = Vec<(u64, Vec<u8>)>;
@@ -162,9 +173,27 @@ impl Game {
         })
     }
 
-    /// The content's fox.
-    fn fox(&self) -> Arc<Model> {
-        self.models.model(name_id("fox")).expect("the content's fox").clone()
+    /// The content's model `id` (a `Layers.model`) and what the game's
+    /// script uses of it.
+    fn rig(&self, id: u64) -> Rig {
+        let model = self.models.model(id).expect("a content model").clone();
+        let clip = |name: &str| model.clip(name).map(|c| c as u16 + 1);
+        let bone = |name: &str| model.bone(name);
+        // Skirmish's `names`: the Fox's head, or a mech's gun arm (out to
+        // the right at rest) or head.
+        let (muzzle, pointing) = match (bone("b_Head_05"), bone("UpperArm.R"), bone("Head")) {
+            (Some(head), ..) => (head, [1.0, 0.0, 0.0]),
+            (None, Some(arm), _) => (arm, [0.0, 0.0, 1.0]),
+            (None, None, Some(head)) => (head, [1.0, 0.0, 0.0]),
+            _ => panic!("model {id:#x} has no head or gun arm"),
+        };
+        Rig {
+            idle: clip("Survey").or_else(|| clip("Idle")).expect("an idle clip"),
+            run: clip("Run").expect("a Run clip"),
+            muzzle,
+            pointing,
+            model,
+        }
     }
 
     fn runtime(&self, cfg: RuntimeConfig, fx: Option<&FxTap>) -> Result<Runtime> {
@@ -235,17 +264,22 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         factory_def.bytes[..8] == def_id("fox").to_le_bytes(),
         "`\"builds\": \"fox\"` is the fox def's id"
     );
-    let kinds = ["fox", "big_fox", "marsh_fox"];
+    let kinds = ["fox", "big_fox", "marsh_fox", "gunner"];
     ensure!(
         game.catalog.defs.len() == 1 + kinds.len(),
-        "the factory and the foxes (the rest are abstract): {:?}",
+        "the factory and the unit kinds (the rest are abstract): {:?}",
         game.catalog.defs.values().map(|d| &d.name).collect::<Vec<_>>()
     );
-    // Each fox's size and movement class (Scout, Heavy, Amphibious).
-    let shape: BTreeMap<u64, (f32, u32)> = [("fox", (2.5, 0)), ("big_fox", (5.0, 1)), ("marsh_fox", (3.5, 4))]
-        .into_iter()
-        .map(|(n, s)| (def_id(n), s))
-        .collect();
+    // Each kind's size and movement class (Scout, Heavy, Amphibious, Scout).
+    let shape: BTreeMap<u64, (f32, u32)> = [
+        ("fox", (2.5, 0)),
+        ("big_fox", (5.0, 1)),
+        ("marsh_fox", (3.5, 4)),
+        ("gunner", (3.0, 0)),
+    ]
+    .into_iter()
+    .map(|(n, s)| (def_id(n), s))
+    .collect();
     let param = EXTENT << 24 | UNITS << 40;
     let run = |workers: usize| -> Result<Outcome> {
         let cfg = RuntimeConfig {
@@ -312,7 +346,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     for ally in 0..2 {
         let n = |def: &str| count.get(&(def_id(def), ally)).copied().unwrap_or(0);
         ensure!(
-            (n("factory"), n("fox"), n("big_fox"), n("marsh_fox")) == (1, 3, 2, 1),
+            (n("factory"), n("fox"), n("big_fox"), n("marsh_fox"), n("gunner")) == (1, 2, 1, 1, 2),
             "allyteam {ally}: {count:?}"
         );
     }
@@ -332,10 +366,14 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     // tick, digest and effects at 4, 1 and 2 workers, and the pinned golden
     // (debug and release builds agree). A gameplay change moves it: re-pin
     // it on purpose and say so in the commit.
-    let fox = game.fox();
-    // `Layers` number clips from 1.
-    let clip = |name: &str| fox.clip(name).unwrap() as u16 + 1;
-    let (survey, run_clip) = (clip("Survey"), clip("Run"));
+    // Each unit model's idle and run clips.
+    let gaits: BTreeMap<u64, (u16, u16)> = ["leela", "mike", "george", "stan"]
+        .into_iter()
+        .map(|name| {
+            let r = game.rig(name_id(name));
+            (name_id(name), (r.idle, r.run))
+        })
+        .collect();
     // Small row ranges, so the parallel systems (`face`, `scripts`) and
     // every serial one run over many ranges, and up to 4 workers share them.
     let decisive = |workers: usize| -> Result<(u32, u64, u128, Watched)> {
@@ -408,9 +446,11 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                     }
                 }
                 for (_, l) in rt.rows(&world, "Layers")? {
-                    match gait(&decode(&l)) {
-                        c if c == survey => seen.idle += 1,
-                        c if c == run_clip => seen.running += 1,
+                    let l: Layers = decode(&l);
+                    let (idle, run) = gaits[&l.model];
+                    match gait(&l) {
+                        c if c == idle => seen.idle += 1,
+                        c if c == run => seen.running += 1,
                         _ => {}
                     }
                 }
@@ -462,7 +502,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (1, 21000, 0xbcfe_5748_f14c_f338_772f_cccb_c0e1_b3f2),
+        (winner, at, d) == (0, 10981, 0x86dd_ff11_b60b_c73a_d5c3_fcd2_6333_70e4),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -617,20 +657,21 @@ fn custom_bones(rt: &Runtime, world: &World) -> Result<BTreeMap<u64, BTreeMap<u1
     Ok(out)
 }
 
-/// How far the head points from `dir`, degrees, as the sim sees it at
-/// frame `now`: each bone up the chain its custom local if it has one (not
-/// released), else its rest local, composed as 3x4 matrices
-/// (`ae_sdk::anim::synced`), then turned by the unit's orientation
-/// (`ae_sdk::aim::bone_world`), computed here with `ae_sdk::anim`'s maths.
-fn head_off(
-    fox: &Model,
-    head: usize,
+/// How far the rig's muzzle bone (the head, or a gun arm) points from
+/// `dir`, degrees, as the sim sees it at frame `now`: each bone up the
+/// chain its custom local if it has one (not released), else its rest
+/// local, composed as 3x4 matrices (`ae_sdk::anim::synced`), then turned
+/// by the unit's orientation (`ae_sdk::aim::bone_world`), computed here
+/// with `ae_sdk::anim`'s maths.
+fn muzzle_off(
+    rig: &Rig,
     bones: Option<&BTreeMap<u16, BoneAnim>>,
     now: u64,
     o: &ae_sdk::aim::Orientation,
     dir: [f32; 3],
 ) -> f32 {
-    let mut chain = vec![head];
+    let fox = &*rig.model;
+    let mut chain = vec![rig.muzzle];
     while let Some(p) = fox.bones[*chain.last().unwrap()].parent {
         chain.push(p as usize);
     }
@@ -657,7 +698,7 @@ fn head_off(
     }
     let carried = math::mat3_mul(&math::mat3(&g), &math::mat3_inverse(&math::mat3(&r)));
     let basis = math::mat3_mul(&math::quat_mat3(o.rot), &carried);
-    let f = math::mat3_apply(&basis, [1.0, 0.0, 0.0]);
+    let f = math::mat3_apply(&basis, rig.pointing);
     let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
     ((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / (n * fl))
@@ -681,10 +722,9 @@ fn head_off(
 fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
     let game = Game::new()?;
-    let fox = game.fox();
-    let head = fox.bone("b_Head_05").unwrap();
+    let mut rigs: BTreeMap<u64, Rig> = BTreeMap::new();
     let param = MANY_SIDE << 24 | MANY << 40 | CIRCLING << 56;
-    let run = |workers: usize| -> Result<Many> {
+    let mut run = |workers: usize| -> Result<Many> {
         let cfg = RuntimeConfig {
             max_workers: 4,
             ..RuntimeConfig::default()
@@ -748,6 +788,14 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
                 .into_iter()
                 .map(|(e, b)| (e, decode(&b)))
                 .collect();
+            // A withdrawn answer (a gun arm's chain released on a lost
+            // target zeroes `asked` and `aimed`): its request ids start
+            // again, so the next answers count as new.
+            for (e, w) in &weapons {
+                if w.aimed[0] == 0 {
+                    aimed.remove(e);
+                }
+            }
             let answered: Vec<(u64, ae_sdk::aim::Weapons)> = weapons
                 .into_iter()
                 .filter(|(e, w)| w.is_aimed(0) && aimed.insert(*e, w.aimed[0]) != Some(w.aimed[0]))
@@ -756,11 +804,14 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
                 let of =
                     |name: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(&world, name)?.into_iter().collect()) };
                 let orientations = of("Orientation")?;
+                let layers = of("Layers")?;
                 let custom = custom_bones(&rt, &world)?;
                 for (e, w) in &answered {
+                    let model = decode::<Layers>(&layers[e]).model;
+                    let rig = rigs.entry(model).or_insert_with(|| game.rig(model));
                     // Answered in the tick just run (`run.tick()`, one
                     // before the world's).
-                    let err = head_off(&fox, head, custom.get(e), tick - 1, &decode(&orientations[e]), w.dir(0));
+                    let err = muzzle_off(rig, custom.get(e), tick - 1, &decode(&orientations[e]), w.dir(0));
                     out.answered += 1;
                     out.worst = out.worst.max(err);
                     errors += err as f64;

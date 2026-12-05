@@ -1,14 +1,18 @@
 #version 460
 // units_cull.comp for a renderer with models: a unit of a class with a
-// model is tested with its model's bounding sphere and appended to its
-// class's region of the visible list, counted in each of the class's
+// model is tested with its model's bounding sphere and appended to the
+// region of the visible list of its class at the level of detail the
+// camera picks (pickLevel: by its error's size on the screen; the coarsest
+// when the camera does not see it), counted in each of that level's
 // commands (one per primitive, classCommands), and queued for the pose
 // (queuePose, then flushPose once per invocation after the cull; a row with
 // POSE_ALWAYS is queued whatever draws it); the others as darts.
 // With SUB (refraction frames), blips and ghosts go to the water
 // overlay's commands instead of the camera's (appendOverlay).
 // Every row's placement goes to the end of the visible list (placeUnit,
-// units_common.glsl) for the draws.
+// units_common.glsl) for the draws, and its level after the placements
+// (levelAt) for the shadows; the reflection and the water overlay draw it
+// at that level too.
 // With the reflection's lists bound (mirrorListsBound), the same dispatch
 // also fills them, each eligible unit placed as the reflection draws it and
 // kept by the units_mirror_cull.glsl test: what the MIRROR variant
@@ -43,14 +47,15 @@ bool inView(vec3 centre, float r) {
 
 #if defined(SUB) && !defined(MIRROR)
 // Unit i (a blip or ghost, in a refraction frame) into the back of its
-// class's camera region, counted in the water overlay's copy of the
-// class's commands (overlayWord).
-void appendOverlay(uint i, ModelClass mc) {
+// class's camera region at `level`, counted in the water overlay's copy of
+// that level's commands (overlayWord).
+void appendOverlay(uint i, ModelClass mc, uint level) {
     uint at = overlayWord();
-    uint first = classCommands[mc.cmd.x];
+    uint c = levelCommands(mc, level);
+    uint first = classCommands[c];
     uint slot = atomicAdd(cmdWords[at + countWord(first)], 1u);
     for (uint k = 1u; k < mc.cmd.y; k++) {
-        atomicAdd(cmdWords[at + countWord(classCommands[mc.cmd.x + k])], 1u);
+        atomicAdd(cmdWords[at + countWord(classCommands[c + k])], 1u);
     }
     visible[draws[first].visibleBase + u.counts.y - 1u - slot] = i;
     queuePose(i);
@@ -58,13 +63,15 @@ void appendOverlay(uint i, ModelClass mc) {
 #endif
 
 #ifndef MIRROR
-// Unit i into its class's region of the reflection's list (list 0's
-// layout), counted in the reflection's copy of the class's commands.
-void appendMirror(uint i, ModelClass mc) {
-    uint first = classCommands[mc.cmd.x];
+// Unit i into its class's region of the reflection's list at `level`
+// (list 0's layout), counted in the reflection's copy of that level's
+// commands.
+void appendMirror(uint i, ModelClass mc, uint level) {
+    uint c = levelCommands(mc, level);
+    uint first = classCommands[c];
     uint slot = atomicAdd(mirrorWords[countWord(first)], 1u);
     for (uint k = 1u; k < mc.cmd.y; k++) {
-        atomicAdd(mirrorWords[countWord(classCommands[mc.cmd.x + k])], 1u);
+        atomicAdd(mirrorWords[countWord(classCommands[c + k])], 1u);
     }
     mirrorVisible[draws[first].visibleBase + slot] = i;
     queuePose(i);
@@ -85,6 +92,27 @@ void cull(uint i) {
     if (pose != NO_POSE && (pose & POSE_ALWAYS) != 0u) {
         queuePose(i);
     }
+    // The camera's level of detail for the row, which every view draws.
+    uint level = 0u;
+#ifdef MIRROR
+    // The camera's cull picked it (when it ran before this pass).
+    if (mc.cmd.y != 0u) {
+        level = min(ae_Levels[AE_BUF(2)].levelWords[levelAt(i)], mc.levels.x - 1u);
+    }
+#else
+    if (mc.cmd.y != 0u) {
+        vec3 c = place(unit, mc.sphere.xyz);
+        float cr = mc.sphere.w * unit.size;
+        if (inView(c, cr + rideMargin(unit))) {
+            // Pixels a fitted unit covers at the sphere's nearest point.
+            float near = max(distance(c, UNIT_VIEW_POS) - cr, 1e-3);
+            level = pickLevel(mc, unit.size * u.camPos.w / near);
+        } else {
+            level = unseenLevel(mc);
+        }
+    }
+    ae_Levels[UNIT_VISIBLE_INDEX].levelWords[levelAt(i)] = level;
+#endif
 #ifndef MIRROR
     if (mirrorListsBound() && eligible(i)) {
         Unit m = mirrorUnit(unit, i);
@@ -100,7 +128,7 @@ void cull(uint i) {
             vec3 c = place(m, s.xyz);
             float mr = s.w * m.size + rideMargin(m);
             if (mirrorReachesWater(c, mr) && inMirrorView(c, mr)) {
-                appendMirror(i, mc);
+                appendMirror(i, mc, level);
             }
         }
     }
@@ -131,10 +159,10 @@ void cull(uint i) {
     if (inView(centre, r)) {
 #if defined(SUB) && !defined(MIRROR)
         if (!eligible(i)) {
-            appendOverlay(i, mc);
+            appendOverlay(i, mc, level);
         } else
 #endif
-        append(i, mc, 0u);
+        append(i, mc, level, 0u);
     }
 }
 

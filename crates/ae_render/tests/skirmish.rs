@@ -5050,6 +5050,180 @@ fn units_model_shadows_culled() {
     assert_clean(&gpu);
 }
 
+/// Levels of detail: the camera's cull gives each model unit a level, the
+/// coarsest whose error (the converted Fox's, `ae_gltf::lod`) covers at most
+/// `units.lod_pixels` on the screen, and the coarsest to a unit it does not
+/// see; the camera's commands of each level count its units at that level.
+/// A big Fox at the camera's target draws at a finer level than a small
+/// one beside it, and a big one off screen at the coarsest. With `units.lod_pixels=0` every unit
+/// draws at the full level. Read back: each row's level after the
+/// placement records (the last `capacity` words of `units.visible`) and
+/// the indirect commands' instance counts.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn units_pick_levels_by_screen_error() {
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use glam::{Vec2, Vec3};
+
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
+    }
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let fox = Arc::new(
+        ae_gltf::convert_file(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb"),
+        )
+        .unwrap()
+        .model,
+    );
+    let levels = fox.levels();
+    assert!(levels >= 3, "the Fox has levels to pick from: {levels}");
+
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let (target, pitch, distance) = (Vec2::new(512.0, 512.0), 1.4f32, 700.0f32);
+    let camera = {
+        let app = App::new(source.clone());
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = target;
+        view.camera.pitch = pitch;
+        view.camera.distance = distance;
+        view.camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let rows = view_proj.transpose();
+    let sides = [
+        rows.w_axis + rows.x_axis,
+        rows.w_axis - rows.x_axis,
+        rows.w_axis + rows.y_axis,
+        rows.w_axis - rows.y_axis,
+    ];
+    let touches = |c: Vec3, r: f32| {
+        sides
+            .iter()
+            .all(|p| p.truncate().dot(c) + p.w >= -r * p.truncate().length())
+    };
+    // A big Fox's whole sphere (a generous one) off screen, the nearest
+    // such along +x.
+    let big = 150.0f32;
+    let off = (1..400)
+        .map(|k| target + Vec2::new(10.0 * k as f32, 0.0))
+        .find(|f| !touches(Vec3::new(f.x, 50.0 + big, f.y), 2.0 * big))
+        .expect("a spot off screen");
+    // Rows: a big Fox at the target, a small one beside it, the big one
+    // off screen.
+    let units = [(target, big), (target + Vec2::new(40.0, 40.0), 4.0), (off, big)];
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for &(p, radius) in &units {
+        let words = [
+            p.x.to_bits(),
+            p.y.to_bits(),
+            p.x.to_bits(),
+            p.y.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            radius.to_bits(),
+            0,
+        ];
+        for (a, word) in words.into_iter().enumerate() {
+            columns[a].push(word);
+        }
+    }
+    let capacity = 16usize;
+    // Each row's level and each level's camera count.
+    let render = |settings: &str| -> (Vec<u32>, Vec<u32>) {
+        let mut app = App::new(source.clone())
+            .with_units(UnitsSetup {
+                world: unit_world(1, at_rest(columns.clone()), 0),
+                looks: 0,
+                posed: Vec::new(),
+                capacity: capacity as u32,
+                tick_hz: 30,
+                classes: vec![UnitClass {
+                    color: [0.5; 3],
+                    gamut: ae_render::colorspace::Gamut::Bt709,
+                    floats: false,
+                }],
+                min_pixels: 1.0,
+                models: vec![Some(fox.clone())],
+            })
+            .with_probe("units.visible")
+            .with_probe("units.indirect");
+        app.settings = settings.into();
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let info = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        run_headless(&gpu, &mut app, info, 4, config()).unwrap();
+        let visible = words(&app.probed_named("units.visible").unwrap());
+        let indirect = words(&app.probed_named("units.indirect").unwrap());
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        // The levels follow the placement records, the list's last words.
+        let row_levels = visible[visible.len() - capacity..][..units.len()].to_vec();
+        // One primitive: the camera's command k (after the darts' 4 words)
+        // is level k; its instance count is its second word.
+        let counts = (0..levels).map(|k| indirect[4 + 5 * k + 1]).collect();
+        (row_levels, counts)
+    };
+
+    let (picked, counts) = render("");
+    let coarsest = levels as u32 - 1;
+    assert!(
+        picked[0] < picked[1],
+        "the big Fox finer than the small one: {picked:?}"
+    );
+    assert_eq!(picked[2], coarsest, "the unseen Fox at the coarsest level: {picked:?}");
+    let mut want = vec![0u32; levels];
+    for &level in &picked[..2] {
+        want[level as usize] += 1;
+    }
+    assert_eq!(
+        counts, want,
+        "the camera's commands count the seen rows at their levels ({picked:?})"
+    );
+
+    let (full, counts) = render("units.lod_pixels=0\n");
+    assert_eq!(full, [0, 0, 0], "units.lod_pixels=0: the full level everywhere");
+    let mut want = vec![0u32; levels];
+    want[0] = 2;
+    assert_eq!(counts, want);
+    assert_clean(&gpu);
+}
+
 /// Speculars (M12 step 3): glTF metallic-roughness on a model's flat top
 /// at the sun's mirror point. A smooth metal (F0 = base colour) has a wide
 /// white highlight, a rough metal (roughness 0.9) none, and a dielectric

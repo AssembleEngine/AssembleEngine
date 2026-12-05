@@ -21,12 +21,16 @@
 //!   (their colour already in the engine's units). Directional lights are
 //!   ignored with a warning naming them: the engine has one fixed sun.
 //!
+//! After the primitives are merged, [`lod`] generates the levels of
+//! detail.
+//!
 //! Warned and dropped: TEXCOORD_2+, COLOR_1+, more than four influences,
 //! morph targets and their weight channels, points and lines, cameras,
 //! directional lights, unknown optional extensions. Refused: any required
 //! extension besides the four above (Draco and meshopt among them).
 
 pub mod cook;
+pub mod lod;
 mod mesh;
 mod optimize;
 pub mod textures;
@@ -109,6 +113,7 @@ pub fn convert_with(bytes: &[u8], base: Option<&Path>, tolerances: &Tolerances) 
     c.run()?;
     let mut model = c.model;
     model.merge_primitives();
+    lod::generate(&mut model);
     model.validate().context("converted model")?;
     Ok(Converted {
         model,

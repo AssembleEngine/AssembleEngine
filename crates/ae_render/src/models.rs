@@ -7,9 +7,14 @@
 //!   vertex pulling in `shaders/units_models.glsl`), then every index.
 //! * Materials are one table; textures one partially bound descriptor
 //!   array the materials index.
-//! * Each (class, primitive) is one `VkDrawIndexedIndirectCommand` with a
-//!   draw record (material, class, vertex base and layout, the class's
-//!   region of the visible list) that the shaders find by `gl_DrawID`.
+//! * Each (class, level of detail, primitive) is one
+//!   `VkDrawIndexedIndirectCommand` with a draw record (material, class,
+//!   level, vertex base and layout, the level's region of the visible
+//!   list) that the shaders find by `gl_DrawID`. A level is a vertex and an
+//!   index range per primitive (`ae_model::Lod`), skinned by the same
+//!   palette; the class
+//!   table gives each level's error, and the scene module's cull picks
+//!   the level of each unit.
 //!   Commands are ordered opaque first, then alpha-masked (a pipeline that
 //!   discards loses early depth), so the camera draws with two multi-draws.
 //! * Poses: the palette (`units.palette`) holds 3x4 matrices (rows). Its
@@ -53,6 +58,10 @@ pub const DART_COMMAND_BYTES: u64 = 16;
 /// (the layout the scene module's culls and casters read:
 /// `ae_render_abi::module::SHADOW_CASCADES`).
 pub const CASCADES: u32 = ae_render_abi::module::SHADOW_CASCADES;
+
+/// Levels of detail a class draws at most, the full one included (the
+/// class table's `lod_error` holds levels 1 to 4).
+pub const MAX_LEVELS: usize = 5;
 
 /// Vertices of one dart (the darts' command in the template).
 pub const DART_VERTICES: u32 = 12;
@@ -104,14 +113,20 @@ struct GpuClass {
     /// Bounding sphere (at rest, or over its clips), in fitted units
     /// (centre, radius).
     sphere: [f32; 4],
-    /// First entry in the class-commands list, commands (0: no model, a
-    /// dart), rest palette offset, joints.
+    /// First entry in the class-commands list, commands per level (one
+    /// per primitive; 0: no model, a dart), rest palette offset, joints.
+    /// The list holds the levels' commands in turn, the full level first.
     cmd: [u32; 4],
     /// x: 1 / footprint radius.
     fit: [f32; 4],
     /// In the animation table (vec4s): the first bone, bones, the first
     /// joint, 0.
     pose: [u32; 4],
+    /// x: levels of detail (1: the full one alone); 0, 0, 0.
+    levels: [u32; 4],
+    /// The error of levels 1 to 4 (`ae_model::Lod::error`, measured at
+    /// the rest pose) in fitted units, as the sphere.
+    lod_error: [f32; 4],
 }
 
 #[repr(C)]
@@ -124,13 +139,16 @@ struct GpuDraw {
     vertex_base: u32,
     /// Words per vertex (its layout).
     words: u32,
-    pad: [u32; 3],
+    /// The level of detail it draws.
+    level: u32,
+    pad: [u32; 2],
 }
 
-/// One command: a primitive of a class's model.
+/// One command: a primitive of a class's model at one level of detail.
 #[derive(Clone, Copy, Debug)]
 pub struct Draw {
     pub class: u32,
+    pub level: u32,
     pub index_count: u32,
     pub first_index: u32,
 }
@@ -158,9 +176,13 @@ pub struct ModelClass {
     pub palette_offset: u32,
     pub joints: u32,
     pub bones: u32,
-    /// Its region of the visible list.
+    /// Its levels of detail, the full one included.
+    pub levels: u32,
+    /// Its full level's region of the visible list; level `l`'s is
+    /// `l * REGIONS * capacity` entries further.
     pub visible_base: u32,
-    /// Its commands (indices into [`ModelSet::draws`]).
+    /// Its commands (indices into [`ModelSet::draws`]), level by level,
+    /// each level's in its model's primitive order.
     pub commands: Vec<u32>,
 }
 
@@ -235,7 +257,7 @@ fn sampler_info(s: &Sampler) -> vk::SamplerCreateInfo<'static> {
 /// rest, in model units.
 pub fn fit(model: &Model) -> (f32, [f32; 4]) {
     let (min, max) = (glam::Vec3::from(model.bounds.min), glam::Vec3::from(model.bounds.max));
-    let footprint = ae_model::footprint(&model.bounds);
+    let footprint = model.footprint();
     let centre = (min + max) * 0.5;
     let radius = (max - min).length() * 0.5;
     (footprint, [centre.x, centre.y, centre.z, radius])
@@ -416,14 +438,15 @@ fn gpu_material(mat: &ae_model::Material, tex: &mut Textures<'_>, model: &Model,
 }
 
 impl ModelSet {
-    /// Regions of the visible list per model class: the camera's, then
-    /// one per shadow cascade, each `capacity` rows.
+    /// Regions of the visible list per model class and level of detail:
+    /// the camera's, then one per shadow cascade, each `capacity` rows.
     pub const REGIONS: u32 = 1 + CASCADES;
 
-    /// Entries of the visible list: the darts' region, then the model
-    /// classes' regions.
+    /// Entries of the visible list: the darts' region, then each model
+    /// class's levels' regions.
     pub fn visible_len(&self, capacity: u32) -> u64 {
-        capacity as u64 * (1 + Self::REGIONS as u64 * self.classes.len() as u64)
+        let levels: u64 = self.classes.iter().map(|c| c.levels as u64).sum();
+        capacity as u64 * (1 + Self::REGIONS as u64 * levels)
     }
 
     /// `models[class]` for each unit class (`None`: a dart); `capacity`
@@ -467,9 +490,10 @@ impl ModelSet {
         let mut words: Vec<u32> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut materials: Vec<GpuMaterial> = Vec::new();
-        // Per unique model: per primitive (vertex base word, first index);
-        // the base material.
-        let mut placed: Vec<(Vec<(u32, u32)>, u32)> = Vec::new();
+        // Per unique model: per level and primitive (vertex base word,
+        // first index, index count); the base material.
+        type Level = Vec<(u32, u32, u32)>;
+        let mut placed: Vec<(Vec<Level>, u32)> = Vec::new();
         // Per unique model: its rest palette offset, its animation table
         // entry (`GpuClass::pose`), its cull sphere, its lights.
         struct Posed {
@@ -490,15 +514,21 @@ impl ModelSet {
             let m = unique.len();
             model.validate().context("model")?;
             ensure!(!model.primitives.is_empty(), "a unit model without triangles");
-            let mut prims = Vec::new();
-            for p in &model.primitives {
-                prims.push((words.len() as u32, indices.len() as u32));
-                words.extend(model.gpu_words(p));
-                indices.extend_from_slice(
-                    &model.indices[p.first_index as usize..(p.first_index + p.index_count) as usize],
-                );
-            }
-            placed.push((prims, materials.len() as u32));
+            // Each level's primitives: their own vertices and indices.
+            let levels: Vec<Level> = (0..model.levels().min(MAX_LEVELS))
+                .map(|level| {
+                    (0..model.primitives.len())
+                        .map(|p| {
+                            let (base, first) = (words.len() as u32, indices.len() as u32);
+                            words.extend(model.gpu_words(&model.level_primitive(level, p)));
+                            let list = model.level_indices(level, p);
+                            indices.extend_from_slice(list);
+                            (base, first, list.len() as u32)
+                        })
+                        .collect()
+                })
+                .collect();
+            placed.push((levels, materials.len() as u32));
             for mat in &model.materials {
                 materials.push(gpu_material(mat, tex, model, m)?);
             }
@@ -552,37 +582,52 @@ impl ModelSet {
         let mut class_model = vec![None; max_classes];
         let mut class_lights = vec![[0u32; 2]; max_classes];
         let mut model_lights: Vec<GpuModelLight> = Vec::new();
-        // (masked, class, draw record, command)
-        let mut pending: Vec<(bool, usize, GpuDraw, Draw)> = Vec::new();
+        // (masked, model class, level, primitive, draw record, command)
+        let mut pending: Vec<(bool, usize, usize, usize, GpuDraw, Draw)> = Vec::new();
+        // Levels given regions so far.
+        let mut regions = 0u32;
         for (c, model) in models.iter().take(max_classes).enumerate() {
             let Some(model) = model else { continue };
             let m = unique.iter().position(|u| Arc::ptr_eq(u, model)).unwrap();
-            let (prims, base_material) = &placed[m];
-            // The darts' region, then per model class the camera's region
-            // and one per shadow cascade.
-            let visible_base = capacity * (1 + Self::REGIONS * classes.len() as u32);
-            for (p, &(vertex_base, first_index)) in model.primitives.iter().zip(prims) {
-                let masked = !matches!(model.materials[p.material as usize].alpha, AlphaMode::Opaque);
-                let record = GpuDraw {
-                    material: base_material + p.material,
-                    class: c as u32,
-                    visible_base,
-                    vertex_base,
-                    words: p.layout.words() as u32,
-                    pad: [0; 3],
-                };
-                pending.push((
-                    masked,
-                    classes.len(),
-                    record,
-                    Draw {
+            let (levels, base_material) = &placed[m];
+            // The darts' region, then per model class and level the
+            // camera's region and one per shadow cascade.
+            let visible_base = capacity * (1 + Self::REGIONS * regions);
+            for (level, prims) in levels.iter().enumerate() {
+                let level_base = visible_base + level as u32 * Self::REGIONS * capacity;
+                for (k, (p, &(vertex_base, first_index, index_count))) in model.primitives.iter().zip(prims).enumerate()
+                {
+                    let masked = !matches!(model.materials[p.material as usize].alpha, AlphaMode::Opaque);
+                    let record = GpuDraw {
+                        material: base_material + p.material,
                         class: c as u32,
-                        index_count: p.index_count,
-                        first_index,
-                    },
-                ));
+                        visible_base: level_base,
+                        vertex_base,
+                        words: p.layout.words() as u32,
+                        level: level as u32,
+                        pad: [0; 2],
+                    };
+                    pending.push((
+                        masked,
+                        classes.len(),
+                        level,
+                        k,
+                        record,
+                        Draw {
+                            class: c as u32,
+                            level: level as u32,
+                            index_count,
+                            first_index,
+                        },
+                    ));
+                }
             }
+            regions += levels.len() as u32;
+            let mut lod_error = [0.0; 4];
             let (footprint, _) = fit(model);
+            for (e, lod) in lod_error.iter_mut().zip(&model.lods[..levels.len() - 1]) {
+                *e = lod.error / footprint;
+            }
             let Posed {
                 rest_offset,
                 pose,
@@ -595,6 +640,8 @@ impl ModelSet {
                 cmd: [0, model.primitives.len() as u32, *rest_offset, joints],
                 fit: [1.0 / footprint, 0.0, 0.0, 0.0],
                 pose: *pose,
+                levels: [levels.len() as u32, 0, 0, 0],
+                lod_error,
             };
             if !lights.is_empty() {
                 class_lights[c] = [model_lights.len() as u32, lights.len() as u32];
@@ -606,8 +653,9 @@ impl ModelSet {
                 palette_offset: *rest_offset,
                 joints,
                 bones: model.bones.len() as u32,
+                levels: levels.len() as u32,
                 visible_base,
-                commands: Vec::new(),
+                commands: vec![u32::MAX; levels.len() * model.primitives.len()],
             });
         }
         // Stable: within each pipeline, classes and primitives in order.
@@ -618,8 +666,9 @@ impl ModelSet {
             template.extend_from_slice(&w.to_le_bytes());
         }
         let (mut records, mut draws) = (Vec::new(), Vec::new());
-        for (k, (_, mc, record, draw)) in pending.into_iter().enumerate() {
-            classes[mc].commands.push(k as u32);
+        for (k, (_, mc, level, primitive, record, draw)) in pending.into_iter().enumerate() {
+            let per_level = classes[mc].commands.len() / classes[mc].levels as usize;
+            classes[mc].commands[level * per_level + primitive] = k as u32;
             for w in [draw.index_count, 0, draw.first_index, 0, 0] {
                 template.extend_from_slice(&w.to_le_bytes());
             }
@@ -638,6 +687,7 @@ impl ModelSet {
             template.extend_from_slice(&w.to_le_bytes());
         }
         template.extend_from_slice(&camera);
+        debug_assert!(classes.iter().all(|c| !c.commands.contains(&u32::MAX)));
         let mut class_commands = Vec::new();
         for mc in &classes {
             table[mc.class as usize].cmd[0] = class_commands.len() as u32;
@@ -794,6 +844,22 @@ mod tests {
         assert_eq!(std::mem::offset_of!(GpuModelLight, params), 16);
         assert_eq!(std::mem::offset_of!(GpuModelLight, meta), 28);
         assert_eq!(std::mem::offset_of!(GpuModelLight, energy), 32);
+    }
+
+    #[test]
+    fn classes_and_draws_match_the_shader_layout() {
+        // std430 in units_models.glsl: ModelClass is six vec4s (the sphere,
+        // cmd, fit, pose, levels, lodError); DrawRecord eight words.
+        assert_eq!(std::mem::size_of::<GpuClass>(), 96);
+        assert_eq!(std::mem::offset_of!(GpuClass, sphere), 0);
+        assert_eq!(std::mem::offset_of!(GpuClass, cmd), 16);
+        assert_eq!(std::mem::offset_of!(GpuClass, fit), 32);
+        assert_eq!(std::mem::offset_of!(GpuClass, pose), 48);
+        assert_eq!(std::mem::offset_of!(GpuClass, levels), 64);
+        assert_eq!(std::mem::offset_of!(GpuClass, lod_error), 80);
+        assert_eq!(std::mem::size_of::<GpuDraw>(), 32);
+        assert_eq!(std::mem::offset_of!(GpuDraw, words), 16);
+        assert_eq!(std::mem::offset_of!(GpuDraw, level), 20);
     }
 
     #[test]

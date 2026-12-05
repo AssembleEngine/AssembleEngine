@@ -90,6 +90,7 @@ fn model(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|c| c == "convert") {
         let mut tol = ae_gltf::cook::Tolerances::default();
         let mut files = Vec::new();
+        let mut stance = None;
         let mut it = args[1..].iter();
         while let Some(a) = it.next() {
             let mut value = |name: &str| -> Result<f32> {
@@ -103,15 +104,16 @@ fn model(args: &[String]) -> Result<()> {
                 "--linear-pct" => tol.linear_fraction = value(a)? / 100.0,
                 "--linear-floor" => tol.linear_floor = value(a)?,
                 "--min-spacing" => tol.min_spacing = value(a)?,
+                "--stance" => stance = Some(it.next().context("--stance needs a clip name")?.clone()),
                 _ => files.push(a.clone()),
             }
         }
         let [input, output] = files.as_slice() else {
             bail!(
-                "usage: ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] IN OUT"
+                "usage: ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] [--stance CLIP] IN OUT"
             );
         };
-        return convert_model(input, output, &tol);
+        return convert_model(input, output, &tol, stance.as_deref());
     }
     match args {
         [cmd, file] if cmd == "info" => model_info(file),
@@ -119,11 +121,18 @@ fn model(args: &[String]) -> Result<()> {
     }
 }
 
-fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances) -> Result<()> {
+/// `stance`: the clip whose first frame the model stands in, its footprint
+/// taken from that pose's box (for a model at rest in a T-pose).
+fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances, stance: Option<&str>) -> Result<()> {
     let start = std::time::Instant::now();
-    let converted = ae_gltf::convert_file_with(Path::new(input), tol).with_context(|| input.to_string())?;
+    let mut converted = ae_gltf::convert_file_with(Path::new(input), tol).with_context(|| input.to_string())?;
     for w in &converted.warnings {
         eprintln!("warning: {w}");
+    }
+    if let Some(name) = stance {
+        let m = &mut converted.model;
+        let clip = m.clip(name).with_context(|| format!("--stance {name}: no such clip"))?;
+        m.stance = Some(ae_model::pose::clip_bounds(m, clip));
     }
     let bytes = converted.model.to_bytes();
     std::fs::write(output, &bytes).with_context(|| format!("write {output}"))?;
@@ -150,14 +159,14 @@ fn model_info(file: &str) -> Result<()> {
     let texture_bytes: usize = m.textures.iter().map(Vec::len).sum();
     println!("{file}: {} bytes, loaded in {:.3} ms", bytes.len(), best * 1e3);
     println!(
-        "  {} bones, {} joints, {} primitives, {} materials, {} vertices ({} bytes), {} triangles, {} textures ({} bytes), {} clips, {} lights",
+        "  {} bones, {} joints, {} primitives, {} materials, {} vertices ({} bytes), {} triangles at level 0, {} textures ({} bytes), {} clips, {} lights",
         m.bones.len(),
         m.joints.len(),
         m.primitives.len(),
         m.materials.len(),
         m.vertices.len(),
         m.vertices.len() * ae_model::VERTEX_BYTES,
-        m.indices.len() / 3,
+        m.primitives.iter().map(|p| p.index_count / 3).sum::<u32>(),
         m.textures.len(),
         texture_bytes,
         m.clips.len(),
@@ -170,6 +179,10 @@ fn model_info(file: &str) -> Result<()> {
         );
     }
     println!("  bounds {:?} .. {:?}", m.bounds.min, m.bounds.max);
+    if let Some(b) = &m.stance {
+        println!("  stance bounds {:?} .. {:?}", b.min, b.max);
+    }
+    println!("  footprint {}", m.footprint());
     let gpu_bytes: usize = m
         .primitives
         .iter()
@@ -184,6 +197,15 @@ fn model_info(file: &str) -> Result<()> {
             m.materials[p.material as usize].name,
             p.vertex_count,
             p.index_count / 3
+        );
+    }
+    for (l, lod) in m.lods.iter().enumerate() {
+        let triangles: u32 = lod.primitives.iter().map(|r| r.index_count / 3).sum();
+        let vertices: u32 = lod.primitives.iter().map(|r| r.vertex_count).sum();
+        println!(
+            "  level {}: {triangles} triangles, {vertices} vertices, error {:.4}",
+            l + 1,
+            lod.error
         );
     }
     for (i, t) in m.textures.iter().enumerate() {

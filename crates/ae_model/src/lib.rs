@@ -16,6 +16,10 @@
 //!   vertex and index buffer. Each has a GPU [`Layout`]: rigid (one joint
 //!   per vertex: pieces, merged per material by
 //!   [`Model::merge_primitives`]) or skinned (four joints and weights).
+//! * **Levels of detail** ([`Lod`]) are simplified primitives (`ae_gltf`
+//!   generates them): per primitive a vertex and an index range of its
+//!   own, in the primitive's layout and material, skinned to the same
+//!   joints.
 //! * **Textures** are KTX2 files in a GPU format ([`ktx`]).
 //! * **Clips** are glTF's animations cooked into [`Track`]s, one per clip
 //!   and animated bone: [`Key`]s whose translation, rotation and scale
@@ -48,7 +52,7 @@ use serde::{Deserialize, Serialize};
 compile_error!("ae_model assumes a little-endian host");
 
 pub const MAGIC: [u8; 8] = *b"AEMODEL\0";
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 7;
 /// Influences per vertex.
 pub const MAX_INFLUENCES: usize = 4;
 
@@ -182,6 +186,30 @@ pub struct Primitive {
     pub vertex_count: u32,
     pub first_index: u32,
     pub index_count: u32,
+}
+
+/// One primitive at one [`Lod`]: its vertices (ranges of
+/// [`Model::vertices`] and [`Model::indices`], indices relative to
+/// `first_vertex`), in the primitive's material and layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LodPrimitive {
+    pub first_vertex: u32,
+    pub vertex_count: u32,
+    pub first_index: u32,
+    pub index_count: u32,
+}
+
+/// A simplified level of detail: every primitive with fewer triangles.
+/// Level 0 is the primitives themselves; [`Model::lods`] holds levels 1
+/// and up, coarsest last.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lod {
+    /// How far the simplified surface strays from the full one at the rest
+    /// pose, in model units: the farthest a point sampled on either lies
+    /// from the other (`ae_gltf::lod::deviation`), over every primitive.
+    pub error: f32,
+    /// Per primitive, in [`Model::primitives`]' order.
+    pub primitives: Vec<LodPrimitive>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,10 +383,10 @@ pub struct Clip {
     pub tracks: Vec<Track>,
 }
 
-/// A model's footprint radius: how far its rest box reaches across the
-/// ground plane (x, z) from the origin. A unit of radius `r` draws its
-/// model scaled by `r / footprint` (the renderer's fit, the sim's
-/// `anim:bone_world`).
+/// The footprint radius of box `b`: how far it reaches across the ground
+/// plane (x, z) from the origin. A unit of radius `r` draws its model
+/// scaled by `r / footprint` (the renderer's fit, the sim's
+/// `anim:bone_world`) of the model's [`Model::footprint`].
 pub fn footprint(b: &Bounds) -> f32 {
     let f = [b.min[0], b.max[0], b.min[2], b.max[2]]
         .iter()
@@ -385,10 +413,13 @@ struct Header {
     joints: Vec<Joint>,
     lights: Vec<ModelLight>,
     primitives: Vec<Primitive>,
+    lods: Vec<Lod>,
     materials: Vec<Material>,
     textures: Vec<Texture>,
     clips: Vec<Clip>,
     bounds: Bounds,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stance: Option<Bounds>,
     vertices: Range,
     indices: Range,
 }
@@ -400,6 +431,8 @@ pub struct Model {
     pub joints: Vec<Joint>,
     pub lights: Vec<ModelLight>,
     pub primitives: Vec<Primitive>,
+    /// Levels of detail 1 and up (none: the primitives alone).
+    pub lods: Vec<Lod>,
     pub materials: Vec<Material>,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -412,6 +445,10 @@ pub struct Model {
     pub keys: Vec<Key>,
     /// At the rest pose.
     pub bounds: Bounds,
+    /// In the pose the model stands in, when its rest pose is not one (a
+    /// T-pose's arms would set its footprint): a clip's first frame
+    /// (`ae-tool model convert --stance CLIP`). None: the rest pose.
+    pub stance: Option<Bounds>,
 }
 
 fn align16(n: usize) -> usize {
@@ -422,6 +459,12 @@ impl Model {
     /// A track's keys.
     pub fn track_keys(&self, t: &Track) -> &[Key] {
         &self.keys[t.keys.offset as usize..(t.keys.offset + t.keys.len) as usize]
+    }
+
+    /// The footprint radius a unit's radius is fitted to: of the stance's
+    /// box if it has one, else of the rest box.
+    pub fn footprint(&self) -> f32 {
+        footprint(self.stance.as_ref().unwrap_or(&self.bounds))
     }
 
     /// The clip named `name`.
@@ -438,6 +481,37 @@ impl Model {
     pub fn track(&self, clip: usize, bone: u32) -> Option<&Track> {
         let tracks = &self.clips.get(clip)?.tracks;
         tracks.binary_search_by_key(&bone, |t| t.bone).ok().map(|i| &tracks[i])
+    }
+
+    /// Levels of detail, the full one included.
+    pub fn levels(&self) -> usize {
+        1 + self.lods.len()
+    }
+
+    /// Primitive `p` at level `level` (0: itself): its material and layout
+    /// with the level's ranges.
+    pub fn level_primitive(&self, level: usize, p: usize) -> Primitive {
+        let full = self.primitives[p].clone();
+        match level {
+            0 => full,
+            l => {
+                let r = self.lods[l - 1].primitives[p];
+                Primitive {
+                    first_vertex: r.first_vertex,
+                    vertex_count: r.vertex_count,
+                    first_index: r.first_index,
+                    index_count: r.index_count,
+                    ..full
+                }
+            }
+        }
+    }
+
+    /// Primitive `p`'s indices at level `level` (0: its own), relative to
+    /// that level's first vertex.
+    pub fn level_indices(&self, level: usize, p: usize) -> &[u32] {
+        let r = self.level_primitive(level, p);
+        &self.indices[r.first_index as usize..(r.first_index + r.index_count) as usize]
     }
 
     /// The vertices as bytes (for upload).
@@ -480,8 +554,10 @@ impl Model {
     /// when every vertex has one joint at weight 1), then merges the
     /// primitives of one material and layout into one (a piece model
     /// draws once per material: the per-vertex joint picks the piece).
-    /// Order: by first appearance.
+    /// Order: by first appearance. Drops the levels of detail (they index
+    /// the primitives as they were).
     pub fn merge_primitives(&mut self) {
+        self.lods.clear();
         for p in &mut self.primitives {
             let vs = &self.vertices[p.first_vertex as usize..(p.first_vertex + p.vertex_count) as usize];
             p.layout = if vs.iter().all(|v| v.weights == [65535, 0, 0, 0]) {
@@ -601,37 +677,64 @@ impl Model {
                 m.name
             );
         }
-        for (i, p) in self.primitives.iter().enumerate() {
+        // A primitive's ranges, triangles, indices, joints and layout.
+        let check = |what: &str, p: &Primitive| -> Result<()> {
             ensure!(
                 (p.material as usize) < self.materials.len(),
-                "primitive {i}: material out of range"
+                "{what}: material out of range"
             );
             ensure!(
-                p.index_count % 3 == 0,
-                "primitive {i}: {} indices, not triangles",
+                p.index_count.is_multiple_of(3),
+                "{what}: {} indices, not triangles",
                 p.index_count
             );
             let v_end = p.first_vertex as u64 + p.vertex_count as u64;
             let i_end = p.first_index as u64 + p.index_count as u64;
             ensure!(
                 v_end <= self.vertices.len() as u64 && i_end <= self.indices.len() as u64,
-                "primitive {i}: range out of bounds"
+                "{what}: range out of bounds"
             );
             ensure!(
                 self.indices[p.first_index as usize..i_end as usize]
                     .iter()
                     .all(|&x| x < p.vertex_count),
-                "primitive {i}: index out of range"
+                "{what}: index out of range"
             );
             for v in &self.vertices[p.first_vertex as usize..v_end as usize] {
                 ensure!(
                     v.joints.iter().all(|&j| (j as usize) < self.joints.len()),
-                    "primitive {i}: joint out of range"
+                    "{what}: joint out of range"
                 );
                 ensure!(
                     p.layout == Layout::Skinned || v.weights == [65535, 0, 0, 0],
-                    "primitive {i}: rigid with a vertex of several influences"
+                    "{what}: rigid with a vertex of several influences"
                 );
+            }
+            Ok(())
+        };
+        for (i, p) in self.primitives.iter().enumerate() {
+            check(&format!("primitive {i}"), p)?;
+        }
+        let mut last_error = 0.0f32;
+        for (l, lod) in self.lods.iter().enumerate() {
+            let level = l + 1;
+            ensure!(
+                lod.error.is_finite() && lod.error >= last_error,
+                "level {level}: error {} (finite, not below the level before)",
+                lod.error
+            );
+            last_error = lod.error;
+            ensure!(
+                lod.primitives.len() == self.primitives.len(),
+                "level {level}: {} primitives, the model has {}",
+                lod.primitives.len(),
+                self.primitives.len()
+            );
+            for i in 0..self.primitives.len() {
+                check(
+                    &format!("level {level}, primitive {i}"),
+                    &self.level_primitive(level, i),
+                )?;
             }
         }
         for c in &self.clips {
@@ -745,10 +848,12 @@ impl Model {
             joints: self.joints.clone(),
             lights: self.lights.clone(),
             primitives: self.primitives.clone(),
+            lods: self.lods.clone(),
             materials: self.materials.clone(),
             textures,
             clips,
             bounds: self.bounds,
+            stance: self.stance,
             vertices,
             indices,
         };
@@ -826,6 +931,7 @@ impl Model {
             joints: header.joints,
             lights: header.lights,
             primitives: header.primitives,
+            lods: header.lods,
             materials: header.materials,
             vertices,
             indices,
@@ -834,6 +940,7 @@ impl Model {
             clips,
             keys,
             bounds: header.bounds,
+            stance: header.stance,
         };
         model.validate()?;
         Ok(model)

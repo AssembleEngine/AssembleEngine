@@ -6560,6 +6560,9 @@ overlay split. `afe4e62`, before M15 and the water, ran about 126 fps.
 
 ## Skirmish foxes (2026-11-29)
 
+> Since 2026-12-05 the units wear mechs and there is a fourth kind: "Skirmish mechs (2026-12-05)".
+> What follows describes the Fox, which tests and the bench's fox scenes still use.
+
 Skirmish's units are three kinds of scripted Fox (`games/skirmish/content/defs/units.json`), each
 on its own movement class and drawn at its own size, since the renderer fits the model to
 `Body.radius`:
@@ -7293,8 +7296,251 @@ their own. The lock stays until the user decides between keeping it as a bounded
 temporary exception) and replacing it. Shortening the sim's hold is possible: `view_fx` could run
 `seen()` on the outbox before it takes the turn.
 
+## Unit levels of detail (2026-12-05, prototype)
+
+Model units draw at a level of detail the camera picks. The levels are generated, and every view
+draws a unit at the level the camera gave it.
+
+- **Format** (`ae_model`, version 7): `Model::lods` holds levels 1 and up. Each level has, per
+  primitive, a vertex range and an index range of its own (`LodPrimitive`), in the primitive's
+  material and layout, plus `error`: how far it strays from the full mesh at the rest pose, in
+  model units. A level shares the skinning, materials and poses. `merge_primitives` drops the
+  levels.
+- **Generation** (`ae_gltf::lod`, run by `convert` after the merge): meshoptimizer's `simplify`
+  on rest-pose positions, aiming at 1/2, 1/4 and 1/8 of the triangles. It runs with
+  `ErrorAbsolute`, `LockBorder` and `Permissive`. Without `Permissive` the Khronos Fox does not
+  simplify at all: it is flat-shaded, 1,728 vertices for 576 triangles, so every edge is an
+  attribute seam. A level is kept only if it has at most 3/4 of the triangles of the one before.
+  The content Fox (reconverted) has 576, 288, 144 and 72 triangles. `ae-tool model info` prints
+  the levels.
+- **The error is measured** (`ae_gltf::lod::deviation`): the farthest a point lies from the other
+  surface, with 28 points sampled on every triangle of either surface, using a uniform grid of
+  triangles. meshopt's own estimate was used at first, and it is too small where thin parts
+  collapse. At 2 px a Fox then dropped from the full model to the 72-triangle level while about
+  85 px long on screen: a visible jump that the user saw between `--camera
+  2331,2248,60,3.540,0.950` and `…,68,…`. Fox errors in model units (its footprint radius is 88):
+
+  | Level | Triangles | meshopt's estimate | Measured |
+  |---|---|---|---|
+  | 1 | 288 | 1.24 | 1.90 |
+  | 2 | 144 | 2.47 | 5.29 |
+  | 3 | 72 | 3.70 | 19.68 |
+
+  With the measured errors, the Fox's length on screen at which each level becomes allowed,
+  per pixel of `units.lod_pixels`: level 1 below about 81 px, level 2 below about 29 px, level 3
+  below about 8 px. Generation takes about 0.2 s for the Fox.
+- **A level's vertices** (`ae_gltf::lod::transfer`): each corner keeps the kept vertex's
+  position and skin. It takes its UVs, normal, tangent and colour from the full mesh, at the
+  nearest point among the faces turned within 60° of its triangle. That point is sampled 2% of
+  the way toward the triangle's centre, so a corner on a seam takes its own side. Normals and
+  tangents are interpolated in model space at the rest pose, then turned back into the kept
+  vertex's space. Equal vertices are merged. Before this, a level drew the attributes of the
+  vertices the simplifier kept, which belonged to other faces: the user saw a coarse Fox
+  flecked and shaded differently at 2 px. Measured against the full mesh, at points spread
+  over each triangle (UV shift in texels of the 1,024² texture; normal against the full face):
+
+  | Level | UV p50 / p90, kept → transferred | Normal p50 / p90, kept → transferred |
+  |---|---|---|
+  | 1 | 0 / 35 → 1 / 3 | 3° / 25° → 1° / 9° |
+  | 2 | 8 / 190 → 3 / 134 | 12° / 50° → 6° / 31° |
+  | 3 | 52 / 290 → 35 / 218 | 15° / 60° → 7° / 27° |
+
+  The Fox's levels have 864, 432 and 216 vertices (1,512 more than its 1,728; 121 KB of GPU
+  vertex words). `fox_levels_take_the_full_meshs_texture_and_normals` (`ae_gltf --test
+  khronos`) checks level 1 (90th percentile under 10 texels and 15°). Checked to fail with the
+  kept vertices' attributes (41 texels).
+- Tried and not kept: meshopt's `simplifyWithAttributes`, weighing normals (0.25) and UVs (1)
+  by the mesh's extent. Its levels stray further: 5.57, 7.89 and 15.24. Taking the attributes
+  per triangle (the full face under the centroid, its UV map extended over the triangle) left
+  level 1's normals at 26° (p90).
+- **Engine** (`ae_render::models`): one indirect command per (class, level, primitive), and one
+  visible-list region per (class, level), each with the camera's and the cascades' parts.
+  `GpuClass` gained the level count and levels 1–4's errors in fitted units (at most 5 levels).
+  `GpuDraw` carries its level. A model without levels builds as before: one level.
+- **Selection** (the module, `units_models_lists.glsl` `pickLevel`): the camera's cull gives a
+  unit it sees the coarsest level whose error covers at most `units.lod_pixels` pixels (default 2,
+  chosen from the re-measure below; `ae-client --unit-lod-pixels P`). The error is projected at the unit's drawn size (after
+  `units.min_pixels`), at the nearest point of its sphere. A unit the camera does not see gets the
+  coarsest level. With 0, every unit draws at the full level, seen or not.
+- **The other views** take the camera's level. The cull writes each row's level after the
+  placement records of the camera's list (`levelAt`). The reflection's and the water overlay's
+  appends in the same dispatch use it. `shadow_mark` copies it into the caster's `state.z` and
+  counts a change as a change of the caster, so its cached pages are redrawn. `shadow_cull` draws
+  the caster at that level. The unused `MIRROR` cull variant reads the stored level.
+- **Debug:** L (`LOD_COLORS`) also tints model units by level: green full, then yellow, orange,
+  red, magenta.
+
+Tests: `ae_model` round-trips and validates the levels, and `ae_gltf::lod` checks that the levels
+halve, that their errors grow, and that generation is deterministic.
+`units_pick_levels_by_screen_error` (GPU) reads back each row's level and the camera commands'
+counts. A big Fox at the target draws at level 0, a small one beside it at 3, and a big one off
+screen at 3. With `units.lod_pixels=0` all three draw at level 0. The four frame-identity hashes
+(`m16_baseline_*`, darts only) are unchanged, and the model GPU tests (draw, shadows culled,
+pose, model lights, speculars, coast reflection) pass with zero validation messages.
+
+At 1280×720 over the land map's start (10,000 a side, `--ticks 120`), the then-default 1 px against
+`--unit-lod-pixels 0` changes the distant Foxes: the coarsest level loses the white tail tips,
+and the crowd reads a little dimmer.
+
+Offscreen captures at 1280×720 have zero validation messages at both settings: the land map's
+start, the coast (120 units) and the water crossing at the full water tier (Foxes at the lake;
+this runs the SUB cull, the reflection's lists and the overlay). Only levels 0 and 3 were seen
+picked. No test asserts the shadows at a coarse level. `ae-client --bench` takes
+`--unit-lod-pixels` too.
+
+Measured on 2026-12-05 (`ae-client --bench army-fox,army-model-lights,live-fox,near-fox`,
+`cb4e3b8`, release, RTX 3060 Ti, 1280×720, 300 frames after 60, one process per scene, the
+machine otherwise idle; two rounds with the settings interleaved). Medians in µs, round 1 /
+round 2, `--unit-lod-pixels 0` against 1:
+
+| Scene | `gpu_total` | `units` | `shadows` |
+|---|---|---|---|
+| `army-fox` | 5,401 / 5,454 → 1,307 / 1,311 | 2,354 / 2,364 → 227 / 228 | 1,738 / 1,975 → 178 / 179 |
+| `army-model-lights` | 8,291 / 8,369 → 4,073 / 4,080 | 4,088 / 3,892 → 2,066 / 2,068 | 2,044 / 1,660 → 177 / 178 |
+| `live-fox` | 6,179 / 6,258 → 1,738 / 1,699 | 2,736 / 2,763 → 372 / 360 | 2,074 / 2,083 → 286 / 278 |
+| `near-fox` | 3,873 / 3,579 → 1,186 / 1,185 | 1,430 / 1,433 → 178 / 178 | 1,373 / 1,244 → 136 / 136 |
+
+- These runs predate the measured errors: the levels carried meshopt's estimates. Settings
+  0.5, 2 and 1000 measured the same as 1: in all four scenes every Fox was at the coarsest
+  level even at 0.5 px. With the measured errors the coarsest level waits for a smaller Fox, so
+  1 px now draws finer levels in these scenes. Not re-measured yet.
+- `units cull` does not grow with the level choice (`army-fox` 15 → 14 µs).
+- `bench-diff` flags regressions of 10–30% in `live-fox` in both rounds, in `units pose`,
+  `units cull`, `shadow pages`, and in `terrain`, `terrain lod` and `tonemap`, which the change
+  does not touch. `live-fox` is CPU-bound (`cpu_frame` 2.8 ms), and with the GPU less busy it
+  clocks down: sampled with `nvidia-smi` every 200 ms during one run each, the median graphics
+  clock was 1,665 MHz at 0 and 1,485 MHz at 1, at a median utilisation of 52% and 31%.
+
+Re-measured on 2026-12-05 with the measured errors and the levels' own vertices (`c0513b4`,
+the same scenes and conditions as above, two rounds with the settings interleaved). Medians in
+µs, round 1 / round 2:
+
+| Scene | Pass | 0 px | 1 px | 2 px | 4 px |
+|---|---|---|---|---|---|
+| `army-fox` | `gpu_total` | 5,272 / 5,381 | 1,422 / 1,429 | 1,424 / 1,418 | 1,424 / 1,427 |
+| | `units` | 2,353 / 2,363 | 305 / 306 | 306 / 304 | 305 / 306 |
+| | `shadows` | 1,660 / 1,710 | 212 / 212 | 212 / 212 | 212 / 212 |
+| `army-model-lights` | `gpu_total` | 8,450 / 8,489 | 4,481 / 4,480 | 4,555 / 4,650 | 4,598 / 4,495 |
+| `live-fox` | `gpu_total` | 6,094 / 6,275 | 1,804 / 1,791 | 1,815 / 1,822 | 1,820 / 1,777 |
+| | `units` | 2,739 / 2,755 | 462 / 462 | 467 / 473 | 470 / 461 |
+| `near-fox` | `gpu_total` | 3,857 / 3,566 | 1,336 / 1,339 | 1,265 / 1,270 | 1,264 / 1,262 |
+| | `units` | 1,419 / 1,425 | 260 / 259 | 220 / 222 | 218 / 217 |
+| | `shadows` | 1,369 / 1,240 | 202 / 202 | 174 / 175 | 173 / 173 |
+
+- Past 1 px only `near-fox` gains: 5% at 2 px. 4 px measures the same as 2 in all four scenes.
+  The user found 1, 2 and 4 px all good to look at, and chose 2 as the default.
+- At 1 px `army-fox` costs more than with the first levels (`units` 227 → 305 µs, `shadows`
+  178 → 212 µs), and the same at 4 px, so finer levels are not the cause. The levels' own
+  vertices are: the Fox is flat-shaded, so each corner of a level is a vertex of its own. Level
+  3 references 216 vertices for its 72 triangles, against 114 shared ones before (level 1: 864
+  against 670; level 2: 432 against 248), and every vertex is skinned in the vertex shader.
+
+## Skirmish mechs (2026-12-05)
+
+Skirmish's units wear the four mechs of Quaternius' "Animated Mech Pack" (CC0, March 2021,
+`games/skirmish/content/models/mechs.LICENSE.md`) in place of the Fox, and a fourth unit kind,
+`gunner`, joins the three. The defs keep their names; each names its model in `Layers.model`, and
+`ae-client` draws each look with its def's model (`LOOK_MODELS`: looks 1 to 4, enemies 6 to 9 with
+an observer; `SKIRMISH_LOOKS` gained a fifth colour).
+
+| def | model | movement class | radius | hp | armor | weapon (damage, range, reload) | height / radius |
+|---|---|---|---|---|---|---|---|
+| `fox` | Leela (no arms) | Scout | 2.5 m | 160 | 2 | 24, 160 m, 0.4 s | 3.1 |
+| `big_fox` | Mike | Heavy | 5.0 m | 520 | 8 | 60, 220 m, 1.0 s | 1.9 |
+| `marsh_fox` | George | Amphibious | 3.5 m | 260 | 4 | 34, 180 m, 0.6 s | 3.1 |
+| `gunner` | Stan | Scout | 3.0 m | 220 | 3 | 30, 200 m, 0.5 s | 2.3 |
+
+- **Content.** Each mech was exported from the pack's `.blend` with its `Idle`, `Run`, `Shoot` and
+  `Death` actions by `tools/blender/export_glb.py` (it gives a material whose surface is not a
+  Principled BSDF one fed by its image texture: Blender's glTF exporter drops a Diffuse BSDF's
+  texture, as it did for George, Leela and Mike), then converted with `ae-tool model convert
+  --stance Idle`. The files: George 3.9 MB (7,864 triangles, 47 joints), Leela 2.1 MB (2,368, 17),
+  Mike 3.4 MB (6,062, 43), Stan 3.2 MB (6,110, 43), each with a 2048² texture and three generated
+  levels of detail.
+- **Stance.** The mechs rest in a T-pose, so their rest box's footprint is their arm span (4.3
+  for Mike against a body about 2 wide; Leela, armless, 1.6): fitted to the radius, they would
+  have been drawn at heights from 1.3 to 3.2 times it. The model format's optional `stance` box
+  (`--stance CLIP`: the vertices in that clip's first frame) sets the footprint instead
+  (`Model::footprint`, for the renderer's fit, the model API's `Info` and so the sim's
+  `bone_world`): Idle gives footprints 1.67 to 2.78 and the heights in the table. A model without
+  a stance is unchanged, byte for byte (the content Fox still matches its conversion).
+- **The script's rig** (`games/skirmish/src/lib.rs`, `names`): the Fox's clip and bone names, or a
+  mech's (`Idle`, `Run`, `Shoot`, `Death`; `Body`, `Torso`, `Chest`, `Neck`, `Head`, and the right
+  arm `UpperArm.R`, `LowerArm.R`, `PalmR.R` when it has one). `NameCache` keeps every model a
+  system's rows wear, no longer the last one.
+  - **Aim.** The chest turns about up toward the target, as the Fox's spine does. Then an armed mech
+    (George, Mike, Stan) turns its upper arm to point along the aim (`Axis::RIGHT`, where the arm
+    points at rest) with the lower arm held straight, both fading in from their clips over 150 ms
+    (the rest pose they turn from is the T-pose); Leela turns her neck and head as the Fox does. The
+    aim is answered when that bone points within 2° of the request, and the shot leaves from the
+    palm (the arm is custom, so the sim knows where the palm is) or the head. The muzzle flash sits
+    `FLASH_OFFSET` ahead of it along where the muzzle points (`Names::muzzle`: along the arm, or
+    forward for a head), and points that way: the offset is in the unit's axes as the bone carries
+    them, so the arm's turn would have carried a forward offset across the unit.
+  - **Fire.** On `FIRED` a mech plays its `Shoot` clip once, additive, on layer 2 over the gait (an
+    arm the aim holds keeps its aim; the rest takes the recoil). The Fox still kicks its head.
+  - **Target lost.** The Fox turns its chain back to rest, then gives it to the clips. A mech's arm
+    rests in a T-pose, so its chain is released at once to fade back to the clips, and its answer
+    is withdrawn with it (`asked` and `aimed` zeroed): the 10,000-unit test caught answers given
+    in the same tick as the release, which then pointed 90° off. The script sleeps through the
+    fade before it answers again.
+  - **Gait.** `Run`'s pace per rig (`MECH_GAITS`, clip seconds a metre times the radius): the
+    clip's length times the footprint over the ground a cycle covers in model units, measured in
+    Blender from how far a foot slides back while it bears weight (Leela and George 12.5, Mike 8.8,
+    Stan 9.5): 0.139, 0.140, 0.327 and 0.305. The Fox keeps 0.6.
+  - **Death.** A mech plays its `Death` clip once (it falls by itself, so no root turn), waits for
+    its end (`Unit::ended`), and smokes on the ground under its root: the sim sees a clip-posed
+    bone at rest, standing, so the spine would put the smoke in the air. In the bot match every
+    smoke came 55 ticks after the kill (the 1.79 s clips) or 44 (George's 1.43 s).
+- **Roster and factory.** The roster is `fox, gunner, big_fox, fox, marsh_fox, gunner`; the factory
+  builds four defs in turn (`Factory.builds_4`).
+- **Bench.** The `-fox` scenes still draw the Fox, registered under each look's model name
+  (`fox_looks`), so the sim poses it by the Fox's own names and gait. Not run yet (a bench needs
+  the machine to itself). The units' mix changed with the roster, so `live-fox` is no longer
+  comparable with the committed baseline.
+- **Tests** (2026-12-05, dev build, each binary alone under a 6 GB cap):
+  - `ae_services --test skirmish` follows each unit's model (its idle and run clips, its muzzle
+    bone and axis). The aim test answered 2,638 aims of 10,000 standing units at 120 circling
+    ones, worst 1.996°, mean 0.45° (bound 2°).
+  - The golden bot match moved on purpose (new roster, rigs and weapon): winner 0 at tick 10,981,
+    `0x86dd_ff11_b60b_c73a_d5c3_fcd2_6333_70e4` (it was winner 1 at 21,000). The archives run's
+    golden in `ae-headless --test packages` moved too (`ac2b8a6d…`). Both are the same in a
+    release build.
+  - Captured in the client: 500 a side on the 256-cell land map, 80 s in, the mechs running,
+    aiming their arms and firing; validation silent. The 10,000-a-side client (the default,
+    `--battle`) has not run with the mechs yet.
+- **Minimum size on screen.** Zoomed out, a crowd of mechs reads as a solid carpet: a unit whose
+  body (2 × its radius) covers fewer than `units.min_pixels` pixels is drawn that many pixels
+  across (`sizeUnit`, `units_common.glsl`), so the units stop shrinking while the ground keeps on.
+  `ae-client --unit-min-pixels N` sets it (default 7, as before; 0: units at their own size at any
+  distance; the bench takes it too). Captured 1,100 m out over 500 a side: at 7 the crowd is a
+  dark disc, at 0 the units have gaps between them. The default is still to be chosen.
+- **Not built yet / TODO:**
+  - Choose `units.min_pixels`' default, or a curve that keeps shrinking slower below it in place
+    of a floor.
+  - `HitRecieve_1`/`_2` clips are left out; a hit mech jerks its head as the Fox does.
+  - The death smoke sits on the ground at the unit's position, not where the clip lays the body.
+  - The gait constants are measured once in Blender; the client has no foot-slide check.
+  - The defs still carry the foxes' names (`fox`, `big_fox`, `marsh_fox`).
+
 ## TODO (open, not a priority now)
 
+- **Unit levels of detail** (prototype above; measured there):
+  - Add a close Fox scene (a camera at about 100 m) for the intermediate levels and the
+    switching, and check the 2 px default there (4 px looked as good in the user's view).
+  - The shadow casters need only positions: they could draw the simplifier's own index list
+    over the shared vertices (level 3: 114 vertices, not 216), which is about 35 µs of
+    `army-fox`'s shadows.
+  - Levels 2 and 3 still sample the texture far off in places (p90 134 and 218 texels): a coarse
+    triangle spans faces from several parts of the atlas, and interpolating between its corners
+    crosses them. Splitting such triangles at the seams, or baking a texture per level, is
+    untried.
+  - Errors are measured at the rest pose. Running clips move the legs, so the real error is
+    larger.
+  - There is no hysteresis: a unit at a threshold may switch levels from frame to frame, and each
+    switch redraws its cached shadow pages. A panning camera changes the level of every unit
+    entering or leaving the view.
+  - The L key tints the terrain's LOD and the units' levels together.
 - **Measure the effects in the fight.** Each stream pass takes the `fx` channel's lock, asks
   `cover` for the tick's sends and the lasting effects, and copies the buffer in and out; the
   module copies it each frame and starts a burst per layer (a flash is 2 particles, an impact 18, an

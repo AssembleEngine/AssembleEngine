@@ -42,9 +42,11 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Pale
 
 struct ModelClass {
     vec4 sphere; // bounding sphere (at rest, or over its clips), fitted units
-    uvec4 cmd;   // first entry in classCommands, commands (0: a dart), rest palette offset, joints
+    uvec4 cmd;   // first entry in classCommands, commands per level (0: a dart), rest palette offset, joints
     vec4 fit;    // x: 1 / footprint radius
     uvec4 pose;  // in anim[]: first bone, bones, first joint, 0
+    uvec4 levels;  // x: levels of detail (1: the full one alone)
+    vec4 lodError; // levels 1..4: how far each strays from the full mesh at rest, fitted units
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Classes { ModelClass modelClasses[MAX_CLASSES]; } ae_Classes[];
 #define modelClasses ae_Classes[AE_BUF(10)].modelClasses
@@ -56,13 +58,14 @@ struct DrawRecord {
     uint visibleBase; // the class's region of the visible list (then one per cascade)
     uint vertexBase;  // first word of the primitive's vertices
     uint words;       // per vertex: 17 rigid, 20 skinned
-    uint pad0;
+    uint level;       // the level of detail it draws
     uint pad1;
     uint pad2;
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Draws { DrawRecord draws[]; } ae_Draws[];
 #define draws ae_Draws[AE_BUF(11)].draws
-// Per class its commands' indices (the cull counts each).
+// Per class its commands' indices, level by level (cmd.y a level; the cull
+// counts each of the level it picks).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ClassCommands { uint classCommands[]; } ae_ClassCommands[];
 #define classCommands ae_ClassCommands[AE_BUF(12)].classCommands
 // Per frame: each row's palette offset.

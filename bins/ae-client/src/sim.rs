@@ -162,11 +162,12 @@ impl SimSpeed {
 }
 
 /// Looks of the skirmish game's `Look.class` (own; enemies tinted).
-const SKIRMISH_LOOKS: [[f32; 3]; 4] = [
+pub const SKIRMISH_LOOKS: [[f32; 3]; 5] = [
     [0.55, 0.62, 0.75],
     [0.95, 0.75, 0.10],
     [0.20, 0.75, 0.30],
     [0.75, 0.20, 0.85],
+    [0.10, 0.80, 0.90],
 ];
 
 const ENEMY_TINT: [f32; 3] = [0.95, 0.15, 0.1];

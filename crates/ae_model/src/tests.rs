@@ -78,6 +78,17 @@ fn sample_model() -> Model {
             alpha: AlphaMode::Mask { cutoff: 0.5 },
             ..Default::default()
         }],
+        // Level 1 draws the one triangle again (a level may share its
+        // ranges).
+        lods: vec![Lod {
+            error: 0.25,
+            primitives: vec![LodPrimitive {
+                first_vertex: 0,
+                vertex_count: 3,
+                first_index: 0,
+                index_count: 3,
+            }],
+        }],
         vertices: vec![v(0.0, 0), v(1.0, 1), v(2.0, 1)],
         indices: vec![0, 1, 2],
         lights: Vec::new(),
@@ -97,6 +108,7 @@ fn sample_model() -> Model {
             min: [0.0; 3],
             max: [2.0, 0.0, 0.0],
         },
+        stance: None,
     }
 }
 
@@ -111,6 +123,22 @@ fn round_trip() {
     // Every blob range 16-aligned.
     let header_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     assert_eq!(header_len % 16, 0);
+}
+
+#[test]
+fn a_stance_sets_the_footprint_and_round_trips() {
+    let mut m = sample_model();
+    // At rest the box reaches 2 along x; standing, 0.5 along z.
+    assert_eq!(m.footprint(), 2.0);
+    let header = |b: &[u8]| String::from_utf8_lossy(&b[16..]).contains("stance");
+    assert!(!header(&m.to_bytes()), "no stance, nothing written");
+    m.stance = Some(Bounds {
+        min: [-0.25, 0.0, -0.5],
+        max: [0.25, 3.0, 0.5],
+    });
+    assert_eq!(m.footprint(), 0.5);
+    let back = Model::from_bytes(&m.to_bytes()).unwrap();
+    assert_eq!(back, m);
 }
 
 #[test]
@@ -129,6 +157,26 @@ fn refuses_other_versions_and_bad_references() {
     assert!(bad.validate().is_err());
     let mut bad = sample_model();
     bad.bones[1].parent = Some(1);
+    assert!(bad.validate().is_err());
+    // Levels: one range per primitive, in bounds, triangles, errors that
+    // do not shrink.
+    let mut bad = sample_model();
+    bad.lods[0].primitives.push(LodPrimitive::default());
+    assert!(bad.validate().is_err());
+    let mut bad = sample_model();
+    bad.lods[0].primitives[0].index_count = 6;
+    assert!(bad.validate().is_err());
+    let mut bad = sample_model();
+    bad.lods[0].primitives[0].index_count = 2;
+    assert!(bad.validate().is_err());
+    let mut bad = sample_model();
+    bad.lods[0].primitives[0].vertex_count = 2;
+    assert!(bad.validate().is_err());
+    let mut bad = sample_model();
+    bad.lods.push(Lod {
+        error: 0.1,
+        ..bad.lods[0].clone()
+    });
     assert!(bad.validate().is_err());
 }
 
@@ -300,6 +348,15 @@ fn merge_by_material_and_layout() {
         first_index: 6,
         index_count: 3,
     });
+    // Level 1 covers the new primitives too; merging drops it.
+    for first in [3, 6] {
+        m.lods[0].primitives.push(LodPrimitive {
+            first_vertex: first,
+            vertex_count: 3,
+            first_index: first,
+            index_count: 3,
+        });
+    }
     m.validate().unwrap();
     let before: Vec<[f32; 3]> = m
         .primitives
@@ -312,6 +369,7 @@ fn merge_by_material_and_layout() {
         .collect();
     m.merge_primitives();
     m.validate().unwrap();
+    assert!(m.lods.is_empty());
     assert_eq!(
         m.primitives
             .iter()

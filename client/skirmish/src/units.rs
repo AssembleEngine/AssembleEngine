@@ -23,6 +23,9 @@ pub const MAX_CLASSES: usize = 16;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
 const UNIT_VERTICES: u32 = 12;
 const PLACEMENT_WORDS: u64 = 8;
+/// After the placement records: each row's level of detail
+/// (`units_common.glsl` `levelAt`).
+const LEVEL_WORDS: u64 = 1;
 const COMMAND_BYTES: u64 = 20;
 const DART_COMMAND_BYTES: u64 = 16;
 const CELL_BYTES: u64 = 16;
@@ -43,6 +46,9 @@ pub struct ModelShape {
 pub struct Shape {
     pub capacity: u32,
     pub min_pixels: f32,
+    /// The most pixels a level of detail's error may cover on the screen
+    /// (`units.lod_pixels`; 0: every unit at its full level).
+    pub lod_pixels: f32,
     pub classes: [[f32; 4]; MAX_CLASSES],
     pub models: Option<ModelShape>,
 }
@@ -70,6 +76,7 @@ impl Shape {
         Self {
             capacity: env.setting_or("units.capacity", 1),
             min_pixels: env.setting_or("units.min_pixels", 0.0),
+            lod_pixels: env.setting_or("units.lod_pixels", 2.0f32).max(0.0),
             classes,
             models,
         }
@@ -122,6 +129,9 @@ struct FrameUbo {
     /// The pose's: the custom records' first cell, the frame's seconds
     /// (bits), the palette's first scratch entry, the most bones.
     pose: [u32; 4],
+    /// The levels of detail: the most pixels an error may cover, 1 = tint
+    /// by level; 0, 0.
+    lod: [f32; 4],
 }
 
 /// The engine's model and stream inputs.
@@ -255,12 +265,8 @@ impl Units {
         );
         let visible_len = shape.models.map_or(capacity, |m| m.visible);
         let placement = visible_len.next_multiple_of(4);
-        let visible = g.buffer(
-            "units.visible",
-            (placement + PLACEMENT_WORDS * capacity) * 4,
-            storage,
-            Class::State,
-        );
+        let list_bytes = (placement + (PLACEMENT_WORDS + LEVEL_WORDS) * capacity) * 4;
+        let visible = g.buffer("units.visible", list_bytes, probed, Class::State);
         let indirect = g.buffer(
             "units.indirect",
             shape.models.map_or(32, |m| m.template),
@@ -456,7 +462,7 @@ impl Units {
         let cs = ShaderStage::Compute;
         let mirror = reflect.then(|| {
             let indirect_bytes = shape.models.map_or(32, |m| m.template);
-            crate::reflect::UnitMirror::declare_sizes(g, (placement + PLACEMENT_WORDS * capacity) * 4, indirect_bytes)
+            crate::reflect::UnitMirror::declare_sizes(g, list_bytes, indirect_bytes)
         });
         if let Some(mi) = models {
             // The rest palettes at the palette's head, and the clip table,
@@ -827,6 +833,12 @@ impl Units {
                 self.feed.frame_seconds().to_bits(),
                 self.feed.scratch,
                 self.feed.max_bones(),
+            ],
+            lod: [
+                self.shape.lod_pixels,
+                (f.flags & ae_render_sdk::abi::module::debug::LOD_COLORS != 0) as u32 as f32,
+                0.0,
+                0.0,
             ],
         };
         up.write(self.frame, 0, bytes_of(&ubo));

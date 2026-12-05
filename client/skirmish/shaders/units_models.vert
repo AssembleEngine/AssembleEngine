@@ -35,12 +35,14 @@ void main() {
     outTangent = vec4(orient(unit, s.tangent.xyz), s.tangent.w);
     outUv = s.uv;
     outColor = s.color;
-    // The top bit: a unit the HUD selected (never in the reflection). It
-    // rides on the material word to keep the vertex outputs as they were.
+    // The top bit: a unit the HUD selected (never in the reflection);
+    // bits 28..30: the level of detail (the tint of u.lod.y). They ride on
+    // the material word to keep the vertex outputs as they were.
+    uint word = d.material | (min(d.level, 7u) << 28u);
 #ifdef MIRROR
-    outMaterial = d.material;
+    outMaterial = word;
 #else
-    outMaterial = d.material | (selectedRow(row) ? 0x80000000u : 0u);
+    outMaterial = word | (selectedRow(row) ? 0x80000000u : 0u);
 #endif
 #ifdef MIRROR
     gl_Position = u.mirrorProj * vec4(world, 1.0);

@@ -136,6 +136,23 @@ pub fn skin(v: &Vertex, palette: &[Mat4]) -> Vec3 {
     m.transform_point3(Vec3::from(v.position))
 }
 
+/// The box of the vertices in clip `clip`'s first frame (over the rest
+/// pose).
+pub fn clip_bounds(model: &Model, clip: usize) -> crate::Bounds {
+    let mut pose = Pose::rest(model);
+    pose.sample(model, clip, f32::NEG_INFINITY);
+    let palette = palette(model, &globals(model, &pose.locals(model)));
+    let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for v in &model.vertices {
+        let p = skin(v, &palette);
+        (min, max) = (min.min(p), max.max(p));
+    }
+    crate::Bounds {
+        min: min.to_array(),
+        max: max.to_array(),
+    }
+}
+
 /// The largest distance from `centre` of a vertex at any key time of any
 /// clip (0 without clips): how far animation reaches.
 pub fn animated_radius(model: &Model, centre: Vec3) -> f32 {

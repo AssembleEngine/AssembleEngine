@@ -257,6 +257,12 @@ struct Options {
     /// `--particle-blend sorted|moments|slices|froxels|packets|reference|volume` (comparison; sorted
     /// by default).
     particle_blend: &'static str,
+    /// `--unit-lod-pixels P`: the most pixels a unit model's level of
+    /// detail may stray on the screen (0: full models everywhere).
+    unit_lod_pixels: f32,
+    /// `--unit-min-pixels N`: units smaller than this on screen are drawn
+    /// this large (pixels across; 0: at their own size at any distance).
+    unit_min_pixels: f32,
     /// `--explode`: explosions around the camera target before a capture.
     explode: u32,
     /// `--capture-frames`: frames rendered before the capture is read.
@@ -350,6 +356,8 @@ impl Default for Options {
             scars: None,
             particles_full: false,
             particle_blend: "sorted",
+            unit_lod_pixels: 2.0,
+            unit_min_pixels: UNIT_MIN_PIXELS,
             explode: 0,
             capture_frames: 60,
             capture_seconds: None,
@@ -378,7 +386,10 @@ impl Default for Options {
     }
 }
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+/// `--unit-min-pixels`' default.
+const UNIT_MIN_PIXELS: f32 = 7.0;
+
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--unit-lod-pixels P] [--unit-min-pixels N] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -536,6 +547,17 @@ fn parse() -> Result<Options> {
             }
             "--rcsm-refine" => {
                 o.decal_relief.max_refine_steps = value("--rcsm-refine", &mut args)?.parse().context("--rcsm-refine")?
+            }
+            "--unit-lod-pixels" => {
+                o.unit_lod_pixels = value("--unit-lod-pixels", &mut args)?
+                    .parse()
+                    .context("--unit-lod-pixels")?
+            }
+            "--unit-min-pixels" => {
+                o.unit_min_pixels = value("--unit-min-pixels", &mut args)?
+                    .parse::<f32>()
+                    .context("--unit-min-pixels")?
+                    .max(0.0)
             }
             "--rcsm-min-pixels" => {
                 o.decal_relief.min_parallax_pixels = value("--rcsm-min-pixels", &mut args)?
@@ -805,8 +827,8 @@ fn print_channel_stats(channels: &ae_store::channel::Channels, reset: bool) {
 
 /// The skirmish game's setup: two allyteams, its content
 /// (`games/skirmish/content` unless packages or `--content` give it), and,
-/// with `models` and no `--model`, the content's fox for the foxes' looks
-/// (1 to 3), own and, with `enemy_looks`, enemy (4 later); the factory (0)
+/// with `models` and no `--model`, the content's model of each unit look
+/// ([`LOOK_MODELS`]), own and, with `enemy_looks`, enemy; the factory (0)
 /// keeps its box.
 fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result<()> {
     o.teams = o.teams.max(2);
@@ -820,8 +842,15 @@ fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result
             .cloned()
             .chain(o.content.iter().map(Into::into))
             .collect();
-        let looks = if enemy_looks { &FOX_LOOKS[..] } else { &FOX_LOOKS[..3] };
-        o.models = models::from_content(&mounts, "fox", looks)?;
+        o.models = Vec::new();
+        for (name, look) in LOOK_MODELS {
+            let classes: &[u32] = if enemy_looks {
+                &[look, look + OWN_LOOKS]
+            } else {
+                &[look]
+            };
+            o.models.extend(models::from_content(&mounts, name, classes)?);
+        }
     }
     Ok(())
 }
@@ -834,9 +863,30 @@ const BATTLE_SIDE: u64 = 3600;
 /// the square, both bases in view.
 const BATTLE_CAMERA: [f32; 5] = [1800.0, 1800.0, 3600.0, 3.54, 0.95];
 
-/// The skirmish looks drawn with the fox: own 1 to 3, enemy 5 to 7 (with
-/// an observer).
-const FOX_LOOKS: [u32; 6] = [1, 2, 3, 5, 6, 7];
+/// The skirmish unit looks' models: the `Look.class` and `Layers.model`
+/// of each def (`content/defs/units.json`). Enemies' looks are the own
+/// ones plus [`OWN_LOOKS`] (with an observer).
+const LOOK_MODELS: [(&str, u32); 4] = [("leela", 1), ("mike", 2), ("george", 3), ("stan", 4)];
+const OWN_LOOKS: u32 = sim::SKIRMISH_LOOKS.len() as u32;
+
+/// The content's Fox for every unit look, own and enemy, named as each
+/// look's model (the bench's fox scenes): the units the sim poses by that
+/// name get the Fox's clips and bones, and its script runs the Fox's rig.
+fn fox_looks(content: &[std::path::PathBuf]) -> Result<Vec<models::ClassModel>> {
+    let fox = models::from_content(content, "fox", &[0])?
+        .pop()
+        .context("no content fox")?
+        .model;
+    Ok(LOOK_MODELS
+        .iter()
+        .flat_map(|&(name, look)| [look, look + OWN_LOOKS].map(|class| (name, class)))
+        .map(|(name, class)| models::ClassModel {
+            class: Some(class),
+            name: name.to_string(),
+            model: fox.clone(),
+        })
+        .collect())
+}
 
 /// Half the cores, 1 to 8: the nav service's pool and the sim workers
 /// share them with the render and main threads.
@@ -910,7 +960,7 @@ fn content_reader(o: &Options) -> Result<Option<ae_store::channel::Content>> {
 /// The units for the renderer: the render world the sim streams into
 /// (`link`), the classes, each class's model and the rig and model id it
 /// is posed by.
-fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>) -> Result<UnitsSetup> {
+fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> Result<UnitsSetup> {
     let classes = s.classes();
     if let Some(c) = s
         .models
@@ -939,7 +989,7 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>) -> Result<UnitsSetup>
             .collect(),
         capacity: s.unit_capacity(),
         classes,
-        min_pixels: 7.0,
+        min_pixels,
         tick_hz: (1.0 / ae_nav::math::TICK_SECONDS).round() as u32,
         models,
     })
@@ -1354,10 +1404,11 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     // The module's own bursts and test lights (the engine gathers none).
     let blend = o.particle_blend;
     inputs.options += &format!(
-        "particles.blend={blend}\nparticles.full={}\nparticles.explode={}\nlights.scatter={}\n",
+        "particles.blend={blend}\nparticles.full={}\nparticles.explode={}\nlights.scatter={}\nunits.lod_pixels={}\n",
         u8::from(o.particles_full),
         o.explode,
-        o.lights
+        o.lights,
+        o.unit_lod_pixels
     );
     let r = o.decal_relief;
     inputs.options += &format!(
@@ -1429,7 +1480,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
             built.as_secs_f32(),
             ticked.as_secs_f64() * 1e3 / o.ticks.max(1) as f64,
         );
-        inputs = inputs.with_units(units_setup(&s, link.clone())?);
+        inputs = inputs.with_units(units_setup(&s, link.clone(), o.unit_min_pixels)?);
         live = Some((sim, link));
     }
     let spec = OutputSpec {
@@ -1543,6 +1594,8 @@ fn run(o: Options) -> Result<ExitCode> {
             record_threads: o.record_threads,
             particles_full: o.particles_full,
             particle_blend: o.particle_blend,
+            unit_lod_pixels: o.unit_lod_pixels,
+            unit_min_pixels: o.unit_min_pixels,
             decal_relief: o.decal_relief,
             ..b.clone()
         });
@@ -1627,7 +1680,7 @@ fn run(o: Options) -> Result<ExitCode> {
         if let Some(mut s) = sim_options(&o) {
             s.channels = channels.clone();
             let link = s.render_link()?;
-            inputs = inputs.with_units(units_setup(&s, link.clone())?);
+            inputs = inputs.with_units(units_setup(&s, link.clone(), o.unit_min_pixels)?);
             let vision = observer_vision(&s);
             if let Some(v) = &vision {
                 inputs = inputs.with_vision(v.clone());

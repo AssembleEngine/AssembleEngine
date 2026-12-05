@@ -15,6 +15,8 @@ ShadowCaster currentCaster(uint row) {
     vec3 centre = unit.pos;
     float radius = 1.6 * unit.size;
     bool dynamic = false;
+    // The level of detail the camera's cull picked (units_models_cull.comp).
+    uint level = 0u;
 #ifdef MODELS
     ModelClass model = modelClasses[unit.cls];
     if (model.cmd.y != 0u) {
@@ -23,6 +25,7 @@ ShadowCaster currentCaster(uint row) {
         dynamic = pose != NO_POSE;
         centre = place(unit, sphere.xyz);
         radius = sphere.w * unit.size;
+        level = min(ae_Levels[UNIT_VISIBLE_INDEX].levelWords[levelAt(row)], model.levels.x - 1u);
     }
 #endif
     // Wave riding tilts the sphere around the unit and raises or lowers its base.
@@ -36,7 +39,7 @@ ShadowCaster currentCaster(uint row) {
     vec3 light = vec3(dot(u.unitShadowAxes[0].xyz, centre),
                       dot(u.unitShadowAxes[1].xyz, centre),
                       dot(u.unitShadowAxes[2].xyz, centre));
-    return ShadowCaster(vec4(unit.pos, unit.size), unit.rot, vec4(light, radius), uvec4(unit.cls + 1u, uint(dynamic), 0u, 0u));
+    return ShadowCaster(vec4(unit.pos, unit.size), unit.rot, vec4(light, radius), uvec4(unit.cls + 1u, uint(dynamic), level, 0u));
 }
 
 #include "shadow_bounds.glsl"
@@ -66,7 +69,9 @@ void main() {
     if (row < oldRows) {
         ShadowCaster previous = shadowCache.casters[row];
         if (previous.state.x != 0u) {
+            // A new level of detail redraws the caster's pages as a move does.
             changed = current.state.x != previous.state.x || (current.state.y | previous.state.y) != 0u
+                || current.state.z != previous.state.z
                 || any(notEqual(current.positionSize, previous.positionSize))
                 || any(notEqual(current.rotation, previous.rotation));
             if (changed && (current.state.x == 0u || any(notEqual(current.bounds, previous.bounds)))) {

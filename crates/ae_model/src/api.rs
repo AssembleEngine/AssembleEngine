@@ -81,7 +81,7 @@ pub fn query(m: &Model, op: Op, input: &[u8], out: &mut [u8]) -> Result<usize> {
         Op::Info => {
             o.u32(m.bones.len() as u32);
             o.u32(m.clips.len() as u32);
-            o.f32s(&[crate::footprint(&m.bounds)]);
+            o.f32s(&[m.footprint()]);
             o.f32s(&m.bounds.min);
             o.f32s(&m.bounds.max);
         }

@@ -56,13 +56,19 @@ vec4 sampleMetallicRoughness(Material m) {
 
 void main() {
     bool wide = u.photometry.y > 0.5;
-    Material m = materials[inMaterial & 0x7fffffffu];
+    Material m = materials[inMaterial & 0x0fffffffu];
     vec4 base = m.baseColor * inColor;
     if (m.tex.x != 0u) {
         base *= sampleTex(m, 0u);
     }
     // A unit the HUD selected: its base colour halfway to white.
     base.rgb = mix(base.rgb, vec3(1.0), 0.5 * float(inMaterial >> 31));
+    // Tinted by the level of detail (u.lod.y; the L key): green full,
+    // then yellow, orange, red, magenta.
+    if (u.lod.y > 0.5) {
+        const vec3 tints[5] = vec3[5](vec3(0.1, 0.9, 0.1), vec3(0.9, 0.9, 0.1), vec3(1.0, 0.5, 0.0), vec3(0.9, 0.1, 0.1), vec3(0.9, 0.1, 0.9));
+        base.rgb = mix(base.rgb, tints[min((inMaterial >> 28u) & 7u, 4u)], 0.7);
+    }
 #ifdef MASKED
     if (base.a < m.emissive.w) {
         discard;
