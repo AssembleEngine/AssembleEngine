@@ -231,38 +231,52 @@ fn fox_levels_take_the_full_meshs_texture_and_normals() {
             .collect()
     };
     let full = level(0);
-    let (mut uv_off, mut normal_off) = (Vec::new(), Vec::new());
-    for t in level(1) {
-        for w in [
-            Vec3::splat(1.0 / 3.0),
-            Vec3::new(0.6, 0.2, 0.2),
-            Vec3::new(0.2, 0.6, 0.2),
-            Vec3::new(0.2, 0.2, 0.6),
-        ] {
-            let at = |f: &dyn Fn(&(Vec3, Vec3, glam::Vec2)) -> Vec3| f(&t[0]) * w.x + f(&t[1]) * w.y + f(&t[2]) * w.z;
-            let p = at(&|c| c.0);
-            let n = at(&|c| c.1).normalize();
-            let uv = at(&|c| c.2.extend(0.0)).truncate();
-            let (_, f, b) = full
-                .iter()
-                .enumerate()
-                .map(|(i, f)| {
-                    let (d, b) = nearest_on(p, [f[0].0, f[1].0, f[2].0]);
-                    (d, i, b)
-                })
-                .min_by(|x, y| x.0.total_cmp(&y.0))
-                .unwrap();
-            let f = &full[f];
-            let full_uv = f[0].2 * b.x + f[1].2 * b.y + f[2].2 * b.z;
-            let face = (f[1].0 - f[0].0).cross(f[2].0 - f[0].0).normalize();
-            uv_off.push((uv - full_uv).length() * 1024.0);
-            normal_off.push(n.dot(face).clamp(-1.0, 1.0).acos().to_degrees());
+    let measure = |l: usize| -> (Vec<f32>, Vec<f32>) {
+        let (mut uv_off, mut normal_off) = (Vec::new(), Vec::new());
+        for t in level(l) {
+            for w in [
+                Vec3::splat(1.0 / 3.0),
+                Vec3::new(0.6, 0.2, 0.2),
+                Vec3::new(0.2, 0.6, 0.2),
+                Vec3::new(0.2, 0.2, 0.6),
+            ] {
+                let at =
+                    |f: &dyn Fn(&(Vec3, Vec3, glam::Vec2)) -> Vec3| f(&t[0]) * w.x + f(&t[1]) * w.y + f(&t[2]) * w.z;
+                let p = at(&|c| c.0);
+                let n = at(&|c| c.1).normalize();
+                let uv = at(&|c| c.2.extend(0.0)).truncate();
+                let (_, f, b) = full
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        let (d, b) = nearest_on(p, [f[0].0, f[1].0, f[2].0]);
+                        (d, i, b)
+                    })
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+                    .unwrap();
+                let f = &full[f];
+                let full_uv = f[0].2 * b.x + f[1].2 * b.y + f[2].2 * b.z;
+                let face = (f[1].0 - f[0].0).cross(f[2].0 - f[0].0).normalize();
+                uv_off.push((uv - full_uv).length() * 1024.0);
+                normal_off.push(n.dot(face).clamp(-1.0, 1.0).acos().to_degrees());
+            }
         }
-    }
-    for v in [&mut uv_off, &mut normal_off] {
-        v.sort_by(f32::total_cmp);
-    }
+        for v in [&mut uv_off, &mut normal_off] {
+            v.sort_by(f32::total_cmp);
+        }
+        (uv_off, normal_off)
+    };
     let p90 = |v: &[f32]| v[v.len() * 9 / 10];
+    for l in 2..m.levels() {
+        let (uv, normal) = measure(l);
+        eprintln!("level {l}: UVs p90 {} texels, normals p90 {}°", p90(&uv), p90(&normal));
+    }
+    let (uv_off, normal_off) = measure(1);
+    eprintln!(
+        "level 1: UVs p90 {} texels, normals p90 {}°",
+        p90(&uv_off),
+        p90(&normal_off)
+    );
     assert!(
         p90(&uv_off) < 10.0,
         "level 1's UVs, 90th percentile: {} texels",

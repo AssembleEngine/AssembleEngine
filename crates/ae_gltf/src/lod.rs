@@ -1,48 +1,153 @@
 //! Levels of detail ([`ae_model::Lod`]), generated with meshoptimizer after
-//! the primitives are merged: each level simplifies every primitive's full
-//! triangle list to a fraction of its triangles, then gives the result
-//! vertices of its own ([`transfer`]).
+//! the primitives are merged: a geometric ladder of triangle counts from
+//! the full mesh's down to [`T_FLOOR`], each rung simplified from the full
+//! triangle list by three candidates, the closest one kept; each level then
+//! gets vertices of its own ([`transfer`]).
 //!
 //! * Positions are taken at the rest pose (skinned by the rest palette), so
 //!   the error is in model units as the renderer fits the model.
 //! * The error is measured ([`deviation`]): the farthest a point of either
-//!   surface (sampled on every triangle) lies from the other. meshopt's own
-//!   estimate is not used: it is too small where thin parts collapse (the
-//!   Fox's coarsest level: 3.70 against a measured 19.7, its legs and tail
-//!   tip).
+//!   surface (sampled on every triangle, by its size) lies from the other.
+//!   meshopt's own estimate is not used: it is too small where thin parts
+//!   collapse (the Fox's coarsest level: 3.70 against a measured 19.7, its
+//!   legs and tail tip).
+//! * The ladder ([`ladder`]): `n` rungs, `target_k = T0^(1-k/n) * 40^(k/n)`,
+//!   with as many roughly-halving steps as fit, at most [`MAX_RUNGS`] and no
+//!   step above [`KEEP`]: every model ends near [`T_FLOOR`] triangles.
+//! * Candidates per rung ([`Method`]), in order: meshopt's simplifier
+//!   (`ErrorAbsolute | Permissive`, `LockBorder` with several primitives),
+//!   the same with `Prune` (drops disconnected parts the simplifier cannot
+//!   collapse), and `simplify_sloppy`. The first whose triangles are within
+//!   [`WINDOW`] of the target and at most [`KEEP`] of the level before is
+//!   kept; a rung none passes is skipped. The first, not the closest: on
+//!   the mechs (2026-12-05) pruned and sloppy levels sometimes measured a
+//!   smaller deviation, but they drop whole parts and most of their corners
+//!   find no wedge (38–70%), so they drew pale, thinned units; the plain
+//!   simplifier reached about 40 triangles on all four.
 //! * `Permissive`: collapses may cross attribute seams. A flat-shaded mesh
 //!   (such as the Khronos Fox: three vertices per triangle) has a seam at
 //!   every edge and would not simplify otherwise.
 //! * Each corner of a level keeps the position and skin of the vertex the
-//!   simplifier kept, but takes its UVs, normal, tangent and colour from
-//!   the full mesh at that point ([`transfer`]). The kept vertex's own
-//!   attributes belonged to some other face: on the Fox's level 1, a tenth
-//!   of the surface sampled the texture over 35 texels (of 1,024) from
-//!   where the full mesh does, and the normals were off by over 25°; taken
-//!   from the full mesh, 3 texels and 9°.
-//! * `LockBorder`: a primitive's open edges stay, so primitives that meet
-//!   do not crack apart.
-//! * A level is kept only if it has at most [`KEEP`] of the triangles of
-//!   the level before it; the error never shrinks from one level to the
-//!   next (a later level reports at least the error before it).
+//!   simplifier kept, and takes the attributes of one of the full mesh's
+//!   own wedges at that position: the one of the face around it nearest a
+//!   point a little inside the level triangle, among faces turned within
+//!   60° of it ([`transfer`]). Corners on the same side share a vertex.
+//!   Where no face qualifies, the full mesh's attributes at the nearest
+//!   point (unshared).
+//! * The error never shrinks from one level to the next (a later level
+//!   reports at least the error before it).
 
 use ae_model::{Lod, LodPrimitive, Model, Vertex};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use meshopt::{SimplifyOptions, VertexDataAdapter};
 use std::collections::HashMap;
 
-/// Levels generated past the full one, each aiming at half the triangles
-/// of the one before.
-pub const LEVELS: usize = 3;
+/// The coarsest level's triangles, whatever the model.
+pub const T_FLOOR: f64 = 40.0;
+/// At most this many levels past the full one.
+pub const MAX_RUNGS: usize = 7;
 /// A level must have at most this fraction of the triangles of the level
-/// before it, or it and the coarser ones are dropped.
+/// before it.
 const KEEP: f32 = 0.75;
-/// Points sampled per triangle edge when measuring (a barycentric grid of
-/// `(n + 1)(n + 2) / 2` points, the corners included).
-const SAMPLES: usize = 6;
+/// A candidate's triangles must lie within these fractions of its rung's
+/// target (a sloppy candidate far under it left a near-duplicate rung, or
+/// a floor of 20 triangles).
+const WINDOW: (f64, f64) = (0.8, 1.25);
+/// The sampling step is the rest box's diagonal over this.
+const STEP_DIVISOR: f32 = 128.0;
+/// Points sampled per triangle edge, at least and at most (a barycentric
+/// grid of `(n + 1)(n + 2) / 2` points, the corners included).
+const SAMPLES: (usize, usize) = (6, 64);
 
-/// Fills `model.lods` (replacing any); deterministic.
-pub fn generate(model: &mut Model) {
+/// How a level's triangles were chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// meshopt's simplifier.
+    Simplify,
+    /// The same, with `Prune`.
+    Prune,
+    /// `simplify_sloppy`.
+    Sloppy,
+}
+
+/// One candidate of a rung.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub method: Method,
+    pub triangles: usize,
+    /// The measured deviation from the full mesh; `None` outside the
+    /// window (not measured).
+    pub deviation: Option<f32>,
+    /// The same triangles as an earlier candidate.
+    pub duplicate: bool,
+}
+
+/// Distances between two surfaces, sampled by area: the farthest sample
+/// either way, and root mean squares.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Distances {
+    pub max: f32,
+    /// `a`'s samples to `b` (for a level against the full mesh: parts the
+    /// level lost).
+    pub rms_ab: f32,
+    /// `b`'s samples to `a` (parts the level bridged).
+    pub rms_ba: f32,
+    /// `sqrt((rms_ab² + rms_ba²) / 2)`.
+    pub rms: f32,
+}
+
+/// A kept level's measurements.
+#[derive(Clone, Debug)]
+pub struct LevelReport {
+    pub triangles: usize,
+    pub vertices: usize,
+    pub method: Method,
+    /// The stored error (the running max).
+    pub error: f32,
+    /// Against the full mesh.
+    pub full: Distances,
+    /// Against the level before (the full mesh for level 1).
+    pub previous: Distances,
+    pub corners: usize,
+    /// Corners that found no wedge and took the nearest point's attributes.
+    pub fallback: usize,
+}
+
+/// One rung of the ladder: its target, its candidates and the level kept
+/// (none: skipped).
+#[derive(Clone, Debug)]
+pub struct Rung {
+    pub target: usize,
+    pub candidates: Vec<Candidate>,
+    pub level: Option<LevelReport>,
+}
+
+/// The ladder's targets for a mesh of `t0` triangles, at most `max_rungs`.
+pub fn ladder(t0: usize, max_rungs: usize) -> Vec<usize> {
+    let t0 = t0 as f64;
+    if t0 * (KEEP as f64) < T_FLOOR {
+        return Vec::new();
+    }
+    let mut n = ((t0 / T_FLOOR).log2().ceil().max(0.0) as usize).min(max_rungs);
+    while n > 0 && (T_FLOOR / t0).powf(1.0 / n as f64) > KEEP as f64 {
+        n -= 1;
+    }
+    (1..=n)
+        .map(|k| {
+            let f = k as f64 / n as f64;
+            (t0.powf(1.0 - f) * T_FLOOR.powf(f)).round() as usize
+        })
+        .collect()
+}
+
+/// Fills `model.lods` (replacing any); deterministic. Returns what each
+/// rung measured.
+pub fn generate(model: &mut Model) -> Vec<Rung> {
+    generate_with(model, MAX_RUNGS)
+}
+
+/// [`generate`] with at most `max_rungs` levels past the full one.
+pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
     model.lods.clear();
     let palette = ae_model::pose::rest_palette(model);
     // Per primitive: rest positions and the full triangle list.
@@ -68,18 +173,93 @@ pub fn generate(model: &mut Model) {
     let full_lists: Vec<&[u32]> = sources.iter().map(|s| s.indices.as_slice()).collect();
     let full = triangles_of(&full_lists);
     let surface = Surface::new(&palette, &sources, &full);
-    let (mut previous, mut last_error) = (full.len(), 0.0f32);
-    for level in 1..=LEVELS {
-        let lists: Vec<Vec<u32>> = sources.iter().map(|s| simplify(s, level)).collect();
-        let triangles: usize = lists.iter().map(|l| l.len() / 3).sum();
-        if triangles == 0 || triangles as f32 > KEEP * previous as f32 {
-            break;
+    let mut base = 0;
+    let wedges: Vec<Wedges> = sources
+        .iter()
+        .map(|s| {
+            let w = Wedges::new(s, base);
+            base += s.indices.len() / 3;
+            w
+        })
+        .collect();
+    let step = {
+        let (lo, hi) = bounds(full.iter().flatten());
+        (hi - lo).length() / STEP_DIVISOR
+    };
+    let locked = sources.len() > 1;
+    let t0 = full.len();
+    let mut rungs = Vec::new();
+    let (mut previous, mut last_error) = (t0, 0.0f32);
+    let mut previous_triangles = full.clone();
+    for target in ladder(t0, max_rungs) {
+        // Each primitive's share of the target, in proportion to its
+        // triangles.
+        let shares: Vec<usize> = sources
+            .iter()
+            .map(|s| {
+                let t = s.indices.len() / 3;
+                if t == 0 {
+                    0
+                } else {
+                    ((target as f64 * t as f64 / t0 as f64).round() as usize).max(1)
+                }
+            })
+            .collect();
+        let mut candidates = Vec::new();
+        let mut best: Option<Best> = None;
+        let mut tried: Vec<(Method, Vec<Vec<u32>>, Option<f32>)> = Vec::new();
+        for method in [Method::Simplify, Method::Prune, Method::Sloppy] {
+            if best.is_some() {
+                break;
+            }
+            let lists: Vec<Vec<u32>> = sources
+                .iter()
+                .zip(&shares)
+                .map(|(s, &share)| simplify(s, share, method, locked))
+                .collect();
+            let triangles: usize = lists.iter().map(|l| l.len() / 3).sum();
+            let duplicate = tried.iter().find(|(_, l, _)| *l == lists);
+            let fits = triangles > 0
+                && triangles as f64 >= WINDOW.0 * target as f64
+                && triangles as f64 <= WINDOW.1 * target as f64
+                && triangles as f32 <= KEEP * previous as f32;
+            let (deviation, is_duplicate) = match duplicate {
+                Some((_, _, d)) => (*d, true),
+                None if fits => {
+                    let refs: Vec<&[u32]> = lists.iter().map(Vec::as_slice).collect();
+                    let tris = triangles_of(&refs);
+                    let d = distances(&full, &tris, step);
+                    best = Some((d.max, method, lists.clone(), d, tris));
+                    (Some(d.max), false)
+                }
+                None => (None, false),
+            };
+            candidates.push(Candidate {
+                method,
+                triangles,
+                deviation,
+                duplicate: is_duplicate,
+            });
+            tried.push((method, lists, deviation));
         }
-        let refs: Vec<&[u32]> = lists.iter().map(Vec::as_slice).collect();
-        let error = last_error.max(deviation(&full, &triangles_of(&refs)));
+        let Some((deviation, method, lists, full_distances, tris)) = best else {
+            rungs.push(Rung {
+                target,
+                candidates,
+                level: None,
+            });
+            continue;
+        };
+        let error = last_error.max(deviation);
+        let previous_distances = if model.lods.is_empty() {
+            full_distances
+        } else {
+            distances(&previous_triangles, &tris, step)
+        };
+        let mut stats = TransferStats::default();
         let mut primitives = Vec::new();
-        for (source, list) in sources.iter().zip(&lists) {
-            let (vertices, indices) = transfer(source, list, &surface, &palette);
+        for ((source, w), list) in sources.iter().zip(&wedges).zip(&lists) {
+            let (vertices, indices) = transfer(source, w, list, &surface, &palette, &mut stats);
             primitives.push(LodPrimitive {
                 first_vertex: model.vertices.len() as u32,
                 vertex_count: vertices.len() as u32,
@@ -89,16 +269,80 @@ pub fn generate(model: &mut Model) {
             model.vertices.extend(vertices);
             model.indices.extend(indices);
         }
+        let triangles: usize = lists.iter().map(|l| l.len() / 3).sum();
+        let vertices: usize = primitives.iter().map(|p| p.vertex_count as usize).sum();
         model.lods.push(Lod { error, primitives });
-        (previous, last_error) = (triangles, error);
+        rungs.push(Rung {
+            target,
+            candidates,
+            level: Some(LevelReport {
+                triangles,
+                vertices,
+                method,
+                error,
+                full: full_distances,
+                previous: previous_distances,
+                corners: stats.corners,
+                fallback: stats.fallback,
+            }),
+        });
+        (previous, last_error, previous_triangles) = (triangles, error, tris);
     }
+    rungs
 }
+
+/// A rung's best candidate so far: its deviation, method, lists (per
+/// primitive), distances to the full mesh and triangles.
+type Best = (f32, Method, Vec<Vec<u32>>, Distances, Vec<[Vec3; 3]>);
+
+/// A shared level vertex: the wedge, and the kept vertex's position bits,
+/// joints and weights.
+type WedgeKey = (u32, [u32; 3], [u16; 4], [u16; 4]);
 
 /// A primitive at the rest pose.
 struct Source {
     vertices: Vec<Vertex>,
     positions: Vec<Vec3>,
     indices: Vec<u32>,
+}
+
+/// A primitive's wedges by position: each vertex's position class (bit-equal
+/// rest positions) and, per class, the full mesh's faces around it with the
+/// face's vertex at that position.
+struct Wedges {
+    class: Vec<u32>,
+    /// Per class: (face, in [`Surface`]'s numbering; wedge, a vertex of the
+    /// primitive).
+    ring: Vec<Vec<(u32, u32)>>,
+}
+
+impl Wedges {
+    /// `base`: the primitive's first face in [`Surface`]'s numbering.
+    fn new(source: &Source, base: usize) -> Self {
+        let mut ids: HashMap<[u32; 3], u32> = HashMap::new();
+        let class: Vec<u32> = source
+            .positions
+            .iter()
+            .map(|p| {
+                let n = ids.len() as u32;
+                *ids.entry(p.to_array().map(f32::to_bits)).or_insert(n)
+            })
+            .collect();
+        let mut ring = vec![Vec::new(); ids.len()];
+        for (f, t) in source.indices.chunks(3).enumerate() {
+            for &v in t {
+                ring[class[v as usize] as usize].push(((base + f) as u32, v));
+            }
+        }
+        Self { class, ring }
+    }
+}
+
+/// What [`transfer`] did, over a level.
+#[derive(Default)]
+struct TransferStats {
+    corners: usize,
+    fallback: usize,
 }
 
 /// Vertex `v`'s skinning matrix at the rest pose.
@@ -203,45 +447,94 @@ impl<'a> Surface<'a> {
 
 /// A level's triangles (`list`, over `source`'s vertices) with vertices of
 /// their own: each corner the kept vertex's position and skin, with the
-/// full mesh's attributes at that point (taken a little inside the
-/// triangle, so a corner on a seam takes the side its triangle faces), in
-/// the kept vertex's space. Equal vertices are merged, then the triangles
-/// and vertices put in cache and fetch order.
-fn transfer(source: &Source, list: &[u32], surface: &Surface<'_>, palette: &[Mat4]) -> (Vec<Vertex>, Vec<u32>) {
+/// attributes of the full mesh's wedge at that position on the side its
+/// triangle faces ([`Wedges`]: of the faces around the position turned
+/// within 60° of the triangle, the one nearest a point a little inside the
+/// triangle), in the kept vertex's space; corners with the same wedge and
+/// kept vertex share one vertex. A corner with no such face takes the full
+/// mesh's attributes at the nearest point. Then the triangles and vertices
+/// are put in cache and fetch order.
+fn transfer(
+    source: &Source,
+    wedges: &Wedges,
+    list: &[u32],
+    surface: &Surface<'_>,
+    palette: &[Mat4],
+    stats: &mut TransferStats,
+) -> (Vec<Vertex>, Vec<u32>) {
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices = Vec::with_capacity(list.len());
+    let mut shared: HashMap<WedgeKey, u32> = HashMap::new();
     let mut seen: HashMap<[u32; 20], u32> = HashMap::new();
     for t in list.chunks(3) {
         let c = [0, 1, 2].map(|k| source.positions[t[k] as usize]);
         let facing = (c[1] - c[0]).cross(c[2] - c[0]).normalize_or_zero();
         let centre = (c[0] + c[1] + c[2]) / 3.0;
         for k in 0..3 {
+            stats.corners += 1;
             let kept = source.vertices[t[k] as usize];
-            let a = surface.at(c[k].lerp(centre, 0.02), facing);
-            let m = Mat3::from_mat4(skin_matrix(&kept, palette));
-            let mut v = kept;
-            if m.determinant().abs() > 1e-12 {
-                // Model space back to the kept vertex's: normals by the
-                // transpose (the inverse of the inverse transpose),
-                // tangents by the inverse.
-                v.normal = (m.transpose() * a.normal).normalize_or_zero().to_array();
-                let t = (m.inverse() * a.tangent.truncate()).normalize_or_zero();
-                v.tangent = t.extend(a.tangent.w).to_array();
+            let q = c[k].lerp(centre, 0.02);
+            let mut wedge: Option<(f32, u32)> = None;
+            for &(f, w) in &wedges.ring[wedges.class[t[k] as usize] as usize] {
+                if surface.faces[f as usize].dot(facing) < 0.5 {
+                    continue;
+                }
+                let [a, b, cc] = surface.grid.triangles[f as usize];
+                let (d, _) = point_triangle(q, a, b, cc);
+                if wedge.is_none_or(|(best, _)| d < best) {
+                    wedge = Some((d, w));
+                }
             }
-            v.uv0 = a.uv0.to_array();
-            v.uv1 = a.uv1.to_array();
-            v.color = a.color.to_array().map(|x| x.round().clamp(0.0, 65535.0) as u16);
-            let key = words(&v);
-            let index = *seen.entry(key).or_insert_with(|| {
-                vertices.push(v);
-                vertices.len() as u32 - 1
-            });
+            let index = match wedge {
+                Some((_, w)) => {
+                    let key = (w, kept.position.map(f32::to_bits), kept.joints, kept.weights);
+                    *shared.entry(key).or_insert_with(|| {
+                        let from = source.vertices[w as usize];
+                        let v = if from.joints == kept.joints && from.weights == kept.weights {
+                            Vertex {
+                                position: kept.position,
+                                ..from
+                            }
+                        } else {
+                            express(&kept, &Attributes::of(&from, palette), palette)
+                        };
+                        vertices.push(v);
+                        vertices.len() as u32 - 1
+                    })
+                }
+                None => {
+                    stats.fallback += 1;
+                    let v = express(&kept, &surface.at(q, facing), palette);
+                    *seen.entry(words(&v)).or_insert_with(|| {
+                        vertices.push(v);
+                        vertices.len() as u32 - 1
+                    })
+                }
+            };
             indices.push(index);
         }
     }
     meshopt::optimize_vertex_cache_in_place(&mut indices, vertices.len());
     let vertices = meshopt::optimize_vertex_fetch(&mut indices, &vertices);
     (vertices, indices)
+}
+
+/// `kept` (its position and skin) with attributes `a` (model space at the
+/// rest pose) in its space.
+fn express(kept: &Vertex, a: &Attributes, palette: &[Mat4]) -> Vertex {
+    let m = Mat3::from_mat4(skin_matrix(kept, palette));
+    let mut v = *kept;
+    if m.determinant().abs() > 1e-12 {
+        // Model space back to the kept vertex's: normals by the transpose
+        // (the inverse of the inverse transpose), tangents by the inverse.
+        v.normal = (m.transpose() * a.normal).normalize_or_zero().to_array();
+        let t = (m.inverse() * a.tangent.truncate()).normalize_or_zero();
+        v.tangent = t.extend(a.tangent.w).to_array();
+    }
+    v.uv0 = a.uv0.to_array();
+    v.uv1 = a.uv1.to_array();
+    v.color = a.color.to_array().map(|x| x.round().clamp(0.0, 65535.0) as u16);
+    v
 }
 
 /// A vertex's bytes as words (to merge equal vertices).
@@ -258,18 +551,32 @@ fn bounds<'a>(points: impl Iterator<Item = &'a Vec3>) -> (Vec3, Vec3) {
     })
 }
 
-/// The source's triangles simplified to about `2^-level` of them, in
-/// vertex cache order.
-fn simplify(source: &Source, level: usize) -> Vec<u32> {
+/// The source's full triangle list simplified by `method` toward `target`
+/// triangles, in vertex cache order. `locked`: keep open edges (the model
+/// has several primitives, which must not crack apart).
+fn simplify(source: &Source, target: usize, method: Method, locked: bool) -> Vec<u32> {
     let (positions, indices) = (&source.positions, &source.indices);
-    if indices.is_empty() {
+    if indices.is_empty() || target == 0 {
         return Vec::new();
     }
     let bytes = meshopt::typed_to_bytes(positions);
     let adapter = VertexDataAdapter::new(bytes, 12, 0).expect("positions are 12-byte vertices");
-    let target = ((indices.len() / 3) >> level) * 3;
-    let options = SimplifyOptions::ErrorAbsolute | SimplifyOptions::Permissive | SimplifyOptions::LockBorder;
-    let mut list = meshopt::simplify(indices, &adapter, target, f32::MAX, options, None);
+    let mut options = SimplifyOptions::ErrorAbsolute | SimplifyOptions::Permissive;
+    if locked {
+        options |= SimplifyOptions::LockBorder;
+    }
+    let mut list = match method {
+        Method::Simplify => meshopt::simplify(indices, &adapter, target * 3, f32::MAX, options, None),
+        Method::Prune => meshopt::simplify(
+            indices,
+            &adapter,
+            target * 3,
+            f32::MAX,
+            options | SimplifyOptions::Prune,
+            None,
+        ),
+        Method::Sloppy => meshopt::simplify_sloppy(indices, &adapter, target * 3, f32::MAX, None),
+    };
     if !list.is_empty() {
         meshopt::optimize_vertex_cache_in_place(&mut list, positions.len());
     }
@@ -278,27 +585,63 @@ fn simplify(source: &Source, level: usize) -> Vec<u32> {
 
 /// The two-sided distance between surfaces `a` and `b`: the farthest a
 /// point sampled on either lies from the other (a sampled Hausdorff
-/// distance).
-pub fn deviation(a: &[[Vec3; 3]], b: &[[Vec3; 3]]) -> f32 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let (lo, hi) = bounds(a.iter().chain(b).flatten());
-    one_way(a, &Grid::new(b, lo, hi)).max(one_way(b, &Grid::new(a, lo, hi)))
+/// distance), with about `step` between samples.
+pub fn deviation(a: &[[Vec3; 3]], b: &[[Vec3; 3]], step: f32) -> f32 {
+    distances(a, b, step).max
 }
 
-/// The farthest a point sampled on `from` lies from `to`.
-fn one_way(from: &[[Vec3; 3]], to: &Grid<'_>) -> f32 {
-    let mut worst = 0.0f32;
-    for [p, q, r] in from {
-        for i in 0..=SAMPLES {
-            for j in 0..=SAMPLES - i {
-                let (u, v) = (i as f32 / SAMPLES as f32, j as f32 / SAMPLES as f32);
-                worst = worst.max(to.nearest(*p + (*q - *p) * u + (*r - *p) * v));
+/// [`deviation`] and the area-weighted root mean square distances.
+pub fn distances(a: &[[Vec3; 3]], b: &[[Vec3; 3]], step: f32) -> Distances {
+    if a.is_empty() || b.is_empty() {
+        return Distances::default();
+    }
+    let (lo, hi) = bounds(a.iter().chain(b).flatten());
+    let (max_ab, sq_ab, w_ab) = one_way(a, &Grid::new(b, lo, hi), step);
+    let (max_ba, sq_ba, w_ba) = one_way(b, &Grid::new(a, lo, hi), step);
+    let rms = |sq: f64, w: f64| if w > 0.0 { (sq / w).sqrt() as f32 } else { 0.0 };
+    let (rms_ab, rms_ba) = (rms(sq_ab, w_ab), rms(sq_ba, w_ba));
+    Distances {
+        max: max_ab.max(max_ba),
+        rms_ab,
+        rms_ba,
+        rms: ((rms_ab * rms_ab + rms_ba * rms_ba) / 2.0).sqrt(),
+    }
+}
+
+/// Points sampled per edge of triangle `t`: one per `step` of its longest
+/// edge, within [`SAMPLES`].
+fn samples(t: &[Vec3; 3], step: f32) -> usize {
+    let longest = (t[1] - t[0])
+        .length()
+        .max((t[2] - t[1]).length())
+        .max((t[0] - t[2]).length());
+    if step > 0.0 && longest.is_finite() {
+        ((longest / step).ceil() as usize).clamp(SAMPLES.0, SAMPLES.1)
+    } else {
+        SAMPLES.0
+    }
+}
+
+/// Over points sampled on `from`: the farthest from `to`, and the sums of
+/// weighted squared distances and of weights (each point weighs its
+/// triangle's area over its points).
+fn one_way(from: &[[Vec3; 3]], to: &Grid<'_>, step: f32) -> (f32, f64, f64) {
+    let (mut worst, mut sq, mut weight) = (0.0f32, 0.0f64, 0.0f64);
+    for t in from {
+        let [p, q, r] = *t;
+        let n = samples(t, step);
+        let w = 0.5 * (q - p).cross(r - p).length() as f64 / ((n + 1) * (n + 2) / 2) as f64;
+        for i in 0..=n {
+            for j in 0..=n - i {
+                let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                let d = to.nearest(p + (q - p) * u + (r - p) * v);
+                worst = worst.max(d);
+                sq += w * (d as f64) * (d as f64);
+                weight += w;
             }
         }
     }
-    worst
+    (worst, sq, weight)
 }
 
 /// Triangles bucketed by a uniform grid over the bounds of both surfaces,
@@ -491,26 +834,109 @@ mod tests {
         }
     }
 
+    /// [`field`] smooth-shaded: one vertex per grid point, shared by the
+    /// triangles around it.
+    fn smooth_field(side: u32) -> Model {
+        let mut m = field(side);
+        let height = |x: u32, z: u32| ((x * 7 + z * 13) % 5) as f32 * 0.05;
+        let row = side + 1;
+        m.vertices = (0..row * row)
+            .map(|i| {
+                let (x, z) = (i % row, i / row);
+                Vertex {
+                    position: [x as f32, height(x, z), z as f32],
+                    normal: [0.0, 1.0, 0.0],
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                    uv0: [x as f32 / side as f32, z as f32 / side as f32],
+                    color: [65535; 4],
+                    weights: [65535, 0, 0, 0],
+                    ..Vertex::default()
+                }
+            })
+            .collect();
+        m.indices = (0..side * side)
+            .flat_map(|i| {
+                let (x, z) = (i % side, i / side);
+                let v = |x: u32, z: u32| z * row + x;
+                [
+                    v(x, z),
+                    v(x, z + 1),
+                    v(x + 1, z),
+                    v(x + 1, z),
+                    v(x, z + 1),
+                    v(x + 1, z + 1),
+                ]
+            })
+            .collect();
+        m.primitives[0].vertex_count = m.vertices.len() as u32;
+        m.primitives[0].index_count = m.indices.len() as u32;
+        m
+    }
+
     #[test]
-    fn levels_halve_the_triangles_and_their_error_grows() {
+    fn the_ladder_is_geometric_down_to_the_floor() {
+        // The design's figures: the Fox and the field.
+        assert_eq!(ladder(576, MAX_RUNGS), [296, 152, 78, 40]);
+        assert_eq!(ladder(512, MAX_RUNGS), [271, 143, 76, 40]);
+        // Capped: fewer, longer steps, still ending at the floor.
+        assert_eq!(*ladder(6062, 4).last().unwrap(), 40);
+        assert_eq!(ladder(6062, 4).len(), 4);
+        assert_eq!(ladder(6062, MAX_RUNGS).len(), MAX_RUNGS);
+        // Too small for one step of at most KEEP.
+        assert!(ladder(50, MAX_RUNGS).is_empty());
+        assert_eq!(ladder(54, MAX_RUNGS), [40]);
+        assert!(ladder(2, MAX_RUNGS).is_empty());
+    }
+
+    #[test]
+    fn levels_step_down_to_the_floor_and_their_error_grows() {
         let mut m = field(16);
-        generate(&mut m);
+        let rungs = generate_with(&mut m, MAX_RUNGS);
         m.validate().unwrap();
-        assert_eq!(m.levels(), 1 + LEVELS);
         let triangles: Vec<usize> = (0..m.levels()).map(|l| m.level_indices(l, 0).len() / 3).collect();
         assert_eq!(triangles[0], 512);
+        assert!(m.levels() >= 4, "{triangles:?} {rungs:#?}");
         for w in triangles.windows(2) {
             assert!(w[1] as f32 <= KEEP * w[0] as f32, "{triangles:?}");
         }
+        // The last rung is the floor's, within its window.
+        let last = *triangles.last().unwrap() as f64;
+        assert!(
+            last >= WINDOW.0 * T_FLOOR && last <= WINDOW.1 * T_FLOOR,
+            "{triangles:?}"
+        );
         assert!(m.lods.windows(2).all(|w| w[0].error <= w[1].error));
-        // In model units: a level stays within an eighth of the field's
-        // 16-unit side (its border is locked, so the coarsest level folds
-        // the inside toward it).
+        // In model units: every level stays within an eighth of the
+        // field's 16-unit side.
         assert!(m.lods.iter().all(|l| l.error > 0.0 && l.error < 2.0), "{:?}", m.lods);
+        eprintln!(
+            "field(16): {triangles:?}, errors {:?}",
+            m.lods.iter().map(|l| l.error).collect::<Vec<_>>()
+        );
         // The same input, the same levels.
         let mut again = field(16);
-        generate(&mut again);
+        generate_with(&mut again, MAX_RUNGS);
         assert_eq!(again, m);
+    }
+
+    #[test]
+    fn smooth_levels_share_vertices() {
+        let mut m = smooth_field(16);
+        let rungs = generate_with(&mut m, MAX_RUNGS);
+        m.validate().unwrap();
+        assert!(m.levels() >= 4);
+        for l in 1..m.levels() {
+            let p = m.level_primitive(l, 0);
+            let per = p.vertex_count as f32 / (p.index_count / 3) as f32;
+            // Unshared corners would be 3 per triangle.
+            assert!(per < 1.5, "level {l}: {per} vertices per triangle; {rungs:#?}");
+        }
+        // Nearly every corner finds its wedge (a few on folds at the
+        // unlocked border do not).
+        for r in &rungs {
+            let level = r.level.as_ref().unwrap();
+            assert!(level.fallback * 20 < level.corners, "{r:#?}");
+        }
     }
 
     /// Two triangles over the square [0, side]² in the plane y = `y`.
@@ -525,19 +951,19 @@ mod tests {
     #[test]
     fn deviation_is_the_farthest_sampled_distance_either_way() {
         // Parallel squares: their gap.
-        assert!((deviation(&square(1.0, 0.0), &square(1.0, 0.5)) - 0.5).abs() < 1e-5);
+        assert!((deviation(&square(1.0, 0.0), &square(1.0, 0.5), 0.01) - 0.5).abs() < 1e-5);
         // A square and its lower-left quarter: the far corner from the
         // quarter's (one way only), the same in both orders.
         let far = 0.5f32.hypot(0.5);
-        assert!((deviation(&square(1.0, 0.0), &square(0.5, 0.0)) - far).abs() < 1e-5);
-        assert!((deviation(&square(0.5, 0.0), &square(1.0, 0.0)) - far).abs() < 1e-5);
-        assert!(deviation(&square(1.0, 0.0), &square(1.0, 0.0)) < 1e-6);
+        assert!((deviation(&square(1.0, 0.0), &square(0.5, 0.0), 0.01) - far).abs() < 1e-5);
+        assert!((deviation(&square(0.5, 0.0), &square(1.0, 0.0), 0.01) - far).abs() < 1e-5);
+        assert!(deviation(&square(1.0, 0.0), &square(1.0, 0.0), 0.01) < 1e-6);
     }
 
     #[test]
     fn a_mesh_too_small_to_simplify_keeps_one_level() {
         let mut m = field(1);
-        generate(&mut m);
+        generate_with(&mut m, MAX_RUNGS);
         m.validate().unwrap();
         assert_eq!(m.levels(), 1);
     }

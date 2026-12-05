@@ -134,6 +134,7 @@ fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances, sta
         let clip = m.clip(name).with_context(|| format!("--stance {name}: no such clip"))?;
         m.stance = Some(ae_model::pose::clip_bounds(m, clip));
     }
+    print_lod_rungs(&converted);
     let bytes = converted.model.to_bytes();
     std::fs::write(output, &bytes).with_context(|| format!("write {output}"))?;
     println!(
@@ -142,6 +143,38 @@ fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances, sta
         start.elapsed().as_secs_f64() * 1e3
     );
     model_info(output)
+}
+
+/// The level-of-detail ladder's rungs as measured at convert time: per
+/// level its target, triangles, vertices, the candidate kept, its errors
+/// over the footprint F (the stored max, the RMS against the full mesh and
+/// against the level before) and the corners that found no wedge.
+fn print_lod_rungs(converted: &ae_gltf::Converted) {
+    let f = converted.model.footprint();
+    let mut level = 0;
+    for r in &converted.lod {
+        let Some(l) = &r.level else {
+            let tried: Vec<String> = r
+                .candidates
+                .iter()
+                .map(|c| format!("{:?} {}", c.method, c.triangles))
+                .collect();
+            println!("  rung for {} triangles skipped ({})", r.target, tried.join(", "));
+            continue;
+        };
+        level += 1;
+        println!(
+            "  level {level} (target {}): {} triangles, {} vertices, {:?}, error/F {:.4}, RMS/F {:.4} (against the level before {:.4}), {:.1}% corners without a wedge",
+            r.target,
+            l.triangles,
+            l.vertices,
+            l.method,
+            l.error / f,
+            l.full.rms / f,
+            l.previous.rms / f,
+            100.0 * l.fallback as f32 / l.corners.max(1) as f32,
+        );
+    }
 }
 
 fn model_info(file: &str) -> Result<()> {
@@ -199,13 +232,19 @@ fn model_info(file: &str) -> Result<()> {
             p.index_count / 3
         );
     }
-    for (l, lod) in m.lods.iter().enumerate() {
-        let triangles: u32 = lod.primitives.iter().map(|r| r.index_count / 3).sum();
-        let vertices: u32 = lod.primitives.iter().map(|r| r.vertex_count).sum();
+    let footprint = m.footprint();
+    for l in 0..m.levels() {
+        let (mut triangles, mut vertices) = (0u32, 0u32);
+        for p in 0..m.primitives.len() {
+            let r = m.level_primitive(l, p);
+            triangles += r.index_count / 3;
+            vertices += r.vertex_count;
+        }
+        let error = if l == 0 { 0.0 } else { m.lods[l - 1].error };
         println!(
-            "  level {}: {triangles} triangles, {vertices} vertices, error {:.4}",
-            l + 1,
-            lod.error
+            "  level {l}: {triangles} triangles, {vertices} vertices, {:.3} vertices/triangle, error {error:.4}, error/F {:.4}",
+            vertices as f32 / triangles.max(1) as f32,
+            error / footprint
         );
     }
     for (i, t) in m.textures.iter().enumerate() {

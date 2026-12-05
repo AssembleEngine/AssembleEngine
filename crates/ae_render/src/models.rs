@@ -60,8 +60,9 @@ pub const DART_COMMAND_BYTES: u64 = 16;
 pub const CASCADES: u32 = ae_render_abi::module::SHADOW_CASCADES;
 
 /// Levels of detail a class draws at most, the full one included (the
-/// class table's `lod_error` holds levels 1 to 4).
-pub const MAX_LEVELS: usize = 5;
+/// class table's `lod_error` holds levels 1 to 7, `lod_triangles` levels 0
+/// to 6): the model format's limit.
+pub const MAX_LEVELS: usize = ae_model::MAX_LEVELS;
 
 /// Vertices of one dart (the darts' command in the template).
 pub const DART_VERTICES: u32 = 12;
@@ -124,9 +125,13 @@ struct GpuClass {
     pose: [u32; 4],
     /// x: levels of detail (1: the full one alone); 0, 0, 0.
     levels: [u32; 4],
-    /// The error of levels 1 to 4 (`ae_model::Lod::error`, measured at
-    /// the rest pose) in fitted units, as the sphere.
-    lod_error: [f32; 4],
+    /// The error of levels 1 to 7 (`ae_model::Lod::error`, measured at
+    /// the rest pose) in fitted units, as the sphere: level k at
+    /// `[(k - 1) / 4][(k - 1) % 4]`.
+    lod_error: [[f32; 4]; 2],
+    /// The triangles of levels 0 to 6 (all primitives): level k at
+    /// `[k / 4][k % 4]` (the triangle budget's test).
+    lod_triangles: [[u32; 4]; 2],
 }
 
 #[repr(C)]
@@ -515,7 +520,12 @@ impl ModelSet {
             model.validate().context("model")?;
             ensure!(!model.primitives.is_empty(), "a unit model without triangles");
             // Each level's primitives: their own vertices and indices.
-            let levels: Vec<Level> = (0..model.levels().min(MAX_LEVELS))
+            ensure!(
+                model.levels() <= MAX_LEVELS,
+                "a unit model with {} levels of detail, at most {MAX_LEVELS}",
+                model.levels()
+            );
+            let levels: Vec<Level> = (0..model.levels())
                 .map(|level| {
                     (0..model.primitives.len())
                         .map(|p| {
@@ -623,10 +633,13 @@ impl ModelSet {
                 }
             }
             regions += levels.len() as u32;
-            let mut lod_error = [0.0; 4];
+            let (mut lod_error, mut lod_triangles) = ([[0.0; 4]; 2], [[0u32; 4]; 2]);
             let (footprint, _) = fit(model);
-            for (e, lod) in lod_error.iter_mut().zip(&model.lods[..levels.len() - 1]) {
-                *e = lod.error / footprint;
+            for (k, lod) in model.lods.iter().enumerate() {
+                lod_error[k / 4][k % 4] = lod.error / footprint;
+            }
+            for (k, level) in levels.iter().enumerate().take(MAX_LEVELS - 1) {
+                lod_triangles[k / 4][k % 4] = level.iter().map(|&(_, _, count)| count / 3).sum();
             }
             let Posed {
                 rest_offset,
@@ -642,6 +655,7 @@ impl ModelSet {
                 pose: *pose,
                 levels: [levels.len() as u32, 0, 0, 0],
                 lod_error,
+                lod_triangles,
             };
             if !lights.is_empty() {
                 class_lights[c] = [model_lights.len() as u32, lights.len() as u32];
@@ -848,15 +862,17 @@ mod tests {
 
     #[test]
     fn classes_and_draws_match_the_shader_layout() {
-        // std430 in units_models.glsl: ModelClass is six vec4s (the sphere,
-        // cmd, fit, pose, levels, lodError); DrawRecord eight words.
-        assert_eq!(std::mem::size_of::<GpuClass>(), 96);
+        // std430 in units_models.glsl: ModelClass is nine vec4s (the
+        // sphere, cmd, fit, pose, levels, lodError[2], lodTriangles[2]);
+        // DrawRecord eight words.
+        assert_eq!(std::mem::size_of::<GpuClass>(), 144);
         assert_eq!(std::mem::offset_of!(GpuClass, sphere), 0);
         assert_eq!(std::mem::offset_of!(GpuClass, cmd), 16);
         assert_eq!(std::mem::offset_of!(GpuClass, fit), 32);
         assert_eq!(std::mem::offset_of!(GpuClass, pose), 48);
         assert_eq!(std::mem::offset_of!(GpuClass, levels), 64);
         assert_eq!(std::mem::offset_of!(GpuClass, lod_error), 80);
+        assert_eq!(std::mem::offset_of!(GpuClass, lod_triangles), 112);
         assert_eq!(std::mem::size_of::<GpuDraw>(), 32);
         assert_eq!(std::mem::offset_of!(GpuDraw, words), 16);
         assert_eq!(std::mem::offset_of!(GpuDraw, level), 20);

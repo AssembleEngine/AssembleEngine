@@ -5052,11 +5052,13 @@ fn units_model_shadows_culled() {
 
 /// Levels of detail: the camera's cull gives each model unit a level, the
 /// coarsest whose error (the converted Fox's, `ae_gltf::lod`) covers at most
-/// `units.lod_pixels` on the screen, and the coarsest to a unit it does not
-/// see; the camera's commands of each level count its units at that level.
-/// A big Fox at the camera's target draws at a finer level than a small
-/// one beside it, and a big one off screen at the coarsest. With `units.lod_pixels=0` every unit
-/// draws at the full level. Read back: each row's level after the
+/// `units.lod_pixels` on the screen, seen or not; the camera's commands of
+/// each level count its units at that level. A big Fox at the camera's
+/// target draws at a finer level than a small one beside it, and a big one
+/// off screen at its own distance's level, not the coarsest (its shadow
+/// shows). A triangle budget (`units.lod_budget`) makes no Fox finer, and
+/// one of almost no triangles takes every Fox to the coarsest level. With
+/// `units.lod_pixels=0` every unit draws at the full level. Read back: each row's level after the
 /// placement records (the last `capacity` words of `units.visible`) and
 /// the indirect commands' instance counts.
 #[test]
@@ -5206,7 +5208,10 @@ fn units_pick_levels_by_screen_error() {
         picked[0] < picked[1],
         "the big Fox finer than the small one: {picked:?}"
     );
-    assert_eq!(picked[2], coarsest, "the unseen Fox at the coarsest level: {picked:?}");
+    assert!(
+        picked[2] < coarsest,
+        "the unseen Fox at its distance's level, not the coarsest: {picked:?}"
+    );
     let mut want = vec![0u32; levels];
     for &level in &picked[..2] {
         want[level as usize] += 1;
@@ -5214,6 +5219,17 @@ fn units_pick_levels_by_screen_error() {
     assert_eq!(
         counts, want,
         "the camera's commands count the seen rows at their levels ({picked:?})"
+    );
+
+    let (budget, _) = render("units.lod_budget=1\n");
+    assert!(
+        budget.iter().zip(&picked).all(|(b, p)| b >= p),
+        "a budget makes no Fox finer: {budget:?} against {picked:?}"
+    );
+    let (starved, _) = render("units.lod_budget=0.0001\n");
+    assert_eq!(
+        starved, [coarsest; 3],
+        "a budget of almost no triangles takes every Fox to the coarsest level"
     );
 
     let (full, counts) = render("units.lod_pixels=0\n");

@@ -57,7 +57,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 photometry;          // x: exposure, y: unused, z: sun lux, w: sky lux
     uvec4 lists;              // x: the placement records' first word in each visible list (placedUnit); y: the selection's buffer (bindless index); z: its words (0: none selected)
     uvec4 pose;               // x: the custom records' first cell; y: seconds a sim frame (float bits); z: the palette's first scratch entry; w: the most bones of a posed model
-    vec4 lod;                 // x: the most pixels a level of detail's error may cover (0: the full level everywhere); y: 1 = tint units by their level
+    vec4 lod;                 // x: the most pixels a level of detail's error may cover (0: the full level everywhere); y: 1 = tint units by their level; z: the triangle budget a pixel of the unit's box (0: none)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).

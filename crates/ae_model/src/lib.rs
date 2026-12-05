@@ -199,6 +199,9 @@ pub struct LodPrimitive {
     pub index_count: u32,
 }
 
+/// Levels of detail a model may have, the full one included.
+pub const MAX_LEVELS: usize = 8;
+
 /// A simplified level of detail: every primitive with fewer triangles.
 /// Level 0 is the primitives themselves; [`Model::lods`] holds levels 1
 /// and up, coarsest last.
@@ -715,6 +718,12 @@ impl Model {
         for (i, p) in self.primitives.iter().enumerate() {
             check(&format!("primitive {i}"), p)?;
         }
+        ensure!(
+            self.lods.len() < MAX_LEVELS,
+            "{} levels of detail past the full one, at most {}",
+            self.lods.len(),
+            MAX_LEVELS - 1
+        );
         let mut last_error = 0.0f32;
         for (l, lod) in self.lods.iter().enumerate() {
             let level = l + 1;

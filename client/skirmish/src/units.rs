@@ -49,6 +49,10 @@ pub struct Shape {
     /// The most pixels a level of detail's error may cover on the screen
     /// (`units.lod_pixels`; 0: every unit at its full level).
     pub lod_pixels: f32,
+    /// A coarser level while the finer one has more than this many
+    /// triangles a pixel of the unit's box on the screen
+    /// (`units.lod_budget`; 0: none).
+    pub lod_budget: f32,
     /// The mirror cull reads the water tiles (`units.mirror_tiles`, default
     /// 1; 0: each unit's widened box is tested whole, as before the tiles).
     pub mirror_tiles: bool,
@@ -80,6 +84,7 @@ impl Shape {
             capacity: env.setting_or("units.capacity", 1),
             min_pixels: env.setting_or("units.min_pixels", 0.0),
             lod_pixels: env.setting_or("units.lod_pixels", 2.0f32).max(0.0),
+            lod_budget: env.setting_or("units.lod_budget", 0.0f32).max(0.0),
             mirror_tiles: env.setting_or("units.mirror_tiles", 1u8) != 0,
             classes,
             models,
@@ -869,7 +874,7 @@ impl Units {
             lod: [
                 self.shape.lod_pixels,
                 (f.flags & ae_render_sdk::abi::module::debug::LOD_COLORS != 0) as u32 as f32,
-                0.0,
+                self.shape.lod_budget,
                 0.0,
             ],
         };

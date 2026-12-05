@@ -46,7 +46,8 @@ struct ModelClass {
     vec4 fit;    // x: 1 / footprint radius
     uvec4 pose;  // in anim[]: first bone, bones, first joint, 0
     uvec4 levels;  // x: levels of detail (1: the full one alone)
-    vec4 lodError; // levels 1..4: how far each strays from the full mesh at rest, fitted units
+    vec4 lodError[2];      // levels 1..7: how far each strays from the full mesh at rest, fitted units
+    uvec4 lodTriangles[2]; // levels 0..6: triangles (the budget's test)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Classes { ModelClass modelClasses[MAX_CLASSES]; } ae_Classes[];
 #define modelClasses ae_Classes[AE_BUF(10)].modelClasses

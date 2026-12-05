@@ -58,6 +58,8 @@ pub struct Converted {
     pub model: Model,
     /// What was dropped or approximated, one line each.
     pub warnings: Vec<String>,
+    /// What each rung of the level-of-detail ladder measured.
+    pub lod: Vec<lod::Rung>,
 }
 
 /// Converts the file at `path` (external buffers and images relative to it).
@@ -113,11 +115,12 @@ pub fn convert_with(bytes: &[u8], base: Option<&Path>, tolerances: &Tolerances) 
     c.run()?;
     let mut model = c.model;
     model.merge_primitives();
-    lod::generate(&mut model);
+    let lod = lod::generate(&mut model);
     model.validate().context("converted model")?;
     Ok(Converted {
         model,
         warnings: c.warnings,
+        lod,
     })
 }
 

@@ -2,8 +2,8 @@
 // units_cull.comp for a renderer with models: a unit of a class with a
 // model is tested with its model's bounding sphere and appended to the
 // region of the visible list of its class at the level of detail the
-// camera picks (pickLevel: by its error's size on the screen; the coarsest
-// when the camera does not see it), counted in each of that level's
+// camera picks (pickLevel: by its error's size on the screen, seen or not:
+// a unit off the screen still casts its shadow), counted in each of that level's
 // commands (one per primitive, classCommands), and queued for the pose
 // (queuePose, then flushPose once per invocation after the cull; a row with
 // POSE_ALWAYS is queued whatever draws it); the others as darts.
@@ -101,15 +101,12 @@ void cull(uint i) {
     }
 #else
     if (mc.cmd.y != 0u) {
+        // Pixels a fitted unit covers at the sphere's nearest point, seen or
+        // not: a unit just off the screen casts its shadow at its own level.
         vec3 c = place(unit, mc.sphere.xyz);
         float cr = mc.sphere.w * unit.size;
-        if (inView(c, cr + rideMargin(unit))) {
-            // Pixels a fitted unit covers at the sphere's nearest point.
-            float near = max(distance(c, UNIT_VIEW_POS) - cr, 1e-3);
-            level = pickLevel(mc, unit.size * u.camPos.w / near);
-        } else {
-            level = unseenLevel(mc);
-        }
+        float near = max(distance(c, UNIT_VIEW_POS) - cr, 1e-3);
+        level = pickLevel(mc, unit.size * u.camPos.w / near);
     }
     ae_Levels[UNIT_VISIBLE_INDEX].levelWords[levelAt(i)] = level;
 #endif

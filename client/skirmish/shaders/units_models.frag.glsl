@@ -64,10 +64,11 @@ void main() {
     // A unit the HUD selected: its base colour halfway to white.
     base.rgb = mix(base.rgb, vec3(1.0), 0.5 * float(inMaterial >> 31));
     // Tinted by the level of detail (u.lod.y; the L key): green full,
-    // then yellow, orange, red, magenta.
+    // then yellow, orange, red, magenta, blue, cyan, white (level 7).
     if (u.lod.y > 0.5) {
-        const vec3 tints[5] = vec3[5](vec3(0.1, 0.9, 0.1), vec3(0.9, 0.9, 0.1), vec3(1.0, 0.5, 0.0), vec3(0.9, 0.1, 0.1), vec3(0.9, 0.1, 0.9));
-        base.rgb = mix(base.rgb, tints[min((inMaterial >> 28u) & 7u, 4u)], 0.7);
+        const vec3 tints[8] = vec3[8](vec3(0.1, 0.9, 0.1), vec3(0.9, 0.9, 0.1), vec3(1.0, 0.5, 0.0), vec3(0.9, 0.1, 0.1),
+                                      vec3(0.9, 0.1, 0.9), vec3(0.3, 0.2, 1.0), vec3(0.1, 0.8, 0.9), vec3(1.0, 1.0, 1.0));
+        base.rgb = mix(base.rgb, tints[(inMaterial >> 28u) & 7u], 0.7);
     }
 #ifdef MASKED
     if (base.a < m.emissive.w) {
