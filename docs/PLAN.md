@@ -7822,8 +7822,14 @@ alone matched the unculled one pixel for pixel, `CULL_BACK` drew the far sides a
 self-shadow lines). Each double-sided primitive's open pieces are drawn again with the winding
 reversed, which brings back the claw's plate: 11–21% more triangles on the mechs' full levels, up
 to 40% on a coarse one. The 45 m close-up now differs from the unculled frame in 227 pixels (max
-over channels > 2), the 150 m view in 801, all in distant crowds and invisible side by side;
-validation clean, the GPU suites pass. Its timing is not measured yet (the experiment's −17% and
+over channels > 2), the 150 m view in 801, all in distant crowds and invisible side by side; with
+every unit at its full level (`--unit-lod-pixels 0`) the close-up matches the unculled build pixel
+for pixel, so the rest is the coarse levels' simplified geometry. The reflection's winding
+(`front_face(true)`) is right: `coast_planar_reflection_is_clipped_and_observer_safe` draws a
+model box in it and fails with `CULL_FRONT` there. The Fox (one-sided, its levels 2 and 3 open
+pieces) matches the unculled build pixel for pixel at level 2 (`--model fox.aemodel`, 45 m; level
+3 shares level 4's error and is never picked). Validation clean, the GPU suites pass. The
+triangle budget (`--unit-lod-budget`) counts the doubled triangles in each level's total. Its timing is not measured yet (the experiment's −17% and
 −23% at 700 m drew no doubled triangles).
 
 ## TODO (open, not a priority now)
