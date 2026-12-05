@@ -49,6 +49,9 @@ pub struct Shape {
     /// The most pixels a level of detail's error may cover on the screen
     /// (`units.lod_pixels`; 0: every unit at its full level).
     pub lod_pixels: f32,
+    /// The mirror cull reads the water tiles (`units.mirror_tiles`, default
+    /// 1; 0: each unit's widened box is tested whole, as before the tiles).
+    pub mirror_tiles: bool,
     pub classes: [[f32; 4]; MAX_CLASSES],
     pub models: Option<ModelShape>,
 }
@@ -77,6 +80,7 @@ impl Shape {
             capacity: env.setting_or("units.capacity", 1),
             min_pixels: env.setting_or("units.min_pixels", 0.0),
             lod_pixels: env.setting_or("units.lod_pixels", 2.0f32).max(0.0),
+            mirror_tiles: env.setting_or("units.mirror_tiles", 1u8) != 0,
             classes,
             models,
         }
@@ -183,6 +187,16 @@ pub struct Units {
     pub refract: bool,
     /// This frame refracts (the water is drawn).
     refracting: bool,
+    /// The water is drawn this frame: the reflection's lists are filled only
+    /// then (its draw runs only then).
+    water_drawn: bool,
+    /// Rows neither own nor seen ([`crate::feed::Feed::overlay_rows`]):
+    /// without any, a refraction frame's water overlay has nothing to draw.
+    overlay_rows: u32,
+    /// Rows the SUB variants treat apart (blips, ghosts and submerged
+    /// rows): without any, a refraction frame binds the plain variants,
+    /// which draw the same (the SUB fragment's alpha is 1 for a dry row).
+    sub_rows: u32,
     sub: Option<Sub>,
     /// The waves the hulls ride, their riding pipelines, and this frame's
     /// patch (push words) with the wave image's index.
@@ -191,6 +205,9 @@ pub struct Units {
     pub ride: Option<(crate::waves::Patch, u32)>,
     /// The water's reflection's lists, filled by the same cull.
     pub mirror: Option<crate::reflect::UnitMirror>,
+    /// Marks the water tiles and sums them (units_mirror_water.comp), before
+    /// the cull fills the reflection's lists.
+    water_tiles: Option<PipelineId>,
     pub frame: BufferId,
     pub table: BufferId,
     pub instances: BufferId,
@@ -537,8 +554,12 @@ impl Units {
         if let Some(mirror) = mirror {
             cull_pass = cull_pass
                 .discard(mirror.visible, Role::StorageBufferWrite(cs))
+                .discard(mirror.water, Role::StorageBufferWrite(cs))
                 .write(mirror.indirect, cs);
         }
+        let water_tiles = mirror
+            .filter(|_| shape.mirror_tiles)
+            .map(|_| compute(g, "units water tiles", spirv!("units_mirror_water.comp")));
         if let Some(mi) = models {
             cull_pass = cull_pass
                 .read(mi.classes, cs)
@@ -556,11 +577,15 @@ impl Units {
             shape,
             refract,
             refracting: false,
+            water_drawn: false,
+            overlay_rows: 0,
+            sub_rows: 0,
             sub,
             waves,
             riding,
             ride: None,
             mirror,
+            water_tiles,
             frame,
             table,
             instances,
@@ -729,7 +754,11 @@ impl Units {
     /// the feed's light offsets depend on it.
     pub fn refracts(&self, c: &Config, f: &FrameData) -> bool {
         // Master refracted only while the water was drawn.
-        self.sub.is_some() && c.ground.water_level.is_some() && f.flags & ae_render_sdk::abi::module::debug::WATER != 0
+        self.sub.is_some() && Self::water_drawn(c, f)
+    }
+
+    fn water_drawn(c: &Config, f: &FrameData) -> bool {
+        c.ground.water_level.is_some() && f.flags & ae_render_sdk::abi::module::debug::WATER != 0
     }
 
     pub fn update(
@@ -745,6 +774,9 @@ impl Units {
         (self.jobs, self.writes, self.light_total) = (feed.jobs, feed.at.len() as u32, feed.lights);
         self.fresh = f.flags & FRAME_STATE_FRESH != 0;
         self.refracting = self.refracts(c, f);
+        self.water_drawn = Self::water_drawn(c, f);
+        self.overlay_rows = feed.overlay_rows;
+        self.sub_rows = feed.overlay_rows + feed.submerged_rows;
         if self.fresh && self.models.is_none() {
             let words = [UNIT_VERTICES, 0, 0, 0, UNIT_VERTICES, 0, 0, 0];
             up.write_pod(self.indirect, 0, &words);
@@ -944,12 +976,26 @@ impl Units {
         if self.rows == 0 {
             return;
         }
-        let words = match self.mirror {
+        let mirror = self.mirror.filter(|_| self.water_drawn);
+        let words = match mirror {
             Some(m) => [0, 1, r.storage_buffer(m.visible), r.storage_buffer(m.indirect)],
             None => [0; 4],
         };
+        let mut push = self.with_words(words);
+        // The water tiles the mirror test reads: marked, then summed.
+        if let (Some(m), Some(tiles)) = (mirror, self.water_tiles) {
+            push.words2[..2].copy_from_slice(&[r.storage_buffer(m.water), 1]);
+            let mut p = push;
+            r.bind(tiles);
+            for (mode, groups) in [(0, crate::reflect::WATER_TILES.div_ceil(256)), (1, 1)] {
+                p.words = [mode, 0, 0, 0];
+                r.push(&p);
+                r.dispatch(groups, 1, 1);
+                r.barrier(Barrier::compute());
+            }
+        }
         r.bind(self.active().map_or(self.cull, |s| s.cull));
-        r.push(&self.with_words(words));
+        r.push(&push);
         r.dispatch(self.rows.div_ceil(64), 1, 1);
     }
 
@@ -992,21 +1038,24 @@ impl Units {
         }
     }
 
-    /// The SUB pipelines, while this frame refracts.
+    /// The SUB pipelines, while this frame refracts and some row needs
+    /// them.
     fn active(&self) -> Option<&Sub> {
-        self.sub.as_ref().filter(|_| self.refracting)
+        self.sub.as_ref().filter(|_| self.refracting && self.sub_rows > 0)
     }
 
-    /// This frame refracts: the SUB cull split the lists and submerged rows
-    /// sit at their depth (the shadow casters follow).
+    /// This frame draws the SUB variants: the SUB cull split the lists and
+    /// submerged rows sit at their depth (the shadow casters follow).
     pub fn refracting(&self) -> bool {
-        self.refracting
+        self.active().is_some()
     }
 
     fn record_draw(&self, r: &mut Recorder<'_>, overlay: bool) {
         let sub = self.active();
-        // Without refraction this frame there is no overlay list.
-        if overlay && sub.is_none() {
+        // Without refraction this frame there is no overlay list, and it
+        // holds only blips and ghosts: with none, nothing is recorded (the
+        // pass is skipped, its barriers too).
+        if overlay && (sub.is_none() || self.overlay_rows == 0) {
             return;
         }
         // The overlay's commands follow the camera's and the cascades'.

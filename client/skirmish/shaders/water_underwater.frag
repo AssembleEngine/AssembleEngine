@@ -38,6 +38,13 @@ void main() {
     vec3 world = worldAt(pixel, size, z);
     float depth = u.water.x - world.y;
 #ifdef WATER_MESH
+    // The displacement stays within WAVE_BOUND (water_blur clamps the
+    // patch): ground that high is dry whatever the waves, so its wave
+    // sample is skipped.
+    if (depth <= -WAVE_BOUND) {
+        outColor = vec4(0.0);
+        return;
+    }
     depth += waterDisplacement(world.xz);
 #endif
     if (depth <= 0.0) {

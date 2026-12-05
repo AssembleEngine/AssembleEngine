@@ -124,44 +124,46 @@ digraph frame_graph {
   // resource lights.list: sampled -, storage image -, storage buffer 1
   // physical 2 Transient: units.visible_reflect
   // resource units.visible_reflect: sampled -, storage image -, storage buffer 3
-  // physical 3 Transient: terrain.leaves_reflect
-  // resource terrain.leaves_reflect: sampled -, storage image -, storage buffer 9
-  // physical 4 Transient: terrain.indirect_reflect
-  // resource terrain.indirect_reflect: sampled -, storage image -, storage buffer 10
-  // physical 5 Transient: lights.clusters
+  // physical 3 Transient: units.water_tiles
+  // resource units.water_tiles: sampled -, storage image -, storage buffer 5
+  // physical 4 Transient: terrain.leaves_reflect
+  // resource terrain.leaves_reflect: sampled -, storage image -, storage buffer 10
+  // physical 5 Transient: terrain.indirect_reflect
+  // resource terrain.indirect_reflect: sampled -, storage image -, storage buffer 11
+  // physical 6 Transient: lights.clusters
   // resource lights.clusters: sampled -, storage image -, storage buffer 2
-  // physical 6 Transient: particles.keys
-  // resource particles.keys: sampled -, storage image -, storage buffer 5
-  // physical 7 Transient: particles.keys.sort
-  // resource particles.keys.sort: sampled -, storage image -, storage buffer 6
-  // physical 8 Transient: particles.sort.histograms
-  // resource particles.sort.histograms: sampled -, storage image -, storage buffer 7
-  // physical 9 Transient: particles.indirect
-  // resource particles.indirect: sampled -, storage image -, storage buffer 8
-  // physical 10 Transient: shadows.color
+  // physical 7 Transient: particles.keys
+  // resource particles.keys: sampled -, storage image -, storage buffer 6
+  // physical 8 Transient: particles.keys.sort
+  // resource particles.keys.sort: sampled -, storage image -, storage buffer 7
+  // physical 9 Transient: particles.sort.histograms
+  // resource particles.sort.histograms: sampled -, storage image -, storage buffer 8
+  // physical 10 Transient: particles.indirect
+  // resource particles.indirect: sampled -, storage image -, storage buffer 9
+  // physical 11 Transient: shadows.color
   // resource shadows.color: sampled 7, storage image -, storage buffer -
-  // physical 11 Transient: water.reflection
+  // physical 12 Transient: water.reflection
   // resource water.reflection: sampled 11, storage image -, storage buffer -
-  // physical 12 Transient: water.reflection.depth
+  // physical 13 Transient: water.reflection.depth
   // resource water.reflection.depth: sampled -, storage image -, storage buffer -
-  // physical 13 Transient: depth
+  // physical 14 Transient: depth
   // resource depth: sampled 3, storage image -, storage buffer -
-  // physical 14 Transient: scene
+  // physical 15 Transient: scene
   // resource scene: sampled 4, storage image -, storage buffer -
-  // physical 15 Transient: glow
+  // physical 16 Transient: glow
   // resource glow: sampled 5, storage image -, storage buffer -
-  // physical 16 Transient: particles.half.depth
+  // physical 17 Transient: particles.half.depth
   // resource particles.half.depth: sampled 10, storage image -, storage buffer -
-  // physical 17 Transient: particles.half.color
+  // physical 18 Transient: particles.half.color
   // resource particles.half.color: sampled 8, storage image -, storage buffer -
-  // physical 18 Transient: particles.half.glow
+  // physical 19 Transient: particles.half.glow
   // resource particles.half.glow: sampled 9, storage image -, storage buffer -
-  // physical 19 Transient: bloom.0
+  // physical 20 Transient: bloom.0
   // resource bloom.0: sampled 12, storage image -, storage buffer -
-  // physical 20 Transient: bloom.1
+  // physical 21 Transient: bloom.1
   // resource bloom.1: sampled 13, storage image -, storage buffer -
-  // physical 21 Transient: display
+  // physical 22 Transient: display
   // resource display: sampled 6, storage image -, storage buffer -
-  // physical 22 Transient: ui.mask
+  // physical 23 Transient: ui.mask
   // resource ui.mask: sampled -, storage image -, storage buffer -
 }

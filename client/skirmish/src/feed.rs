@@ -187,6 +187,12 @@ pub struct Feed {
     /// Posed rows.
     pub jobs: u32,
     pub lights: u32,
+    /// [`Self::rows`]: rows neither own nor seen (blips and ghosts), the
+    /// only ones a refraction frame's water overlay draws, and rows under
+    /// the water (`ATTR_WATER` above 0). Without either, the units' SUB
+    /// variants draw what the plain ones do.
+    pub overlay_rows: u32,
+    pub submerged_rows: u32,
     /// Bumped by every [`Self::build`] and [`Self::rows`]: the uploads
     /// of the rows follow it.
     pub revision: u64,
@@ -331,7 +337,12 @@ impl Feed {
         self.light_offsets.clear();
         self.light_offsets.resize(capacity, 0);
         let (mut range, mut jobs, mut lights) = (self.shape.ranges, 0u32, 0u32);
+        (self.overlay_rows, self.submerged_rows) = (0, 0);
         for r in 0..rows {
+            if r < capacity {
+                self.overlay_rows += u32::from(self.columns[ATTR_VIEW][r] > VIEW_SEEN);
+                self.submerged_rows += u32::from(f32::from_bits(self.columns[ATTR_WATER][r]) > 0.0);
+            }
             let class = (self.columns[ATTR_CLASS][r] as usize).min(MAX_CLASSES - 1);
             let n = self.shape.class_lights.get(class).copied().unwrap_or(0);
             if n > 0 && (!refract || self.columns[ATTR_VIEW][r] <= VIEW_SEEN) {
@@ -848,9 +859,20 @@ mod tests {
         assert_eq!(f.columns[ATTR_CLASS], [1, 3, 4], "own look, seen look, blip");
         assert_eq!(f.columns[ATTR_RADIUS][2], BLIP_RADIUS.to_bits());
         assert_eq!(f.columns[ATTR_PREV_X][0], 0.5f32.to_bits());
+        f.rows(true);
+        assert_eq!((f.overlay_rows, f.submerged_rows), (1, 0), "the blip is the overlay's");
+        f.columns[ATTR_WATER][0] = 2.5f32.to_bits();
+        f.rows(true);
+        assert_eq!(f.submerged_rows, 1, "a row under the water");
         f.build(5, SPECTATOR, &rows, &[], false);
         assert_eq!(f.shown, [Shown::Own; 3], "a spectator owns every row");
         assert_eq!(f.columns[ATTR_CLASS], [1, 1, 0]);
+        f.rows(true);
+        assert_eq!(
+            (f.overlay_rows, f.submerged_rows),
+            (0, 0),
+            "nothing for the SUB variants"
+        );
     }
 
     #[test]

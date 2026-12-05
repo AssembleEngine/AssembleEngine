@@ -11361,3 +11361,153 @@ const SCENE_EXTENT: vk::Extent2D = vk::Extent2D {
     width: 320,
     height: 200,
 };
+
+/// The mirror cull's water tiles (`units_mirror_water.comp`) keep every unit
+/// whose reflection the water can show and drop units far from any water
+/// on the screen. An 8 km map, sea along its west edge and land 30 m high
+/// elsewhere; a row of darts on the shore and a block of 400 about 3.5 km
+/// inland, from 3 km over the shore and from 20 km: the reflection target is
+/// identical with the tiles and with each unit's widened box tested alone
+/// (`units.mirror_tiles=0`, the conservative test before the tiles), the
+/// shore's units stay, the tiles never keep more units, and from afar they
+/// drop the inland block, which the box alone keeps (it rounds a far view's
+/// footprint out to kilometre-wide pyramid blocks).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn mirror_tiles_keep_the_reflections_the_water_shows() {
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use glam::Vec2;
+
+    fn words(b: &[u8]) -> Vec<u32> {
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
+    }
+
+    let gpu = gpu();
+    let (corners, cell) = (1025usize, 8.0f32);
+    let sea = 64usize;
+    let data = (0..corners * corners)
+        .map(|i| if i % corners < sea { 0.0 } else { 0.3 })
+        .collect();
+    let heightmap = Heightmap {
+        width: corners,
+        height: corners,
+        data,
+    };
+    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let level = 10.0;
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, 100.0, 0.0, Some(level));
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let side = (corners - 1) as f32 * cell;
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    let shore = (0..20).map(|k| Vec2::new(sea as f32 * cell + 40.0, side * 0.5 - 300.0 + 30.0 * k as f32));
+    let inland = (0..400).map(|k| {
+        Vec2::new(
+            3700.0 + 30.0 * (k % 20) as f32,
+            side * 0.5 - 300.0 + 30.0 * (k / 20) as f32,
+        )
+    });
+    let spots: Vec<Vec2> = shore.chain(inland).collect();
+    let (shore, placed) = (20u32, spots.len());
+    for p in &spots {
+        let (x, z) = (p.x, p.y);
+        let words = [
+            x.to_bits(),
+            z.to_bits(),
+            x.to_bits(),
+            z.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            6.0f32.to_bits(),
+            0,
+        ];
+        for (a, word) in words.into_iter().enumerate() {
+            columns[a].push(word);
+        }
+    }
+    let capacity = placed.next_power_of_two();
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    // The reflection target and the darts' mirror instance count.
+    let render = |settings: &str, target: Vec2, distance: f32| -> (Vec<u8>, u32) {
+        let mut app = App::new(source.clone())
+            .with_water()
+            .with_water_tiers(WaterTiers {
+                reflect: true,
+                ..Default::default()
+            })
+            .with_units(UnitsSetup {
+                world: unit_world(1, at_rest(columns.clone()), 0),
+                looks: 0,
+                posed: Vec::new(),
+                capacity: capacity as u32,
+                tick_hz: 30,
+                classes: vec![UnitClass {
+                    color: [0.9, 0.1, 0.1],
+                    gamut: ae_render::colorspace::Gamut::Bt709,
+                    floats: false,
+                }],
+                min_pixels: 1.0,
+                models: vec![None],
+            })
+            .with_probe("water.reflection")
+            .with_probe("units.indirect_reflect");
+        app.settings = settings.into();
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = target;
+            view.camera.yaw = 0.45;
+            view.camera.pitch = 0.9;
+            view.camera.distance = distance;
+            view.fog = false;
+            view.time = Some(0.0);
+        }
+        let info = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        run_headless(&gpu, &mut app, info, 4, config()).unwrap();
+        let reflection = app.probed_named("water.reflection").unwrap();
+        let mirrored = words(&app.probed_named("units.indirect_reflect").unwrap())[1];
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        (reflection, mirrored)
+    };
+    let near = Vec2::new(sea as f32 * cell + 300.0, side * 0.5);
+    let far = Vec2::new(2400.0, side * 0.5);
+    for (target, distance, far_view) in [(near, 3000.0, false), (far, 20000.0, true)] {
+        let (tiled, kept) = render("", target, distance);
+        let (whole, kept_whole) = render("units.mirror_tiles=0\n", target, distance);
+        eprintln!("{distance} m, {placed} units: the tiles keep {kept}, the box alone {kept_whole}");
+        assert!(
+            kept >= shore.min(kept_whole),
+            "the shore's units stay ({kept}, {distance} m)"
+        );
+        assert!(kept <= kept_whole, "{kept} against {kept_whole} ({distance} m)");
+        if far_view {
+            assert_eq!(kept, shore, "the inland block is dropped from afar");
+            assert!(kept_whole > shore, "the box alone keeps inland units ({kept_whole})");
+        }
+        assert!(
+            tiled == whole,
+            "the reflection the water samples is unchanged ({distance} m)"
+        );
+    }
+    assert_eq!(gpu.instance.counters.errors(), 0);
+    assert_eq!(gpu.instance.counters.warnings(), 0);
+}

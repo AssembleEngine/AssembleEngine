@@ -1,0 +1,67 @@
+#version 460
+// The water tiles the units' mirror cull reads (units_mirror_cull.glsl):
+// with ae.words.x 0, one invocation per tile marks whether water may show
+// in it (its NDC rectangle's slab footprint over ground below the slab's
+// top, or the eye in the slab); with 1, one workgroup sums the marks into
+// the summed-area table. src/units.rs records both before the cull, while
+// the water is drawn.
+#define CULL
+#define WATER_TILES_WRITE
+#include "units_common.glsl"
+#include "water_patch.glsl"
+#include "units_mirror_cull.glsl"
+
+layout(local_size_x = 256) in;
+
+void markTile(uint t) {
+    if (t >= WATER_TILES_X * WATER_TILES_Y) {
+        return;
+    }
+    uvec2 tile = uvec2(t % WATER_TILES_X, t / WATER_TILES_X);
+    vec2 lo = vec2(waterTileEdge(tile.x, WATER_TILES_X), waterTileEdge(tile.y, WATER_TILES_Y));
+    vec2 hi = vec2(waterTileEdge(tile.x + 1u, WATER_TILES_X), waterTileEdge(tile.y + 1u, WATER_TILES_Y));
+    float level = u.height.z;
+    float low = level - WAVE_BOUND, high = level + WAVE_BOUND;
+    vec3 eye = u.camPos.xyz;
+    bool wet = eye.y <= high || slabFootprintWet(eye, lo, hi, low, high);
+    waterTiles[t] = wet ? 1u : 0u;
+}
+
+// Rows' running sums, then columns', in shared memory (256 invocations:
+// one per row, then one per column; the table is 9,417 words).
+shared uint sums[(WATER_TILES_X + 1u) * (WATER_TILES_Y + 1u)];
+
+void sumTiles() {
+    uint lane = gl_LocalInvocationID.x;
+    uint width = WATER_TILES_X + 1u;
+    uint words = width * (WATER_TILES_Y + 1u);
+    for (uint i = lane; i < words; i += 256u) {
+        uint x = i % width, y = i / width;
+        sums[i] = x == 0u || y == 0u ? 0u : waterTiles[(y - 1u) * WATER_TILES_X + x - 1u];
+    }
+    barrier();
+    for (uint y = lane + 1u; y <= WATER_TILES_Y; y += 256u) {
+        for (uint x = 1u; x <= WATER_TILES_X; x++) {
+            sums[y * width + x] += sums[y * width + x - 1u];
+        }
+    }
+    barrier();
+    for (uint x = lane + 1u; x <= WATER_TILES_X; x += 256u) {
+        for (uint y = 1u; y <= WATER_TILES_Y; y++) {
+            sums[y * width + x] += sums[(y - 1u) * width + x];
+        }
+    }
+    barrier();
+    uint base = WATER_TILES_X * WATER_TILES_Y;
+    for (uint i = lane; i < words; i += 256u) {
+        waterTiles[base + i] = sums[i];
+    }
+}
+
+void main() {
+    if (ae.words.x == 0u) {
+        markTile(gl_GlobalInvocationID.x);
+    } else if (gl_WorkGroupID.x == 0u) {
+        sumTiles();
+    }
+}

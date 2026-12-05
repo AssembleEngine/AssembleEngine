@@ -242,6 +242,15 @@ impl SceneModule for Scene {
             })
         });
         let wave_images = waves.as_ref().map(|w| w.images);
+        let floats: Vec<bool> = units::Shape::new(env)
+            .classes
+            .iter()
+            .map(|c| c[3] as u32 & 1 != 0)
+            .collect();
+        // Only floating hulls ride the waves: with none, the units, their
+        // casters and their reflection get no riding pipelines (every vertex
+        // of those would sample the ground and test the class for nothing).
+        let hull_waves = wave_images.map(|w| w.waves).filter(|_| floats.iter().any(|&f| f));
         // The units' cull (every view's, the shadows' after it), then the
         // pose of the rows they queued, before anything draws them; the
         // lights' pass appends their model lights.
@@ -255,7 +264,7 @@ impl SceneModule for Scene {
                 lights.buffers,
                 reflect_tier,
                 refract,
-                wave_images.map(|w| w.waves),
+                hull_waves,
                 units_of,
             )
         });
@@ -362,11 +371,6 @@ impl SceneModule for Scene {
         };
         let post = post::Post::declare(g, &c, post_inputs, display, |s: &mut Scene| &mut s.post);
         let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
-        let floats = units::Shape::new(env)
-            .classes
-            .iter()
-            .map(|c| c[3] as u32 & 1 != 0)
-            .collect();
         let mut scene = Scene {
             config: c,
             units,
@@ -547,7 +551,7 @@ impl SceneModule for Scene {
             None => None,
         };
         if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
-            u.ride = ride;
+            u.ride = ride.filter(|_| u.waves.is_some());
             u.update(c, f, feed, ix, unit_shadow, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }

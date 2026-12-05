@@ -56,7 +56,17 @@ pub fn scaled_extent(width: u32, height: u32, divisor: u32) -> (u32, u32) {
 pub struct UnitMirror {
     pub visible: BufferId,
     pub indirect: BufferId,
+    /// The water tiles the units' cull reads (units_mirror_cull.glsl): one
+    /// word per tile, then their summed-area table.
+    pub water: BufferId,
 }
+
+/// The water tiles' grid over the camera's screen (units_mirror_cull.glsl
+/// WATER_TILES_X, WATER_TILES_Y).
+pub const WATER_TILES_X: u32 = 128;
+pub const WATER_TILES_Y: u32 = 72;
+pub const WATER_TILES: u32 = WATER_TILES_X * WATER_TILES_Y;
+const WATER_TILE_WORDS: u64 = (WATER_TILES + (WATER_TILES_X + 1) * (WATER_TILES_Y + 1)) as u64;
 
 impl UnitMirror {
     pub fn declare_sizes<M>(g: &mut Graph<M>, visible_bytes: u64, indirect_bytes: u64) -> Self {
@@ -69,6 +79,7 @@ impl UnitMirror {
                 storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
                 Class::Transient,
             ),
+            water: g.buffer("units.water_tiles", WATER_TILE_WORDS * 4, storage, Class::Transient),
         }
     }
 }

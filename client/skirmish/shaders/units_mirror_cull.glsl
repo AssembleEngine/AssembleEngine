@@ -16,6 +16,15 @@
 //   leaves, terrain_common.glsl nodeBounds) where the ground is below it:
 //   the box's rays through that slab meet the map over a rectangle where
 //   some ground (the terrain's min pyramid) must be under the slab's top.
+// * That test also runs per screen tile (units_mirror_water.comp, before
+//   the cull): a tile is wet when its own small footprint passes it. A unit
+//   is kept only when some tile under its widened box is wet (a
+//   summed-area table: 4 reads) and its whole box passes. The whole box
+//   alone rounded a far view's kilometres-wide footprint to its world AABB
+//   and then to pyramid blocks up to 1 km wide, which reached water no
+//   pixel near the unit shows; the tiles alone keep up to a tile past the
+//   box. Without the tiles bound (ae.words2.y 0) only the whole box is
+//   tested.
 //
 // Needs water_patch.glsl (WAVE_BOUND) and the mirror frame's inverse
 // view-projection (units_common.glsl). Image slot 5 is the terrain's
@@ -25,6 +34,34 @@
 
 #define mirrorPyramid AE_S2D(5, 1)
 const int MIRROR_PYRAMID_BASE = 2;
+
+// The water tiles (src/reflect.rs WATER_TILES_*, the buffer handle in
+// ae.words2.x, bound when ae.words2.y is 1): a fixed grid over the camera's
+// screen, one word per tile (1: water may show there), then its summed-area
+// table, (X + 1) x (Y + 1) words with a zero first row and column.
+const uint WATER_TILES_X = 128u;
+const uint WATER_TILES_Y = 72u;
+#ifdef WATER_TILES_WRITE
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) coherent buffer WaterTiles { uint words[]; } ae_WaterTiles[];
+#else
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer WaterTiles { uint words[]; } ae_WaterTiles[];
+#endif
+#define waterTiles ae_WaterTiles[ae.words2.x].words
+bool waterTilesBound() { return ae.words2.y != 0u; }
+uint waterTileSumAt(uint x, uint y) { return waterTiles[WATER_TILES_X * WATER_TILES_Y + y * (WATER_TILES_X + 1u) + x]; }
+
+// Edge n of N tiles in NDC (each tile's edges and its neighbour's are the
+// same floats).
+float waterTileEdge(uint n, uint count) { return float(n) / float(count) * 2.0 - 1.0; }
+
+// Whether any tile overlapping the NDC box [lo, hi] (on the screen) is wet.
+bool waterTilesAny(vec2 lo, vec2 hi) {
+    ivec2 n = ivec2(WATER_TILES_X, WATER_TILES_Y);
+    uvec2 t0 = uvec2(clamp(ivec2(floor((lo * 0.5 + 0.5) * vec2(n))), ivec2(0), n - 1));
+    uvec2 t1 = uvec2(clamp(ivec2(floor((hi * 0.5 + 0.5) * vec2(n))), ivec2(0), n - 1)) + 1u;
+    uint wet = waterTileSumAt(t1.x, t1.y) - waterTileSumAt(t0.x, t1.y) - waterTileSumAt(t1.x, t0.y) + waterTileSumAt(t0.x, t0.y);
+    return wet != 0u;
+}
 
 // Whether any ground over cells [a, b] (cell coordinates, clamped to the
 // map) lies below `top`, from the pyramid level whose blocks are at least a
@@ -48,6 +85,38 @@ bool mirrorGroundBelow(vec2 a, vec2 b, float top) {
         }
     }
     return false;
+}
+
+// Whether some water may show in the NDC box [lo, hi] (on the screen) seen
+// from `eye` above the slab [low, high]: the box's corner rays through the
+// slab bound every water point it shows; some ground under that rectangle
+// must be below the slab's top.
+bool slabFootprintWet(vec3 eye, vec2 lo, vec2 hi, float low, float high) {
+    vec2 a = vec2(1e30), b = vec2(-1e30);
+    for (int k = 0; k < 4; k++) {
+        vec2 ndc = vec2((k & 1) != 0 ? hi.x : lo.x, (k & 2) != 0 ? hi.y : lo.y);
+        vec4 p = u.inverseViewProj * vec4(ndc, 0.5, 1.0);
+        vec3 dir = p.xyz / p.w - eye;
+        // Level or rising: it reaches the horizon, never the slab's far side.
+        if (dir.y >= -1e-6 * length(dir)) {
+            return true;
+        }
+        for (int s = 0; s < 2; s++) {
+            float t = ((s == 0 ? high : low) - eye.y) / dir.y;
+            vec2 hit = eye.xz + t * dir.xz;
+            a = min(a, hit);
+            b = max(b, hit);
+        }
+    }
+    // To cells (a cell's bilinear surface spans its corner samples: one
+    // more on each side), then the map (the water is drawn over it only).
+    vec2 cells = 1.0 / u.map.yz - 1.0;
+    a = max(a / u.map.x - 1.0, vec2(0.0));
+    b = min(b / u.map.x + 1.0, cells);
+    if (any(greaterThan(a, b))) {
+        return false;
+    }
+    return mirrorGroundBelow(a, b, high);
 }
 
 bool mirrorReachesWater(vec3 centre, float r) {
@@ -83,32 +152,13 @@ bool mirrorReachesWater(vec3 centre, float r) {
     if (any(greaterThan(lo, hi))) {
         return false;
     }
-    // The box's corner rays through the slab: their hits bound every water
-    // point that shows in the box.
-    vec2 a = vec2(1e30), b = vec2(-1e30);
-    for (int k = 0; k < 4; k++) {
-        vec2 ndc = vec2((k & 1) != 0 ? hi.x : lo.x, (k & 2) != 0 ? hi.y : lo.y);
-        vec4 p = u.inverseViewProj * vec4(ndc, 0.5, 1.0);
-        vec3 dir = p.xyz / p.w - eye;
-        // Level or rising: it reaches the horizon, never the slab's far side.
-        if (dir.y >= -1e-6 * length(dir)) {
-            return true;
-        }
-        for (int s = 0; s < 2; s++) {
-            float t = ((s == 0 ? high : low) - eye.y) / dir.y;
-            vec2 hit = eye.xz + t * dir.xz;
-            a = min(a, hit);
-            b = max(b, hit);
-        }
-    }
-    // To cells (a cell's bilinear surface spans its corner samples: one
-    // more on each side), then the map (the water is drawn over it only).
-    vec2 cells = 1.0 / u.map.yz - 1.0;
-    a = max(a / u.map.x - 1.0, vec2(0.0));
-    b = min(b / u.map.x + 1.0, cells);
-    if (any(greaterThan(a, b))) {
+    // Both tests are conservative, so their conjunction is: the tiles
+    // reject most units with four reads (from afar the whole box rounds out
+    // to kilometres of map), and the whole box trims the tiles' rounding
+    // (up to a tile past the box on each side) for the rest.
+    if (waterTilesBound() && !waterTilesAny(lo, hi)) {
         return false;
     }
-    return mirrorGroundBelow(a, b, high);
+    return slabFootprintWet(eye, lo, hi, low, high);
 }
 #endif
