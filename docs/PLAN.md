@@ -7298,6 +7298,9 @@ temporary exception) and replacing it. Shortening the sim's hold is possible: `v
 
 ## Unit levels of detail (2026-12-05, prototype)
 
+The ladder, the candidates, the shared vertices, the 8-level limit and the off-screen level changed
+since: "Unit levels of detail: a ladder to 40 triangles" below.
+
 Model units draw at a level of detail the camera picks. The levels are generated, and every view
 draws a unit at the level the camera gave it.
 
@@ -7579,7 +7582,8 @@ Still open here:
 
 - The 1.0–1.1 ms of the first pass after `units` that reads depth, in every tier (`water` at
   M7 and Reflect, `water underwater` with refraction). It is not that pass's shading (52–60 µs
-  in the M16 records). Not explained yet.
+  in the M16 records). It fell to 0.02 ms with the 40-triangle levels: the units' own tail,
+  booked to the next pass (the begin timestamp comes before the barriers).
 - `units pose`, 1.2–2.0 ms (one invocation a unit, bones in turn), in every tier.
 - The shadow cache redraws every posed caster every frame (`shadow_mark.comp`: a posed row is
   dynamic), in every cascade with a dirty page.
@@ -7591,18 +7595,99 @@ Still open here:
   within 0.17 NDC of an army keeps it in the reflection again. Bounding the shift by distance
   changes far water's look, so it is not done.
 
+## Unit levels of detail: a ladder to 40 triangles (2026-12-05)
+
+The mechs' coarsest levels were 296–978 triangles at about 3 vertices a triangle (1/8 of the full
+mesh, every corner a vertex of its own), so 20,002 mechs a few pixels across cost 3.8 ms of
+`units` and 3.5 ms of `shadows` in `battle-mech`. The ladder now ends near 40 triangles for every
+model, and the levels share vertices.
+
+- **Ladder** (`ae_gltf::lod::ladder`): `n` rungs, `target_k = T0^(1-k/n) * 40^(k/n)`, as many
+  roughly-halving steps as fit and none above 3/4 (at most 7 past the full level:
+  `ae_model::MAX_LEVELS` 8). Mechs: 7 levels (Leela 6); the Fox: 296, 152, 78, 40 (it had 288,
+  144, 72).
+- **Candidates**, in order: meshopt's simplifier (`ErrorAbsolute | Permissive`, `LockBorder`
+  only with several primitives), the same with `Prune`, `simplify_sloppy`. The first within
+  80–125% of the target and at most 3/4 of the level before is kept. A prototype kept the one
+  with the smallest measured deviation: it picked pruned and sloppy levels that drop whole parts
+  and whose corners mostly found no wedge (38–70%), and the user saw a pale, thinned Mike at
+  `--unit-lod-pixels 4`. The plain simplifier now gives every level of every content model.
+- **Shared vertices** (`transfer`): each corner takes one of the full mesh's own wedges at its
+  position (the face around it nearest a point 2% inside the level triangle, among faces within
+  60° of it); corners with the same wedge and skin share a vertex. Vertices a triangle: 0.8–2.5
+  (3.0 before); George's level 1 has 3,004 vertices, not 11,794.
+- **Errors** (`deviation`, now sampled by triangle size: one sample a 1/128 of the rest box's
+  diagonal along the longest edge, 6–64 an edge). `ae-tool model convert` also prints the RMS
+  distance to the full mesh and to the level before, and the corners with no wedge.
+
+| Model | Triangles a level | Error / footprint | Corners with no wedge |
+|---|---|---|---|
+| Leela | 2368, 1198, 599, 308, 152, 79, 39 | 0.036, 0.136, 0.196, 0.849, 0.976, 1.02 | 2–21% |
+| Mike | 6062, 2958, 1444, 704, 341, 167, 81, 40 | 0.013, 0.031, 0.079, 0.590, 0.590, 0.795, 1.13 | 0.2–21% |
+| George | 7864, 3697, 1739, 809, 377, 180, 85, 39 | 0.014, 0.035, 0.108, 0.559, 0.604, 0.772, 1.56 | 0.5–21% |
+| Stan | 6110, 2978, 1452, 708, 344, 168, 82, 40 | 0.012, 0.034, 0.074, 0.492, 0.854, 0.870, 1.16 | 0.2–23% |
+| Fox | 576, 296, 152, 78, 40 | 0.022, 0.061, 0.223, 0.223 | 1–13% |
+
+- **The metric.** Which error should pick the level, measured over the four mechs and the Fox:
+  - The max (Hausdorff) error is safe by construction (at most `lod_pixels` on the screen) but
+    jumps where a thin part collapses: from 0.07–0.11 to 0.49–0.59 of the footprint near 340
+    triangles (Leela 0.85 at 152), while the RMS stays at 0.03–0.09. So at 5 px and 2 px of
+    error Leela drew 308 triangles and Mike 46 (7.5×).
+  - An RMS rule is consistent across models but not safe: at 1 px of RMS the max error reaches
+    13–15 px.
+  - A triangle budget (`T_{k-1} > B · s²`, `s` the unit's diameter in pixels) keeps the four
+    mechs within 1.2–2.5× of each other's triangles at every size, but forces coarse levels up to
+    about √(T/B) pixels whatever their error.
+  - Kept: the max error (`units.lod_pixels`, default 2) or, optionally, the budget
+    (`units.lod_budget`, `--unit-lod-budget`, default 0). The user found the 2 px default good to
+    look at; 4 px showed the coarse levels' loss on mechs about 7 px across.
+- **Selection** (`pickLevel`): the coarsest level whose error covers at most `lod_pixels`, or
+  coarser while the level before has more than the budget. `GpuClass` holds levels 1–7's errors and
+  levels 0–6's triangles (144 bytes). A unit the camera does not see takes its own distance's
+  level, no longer the coarsest: with a 40-triangle floor its shadow beside the screen would show.
+  The L key's tints run green, yellow, orange, red, magenta, blue, cyan, white.
+
+Measured on 2026-12-05 (`battle-mech`, release, RTX 3060 Ti, 1280×720, full water tier,
+`--unit-min-pixels 2`, the default 2 px; one run each; ms):
+
+| | 3,600 m | 1,800 m | 700 m (`2892,2892,700,3.54,0.8`) |
+|---|---|---|---|
+| `gpu_total` before | 9.68 | 5.57 | 4.04 |
+| `gpu_total` | 2.55 | 1.90 | 2.81 |
+| `units` before → now | 3.87 → 0.19 | 1.51 → 0.09 | 1.34 → 0.60 |
+| `shadows` before → now | 3.35 → 0.23 | 2.18 → 0.19 | 1.23 → 0.78 |
+| with `--unit-lod-budget 1` | 2.53 | | 1.70 (`units` 0.15, `shadows` 0.14) |
+
+- `water underwater` fell from 0.3–1.1 ms to 0.02 ms with the units' geometry: the 1 ms "first
+  pass after `units` to read depth" (above) was the units' own tail, booked to the next pass.
+- `units pose` stays at 1.0–2.0 ms and varies run to run.
+
+Checked: `ae_gltf` (the Fox's level 1 within 10 texels and 15°, the ladder, shared vertices on a
+smooth mesh, determinism), `ae_model`, the content Fox against a fresh conversion, the packages
+digest (unchanged), and both GPU suites. `units_pick_levels_by_screen_error` now expects the
+off-screen Fox at its distance's level and covers the budget. Offscreen captures from 700 and
+220 m have zero validation messages. The mechs were reconverted from their `.glb` sources (which
+reproduced the previous content byte for byte with the previous tool).
+
 ## TODO (open, not a priority now)
 
-- **Unit levels of detail** (prototype above; measured there):
+- **Unit levels of detail** (prototype above, the ladder in "Unit levels of detail: a ladder to
+  40 triangles"; measured there):
+  - Choose the triangle budget's default (`--unit-lod-budget`, 0 now) by eye: 1 saves about
+    1.1 ms at 700 m in `battle-mech`, but forces 40-triangle mechs up to about 9 px across.
+  - The mechs' `.glb` sources are not in the repository (`assets/models/quaternius/`, untracked):
+    commit them or keep them elsewhere, so the content can be reconverted.
+  - `units pose` (1.0–2.0 ms in `battle-mech`, noisy run to run) is now the largest unit cost.
   - Add a close Fox scene (a camera at about 100 m) for the intermediate levels and the
     switching, and check the 2 px default there (4 px looked as good in the user's view).
   - The shadow casters need only positions: they could draw the simplifier's own index list
     over the shared vertices (level 3: 114 vertices, not 216), which is about 35 µs of
     `army-fox`'s shadows.
-  - Levels 2 and 3 still sample the texture far off in places (p90 134 and 218 texels): a coarse
-    triangle spans faces from several parts of the atlas, and interpolating between its corners
-    crosses them. Splitting such triangles at the seams, or baking a texture per level, is
-    untried.
+  - Corners with no wedge (0.2–23% a level on the mechs) still take the nearest point's
+    attributes, and a coarse triangle between such corners can cross parts of the atlas.
+    Splitting such triangles at the seams, or baking a texture per level, is untried. Of the
+    wedge-copied corners, 0–1.1% differ from the old nearest-point sample by more than 15° or
+    0.01 UV; which side is right was not checked.
   - Errors are measured at the rest pose. Running clips move the legs, so the real error is
     larger.
   - There is no hysteresis: a unit at a threshold may switch levels from frame to frame, and each
