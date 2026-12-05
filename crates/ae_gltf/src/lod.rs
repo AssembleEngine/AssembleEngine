@@ -34,6 +34,13 @@
 //!   60° of it ([`transfer`]). Corners on the same side share a vertex.
 //!   Where no face qualifies, the full mesh's attributes at the nearest
 //!   point (unshared).
+//! * One texture island a triangle: a coarse triangle can span parts of
+//!   the surface that lie in different islands of the texture atlas (the
+//!   full mesh's faces joined by vertices of equal position and UV), and
+//!   UVs interpolated between islands sweep across the atlas. So each
+//!   triangle takes the island of the full mesh's face nearest its centre,
+//!   and a corner whose wedge lies in another island takes its UVs from
+//!   that island's nearest point instead (unshared).
 //! * The error never shrinks from one level to the next (a later level
 //!   reports at least the error before it).
 
@@ -111,6 +118,9 @@ pub struct LevelReport {
     pub corners: usize,
     /// Corners that found no wedge and took the nearest point's attributes.
     pub fallback: usize,
+    /// Corners whose attributes lay in another texture island than their
+    /// triangle's and that took that island's nearest UVs.
+    pub off_island: usize,
 }
 
 /// One rung of the ladder: its target, its candidates and the level kept
@@ -284,6 +294,7 @@ pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
                 previous: previous_distances,
                 corners: stats.corners,
                 fallback: stats.fallback,
+                off_island: stats.off_island,
             }),
         });
         (previous, last_error, previous_triangles) = (triangles, error, tris);
@@ -310,6 +321,8 @@ struct Source {
 /// rest positions) and, per class, the full mesh's faces around it with the
 /// face's vertex at that position.
 struct Wedges {
+    /// The primitive's faces in [`Surface`]'s numbering.
+    faces: std::ops::Range<usize>,
     class: Vec<u32>,
     /// Per class: (face, in [`Surface`]'s numbering; wedge, a vertex of the
     /// primitive).
@@ -334,7 +347,11 @@ impl Wedges {
                 ring[class[v as usize] as usize].push(((base + f) as u32, v));
             }
         }
-        Self { class, ring }
+        Self {
+            faces: base..base + source.indices.len() / 3,
+            class,
+            ring,
+        }
     }
 }
 
@@ -343,6 +360,7 @@ impl Wedges {
 struct TransferStats {
     corners: usize,
     fallback: usize,
+    off_island: usize,
 }
 
 /// Vertex `v`'s skinning matrix at the rest pose.
@@ -408,6 +426,9 @@ struct Surface<'a> {
     grid: Grid<'a>,
     faces: Vec<Vec3>,
     corners: Vec<[Attributes; 3]>,
+    /// Each face's texture island: faces joined through vertices of equal
+    /// rest position and UV (`uv0`), named by one of its faces.
+    island: Vec<u32>,
 }
 
 impl<'a> Surface<'a> {
@@ -424,12 +445,48 @@ impl<'a> Surface<'a> {
             .iter()
             .map(|[a, b, c]| (*b - *a).cross(*c - *a).normalize_or_zero())
             .collect();
+        let mut island: Vec<u32> = (0..triangles.len() as u32).collect();
+        let mut base = 0;
+        for s in sources {
+            let mut first: HashMap<([u32; 3], [u32; 2]), u32> = HashMap::new();
+            for (f, t) in s.indices.chunks(3).enumerate() {
+                let f = (base + f) as u32;
+                for &v in t {
+                    let key = (
+                        s.positions[v as usize].to_array().map(f32::to_bits),
+                        s.vertices[v as usize].uv0.map(f32::to_bits),
+                    );
+                    let g = *first.entry(key).or_insert(f);
+                    let (a, b) = (root(&mut island, f), root(&mut island, g));
+                    island[a as usize] = b;
+                }
+            }
+            base += s.indices.len() / 3;
+        }
+        for f in 0..island.len() as u32 {
+            island[f as usize] = root(&mut island, f);
+        }
         let (lo, hi) = bounds(triangles.iter().flatten());
         Self {
             grid: Grid::new(triangles, lo, hi),
             faces,
             corners,
+            island,
         }
+    }
+
+    /// The UVs at the point nearest `p` of the faces in `island`, turned
+    /// within 60° of `facing` (any of the island's if none is).
+    fn island_uv(&self, p: Vec3, facing: Vec3, island: u32) -> (Vec2, Vec2) {
+        let of = |t: usize| self.island[t] == island;
+        let found = self
+            .grid
+            .nearest_where(p, |t| of(t) && self.faces[t].dot(facing) >= 0.5)
+            .or_else(|| self.grid.nearest_where(p, of));
+        let (t, b) = found.expect("an island has faces");
+        let c = &self.corners[t];
+        let a = Attributes::blend([&c[0], &c[1], &c[2]], b);
+        (a.uv0, a.uv1)
     }
 
     /// The attributes at the point of the full mesh nearest `p`, among the
@@ -445,6 +502,16 @@ impl<'a> Surface<'a> {
     }
 }
 
+/// The root of `i` in the union-find forest `parent`, halving the path.
+fn root(parent: &mut [u32], mut i: u32) -> u32 {
+    while parent[i as usize] != i {
+        let up = parent[parent[i as usize] as usize];
+        parent[i as usize] = up;
+        i = up;
+    }
+    i
+}
+
 /// A level's triangles (`list`, over `source`'s vertices) with vertices of
 /// their own: each corner the kept vertex's position and skin, with the
 /// attributes of the full mesh's wedge at that position on the side its
@@ -452,7 +519,10 @@ impl<'a> Surface<'a> {
 /// within 60° of the triangle, the one nearest a point a little inside the
 /// triangle), in the kept vertex's space; corners with the same wedge and
 /// kept vertex share one vertex. A corner with no such face takes the full
-/// mesh's attributes at the nearest point. Then the triangles and vertices
+/// mesh's attributes at the nearest point. The triangle's texture island is
+/// that of the primitive's face nearest its centre (turned within 60° of
+/// it if one is); wedges in it come first, and a corner with none takes
+/// the UVs of the island's nearest point. Then the triangles and vertices
 /// are put in cache and fetch order.
 fn transfer(
     source: &Source,
@@ -470,23 +540,44 @@ fn transfer(
         let c = [0, 1, 2].map(|k| source.positions[t[k] as usize]);
         let facing = (c[1] - c[0]).cross(c[2] - c[0]).normalize_or_zero();
         let centre = (c[0] + c[1] + c[2]) / 3.0;
+        let mine = |f: usize| wedges.faces.contains(&f);
+        let island = surface
+            .grid
+            .nearest_where(centre, |f| mine(f) && surface.faces[f].dot(facing) >= 0.5)
+            .or_else(|| surface.grid.nearest_where(centre, mine))
+            .map(|(f, _)| surface.island[f]);
         for k in 0..3 {
             stats.corners += 1;
             let kept = source.vertices[t[k] as usize];
             let q = c[k].lerp(centre, 0.02);
-            let mut wedge: Option<(f32, u32)> = None;
+            // The nearest wedge in the triangle's island, else the nearest.
+            let mut wedge: Option<(bool, f32, u32)> = None;
             for &(f, w) in &wedges.ring[wedges.class[t[k] as usize] as usize] {
                 if surface.faces[f as usize].dot(facing) < 0.5 {
                     continue;
                 }
                 let [a, b, cc] = surface.grid.triangles[f as usize];
                 let (d, _) = point_triangle(q, a, b, cc);
-                if wedge.is_none_or(|(best, _)| d < best) {
-                    wedge = Some((d, w));
+                let inside = island.is_none_or(|i| surface.island[f as usize] == i);
+                if wedge.is_none_or(|(best_in, best, _)| (inside, -d) > (best_in, -best)) {
+                    wedge = Some((inside, d, w));
                 }
             }
             let index = match wedge {
-                Some((_, w)) => {
+                Some((false, _, w)) => {
+                    // Another island's wedge: its attributes, the
+                    // triangle's island's UVs.
+                    stats.off_island += 1;
+                    let from = source.vertices[w as usize];
+                    let mut v = express(&kept, &Attributes::of(&from, palette), palette);
+                    let (uv0, uv1) = surface.island_uv(q, facing, island.expect("an island"));
+                    (v.uv0, v.uv1) = (uv0.to_array(), uv1.to_array());
+                    *seen.entry(words(&v)).or_insert_with(|| {
+                        vertices.push(v);
+                        vertices.len() as u32 - 1
+                    })
+                }
+                Some((true, _, w)) => {
                     let key = (w, kept.position.map(f32::to_bits), kept.joints, kept.weights);
                     *shared.entry(key).or_insert_with(|| {
                         let from = source.vertices[w as usize];
@@ -504,7 +595,11 @@ fn transfer(
                 }
                 None => {
                     stats.fallback += 1;
-                    let v = express(&kept, &surface.at(q, facing), palette);
+                    let mut v = express(&kept, &surface.at(q, facing), palette);
+                    if let Some(i) = island {
+                        let (uv0, uv1) = surface.island_uv(q, facing, i);
+                        (v.uv0, v.uv1) = (uv0.to_array(), uv1.to_array());
+                    }
                     *seen.entry(words(&v)).or_insert_with(|| {
                         vertices.push(v);
                         vertices.len() as u32 - 1
@@ -936,6 +1031,49 @@ mod tests {
         for r in &rungs {
             let level = r.level.as_ref().unwrap();
             assert!(level.fallback * 20 < level.corners, "{r:#?}");
+        }
+    }
+
+    #[test]
+    fn a_level_triangle_takes_its_uvs_from_one_texture_island() {
+        // [`smooth_field`] in two texture islands: the left half's UVs
+        // near 0, the right half's moved 2 to the right, the seam's
+        // vertices split. A triangle across the seam would span 2 in u.
+        let side = 16;
+        let mut m = smooth_field(side);
+        let row = side + 1;
+        let mut vertices = m.vertices.clone();
+        let mut moved = HashMap::new();
+        for t in m.indices.chunks_mut(3) {
+            let right = t.iter().any(|&v| v % row > side / 2);
+            if !right {
+                continue;
+            }
+            for v in t {
+                *v = *moved.entry(*v).or_insert_with(|| {
+                    let mut x = vertices[*v as usize];
+                    x.uv0[0] += 2.0;
+                    vertices.push(x);
+                    vertices.len() as u32 - 1
+                });
+            }
+        }
+        m.vertices = vertices;
+        m.primitives[0].vertex_count = m.vertices.len() as u32;
+        let rungs = generate_with(&mut m, MAX_RUNGS);
+        m.validate().unwrap();
+        assert!(m.levels() >= 4);
+        assert!(
+            rungs.iter().any(|r| r.level.as_ref().unwrap().off_island > 0),
+            "{rungs:#?}"
+        );
+        for l in 1..m.levels() {
+            let p = m.level_primitive(l, 0);
+            for t in m.level_indices(l, 0).as_chunks::<3>().0 {
+                let u = t.map(|i| m.vertices[(p.first_vertex + i) as usize].uv0[0]);
+                let span = u.iter().fold(f32::MIN, |a, &b| a.max(b)) - u.iter().fold(f32::MAX, |a, &b| a.min(b));
+                assert!(span < 1.0, "level {l}: a triangle's u from {u:?}");
+            }
         }
     }
 

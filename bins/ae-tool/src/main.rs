@@ -148,7 +148,8 @@ fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances, sta
 /// The level-of-detail ladder's rungs as measured at convert time: per
 /// level its target, triangles, vertices, the candidate kept, its errors
 /// over the footprint F (the stored max, the RMS against the full mesh and
-/// against the level before) and the corners that found no wedge.
+/// against the level before), the corners that found no wedge and those
+/// whose wedge lay off their triangle's texture island.
 fn print_lod_rungs(converted: &ae_gltf::Converted) {
     let f = converted.model.footprint();
     let mut level = 0;
@@ -164,7 +165,7 @@ fn print_lod_rungs(converted: &ae_gltf::Converted) {
         };
         level += 1;
         println!(
-            "  level {level} (target {}): {} triangles, {} vertices, {:?}, error/F {:.4}, RMS/F {:.4} (against the level before {:.4}), {:.1}% corners without a wedge",
+            "  level {level} (target {}): {} triangles, {} vertices, {:?}, error/F {:.4}, RMS/F {:.4} (against the level before {:.4}), {:.1}% corners without a wedge, {:.1}% off their triangle's texture island",
             r.target,
             l.triangles,
             l.vertices,
@@ -173,6 +174,7 @@ fn print_lod_rungs(converted: &ae_gltf::Converted) {
             l.full.rms / f,
             l.previous.rms / f,
             100.0 * l.fallback as f32 / l.corners.max(1) as f32,
+            100.0 * l.off_island as f32 / l.corners.max(1) as f32,
         );
     }
 }
