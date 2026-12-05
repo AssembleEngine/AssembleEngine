@@ -7815,6 +7815,17 @@ draws to remove there (coarse pages under a finer cascade's interior are never b
 its pass; 1.10 M (33%, 0.24 ms) are rows outside its frustum whose sphere touches a dirty page the
 view needs. Whether their shadows reach a receiver is tested only at page grain (64 texels).
 
+**Built: back-face culling of the models** (`ae_model::faces`, docs/models.md § Back faces). The
+camera's and the reflection's model pipelines cull back faces, the shadow casters front faces (the
+light's view is mirrored: the faces toward the sun stay; a capture with `CULL_FRONT` on the casters
+alone matched the unculled one pixel for pixel, `CULL_BACK` drew the far sides and moved the
+self-shadow lines). Each double-sided primitive's open pieces are drawn again with the winding
+reversed, which brings back the claw's plate: 11–21% more triangles on the mechs' full levels, up
+to 40% on a coarse one. The 45 m close-up now differs from the unculled frame in 227 pixels (max
+over channels > 2), the 150 m view in 801, all in distant crowds and invisible side by side;
+validation clean, the GPU suites pass. Its timing is not measured yet (the experiment's −17% and
+−23% at 700 m drew no doubled triangles).
+
 ## TODO (open, not a priority now)
 
 - **Unit levels of detail** (prototype above, the ladder in "Unit levels of detail: a ladder to
@@ -7838,9 +7849,9 @@ view needs. Whether their shadows reach a receiver is tested only at page grain 
   and shadows' passes are bound by primitives (about 4.6 billion a second, 0.1 fragment a
   triangle at 700 m). Cut triangles: choose the triangle budget's default, or pick levels by
   triangles a pixel. Measured levers ("Unit triangles: back faces, vertex outputs, the shadow
-  casters measured"): back-face culling (−17% camera, −23% shadows at 700 m; needs the open
-  sheets kept two-sided), fewer vertex outputs (−20% camera at 700 m), a tighter test for casters
-  outside the view (33% of the shadows' model triangles at 700 m).
+  casters measured"): back-face culling (built; to be timed), fewer vertex outputs (−20% camera
+  at 700 m), a tighter test for casters outside the view (33% of the shadows' model triangles at
+  700 m; to revisit with the shadows' camera).
 - **Unit vertices** ("Unit vertices: one stream per attribute, packed"; frame time unchanged,
   memory 60% less). Positions relative to each
   primitive's box (unorm16, or f16 about its centre) would cut their error 2 to 20 times if f16
