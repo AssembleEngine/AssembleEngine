@@ -7829,7 +7829,22 @@ for pixel, so the rest is the coarse levels' simplified geometry. The reflection
 model box in it and fails with `CULL_FRONT` there. The Fox (one-sided, its levels 2 and 3 open
 pieces) matches the unculled build pixel for pixel at level 2 (`--model fox.aemodel`, 45 m; level
 3 shares level 4's error and is never picked). Validation clean, the GPU suites pass. The
-triangle budget (`--unit-lod-budget`) counts the doubled triangles in each level's total. Its timing is not measured yet (the experiment's −17% and
+triangle budget (`--unit-lod-budget`) counts the doubled triangles in each level's total.
+
+Timed against the unculled build (`battle-mech`, full water tier, 2 px; three interleaved repeats,
+medians, spread under 0.02 ms):
+
+| view | build | `units` ms | `shadows` ms | GPU total ms | `units` primitives | `shadows` primitives |
+|---|---|---|---|---|---|---|
+| 700 m | unculled | 0.591 | 0.777 | 2.967 | 2.24 M | 3.58 M |
+| 700 m | culled, open pieces doubled | 0.565 | 0.689 | 2.851 | 2.66 M | 4.22 M |
+| 3,600 m | unculled | 0.199 | 0.236 | 2.721 | 0.67 M | 1.03 M |
+| 3,600 m | culled, open pieces doubled | 0.232 | 0.242 | 2.766 | 0.83 M | 1.22 M |
+
+The doubled triangles (+19% at 700 m, +24% at 3,600 m) eat most of the culling's gain: at 700 m
+the frame gains 0.12 ms (the experiment without them: 0.29 ms), at 3,600 m it loses 0.05 ms
+(`bench-diff`: `units` +17.5%, regressed). Drawing the open pieces once with a two-sided pipeline
+instead (their own commands, the closed rest culled) would keep the primitive count unchanged. Its timing is not measured yet (the experiment's −17% and
 −23% at 700 m drew no doubled triangles).
 
 ## TODO (open, not a priority now)
@@ -7855,7 +7870,7 @@ triangle budget (`--unit-lod-budget`) counts the doubled triangles in each level
   and shadows' passes are bound by primitives (about 4.6 billion a second, 0.1 fragment a
   triangle at 700 m). Cut triangles: choose the triangle budget's default, or pick levels by
   triangles a pixel. Measured levers ("Unit triangles: back faces, vertex outputs, the shadow
-  casters measured"): back-face culling (built; to be timed), fewer vertex outputs (−20% camera
+  casters measured"): back-face culling (built with the open pieces doubled: 700 m −0.12 ms, 3,600 m +0.05 ms; to draw them once, two-sided, instead), fewer vertex outputs (−20% camera
   at 700 m), a tighter test for casters outside the view (33% of the shadows' model triangles at
   700 m; to revisit with the shadows' camera).
 - **Unit vertices** ("Unit vertices: one stream per attribute, packed"; frame time unchanged,
