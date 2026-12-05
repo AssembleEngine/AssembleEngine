@@ -7718,8 +7718,16 @@ can change without reconverting the content.
   Rounds agree within about 1%. `bench-diff` finds no regression and no improvement in any of
   the five. Halving the vertex bytes and splitting the streams changed frame time by 2% at most,
   even with every mech at full detail: the attribute fetch is not what limits the units' and the
-  shadows' passes. What does (the skinning's four palette rows a vertex, primitive setup) was not
-  measured here.
+  shadows' passes.
+- One-bone skinning (an experiment, not kept: the first joint's palette row at the weights' sum),
+  the same views and rounds against `d6cf44f`: `units` 0.587 → 0.578 ms at 700 m with levels,
+  18.55 → 18.61 and 6.06 → 6.04 with every mech full; `shadows` within 0.5%. The blend is not the
+  cost either, though it was cheap to drop: 89–100% of the mechs' vertices have one bone with
+  weight (Leela 100%, George 98%, Stan 93%, Mike 89%; the Fox 43%), and their unused slots read
+  joint 0's row, which stays in cache. With the attribute fetch, the blend and (earlier, at the
+  old levels) rasterisation each worth under 10% of `units`, what is left is per vertex
+  invocation: the instance's reads and placing (`placedUnit`, `drawnRow`, the rotation) and the
+  invocations themselves. Not measured yet.
 
 ## TODO (open, not a priority now)
 
