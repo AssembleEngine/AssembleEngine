@@ -7729,6 +7729,54 @@ can change without reconverting the content.
   invocation: the instance's reads and placing (`placedUnit`, `drawnRow`, the rotation) and the
   invocations themselves. Not measured yet.
 
+## Unit vertex work: meshlets estimated, the passes counted (2026-12-05)
+
+Whether meshlets with cone and bounds tests (no mesh shaders: a compute cull per visible unit and
+meshlet, then indexed draws of the survivors) would pay for the mechs, estimated before building
+them, then the passes counted on the GPU.
+
+**Skinning is no obstacle.** 89–100% of the mechs' vertices hang on one bone (Leela 100%, George
+98%, Stan 93%, Mike 89%; the Fox 43%). Meshlets built per bone stay rigid with it, so their
+bind-space sphere and cone stay exact under its palette matrix; a blended meshlet's sphere would
+be the union of its bones' and it would take no cone.
+
+**Cones would cull almost nothing.** Estimate (an uncommitted test over `ae_gltf`'s meshopt:
+per-bone meshlets of 64 vertices and 124 triangles, cone weight 0.25, posed at 8 frames of each
+model's Run clip, 12 headings, the battle camera's rays over its frustum and the sun's): the cone
+test culls 0–2% of the vertex work at every level of every mech, from the camera and from the sun.
+The mechs are low-poly parts; a meshlet holds a whole closed part, whose normals point every way
+(on Mike's full level 34 of 107 meshlets have a cone at all, on level 3 one of 24). Smaller
+meshlets cone better but duplicate more vertices: 8-triangle ones cull 20–23% at the full level
+for 32% more meshlet vertices, and 3–4% at level 3, which the 220–700 m views draw. A smooth
+control sphere culls 33–40%, so the test works. Per-meshlet frustum tests add little over the
+per-unit cull, and nothing occludes much from an RTS camera.
+
+**The passes are bound by primitives.** The profiler now counts each pass (pipeline statistics,
+`stats/<pass>/...` in the bench records). `battle-mech`, full water tier, shadows, 2 px:
+
+| view | pass | ms | primitives | vertex shader runs | fragments | Gprim/s | G runs/s |
+|---|---|---|---|---|---|---|---|
+| 3,600 m | `units` | 0.199 | 0.67 M | 1.57 M | 0.03 M | 3.4 | 7.9 |
+| 3,600 m | `shadows` | 0.236 | 1.03 M | 2.58 M | 0.07 M | 4.4 | 11.0 |
+| 700 m | `units` | 0.590 | 2.24 M | 3.92 M | 0.24 M | 3.8 | 6.7 |
+| 700 m | `shadows` | 0.777 | 3.58 M | 6.54 M | 0.46 M | 4.6 | 8.4 |
+| 3,600 m, every mech full | `units` | 18.5 | 86.2 M | 97.4 M | 0.07 M | 4.7 | 5.3 |
+| 3,600 m, every mech full | `shadows` | 22.1 | 102.9 M | 116.7 M | 0.22 M | 4.7 | 5.3 |
+
+The primitive rate holds at 3.4–4.7 billion a second while the vertex shader's rate varies
+twofold: the time follows the triangles drawn, not the vertices or the pixels. Hardly any of them
+make a pixel: at 700 m, 2.24 M triangles give 0.24 M fragments. That is why the attribute fetch
+(the packed streams), the skin's blend (one-bone experiment) and rasterisation (the earlier
+no-raster experiment) each moved the passes by under 10%, and why moving the per-unit placement
+out of the vertex shader would not either (the cull already computes it once per unit; the vertex
+shader reads two vec4s). The passes draw with `CULL_NONE`; hardware back-face culling would drop
+triangles after setup, not before.
+
+Not building meshlets. What cuts the time is fewer triangles: the triangle budget
+(`--unit-lod-budget 1`: 700 m 2.81 → 1.70 ms, measured above), coarser levels for the shadow
+casters (they draw each row at the camera's level, in up to three cascades: 3.58 M primitives
+against the camera's 2.24 M at 700 m), or a level metric that counts triangles a pixel.
+
 ## TODO (open, not a priority now)
 
 - **Unit levels of detail** (prototype above, the ladder in "Unit levels of detail: a ladder to
@@ -7748,8 +7796,13 @@ can change without reconverting the content.
     0.01 UV; which side is right was not checked.
   - Errors are measured at the rest pose. Running clips move the legs, so the real error is
     larger.
+- **Unit triangles** ("Unit vertex work: meshlets estimated, the passes counted"): the units'
+  and shadows' passes are bound by primitives (about 4.6 billion a second, 0.1 fragment a
+  triangle at 700 m). Cut triangles: choose the triangle budget's default, give the shadow
+  casters coarser levels than the camera's (a cascade texel is larger than a pixel), or pick
+  levels by triangles a pixel.
 - **Unit vertices** ("Unit vertices: one stream per attribute, packed"; frame time unchanged,
-  memory 60% less): find what limits the units' vertex work, since the fetch is not it. Positions relative to each
+  memory 60% less). Positions relative to each
   primitive's box (unorm16, or f16 about its centre) would cut their error 2 to 20 times if f16
   ever shows.
   - There is no hysteresis: a unit at a threshold may switch levels from frame to frame, and each
