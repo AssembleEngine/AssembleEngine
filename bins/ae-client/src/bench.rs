@@ -24,6 +24,10 @@
 //!   surface's drawn triangles in the last frame), `water_tier` (0 off,
 //!   1 m7, 2 reflect, 3 refract, 4 full) and `reflection_scale` (2 is half
 //!   resolution, 1 full).
+//!   On a device with `pipelineStatisticsQuery`, each pass that draws
+//!   reports its last frame's `stats/<pass>/vertices`, `vertex_invocations`,
+//!   `primitives`, `clipped_primitives` (passed by clipping) and
+//!   `fragment_invocations`.
 //!
 //! `--bench-water-quality off|m7|reflect|refract|full` overrides a scene's
 //! water tier (the coast scenes default to `full`) and `--bench-reflection
@@ -925,6 +929,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     }
     headless.wait()?;
     let names = headless.stats().pass_names;
+    let statistics = headless.pass_statistics();
     gpu_frames.retain(|f| f.len() == names.len());
     anyhow::ensure!(
         gpu_frames.len() >= b.frames / 2,
@@ -949,6 +954,22 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     }
     if units > 0 {
         report.info("units", units as u64, "");
+    }
+    // The last frame's pipeline statistics of each pass that draws (info:
+    // the workload the times come from).
+    for (name, s) in names.iter().zip(&statistics) {
+        if s.vertex_invocations == 0 {
+            continue;
+        }
+        for (counter, value) in [
+            ("vertices", s.vertices),
+            ("vertex_invocations", s.vertex_invocations),
+            ("primitives", s.primitives),
+            ("clipped_primitives", s.clipping_primitives),
+            ("fragment_invocations", s.fragment_invocations),
+        ] {
+            report.info(&format!("stats/{name}/{counter}"), value, "");
+        }
     }
     let counted: Vec<bool> = names.iter().map(|n| !READBACK_PASSES.contains(&n.as_str())).collect();
     let passes: Vec<(&String, Sample)> = names

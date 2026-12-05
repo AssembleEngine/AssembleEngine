@@ -648,6 +648,11 @@ impl<P: Sync> Headless<P> {
         self.executor.take_gpu_frames()
     }
 
+    /// See [`Executor::pass_statistics`].
+    pub fn pass_statistics(&self) -> Vec<crate::executor::PassStatistics> {
+        self.executor.pass_statistics().to_vec()
+    }
+
     /// Wait, then drop the executor; its statistics.
     pub fn finish(mut self) -> Result<ExecutorStats> {
         self.wait()?;

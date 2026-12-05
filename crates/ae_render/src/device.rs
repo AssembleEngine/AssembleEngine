@@ -273,6 +273,9 @@ pub struct GpuDevice {
     pub fragment_stores: bool,
     /// `textureCompressionBC` is enabled (BC1–BC7 model textures).
     pub texture_compression_bc: bool,
+    /// `pipelineStatisticsQuery` is enabled (the profiler counts each
+    /// pass's vertex, primitive and fragment work).
+    pub pipeline_statistics: bool,
     /// A compute pipeline can pin 32-lane, full subgroups
     /// (`subgroupSizeControl` and `computeFullSubgroups` are enabled, 32 is in
     /// the size range for compute, and eight subgroups fit a workgroup), as
@@ -411,11 +414,12 @@ impl GpuDevice {
                 base.texture_compression_bc == vk::TRUE,
                 base.sampler_anisotropy == vk::TRUE,
                 gpu_driven,
+                base.pipeline_statistics_query == vk::TRUE,
             );
             candidates.push((rank, physical, family, properties, optional));
         }
         candidates.sort_by_key(|(rank, ..)| *rank);
-        let (_, physical, queue_family, properties, (fill_mode_non_solid, fragment_stores, texture_compression_bc, sampler_anisotropy, gpu_driven)) = candidates
+        let (_, physical, queue_family, properties, (fill_mode_non_solid, fragment_stores, texture_compression_bc, sampler_anisotropy, gpu_driven, pipeline_statistics)) = candidates
             .into_iter()
             .next()
             .ok_or_else(|| anyhow!("no Vulkan 1.3 device with dynamic rendering, synchronization2, clip distances, storage images of any format, a graphics+compute queue and the M15 descriptor-indexing set{}", rejected.map(|why| format!(": {why}")).unwrap_or_default()))?;
@@ -494,6 +498,7 @@ impl GpuDevice {
             .sampler_anisotropy(sampler_anisotropy)
             .fragment_stores_and_atomics(fragment_stores)
             .texture_compression_bc(texture_compression_bc)
+            .pipeline_statistics_query(pipeline_statistics)
             .multi_draw_indirect(gpu_driven)
             .shader_sampled_image_array_dynamic_indexing(true)
             .shader_storage_buffer_array_dynamic_indexing(true)
@@ -549,6 +554,7 @@ impl GpuDevice {
             max_sampler_anisotropy: sampler_anisotropy.then_some(properties.limits.max_sampler_anisotropy),
             fragment_stores,
             texture_compression_bc,
+            pipeline_statistics,
             compute_subgroups_32,
             gpu_driven,
             hung: AtomicBool::new(false),
