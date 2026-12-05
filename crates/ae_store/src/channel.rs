@@ -16,10 +16,13 @@
 //! The host that owns both sides (`ae-client`) makes a [`Channels`] hub and
 //! hands it to the sim runtime and to the client module; a channel is made
 //! at its first use, by either side. A process with no hub (headless runs,
-//! replays, the relay) drops what is sent.
+//! replays, the relay) drops what is sent. A hub made with
+//! [`Channels::measured`] also counts each side's turns, waits and holds
+//! ([`Stats`]; `ae-client` with `AE_CHANNEL_STATS=S`).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 /// Which side holds a channel's buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +36,12 @@ pub enum Side {
 #[derive(Clone, Debug, Default)]
 pub struct Channels(Option<Arc<Hub>>);
 
-type Hub = Mutex<BTreeMap<u64, Arc<Channel>>>;
+#[derive(Debug, Default)]
+struct Hub {
+    channels: Mutex<BTreeMap<u64, Arc<Channel>>>,
+    /// Its channels count their turns ([`Channels::measured`]).
+    measure: bool,
+}
 
 impl Channels {
     /// A hub: [`Channels::get`] makes the channels it is asked for.
@@ -41,12 +49,100 @@ impl Channels {
         Self(Some(Arc::default()))
     }
 
+    /// A hub whose channels count their turns ([`Channels::stats`]); with
+    /// [`Channels::new`] they count nothing and `stats` is all zeros.
+    pub fn measured() -> Self {
+        Self(Some(Arc::new(Hub {
+            measure: true,
+            ..Default::default()
+        })))
+    }
+
     /// Channel `name` (made now if it is new); `None` without a hub.
     pub fn get(&self, name: u64) -> Option<Arc<Channel>> {
         let hub = self.0.as_ref()?;
-        let mut hub = hub.lock().unwrap_or_else(|p| p.into_inner());
-        Some(hub.entry(name).or_default().clone())
+        let mut channels = hub.channels.lock().unwrap_or_else(|p| p.into_inner());
+        let made = || {
+            Arc::new(Channel {
+                measure: hub.measure,
+                ..Default::default()
+            })
+        };
+        Some(channels.entry(name).or_insert_with(made).clone())
     }
+
+    /// Each channel's [`Stats`] by name id; with `reset`, they start over.
+    pub fn stats(&self, reset: bool) -> Vec<(u64, Stats)> {
+        let Some(hub) = &self.0 else { return Vec::new() };
+        let channels = hub.channels.lock().unwrap_or_else(|p| p.into_inner());
+        channels.iter().map(|(&name, c)| (name, c.stats(reset))).collect()
+    }
+}
+
+/// Times in nanoseconds: their sum, maximum and a histogram by powers of
+/// two (bucket `i` counts `[2^i, 2^(i+1))`; 0 ns joins bucket 0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spread {
+    pub count: u64,
+    pub sum: u64,
+    pub max: u64,
+    pub log2: [u64; 32],
+}
+
+impl Spread {
+    fn add(&mut self, ns: u64) {
+        self.count += 1;
+        self.sum += ns;
+        self.max = self.max.max(ns);
+        self.log2[(63 - ns.max(1).leading_zeros() as usize).min(31)] += 1;
+    }
+
+    pub fn mean(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            self.sum as f64 / self.count as f64
+        }
+    }
+
+    /// The upper end of the bucket holding quantile `q` (0..=1), capped at
+    /// the maximum: within a factor of two above the true quantile.
+    pub fn quantile(&self, q: f64) -> u64 {
+        let rank = (q * self.count as f64).ceil().max(1.0) as u64;
+        let mut seen = 0;
+        for (i, &n) in self.log2.iter().enumerate() {
+            seen += n;
+            if seen >= rank {
+                return (1u64 << (i + 1)).min(self.max);
+            }
+        }
+        self.max
+    }
+}
+
+/// One side's turns on a channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SideStats {
+    pub turns: u64,
+    /// Turns that found the buffer held, by the holder (`[sim, render]`).
+    pub waited: [u64; 2],
+    /// From [`Channel::begin`]'s call to holding the buffer.
+    pub wait: Spread,
+    /// From holding the buffer to [`Channel::commit`] or
+    /// [`Channel::release`].
+    pub hold: Spread,
+    /// Bytes of the shared buffer and (the sim side) the outbox at begin:
+    /// sums and maxima.
+    pub shared_bytes: (u64, usize),
+    pub sent_bytes: (u64, usize),
+}
+
+/// A channel's turns by side (measured on the host; the content is never
+/// read).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub sim: SideStats,
+    pub render: SideStats,
 }
 
 /// A content file's bytes by path (`None`: no such file), for game code
@@ -68,17 +164,48 @@ struct State {
     taken: usize,
     shared: Vec<u8>,
     held: Option<Side>,
+    /// When the holder took its turn.
+    since: Option<Instant>,
+    stats: Stats,
+}
+
+impl State {
+    fn side(&mut self, side: Side) -> &mut SideStats {
+        match side {
+            Side::Sim => &mut self.stats.sim,
+            Side::Render => &mut self.stats.render,
+        }
+    }
+
+    /// End the holder's turn (its hold time counted).
+    fn end(&mut self, side: Side) {
+        self.held = None;
+        if let Some(since) = self.since.take() {
+            let ns = since.elapsed().as_nanos() as u64;
+            self.side(side).hold.add(ns);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Channel {
     state: Mutex<State>,
     free: Condvar,
+    /// Count the turns ([`Channel::stats`]).
+    measure: bool,
 }
 
 impl Channel {
     pub fn new() -> Arc<Self> {
         Arc::default()
+    }
+
+    /// A channel that counts its turns.
+    pub fn measured() -> Arc<Self> {
+        Arc::new(Self {
+            measure: true,
+            ..Default::default()
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -97,11 +224,25 @@ impl Channel {
     /// Take `side`'s turn: wait while the other side holds the buffer,
     /// then copy it (and, for the sim, the outbox).
     pub fn begin(&self, side: Side) -> Turn {
+        let called = self.measure.then(Instant::now);
         let mut s = self.lock();
+        if let (Some(holder), Some(_)) = (s.held, called) {
+            s.side(side).waited[holder as usize] += 1;
+        }
         while s.held.is_some() {
             s = self.free.wait(s).unwrap_or_else(|p| p.into_inner());
         }
         s.held = Some(side);
+        if let Some(called) = called {
+            let now = Instant::now();
+            s.since = Some(now);
+            let (shared, sent) = (s.shared.len(), if side == Side::Sim { s.outbox.len() } else { 0 });
+            let st = s.side(side);
+            st.turns += 1;
+            st.wait.add((now - called).as_nanos() as u64);
+            st.shared_bytes = (st.shared_bytes.0 + shared as u64, st.shared_bytes.1.max(shared));
+            st.sent_bytes = (st.sent_bytes.0 + sent as u64, st.sent_bytes.1.max(sent));
+        }
         let sent = match side {
             Side::Sim => {
                 s.taken = s.outbox.len();
@@ -128,7 +269,7 @@ impl Channel {
             let taken = std::mem::take(&mut s.taken);
             s.outbox.drain(..taken);
         }
-        s.held = None;
+        s.end(side);
         drop(s);
         self.free.notify_all();
         true
@@ -139,11 +280,21 @@ impl Channel {
     pub fn release(&self, side: Side) {
         let mut s = self.lock();
         if s.held == Some(side) {
-            s.held = None;
+            s.end(side);
             s.taken = 0;
             drop(s);
             self.free.notify_all();
         }
+    }
+
+    /// The turns so far; with `reset`, they start over.
+    pub fn stats(&self, reset: bool) -> Stats {
+        let mut s = self.lock();
+        let stats = s.stats;
+        if reset {
+            s.stats = Stats::default();
+        }
+        stats
     }
 
     /// The shared buffer as it is now (tests, tools).
@@ -210,11 +361,16 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &hub.clone().get(7).unwrap()));
         assert!(!Arc::ptr_eq(&a, &hub.get(8).unwrap()));
         assert!(Channels::default().get(7).is_none());
+        let measured = Channels::measured();
+        measured.get(7).unwrap().begin(Side::Render);
+        assert_eq!(measured.stats(false)[0].1.render.turns, 1);
+        a.begin(Side::Render);
+        assert_eq!(hub.stats(false)[0].1, Stats::default(), "counted only when measured");
     }
 
     #[test]
     fn a_side_waits_for_the_other_and_only_the_holder_commits() {
-        let c = Channel::new();
+        let c = Channel::measured();
         c.begin(Side::Render);
         assert!(!c.commit(Side::Sim, b"x".to_vec()));
         let other = c.clone();
@@ -231,5 +387,25 @@ mod tests {
         c.begin(Side::Sim);
         c.release(Side::Render);
         assert!(c.commit(Side::Sim, Vec::new()));
+        let stats = c.stats(true);
+        assert_eq!((stats.sim.turns, stats.render.turns), (2, 1));
+        assert_eq!(stats.sim.waited, [0, 1], "the sim waited once, on the render side");
+        assert!(stats.sim.wait.max >= 20_000_000, "{:?}", stats.sim.wait);
+        assert_eq!((stats.sim.hold.count, stats.render.hold.count), (2, 1));
+        assert!(stats.render.hold.max >= 20_000_000);
+        assert_eq!(stats.sim.shared_bytes, (16, 10), "\"render\", then \"render+sim\"");
+        assert_eq!(c.stats(false), Stats::default(), "reset");
+    }
+
+    #[test]
+    fn a_spread_places_quantiles_within_a_power_of_two() {
+        let mut s = Spread::default();
+        for ns in [0, 1, 3, 100, 1000, 1000, 1000, 1_000_000] {
+            s.add(ns);
+        }
+        assert_eq!((s.count, s.max), (8, 1_000_000));
+        assert_eq!(s.quantile(0.5), 128);
+        assert_eq!(s.quantile(0.75), 1024);
+        assert_eq!(s.quantile(1.0), 1_000_000);
     }
 }

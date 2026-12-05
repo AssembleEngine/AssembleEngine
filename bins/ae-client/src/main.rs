@@ -772,6 +772,37 @@ fn parse() -> Result<Options> {
     Ok(o)
 }
 
+/// The channels' turns (`ae_store::channel::Stats`): a line a side with
+/// turns, how many waited (on the sim side, on the render side), wait and
+/// hold times (mean, p99 within a factor of two, max) and the buffers' bytes
+/// at begin (mean, max).
+fn print_channel_stats(channels: &ae_store::channel::Channels, reset: bool) {
+    use ae_store::channel::{SideStats, Spread};
+    let us = |s: &Spread| {
+        format!(
+            "{:.1}/{:.1}/{:.1} µs",
+            s.mean() / 1e3,
+            s.quantile(0.99) as f64 / 1e3,
+            s.max as f64 / 1e3
+        )
+    };
+    let bytes = |(sum, max): (u64, usize), n: u64| format!("{:.0}/{max} B", sum as f64 / n.max(1) as f64);
+    for (name, st) in channels.stats(reset) {
+        for (side, s) in [("sim", &st.sim), ("render", &st.render)] {
+            let SideStats { turns, waited, .. } = *s;
+            println!(
+                "channel {name:#018x} {side:>6}: {turns} turns, waited {} (on sim) + {} (on render); wait {}, hold {}; shared {}, sent {}",
+                waited[0],
+                waited[1],
+                us(&s.wait),
+                us(&s.hold),
+                bytes(s.shared_bytes, turns),
+                bytes(s.sent_bytes, turns),
+            );
+        }
+    }
+}
+
 /// The skirmish game's setup: two allyteams, its content
 /// (`games/skirmish/content` unless packages or `--content` give it), and,
 /// with `models` and no `--model`, the content's fox for the foxes' looks
@@ -1579,10 +1610,20 @@ fn run(o: Options) -> Result<ExitCode> {
     let (request_tx, requests) = std::sync::mpsc::channel::<play::Request>();
     // The scene through Skirmish's client module (`--client-module` names
     // another), its HUD, the sim's thread and the ground's.
+    // `AE_CHANNEL_STATS=S`: the channels' turns every S seconds (each
+    // window on its own); unset, they count nothing.
+    let channel_window = std::env::var("AE_CHANNEL_STATS")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|s| *s > 0.0)
+        .map(Duration::from_secs_f32);
+    let channels = match channel_window {
+        Some(_) => ae_store::channel::Channels::measured(),
+        None => ae_store::channel::Channels::new(),
+    };
     let (mut thread, terrain, module) = {
         use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
         let mut inputs = scene_inputs(source.clone(), &o, false)?;
-        let channels = ae_store::channel::Channels::new();
         if let Some(mut s) = sim_options(&o) {
             s.channels = channels.clone();
             let link = s.render_link()?;
@@ -1626,7 +1667,7 @@ fn run(o: Options) -> Result<ExitCode> {
             Box::new(NoAssets),
         )
         .with_hdr(hdr_settings.clone(), o.display_gamut)
-        .with_content(content_reader(&o)?, channels);
+        .with_content(content_reader(&o)?, channels.clone());
         let world = play::World {
             terrain: terrain.clone(),
             source: source.clone(),
@@ -1668,7 +1709,25 @@ fn run(o: Options) -> Result<ExitCode> {
     // SDL's HDR properties arrive with the compositor's surface description
     // after the event: read them until the SDR white level is there.
     let mut hdr_settle: Option<Instant> = None;
+    let mut channel_window_started = Instant::now();
     loop {
+        if let Some(every) = channel_window
+            && channel_window_started.elapsed() >= every
+        {
+            let sim = sim_thread.as_ref().map(|t| t.stats());
+            if let Some(s) = sim.filter(|s| s.ready) {
+                println!(
+                    "at {:.0} s: sim tick {}, {:.2} ms/tick, capture + stream {:.3} ms/tick, {} late",
+                    started.elapsed().as_secs_f32(),
+                    s.tick,
+                    s.tick_ms,
+                    s.capture_ms,
+                    s.late
+                );
+            }
+            print_channel_stats(&channels, true);
+            channel_window_started = Instant::now();
+        }
         let events = window.pump();
         // The window's own: resize, minimise, the HDR state.
         thread.handle_events(&events);
@@ -1839,6 +1898,9 @@ fn run(o: Options) -> Result<ExitCode> {
     }
     let stats = thread.stop();
     drop(ground_thread);
+    if channel_window.is_some() {
+        print_channel_stats(&channels, false);
+    }
     if let Some(e) = &edits {
         let e = e.lock().unwrap_or_else(|p| p.into_inner());
         if e.applied > 0 {
