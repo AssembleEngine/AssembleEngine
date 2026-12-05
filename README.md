@@ -1,171 +1,176 @@
 # AssembleEngine
 
-An RTS-first game engine: a deterministic lockstep simulation on an ECS, with game logic in WASM modules
-that run on many cores at once, native services (navigation, spatial queries, sensors) behind batch
-APIs, and a frame-graph renderer whose scene a game's WASM render module draws.
+AssembleEngine is a game engine for real-time strategy games, written in Rust. **It is at an early
+stage.** The core systems run and are tested, but there is no editor, no release and no stable SDK,
+and the interfaces still change from week to week.
 
-The architecture and roadmap are in [docs/PLAN.md](docs/PLAN.md); [docs/architecture.md](docs/architecture.md)
-draws the same structure level by level. Spike results and measured numbers
-are in [spikes/README.md](spikes/README.md).
+The simulation is deterministic lockstep, built on a custom ECS (`ae_ecs`). Game logic is compiled
+to WebAssembly and runs as WASM modules on many CPU cores at once, over one shared memory. The engine
+builds the schedule from the reads and writes each system declares, so a game does not write
+threading code. The world produces the same checksum on 1 or 16 threads, in debug and release builds,
+and on x86-64 and ARM. That is what lockstep multiplayer and replays rest on. Heavy work runs as
+native engine services in the same schedule: flow-field pathfinding with crowd avoidance, spatial
+queries, line of sight and radar for fog of war, and editable terrain. Units are animated by scripts,
+plain Rust `async fn`s whose results replay bit for bit. The demo game, Skirmish, can start a battle
+with 10,000 units a side.
 
-## Status
+Rendering uses Vulkan 1.3 and a frame graph. The game draws its own scene from a WASM client module,
+which is rebuilt and swapped in while the game runs. The engine does the loading, the UI (RmlUi),
+HDR10 and scRGB output, and presenting the frame. Built so far: GPU-refined terrain with material
+tilesets, terrain and cascaded shadows, water with reflection, refraction, wakes and an underwater
+view, GPU particles that cast coloured shadows, explosion scorch decals, and GPU-skinned animated
+units with generated levels of detail. Fog of war is per team: each player only receives what their
+side can see.
 
-M0 (workspace, lifted prototypes, benchmarks, risk spikes) is done, including the nav golden test on
-aarch64 that the f32 body-math decision rests on: the CI test matrix runs it on a native aarch64
-runner. Locally it needs `sudo pacman -S qemu-user aarch64-linux-gnu-gcc`.
+The design and the roadmap are in [docs/PLAN.md](docs/PLAN.md), and
+[docs/architecture.md](docs/architecture.md) draws the structure level by level. The details below
+summarise what exists. The numbers come from PLAN.md, which states how each was measured.
 
-M1 (parallel deterministic sim core) runs end to end: a game is a WASM module built with `ae-sdk`
-(components, events and systems declared with macros into a schema section); the runtime derives the
-schedule layers from the declared reads and writes, runs each layer's systems on persistent workers,
-merges commands and events by key, and digests the world. The sandbox game at 50k units gives the same
-digest at 1, 2, 4, 8 and 16 workers and in dev and release builds, and runs about 5× faster on 8
-workers than on 1 (mean tick, 4.97-5.18× over four runs). Guest heap allocation (`Vec`, `BTreeMap`,
-`String`, boxes freed by another worker) from parallel systems is correct, but wasi-libc's one heap
-lock serialises it: an allocation-heavy probe runs slower at 8 workers than at 4. Its digests are
-checked on Linux x86-64 and aarch64, Windows x86-64 and macOS in CI. Not done yet: per-worker bump
-arenas, enable-bit columns, batched structural apply, editor hints in the schema. Details:
-[docs/PLAN.md](docs/PLAN.md) "M1 progress".
+## Details
 
-M2 (native services) runs inside the sim: the columnar navigation service carved from pathsim
-(bit-equal to it), movement classes with water (ships, hovercraft, amphibious, fording land units) and
-the spatial index are host systems in the game's schedule (`schedule!(host(nav_spawn), orders, quake,
-reorder, zones, host(nav), host(spatial), crowding, churn, landed)`), ordered by the same read/write rules as WASM systems.
-The game decides when units move by emitting `MoveOrder` events (move, stop, route or formation, with
-`OrderPoint` guide points) and edits the terrain with `TerrainEdit`
-events and removable `CostOverlay`s (the nav service repairs its paths, moves buried units out and
-reports `TerrainChanged`); it declares its movement classes with `movement_classes!`; its systems query
-the spatial index. Engine systems run beside the game systems of their layer. 10k units cross the 2560² water map with the same digest at 1, 2, 4 and
-8 workers and the same nav state as the standalone service, also when units are despawned and replaced
-under it and when the terrain changes under them; a tick takes 4.6-4.75 ms
-(median) on 8 workers, of which the nav system is 4.2-4.3 ms against 3.9-4.0 ms standalone. Details: [docs/PLAN.md](docs/PLAN.md) "M2 progress".
+### Status at a glance
 
-M3 (rendering) has started: the frame graph has depth attachments and ordered writers (several passes
-drawing into one target), `ae_render` holds the lifted Vulkan executor and render thread, GPU tests run
-offscreen with zero validation messages, and `ae-client` shows the crossing map's terrain (GPU-refined
-CBT/LEB from map-rendering, coloured by the nav materials, water as a depth tint) with RTS camera
-controls, and 10k units of the crossing game on it (Skirmish's foxes now; the crossing game is in
-`archive/`): the sim runs at 30 Hz on its own thread, an
-after each tick Skirmish's stream system decides what the player sees and the engine copies it into the render world in the
-client module's memory, and the GPU culls and draws it (interpolated between ticks, ships on the
-water) while the render thread runs at ~2,500 fps without waiting for the sim. The scene and the HUD
-are the game's client module (one WASM, `client/skirmish`, render contract version 7 and UI ABI 6), run on the render thread: its scene half declares the frame
-graph, its pipelines and a callback per pass that records the pass's commands; its UI half fills the
-HUD; both share the module's state (the HUD's selection is drawn by the scene half). It is swapped
-while running when its sources change (`--client-module`). The
-engine keeps the tail (the UI, the HDR or SDR encode, present or readback), the loaders and the CPU
-work on the map ([docs/GAME_RENDERING.md](docs/GAME_RENDERING.md)).
-Terrain edits the sim makes reach the render heightfield (`ae-client --quake 60`): the nav service
-publishes landed ground changes, and the renderer patches its textures and error pyramid in place.
-Terrain is dressed by material tilesets (reusable surface layers, projected by orientation and
-height-blended; procedural `temperate` and `desert` sets for now, [docs/tilesets.md](docs/tilesets.md)).
-`ae-client --bench all` measures fixed scenes on the GPU for `bench-diff`; `--record-threads N` records
-render passes on several threads (one command buffer per pass). M3 is complete.
+| Milestone | State |
+|---|---|
+| M0 Workspace, prototypes, risk spikes | Done |
+| M1 Parallel deterministic sim core | Runs end to end; some optimisations left (see below) |
+| M2 Native services (navigation, spatial index, terrain edits) | Runs inside the sim |
+| M3 Frame-graph renderer, terrain, units | Done |
+| M4 Sensors and fog of war | Runs; the copy layer was later replaced by the game's stream systems |
+| M5 Lockstep and replays | Runs over plain UDP; no encryption, late join or reconnect |
+| M6 Content and the Skirmish game | Runs: bases, factories, weapons, bots |
+| M7 Water, shadows, particles, decals | Runs |
+| M8 Game UI (RmlUi) | Runs: Skirmish's HUD and intelligence panel |
+| M11 glTF models and skinning, M12 lights and the HDR scene target | Done |
+| M13 HDR output | Done |
+| M14 Unit scripts | Done |
+| M15 Bindless resources | Done |
+| M16 Water port from the RedAlert-graphics prototype | Done |
+| M17 Formatting, lints, commit hook | Done |
+| M9 AI hosting, saves, late join; M10 tooling | Not started |
 
-M4 (copy layer and fog): `ae_sensors` stamps per-allyteam line-of-sight and radar grids, and
-`ae-client --teams 2 --observer 0` draws the world as that allyteam sees it, with fog of war on the
-terrain. M4's copy layer (`ae_view`) has since been replaced: the game's stream systems decide what
-reaches each player's render world (`games/skirmish/src/view.rs`, coverage from `host(sensors)`). Details: [docs/PLAN.md](docs/PLAN.md) "M4 progress".
+### Simulation
 
-Water on wet maps defaults to `full`, with planar reflection, refraction, a displaced surface,
-riding hulls, wakes, impact rings, spray, bubbles and an underwater view. `full` is built from the
-RedAlert-graphics prototype's ocean, adapted to RTS camera heights and hull speeds: its three-train swell and scrolling static displacement, wave
-particles shaped by RA3's blur into Kelvin wakes and blast rings, churned trails drawn with normals,
-breakers timed by the baked shore field, and a shell landing in the water throws up a column of spray
-instead of a fireball. Use
-`--water-quality off|m7|reflect|refract|full` to select a tier and
-`--water-reflection half|full` for the reflection's resolution. `reflect` adds planar reflection to
-M7's analytic surface and `refract` adds the shaded seabed and submerged hulls. A device that
-lacks a required rich image format or usage falls back to `m7`. O toggles water in the client,
-and `--no-water` starts without it. Skirmish's client module draws every tier, with the floating
-hulls' wakes, bow spray and bubbles from the rows it reads and the impact rings and shell splashes
-of explosions on the water. On the coast, Crossing's submarines (now in
-`archive/`) dived and surfaced as they sailed. With an observer, Y cycles it.
-A map package's optional `water` object sets
-absorption, the shallow and deep colours, wind, swell, foam, caustics and the submerged-unit aids,
-with defaults that reproduce today's frame. The M16 port of the prototype's
-water stack — survey, settings, the passes, what each delivery ported and paired captures — is
-[docs/water.md](docs/water.md); `--map coast` is its fixture map (a coastline, a shelf, deep water,
-a river mouth and a shipping lane), which takes a sea adapted from the prototype's unless a map
-package sets its own. `--capture-seconds S` keeps the sim running for S seconds before a capture is read, so it shows
-live wakes and rings. The hills cast the
-sun's shadows over the ground, the units and the water (a heightfield, exact at any distance; H
-toggles, `--no-shadows`), and the units cast theirs through a cascaded shadow map (to become a virtual
-shadow map later). Units that die where the player sees explode (a death is a weapon whose
-hit is a lasting explosion; weapons and effects are the game's data, `content/data/*.json`; the game's
-stream systems put the effects the player sees on the `fx` channel, and the client module
-acknowledges each and starts it, part way when it was seen late), as do muzzle flashes, impacts and
-death smoke: GPU particles (flash, fire, sparks,
-smoke) sorted back to front and faded softly into the ground (X sets one off under the mouse cursor, `--no-particles`; drawn at half resolution and composited with a depth-aware upsample, `--particles-full`; comparison blends with `--particle-blend moments|slices|froxels|packets`); smoke and
-dust cast coloured shadows on the ground, the units and the water (with the units' shadows). Each
-explosion leaves a scar (Recoil's, in `assets/decals/scars`), a decal the terrain's shader paints
-and wraps over cliff edges, relit by its normal map, its centre glowing like hot metal for up to two
-seconds (`--no-decals`; `--scars generated` for the engine's own scorch mark). Details: [docs/PLAN.md](docs/PLAN.md) "M7 progress".
+A game is a WASM module built with `ae-sdk`. It declares its components, events and systems with
+Rust macros, and those declarations go into a schema section inside the module. From the schema the
+engine works out everything else: which systems can run side by side (from what each one reads and
+writes), the checksum layout, save data and content validation. The engine hard-codes no component
+names.
 
-M13 (HDR output) is done. `--hdr auto|hdr10|scrgb|off` picks the swapchain pair the surface offers
-(auto: HDR10, then scRGB, then SDR; an explicit mode the surface lacks is an error naming what it
-offers), recreating on SDL's HDR state and the `U` key, with `vkSetHdrMetadataEXT` after every
-recreate; `--probe-display` prints the display's state and the surface's pairs and exits. The levels
-are signal nits, measured from what the WSI's own image description carries: 203 nit paper white and
-203 × SDL's headroom as the peak (361 here, shown at the panel's 441), overridable by
-`--paper-white`/`--peak`. The scene is lit in BT.709 or BT.2020 (`--working-space`), exposed with no
-tone curve (SDR saturates at white, HDR clips at the display's peak), and encoded by `post.encode` into HDR10's
-10-bit PQ in BT.2020 or scRGB's 16F, mapped to the output gamut (`--display-gamut bt709|p3|bt2020`;
-P3 by default for HDR10). Render modules declare the same tail (the render ABI's display spec).
-SDR at the defaults is unchanged. Details: [docs/PLAN.md](docs/PLAN.md) "M13 progress";
-[docs/lighting.md](docs/lighting.md) for the colour and exposure numbers.
+Each tick, the systems of one schedule layer run on persistent worker threads, each over fixed row
+ranges. What they want to change (spawns, despawns, events) is collected and merged in a fixed key
+order, so the result does not depend on which thread ran first. Floating point follows strict rules
+(no fused multiply-add, `libm` for transcendentals, canonical NaNs), and no result may depend on a
+memory address. The sim runs at a fixed 30 Hz on its own thread.
 
-M14 (unit scripts) is done. A unit's model is driven by a script: a plain Rust `async fn` per
-unit, its future in a deterministic slot of the shared memory and resumed on any worker (callins,
-`race`/`join`, waits on turns and clips), so a walk, an aim in steps, a shot with a muzzle flash at
-a joint and a death fall are all synced and replay bit-identically. The pose is a pure function of
-synced state: up to four clip layers per unit (a clip, a start time, a speed, a fade) and custom
-bones, child entities (`BoneId` + `BoneAnim`) whose turns, moves and spins are solved curves. Scripts
-send commands as events, which the game's `animate` system applies to that state (`bones`
-despawns released bones once their fade ends); nothing samples clips on the CPU: the client's
-`units pose` pass does it on the GPU, for the units the cull keeps only ([docs/animation.md](docs/animation.md)). Units have a synced
-`Orientation` (a quaternion, drawn with tilt), systems can read other units' components (`get`),
-effects at a bone go to the client's particles on a channel (`ae_sdk::channel`, content-blind), and a
-killed unit (`Dying`, excluded by `without(Dying)` from spatial queries and nav) runs its death
-script under a time cap. `games/duel` was the test game (walk, stop, run, a two-step aim while
-running, three shots that hit and kill the target, its death); it is in `archive/` now, and
-Skirmish's units (Quaternius' CC0 mechs since 2026-12-05, the Fox before) carry the aim, fire and death. Details: [docs/PLAN.md](docs/PLAN.md) "M14" and "M14 step 6".
+What has been measured:
 
-M15 (bindless resources) is done. Every pass reads its images,
-samplers, buffers and storage images from one global descriptor set per frame slot
-(`crates/ae_render/src/bindless.rs`, `shaders/bindless.glsl`):
-- Images and samplers come from a 128-byte push table.
-- Buffers come from a per-pass handle table.
-- Per-slot resources use slotted handles, so no index changes between frames.
-- Models of every type draw in two multi-draws without rebinding textures.
-- Samplers are deduplicated by their settings and shared; a module's handles are retired when
-  it is destroyed, so a renderer rebuild does not use up the registry's indices.
-- `std140` blocks and the handle tables are uniform buffers at binding 4, not storage buffers:
-  measuring found a storage buffer costs 20–30% more per access (step G).
+- A 50,000-unit test game gives the same checksum at 1, 2, 4, 8 and 16 workers and in dev and
+  release builds, and runs about 5× faster on 8 workers than on 1.
+- CI compares the pinned checksums on Linux x86-64 and aarch64, Windows and macOS.
 
-Frames are byte-identical to before (all 61 GPU-test captures). Every engine pipeline and every
-fullscreen program (the engine's tonemap, bloom and encode, and a render module's own shaders)
-reads the global set at 0: a program's std140 block, its sampled images and its sampler are
-handles in a small per-program table, reached through a 16-byte push block. Contract version 4
-dropped the old per-pass form; a version-3 module that still declares it is refused at program
-build, and a version-2 module at load. `bench-diff` against the pre-M15 baseline
-(`335e770`): `gpu_total` is within +0.8% to +5.7%, and 2 of 749 metrics regress (a noisy water
-pass and the lights list at +10% on one scene), accepted as the cost of the global set. Details: [docs/PLAN.md](docs/PLAN.md)
-"M15 — design".
+Not done yet: per-worker bump arenas, so heap allocation from parallel systems is correct but
+serialised by one lock; enable-bit columns; batched structural changes.
 
-M16 (the RedAlert-graphics water port) is done. `full` water is the wet-map default:
-planar reflection at half resolution, refraction with a shaded seabed and submerged
-hulls, a displaced CBT surface, Kelvin wakes and impact rings from the view stream,
-spray and bubbles, and an underwater view with Snell's window. The four coast benchmark
-scenes (`water-overview`, `water-fleet`, `water-close`, `water-under`) cost 0.91-1.27 ms
-per frame at 1280x720 (0.56-0.63 ms of it water) on the reference RTX 3060 Ti, with two
-runs agreeing within 0.3% on the frame total. The reflection stays half resolution (full
-costs up to 6.5% for a 0.14% channel change) and the surface's 1 px CBT target is confirmed
-against a 4x finer mesh; the surface pass is bound by its per-pixel shading, not its
-triangles. The shoreline terrain refinement raises terrain leaves 2.0-4.5x and the terrain
-draw 10-14% (about +44 µs) at the two overview cameras; its effect on the frame total is
-within `bench-diff`'s 10% tolerance and not yet measured on its own.
-`--bench-water-quality` and `--bench-reflection` select the comparisons. Full write-up,
-captures and measurements: [docs/water.md](docs/water.md).
+### Navigation and other native services
+
+Work that is heavy on the CPU runs in native Rust (about twice as fast as WASM) as *host systems*.
+They sit in the game's schedule beside its WASM systems and follow the same read and write rules.
+
+- **Navigation** (`ae_nav`): flow fields, ORCA crowd avoidance and collision, taken from the pathsim
+  prototype and still bit-equal to it. Movement classes cover land, ships, hovercraft, amphibious and
+  fording units. The game moves units by emitting order events (move, stop, route, formation).
+- **Terrain edits**: the game can dig craters and change costs while units move. Navigation repairs
+  its paths, moves buried units out, and the renderer patches its heightfield in place.
+- **Spatial index** (`ae_spatial`): batched radius, box, nearest-k and sweep queries.
+- **Sensors** (`ae_sensors`): line-of-sight and radar grids for each team, the basis of fog of war.
+
+10,000 units cross a 2,560-cell water map in 4.6–4.75 ms per tick on 8 workers, with the same
+checksum at any worker count.
+
+### Unit scripts and animation
+
+Each unit can run a script, a plain Rust `async fn`. Its state lives in shared memory and it resumes
+on any worker, so a walk, an aim in steps, a shot with a muzzle flash at a joint and a death fall are
+all part of the synced simulation and replay identically. The pose is a pure function of synced
+state (up to four animation clip layers and extra script-driven bones), so the CPU never samples
+animation clips. The GPU poses only the units that survive culling. See
+[docs/animation.md](docs/animation.md).
+
+### Lockstep and replays
+
+Player input reaches the sim only as per-tick command bundles. A relay (`ae-relay`) paces the game:
+it closes one bundle per tick and compares the checksums the clients report. In a test of 4 clients
+with 40 ms latency, jitter and 5% packet loss, the clients stayed in sync at 29.4 Hz. Replays record
+the bundles with checksums, and `ae-headless --replay --verify` checks them. `--bisect` finds the first tick
+where the checksums differ, and the entity and field that differ.
+
+Not done yet: QUIC, encryption and authentication, late join, reconnecting, and the relay checking
+that a player owns the units it orders.
+
+### The game: Skirmish
+
+`games/skirmish` is the one game, and it is defined by data: units, buildings and weapons are JSON
+files checked against the game's schema. Two teams have bases, factories, weapons, armour and command
+queues (move, attack-move, stop). Host-side bots play either side through the same commands a player
+sends. The units are four mechs from Quaternius' Animated Mech Pack (CC0). They aim their gun arm or
+head before they fire, shoot while running, and play a death animation.
+
+`ae-client --battle` starts 10,000 a side on a 3,600 m square. At 4 workers a tick takes about 19 ms
+while the armies march and 30–33 ms while they fight; the tick budget at 30 Hz is 33 ms.
+
+### Rendering
+
+The renderer is Vulkan 1.3 with a frame graph (`ae_framegraph`), which works out barriers and pass
+order from what each pass declares. Every pass reads its images, samplers and buffers through one
+global bindless descriptor set. GPU tests render offscreen and must produce no validation messages.
+
+**The game draws its own scene.** The game's client module (`client/skirmish`, one WASM) declares the
+frame graph, its pipelines and shaders, and a callback per pass that records commands. When its
+sources change, it is rebuilt and swapped in while the client runs. The engine keeps what every game
+needs: the Vulkan device, the loaders (models, textures, fonts), the CPU side of the map, the UI, the
+final encode and present. The boundary is described in [docs/GAME_RENDERING.md](docs/GAME_RENDERING.md).
+
+The sim never waits for the renderer. After each tick, the game's stream system decides what each
+player may see, and the engine copies those rows into the client module's memory. The render thread
+runs freely and interpolates between the last two ticks.
+
+What Skirmish's module draws today:
+
+- **Terrain**: a GPU-refined adaptive mesh (CBT/LEB) dressed by reusable material tilesets
+  ([docs/tilesets.md](docs/tilesets.md)). The hills cast exact shadows on everything at any distance.
+- **Units**: glTF models converted offline, skinned on the GPU, culled on the GPU, with generated
+  levels of detail. They cast shadows through a cascaded shadow map.
+- **Water**: tiers from off to `full`. `full` has planar reflection, refraction with a lit seabed and
+  submerged hulls, a displaced surface, Kelvin wakes behind ships, impact rings, spray, bubbles and an
+  underwater view. The four coastal benchmark scenes cost 0.91–1.27 ms per frame at 1280×720 on an
+  RTX 3060 Ti. Details in [docs/water.md](docs/water.md).
+- **Effects**: GPU particles for muzzle flashes, explosions, sparks and smoke, sorted and softly faded
+  into the ground. Smoke casts coloured shadows. Explosions leave scorch decals that wrap over cliff
+  edges and glow while hot.
+- **Lights and colour**: clustered lights, an HDR scene target and bloom. The output is SDR, HDR10
+  (PQ, BT.2020) or scRGB, picked from what the display offers ([docs/lighting.md](docs/lighting.md)).
+- **Fog of war**: with an observer, the world is drawn as that team sees it.
+
+Not built yet: a virtual shadow map, meshlets, async compute and upscaling (PLAN.md § Render graph
+and rendering research).
+
+### Game UI
+
+The game writes its HUD as RmlUi documents (RML and RCSS) and handles them in the same client module
+that draws the scene. Documents reload in place while the client runs. Text is laid out with Parley
+and drawn as MSDF glyphs. Player state such as the selection stays in the client module and never
+enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-games-ui) below.
+
+### Tooling
+
+- `ae-headless` runs a game with no window at several worker counts and prints checksums and timings.
+- `ae-tool bench` records benchmarks and `ae-tool bench-diff` compares two runs and exits 1 on a
+  regression. `ae-client --bench` does the same for GPU scenes.
+- Tracy profiling is behind the `tracy` feature.
+- CI runs the formatter, clippy and the tests on four platforms (see [CI](#ci)).
+
+## Crates
 
 | Crate | What it is | Origin |
 |---|---|---|
@@ -336,11 +341,15 @@ cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45 
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
 cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
+cargo run --release -p ae-client -- --battle --unit-lod-budget 1         # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)
 cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units at their own size at any distance (default 7: a unit smaller on screen is drawn 7 px across)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 500 --camera 505,615,45,0.6,0.35 --capture-seconds 80 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
+cargo run --release -p ae-client -- --map coast --water-quality refract    # a water tier: off|m7|reflect|refract|full (default full); --water-reflection half|full
+cargo run --release -p ae-client -- --particles-full --no-decals         # particles at full resolution, no scorch marks (--scars generated: the engine's own mark)
+cargo run --release -p ae-client -- --record-threads 4                   # record render passes on several threads
 cargo run --release -p ae-client -- --probe-display                      # the display's HDR state and the surface's colour spaces, then exit
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
 cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
@@ -352,6 +361,8 @@ AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   
 Set `AE_BENCH_MACHINE` on a dedicated benchmark machine so wall times are only ever compared against
 results from the same machine; deterministic counters are compared everywhere.
 
+## Text
+
 Text uses installed fonts. On Linux, the default font discovery build uses Fontconfig.
 Application code can register bundled fonts through `ae_text::TextSystem::fonts`, retain a Parley
 layout for measurement or rewrapping, and append it to a glyph atlas for drawing. The optional
@@ -362,6 +373,8 @@ uploads an immutable atlas and accepts either a screen transform or a world-plan
 ```sh
 cargo run --release -p ae-client -- --map text --hdr off
 ```
+
+## Writing a game's UI
 
 A game defines its HUD in RML documents and RCSS styles under its package's `ui/` directory,
 and its logic in the UI half of its client module, the one WASM that also renders its scene,
