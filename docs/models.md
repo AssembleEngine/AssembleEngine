@@ -325,3 +325,6 @@ Tests: `cargo test -p ae_model -p ae_gltf`. They cover:
 - the meshoptimizer step on a shuffled grid: the same triangles and windings, every vertex used
   in first-use order, the unused vertex dropped, a lower ACMR, the same output on a second run;
 - the vendored Khronos samples (`assets/models/khronos`, with their licences).
+
+Skirmish's mechs are reconverted from their sources in `assets/models/quaternius` (its README has
+the commands).

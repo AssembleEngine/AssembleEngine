@@ -7675,8 +7675,6 @@ reproduced the previous content byte for byte with the previous tool).
   40 triangles"; measured there):
   - Choose the triangle budget's default (`--unit-lod-budget`, 0 now) by eye: 1 saves about
     1.1 ms at 700 m in `battle-mech`, but forces 40-triangle mechs up to about 9 px across.
-  - The mechs' `.glb` sources are not in the repository (`assets/models/quaternius/`, untracked):
-    commit them or keep them elsewhere, so the content can be reconverted.
   - `units pose` (1.0–2.0 ms in `battle-mech`, noisy run to run) is now the largest unit cost.
   - Add a close Fox scene (a camera at about 100 m) for the intermediate levels and the
     switching, and check the 2 px default there (4 px looked as good in the user's view).
