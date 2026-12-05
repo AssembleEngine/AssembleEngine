@@ -56,8 +56,10 @@ of another version is refused ("convert it again").
   | joints: skinned four u16; rigid one u16 | 8; 2 |
   | weights: four unorm8 summing to 255 (skinned only) | 4 |
 
-  A uv or colour stream whose vertices all hold one value is left out, its value in the draw
-  record. A skinned vertex with every stream is 40 bytes (80 interleaved before), a rigid one 30
+  Every stream starts on 16 bytes (`gpu::ALIGN_WORDS`; a block ends on them too), so the shader
+  reads the 8-byte streams (positions, the frame, skinned joints) with one `uvec2` load a vertex,
+  through a second view of the same buffer. A uv or colour stream whose vertices all hold one value
+  is left out, its value in the draw record. A skinned vertex with every stream is 40 bytes (80 interleaved before), a rigid one 30
   (68). The game's models have no vertex colours and one uv set: the skinned ones (Mike, George,
   Stan, the Fox) take 32 bytes a vertex, Leela (rigid) 22; with every level, Mike's vertices are
   1.05 MB as f32 and 0.42 MB packed (`ae-tool model info`). `Streams::vertex` is

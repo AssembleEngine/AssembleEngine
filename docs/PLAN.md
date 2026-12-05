@@ -7682,6 +7682,10 @@ can change without reconverting the content.
 
 - Vertex pulling was already the path (`units_models.glsl` reads the geometry buffer by
   `gl_VertexIndex`); only the packing and the decode changed.
+- The streams share the one geometry buffer (one SSBO; the record holds each stream's word
+  offset). Each starts on 16 bytes, so positions, the frame and skinned joints are one `uvec2`
+  load a vertex (a second view of the buffer; the padding adds 224 bytes to Mike's 420,576).
+  Captures are byte-identical to the unaligned build's.
 - The shadow casters read the position and skin streams (`skinPosition`); the masked caster adds
   the uv of its base colour set and the colour's alpha, and passes one uv, not both.
 - Bytes a vertex: skinned 40 with every stream (80 before), rigid 30 (68). The game's models (no
