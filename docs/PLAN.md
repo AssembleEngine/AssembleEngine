@@ -7747,7 +7747,7 @@ test culls 0–2% of the vertex work at every level of every mech, from the came
 The mechs are low-poly parts; a meshlet holds a whole closed part, whose normals point every way
 (on Mike's full level 34 of 107 meshlets have a cone at all, on level 3 one of 24). Smaller
 meshlets cone better but duplicate more vertices: 8-triangle ones cull 20–23% at the full level
-for 32% more meshlet vertices, and 3–4% at level 3, which the 220–700 m views draw. A smooth
+for 32–54% more meshlet vertices, and 3–4% at level 3, which the 220–700 m views draw. A smooth
 control sphere culls 33–40%, so the test works. Per-meshlet frustum tests add little over the
 per-unit cull, and nothing occludes much from an RTS camera.
 
