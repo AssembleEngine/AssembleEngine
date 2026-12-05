@@ -7829,7 +7829,8 @@ for pixel, so the rest is the coarse levels' simplified geometry. The reflection
 model box in it and fails with `CULL_FRONT` there. The Fox (one-sided, its levels 2 and 3 open
 pieces) matches the unculled build pixel for pixel at level 2 (`--model fox.aemodel`, 45 m; level
 3 shares level 4's error and is never picked). Validation clean, the GPU suites pass. The
-triangle budget (`--unit-lod-budget`) counts the doubled triangles in each level's total.
+triangle budget (`--unit-lod-budget`) counted the doubled triangles in each level's total (no
+longer: the build below draws each triangle once).
 
 Timed against the unculled build (`battle-mech`, full water tier, 2 px; three interleaved repeats,
 medians, spread under 0.02 ms):
@@ -7843,8 +7844,24 @@ medians, spread under 0.02 ms):
 
 The doubled triangles (+19% at 700 m, +24% at 3,600 m) eat most of the culling's gain: at 700 m
 the frame gains 0.12 ms (the experiment without them: 0.29 ms), at 3,600 m it loses 0.05 ms
-(`bench-diff`: `units` +17.5%, regressed). Drawing the open pieces once with a two-sided pipeline
-instead (their own commands, the closed rest culled) would keep the primitive count unchanged. Its timing is not measured yet (the experiment's −17% and
+(`bench-diff`: `units` +17.5%, regressed).
+
+**The open pieces drawn once, two-sided, instead** (`f34d1ad`): each (class, level, primitive)
+has two commands, its closed pieces culled and its open ones two-sided, in four pipeline groups
+(opaque and masked, each culled and two-sided). The primitives are the unculled build's. Same
+bench, three interleaved repeats against the unculled build:
+
+| view | build | `units` ms | `shadows` ms | GPU total ms |
+|---|---|---|---|---|
+| 700 m | unculled | 0.588 | 0.774 | 2.960 |
+| 700 m | open pieces two-sided | 0.505 | 0.615 | 2.724 |
+| 3,600 m | unculled | 0.197 | 0.234 | 2.709 |
+| 3,600 m | open pieces two-sided | 0.204 | 0.224 | 2.715 |
+
+At 700 m the frame gains 0.24 ms (−8%; `bench-diff`: `units` −13.8%, `shadows` −20.2%), most of
+the experiment's 0.29 ms; at 3,600 m it is unchanged (`bench-diff`: no regression). Against the
+unculled frames: 10 pixels differ in the 45 m close-up, 309 at 150 m, none at full detail
+(`--unit-lod-pixels 0`). Validation clean, the GPU suites pass. Its timing is not measured yet (the experiment's −17% and
 −23% at 700 m drew no doubled triangles).
 
 ## TODO (open, not a priority now)
@@ -7870,7 +7887,7 @@ instead (their own commands, the closed rest culled) would keep the primitive co
   and shadows' passes are bound by primitives (about 4.6 billion a second, 0.1 fragment a
   triangle at 700 m). Cut triangles: choose the triangle budget's default, or pick levels by
   triangles a pixel. Measured levers ("Unit triangles: back faces, vertex outputs, the shadow
-  casters measured"): back-face culling (built with the open pieces doubled: 700 m −0.12 ms, 3,600 m +0.05 ms; to draw them once, two-sided, instead), fewer vertex outputs (−20% camera
+  casters measured"): back-face culling (built, the open pieces two-sided: 700 m −0.24 ms, 3,600 m unchanged), fewer vertex outputs (−20% camera
   at 700 m), a tighter test for casters outside the view (33% of the shadows' model triangles at
   700 m; to revisit with the shadows' camera).
 - **Unit vertices** ("Unit vertices: one stream per attribute, packed"; frame time unchanged,

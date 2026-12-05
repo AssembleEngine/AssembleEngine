@@ -134,21 +134,23 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   PLAN.md § Unit levels of detail has the generation, the selection and the measured levels.
 - **Commands**: one `VkDrawIndexedIndirectCommand` per (class, level of detail, primitive), with
   a draw record (material, class, level, vertex base and layout, the level's region of the
-  visible list) the shaders read by `gl_DrawID`. Opaque commands first, then alpha-masked ones: two pipelines, because a
-  shader that discards loses early depth. The camera draws every model in two multi-draws; the
-  shadow map in one per cascade.
-- **Back faces**: the model pipelines cull them (the camera's, the reflection's with the winding
-  flipped, the shadow casters'; the darts draw both sides). The index lists come from
-  `Model::culled_indices` (`ae_model::faces`): a primitive's own triangles, then, for a
-  double-sided material, the triangles of its open pieces (triangles joined by edges between
-  welded positions; open unless every directed edge meets exactly one opposite) again with the
-  winding reversed. A closed piece's back faces are hidden anyway; an open one (a plate, a hole
-  the simplifier opened) keeps both sides. A one-sided material is drawn one-sided, as glTF asks.
-  `ae-tool model info` prints each level's open pieces. The mechs' open pieces are 11–21% of their
-  full levels' triangles (Leela 11%, George 21%), up to 40% of a coarse level (Stan's level 7: 16
-  of 40); about half of the doubled triangles face away and are culled. The
-  light's view is mirrored (its up axis runs down the map), so the casters cull the front: the
-  faces toward the sun stay and the map is unchanged.
+  visible list) the shaders read by `gl_DrawID`. Opaque commands first, then alpha-masked ones
+  (a shader that discards loses early depth), each split culled and two-sided (Back faces,
+  below): four pipelines. The camera draws every model in four multi-draws; the shadow map in four
+  per cascade.
+- **Back faces**: each (class, level, primitive) has two commands, split by
+  `Model::sided_indices` (`ae_model::faces`): its closed pieces, drawn with back faces culled, and,
+  for a double-sided material, its open pieces, drawn two-sided (pieces: triangles joined by
+  edges between welded positions; open unless every directed edge meets exactly one opposite).
+  A closed piece's back faces are hidden anyway; an open one (a plate, a hole the simplifier
+  opened) keeps both sides. A one-sided material is all culled, as glTF asks. The commands come
+  in four pipeline groups (`ModelSet::groups`, the module's `models.groups`: opaque culled,
+  opaque two-sided, masked culled, masked two-sided), so every view draws the models with four
+  multi-draws (the camera's, the reflection's with the winding flipped, each cascade's; the darts
+  draw both sides). `ae-tool model info` prints each level's open pieces: on the mechs 11–21% of
+  the full levels' triangles (Leela 11%, George 21%), up to 40% of a coarse level (Stan's level 7:
+  16 of 40). The light's view is mirrored (its up axis runs down the map), so the culled casters
+  cull the front: the faces toward the sun stay and the map is unchanged.
 - **Cull** (`units_models_cull.comp`, in the units' cull pass): a model unit is tested with its
   model's bounding sphere, appended to its class's region at the level the camera picks (by its
   distance, seen or not) and counted in each of that level's commands; the
