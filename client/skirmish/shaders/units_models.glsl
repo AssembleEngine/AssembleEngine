@@ -11,9 +11,13 @@
 // tangent, each two f16 on the octahedral map), uv0 and uv1 (unorm16 over
 // the record's range), colours (RGBA8), joints (skinned four u16; rigid
 // one u16, two vertices a word) and weights (four unorm8 summing to 255;
-// none: rigid). The indices follow (bound as the index buffer).
+// none: rigid). Every stream starts on 16 bytes, so the 8-byte ones
+// (positions, the frame, skinned joints) are read a vertex a load through
+// the uvec2 view. The indices follow (bound as the index buffer).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geometry { uint vwords[]; } ae_Geometry[];
 #define vwords ae_Geometry[AE_BUF(7)].vwords
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geometry2 { uvec2 vwords2[]; } ae_Geometry2[];
+#define vwords2 ae_Geometry2[AE_BUF(7)].vwords2
 
 struct Material {
     vec4 baseColor;
@@ -211,8 +215,9 @@ mat3x4 skinMatrix(DrawRecord d, uint v, uint paletteBase) {
         uint j = vwords[d.joints + (v >> 1u)] >> ((v & 1u) * 16u);
         return palette[paletteBase + (j & 0xffffu)];
     }
-    uint j01 = vwords[d.joints + 2u * v];
-    uint j23 = vwords[d.joints + 2u * v + 1u];
+    uvec2 j = vwords2[(d.joints >> 1u) + v];
+    uint j01 = j.x;
+    uint j23 = j.y;
     vec4 w = unpackUnorm4x8(vwords[d.weights + v]);
     return palette[paletteBase + (j01 & 0xffffu)] * w.x
          + palette[paletteBase + (j01 >> 16u)] * w.y
@@ -223,10 +228,9 @@ mat3x4 skinMatrix(DrawRecord d, uint v, uint paletteBase) {
 // Vertex v's model-space position (the position word 1's high half: its
 // flags).
 vec3 vertexPosition(DrawRecord d, uint v, out uint flags) {
-    uint w0 = vwords[d.position + 2u * v];
-    uint w1 = vwords[d.position + 2u * v + 1u];
-    flags = w1 >> 16u;
-    return vec3(unpackHalf2x16(w0), unpackHalf2x16(w1).x);
+    uvec2 w = vwords2[(d.position >> 1u) + v];
+    flags = w.y >> 16u;
+    return vec3(unpackHalf2x16(w.x), unpackHalf2x16(w.y).x);
 }
 
 // Vertex v's uv0 (xy) and uv1 (zw).
@@ -267,10 +271,9 @@ vec3 skinPosition(DrawRecord d, uint v, uint paletteBase) {
 Skinned skinVertex(DrawRecord d, uint v, uint paletteBase) {
     uint flags;
     vec3 p = vertexPosition(d, v, flags);
-    uint f0 = vwords[d.frame + 2u * v];
-    uint f1 = vwords[d.frame + 2u * v + 1u];
-    vec3 n = octahedralDirection(unpackHalf2x16(f0));
-    vec4 t = vec4(octahedralDirection(unpackHalf2x16(f1)), (flags & 1u) != 0u ? -1.0 : 1.0);
+    uvec2 f = vwords2[(d.frame >> 1u) + v];
+    vec3 n = octahedralDirection(unpackHalf2x16(f.x));
+    vec4 t = vec4(octahedralDirection(unpackHalf2x16(f.y)), (flags & 1u) != 0u ? -1.0 : 1.0);
     mat3x4 m = skinMatrix(d, v, paletteBase);
     Skinned s;
     s.pos = vec4(p, 1.0) * m;

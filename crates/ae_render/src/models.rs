@@ -561,6 +561,11 @@ impl ModelSet {
                             let block = model
                                 .gpu_block(&model.level_primitive(level, p))
                                 .with_context(|| format!("level {level}, primitive {p}"))?;
+                            // Blocks end on 16 bytes, so each starts on them.
+                            ensure!(
+                                (base as usize).is_multiple_of(ae_model::gpu::ALIGN_WORDS),
+                                "a vertex block off 16 bytes"
+                            );
                             words.extend_from_slice(&block.words);
                             let mut record = GpuDraw::default();
                             record.streams(&block.streams, base);

@@ -14,7 +14,10 @@
 //! | joints | skinned `2n`; rigid `ceil(n / 2)` | skinned: four u16; rigid: one u16, two vertices a word |
 //! | weights | skinned `n`; rigid none | four unorm8, summing to 255 |
 //!
-//! A uv or colour stream whose vertices all hold one value is left out
+//! Each stream starts on 16 bytes ([`ALIGN_WORDS`]; padding before it),
+//! and the block ends on 16 bytes, so blocks placed one after another keep
+//! the alignment. A uv or colour stream whose vertices all hold one value
+//! is left out
 //! ([`NONE`]): the value is in [`Streams`] (`UvRange::min`,
 //! [`Streams::color`]). The skirmish module's `units_models.glsl` decodes
 //! them; [`Streams::vertex`] is the same decode on the CPU, for tests and
@@ -31,6 +34,11 @@ use crate::{Layout, Model, Primitive, Vertex};
 
 /// A stream left out.
 pub const NONE: u32 = u32::MAX;
+
+/// Every stream starts, and every block ends, on a multiple of this many
+/// words (16 bytes): placed at such a word, a block's 8-byte streams
+/// (positions, the frame, skinned joints) can be read a vertex a load.
+pub const ALIGN_WORDS: usize = 4;
 
 /// Bits of the position stream's high half (word 1, bits 16..31).
 pub mod flags {
@@ -225,9 +233,14 @@ impl Model {
         let vs = &self.vertices[p.first_vertex as usize..(p.first_vertex + p.vertex_count) as usize];
         let n = vs.len() as u32;
         let mut words: Vec<u32> = Vec::new();
-        let take = |w: &Vec<u32>| w.len() as u32;
+        // Each stream starts on 16 bytes (the shader reads the 8-byte ones
+        // as uvec2), padding the one before it.
+        let take = |w: &mut Vec<u32>| {
+            w.resize(w.len().next_multiple_of(ALIGN_WORDS), 0);
+            w.len() as u32
+        };
 
-        let position = take(&words);
+        let position = take(&mut words);
         for v in vs {
             let [x, y, z] = v.position;
             let flags = if v.tangent[3] < 0.0 {
@@ -239,7 +252,7 @@ impl Model {
             let zw = half2(z, 0.0)?;
             words.push((zw & 0xffff) | (flags as u32) << 16);
         }
-        let frame = take(&words);
+        let frame = take(&mut words);
         for v in vs {
             words.push(octahedral_half2(v.normal));
             words.push(octahedral_half2([v.tangent[0], v.tangent[1], v.tangent[2]]));
@@ -263,7 +276,7 @@ impl Model {
             if extent == Vec2::ZERO {
                 continue;
             }
-            uv[set] = take(&words);
+            uv[set] = take(&mut words);
             let inv = Vec2::new(
                 if extent.x > 0.0 { 1.0 / extent.x } else { 0.0 },
                 if extent.y > 0.0 { 1.0 / extent.y } else { 0.0 },
@@ -278,12 +291,12 @@ impl Model {
         let color = if vs.iter().all(|v| color8(v.color) == color_const) {
             NONE
         } else {
-            let at = take(&words);
+            let at = take(&mut words);
             words.extend(vs.iter().map(|v| color8(v.color)));
             at
         };
 
-        let joints = take(&words);
+        let joints = take(&mut words);
         let weights = match p.layout {
             Layout::Rigid => {
                 for pair in vs.chunks(2) {
@@ -297,11 +310,12 @@ impl Model {
                     words.push(v.joints[0] as u32 | (v.joints[1] as u32) << 16);
                     words.push(v.joints[2] as u32 | (v.joints[3] as u32) << 16);
                 }
-                let at = take(&words);
+                let at = take(&mut words);
                 words.extend(vs.iter().map(|v| u32::from_le_bytes(weights_u8(v.weights))));
                 at
             }
         };
+        take(&mut words);
         Ok(Block {
             words,
             streams: Streams {
@@ -472,8 +486,10 @@ mod tests {
         let s = b.streams;
         assert_eq!((s.uv[1], s.color), (NONE, NONE), "constant streams are left out");
         assert_eq!(s.uv_range[0].extent, [4.0, 0.0]);
-        // position 10, frame 10, uv0 5, joints 10, weights 5.
-        assert_eq!(b.words.len(), 40);
+        // position 10, frame 10, uv0 5, joints 10, weights 5, each from a
+        // multiple of 4 words.
+        assert_eq!([s.position, s.frame, s.uv[0], s.joints, s.weights], [0, 12, 24, 32, 44]);
+        assert_eq!(b.words.len(), 52);
         for (i, want) in vertices.iter().enumerate() {
             let got = s.vertex(&b.words, i as u32);
             for k in 0..3 {

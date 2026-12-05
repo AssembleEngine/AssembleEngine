@@ -397,8 +397,9 @@ fn merge_by_material_and_layout() {
         1.0,
         "position x of the second piece's second vertex"
     );
-    // Two rigid joints a word: 6 vertices, 3 words, the last stream.
-    assert_eq!(rigid.words.len() as u32, st.joints + 3);
+    // Two rigid joints a word: 6 vertices, 3 words, the last stream (the
+    // block padded to 16 bytes).
+    assert_eq!(rigid.words.len() as u32, st.joints + 4);
     let skin = m.gpu_block(&m.primitives[1]).unwrap();
     let v = skin.streams.vertex(&skin.words, 0);
     assert_eq!(v.joints, [0, 1, 0, 0]);
