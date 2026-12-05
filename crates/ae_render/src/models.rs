@@ -3,14 +3,17 @@
 //! bindless: one multi-draw per pipeline draws every model.
 //!
 //! * One geometry buffer holds every model's vertices, packed per
-//!   primitive in its layout (rigid or skinned, `ae_model::Layout`, read by
-//!   vertex pulling in `shaders/units_models.glsl`), then every index.
+//!   primitive and level by `ae_model::gpu`: one stream per attribute (f16
+//!   positions, octahedral normals and tangents, unorm16 uvs, RGBA8
+//!   colours, u16 joints and unorm8 weights; rigid or skinned,
+//!   `ae_model::Layout`), read by vertex pulling in the scene module's
+//!   `units_models.glsl`; then every index.
 //! * Materials are one table; textures one partially bound descriptor
 //!   array the materials index.
 //! * Each (class, level of detail, primitive) is one
 //!   `VkDrawIndexedIndirectCommand` with a draw record (material, class,
-//!   level, vertex base and layout, the level's region of the visible
-//!   list) that the shaders find by `gl_DrawID`. A level is a vertex and an
+//!   level, where the primitive's vertex streams start and their uv
+//!   ranges, the level's region of the visible list) that the shaders find by `gl_DrawID`. A level is a vertex and an
 //!   index range per primitive (`ae_model::Lod`), skinned by the same
 //!   palette; the class
 //!   table gives each level's error, and the scene module's cull picks
@@ -134,19 +137,44 @@ struct GpuClass {
     lod_triangles: [[u32; 4]; 2],
 }
 
+/// All scalars, so std430 lays it out as `repr(C)` does.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct GpuDraw {
     material: u32,
     class: u32,
     visible_base: u32,
-    /// First word of the primitive's vertices in the geometry buffer.
-    vertex_base: u32,
-    /// Words per vertex (its layout).
-    words: u32,
     /// The level of detail it draws.
     level: u32,
-    pad: [u32; 2],
+    /// Where the primitive's streams start in the geometry buffer, in
+    /// words (`ae_model::gpu`; `gpu::NONE`: left out): positions, the
+    /// frame (normal and tangent), uv0, uv1, colours, joints, weights
+    /// (none: rigid).
+    position: u32,
+    frame: u32,
+    uv: [u32; 2],
+    color: u32,
+    joints: u32,
+    weights: u32,
+    /// Every vertex's colour when the colour stream is left out (RGBA8).
+    color_const: u32,
+    /// Per uv set: the min (x, y), then the extent (x, y).
+    uv_range: [[f32; 4]; 2],
+}
+
+impl GpuDraw {
+    /// The record's vertex part: a block's streams placed at word `base`.
+    fn streams(&mut self, s: &ae_model::gpu::Streams, base: u32) {
+        let at = |w: u32| if w == ae_model::gpu::NONE { w } else { base + w };
+        self.position = at(s.position);
+        self.frame = at(s.frame);
+        self.uv = s.uv.map(at);
+        self.color = at(s.color);
+        self.joints = at(s.joints);
+        self.weights = at(s.weights);
+        self.color_const = s.color_const;
+        self.uv_range = s.uv_range.map(|r| [r.min[0], r.min[1], r.extent[0], r.extent[1]]);
+    }
 }
 
 /// One command: a primitive of a class's model at one level of detail.
@@ -495,9 +523,9 @@ impl ModelSet {
         let mut words: Vec<u32> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         let mut materials: Vec<GpuMaterial> = Vec::new();
-        // Per unique model: per level and primitive (vertex base word,
-        // first index, index count); the base material.
-        type Level = Vec<(u32, u32, u32)>;
+        // Per unique model: per level and primitive (its streams placed in
+        // the buffer, first index, index count); the base material.
+        type Level = Vec<(GpuDraw, u32, u32)>;
         let mut placed: Vec<(Vec<Level>, u32)> = Vec::new();
         // Per unique model: its rest palette offset, its animation table
         // entry (`GpuClass::pose`), its cull sphere, its lights.
@@ -530,14 +558,19 @@ impl ModelSet {
                     (0..model.primitives.len())
                         .map(|p| {
                             let (base, first) = (words.len() as u32, indices.len() as u32);
-                            words.extend(model.gpu_words(&model.level_primitive(level, p)));
+                            let block = model
+                                .gpu_block(&model.level_primitive(level, p))
+                                .with_context(|| format!("level {level}, primitive {p}"))?;
+                            words.extend_from_slice(&block.words);
+                            let mut record = GpuDraw::default();
+                            record.streams(&block.streams, base);
                             let list = model.level_indices(level, p);
                             indices.extend_from_slice(list);
-                            (base, first, list.len() as u32)
+                            Ok((record, first, list.len() as u32))
                         })
-                        .collect()
+                        .collect::<Result<_>>()
                 })
-                .collect();
+                .collect::<Result<_>>()?;
             placed.push((levels, materials.len() as u32));
             for mat in &model.materials {
                 materials.push(gpu_material(mat, tex, model, m)?);
@@ -605,17 +638,14 @@ impl ModelSet {
             let visible_base = capacity * (1 + Self::REGIONS * regions);
             for (level, prims) in levels.iter().enumerate() {
                 let level_base = visible_base + level as u32 * Self::REGIONS * capacity;
-                for (k, (p, &(vertex_base, first_index, index_count))) in model.primitives.iter().zip(prims).enumerate()
-                {
+                for (k, (p, &(streams, first_index, index_count))) in model.primitives.iter().zip(prims).enumerate() {
                     let masked = !matches!(model.materials[p.material as usize].alpha, AlphaMode::Opaque);
                     let record = GpuDraw {
                         material: base_material + p.material,
                         class: c as u32,
                         visible_base: level_base,
-                        vertex_base,
-                        words: p.layout.words() as u32,
                         level: level as u32,
-                        pad: [0; 2],
+                        ..streams
                     };
                     pending.push((
                         masked,
@@ -864,7 +894,7 @@ mod tests {
     fn classes_and_draws_match_the_shader_layout() {
         // std430 in units_models.glsl: ModelClass is nine vec4s (the
         // sphere, cmd, fit, pose, levels, lodError[2], lodTriangles[2]);
-        // DrawRecord eight words.
+        // DrawRecord 20 scalars.
         assert_eq!(std::mem::size_of::<GpuClass>(), 144);
         assert_eq!(std::mem::offset_of!(GpuClass, sphere), 0);
         assert_eq!(std::mem::offset_of!(GpuClass, cmd), 16);
@@ -873,9 +903,12 @@ mod tests {
         assert_eq!(std::mem::offset_of!(GpuClass, levels), 64);
         assert_eq!(std::mem::offset_of!(GpuClass, lod_error), 80);
         assert_eq!(std::mem::offset_of!(GpuClass, lod_triangles), 112);
-        assert_eq!(std::mem::size_of::<GpuDraw>(), 32);
-        assert_eq!(std::mem::offset_of!(GpuDraw, words), 16);
-        assert_eq!(std::mem::offset_of!(GpuDraw, level), 20);
+        assert_eq!(std::mem::size_of::<GpuDraw>(), 80);
+        assert_eq!(std::mem::offset_of!(GpuDraw, level), 12);
+        assert_eq!(std::mem::offset_of!(GpuDraw, position), 16);
+        assert_eq!(std::mem::offset_of!(GpuDraw, uv), 24);
+        assert_eq!(std::mem::offset_of!(GpuDraw, color_const), 44);
+        assert_eq!(std::mem::offset_of!(GpuDraw, uv_range), 48);
     }
 
     #[test]

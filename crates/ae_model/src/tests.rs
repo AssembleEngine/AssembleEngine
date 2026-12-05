@@ -388,17 +388,25 @@ fn merge_by_material_and_layout() {
         })
         .collect();
     assert_eq!(before, after);
-    let rigid = m.gpu_words(&m.primitives[0]);
-    assert_eq!(rigid.len(), 6 * RIGID_WORDS);
-    assert_eq!(rigid[RIGID_WORDS * 3 + 16], 1, "the piece's joint");
+    let rigid = m.gpu_block(&m.primitives[0]).unwrap();
+    let st = rigid.streams;
+    assert_eq!(st.weights, gpu::NONE, "a rigid primitive has no weights");
+    assert_eq!(st.vertex(&rigid.words, 3).joints[0], 1, "the piece's joint");
     assert_eq!(
-        f32::from_bits(rigid[RIGID_WORDS * 4]),
+        st.vertex(&rigid.words, 4).position[0],
         1.0,
         "position x of the second piece's second vertex"
     );
-    let skin = m.gpu_words(&m.primitives[1]);
-    assert_eq!(skin.len(), 3 * SKINNED_WORDS);
-    assert_eq!(&skin[16..20], &[1 << 16, 0, 30000 | 35535 << 16, 0]);
+    // Two rigid joints a word: 6 vertices, 3 words, the last stream.
+    assert_eq!(rigid.words.len() as u32, st.joints + 3);
+    let skin = m.gpu_block(&m.primitives[1]).unwrap();
+    let v = skin.streams.vertex(&skin.words, 0);
+    assert_eq!(v.joints, [0, 1, 0, 0]);
+    assert_eq!(
+        v.weights,
+        [117 * 257, 138 * 257, 0, 0],
+        "30000 and 35535 of 65535 as 255ths"
+    );
     // A rigid primitive with a blended vertex is refused.
     m.primitives[0].layout = Layout::Rigid;
     m.primitives[1].layout = Layout::Rigid;

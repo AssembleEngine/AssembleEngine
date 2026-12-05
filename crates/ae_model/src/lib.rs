@@ -13,9 +13,12 @@
 //!   node (a "piece") references one joint, the node with the identity, at
 //!   weight 1. Moving a bone moves both kinds.
 //! * **Primitives** are triangle lists, one material each, in the one shared
-//!   vertex and index buffer. Each has a GPU [`Layout`]: rigid (one joint
-//!   per vertex: pieces, merged per material by
-//!   [`Model::merge_primitives`]) or skinned (four joints and weights).
+//!   vertex and index buffer. Each has a [`Layout`]: rigid (one joint per
+//!   vertex: pieces, merged per material by [`Model::merge_primitives`]) or
+//!   skinned (four joints and weights). The vertices are f32 here and in
+//!   the file; [`gpu`] packs them for the GPU (f16 positions, octahedral
+//!   directions, unorm uvs, colours and weights), one stream per
+//!   attribute.
 //! * **Levels of detail** ([`Lod`]) are simplified primitives (`ae_gltf`
 //!   generates them): per primitive a vertex and an index range of its
 //!   own, in the primitive's layout and material, skinned to the same
@@ -40,6 +43,7 @@
 //! header's [`Range`]s are byte ranges in the blob, 16-byte aligned.
 
 pub mod api;
+pub mod gpu;
 pub mod ktx;
 pub mod pose;
 
@@ -151,29 +155,14 @@ pub struct ModelLight {
     pub size: f32,
 }
 
-/// How a primitive's vertices are packed for the GPU (vertex pulling).
+/// How a primitive's vertices are skinned on the GPU ([`gpu`] packs
+/// them, one stream per attribute).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Layout {
-    /// One joint per vertex at weight 1 (pieces): [`RIGID_WORDS`] words.
+    /// One joint per vertex at weight 1 (pieces): a u16 joint, no weights.
     Rigid,
-    /// Four joints and weights: [`SKINNED_WORDS`] words.
+    /// Four joints and weights.
     Skinned,
-}
-
-/// 4-byte words of a rigid vertex: position 0..2, normal 3..5, tangent
-/// 6..9, uv0 10..11, uv1 12..13, colour 14..15 (RGBA unorm16), joint 16.
-pub const RIGID_WORDS: usize = 17;
-/// 4-byte words of a skinned vertex: as rigid up to the colour, joints
-/// 16..17 (u16), weights 18..19 (unorm16).
-pub const SKINNED_WORDS: usize = 20;
-
-impl Layout {
-    pub fn words(self) -> usize {
-        match self {
-            Layout::Rigid => RIGID_WORDS,
-            Layout::Skinned => SKINNED_WORDS,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -521,36 +510,6 @@ impl Model {
     pub fn vertex_bytes(&self) -> &[u8] {
         // SAFETY: Vertex is repr(C), 80 bytes, no padding, plain numbers.
         unsafe { std::slice::from_raw_parts(self.vertices.as_ptr().cast(), self.vertices.len() * VERTEX_BYTES) }
-    }
-
-    /// The vertices of `p` packed for the GPU in its layout
-    /// ([`Layout::words`] words each).
-    pub fn gpu_words(&self, p: &Primitive) -> Vec<u32> {
-        let vertices = &self.vertices[p.first_vertex as usize..(p.first_vertex + p.vertex_count) as usize];
-        let mut out = Vec::with_capacity(vertices.len() * p.layout.words());
-        for v in vertices {
-            out.extend(
-                v.position
-                    .iter()
-                    .chain(&v.normal)
-                    .chain(&v.tangent)
-                    .chain(&v.uv0)
-                    .chain(&v.uv1)
-                    .map(|f| f.to_bits()),
-            );
-            out.push(v.color[0] as u32 | (v.color[1] as u32) << 16);
-            out.push(v.color[2] as u32 | (v.color[3] as u32) << 16);
-            match p.layout {
-                Layout::Rigid => out.push(v.joints[0] as u32),
-                Layout::Skinned => {
-                    out.push(v.joints[0] as u32 | (v.joints[1] as u32) << 16);
-                    out.push(v.joints[2] as u32 | (v.joints[3] as u32) << 16);
-                    out.push(v.weights[0] as u32 | (v.weights[1] as u32) << 16);
-                    out.push(v.weights[2] as u32 | (v.weights[3] as u32) << 16);
-                }
-            }
-        }
-        out
     }
 
     /// Gives each primitive the cheapest layout its vertices allow (rigid

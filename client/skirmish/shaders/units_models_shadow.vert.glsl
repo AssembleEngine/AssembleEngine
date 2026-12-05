@@ -11,8 +11,9 @@
 #include "units_dart.glsl"
 
 #ifdef MASKED
-// For the masked caster's alpha test (units_models_shadow_masked.frag).
-layout(location = 0) out vec4 outUv;
+// For the masked caster's alpha test (units_models_shadow_masked.frag):
+// the uv of its base colour texture's set.
+layout(location = 0) out vec2 outUv;
 layout(location = 1) out float outAlpha;
 layout(location = 2) flat out uint outMaterial;
 #endif
@@ -22,11 +23,13 @@ void main() {
     uint row = visible[d.visibleBase + (ae.words.x + 1u) * u.counts.y + uint(gl_InstanceIndex)];
     // Only eligible rows are in the cascades' lists (units_models_cull.comp).
     Unit unit = placedUnit(row);
-    Skinned s = skinVertex(d, uint(gl_VertexIndex), poseOffset(row));
-    vec3 world = place(unit, s.pos * modelClasses[d.cls].fit.x);
+    // The position and skin streams alone (the masked caster adds a uv
+    // and the colour's alpha).
+    uint v = uint(gl_VertexIndex);
+    vec3 world = place(unit, skinPosition(d, v, poseOffset(row)) * modelClasses[d.cls].fit.x);
 #ifdef MASKED
-    outUv = s.uv;
-    outAlpha = s.color.a;
+    outUv = vertexUvSet(d, v, materials[d.material].uvSet.x);
+    outAlpha = vertexColor(d, v).a;
     outMaterial = d.material;
 #endif
     uint k = ae.words.x;

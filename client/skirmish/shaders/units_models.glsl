@@ -4,11 +4,14 @@
 // units_models.vert/.frag and units_models_shadow.vert. Include after
 // units_common.glsl.
 
-// Vertex words of every model, packed per primitive in its layout
-// (ae_model::Layout): position 0..2, normal 3..5, tangent 6..9 (w: the
-// bitangent's sign), uv0 10..11, uv1 12..13, colour 14..15 (RGBA unorm16);
-// rigid (17 words): joint 16; skinned (20): joints 16..17 (u16), weights
-// 18..19 (unorm16). The indices follow (bound as the index buffer).
+// Vertex words of every model: per primitive and level one stream per
+// attribute (ae_model::gpu, which the DrawRecord points into), so a pass
+// reads only what it uses: positions (x, y as f16; z as f16 and flags in
+// the high half: bit 0 the bitangent's sign), the frame (normal, then
+// tangent, each two f16 on the octahedral map), uv0 and uv1 (unorm16 over
+// the record's range), colours (RGBA8), joints (skinned four u16; rigid
+// one u16, two vertices a word) and weights (four unorm8 summing to 255;
+// none: rigid). The indices follow (bound as the index buffer).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geometry { uint vwords[]; } ae_Geometry[];
 #define vwords ae_Geometry[AE_BUF(7)].vwords
 
@@ -52,16 +55,26 @@ struct ModelClass {
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Classes { ModelClass modelClasses[MAX_CLASSES]; } ae_Classes[];
 #define modelClasses ae_Classes[AE_BUF(10)].modelClasses
 
-// One per indirect command (found by gl_DrawID + ae.words.y).
+// One per indirect command (found by gl_DrawID + ae.words.y); all
+// scalars, as ae_render's GpuDraw.
+#define STREAM_NONE 0xffffffffu
 struct DrawRecord {
     uint material;
     uint cls;
     uint visibleBase; // the class's region of the visible list (then one per cascade)
-    uint vertexBase;  // first word of the primitive's vertices
-    uint words;       // per vertex: 17 rigid, 20 skinned
     uint level;       // the level of detail it draws
-    uint pad1;
-    uint pad2;
+    // Where the primitive's streams start in vwords (STREAM_NONE: left out).
+    uint position;
+    uint frame;
+    uint uv0;
+    uint uv1;
+    uint color;       // none: every vertex is colorConst
+    uint joints;
+    uint weights;     // none: rigid, one joint at weight 1
+    uint colorConst;  // RGBA8
+    // Per uv set: min (x, y), extent (x, y); a set left out is its min.
+    float uv0MinX, uv0MinY, uv0ExtX, uv0ExtY;
+    float uv1MinX, uv1MinY, uv1ExtX, uv1ExtY;
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Draws { DrawRecord draws[]; } ae_Draws[];
 #define draws ae_Draws[AE_BUF(11)].draws
@@ -185,27 +198,80 @@ struct Skinned {
     vec4 color;
 };
 
-float vword(uint b, uint k) { return uintBitsToFloat(vwords[b + k]); }
+vec3 octahedralDirection(vec2 e) {
+    vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    float t = max(-v.z, 0.0);
+    v.xy += mix(vec2(t), vec2(-t), greaterThanEqual(v.xy, vec2(0.0)));
+    return normalize(v);
+}
+
+// Vertex v's skinning matrix from the palette from `paletteBase`.
+mat3x4 skinMatrix(DrawRecord d, uint v, uint paletteBase) {
+    if (d.weights == STREAM_NONE) {
+        uint j = vwords[d.joints + (v >> 1u)] >> ((v & 1u) * 16u);
+        return palette[paletteBase + (j & 0xffffu)];
+    }
+    uint j01 = vwords[d.joints + 2u * v];
+    uint j23 = vwords[d.joints + 2u * v + 1u];
+    vec4 w = unpackUnorm4x8(vwords[d.weights + v]);
+    return palette[paletteBase + (j01 & 0xffffu)] * w.x
+         + palette[paletteBase + (j01 >> 16u)] * w.y
+         + palette[paletteBase + (j23 & 0xffffu)] * w.z
+         + palette[paletteBase + (j23 >> 16u)] * w.w;
+}
+
+// Vertex v's model-space position (the position word 1's high half: its
+// flags).
+vec3 vertexPosition(DrawRecord d, uint v, out uint flags) {
+    uint w0 = vwords[d.position + 2u * v];
+    uint w1 = vwords[d.position + 2u * v + 1u];
+    flags = w1 >> 16u;
+    return vec3(unpackHalf2x16(w0), unpackHalf2x16(w1).x);
+}
+
+// Vertex v's uv0 (xy) and uv1 (zw).
+vec4 vertexUv(DrawRecord d, uint v) {
+    vec2 uv0 = vec2(d.uv0MinX, d.uv0MinY);
+    vec2 uv1 = vec2(d.uv1MinX, d.uv1MinY);
+    if (d.uv0 != STREAM_NONE) {
+        uv0 += unpackUnorm2x16(vwords[d.uv0 + v]) * vec2(d.uv0ExtX, d.uv0ExtY);
+    }
+    if (d.uv1 != STREAM_NONE) {
+        uv1 += unpackUnorm2x16(vwords[d.uv1 + v]) * vec2(d.uv1ExtX, d.uv1ExtY);
+    }
+    return vec4(uv0, uv1);
+}
+
+// Vertex v's uv in set `set` (the masked shadow caster's one).
+vec2 vertexUvSet(DrawRecord d, uint v, uint set) {
+    uint at = set == 0u ? d.uv0 : d.uv1;
+    vec4 r = set == 0u ? vec4(d.uv0MinX, d.uv0MinY, d.uv0ExtX, d.uv0ExtY) : vec4(d.uv1MinX, d.uv1MinY, d.uv1ExtX, d.uv1ExtY);
+    return at == STREAM_NONE ? r.xy : r.xy + unpackUnorm2x16(vwords[at + v]) * r.zw;
+}
+
+vec4 vertexColor(DrawRecord d, uint v) {
+    return unpackUnorm4x8(d.color == STREAM_NONE ? d.colorConst : vwords[d.color + v]);
+}
+
+// Vertex v of draw d's position alone, skinned by the palette from
+// `paletteBase`, in model space: the shadow casters read only the
+// position and skin streams.
+vec3 skinPosition(DrawRecord d, uint v, uint paletteBase) {
+    uint flags;
+    vec3 p = vertexPosition(d, v, flags);
+    return vec4(p, 1.0) * skinMatrix(d, v, paletteBase);
+}
 
 // Vertex v of draw d skinned by the palette from `paletteBase`, in model
 // space.
 Skinned skinVertex(DrawRecord d, uint v, uint paletteBase) {
-    uint b = d.vertexBase + v * d.words;
-    vec3 p = vec3(vword(b, 0u), vword(b, 1u), vword(b, 2u));
-    vec3 n = vec3(vword(b, 3u), vword(b, 4u), vword(b, 5u));
-    vec4 t = vec4(vword(b, 6u), vword(b, 7u), vword(b, 8u), vword(b, 9u));
-    mat3x4 m;
-    if (d.words == 17u) {
-        m = palette[paletteBase + vwords[b + 16u]];
-    } else {
-        uint j01 = vwords[b + 16u];
-        uint j23 = vwords[b + 17u];
-        vec4 w = vec4(unpackUnorm2x16(vwords[b + 18u]), unpackUnorm2x16(vwords[b + 19u]));
-        m = palette[paletteBase + (j01 & 0xffffu)] * w.x
-          + palette[paletteBase + (j01 >> 16u)] * w.y
-          + palette[paletteBase + (j23 & 0xffffu)] * w.z
-          + palette[paletteBase + (j23 >> 16u)] * w.w;
-    }
+    uint flags;
+    vec3 p = vertexPosition(d, v, flags);
+    uint f0 = vwords[d.frame + 2u * v];
+    uint f1 = vwords[d.frame + 2u * v + 1u];
+    vec3 n = octahedralDirection(unpackHalf2x16(f0));
+    vec4 t = vec4(octahedralDirection(unpackHalf2x16(f1)), (flags & 1u) != 0u ? -1.0 : 1.0);
+    mat3x4 m = skinMatrix(d, v, paletteBase);
     Skinned s;
     s.pos = vec4(p, 1.0) * m;
     // The linear part (columns).
@@ -215,8 +281,8 @@ Skinned skinVertex(DrawRecord d, uint v, uint paletteBase) {
     mat3 cof = mat3(cross(a[1], a[2]), cross(a[2], a[0]), cross(a[0], a[1]));
     s.normal = cof * n;
     s.tangent = vec4(a * t.xyz, t.w);
-    s.uv = vec4(vword(b, 10u), vword(b, 11u), vword(b, 12u), vword(b, 13u));
-    s.color = vec4(unpackUnorm2x16(vwords[b + 14u]), unpackUnorm2x16(vwords[b + 15u]));
+    s.uv = vertexUv(d, v);
+    s.color = vertexColor(d, v);
     return s;
 }
 

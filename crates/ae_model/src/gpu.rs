@@ -1,0 +1,493 @@
+//! A primitive's vertices packed for the GPU (vertex pulling): one stream
+//! per attribute, not interleaved, so a pass reads only the streams it
+//! uses (the shadow casters: positions and the skin).
+//!
+//! The streams of one primitive (at one level of detail) follow each other
+//! in a block of 4-byte words, `n` vertices each:
+//!
+//! | stream | words | per vertex |
+//! |---|---|---|
+//! | position | `2n` | x, y as f16 (word 0); z as f16, then [`flags`] in the high half (word 1) |
+//! | frame | `2n` | the normal, then the tangent, each two f16 of an octahedral map ([`octahedral`]) |
+//! | uv0, uv1 | `n` each | unorm16 x, y over the stream's [`UvRange`] |
+//! | colour | `n` | linear RGBA8 (unorm) |
+//! | joints | skinned `2n`; rigid `ceil(n / 2)` | skinned: four u16; rigid: one u16, two vertices a word |
+//! | weights | skinned `n`; rigid none | four unorm8, summing to 255 |
+//!
+//! A uv or colour stream whose vertices all hold one value is left out
+//! ([`NONE`]): the value is in [`Streams`] (`UvRange::min`,
+//! [`Streams::color`]). The skirmish module's `units_models.glsl` decodes
+//! them; [`Streams::vertex`] is the same decode on the CPU, for tests and
+//! tools.
+//!
+//! Precision: positions keep 11 significant bits (relative to their
+//! distance from the model's origin), the octahedral f16 directions about
+//! 0.05°, uvs 1/65535 of their range, colours 1/255, weights 1/255.
+
+use anyhow::{Result, ensure};
+use glam::{Vec2, Vec3};
+
+use crate::{Layout, Model, Primitive, Vertex};
+
+/// A stream left out.
+pub const NONE: u32 = u32::MAX;
+
+/// Bits of the position stream's high half (word 1, bits 16..31).
+pub mod flags {
+    /// The bitangent's sign is negative (the tangent's w, glTF's
+    /// convention).
+    pub const BITANGENT_NEGATIVE: u16 = 1;
+}
+
+/// How a uv stream maps unorm16 back to uvs: `min + q / 65535 * extent`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UvRange {
+    pub min: [f32; 2],
+    pub extent: [f32; 2],
+}
+
+/// Where a block's streams start (words from the block's start; [`NONE`]:
+/// left out) and the constants their decode takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Streams {
+    pub vertices: u32,
+    pub position: u32,
+    pub frame: u32,
+    pub uv: [u32; 2],
+    pub color: u32,
+    pub joints: u32,
+    /// [`NONE`] for a rigid primitive (one joint at weight 1).
+    pub weights: u32,
+    pub uv_range: [UvRange; 2],
+    /// The colour of every vertex when the colour stream is left out (RGBA8,
+    /// red in the low byte).
+    pub color_const: u32,
+}
+
+/// One primitive's block: its words and where its streams are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub words: Vec<u32>,
+    pub streams: Streams,
+}
+
+/// f32 to IEEE binary16, rounding to nearest even; `None` if `x` is not
+/// finite or overflows f16 (above 65504 after rounding).
+pub fn f16_bits(x: f32) -> Option<u16> {
+    if !x.is_finite() {
+        return None;
+    }
+    let b = x.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let man = b & 0x7f_ffff;
+    let e = exp - 127 + 15;
+    let h = if e >= 31 {
+        return None;
+    } else if e <= 0 {
+        // Subnormal (or zero): the implicit bit joins the mantissa, shifted
+        // right by 14 - e (to f16's 10 bits at exponent -14).
+        if e < -10 {
+            0
+        } else {
+            let m = man | 0x80_0000;
+            let shift = (14 - e) as u32;
+            let half = 1u32 << (shift - 1);
+            let rest = m & ((1u32 << shift) - 1);
+            let mut q = m >> shift;
+            if rest > half || (rest == half && q & 1 == 1) {
+                q += 1;
+            }
+            q as u16
+        }
+    } else {
+        let rest = man & 0x1fff;
+        let mut q = ((e as u32) << 10) | (man >> 13);
+        if rest > 0x1000 || (rest == 0x1000 && q & 1 == 1) {
+            // A carry out of the mantissa steps the exponent, as it should.
+            q += 1;
+        }
+        if q >= 0x7c00 {
+            return None;
+        }
+        q as u16
+    };
+    Some(sign | h)
+}
+
+/// IEEE binary16 to f32 (exact).
+pub fn f16_value(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = ((h >> 10) & 0x1f) as i32;
+    let man = (h & 0x3ff) as f32;
+    sign * match exp {
+        0 => man * (2.0f32).powi(-24),
+        31 if man == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        e => (1.0 + man / 1024.0) * (2.0f32).powi(e - 15),
+    }
+}
+
+/// A direction on the octahedral map (each coordinate in [-1, 1]); a zero
+/// vector maps to +Z.
+pub fn octahedral(d: [f32; 3]) -> [f32; 2] {
+    let d = Vec3::from(d);
+    let l1 = d.x.abs() + d.y.abs() + d.z.abs();
+    if l1.is_nan() || l1 <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let p = d / l1;
+    let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+    if p.z >= 0.0 {
+        [p.x, p.y]
+    } else {
+        [(1.0 - p.y.abs()) * sign(p.x), (1.0 - p.x.abs()) * sign(p.y)]
+    }
+}
+
+/// The unit direction an octahedral point maps back to.
+pub fn octahedral_direction(e: [f32; 2]) -> [f32; 3] {
+    let mut v = Vec3::new(e[0], e[1], 1.0 - e[0].abs() - e[1].abs());
+    let t = (-v.z).max(0.0);
+    v.x += if v.x >= 0.0 { -t } else { t };
+    v.y += if v.y >= 0.0 { -t } else { t };
+    v.normalize_or(Vec3::Z).into()
+}
+
+fn half2(a: f32, b: f32) -> Result<u32> {
+    let (Some(x), Some(y)) = (f16_bits(a), f16_bits(b)) else {
+        anyhow::bail!("{a} or {b} does not fit f16 (finite, at most 65504 in magnitude)");
+    };
+    Ok(x as u32 | (y as u32) << 16)
+}
+
+fn unhalf2(w: u32) -> [f32; 2] {
+    [f16_value(w as u16), f16_value((w >> 16) as u16)]
+}
+
+/// An octahedral point as two f16, of the f16 neighbours of each
+/// coordinate the pair whose direction strays least from `d`.
+fn octahedral_half2(d: [f32; 3]) -> u32 {
+    let e = octahedral(d);
+    let want = Vec3::from(d).normalize_or(Vec3::Z);
+    let near = |v: f32| {
+        // The nearest f16 and one step either way in magnitude (|v| <= 1).
+        let h = f16_bits(v).unwrap_or(0);
+        let (sign, m) = (h & 0x8000, h & 0x7fff);
+        [m, m + 1, m.saturating_sub(1)].map(|m| if f16_value(m) <= 1.0 { sign | m } else { h })
+    };
+    let mut best = (f32::INFINITY, 0u32);
+    for x in near(e[0]) {
+        for y in near(e[1]) {
+            let got = Vec3::from(octahedral_direction([f16_value(x), f16_value(y)]));
+            let err = (got - want).length_squared();
+            if err < best.0 {
+                best = (err, x as u32 | (y as u32) << 16);
+            }
+        }
+    }
+    best.1
+}
+
+fn unorm16(v: f32) -> u32 {
+    (v.clamp(0.0, 1.0) * 65535.0).round() as u32
+}
+
+/// u16 weights summing to 65535 as u8 summing to 255: each rounded down,
+/// then the remainder handed to the largest fractions (ties to the
+/// earlier).
+pub fn weights_u8(w: [u16; 4]) -> [u8; 4] {
+    let total: u32 = w.iter().map(|&x| x as u32).sum::<u32>().max(1);
+    let scaled = w.map(|x| x as u64 * 255);
+    let mut q = scaled.map(|s| (s / total as u64) as u8);
+    let mut left = 255 - q.iter().map(|&x| x as u32).sum::<u32>();
+    let mut order = [0usize, 1, 2, 3];
+    order.sort_by_key(|&i| std::cmp::Reverse(scaled[i] % total as u64));
+    for i in order {
+        if left == 0 {
+            break;
+        }
+        q[i] += 1;
+        left -= 1;
+    }
+    q
+}
+
+/// RGBA unorm16 as RGBA8 (red in the low byte).
+pub fn color8(c: [u16; 4]) -> u32 {
+    let q = c.map(|x| ((x as u32 * 255 + 32767) / 65535) as u8);
+    u32::from_le_bytes(q)
+}
+
+impl Model {
+    /// Primitive `p`'s vertices packed for the GPU (see the module).
+    pub fn gpu_block(&self, p: &Primitive) -> Result<Block> {
+        let vs = &self.vertices[p.first_vertex as usize..(p.first_vertex + p.vertex_count) as usize];
+        let n = vs.len() as u32;
+        let mut words: Vec<u32> = Vec::new();
+        let take = |w: &Vec<u32>| w.len() as u32;
+
+        let position = take(&words);
+        for v in vs {
+            let [x, y, z] = v.position;
+            let flags = if v.tangent[3] < 0.0 {
+                flags::BITANGENT_NEGATIVE
+            } else {
+                0
+            };
+            words.push(half2(x, y)?);
+            let zw = half2(z, 0.0)?;
+            words.push((zw & 0xffff) | (flags as u32) << 16);
+        }
+        let frame = take(&words);
+        for v in vs {
+            words.push(octahedral_half2(v.normal));
+            words.push(octahedral_half2([v.tangent[0], v.tangent[1], v.tangent[2]]));
+        }
+
+        let mut uv = [NONE; 2];
+        let mut uv_range = [UvRange::default(); 2];
+        for set in 0..2 {
+            let at = |v: &Vertex| Vec2::from(if set == 0 { v.uv0 } else { v.uv1 });
+            if vs.is_empty() {
+                continue;
+            }
+            let lo = vs.iter().map(at).fold(Vec2::INFINITY, Vec2::min);
+            let hi = vs.iter().map(at).fold(Vec2::NEG_INFINITY, Vec2::max);
+            ensure!(lo.is_finite() && hi.is_finite(), "uv{set} not finite");
+            let extent = hi - lo;
+            uv_range[set] = UvRange {
+                min: lo.into(),
+                extent: extent.into(),
+            };
+            if extent == Vec2::ZERO {
+                continue;
+            }
+            uv[set] = take(&words);
+            let inv = Vec2::new(
+                if extent.x > 0.0 { 1.0 / extent.x } else { 0.0 },
+                if extent.y > 0.0 { 1.0 / extent.y } else { 0.0 },
+            );
+            for v in vs {
+                let q = (at(v) - lo) * inv;
+                words.push(unorm16(q.x) | unorm16(q.y) << 16);
+            }
+        }
+
+        let color_const = vs.first().map_or(u32::MAX, |v| color8(v.color));
+        let color = if vs.iter().all(|v| color8(v.color) == color_const) {
+            NONE
+        } else {
+            let at = take(&words);
+            words.extend(vs.iter().map(|v| color8(v.color)));
+            at
+        };
+
+        let joints = take(&words);
+        let weights = match p.layout {
+            Layout::Rigid => {
+                for pair in vs.chunks(2) {
+                    let hi = pair.get(1).map_or(0, |v| v.joints[0] as u32);
+                    words.push(pair[0].joints[0] as u32 | hi << 16);
+                }
+                NONE
+            }
+            Layout::Skinned => {
+                for v in vs {
+                    words.push(v.joints[0] as u32 | (v.joints[1] as u32) << 16);
+                    words.push(v.joints[2] as u32 | (v.joints[3] as u32) << 16);
+                }
+                let at = take(&words);
+                words.extend(vs.iter().map(|v| u32::from_le_bytes(weights_u8(v.weights))));
+                at
+            }
+        };
+        Ok(Block {
+            words,
+            streams: Streams {
+                vertices: n,
+                position,
+                frame,
+                uv,
+                color,
+                joints,
+                weights,
+                uv_range,
+                color_const,
+            },
+        })
+    }
+}
+
+impl Streams {
+    /// Vertex `v` of a block, decoded as the shader decodes it: the
+    /// attributes the GPU sees, in the CPU's [`Vertex`] (colour and
+    /// weights back in unorm16, exact for unorm8 values).
+    pub fn vertex(&self, words: &[u32], v: u32) -> Vertex {
+        let v = v as usize;
+        let at = |stream: u32, k: usize| words[stream as usize + k];
+        let p0 = unhalf2(at(self.position, 2 * v));
+        let p1 = at(self.position, 2 * v + 1);
+        let flags = (p1 >> 16) as u16;
+        let normal = octahedral_direction(unhalf2(at(self.frame, 2 * v)));
+        let t = octahedral_direction(unhalf2(at(self.frame, 2 * v + 1)));
+        let sign = if flags & flags::BITANGENT_NEGATIVE != 0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let uv = [0, 1].map(|s| {
+            let r = self.uv_range[s];
+            if self.uv[s] == NONE {
+                return r.min;
+            }
+            let w = at(self.uv[s], v);
+            let q = [(w & 0xffff) as f32 / 65535.0, (w >> 16) as f32 / 65535.0];
+            [r.min[0] + q[0] * r.extent[0], r.min[1] + q[1] * r.extent[1]]
+        });
+        let rgba = if self.color == NONE {
+            self.color_const
+        } else {
+            at(self.color, v)
+        };
+        let color = rgba.to_le_bytes().map(|b| b as u16 * 257);
+        let (joints, weights) = if self.weights == NONE {
+            let w = at(self.joints, v / 2);
+            ([(w >> (16 * (v % 2))) as u16, 0, 0, 0], [65535, 0, 0, 0])
+        } else {
+            let (a, b) = (at(self.joints, 2 * v), at(self.joints, 2 * v + 1));
+            let w = at(self.weights, v).to_le_bytes();
+            (
+                [a as u16, (a >> 16) as u16, b as u16, (b >> 16) as u16],
+                w.map(|x| x as u16 * 257),
+            )
+        };
+        Vertex {
+            position: [p0[0], p0[1], f16_value(p1 as u16)],
+            normal,
+            tangent: [t[0], t[1], t[2], sign],
+            uv0: uv[0],
+            uv1: uv[1],
+            color,
+            joints,
+            weights,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f16_round_trips_every_finite_value_and_rounds_to_nearest_even() {
+        for h in 0..=u16::MAX {
+            if (h >> 10) & 0x1f == 31 {
+                continue;
+            }
+            assert_eq!(f16_bits(f16_value(h)), Some(h), "{h:#06x}");
+        }
+        // Halfway between 1 and the next f16 (1 + 2^-10): to the even, 1.
+        assert_eq!(f16_bits(1.0 + 2f32.powi(-11)), Some(0x3c00));
+        // Halfway between 1 + 2^-10 and 1 + 2^-9: to the even, up.
+        assert_eq!(f16_bits(1.0 + 3.0 * 2f32.powi(-11)), Some(0x3c02));
+        assert_eq!(f16_bits(65504.0), Some(0x7bff));
+        assert_eq!(f16_bits(65520.0), None, "rounds to infinity");
+        assert_eq!(f16_bits(f32::NAN), None);
+        // The smallest subnormal and half of it (to even: zero).
+        assert_eq!(f16_bits(2f32.powi(-24)), Some(1));
+        assert_eq!(f16_bits(2f32.powi(-25)), Some(0));
+    }
+
+    #[test]
+    fn octahedral_f16_directions_stay_within_a_tenth_of_a_degree() {
+        let mut worst = 0.0f32;
+        let n = 200;
+        for i in 0..n {
+            for j in 0..2 * n {
+                // Points over the sphere, the poles and the octahedron's
+                // folds (z = 0, x = 0) included.
+                let theta = std::f32::consts::PI * i as f32 / (n - 1) as f32;
+                let phi = std::f32::consts::PI * j as f32 / n as f32;
+                let d = [theta.sin() * phi.cos(), theta.sin() * phi.sin(), theta.cos()];
+                let w = octahedral_half2(d);
+                let got = Vec3::from(octahedral_direction(unhalf2(w)));
+                worst = worst.max(got.angle_between(Vec3::from(d)).to_degrees());
+            }
+        }
+        assert!(worst < 0.1, "worst {worst}°");
+        assert_eq!(
+            octahedral_direction(unhalf2(octahedral_half2([0.0; 3]))),
+            [0.0, 0.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn weights_sum_to_255() {
+        for w in [
+            [65535, 0, 0, 0],
+            [30000, 35535, 0, 0],
+            [21845, 21845, 21845, 0],
+            [16384, 16384, 16384, 16383],
+            [100, 200, 65000, 235],
+        ] {
+            let q = weights_u8(w);
+            assert_eq!(q.iter().map(|&x| x as u32).sum::<u32>(), 255, "{w:?}: {q:?}");
+            for k in 0..4 {
+                let err = (q[k] as f32 / 255.0 - w[k] as f32 / 65535.0).abs();
+                assert!(err <= 1.0 / 255.0, "{w:?}: {q:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_decodes_to_its_vertices() {
+        let vertex = |i: u32| {
+            let f = i as f32;
+            Vertex {
+                position: [0.25 * f - 1.0, 1.5, -2.0 + 0.1 * f],
+                normal: [0.0, 1.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, if i.is_multiple_of(2) { 1.0 } else { -1.0 }],
+                uv0: [-3.0 + f, 0.5],
+                uv1: [0.0, 0.0],
+                color: [65535; 4],
+                joints: [i as u16, 2, 0, 0],
+                weights: [40000, 25535, 0, 0],
+            }
+        };
+        let vertices: Vec<Vertex> = (0..5).map(vertex).collect();
+        let m = Model {
+            vertices: vertices.clone(),
+            ..Default::default()
+        };
+        let p = Primitive {
+            material: 0,
+            layout: Layout::Skinned,
+            first_vertex: 0,
+            vertex_count: 5,
+            first_index: 0,
+            index_count: 0,
+        };
+        let b = m.gpu_block(&p).unwrap();
+        let s = b.streams;
+        assert_eq!((s.uv[1], s.color), (NONE, NONE), "constant streams are left out");
+        assert_eq!(s.uv_range[0].extent, [4.0, 0.0]);
+        // position 10, frame 10, uv0 5, joints 10, weights 5.
+        assert_eq!(b.words.len(), 40);
+        for (i, want) in vertices.iter().enumerate() {
+            let got = s.vertex(&b.words, i as u32);
+            for k in 0..3 {
+                assert!((got.position[k] - want.position[k]).abs() <= 2f32.powi(-10), "{i}");
+            }
+            assert!((got.uv0[0] - want.uv0[0]).abs() <= 4.0 / 65535.0);
+            assert_eq!(got.uv0[1], 0.5);
+            assert_eq!(got.tangent[3], want.tangent[3]);
+            assert_eq!(got.color, [65535; 4]);
+            assert_eq!(got.joints, want.joints);
+            assert_eq!(got.weights, [156 * 257, 99 * 257, 0, 0]);
+        }
+        let mut far = m.clone();
+        far.vertices[0].position[0] = 70000.0;
+        assert!(far.gpu_block(&p).is_err(), "a position f16 cannot hold");
+    }
+}

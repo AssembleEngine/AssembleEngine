@@ -7,7 +7,7 @@
 #include "units_models.glsl"
 #include "shadow_write.glsl"
 
-layout(location = 0) in vec4 inUv;
+layout(location = 0) in vec2 inUv;
 layout(location = 1) in float inAlpha;
 layout(location = 2) flat in uint inMaterial;
 
@@ -15,7 +15,7 @@ void main() {
     Material m = materials[inMaterial];
     float alpha = m.baseColor.a * inAlpha;
     if (m.tex.x != 0u) {
-        vec2 uv = m.uvSet.x == 0u ? inUv.xy : inUv.zw;
+        vec2 uv = inUv;
         vec4 a = m.xform[0];
         alpha *= texture(
             sampler2D(

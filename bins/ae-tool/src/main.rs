@@ -216,12 +216,20 @@ fn model_info(file: &str) -> Result<()> {
         println!("  stance bounds {:?} .. {:?}", b.min, b.max);
     }
     println!("  footprint {}", m.footprint());
-    let gpu_bytes: usize = m
-        .primitives
-        .iter()
-        .map(|p| p.vertex_count as usize * p.layout.words() * 4)
-        .sum();
-    println!("  GPU vertices: {gpu_bytes} bytes");
+    // Every level's streams (ae_model::gpu), as the renderer uploads them.
+    let (mut gpu_bytes, mut gpu_vertices) = (0usize, 0usize);
+    for l in 0..m.levels() {
+        for p in 0..m.primitives.len() {
+            let r = m.level_primitive(l, p);
+            gpu_bytes += m.gpu_block(&r)?.words.len() * 4;
+            gpu_vertices += r.vertex_count as usize;
+        }
+    }
+    println!(
+        "  GPU vertices: {gpu_bytes} bytes, every level ({:.1} bytes a vertex; {} as f32)",
+        gpu_bytes as f64 / gpu_vertices.max(1) as f64,
+        gpu_vertices * ae_model::VERTEX_BYTES
+    );
     for (i, p) in m.primitives.iter().enumerate() {
         println!(
             "  primitive {i}: {:?}, material {} ({}), {} vertices, {} triangles",
