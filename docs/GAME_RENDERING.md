@@ -347,7 +347,12 @@ terrain's `terrain_refract_owner` draw over `engine.water.seabed`, the units' `S
 As on master, the refract variants (the terrain's owner draw, the units' `SUB` cull, draws, model
 lights and casters) are used only while the water is drawn; with the water switched off the
 plain pipelines draw and the overlay records nothing (`water_quality_draws_and_resizes_*`).
-Casters ride the waves with the full tier (`units_shadow_wave*`), as master's `wave_casters` did.
+The units' `SUB` variants are also used only while some row is a blip, a ghost or under the
+water (`Feed::overlay_rows`, `submerged_rows`): without one they draw what the plain ones do,
+and the overlay, which holds only blips and ghosts, records nothing (`battle-mech`, full
+tier, after the riding gate: `units` 3.97 → 3.74–3.77 ms). The reflection's lists are filled only while the water is drawn.
+Casters ride the waves with the full tier (`units_shadow_wave*`), as master's `wave_casters` did,
+when some unit class floats.
 
 Waves (done, `c754bfa`): `waves.rs` (patch, emit/splat/churn/blur, the mesh LOD, the shore
 bake), the surfaces' `water_mesh*` variants, the underwater and volume `_waves` variants, units,
@@ -448,7 +453,9 @@ tests copied `water.refraction` and `water.reflection`). Not ported: `units_pose
 `units_cull_matches_the_cpu_reference`, `mirror_cull_drops_units_whose_reflection_misses_the_water`
 and `lights_clusters_match_the_unculled_reference` (their invariants are GPU readbacks of counts
 and lists: the missing-data list below), `surface_refraction_grows_with_depth_*` (a probe of an
-engine water shader function), the v4 module tests and the native graph's own.
+engine water shader function), the v4 module tests and the native graph's own. The mirror cull
+has a test of its own again: `mirror_tiles_keep_the_reflections_the_water_shows` (2026-12-05)
+reads the reflection's indirect counts and the reflection target through probes.
 
 The graph without a GPU: `ModuleScene::describe` declares, checks and appends the tail with no
 device (the tail keeps its UI mask format from `create`; an engine side that is `lenient`, as
@@ -501,7 +508,8 @@ The tests:
   validation, parallel recording).
 - Not ported, with the reason:
   - readbacks of counts and lists (on the missing-data list below): `units_pose_models`,
-    `units_cull_matches_the_cpu_reference`, `mirror_cull_drops_units_whose_reflection_misses_the_water`,
+    `units_cull_matches_the_cpu_reference`, `mirror_cull_drops_units_whose_reflection_misses_the_water`
+    (replaced by `mirror_tiles_keep_the_reflections_the_water_shows`),
     `lights_clusters_match_the_unculled_reference`;
   - the native graph, `render/default`, `render/post`, graph files and contract v4:
     `the_default_module_renders_like_the_native_graph{,_in_hdr10}`,

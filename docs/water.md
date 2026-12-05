@@ -415,9 +415,13 @@ web, which the `refract` tier shares; the M7 and `reflect` frames are unchanged.
 - **Detail textures** (`water/detail.rs`): the static map (512²), the ripple loop (256² × 64)
   and the foam (512²), generated on the CPU once per process as the prototype does, mipped by
   `upload::image_mipped` (averaged: the shaders expect coarser normal mips to be flatter).
-- **Riding hulls**: the shadow casters and the mirrored draw ride the waves as the draw does
-  (`RIDE_WAVES` variants; the shadows and units-reflect passes sample `water.waves`), and the
-  culls widen a floating row's sphere by `WAVE_BOUND`.
+- **Riding hulls**: the shadow casters ride the waves as the draw does (`RIDE_WAVES`
+  variants; the units and shadows passes sample `water.waves`), and the culls widen a floating
+  row's sphere by `WAVE_BOUND`. The riding pipelines exist only when some unit class floats
+  (`units.class.N`'s fourth word): without one, every vertex of the camera's and the casters'
+  draws paid a heightmap read and the class test for nothing (`battle-mech` at the full tier:
+  `units` 4.98 → 3.97 ms, `shadows` 4.75 → 3.55 ms). The mirrored draw does not ride: its
+  `MIRROR,RIDE_WAVES` variants are compiled but no pipeline uses them.
 
 Where an RTS map differs from the prototype's island, the port departs from it:
 
@@ -610,10 +614,26 @@ unit only when its reflection can land on a water pixel:
 
 - its bounding sphere reaches above the water level, since the mirror draws
   clip there;
-- its mirrored screen box, widened by the water's largest sample shift, meets
-  the map through the wave slab (level ± `WAVE_BOUND`) over ground that is
-  below the slab's top somewhere. The terrain's min pyramid answers that with at
-  most 6 × 6 blocks.
+- its mirrored screen box, widened by the water's largest sample shift, covers
+  a screen tile where water may show. `units_mirror_water.comp` marks the tiles
+  at the start of `units.cull`, while the water is drawn: a fixed 128 × 72 grid
+  over the camera's screen (about 10 px a tile at 720p). A tile is wet when the
+  rays through its corners meet the map, through the wave slab (level ±
+  `WAVE_BOUND`), over ground that is below the slab's top somewhere; the
+  terrain's min pyramid answers that with at most 6 × 6 blocks. A summed-area
+  table of the tiles answers each unit with four reads. The buffer is
+  `units.water_tiles`, and the handle rides in push words 2;
+- and its whole widened box passes the same slab test. Both tests are
+  conservative, so their conjunction is. The tiles reject most units at once;
+  the box trims the tiles' rounding (a unit's box reaches up to a tile past its
+  edge). `units.mirror_tiles=0` turns the tiles off.
+
+Before the tiles (until 2026-12-05), each unit ran the slab test on its whole
+widened box. From afar that box spans kilometres of map: its rays' hits were
+boxed to a world rectangle and rounded out to pyramid blocks up to 1 km wide,
+which reached water that no pixel near the unit shows. In `battle-mech`
+(20,002 mechs on dry ground, the river 1.5–3 km away) `units reflect` cost
+2.25 ms from 9,600 m; with the tiles it costs 0.01 ms.
 
 The shift bound is `REFLECT_SHIFT` (`water_reflect.glsl`, 0.08 UV per axis).
 `water.frag` clamps its ripple, detail and churn offsets to it, so the cull
@@ -632,8 +652,21 @@ Offscreen captures (1280×720, release, single frames; not benchmarks):
   to the tree without the cull.
 - The clamp changes one pixel by one code in two of four coast views.
 
-The GPU test `mirror_cull_drops_units_whose_reflection_misses_the_water` counts
-the mirror's instances on a half-land, half-sea map.
+The tiles were checked the same way (2026-12-05, against `1e8fabe`): `--battle`
+from 9,600 m, the water-crossing match from its default camera, from 3 km, from
+the fleet camera and from 600 m, and a coast view with `--observer all`. All are
+bit-identical, except that the default camera's image differs by one pixel by one
+code between two runs of the same build. Where mechs stand at the river crossing,
+`units reflect` stays near 3 ms (2.9–3.3 ms against 3.2–3.7 before): those
+units are within the shift of visible water. The tiles add about 20 µs to
+`units cull`.
+
+The GPU test `mirror_tiles_keep_the_reflections_the_water_shows` (`ae_render
+--test skirmish`) renders an 8 km map with sea along one edge, 20 darts on the
+shore and 400 about 3.5 km inland, with the tiles and with
+`units.mirror_tiles=0`. The reflection target must be identical, the shore's
+darts must stay, and the tiles must never keep more units. From 20 km the
+tiles keep the 20 and the box alone keeps all 420.
 
 ### The surface mesh
 

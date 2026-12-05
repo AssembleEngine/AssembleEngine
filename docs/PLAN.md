@@ -7523,6 +7523,74 @@ an observer; `SKIRMISH_LOOKS` gained a fifth colour).
   - The gait constants are measured once in Blender; the client has no foot-slide check.
   - The defs still carry the foxes' names (`fox`, `big_fox`, `marsh_fox`).
 
+## Mechs in the battle: the full water tier and the reflection's units (2026-12-05)
+
+`ae-client --bench battle-mech` is `ae-client --battle` with the mechs: 10,000 a side on the
+3,600 m square, every unit in its own look, the sim still at tick 300, from `--battle`'s camera.
+The fox scenes draw the Fox and the other unit scenes draw darts, so no scene measured the mechs
+before. The bench now also takes `--camera` (in place of the scene's) and `--no-shadows`.
+
+Where the time went (2026-12-05, `1e8fabe`, release, RTX 3060 Ti, 1280×720, 300 frames after
+60, one process per run, the machine otherwise idle; `--unit-lod-pixels 4 --unit-min-pixels
+2`; medians in ms):
+
+- At the M7 tier from 3,600 m: `gpu_total` 10.35, `units` 3.77, `shadows` 3.55, `units pose`
+  1.36. Every mech is at its coarsest level (296–978 triangles, about 3 vertices a
+  triangle). `--unit-lod-pixels 0` gives `units` 18.2 and `shadows` 22.5.
+- The units pass is vertex-bound: 3.83 at half resolution; 3.50 with every vertex placed off
+  screen (nothing rasterised); 3.42 skinned by one bone in place of four.
+- The water tiers, two interleaved rounds each (graphics clock 1,890–1,920 MHz in all):
+
+| Pass | M7 | Reflect | Refract | Full |
+|---|---|---|---|---|
+| `gpu_total` | 10.13 / 10.41 | 10.44 / 11.02 | 11.14 / 10.90 | 13.85 / 13.90 |
+| `units` | 3.74 / 3.78 | 3.75 / 3.78 | 3.96 / 3.99 | 4.98 / 5.00 |
+| `shadows` | 3.49 / 3.58 | 3.48 / 3.72 | 3.61 / 3.57 | 4.72 / 4.77 |
+| first pass after `units` to read depth | `water` 1.06 / 1.04 | 1.07 / 1.07 | `water underwater` 1.07 / 1.11 | 1.14 / 1.14 |
+
+- From farther at the full tier, `units reflect` grew: 0.003 ms at 3,600 m, 0.76 at 5,400, 1.43
+  at 7,200 and 2.25 at 9,600, with both armies on dry ground 1.5–3 km from the river.
+
+Changes (client module):
+
+- **Riding pipelines only for floating classes** (`lib.rs` passes the waves to the units only
+  when some `units.class.N` floats). Every vertex of the camera's and the casters' draws had
+  sampled the ground and tested the class for nothing. Full tier from 3,600 m, two rounds:
+  `units` 4.98 → 3.97 / 3.98, `shadows` 4.74 → 3.57 / 3.54, `gpu_total` 13.87 → 10.99 / 11.34.
+- **The `SUB` variants only while a row needs them** (`Feed::overlay_rows`, `submerged_rows`:
+  blips, ghosts, rows under the water), and the overlay records nothing without blips or
+  ghosts. Full tier: `units` 3.97 → 3.74–3.77.
+- **The reflection's lists only while the water is drawn.**
+- **`water underwater`** skips the wave sample on ground above the slab.
+- **Water tiles for the mirror cull** (`units_mirror_water.comp`; [water.md](water.md) "Which
+  units the reflection draws"): a unit stays in the reflection only when a screen tile under
+  its widened box can show water and its whole box passes the old test. Full tier, `units
+  reflect` from 3,600 / 5,400 / 7,200 / 9,600 m: 0.003 / 0.003 / 0.003 / 0.010 ms; `gpu_total`
+  11.2–12.3 ms at every distance, against 14.1–17.7 before. `units cull` 28 → 46–49 µs. `units.mirror_tiles=0` turns the tiles off; the GPU
+  test `mirror_tiles_keep_the_reflections_the_water_shows` compares the two.
+
+Checked: offscreen captures against `1e8fabe` are bit-identical (`--battle` from 3,600 and
+9,600 m; the water-crossing match from 3 km, from the fleet camera and from 600 m; a coast
+view with `--observer all`, and before the tiles two coast views with and without an observer). The water-crossing match's default camera differs by one pixel by one code, as it does
+between two runs of one build. Validation is silent. The four water goldens were re-recorded
+(the new `units.water_tiles`; the units and shadows passes no longer read `water.waves`).
+
+Still open here:
+
+- The 1.0–1.1 ms of the first pass after `units` that reads depth, in every tier (`water` at
+  M7 and Reflect, `water underwater` with refraction). It is not that pass's shading (52–60 µs
+  in the M16 records). Not explained yet.
+- `units pose`, 1.2–2.0 ms (one invocation a unit, bones in turn), in every tier.
+- The shadow cache redraws every posed caster every frame (`shadow_mark.comp`: a posed row is
+  dynamic), in every cascade with a dirty page.
+- The water volume pass copies the screen every frame with the eye far above the water
+  (about 0.02 ms).
+- The mirrored draw does not ride the waves: its `MIRROR,RIDE_WAVES` variants are built but
+  unused, so a floating hull's reflection would sit on the flat level.
+- `REFLECT_SHIFT` is a screen fraction, so from far enough (about 12 km over this map) water
+  within 0.17 NDC of an army keeps it in the reflection again. Bounding the shift by distance
+  changes far water's look, so it is not done.
+
 ## TODO (open, not a priority now)
 
 - **Unit levels of detail** (prototype above; measured there):
@@ -7573,8 +7641,8 @@ an observer; `SKIRMISH_LOOKS` gained a fifth colour).
   `units` pass is flat (2.6 ms) and `terrain` falls (1.0 → 0.47 ms); two passes grow:
   - `units reflect` 3 µs → 2.4 ms from 10 km: the mirror cull's screen box
     (`units_mirror_cull.glsl`, widened by `REFLECT_SHIFT`, a fraction of the screen) spans
-    kilometres of map, reaches the river, and keeps every fox on land. Next: drop units whose
-    mirrored size is under about a pixel, or bound the shift in world units.
+    kilometres of map, reaches the river, and keeps every fox on land. Done for the mechs
+    (2026-12-05: water tiles, "Mechs in the battle" above).
   - `shadows` 1.8 → 3.7 ms from 2.5 km: probably the whole disc (680 m) falling inside all
     three cascades (`shadows.rs` `cascades`, nested about the focus and scaled with it), so
     every fox is drawn three times (not yet checked against the cascades' sizes). Next: draw a
