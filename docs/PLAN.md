@@ -7684,13 +7684,18 @@ can change without reconverting the content.
   `gl_VertexIndex`); only the packing and the decode changed.
 - The shadow casters read the position and skin streams (`skinPosition`); the masked caster adds
   the uv of its base colour set and the colour's alpha, and passes one uv, not both.
-- Bytes a vertex: skinned 40 with every stream (80 before), rigid 34 (68). The game's models (no
+- Bytes a vertex: skinned 40 with every stream (80 before), rigid 30 (68). The game's models (no
   vertex colours, one uv set) take 32 skinned and 22 rigid (Leela); Mike's vertices at every level
   are 0.42 MB, 1.05 MB as f32.
 - Precision on the game's models (`crates/ae_model/tests/content.rs`): positions within 1e-3 of the
-  footprint, 3 to 8% of level 1's error (a mech's mesh reaches about 2.5 times its footprint in its
-  T-pose, and f16 keeps 11 bits); normals within 0.04°; uvs within 0.016 texels; weights within
-  1/255.
+  footprint at rest, 3 to 8% of level 1's error (a mech's mesh reaches about 2.5 times its footprint
+  in its T-pose, and f16 keeps 11 bits), and within 1.2e-3 in the frames of every clip (the Fox's
+  rises from 3.7e-4 to 7.2e-4 with its 8-bit weights); normals within 0.04°; uvs within 0.016
+  texels; weights within 1/255.
+- `units_draw_models` gives two blocks a colour and a uv1 stream, so the GPU decodes both (a colour
+  read from the wrong stream fails it). No test or content has a negative bitangent on the GPU:
+  that flag is checked on the CPU only.
+- A model with a coordinate beyond f16 (65504) now fails the model set's build.
 - Captures of `--battle` from 700 and 220 m (deterministic: one build twice is byte-identical)
   differ from the previous layout's in scattered single pixels at unit edges (24,000 and 38,000 of
   921,600; 1,000 by more than 8 levels), with zero validation messages. Both GPU suites pass.

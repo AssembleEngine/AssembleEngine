@@ -57,14 +57,14 @@ of another version is refused ("convert it again").
   | weights: four unorm8 summing to 255 (skinned only) | 4 |
 
   A uv or colour stream whose vertices all hold one value is left out, its value in the draw
-  record. A skinned vertex with every stream is 40 bytes (80 interleaved before), a rigid one 34
+  record. A skinned vertex with every stream is 40 bytes (80 interleaved before), a rigid one 30
   (68). The game's models have no vertex colours and one uv set: the skinned ones (Mike, George,
   Stan, the Fox) take 32 bytes a vertex, Leela (rigid) 22; with every level, Mike's vertices are
   1.05 MB as f32 and 0.42 MB packed (`ae-tool model info`). `Streams::vertex` is
   the shader's decode on the CPU; `tests/content.rs` measures it on the game's models: positions
   within 1e-3 of the footprint (f16 keeps 11 bits; a mech's mesh reaches about 2.5 times its
-  footprint radius in its T-pose), 3 to 8% of level 1's error; normals within 0.04°; uvs within
-  0.016 texels.
+  footprint radius in its T-pose), 3 to 8% of level 1's error, and within 1.2e-3 in the frames of
+  every clip (8-bit weights); normals within 0.04°; uvs within 0.016 texels.
 - **Materials**: glTF's metallic-roughness: base colour, metallic-roughness, normal (with scale),
   occlusion (with strength), emissive (`KHR_materials_emissive_strength` multiplied in); alpha
   opaque, mask (cutoff) or blend; double-sided. Each texture reference carries its UV set, its
