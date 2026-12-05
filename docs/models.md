@@ -38,12 +38,33 @@ of another version is refused ("convert it again").
 - **Vertices** (80 bytes): position, normal, tangent (xyz + bitangent sign), UV0, UV1, colour
   (RGBA unorm16, linear), four joints (u16), four weights (unorm16, summing to 65535).
 - **Primitives**: triangle lists, one material each, in one shared vertex and index buffer. Each
-  has a GPU layout (decision 2026-11-16, after RecoilEngine's GL4 model path): **rigid** (every
-  vertex on one joint at weight 1; 17 words on the GPU, the joint in the last) or **skinned** (four
-  joints and weights; 20 words). The converter gives each primitive the cheapest layout its
-  vertices allow and merges the primitives of one material and layout (`Model::merge_primitives`):
-  a piece model draws once per material, its per-vertex joint picking the piece. In memory and in
-  the file every vertex is the 80-byte one; `Model::gpu_words` packs a primitive for the GPU.
+  has a layout (decision 2026-11-16, after RecoilEngine's GL4 model path): **rigid** (every
+  vertex on one joint at weight 1) or **skinned** (four joints and weights). The converter gives
+  each primitive the cheapest layout its vertices allow and merges the primitives of one material
+  and layout (`Model::merge_primitives`): a piece model draws once per material, its per-vertex
+  joint picking the piece. In memory and in the file every vertex is the 80-byte f32 one.
+- **On the GPU** (`ae_model::gpu`, 2026-12-05) each primitive at each level is a block of streams,
+  one per attribute, not interleaved, so a pass reads only what it uses (the shadow casters read
+  the positions and the skin):
+
+  | stream | bytes a vertex |
+  |---|---|
+  | position: x, y, z as f16; 16 bits of flags (bit 0: the bitangent's sign) | 8 |
+  | frame: normal and tangent, each two f16 on the octahedral map | 8 |
+  | uv0, uv1: unorm16 x, y over the primitive's range (in its draw record) | 4 each |
+  | colour: linear RGBA8 | 4 |
+  | joints: skinned four u16; rigid one u16 | 8; 2 |
+  | weights: four unorm8 summing to 255 (skinned only) | 4 |
+
+  A uv or colour stream whose vertices all hold one value is left out, its value in the draw
+  record. A skinned vertex with every stream is 40 bytes (80 interleaved before), a rigid one 34
+  (68). The game's models have no vertex colours and one uv set: the skinned ones (Mike, George,
+  Stan, the Fox) take 32 bytes a vertex, Leela (rigid) 22; with every level, Mike's vertices are
+  1.05 MB as f32 and 0.42 MB packed (`ae-tool model info`). `Streams::vertex` is
+  the shader's decode on the CPU; `tests/content.rs` measures it on the game's models: positions
+  within 1e-3 of the footprint (f16 keeps 11 bits; a mech's mesh reaches about 2.5 times its
+  footprint radius in its T-pose), 3 to 8% of level 1's error; normals within 0.04°; uvs within
+  0.016 texels.
 - **Materials**: glTF's metallic-roughness: base colour, metallic-roughness, normal (with scale),
   occlusion (with strength), emissive (`KHR_materials_emissive_strength` multiplied in); alpha
   opaque, mask (cutoff) or blend; double-sided. Each texture reference carries its UV set, its
@@ -89,8 +110,8 @@ at all the units renderer is exactly the darts' one (the same pipelines, buffers
 GPU-driven and bindless, after RecoilEngine's GL4 model path (one global geometry buffer,
 per-unit transform ranges, multi-draw) without its per-vertex quaternion interpolation:
 
-- **Resources**: one geometry buffer (every model's vertices packed per primitive in its layout,
-  read by vertex pulling, then every index); one material table; one partially bound array of
+- **Resources**: one geometry buffer (every model's vertices as streams per primitive and level,
+  `ae_model::gpu`, read by vertex pulling, then every index); one material table; one partially bound array of
   1024 textures the materials index; an animation table (bones, joints, clips, baked frames); one
   palette buffer (`units.palette`); per frame slot a rows buffer (pose offsets and jobs) and a
   light-offset buffer. The visible list holds per model class a region for the camera and one

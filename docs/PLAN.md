@@ -7669,6 +7669,33 @@ off-screen Fox at its distance's level and covers the budget. Offscreen captures
 220 m have zero validation messages. The mechs were reconverted from their `.glb` sources (which
 reproduced the previous content byte for byte with the previous tool).
 
+## Unit vertices: one stream per attribute, packed (2026-12-05)
+
+The units' vertices reach the GPU as one stream per attribute per primitive and level
+(`ae_model::gpu`; `docs/models.md` has the table), not interleaved: f16 positions with 16 bits of
+flags (the bitangent's sign), the normal and tangent as two f16 each on the octahedral map, uv0 and
+uv1 as unorm16 over a range in the draw record, linear RGBA8 colours, u16 joints (rigid: one) and
+unorm8 weights summing to 255. A uv or colour stream that holds one value is left out. The draw
+record (`GpuDraw`, 80 bytes, all scalars) points at the streams. The `.aemodel` file keeps the
+80-byte f32 vertex: the converter, the levels of detail and the bounds work on it, and the packing
+can change without reconverting the content.
+
+- Vertex pulling was already the path (`units_models.glsl` reads the geometry buffer by
+  `gl_VertexIndex`); only the packing and the decode changed.
+- The shadow casters read the position and skin streams (`skinPosition`); the masked caster adds
+  the uv of its base colour set and the colour's alpha, and passes one uv, not both.
+- Bytes a vertex: skinned 40 with every stream (80 before), rigid 34 (68). The game's models (no
+  vertex colours, one uv set) take 32 skinned and 22 rigid (Leela); Mike's vertices at every level
+  are 0.42 MB, 1.05 MB as f32.
+- Precision on the game's models (`crates/ae_model/tests/content.rs`): positions within 1e-3 of the
+  footprint, 3 to 8% of level 1's error (a mech's mesh reaches about 2.5 times its footprint in its
+  T-pose, and f16 keeps 11 bits); normals within 0.04°; uvs within 0.016 texels; weights within
+  1/255.
+- Captures of `--battle` from 700 and 220 m (deterministic: one build twice is byte-identical)
+  differ from the previous layout's in scattered single pixels at unit edges (24,000 and 38,000 of
+  921,600; 1,000 by more than 8 levels), with zero validation messages. Both GPU suites pass.
+- Not measured yet: frame times (the benchmark waits for the user's go-ahead).
+
 ## TODO (open, not a priority now)
 
 - **Unit levels of detail** (prototype above, the ladder in "Unit levels of detail: a ladder to
@@ -7688,6 +7715,10 @@ reproduced the previous content byte for byte with the previous tool).
     0.01 UV; which side is right was not checked.
   - Errors are measured at the rest pose. Running clips move the legs, so the real error is
     larger.
+- **Unit vertices** ("Unit vertices: one stream per attribute, packed"): measure `battle-mech`
+  (shadows on) against the interleaved layout with `bench-diff`. Positions relative to each
+  primitive's box (unorm16, or f16 about its centre) would cut their error 2 to 20 times if f16
+  ever shows.
   - There is no hysteresis: a unit at a threshold may switch levels from frame to frame, and each
     switch redraws its cached shadow pages. A panning camera changes the level of every unit
     entering or leaving the view.
