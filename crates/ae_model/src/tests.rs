@@ -434,12 +434,12 @@ fn faces_model(positions: &[[f32; 3]], indices: &[u32], double_sided: bool) -> M
 }
 
 #[test]
-fn back_faces_double_only_open_pieces() {
+fn back_faces_split_open_pieces_off() {
     let tet = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     // Outward-wound faces of the tetrahedron.
     let faces = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3];
-    let (list, sides) = faces_model(&tet, &faces, true).culled_indices(0, 0);
-    assert_eq!(list, faces, "a closed surface draws one-sided");
+    let ([culled, two], sides) = faces_model(&tet, &faces, true).sided_indices(0, 0);
+    assert_eq!((culled, two), (faces.to_vec(), vec![]), "a closed surface is culled");
     assert_eq!((sides.pieces, sides.open_pieces, sides.open_triangles), (1, 0, 0));
 
     // A seam (vertex 4 at vertex 0's position, -0.0 against 0.0) does not
@@ -447,34 +447,36 @@ fn back_faces_double_only_open_pieces() {
     let mut seamed = tet.to_vec();
     seamed.push([-0.0, 0.0, 0.0]);
     let split = [0, 2, 1, 4, 1, 3, 0, 3, 2, 1, 2, 3];
-    let (list, sides) = faces_model(&seamed, &split, true).culled_indices(0, 0);
-    assert_eq!((list.len(), sides.open_pieces), (12, 0));
+    let ([culled, two], sides) = faces_model(&seamed, &split, true).sided_indices(0, 0);
+    assert_eq!((culled.len(), two.len(), sides.open_pieces), (12, 0, 0));
 
-    // A flipped face opens it: every triangle is doubled.
+    // A flipped face opens it: every triangle is two-sided.
     let flipped = [0, 1, 2, 0, 1, 3, 0, 3, 2, 1, 2, 3];
-    let (list, sides) = faces_model(&tet, &flipped, true).culled_indices(0, 0);
-    assert_eq!((list.len(), sides.open_pieces, sides.open_triangles), (24, 1, 4));
+    let ([culled, two], sides) = faces_model(&tet, &flipped, true).sided_indices(0, 0);
+    assert_eq!(
+        (culled.len(), two, sides.open_pieces, sides.open_triangles),
+        (0, flipped.to_vec(), 1, 4)
+    );
 
     // The tetrahedron and a separate sheet of two triangles: the sheet
-    // alone is doubled, reversed, after the primitive's own triangles.
+    // alone is two-sided.
     let mut both = tet.to_vec();
     both.extend([[5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [5.0, 1.0, 0.0], [6.0, 1.0, 0.0]]);
     let mut indices = faces.to_vec();
     indices.extend([4, 5, 6, 5, 7, 6]);
-    let (list, sides) = faces_model(&both, &indices, true).culled_indices(0, 0);
-    assert_eq!(&list[..18], &indices[..]);
-    assert_eq!(&list[18..], &[4, 6, 5, 5, 6, 7]);
+    let ([culled, two], sides) = faces_model(&both, &indices, true).sided_indices(0, 0);
+    assert_eq!((culled, two), (faces.to_vec(), vec![4, 5, 6, 5, 7, 6]));
     assert_eq!((sides.pieces, sides.open_pieces, sides.open_triangles), (2, 1, 2));
-    assert!(sides.doubled);
+    assert!(sides.two_sided);
 
-    // One-sided material: glTF culls its back faces, nothing is doubled.
-    let (list, sides) = faces_model(&both, &indices, false).culled_indices(0, 0);
-    assert_eq!(list, indices);
-    assert_eq!((sides.open_triangles, sides.doubled), (2, false));
+    // One-sided material: glTF culls its back faces, nothing is two-sided.
+    let ([culled, two], sides) = faces_model(&both, &indices, false).sided_indices(0, 0);
+    assert_eq!((culled, two), (indices.clone(), vec![]));
+    assert_eq!((sides.open_triangles, sides.two_sided), (2, false));
 
-    // A degenerate triangle neither opens a piece nor is doubled.
+    // A degenerate triangle neither opens a piece nor is two-sided.
     let mut degenerate = faces.to_vec();
     degenerate.extend([0, 0, 1]);
-    let (list, sides) = faces_model(&tet, &degenerate, true).culled_indices(0, 0);
-    assert_eq!((list.len(), sides.open_pieces), (15, 0));
+    let ([culled, two], sides) = faces_model(&tet, &degenerate, true).sided_indices(0, 0);
+    assert_eq!((culled.len(), two.len(), sides.open_pieces), (15, 0, 0));
 }

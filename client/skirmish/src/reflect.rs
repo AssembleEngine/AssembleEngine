@@ -92,7 +92,7 @@ pub struct Reflection {
     prepare: PipelineId,
     cull: PipelineId,
     draw: PipelineId,
-    units: Option<(UnitMirror, PipelineId, Option<[PipelineId; 2]>)>,
+    units: Option<(UnitMirror, PipelineId, Option<crate::units::ModelPipelines>)>,
 }
 
 impl Reflection {
@@ -208,23 +208,25 @@ impl Reflection {
                     tvk::CULL_NONE,
                 );
                 let models = u.shape.models.map(|_| {
+                    let model = |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], cull: u32| {
+                        mirrored(
+                            g,
+                            name,
+                            spirv!("units_models_mirror.vert"),
+                            fragment,
+                            Extra::default(),
+                            cull,
+                        )
+                    };
+                    let (opaque, masked) = (
+                        spirv!("units_models_opaque_mirror.frag"),
+                        spirv!("units_models_masked_mirror.frag"),
+                    );
                     [
-                        mirrored(
-                            g,
-                            "units models mirror",
-                            spirv!("units_models_mirror.vert"),
-                            spirv!("units_models_opaque_mirror.frag"),
-                            Extra::default(),
-                            tvk::CULL_BACK,
-                        ),
-                        mirrored(
-                            g,
-                            "units models masked mirror",
-                            spirv!("units_models_mirror.vert"),
-                            spirv!("units_models_masked_mirror.frag"),
-                            Extra::default(),
-                            tvk::CULL_BACK,
-                        ),
+                        model(g, "units models mirror", opaque, tvk::CULL_BACK),
+                        model(g, "units models mirror two-sided", opaque, tvk::CULL_NONE),
+                        model(g, "units models masked mirror", masked, tvk::CULL_BACK),
+                        model(g, "units models masked mirror two-sided", masked, tvk::CULL_NONE),
                     ]
                 });
                 (mirror, darts, models)

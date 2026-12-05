@@ -18,8 +18,8 @@
 //!   skinned (four joints and weights). The vertices are f32 here and in
 //!   the file; [`gpu`] packs them for the GPU (f16 positions, octahedral
 //!   directions, unorm uvs, colours and weights), one stream per
-//!   attribute. A renderer that culls back faces draws
-//!   [`Model::culled_indices`]: double-sided materials keep their open
+//!   attribute. A renderer that culls back faces splits each primitive
+//!   with [`Model::sided_indices`]: double-sided materials keep their open
 //!   pieces two-sided ([`faces`]).
 //! * **Levels of detail** ([`Lod`]) are simplified primitives (`ae_gltf`
 //!   generates them): per primitive a vertex and an index range of its

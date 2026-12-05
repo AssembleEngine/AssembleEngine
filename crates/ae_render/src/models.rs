@@ -18,8 +18,13 @@
 //!   palette; the class
 //!   table gives each level's error, and the scene module's cull picks
 //!   the level of each unit.
-//!   Commands are ordered opaque first, then alpha-masked (a pipeline that
-//!   discards loses early depth), so the camera draws with two multi-draws.
+//!   Each (class, level, primitive) has two commands: its triangles drawn
+//!   with back faces culled, and its open pieces drawn two-sided (a
+//!   double-sided material's; `ae_model::Model::sided_indices`). Commands
+//!   are grouped by pipeline ([`ModelSet::groups`]): opaque culled, opaque
+//!   two-sided, alpha-masked culled, alpha-masked two-sided (a pipeline
+//!   that discards loses early depth), so the camera draws with four
+//!   multi-draws.
 //! * Poses: the palette (`units.palette`) holds 3x4 matrices (rows). Its
 //!   head is each model's rest palette, written once; a unit at rest
 //!   points at it. A posed unit gets a range of its own, which the scene
@@ -240,10 +245,11 @@ pub struct ModelSet {
     pub model_light_table: OwnedBuffer,
     images: Vec<OwnedImage>,
     pub classes: Vec<ModelClass>,
-    /// Every command, opaque ones first.
+    /// Every command, in its pipeline group's order.
     pub draws: Vec<Draw>,
-    /// Commands drawn by the opaque pipeline (the rest: the masked one).
-    pub opaque: u32,
+    /// Commands a pipeline draws, in order: opaque with back faces culled,
+    /// opaque two-sided, alpha-masked culled, alpha-masked two-sided.
+    pub groups: [u32; 4],
     /// The models' rest palettes: palette entries before the units' ranges.
     pub rest_len: u32,
     /// The most joints and bones of a model with joints (each posed unit
@@ -524,8 +530,9 @@ impl ModelSet {
         let mut indices: Vec<u32> = Vec::new();
         let mut materials: Vec<GpuMaterial> = Vec::new();
         // Per unique model: per level and primitive (its streams placed in
-        // the buffer, first index, index count); the base material.
-        type Level = Vec<(GpuDraw, u32, u32)>;
+        // the buffer; first index and index count of its culled and its
+        // two-sided triangles); the base material.
+        type Level = Vec<(GpuDraw, [(u32, u32); 2])>;
         let mut placed: Vec<(Vec<Level>, u32)> = Vec::new();
         // Per unique model: its rest palette offset, its animation table
         // entry (`GpuClass::pose`), its cull sphere, its lights.
@@ -557,7 +564,7 @@ impl ModelSet {
                 .map(|level| {
                     (0..model.primitives.len())
                         .map(|p| {
-                            let (base, first) = (words.len() as u32, indices.len() as u32);
+                            let base = words.len() as u32;
                             let block = model
                                 .gpu_block(&model.level_primitive(level, p))
                                 .with_context(|| format!("level {level}, primitive {p}"))?;
@@ -569,11 +576,15 @@ impl ModelSet {
                             words.extend_from_slice(&block.words);
                             let mut record = GpuDraw::default();
                             record.streams(&block.streams, base);
-                            // Drawn with back faces culled: double-sided
-                            // materials keep their open pieces two-sided.
-                            let (list, _) = model.culled_indices(level, p);
-                            indices.extend_from_slice(&list);
-                            Ok((record, first, list.len() as u32))
+                            // Culled, and two-sided (a double-sided
+                            // material's open pieces).
+                            let (lists, _) = model.sided_indices(level, p);
+                            let parts = lists.map(|list| {
+                                let first = indices.len() as u32;
+                                indices.extend_from_slice(&list);
+                                (first, list.len() as u32)
+                            });
+                            Ok((record, parts))
                         })
                         .collect::<Result<_>>()
                 })
@@ -632,8 +643,9 @@ impl ModelSet {
         let mut class_model = vec![None; max_classes];
         let mut class_lights = vec![[0u32; 2]; max_classes];
         let mut model_lights: Vec<GpuModelLight> = Vec::new();
-        // (masked, model class, level, primitive, draw record, command)
-        let mut pending: Vec<(bool, usize, usize, usize, GpuDraw, Draw)> = Vec::new();
+        // (pipeline group, model class, level, command in the level, draw
+        // record, command)
+        let mut pending: Vec<(usize, usize, usize, usize, GpuDraw, Draw)> = Vec::new();
         // Levels given regions so far.
         let mut regions = 0u32;
         for (c, model) in models.iter().take(max_classes).enumerate() {
@@ -645,7 +657,7 @@ impl ModelSet {
             let visible_base = capacity * (1 + Self::REGIONS * regions);
             for (level, prims) in levels.iter().enumerate() {
                 let level_base = visible_base + level as u32 * Self::REGIONS * capacity;
-                for (k, (p, &(streams, first_index, index_count))) in model.primitives.iter().zip(prims).enumerate() {
+                for (k, (p, &(streams, parts))) in model.primitives.iter().zip(prims).enumerate() {
                     let masked = !matches!(model.materials[p.material as usize].alpha, AlphaMode::Opaque);
                     let record = GpuDraw {
                         material: base_material + p.material,
@@ -654,19 +666,23 @@ impl ModelSet {
                         level: level as u32,
                         ..streams
                     };
-                    pending.push((
-                        masked,
-                        classes.len(),
-                        level,
-                        k,
-                        record,
-                        Draw {
-                            class: c as u32,
-                            level: level as u32,
-                            index_count,
-                            first_index,
-                        },
-                    ));
+                    // Culled, then two-sided (possibly empty: every level
+                    // has two commands a primitive).
+                    for (side, (first_index, index_count)) in parts.into_iter().enumerate() {
+                        pending.push((
+                            2 * usize::from(masked) + side,
+                            classes.len(),
+                            level,
+                            2 * k + side,
+                            record,
+                            Draw {
+                                class: c as u32,
+                                level: level as u32,
+                                index_count,
+                                first_index,
+                            },
+                        ));
+                    }
                 }
             }
             regions += levels.len() as u32;
@@ -676,7 +692,7 @@ impl ModelSet {
                 lod_error[k / 4][k % 4] = lod.error / footprint;
             }
             for (k, level) in levels.iter().enumerate().take(MAX_LEVELS - 1) {
-                lod_triangles[k / 4][k % 4] = level.iter().map(|&(_, _, count)| count / 3).sum();
+                lod_triangles[k / 4][k % 4] = level.iter().map(|&(_, [a, b])| (a.1 + b.1) / 3).sum();
             }
             let Posed {
                 rest_offset,
@@ -687,7 +703,7 @@ impl ModelSet {
             let joints = model.joints.len() as u32;
             table[c] = GpuClass {
                 sphere: *sphere,
-                cmd: [0, model.primitives.len() as u32, *rest_offset, joints],
+                cmd: [0, 2 * model.primitives.len() as u32, *rest_offset, joints],
                 fit: [1.0 / footprint, 0.0, 0.0, 0.0],
                 pose: *pose,
                 levels: [levels.len() as u32, 0, 0, 0],
@@ -706,12 +722,15 @@ impl ModelSet {
                 bones: model.bones.len() as u32,
                 levels: levels.len() as u32,
                 visible_base,
-                commands: vec![u32::MAX; levels.len() * model.primitives.len()],
+                commands: vec![u32::MAX; levels.len() * 2 * model.primitives.len()],
             });
         }
         // Stable: within each pipeline, classes and primitives in order.
-        pending.sort_by_key(|&(masked, ..)| masked);
-        let opaque = pending.iter().filter(|(masked, ..)| !masked).count() as u32;
+        pending.sort_by_key(|&(group, ..)| group);
+        let mut groups = [0u32; 4];
+        for &(group, ..) in &pending {
+            groups[group] += 1;
+        }
         let mut template: Vec<u8> = Vec::new();
         for w in [DART_VERTICES, 0, 0, 0] {
             template.extend_from_slice(&w.to_le_bytes());
@@ -834,7 +853,7 @@ impl ModelSet {
             images: std::mem::take(&mut tex.images),
             classes,
             draws,
-            opaque,
+            groups,
             rest_len: (rest.len() / 12) as u32,
             max_joints,
             max_bones,

@@ -3,10 +3,10 @@
 //! A glTF material that is `doubleSided` asks for both sides of every
 //! triangle. Most of a model's triangles form closed surfaces, whose back
 //! faces are hidden behind their front faces anyway; only the open ones (a
-//! plate, a fin, a hole the simplifier opened) show a back. So a culling
-//! renderer draws each primitive's own triangles and, for a double-sided
-//! material, its open pieces once more with the winding reversed
-//! ([`Model::culled_indices`]).
+//! plate, a fin, a hole the simplifier opened) show a back. So a renderer
+//! that culls back faces splits each primitive ([`Model::sided_indices`]):
+//! the closed pieces, drawn culled, and, for a double-sided material, the
+//! open pieces, drawn with culling off.
 //!
 //! A piece is a set of triangles joined by shared edges, the edges taken
 //! between positions (seams split vertices, not the surface). It is closed
@@ -14,12 +14,12 @@
 //! edge and by no repeat of itself: a closed surface, consistently wound.
 //! Anything else (a border, a fold where three triangles share an edge, a
 //! flipped triangle) makes the piece open. Triangles with two equal
-//! positions are left out of the pieces and never doubled.
+//! positions are left out of the pieces and stay with the culled ones.
 
 use crate::Model;
 use std::collections::HashMap;
 
-/// What [`Model::culled_indices`] did to one primitive at one level.
+/// What [`Model::sided_indices`] found in one primitive at one level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sides {
     /// The primitive's own triangles.
@@ -27,11 +27,11 @@ pub struct Sides {
     /// The pieces they form, and how many of them are open.
     pub pieces: u32,
     pub open_pieces: u32,
-    /// The triangles of the open pieces: doubled reversed when the
-    /// material is double-sided, else drawn one-sided as glTF asks.
+    /// The triangles of the open pieces: drawn two-sided when the material
+    /// is double-sided, else culled as glTF asks.
     pub open_triangles: u32,
-    /// Whether the open triangles were doubled.
-    pub doubled: bool,
+    /// Whether the open triangles are in the two-sided list.
+    pub two_sided: bool,
 }
 
 fn find(parent: &mut [u32], mut i: u32) -> u32 {
@@ -45,10 +45,11 @@ fn find(parent: &mut [u32], mut i: u32) -> u32 {
 
 impl Model {
     /// Primitive `p`'s indices at level `level` (relative to that level's
-    /// first vertex, as [`Model::level_indices`]) for a renderer that culls
-    /// back faces: its own triangles, then, if its material is double-sided,
-    /// the triangles of its open pieces with the winding reversed.
-    pub fn culled_indices(&self, level: usize, p: usize) -> (Vec<u32>, Sides) {
+    /// first vertex, as [`Model::level_indices`]), split for a renderer that
+    /// culls back faces: `[culled, two-sided]`. With a double-sided
+    /// material the open pieces' triangles go to the second list; the rest
+    /// (all of them with a one-sided material) to the first, in order.
+    pub fn sided_indices(&self, level: usize, p: usize) -> ([Vec<u32>; 2], Sides) {
         let prim = self.level_primitive(level, p);
         let list = self.level_indices(level, p);
         let double = self.materials[prim.material as usize].double_sided;
@@ -106,28 +107,24 @@ impl Model {
         }
         let mut sides = Sides {
             triangles: triangles.len() as u32,
-            doubled: double,
+            two_sided: double,
             ..Sides::default()
         };
-        let mut out = list.to_vec();
-        let mut reversed = Vec::new();
+        let mut out = [Vec::new(), Vec::new()];
         for (i, t) in triangles.iter().enumerate() {
-            if !proper(t) {
-                continue;
+            let mut side = 0;
+            if proper(t) {
+                let root = find(&mut parent, i as u32);
+                if root == i as u32 {
+                    sides.pieces += 1;
+                    sides.open_pieces += u32::from(open[i]);
+                }
+                if open[root as usize] {
+                    sides.open_triangles += 1;
+                    side = usize::from(double);
+                }
             }
-            let root = find(&mut parent, i as u32);
-            if root == i as u32 {
-                sides.pieces += 1;
-                sides.open_pieces += u32::from(open[i]);
-            }
-            if open[root as usize] {
-                sides.open_triangles += 1;
-                let s = &list[3 * i..3 * i + 3];
-                reversed.extend_from_slice(&[s[0], s[2], s[1]]);
-            }
-        }
-        if double {
-            out.extend_from_slice(&reversed);
+            out[side].extend_from_slice(&list[3 * i..3 * i + 3]);
         }
         (out, sides)
     }

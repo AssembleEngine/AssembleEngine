@@ -140,7 +140,8 @@ impl Units {
             let (_, _, entries) = m.palette_layout(capacity);
             let _ = writeln!(s, "models=1");
             let _ = writeln!(s, "models.commands={}", m.commands());
-            let _ = writeln!(s, "models.opaque={}", m.opaque);
+            let [g0, g1, g2, g3] = m.groups;
+            let _ = writeln!(s, "models.groups={g0},{g1},{g2},{g3}");
             let _ = writeln!(s, "models.lights={}", m.light_count);
             let _ = writeln!(s, "models.visible={}", m.visible_len(capacity));
             let _ = writeln!(s, "models.palette={}", entries * models::PALETTE_ENTRY_BYTES);

@@ -30,11 +30,17 @@ const COMMAND_BYTES: u64 = 20;
 const DART_COMMAND_BYTES: u64 = 16;
 const CELL_BYTES: u64 = 16;
 
+/// A model draw's pipelines, one per command group, in order: opaque with
+/// back faces culled, opaque two-sided, alpha-masked culled, alpha-masked
+/// two-sided (`ae_render::models::ModelSet::groups`).
+pub type ModelPipelines = [PipelineId; 4];
+
 /// The model set's shape (the engine's `models=` settings).
 #[derive(Clone, Copy, Debug)]
 pub struct ModelShape {
     pub commands: u32,
-    pub opaque: u32,
+    /// Commands per pipeline group, in order (`ae_render::models::ModelSet::groups`).
+    pub groups: [u32; 4],
     pub lights: u32,
     pub visible: u64,
     pub palette: u64,
@@ -60,6 +66,21 @@ pub struct Shape {
     pub models: Option<ModelShape>,
 }
 
+impl ModelShape {
+    /// Each group's pipeline, first command and command count (empty
+    /// groups left out).
+    pub fn draws(&self, pipelines: ModelPipelines) -> impl Iterator<Item = (PipelineId, u32, u32)> {
+        let mut first = 0;
+        (0..4)
+            .map(move |k| {
+                let at = first;
+                first += self.groups[k];
+                (pipelines[k], at, self.groups[k])
+            })
+            .filter(|&(_, _, count)| count != 0)
+    }
+}
+
 impl Shape {
     pub fn new(env: &Env) -> Self {
         let mut classes = [[0.8, 0.8, 0.8, 0.0]; MAX_CLASSES];
@@ -73,7 +94,15 @@ impl Shape {
         }
         let models = (env.setting_or("models", 0u8) != 0).then(|| ModelShape {
             commands: env.setting_or("models.commands", 0),
-            opaque: env.setting_or("models.opaque", 0),
+            groups: {
+                let mut g = [0u32; 4];
+                if let Some(v) = env.setting("models.groups") {
+                    for (slot, x) in g.iter_mut().zip(v.split(',')) {
+                        *slot = x.trim().parse().unwrap_or(0);
+                    }
+                }
+                g
+            },
             lights: env.setting_or("models.lights", 0),
             visible: env.setting_or("models.visible", 0),
             palette: env.setting_or("models.palette", 64),
@@ -172,8 +201,7 @@ struct ModelInputs {
     pose: PipelineId,
     scatter: PipelineId,
     append: PipelineId,
-    opaque: PipelineId,
-    masked: PipelineId,
+    pipelines: ModelPipelines,
 }
 
 /// The pipelines of the units while the water refracts.
@@ -181,9 +209,9 @@ struct ModelInputs {
 struct Sub {
     cull: PipelineId,
     darts: PipelineId,
-    models: Option<[PipelineId; 2]>,
+    models: Option<ModelPipelines>,
     append: Option<PipelineId>,
-    riding: Option<[PipelineId; 3]>,
+    riding: Option<(PipelineId, ModelPipelines)>,
 }
 
 pub struct Units {
@@ -206,7 +234,7 @@ pub struct Units {
     /// The waves the hulls ride, their riding pipelines, and this frame's
     /// patch (push words) with the wave image's index.
     pub waves: Option<ImageId>,
-    riding: Option<[PipelineId; 3]>,
+    riding: Option<(PipelineId, ModelPipelines)>,
     pub ride: Option<(crate::waves::Patch, u32)>,
     /// The water's reflection's lists, filled by the same cull.
     pub mirror: Option<crate::reflect::UnitMirror>,
@@ -350,14 +378,25 @@ impl Units {
                     extra: Extra::default(),
                 })
             };
-        // The darts draw both sides; the models cull back faces (their
-        // double-sided materials' open pieces come twice, reversed:
-        // `ae_model::Model::culled_indices`).
+        // The darts draw both sides; the models cull back faces but for
+        // their double-sided materials' open pieces, which have commands of
+        // their own (`ae_model::Model::sided_indices`).
         let raster = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
             pipeline(g, name, vertex, fragment, tvk::CULL_NONE)
         };
-        let culled = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
-            pipeline(g, name, vertex, fragment, tvk::CULL_BACK)
+        // A model draw's four pipelines, one per command group
+        // (`ModelGroups`): opaque and masked, each culled and two-sided.
+        let models4 = |g: &mut Graph<M>,
+                       names: [&'static str; 4],
+                       vertex: &'static [u8],
+                       [opaque, masked]: [&'static [u8]; 2]|
+         -> ModelPipelines {
+            [
+                pipeline(g, names[0], vertex, opaque, tvk::CULL_BACK),
+                pipeline(g, names[1], vertex, opaque, tvk::CULL_NONE),
+                pipeline(g, names[2], vertex, masked, tvk::CULL_BACK),
+                pipeline(g, names[3], vertex, masked, tvk::CULL_NONE),
+            ]
         };
         let models = shape.models.map(|_| ModelInputs {
             vertices: g.engine_buffer("engine.models.vertices"),
@@ -397,17 +436,16 @@ impl Units {
             pose: compute(g, "units pose", spirv!("units_pose.comp")),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
             append: compute(g, "units lights", spirv!("units_lights.comp")),
-            opaque: culled(
+            pipelines: models4(
                 g,
-                "units models",
+                [
+                    "units models",
+                    "units models two-sided",
+                    "units models masked",
+                    "units models masked two-sided",
+                ],
                 spirv!("units_models.vert"),
-                spirv!("units_models_opaque.frag"),
-            ),
-            masked: culled(
-                g,
-                "units models masked",
-                spirv!("units_models.vert"),
-                spirv!("units_models_masked.frag"),
+                [spirv!("units_models_opaque.frag"), spirv!("units_models_masked.frag")],
             ),
         });
         let cull = compute(
@@ -422,21 +460,20 @@ impl Units {
         // Floating hulls ride the waves in the camera's draw (the overlay
         // keeps the SUB draw).
         let riding = waves.map(|_| {
-            [
+            (
                 raster(g, "units darts riding", spirv!("units_wave.vert"), spirv!("units.frag")),
-                culled(
+                models4(
                     g,
-                    "units models riding",
+                    [
+                        "units models riding",
+                        "units models riding two-sided",
+                        "units models masked riding",
+                        "units models masked riding two-sided",
+                    ],
                     spirv!("units_models_wave.vert"),
-                    spirv!("units_models_opaque.frag"),
+                    [spirv!("units_models_opaque.frag"), spirv!("units_models_masked.frag")],
                 ),
-                culled(
-                    g,
-                    "units models masked riding",
-                    spirv!("units_models_wave.vert"),
-                    spirv!("units_models_masked.frag"),
-                ),
-            ]
+            )
         });
         // With refraction, while the water is drawn: the SUB cull splits
         // blips and ghosts off to the overlay, and submerged rows sit at
@@ -452,43 +489,45 @@ impl Units {
             ),
             darts: raster(g, "units darts sub", spirv!("units_sub.vert"), spirv!("units_sub.frag")),
             models: models.map(|_| {
-                [
-                    culled(
-                        g,
+                models4(
+                    g,
+                    [
                         "units models sub",
-                        spirv!("units_models_sub.vert"),
-                        spirv!("units_models_opaque_sub.frag"),
-                    ),
-                    culled(
-                        g,
+                        "units models sub two-sided",
                         "units models masked sub",
-                        spirv!("units_models_sub.vert"),
+                        "units models masked sub two-sided",
+                    ],
+                    spirv!("units_models_sub.vert"),
+                    [
+                        spirv!("units_models_opaque_sub.frag"),
                         spirv!("units_models_masked_sub.frag"),
-                    ),
-                ]
+                    ],
+                )
             }),
             append: models.map(|_| compute(g, "units lights sub", spirv!("units_lights_sub.comp"))),
             riding: waves.map(|_| {
-                [
+                (
                     raster(
                         g,
                         "units darts riding sub",
                         spirv!("units_wave_sub.vert"),
                         spirv!("units_sub.frag"),
                     ),
-                    culled(
+                    models4(
                         g,
-                        "units models riding sub",
+                        [
+                            "units models riding sub",
+                            "units models riding sub two-sided",
+                            "units models masked riding sub",
+                            "units models masked riding sub two-sided",
+                        ],
                         spirv!("units_models_wave_sub.vert"),
-                        spirv!("units_models_opaque_sub.frag"),
+                        [
+                            spirv!("units_models_opaque_sub.frag"),
+                            spirv!("units_models_masked_sub.frag"),
+                        ],
                     ),
-                    culled(
-                        g,
-                        "units models masked riding sub",
-                        spirv!("units_models_wave_sub.vert"),
-                        spirv!("units_models_masked_sub.frag"),
-                    ),
-                ]
+                )
             }),
         });
         let cs = ShaderStage::Compute;
@@ -1022,23 +1061,17 @@ impl Units {
         push: Push,
         indirect: BufferId,
         darts: PipelineId,
-        models: Option<[PipelineId; 2]>,
+        models: Option<ModelPipelines>,
     ) {
         r.bind(darts);
         r.front_face(true);
         r.push(&push);
         r.draw_indirect(indirect, 0, 1, 0);
-        let (Some(mi), Some(shape), Some([opaque, masked])) = (&self.models, self.shape.models, models) else {
+        let (Some(mi), Some(shape), Some(pipelines)) = (&self.models, self.shape.models, models) else {
             return;
         };
         r.index_buffer(mi.indices, 0, true);
-        for (pipeline, first, count) in [
-            (opaque, 0, shape.opaque),
-            (masked, shape.opaque, shape.commands - shape.opaque),
-        ] {
-            if count == 0 {
-                continue;
-            }
+        for (pipeline, first, count) in shape.draws(pipelines) {
             r.bind(pipeline);
             r.front_face(true);
             let mut p = push;
@@ -1091,22 +1124,18 @@ impl Units {
             push.image(14, image);
         }
         let darts = sub.map_or(self.darts, |s| s.darts);
-        r.bind(riding.map_or(darts, |p| p[0]));
+        r.bind(riding.map_or(darts, |(d, _)| d));
         r.push(&push);
         r.draw_indirect(self.indirect, base, 1, 0);
         let (Some(mi), Some(shape)) = (&self.models, self.shape.models) else {
             return;
         };
-        let (opaque_pipeline, masked_pipeline) = match (riding, sub.and_then(|s| s.models)) {
-            (Some([_, o, m]), _) | (None, Some([o, m])) => (o, m),
-            (None, None) => (mi.opaque, mi.masked),
+        let pipelines = match (riding, sub.and_then(|s| s.models)) {
+            (Some((_, p)), _) | (None, Some(p)) => p,
+            (None, None) => mi.pipelines,
         };
         r.index_buffer(mi.indices, 0, true);
-        let (opaque, total) = (shape.opaque, shape.commands);
-        for (pipeline, first, count) in [(opaque_pipeline, 0, opaque), (masked_pipeline, opaque, total - opaque)] {
-            if count == 0 {
-                continue;
-            }
+        for (pipeline, first, count) in shape.draws(pipelines) {
             r.bind(pipeline);
             let mut push = push;
             push.words[1] = first;
