@@ -7769,13 +7769,51 @@ make a pixel: at 700 m, 2.24 M triangles give 0.24 M fragments. That is why the 
 (the packed streams), the skin's blend (one-bone experiment) and rasterisation (the earlier
 no-raster experiment) each moved the passes by under 10%, and why moving the per-unit placement
 out of the vertex shader would not either (the cull already computes it once per unit; the vertex
-shader reads two vec4s). The passes draw with `CULL_NONE`; hardware back-face culling would drop
-triangles after setup, not before.
+shader reads two vec4s). The passes draw with `CULL_NONE`; back-face culling and the vertex
+outputs' size were measured next (below).
 
 Not building meshlets. What cuts the time is fewer triangles: the triangle budget
-(`--unit-lod-budget 1`: 700 m 2.81 → 1.70 ms, measured above), coarser levels for the shadow
-casters (they draw each row at the camera's level, in up to three cascades: 3.58 M primitives
-against the camera's 2.24 M at 700 m), or a level metric that counts triangles a pixel.
+(`--unit-lod-budget 1`: 700 m 2.81 → 1.70 ms, measured above), or a level metric that counts
+triangles a pixel. (Coarser levels for the shadow casters: not wanted.)
+
+## Unit triangles: back faces, vertex outputs, the shadow casters measured (2026-12-05)
+
+Three experiments on the finding above, as uncommitted variants of the scene module:
+`battle-mech`, full water tier, 2 px, two interleaved repeats each (they agreed within 0.01 ms).
+
+| variant | view | `units` ms | `shadows` ms | GPU total ms | `units` fragments | `shadows` fragments |
+|---|---|---|---|---|---|---|
+| as committed | 700 m | 0.592 | 0.778 | 2.969 | 0.237 M | 0.465 M |
+| `CULL_BACK`, both passes | 700 m | 0.489 | 0.597 | 2.683 | 0.170 M | 0.232 M |
+| outputs but the position folded | 700 m | 0.471 | 0.775 | 2.841 | 0.237 M | 0.465 M |
+| as committed | 3,600 m | 0.198 | 0.236 | 2.700 | 0.026 M | 0.066 M |
+| `CULL_BACK`, both passes | 3,600 m | 0.197 | 0.212 | 2.673 | 0.017 M | 0.033 M |
+| outputs but the position folded | 3,600 m | 0.191 | 0.236 | 2.699 | 0.026 M | 0.066 M |
+
+**Back faces.** The primitives counted stay the same, but culling them raises the rate: at 700 m
+the camera's pass goes from 3.8 to 4.6 billion a second (−17%) and the shadows' from 4.6 to 6.0
+(−23%); the frame 0.29 ms (−10%). At 3,600 m only the shadows gain (−10%). The winding is right
+as drawn (counter-clockwise front; `CULL_FRONT` turns the mechs inside out). The image changes:
+in a 45 m close-up (`ae-client --battle --camera 2892,2892,45,3.54,0.5`, deterministic, 0 pixels
+between two baseline captures) culling the camera's pass changes 356 pixels, where a few open
+sheets lose their back (a claw's plate; the mechs' one material is `doubleSided`), and culling the
+shadows' 4,219, thin self-shadow lines along the parts' edges.
+
+**Vertex outputs.** The camera's vertex shader hands the rasteriser 23 scalars a vertex (position,
+world position, normal, tangent, both uvs, colour, material word); the shadows' 3 to 4. The variant
+kept every value computed but folded it into the world position (×1e-30) and gave the fragment
+shader constants: the camera's pass at 700 m 0.592 → 0.471 ms (−20%), its rate 3.8 → 4.75 billion
+a second, the shadows' rate. At 3,600 m −4%. The fragment shader got cheaper too (constant uv and
+normal), but at 0.24 M fragments that bounds its share small. The size of the outputs, not the
+shader's work, is the camera pass's extra cost over the shadows'.
+
+**The shadow casters.** At 700 m every model caster lands in cascade 0 alone: drawing only cascade
+0 gives the full 3.58 M primitives, cascades 1 or 2 alone 0.24 M (the darts' caster draw, 4
+triangles for every row in each cascade, degenerate for model rows). So there are no duplicate
+draws to remove there (coarse pages under a finer cascade's interior are never backed,
+`shadow_reset.comp`). Of the 3.34 M model triangles, the 2.24 M of the rows the camera sees match
+its pass; 1.10 M (33%, 0.24 ms) are rows outside its frustum whose sphere touches a dirty page the
+view needs. Whether their shadows reach a receiver is tested only at page grain (64 texels).
 
 ## TODO (open, not a priority now)
 
@@ -7798,9 +7836,11 @@ against the camera's 2.24 M at 700 m), or a level metric that counts triangles a
     larger.
 - **Unit triangles** ("Unit vertex work: meshlets estimated, the passes counted"): the units'
   and shadows' passes are bound by primitives (about 4.6 billion a second, 0.1 fragment a
-  triangle at 700 m). Cut triangles: choose the triangle budget's default, give the shadow
-  casters coarser levels than the camera's (a cascade texel is larger than a pixel), or pick
-  levels by triangles a pixel.
+  triangle at 700 m). Cut triangles: choose the triangle budget's default, or pick levels by
+  triangles a pixel. Measured levers ("Unit triangles: back faces, vertex outputs, the shadow
+  casters measured"): back-face culling (−17% camera, −23% shadows at 700 m; needs the open
+  sheets kept two-sided), fewer vertex outputs (−20% camera at 700 m), a tighter test for casters
+  outside the view (33% of the shadows' model triangles at 700 m).
 - **Unit vertices** ("Unit vertices: one stream per attribute, packed"; frame time unchanged,
   memory 60% less). Positions relative to each
   primitive's box (unorm16, or f16 about its centre) would cut their error 2 to 20 times if f16
