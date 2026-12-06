@@ -172,7 +172,10 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 
 - `ae-headless` runs a game with no window at several worker counts and prints checksums and timings.
 - `ae-tool bench` records benchmarks and `ae-tool bench-diff` compares two runs and exits 1 on a
-  regression. `ae-client --bench` does the same for GPU scenes.
+  regression. `ae-client --bench` does the same for GPU scenes. Its `pass/<name>` times run from
+  after the pass's barriers to its end since 2026-12-06 (before, they also took in the barriers
+  and the wait for the previous pass); `bench/results/baseline/`'s GPU records predate that and
+  have not been re-recorded.
 - Tracy profiling is behind the `tracy` feature.
 - CI runs the formatter, clippy and the tests on four platforms (see [CI](#ci)).
 
@@ -484,7 +487,21 @@ WASD / arrows pan, the wheel zooms, right- or middle-drag orbits and tilts, Q/E 
 Page Up/Page Down raise and lower the orbit point (Home returns it to the ground), shift moves faster; `+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail,
 T wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera, V v-sync, N render
 module flag 0, M tileset, B blend weights, O water, H shadows, Z bloom, X explosion under the mouse, **U HDR/SDR**,
-Esc quits (or, while a UI text field has focus, leaves it).
+**F8 GPU profiling**, Esc quits (or, while a UI text field has focus, leaves it).
+
+F8 (or `--gpu-profile` at start; off by default, and off costs nothing: no query pools, no
+queries) times every pass and every draw and dispatch, each with a pipeline-statistics query. The
+title shows the GPU total and the three costliest passes. P prints the camera line and then the
+last 2 s of frames (at most 240; it starts over at a rebake and at each F8) as a table: each pass
+(`pass/<name>`, as the bench names it), costliest first, with its median and max GPU time, its
+share of the total and its counters (input-assembly vertices and primitives, vertex, clipped,
+fragment and compute invocations), and under it each shader (pipeline) it ran, summed per frame
+over its draws, with the time per invocation of its busiest stage. The header gives the extent,
+encoding, present mode, unit count, frames and queries a frame; with v-sync on, a line says FIFO
+lowers the GPU's clocks and inflates the times (V turns it off). The timestamps around each draw
+may make the GPU finish it before the next starts, so these times may run higher than the
+bench's (not measured).
+`--capture FILE --gpu-profile` prints the same table for the captured frames.
 
 `--capture` always writes the SDR readback (the offscreen path), so a capture shows neither the HDR
 encoding nor the display's levels.

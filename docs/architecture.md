@@ -545,12 +545,17 @@ them to stay in sync.
  subsystem   ae-tool bench <name>          one crate, synthetic world, no GPU
  scenario    ae-headless --bench           whole tick, recorded replays, worker curve
  GPU         ae-client --bench             per-pass GPU timestamps
+ window      ae-client F8, then P          per pass and per shader: times and counters
                     │
                     ▼
  bench/results/<label>/*.json  ──▸ ae-tool bench-diff ──▸ exit 1 over threshold
  deterministic counters (fuel, fields built, bytes copied) gate every PR;
  wall time only on one pinned machine
 ```
+
+In the window, F8 turns `Executor::set_profile(ProfileLevel::Draws)` on and off (off: no query
+pools), and P prints the last 2 s of frames per pass and per shader (`ae_render::profile`). A
+pass's time starts after its barriers.
 
 `ae_profile` is thin macros over Tracy, compiled to nothing without the `tracy` feature: tick
 phases, layers, systems, row-range jobs, service stages, capture, bake, per-pass record, submit.

@@ -8127,7 +8127,76 @@ publishes it to the module as `sun.angle`. Branch `soft-shadows`.
   - The idle `hill shadows` pass reads about 5 µs a frame. One capture's whole-map bake on the
     2560-cell water map (heights over a small range) took 0.059 ms; not a benchmark.
 
+## GPU profiling in the window (2026-12-06)
+
+Branch `fix/pass-timings`. The window had no per-pass GPU times (the `--battle2` notes in TODO):
+`GpuRenderConfig::profile` was `false` and nothing read the executor's frames.
+
+- **F8** turns profiling on and off at run time (`--gpu-profile` starts with it on). Off is the
+  default and costs nothing: `Executor::set_profile(ProfileLevel::Off)` waits for the device and
+  destroys every query pool, and a frame records a query only where a pool exists. On is
+  `ProfileLevel::Draws`; the bench and `--capture` keep `ProfileLevel::Passes` (what
+  `ExecutorConfig::profile` gives).
+- **Per draw.** `PassContext::span(label, record)` puts two timestamps and a pipeline-statistics
+  query around one draw or dispatch, booked to `label` in its pass. The scene module's replay
+  (`scene/replay.rs`) wraps each draw and dispatch with its pipeline's name; the engine's tail
+  wraps its own (`rmlui paint`, `rmlui mask`, the fullscreen programs by their labels, `text`).
+  Copies, fills and barriers are not spans: they count in their pass's time only. Two
+  statistics queries cannot be active at once, so at `Draws` a pass opens none of its own and
+  its counters are its spans' sum. Each slot has draw pools (room for 256 spans at first); a
+  frame's spans take query indices from an atomic counter (recording threads), those past the
+  pool's room go unmeasured, and the slot's pools grow to the next power of two once its fence
+  is waited. A readback (`Executor::take_gpu_detail`, `profile::GpuFrame`) sums the spans per
+  pass and pipeline.
+- **The window** (`profile::ProfileWindow`, on the render thread): the last 2 s of frames, at
+  most 240, started over at a rebake and at each toggle. Every 250 ms its summary goes to the
+  main thread: per pass and per shader the median (the bench's: the sorted samples' element at
+  `round((n-1)/2)`) and the max; a shader absent from a frame counts 0 in it. The title shows
+  the sum of the passes' medians and the three costliest passes.
+- **P** prints the camera line, then the table: a header (extent, encoding, present mode, units,
+  frames and seconds, queries a frame, draws left unmeasured), a v-sync note when the present mode
+  is FIFO (lower clocks inflate the times; V), `gpu_total` as the sum of the medians and as the
+  median of the frames' sums, then each pass (`pass/<name>`) costliest first with its shaders
+  indented under it: median and max ms, share of the total, draws a frame, input-assembly
+  vertices and primitives, vertex invocations, primitives out of clipping, fragment and compute
+  invocations, and ns per invocation of the busiest stage (= ms per million). Passes at
+  0.000 ms fold into one line. The columns are a list (`profile::COLUMNS`); a new one is an
+  entry there.
+- **Pass times start after the pass's barriers.** The begin timestamp used to be written before
+  the barriers, so a pass's time took in its layout transitions and the wait for the previous
+  pass's tail. Now it is written after them, at every level. This changes what `pass/*` means in
+  every bench record: `bench/results/baseline/`'s GPU records predate it (TODO).
+- **Per-draw timestamps may change what they measure.** A timestamp at `ALL_COMMANDS` is written
+  once every earlier command has finished, and on some GPUs that drains the pipeline, so with F8
+  on each draw may finish before the next starts and the times may be higher than with F8 off
+  and than the bench's; the header says so. Not measured (TODO). Use them to rank passes and
+  shaders, not as the frame's cost.
+- `--capture FILE --gpu-profile` prints the same table for the captured frames (headless, with
+  the HDR fields replaced by `SDR readback, offscreen`).
+- Queries: `ae-client --battle2 --capture F --gpu-profile` (release, 1280x720, tick 300, before
+  the armies meet, so no particles; `AE_VK_VALIDATION=1`, 0 messages) wrote 423 queries a frame:
+  45 passes' 90 timestamps and 111 spans of three (two timestamps and a statistics query), in
+  the first 256-span pools; 13 passes had a median of 0.000 ms. A second capture with
+  `--explode 30 --capture-seconds 2` (particles and lights drawing; 0 validation messages)
+  wrote 483, after its pools grew from a temporary 4 spans (no span unmeasured at the end).
+  Neither capture's times are measurements (a capture, the GPU shared with other work).
+- Tests: `ae_render`'s `profile` unit tests (the window's cap and span, medians and maxima,
+  per-shader sums with absent frames, the table's order, indent, derived columns and fold),
+  the GPU test `profile_levels_switch_between_frames_validation_clean` (off → draws → passes →
+  off between frames of a baked graph, validation clean, the same image as never profiling),
+  `depth_and_multiple_targets` (with three recording threads, per draw: each pass's spans
+  booked to its pipeline across the threads) and `ae-client`'s play test (F8 and P become
+  requests).
+- Saving a P printout as a bench record was considered and declined.
+
 ## TODO (open, not a priority now)
+
+- **What per-draw profiling costs.** With the user's consent for a bench: the same scene's
+  `pass/*` at `ProfileLevel::Passes` against `Draws` (each pass's time and the sum of its
+  shaders'), to know how far F8's numbers sit above the bench's.
+- **Re-record the GPU baseline** (`bench/results/baseline/gpu-*.json`): its `pass/*` times
+  began before the pass's barriers ("GPU profiling in the window"). Needs the machine to
+  itself: `AE_BENCH_MACHINE=<id> ./target/release/ae-client --bench all --label baseline`.
 
 - **Soft shadows** ("Soft shadows: a sun disc for the hills and the units"):
   - The disc still adds 16–38% to `gpu_total` in the unit scenes re-run with the smaller search
@@ -8289,8 +8358,9 @@ publishes it to the module as `sun.angle`. Branch `soft-shadows`.
     - H (shadows off): 80 → 140 fps, 12.5 → 7.1 ms a frame: the shadows cost at least 5.4 ms.
     - O (water surface off): 80 → 94 fps, 12.5 → 10.6 ms: the water costs about 1.9 ms.
 
-    No per-pass timings: the client has none in a window, and no bench scene holds this view.
-    Candidates, none checked:
+    No per-pass timings then: the client had none in a window (F8 and P give them now, "GPU
+    profiling in the window" above), and no bench scene holds this view. Candidates, none
+    checked:
     - The units' reflection: every unit on the causeway is beside water, so the water tiles
       that cut `units reflect` for the mechs in `--battle` keep all of them here, and each is
       drawn a second time.
@@ -8323,11 +8393,9 @@ publishes it to the module as `sun.angle`. Branch `soft-shadows`.
       is in the picture but may cost more than it shows.
     - Work for all units or particles whatever the view: the units' cull and pose, the
       particles' simulation, sort and binning.
-    - Tooling: the window renders with profiling off (`GpuRenderConfig::profile: false` in
-      `main.rs`), so it cannot show per-pass times; `ExecutorStats` already carries
-      `pass_gpu_ms` and `pass_names` when profiling is on, and `--capture` prints them. An
-      option (or key) to print them in the window would answer this view and the previous one
-      without a bench scene.
+    - Tooling: built since ("GPU profiling in the window" above): at either camera, F8 then P
+      prints every pass and every shader in it, timed and counted; with v-sync off (V) the
+      times are not inflated by FIFO's lower clocks.
 - **The shadow snapshot is serial**: `snapshot_shadows` copies every `.prev` column on the
   tick's thread while the crew waits (`sim-dispatch` `tick_8t` +8% for one 8-byte column at
   50,000 rows). Split it by page across the crew.
