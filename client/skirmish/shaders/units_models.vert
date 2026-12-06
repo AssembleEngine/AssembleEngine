@@ -9,9 +9,12 @@
 #include "units_dart.glsl"
 #include "visibility.glsl"
 
-// PREPASS (the depth prepass's variants): the position and the surface
-// (visibility.glsl; none with PREPASS_DEPTH), and with PREPASS_MASKED what
-// the alpha mask reads (units_models_prepass.frag).
+// PREPASS (the depth prepass's variants): the position, and with
+// PREPASS_MASKED what the alpha mask reads (units_models_prepass.frag).
+// PULL: the visibility buffer's draws, non-indexed over the same commands
+// (gl_VertexIndex is the corner's place in the index buffer, which the
+// vertex reads itself): the triangle (the corner / 3) is the surface
+// (visibility.glsl).
 #ifndef PREPASS
 layout(location = 0) out vec3 outWorld;
 layout(location = 1) out vec3 outNormal;
@@ -26,7 +29,7 @@ layout(location = 5) flat out uint outMaterial;
 #if defined(SUB) && !defined(PREPASS)
 layout(location = 6) flat out float outSceneAlpha;
 #endif
-#if defined(PREPASS) && !defined(PREPASS_DEPTH)
+#ifdef PULL
 layout(location = 7) flat out uvec2 outVis;
 #endif
 // The depth prepass (PREPASS) and the shading after it test depth EQUAL:
@@ -43,7 +46,12 @@ void main() {
     outSceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
 #endif
     Unit unit = placedUnit(row);
+#ifdef PULL
+    uint corner = uint(gl_VertexIndex);
+    Skinned s = skinVertex(d, modelIndices[corner], poseOffset(row));
+#else
     Skinned s = skinVertex(d, uint(gl_VertexIndex), poseOffset(row));
+#endif
     vec3 world = place(unit, s.pos * modelClasses[d.cls].fit.x);
 #ifndef PREPASS
     outWorld = world;
@@ -63,8 +71,8 @@ void main() {
     outMaterial = word | (selectedRow(row) ? 0x80000000u : 0u);
 #endif
 #endif
-#if defined(PREPASS) && !defined(PREPASS_DEPTH)
-    outVis = uvec2(VIS_MODEL | row, (record << VIS_RECORD_SHIFT) | uint(gl_VertexIndex));
+#ifdef PULL
+    outVis = uvec2(VIS_MODEL | row, (record << VIS_RECORD_SHIFT) | corner / 3u);
 #endif
 #ifdef MIRROR
     gl_Position = u.mirrorProj * vec4(world, 1.0);

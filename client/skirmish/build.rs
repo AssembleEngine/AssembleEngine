@@ -22,6 +22,12 @@ fn main() {
     s = s.variant("water.frag", "water_reflect.frag", "REFLECT");
     s = s.variant("shadow_mark.comp", "shadow_mark_models.comp", "MODELS");
     s = s.variant("terrain.frag", "terrain_refract_owner.frag", "WATER_REFRACT_OWNER");
+    s = s.variant("terrain.frag", "terrain_resolve.frag", "RESOLVE");
+    s = s.variant(
+        "terrain.frag",
+        "terrain_refract_owner_resolve.frag",
+        "WATER_REFRACT_OWNER,RESOLVE",
+    );
     s = s.variant("water.frag", "water_refract.frag", "REFRACT");
     s = s.variant("water.frag", "water_full.frag", "REFRACT,REFLECT");
     s = s.variant("water.vert", "water_mesh.vert", "WATER_MESH");
@@ -111,10 +117,19 @@ fn main() {
             &format!("units{name}_prepass.vert"),
             &format!("{defines}PREPASS"),
         );
+        // The darts' shading from the visibility buffer (a full-screen pass).
+        s = s.variant(
+            "units.frag",
+            &format!("units{name}_resolve.frag"),
+            &format!("{defines}RESOLVE"),
+        );
+        // The depth only (`prepass=1`), and the visibility buffer's (PULL:
+        // non-indexed, the triangle the surface), each opaque and masked.
         for (kind, more) in [
-            ("prepass", "PREPASS"),
-            ("prepass_masked", "PREPASS,PREPASS_MASKED"),
+            ("prepass_depth", "PREPASS,PREPASS_DEPTH"),
             ("prepass_masked_depth", "PREPASS,PREPASS_MASKED,PREPASS_DEPTH"),
+            ("prepass_pull", "PREPASS,PULL"),
+            ("prepass_masked_pull", "PREPASS,PREPASS_MASKED,PULL"),
         ] {
             s = s.variant(
                 "units_models.vert",
@@ -122,6 +137,12 @@ fn main() {
                 &format!("{defines}{more}"),
             );
         }
+        // The models' shading from the visibility buffer.
+        s = s.variant(
+            "units_models_opaque.frag",
+            &format!("units_models{name}_resolve.frag"),
+            &format!("{defines}RESOLVE"),
+        );
     }
     s.compile();
 }

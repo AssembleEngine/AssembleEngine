@@ -48,8 +48,15 @@
 # on any driver. That alone moves 16 to 31 pixels of each frame by at most
 # 4 codes. Without it, all four frames matched the hashes before the branch
 # bit for bit with the prepass off and on (`prepass=0` and `prepass=2`).
+# Re-pinned 2026-12-06 when the default prepass (`prepass=2`) began to shade
+# the terrain, the darts and the models from its visibility buffer
+# (full-screen passes: positions from the depth or the triangle's
+# barycentrics, gradients computed, not from dFdx). The scene tests bound
+# the change against the drawn frame at a few codes on scattered pixels.
+# With `prepass=0` and `prepass=1` all four frames matched the hashes before
+# it bit for bit.
 # NVIDIA GeForce RTX 3060 Ti | 0x9b154080
-dry a50534c3e5f57608
-wet 920060d6de6960ec
-observer f95c601a78c9c072
-off 91bd8779e17e4e76
+dry 7ab79b08e9a2a9b5
+wet 4cd63b7bcc1a84e8
+observer bd5fd3b9fa9e02a3
+off f18f1634a89cea90

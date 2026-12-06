@@ -11,16 +11,19 @@
 //                vertex (0..11; its face is y / 3, `units_dart.glsl`).
 //   model   (3): x the unit's row; y the draw record (`draws[]`: the
 //                primitive's streams, material, class and level) in bits
-//                18..31 and the vertex of that primitive in bits 0..17 (a
-//                model's vertex index is the primitive's own: the record
-//                locates its streams in `engine.models.vertices`).
-// An indexed mesh shares vertices between triangles, so y names a vertex of
-// the triangle, not the triangle itself (that would take gl_PrimitiveID,
-// which needs the geometryShader feature).
+//                18..31 and the triangle in bits 0..17: its first index's
+//                place in `engine.models.indices` / 3 (the prepass draws
+//                models non-indexed, PULL in units_models.vert, so the
+//                provoking vertex names the triangle; no gl_PrimitiveID,
+//                which needs the geometryShader feature).
+// The terrain's and the darts' y name the provoking vertex: the terrain's
+// resolve needs only the leaf (its position comes from the depth), and a
+// dart's face is y / 3.
 #ifndef AE_VISIBILITY_GLSL
 #define AE_VISIBILITY_GLSL
 const uint VIS_TERRAIN = 1u << 30u;
 const uint VIS_DART = 2u << 30u;
 const uint VIS_MODEL = 3u << 30u;
 const uint VIS_RECORD_SHIFT = 18u;
+const uint VIS_KIND = 3u << 30u;
 #endif

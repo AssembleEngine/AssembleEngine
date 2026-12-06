@@ -356,11 +356,19 @@ impl Terrain {
         let prepare = compute(g, "cbt prepare", spirv!("cbt_prepare.comp"));
         let update = compute(g, "cbt update", spirv!("cbt_update.comp"));
         let reduce = compute(g, "cbt reduce", spirv!("cbt_reduce.comp"));
+        // With the visibility buffer the shading is a full-screen pass over
+        // it (`terrain.frag`'s RESOLVE): no vertices, no depth test.
+        let resolve = c.prepass == crate::settings::Prepass::Visibility;
         let raster =
             |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], wire: bool, decals: Option<u32>| {
+                let full = resolve && !wire;
                 g.pipeline(&Pipeline::Graphics {
                     name,
-                    vertex: spirv!("terrain.vert"),
+                    vertex: if full {
+                        spirv!("fullscreen.vert")
+                    } else {
+                        spirv!("terrain.vert")
+                    },
                     fragment,
                     topology: tvk::TOPOLOGY_TRIANGLE_LIST,
                     polygon: if wire { tvk::POLYGON_LINE } else { tvk::POLYGON_FILL },
@@ -373,14 +381,14 @@ impl Terrain {
                     // counter-clockwise (`ae_render::scene::pipelines`), so
                     // the visible ground is the back face: the pipelines
                     // cull FRONT (`terrain_culls_its_hidden_side` checks it).
-                    cull: if c.terrain_cull {
+                    cull: if c.terrain_cull && !full {
                         tvk::CULL_FRONT
                     } else {
                         tvk::CULL_NONE
                     },
                     // After the depth prepass the shading tests EQUAL and
                     // writes none; the wireframe never writes.
-                    depth: Some(if wire {
+                    depth: (!full).then_some(if wire {
                         DepthTarget {
                             format: DEPTH_FORMAT,
                             test: true,
@@ -403,16 +411,22 @@ impl Terrain {
                             vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)]
                         },
                         depth_bias: if wire { [4.0, 1.0] } else { [0.0, 0.0] },
-                        vertex_bindings: vec![VertexBinding {
-                            stride: 16,
-                            per_instance: false,
-                        }],
-                        vertex_attributes: vec![VertexAttribute {
-                            location: 0,
-                            binding: 0,
-                            format: 108, // R32G32B32A32_SINT
-                            offset: 0,
-                        }],
+                        vertex_bindings: match full {
+                            true => Vec::new(),
+                            false => vec![VertexBinding {
+                                stride: 16,
+                                per_instance: false,
+                            }],
+                        },
+                        vertex_attributes: match full {
+                            true => Vec::new(),
+                            false => vec![VertexAttribute {
+                                location: 0,
+                                binding: 0,
+                                format: 108, // R32G32B32A32_SINT
+                                offset: 0,
+                            }],
+                        },
                     },
                 })
             };
@@ -432,7 +446,10 @@ impl Terrain {
                 "terrain decals normal",
                 "terrain decals rcsm",
             ],
-            spirv!("terrain.frag"),
+            match resolve {
+                true => spirv!("terrain_resolve.frag"),
+                false => spirv!("terrain.frag"),
+            },
         );
         // With refraction the terrain owns the sea floor's look (the seabed
         // layers in image 12) while the water is drawn.
@@ -445,7 +462,10 @@ impl Terrain {
                     "terrain refract decals normal",
                     "terrain refract decals rcsm",
                 ],
-                spirv!("terrain_refract_owner.frag"),
+                match resolve {
+                    true => spirv!("terrain_refract_owner_resolve.frag"),
+                    false => spirv!("terrain_refract_owner.frag"),
+                },
             )
         });
         let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true, None);
@@ -467,7 +487,13 @@ impl Terrain {
                 } else {
                     tvk::CULL_NONE
                 },
-                depth: Some(c.prepass.depth(true)),
+                // Strictly nearer: the units come first in the prepass, and
+                // where the ground ties a unit's depth (a block's base) the
+                // unit keeps the pixel, as when the ground is drawn first.
+                depth: Some(DepthTarget {
+                    compare: tvk::COMPARE_GREATER,
+                    ..c.prepass.depth(true)
+                }),
                 colors: prepass_targets(c.prepass),
                 flags: 0,
                 extra: Extra {
@@ -554,25 +580,42 @@ impl Terrain {
         let (ground, received, seabed) = (self.ground, self.received, self.seabed);
         let gs = ShaderStage::Graphics;
         let pass = Pass::raster("terrain")
-            .read(leaves, ShaderStage::Vertex)
-            .indirect(indirect)
-            .vertex(vb)
-            .index(ib)
             .uniform(frame, gs)
             .uniform(table, gs)
             .color_clear(targets.scene, clear)
             .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0]);
-        // After the depth prepass the depth is the prepass's.
-        let pass = match self.prepass {
-            Some(_) => pass.depth(targets.depth, LoadOp::Load),
-            None => pass.depth_clear(targets.depth, 0.0),
+        // After the depth prepass the depth is the prepass's; with the
+        // visibility buffer the pass reads it and the buffer, and draws no
+        // leaves (the wireframe overlay is not drawn then).
+        let resolve = targets.visibility.filter(|_| self.prepass.is_some());
+        let pass = match (resolve, self.prepass) {
+            (Some(v), _) => pass
+                .read(leaves, ShaderStage::Fragment)
+                .sampled(targets.depth, ShaderStage::Fragment)
+                .sampled(v, ShaderStage::Fragment),
+            (None, Some(_)) => pass
+                .read(leaves, ShaderStage::Vertex)
+                .indirect(indirect)
+                .vertex(vb)
+                .index(ib)
+                .depth(targets.depth, LoadOp::Load),
+            (None, None) => pass
+                .read(leaves, ShaderStage::Vertex)
+                .indirect(indirect)
+                .vertex(vb)
+                .index(ib)
+                .depth_clear(targets.depth, 0.0),
         };
+        let depth = targets.depth;
         let pass = match seabed {
             Some(image) => pass.sampled(image, ShaderStage::Fragment),
             None => pass,
         };
         let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
+        g.add_pass(pass.executes(move |m: &mut M, r| {
+            let images = resolve.map(|v| (r.sampled(depth), r.sampled(v)));
+            get(m).record_draw(r, images)
+        }));
     }
 
     /// The depth prepass's reads (its draw's vertex stage); `ground`: the
@@ -778,7 +821,9 @@ impl Terrain {
         r.barrier(full);
     }
 
-    fn record_draw(&self, r: &mut Recorder<'_>) {
+    /// `resolve`: the depth's and the visibility buffer's image indices,
+    /// for the full-screen pass over them.
+    fn record_draw(&self, r: &mut Recorder<'_>, resolve: Option<(u32, u32)>) {
         let owner = self.owner.filter(|_| self.water);
         let (draw, decal_draws) = owner.unwrap_or((self.draw, self.decal_draws));
         let draw = decal_draws
@@ -788,6 +833,13 @@ impl Terrain {
         let mut push = self.push;
         if let (Some(seabed), Some(_)) = (self.seabed, owner) {
             push.image(12, r.sampled(seabed));
+        }
+        if let Some((depth, visibility)) = resolve {
+            push.words2[0] = depth;
+            push.words2[1] = visibility;
+            r.push(&push);
+            r.draw(3, 1);
+            return;
         }
         r.push(&push);
         r.vertex_buffer(0, self.vertices, 0);

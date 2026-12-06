@@ -53,7 +53,6 @@ digraph frame_graph {
   p2 -> p13 [label="terrain.leaves"];
   p2 -> p13 [label="terrain.indirect"];
   p2 -> p14 [label="terrain.leaves"];
-  p2 -> p14 [label="terrain.indirect"];
   p2 -> p15 [label="terrain.tree"];
   p2 -> p15 [label="terrain.bits"];
   p2 -> p15 [label="terrain.leaves"];
@@ -107,6 +106,9 @@ digraph frame_graph {
   p12 -> p21 [label="shadows.color"];
   p12 -> p22 [label="shadows.color"];
   p13 -> p14 [label="depth"];
+  p13 -> p14 [label="visibility"];
+  p13 -> p18 [label="depth"];
+  p13 -> p18 [label="visibility"];
   p14 -> p18 [label="depth"];
   p14 -> p18 [label="scene"];
   p14 -> p18 [label="glow"];

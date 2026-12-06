@@ -32,21 +32,9 @@ void main() {
     Unit unit = placedUnit(row);
     vec3 world = place(unit, CORNERS[FACES[gl_VertexIndex]]);
 #ifndef PREPASS
-    uint face = uint(gl_VertexIndex) / 3u;
-    vec3 a = place(unit, CORNERS[FACES[face * 3u]]);
-    vec3 b = place(unit, CORNERS[FACES[face * 3u + 1u]]);
-    vec3 c = place(unit, CORNERS[FACES[face * 3u + 2u]]);
-    vec3 n = normalize(cross(b - a, c - a));
-    // Outward: away from the dart's centre.
-    vec3 centre = place(unit, vec3(-0.25, 0.3, 0.0));
-    outNormal = dot(n, (a + b + c) / 3.0 - centre) < 0.0 ? -n : n;
-    outColor = u.classes[unit.cls].rgb;
-#ifndef MIRROR
-    // A selected unit is white (the HUD's selection).
-    if (selectedRow(row)) {
-        outColor = vec3(1.0);
-    }
-#endif
+    vec3 a, b, c;
+    outNormal = dartFace(unit, uint(gl_VertexIndex) / 3u, a, b, c);
+    outColor = dartColor(unit, row);
     outWorld = world;
 #else
     outVis = uvec2(VIS_DART | row, uint(gl_VertexIndex));

@@ -147,11 +147,16 @@ impl Config {
                 1 => Prepass::Depth,
                 _ => {
                     // A model's draw record has 14 bits of the visibility
-                    // buffer's y (`visibility.glsl`).
+                    // buffer's y and its triangle 18 (`visibility.glsl`).
                     let commands = env.setting_or("models.commands", 0u32);
                     assert!(
                         commands <= 1 << 14,
                         "{commands} model commands: the visibility buffer names 16384"
+                    );
+                    let triangles = env.setting_or("models.indices", 0u64) / 3;
+                    assert!(
+                        triangles <= 1 << 18,
+                        "{triangles} model triangles: the visibility buffer names 262144"
                     );
                     Prepass::Visibility
                 }

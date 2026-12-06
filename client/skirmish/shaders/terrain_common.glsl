@@ -51,12 +51,12 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 effects;        // x: effect time (s): the sim time drawn, so decals follow the sim's speed
     vec4 photometry;     // x: exposure, y: unused, z: sun lux, w: sky lux
     uvec4 decalRelief;   // overlap policy and adaptive quality, minimum NoV (bits), step budgets
-#if defined(MIRROR) || defined(UNDERWATER)
+#if defined(MIRROR) || defined(UNDERWATER) || defined(RESOLVE)
     mat4 mirrorProj;
     vec4 mirrorCamera;
     vec4 mirrorPlanes[6];
 #endif
-#ifdef UNDERWATER
+#if defined(UNDERWATER) || defined(RESOLVE)
     mat4 inverseViewProj;
     vec4 shallowWater; // w: caustic texture scale
     vec4 deepWater;

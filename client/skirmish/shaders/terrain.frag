@@ -11,8 +11,45 @@
 #extension GL_EXT_fragment_shader_barycentric : require
 #endif
 
+#ifdef RESOLVE
+// A full-screen pass over the depth prepass's visibility buffer
+// (`visibility.glsl`): the pixels whose surface is a terrain leaf. Their
+// world position comes from the prepass's depth, the leaf's depth from the
+// buffer, and the gradients the draw took from dFdx from the neighbouring
+// pixels' rays met with the ground's plane at the pixel (a quad here may
+// straddle a unit or a ridge). Push words2.x, words2.y: the depth's and the
+// visibility buffer's image indices.
+#include "visibility.glsl"
+layout(location = 0) in vec2 inUv;
+#define resolveDepth sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
+vec3 inWorld;
+uint inDepth;
+// gl_FragCoord with the surface's depth (the light clusters' slice): the
+// full-screen triangle's own is 0.
+vec4 surfaceFragCoord;
+
+vec3 resolveWorld(vec2 frag, vec2 size, float z) {
+    vec4 world = u.inverseViewProj * vec4(frag / size * 2.0 - 1.0, z, 1.0);
+    return world.xyz / world.w;
+}
+
+// Where the ray through `frag` meets the plane through p with normal n
+// (the same-depth point when the ray runs along it).
+vec3 resolveOnPlane(vec2 frag, vec2 size, float z, vec3 p, vec3 n) {
+    vec3 e = u.camPos.xyz; // the main view's (no MIRROR here)
+    vec3 q = resolveWorld(frag, size, z);
+    vec3 d = q - e;
+    float dn = dot(d, n);
+    if (abs(dn) < 1e-6 * length(d)) {
+        return q;
+    }
+    return e + d * (dot(p - e, n) / dn);
+}
+#else
 layout(location = 0) in vec3 inWorld;
 layout(location = 1) flat in uint inDepth;
+#define surfaceFragCoord gl_FragCoord
+#endif
 #ifdef MIRROR
 #define TERRAIN_EYE u.mirrorCamera.xyz
 #else
@@ -316,13 +353,30 @@ void main() {
 #ifndef MIRROR
     outGlow = vec4(0.0);
 #endif
-    // In uniform control flow: the tileset samples with explicit gradients.
-    vec3 dPdx = dFdx(inWorld), dPdy = dFdy(inWorld);
+#ifdef RESOLVE
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    uvec2 vis = texelFetch(usampler2D(ae_images_uint[ae.words2.y], ae_samplers[AE_SAMPLER(0)]), pixel, 0).xy;
+    if ((vis.x & VIS_KIND) != VIS_TERRAIN) {
+        discard;
+    }
+    vec2 size = vec2(textureSize(resolveDepth, 0));
+    float z = texelFetch(resolveDepth, pixel, 0).r;
+    inWorld = resolveWorld(gl_FragCoord.xy, size, z);
+    surfaceFragCoord = vec4(gl_FragCoord.xy, z, 1.0);
+    inDepth = depthOf(uint(leaves[vis.x & ~VIS_KIND].b.z));
+#endif
     float cs = u.map.w;
     vec2 cell = inWorld.xz / cs;
     float hl = sampleHeight(cell - vec2(1, 0)), hr = sampleHeight(cell + vec2(1, 0));
     float hd = sampleHeight(cell - vec2(0, 1)), hu = sampleHeight(cell + vec2(0, 1));
     vec3 n = normalize(vec3(hl - hr, 2.0 * cs, hd - hu));
+#ifdef RESOLVE
+    vec3 dPdx = resolveOnPlane(gl_FragCoord.xy + vec2(1, 0), size, z, inWorld, n) - inWorld;
+    vec3 dPdy = resolveOnPlane(gl_FragCoord.xy + vec2(0, 1), size, z, inWorld, n) - inWorld;
+#else
+    // In uniform control flow: the tileset samples with explicit gradients.
+    vec3 dPdx = dFdx(inWorld), dPdy = dFdy(inWorld);
+#endif
     vec3 heightNormal = n;
 
     float t = (inWorld.y - u.height.y) / max(u.height.x, 1e-3);
@@ -465,7 +519,7 @@ void main() {
     // The clustered lights (no shadows).
 #ifndef MIRROR
     if (lightsOn()) {
-        color += lightsSurface(lightClusterFrag(gl_FragCoord), inWorld, shadeN, V, s);
+        color += lightsSurface(lightClusterFrag(surfaceFragCoord), inWorld, shadeN, V, s);
     }
 #endif
 

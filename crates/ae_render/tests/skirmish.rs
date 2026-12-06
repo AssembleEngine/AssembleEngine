@@ -995,20 +995,26 @@ fn terrain_culls_its_hidden_side() {
         let (culled, culled_stats, _) = render(true, at, yaw, pitch, distance, 2);
         assert!(prepass, "{view}: prepass=2 draws the depth prepass");
         // Without the prepass the terrain's own pass culls, and the frame
-        // is the same.
+        // is the one shaded from the visibility buffer (its positions from
+        // the depth, its gradients from the ground's plane): scattered
+        // pixels, a few codes off, where the position's rounding differs.
         let (off, off_stats, prepass) = render(true, at, yaw, pitch, distance, 0);
         assert!(!prepass, "{view}: prepass=0 draws no depth prepass");
         assert!(
             off_stats.fragment_invocations > 0,
             "{view}: the terrain shades without it"
         );
-        assert!(
-            off == culled,
-            "{view}: the frame without the prepass is the one with it"
-        );
+        let resolved = off.chunks(4).zip(culled.chunks(4)).filter(|(a, b)| a != b).count();
+        let worst = off.iter().zip(&culled).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        eprintln!("{view}: drawn against resolved: {resolved} pixels differ, by {worst} at most");
+        capture(&format!("terrain_culls_{}_off", view.replace(' ', "_")), &off, w, h);
         let name = view.replace(' ', "_");
         capture(&format!("terrain_culls_{name}_both"), &both, w, h);
         capture(&format!("terrain_culls_{name}_culled"), &culled, w, h);
+        assert!(
+            worst <= 4 && resolved * 50 < off.len() / 4,
+            "{view}: the frame without the prepass is the resolved one ({resolved} pixels, by {worst})"
+        );
         let differ = both.chunks(4).zip(culled.chunks(4)).filter(|(a, b)| a != b).count();
         let worst = both.iter().zip(&culled).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
         let (f0, f1) = (both_stats.fragment_invocations, culled_stats.fragment_invocations);
@@ -4972,7 +4978,7 @@ fn units_draw_models() {
             let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
             ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
             std::fs::write(
-                std::path::Path::new(&dir).join(format!("models-{}.ppm", shadows as u8)),
+                std::path::Path::new(&dir).join(format!("models-{}-{prepass}-{}.ppm", shadows as u8, u8::from(draws))),
                 ppm,
             )
             .unwrap();
@@ -4988,11 +4994,26 @@ fn units_draw_models() {
     // depth only is the same. (The green block's base lies on the ground:
     // its masked-away pixels tie the ground's depth, so the shading after
     // the prepass must keep the mask.)
-    let others = [render(false, 0, true), render(false, 1, true)];
-    for (mode, other) in others.into_iter().enumerate() {
-        let differ = other.chunks(4).zip(pixels.chunks(4)).filter(|(a, b)| a != b).count();
-        assert_eq!(differ, 0, "prepass={mode}: pixels that differ from prepass=2");
+    let forward = render(false, 0, true);
+    let depth_only = render(false, 1, true);
+    let differ = depth_only
+        .chunks(4)
+        .zip(forward.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0, "prepass=1: pixels that differ from prepass=0");
+    // The visibility buffer's terrain is shaded from it (its position from
+    // the depth): close to the drawn one, not the same bits.
+    let (mut worst, mut off) = (0u8, 0usize);
+    for (a, b) in pixels.chunks(4).zip(forward.chunks(4)) {
+        let d = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        worst = worst.max(d);
+        off += usize::from(d > 2);
     }
+    assert!(
+        worst <= 2,
+        "prepass=2 against prepass=0: worst {worst} codes, {off} pixels off by more than 2"
+    );
     // And the shading does read the prepass's depth: with the prepass's
     // draws left out its depth stays cleared, nothing passes EQUAL, and the
     // ground and the units (the whole view) are not drawn.

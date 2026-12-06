@@ -9,6 +9,31 @@
 #define AE_LIGHT_BASE 4
 #include "lights.glsl"
 
+#ifdef RESOLVE
+// A full-screen pass over the depth prepass's visibility buffer
+// (visibility.glsl, image 13): the pixels whose surface is a model's
+// triangle. Its three vertices are skinned and placed as the vertex shader
+// does, and the pixel's barycentrics (visibility_resolve.glsl) interpolate
+// them; the textures' gradients come from the barycentrics' (a quad here
+// may straddle surfaces). The prepass tested the alpha mask.
+#include "units_dart.glsl"
+#include "visibility.glsl"
+#include "visibility_resolve.glsl"
+layout(location = 0) in vec2 inScreen;
+#define resolveVisibility usampler2D(ae_images_uint[AE_IMAGE(13)], ae_samplers[AE_SAMPLER(1)])
+vec3 inWorld;
+vec3 inNormal;
+vec4 inTangent;
+vec4 inUv;
+vec4 inColor;
+uint inMaterial;
+// The UV sets' change one pixel right and one down.
+vec4 uvDx, uvDy;
+vec4 surfaceFragCoord;
+#ifdef SUB
+float inSceneAlpha;
+#endif
+#else
 layout(location = 0) in vec3 inWorld;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec4 inTangent;
@@ -18,6 +43,8 @@ layout(location = 5) flat in uint inMaterial;
 
 #ifdef SUB
 layout(location = 6) flat in float inSceneAlpha;
+#endif
+#define surfaceFragCoord gl_FragCoord
 #endif
 layout(location = 0) out vec4 outColor;
 #ifndef MIRROR
@@ -30,6 +57,12 @@ vec4 sampleTex(Material m, uint k) {
     vec2 uv = m.uvSet[k] == 0u ? inUv.xy : inUv.zw;
     vec4 a = m.xform[2u * k];
     uv = mat2(a.xy, a.zw) * uv + m.xform[2u * k + 1u].xy;
+#ifdef RESOLVE
+    vec2 dx = mat2(a.xy, a.zw) * (m.uvSet[k] == 0u ? uvDx.xy : uvDx.zw);
+    vec2 dy = mat2(a.xy, a.zw) * (m.uvSet[k] == 0u ? uvDy.xy : uvDy.zw);
+    return textureGrad(
+        sampler2D(ae_images[nonuniformEXT(m.tex[k])], ae_samplers[nonuniformEXT(m.texSampler[k])]), uv, dx, dy);
+#else
     return texture(
         sampler2D(
             ae_images[nonuniformEXT(m.tex[k])],
@@ -37,6 +70,7 @@ vec4 sampleTex(Material m, uint k) {
         ),
         uv
     );
+#endif
 }
 
 // The metallic-roughness texture (roughness in G, metallic in B), through
@@ -45,6 +79,12 @@ vec4 sampleMetallicRoughness(Material m) {
     vec2 uv = m.uvSet2.x == 0u ? inUv.xy : inUv.zw;
     vec4 a = m.xform2[0u];
     uv = mat2(a.xy, a.zw) * uv + m.xform2[1u].xy;
+#ifdef RESOLVE
+    vec2 dx = mat2(a.xy, a.zw) * (m.uvSet2.x == 0u ? uvDx.xy : uvDx.zw);
+    vec2 dy = mat2(a.xy, a.zw) * (m.uvSet2.x == 0u ? uvDy.xy : uvDy.zw);
+    return textureGrad(
+        sampler2D(ae_images[nonuniformEXT(m.tex2.x)], ae_samplers[nonuniformEXT(m.tex2Sampler.x)]), uv, dx, dy);
+#else
     return texture(
         sampler2D(
             ae_images[nonuniformEXT(m.tex2.x)],
@@ -52,9 +92,54 @@ vec4 sampleMetallicRoughness(Material m) {
         ),
         uv
     );
+#endif
 }
 
+#ifdef RESOLVE
+// The pixel's surface from the visibility buffer: false where it is not a
+// model's.
+bool resolveModel() {
+    uvec2 vis = texelFetch(resolveVisibility, ivec2(gl_FragCoord.xy), 0).xy;
+    if ((vis.x & VIS_KIND) != VIS_MODEL) {
+        return false;
+    }
+    uint row = vis.x & ~VIS_KIND;
+    uint record = vis.y >> VIS_RECORD_SHIFT;
+    uint first = 3u * (vis.y & ((1u << VIS_RECORD_SHIFT) - 1u));
+    DrawRecord d = draws[record];
+    Unit unit = placedUnit(row);
+    uint pose = poseOffset(row);
+    float fit = modelClasses[d.cls].fit.x;
+    Skinned s0 = skinVertex(d, modelIndices[first], pose);
+    Skinned s1 = skinVertex(d, modelIndices[first + 1u], pose);
+    Skinned s2 = skinVertex(d, modelIndices[first + 2u], pose);
+    vec3 w0 = place(unit, s0.pos * fit), w1 = place(unit, s1.pos * fit), w2 = place(unit, s2.pos * fit);
+    vec2 size = vec2(textureSize(resolveVisibility, 0));
+    Barycentrics b = barycentrics(u.viewProj * vec4(w0, 1.0), u.viewProj * vec4(w1, 1.0), u.viewProj * vec4(w2, 1.0),
+                                  pixelNdc(gl_FragCoord.xy, size), size);
+    vec3 l = b.l;
+    inWorld = l.x * w0 + l.y * w1 + l.z * w2;
+    surfaceFragCoord = fragCoordAt(u.viewProj, inWorld);
+    inNormal = orient(unit, l.x * s0.normal + l.y * s1.normal + l.z * s2.normal);
+    inTangent = vec4(orient(unit, l.x * s0.tangent.xyz + l.y * s1.tangent.xyz + l.z * s2.tangent.xyz), s0.tangent.w);
+    inUv = l.x * s0.uv + l.y * s1.uv + l.z * s2.uv;
+    uvDx = b.ddx.x * s0.uv + b.ddx.y * s1.uv + b.ddx.z * s2.uv;
+    uvDy = b.ddy.x * s0.uv + b.ddy.y * s1.uv + b.ddy.z * s2.uv;
+    inColor = l.x * s0.color + l.y * s1.color + l.z * s2.color;
+    inMaterial = d.material | (min(d.level, 7u) << 28u) | (selectedRow(row) ? 0x80000000u : 0u);
+#ifdef SUB
+    inSceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
+#endif
+    return true;
+}
+#endif
+
 void main() {
+#ifdef RESOLVE
+    if (!resolveModel()) {
+        discard;
+    }
+#endif
     bool wide = u.photometry.y > 0.5;
     Material m = materials[inMaterial & 0x0fffffffu];
     vec4 base = m.baseColor * inColor;
@@ -123,7 +208,7 @@ void main() {
     color += emitted;
 #ifndef MIRROR
     if (lightsOn()) {
-        color += lightsSurface(lightClusterFrag(gl_FragCoord), inWorld, n, v, s);
+        color += lightsSurface(lightClusterFrag(surfaceFragCoord), inWorld, n, v, s);
     }
 #endif
     float dist = distance(inWorld, UNIT_VIEW_POS);

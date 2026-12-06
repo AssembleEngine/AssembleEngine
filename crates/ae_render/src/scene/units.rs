@@ -90,7 +90,9 @@ impl Units {
                 g.buffer,
                 s.index_offset,
                 (g.size - s.index_offset).max(4),
-                vk::BufferUsageFlags::INDEX_BUFFER,
+                // Also read as storage: the depth prepass's visibility
+                // buffer pulls them (a triangle's index there names it).
+                vk::BufferUsageFlags::INDEX_BUFFER | storage,
             )?;
             for (name, b) in [
                 ("engine.models.materials", &s.materials),
@@ -140,6 +142,7 @@ impl Units {
             let (_, _, entries) = m.palette_layout(capacity);
             let _ = writeln!(s, "models=1");
             let _ = writeln!(s, "models.commands={}", m.commands());
+            let _ = writeln!(s, "models.indices={}", (m.geometry.size - m.index_offset) / 4);
             let [g0, g1, g2, g3] = m.groups;
             let _ = writeln!(s, "models.groups={g0},{g1},{g2},{g3}");
             let _ = writeln!(s, "models.lights={}", m.light_count);

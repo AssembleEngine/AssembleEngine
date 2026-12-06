@@ -18,6 +18,10 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geom
 #define vwords ae_Geometry[AE_BUF(7)].vwords
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geometry2 { uvec2 vwords2[]; } ae_Geometry2[];
 #define vwords2 ae_Geometry2[AE_BUF(7)].vwords2
+// The indices, read as storage by the visibility buffer's draws (PULL:
+// non-indexed, a vertex per corner) and its resolve.
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ModelIndices { uint modelIndices[]; } ae_ModelIndices[];
+#define modelIndices ae_ModelIndices[AE_BUF(23)].modelIndices
 
 struct Material {
     vec4 baseColor;

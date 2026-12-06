@@ -14,8 +14,8 @@ digraph frame_graph {
   p11 [label="10: particle shadows\nGraphics", fillcolor="#cfe2ff"];
   p5 [label="11: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
   p9 [label="12: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p12 [label="13: depth prepass\nGraphics", fillcolor="#cfe2ff"];
-  p10 [label="14: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p10 [label="13: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p12 [label="14: depth prepass\nGraphics", fillcolor="#cfe2ff"];
   p13 [label="15: terrain\nGraphics", fillcolor="#cfe2ff"];
   p14 [label="16: units\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p15 [label="17: water\nGraphics (conditional)", fillcolor="#cfe2ff"];
@@ -43,7 +43,6 @@ digraph frame_graph {
   p2 -> p12 [label="terrain.leaves"];
   p2 -> p12 [label="terrain.indirect"];
   p2 -> p13 [label="terrain.leaves"];
-  p2 -> p13 [label="terrain.indirect"];
   p3 -> p4 [label="units.indirect"];
   p4 -> p5 [label="units.visible"];
   p4 -> p5 [label="units.indirect"];
@@ -73,6 +72,9 @@ digraph frame_graph {
   p11 -> p14 [label="shadows.color"];
   p11 -> p15 [label="shadows.color"];
   p12 -> p13 [label="depth"];
+  p12 -> p13 [label="visibility"];
+  p12 -> p14 [label="depth"];
+  p12 -> p14 [label="visibility"];
   p13 -> p14 [label="depth"];
   p13 -> p14 [label="scene"];
   p13 -> p14 [label="glow"];

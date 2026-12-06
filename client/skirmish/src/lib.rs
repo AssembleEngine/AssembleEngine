@@ -238,9 +238,12 @@ impl SceneModule for Scene {
         let clear = [sky[0] * e, sky[1] * e, sky[2] * e, 1.0];
         // The terrain's LOD first; on a wet map its frame block carries the
         // mirror, then (with refraction) the underwater constants.
-        let frame_tail = if c.water {
+        // The visibility buffer's terrain reads the inverse view-projection
+        // there too (`terrain.frag`'s RESOLVE), on a dry map as well.
+        let resolve = c.prepass == settings::Prepass::Visibility;
+        let frame_tail = if c.water || resolve {
             size_of::<reflect::MirrorFrame>()
-                + if refract {
+                + if refract || resolve {
                     size_of::<params::UnderwaterFrame>()
                 } else {
                     0
@@ -290,6 +293,7 @@ impl SceneModule for Scene {
                 refract,
                 hull_waves,
                 c.prepass,
+                targets.visibility,
                 units_of,
             )
         });
@@ -585,9 +589,13 @@ impl SceneModule for Scene {
             },
         );
         let mut tail = Vec::new();
-        if let (true, Some(level)) = (c.water, c.ground.water_level) {
-            tail.extend_from_slice(program::bytes_of(&reflect::MirrorFrame::of(f, level)));
-            if c.tiers.refract || c.tiers.volume {
+        let resolve = c.prepass == settings::Prepass::Visibility;
+        let level = c.ground.water_level.filter(|_| c.water);
+        if level.is_some() || resolve {
+            // A dry map's mirror is never read: any plane will do.
+            let mirror = reflect::MirrorFrame::of(f, level.unwrap_or(0.0));
+            tail.extend_from_slice(program::bytes_of(&mirror));
+            if (level.is_some() && (c.tiers.refract || c.tiers.volume)) || resolve {
                 let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params);
                 tail.extend_from_slice(program::bytes_of(&u));
             }

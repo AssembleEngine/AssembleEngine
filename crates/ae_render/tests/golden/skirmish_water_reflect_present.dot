@@ -16,11 +16,11 @@ digraph frame_graph {
   p10 [label="12: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p11 [label="13: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
   p2 [label="14: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p13 [label="15: depth prepass\nGraphics", fillcolor="#cfe2ff"];
-  p14 [label="16: terrain\nGraphics", fillcolor="#cfe2ff"];
-  p15 [label="17: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p16 [label="18: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
-  p17 [label="19: units reflect\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p15 [label="15: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p16 [label="16: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
+  p17 [label="17: units reflect\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p13 [label="18: depth prepass\nGraphics", fillcolor="#cfe2ff"];
+  p14 [label="19: terrain\nGraphics", fillcolor="#cfe2ff"];
   p18 [label="20: units\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p19 [label="21: water\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p21 [label="22: particles packets\nCompute (conditional)", fillcolor="#d1e7dd"];
@@ -49,7 +49,6 @@ digraph frame_graph {
   p2 -> p13 [label="terrain.leaves"];
   p2 -> p13 [label="terrain.indirect"];
   p2 -> p14 [label="terrain.leaves"];
-  p2 -> p14 [label="terrain.indirect"];
   p2 -> p15 [label="terrain.tree"];
   p2 -> p15 [label="terrain.bits"];
   p2 -> p15 [label="terrain.leaves"];
@@ -95,6 +94,9 @@ digraph frame_graph {
   p12 -> p18 [label="shadows.color"];
   p12 -> p19 [label="shadows.color"];
   p13 -> p14 [label="depth"];
+  p13 -> p14 [label="visibility"];
+  p13 -> p18 [label="depth"];
+  p13 -> p18 [label="visibility"];
   p14 -> p18 [label="depth"];
   p14 -> p18 [label="scene"];
   p14 -> p18 [label="glow"];
@@ -155,22 +157,22 @@ digraph frame_graph {
   // resource particles.indirect: sampled -, storage image -, storage buffer 9
   // physical 9 Transient: shadows.color
   // resource shadows.color: sampled 8, storage image -, storage buffer -
-  // physical 10 Transient: depth
-  // resource depth: sampled 3, storage image -, storage buffer -
-  // physical 11 Transient: visibility
-  // resource visibility: sampled 7, storage image -, storage buffer -
-  // physical 12 Transient: scene
-  // resource scene: sampled 4, storage image -, storage buffer -
-  // physical 13 Transient: glow
-  // resource glow: sampled 5, storage image -, storage buffer -
-  // physical 14 Transient: terrain.leaves_reflect
+  // physical 10 Transient: terrain.leaves_reflect
   // resource terrain.leaves_reflect: sampled -, storage image -, storage buffer 12
-  // physical 15 Transient: terrain.indirect_reflect
+  // physical 11 Transient: terrain.indirect_reflect
   // resource terrain.indirect_reflect: sampled -, storage image -, storage buffer 13
-  // physical 16 Transient: water.reflection
+  // physical 12 Transient: water.reflection
   // resource water.reflection: sampled 11, storage image -, storage buffer -
-  // physical 17 Transient: water.reflection.depth
+  // physical 13 Transient: water.reflection.depth
   // resource water.reflection.depth: sampled -, storage image -, storage buffer -
+  // physical 14 Transient: depth
+  // resource depth: sampled 3, storage image -, storage buffer -
+  // physical 15 Transient: visibility
+  // resource visibility: sampled 7, storage image -, storage buffer -
+  // physical 16 Transient: scene
+  // resource scene: sampled 4, storage image -, storage buffer -
+  // physical 17 Transient: glow
+  // resource glow: sampled 5, storage image -, storage buffer -
   // physical 18 Transient: particles.packets.color
   // resource particles.packets.color: sampled 9, storage image 1, storage buffer -
   // physical 19 Transient: particles.packets.glow

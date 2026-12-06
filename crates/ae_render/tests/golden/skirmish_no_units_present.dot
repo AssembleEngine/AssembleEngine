@@ -7,8 +7,8 @@ digraph frame_graph {
   p5 [label="3: lights\nCompute (conditional)", fillcolor="#d1e7dd"];
   p11 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
   p0 [label="5: hill shadows\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p8 [label="6: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p2 [label="7: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p2 [label="6: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p8 [label="7: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
   p6 [label="8: depth prepass\nGraphics", fillcolor="#cfe2ff"];
   p7 [label="9: terrain\nGraphics", fillcolor="#cfe2ff"];
   p9 [label="10: particles packets\nCompute (conditional)", fillcolor="#d1e7dd"];
@@ -31,7 +31,6 @@ digraph frame_graph {
   p2 -> p6 [label="terrain.leaves"];
   p2 -> p6 [label="terrain.indirect"];
   p2 -> p7 [label="terrain.leaves"];
-  p2 -> p7 [label="terrain.indirect"];
   p3 -> p4 [label="lights.store"];
   p4 -> p5 [label="lights.list"];
   p5 -> p7 [label="lights.list"];
@@ -39,11 +38,12 @@ digraph frame_graph {
   p5 -> p8 [label="lights.list"];
   p5 -> p8 [label="lights.clusters"];
   p6 -> p7 [label="depth"];
-  p7 -> p9 [label="depth"];
-  p7 -> p10 [label="depth"];
+  p6 -> p7 [label="visibility"];
+  p6 -> p9 [label="depth"];
+  p6 -> p10 [label="depth"];
+  p6 -> p12 [label="depth"];
   p7 -> p10 [label="scene"];
   p7 -> p10 [label="glow"];
-  p7 -> p12 [label="depth"];
   p8 -> p9 [label="particles.state"];
   p8 -> p9 [label="particles.keys"];
   p8 -> p9 [label="particles.indirect"];
