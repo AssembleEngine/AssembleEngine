@@ -8403,7 +8403,9 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
   visibility); `--bench` forwards it. `AE_TEST_PREPASS=0|1|2` runs the scene suite in a mode.
 - **Verified.** `units_draw_models` renders the three modes and requires the same pixels, and
   reads the buffer back (ground, the two blocks' rows and records, the masked block's hole, the
-  Fox, the dart). The scene suite passes with no validation message off (64 tests) and in the
+  Fox, the dart). With `prepass.draws=0` (a test's switch: the pass and its clears stay, its draws
+  are left out) the depth stays cleared and the same test requires over 90% of the pixels to
+  change, so the shading does read the prepass's depth. The scene suite passes with no validation message off (64 tests) and in the
   visibility mode (64, before the masked fix, which `units_draw_models` covers); in the depth
   mode the unit and water tests (9) pass.
 - **Not measured yet.** The cost: the prepass's draws against the shading's fragments saved.
