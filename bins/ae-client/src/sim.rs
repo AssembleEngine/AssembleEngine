@@ -59,6 +59,9 @@ pub struct SimOptions {
     pub wasm: Option<Arc<Vec<u8>>>,
     /// A map package's terrain and start points ([`Map::Loaded`]).
     pub loaded_map: Option<(Arc<ae_nav::terrain::Terrain>, Vec<[f32; 2]>)>,
+    /// Start points (world units) in place of the map's own (`--battle2`'s
+    /// two sides of the bridge); empty: the map's.
+    pub starts: Vec<[f32; 2]>,
     /// `--model`: classes drawn with a model (and the animation service's
     /// models, by name).
     pub models: Vec<crate::models::ClassModel>,
@@ -224,10 +227,13 @@ impl SimOptions {
     }
 
     fn plugin(&self) -> NavPlugin {
-        let base = match &self.loaded_map {
+        let mut base = match &self.loaded_map {
             Some((terrain, starts)) => NavPlugin::loaded(terrain.clone(), starts.clone()),
             None => NavPlugin::new(self.map, self.map_cells),
         };
+        if !self.starts.is_empty() {
+            base.starts = self.starts.clone();
+        }
         NavPlugin {
             teams: if self.skirmish() { 0 } else { self.teams },
             ..base
@@ -488,6 +494,12 @@ impl Sim {
             .filter(|(_, b)| u32::from_le_bytes(b[..4].try_into().unwrap()) == ally)
             .map(|(e, _)| e)
             .collect()
+    }
+
+    /// The skirmish game's bases (tests).
+    #[cfg(test)]
+    pub fn bases(&self) -> Option<[(f32, f32); 2]> {
+        ae_bot::bases(&self.rt, &self.world).unwrap()
     }
 
     /// The entities of `ids` that are the observer's own units.

@@ -108,9 +108,11 @@
 //! other; `--battle` lays the bases on a [`BATTLE_SIDE`]-metre square with
 //! the camera on both armies and both bots playing, as `--observer all`
 //! unless `--observer K` keeps a player's view, whose side a bot then plays
-//! too): left click selects your units near the clicked ground (white),
-//! right click moves them there, ctrl+right click attack-moves, and with
-//! shift either is queued after their current commands. New units gather
+//! too; `--battle2` does the same on the water map with the bases on
+//! either side of the causeway over the river, [`BRIDGE_BASES`]): left
+//! click selects your units near the clicked ground (white), right click
+//! moves them there, ctrl+right click attack-moves, and with shift either
+//! is queued after their current commands. New units gather
 //! at your rally point in front of the base.
 //!
 //! `--package SPEC|PATH` (repeatable, with `--packages DIR` libraries)
@@ -319,6 +321,9 @@ struct Options {
     mounts: Vec<std::path::PathBuf>,
     wasm: Option<Arc<Vec<u8>>>,
     loaded_map: Option<(Arc<Terrain>, Vec<[f32; 2]>)>,
+    /// Start points in place of the map's own (`--battle2`); empty: the
+    /// map's.
+    starts: Vec<[f32; 2]>,
     /// `--model [CLASS=]FILE`, in order.
     models: Vec<models::ClassModel>,
 }
@@ -384,6 +389,7 @@ impl Default for Options {
             mounts: Vec::new(),
             wasm: None,
             loaded_map: None,
+            starts: Vec::new(),
             models: Vec::new(),
             probe_display: false,
             working_space: Default::default(),
@@ -398,13 +404,14 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 7.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
     let mut o = Options::default();
     let mut observer_given = false;
     let mut battle = false;
+    let mut battle2 = false;
     // `--ev100` alone is a manual exposure; with `--auto-exposure` (either
     // order) it is the reference the scene is stored at.
     let (mut ev100_given, mut auto_given) = (false, false);
@@ -698,6 +705,7 @@ fn parse() -> Result<Options> {
             "--content" => o.content = Some(value("--content", &mut args)?),
             "--param" => o.param = Some(value("--param", &mut args)?.parse().context("--param")?),
             "--battle" => battle = true,
+            "--battle2" => battle2 = true,
             "--model" => o.models.push(models::parse_arg(&value("--model", &mut args)?)?),
             "--observer" => {
                 observer_given = true;
@@ -767,7 +775,8 @@ fn parse() -> Result<Options> {
             }
         );
     }
-    if battle && !observer_given {
+    anyhow::ensure!(!(battle && battle2), "--battle and --battle2 are two setups: pick one");
+    if (battle || battle2) && !observer_given {
         // Both armies in view, both bots playing.
         observer_given = true;
         o.observer = None;
@@ -802,6 +811,22 @@ fn parse() -> Result<Options> {
         o.param = Some(BATTLE_SIDE << 24 | (o.units as u64).min(0xFFFF) << 40);
         o.own_bot = true;
         o.camera.get_or_insert(BATTLE_CAMERA);
+    }
+    if battle2 {
+        anyhow::ensure!(
+            o.game == "skirmish" && o.param.is_none(),
+            "--battle2 sets the skirmish game's parameter"
+        );
+        anyhow::ensure!(
+            matches!(o.map, MapKind::Water) && o.map_cells == 2560,
+            "--battle2 is laid out on the water map at 2560 cells (the default --map and --map-cells)"
+        );
+        // The bases come from the start points; the parameter gives only
+        // the units a side.
+        o.param = Some((o.units as u64).min(0xFFFF) << 40);
+        o.starts = BRIDGE_BASES.to_vec();
+        o.own_bot = true;
+        o.camera.get_or_insert(BRIDGE_CAMERA);
     }
     if o.teams > 0 && !observer_given {
         o.observer = Some(0);
@@ -891,6 +916,23 @@ const BATTLE_SIDE: u64 = 3600;
 /// the square, both bases in view.
 const BATTLE_CAMERA: [f32; 5] = [1800.0, 1800.0, 3600.0, 3.54, 0.95];
 
+/// `--battle2`: the bases (world metres, allyteam 0's first) on the water
+/// map at 2560 cells (`ae_nav::scenario::water_crossing_terrain`), one on
+/// each side of the road's causeway over the river and the lake beside it.
+/// The causeway is 11 cells (88 m) wide and runs about 1.5 km between its
+/// banks, from cell (1251, 1693) to (1393, 1567); each base is on the road
+/// 195 cells (1.56 km) from the causeway's middle, with at least 100 cells
+/// (800 m) of dry, open ground around it, room for a disc of up to about
+/// 12,000 units (10,000 reach 708 m). The two discs start about 1.7 km
+/// apart, as `--battle`'s, and the land units' shortest way between them
+/// is the causeway (the river's nearest ford is about 3 km downriver of
+/// it, a detour of about 4 km); amphibious units (one in six, nav profile
+/// 4) may swim the lake instead.
+const BRIDGE_BASES: [[f32; 2]; 2] = [[9412.0, 14080.0], [11628.0, 11901.0]];
+/// `--battle2`'s camera: over the causeway's middle, looking across it, so
+/// allyteam 0 is on the left and allyteam 1 on the right.
+const BRIDGE_CAMERA: [f32; 5] = [10580.0, 13038.0, 3600.0, 0.78, 0.95];
+
 /// The skirmish unit looks' models: the `Look.class` and `Layers.model`
 /// of each def (`content/defs/units.json`). Enemies' looks are the own
 /// ones plus [`OWN_LOOKS`] (with an observer).
@@ -967,6 +1009,7 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         param: o.param,
         wasm: o.wasm.clone(),
         loaded_map: o.loaded_map.clone(),
+        starts: o.starts.clone(),
         models: o.models.clone(),
         channels: Default::default(),
     })
@@ -2232,6 +2275,41 @@ mod tests {
         }
     }
 
+    /// Start points given to the sim (`--battle2`'s) replace the map's
+    /// own: the skirmish game's bases are those points, allyteam 0's first.
+    #[test]
+    fn given_start_points_are_the_bases() {
+        let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let starts = vec![[520.0, 1480.0], [1530.0, 610.0]];
+        let o = sim::SimOptions {
+            map: Map::LandCrossing,
+            map_cells: 256,
+            units: 8,
+            workers: 1,
+            quake: 0,
+            teams: 2,
+            observer: None,
+            own_bot: true,
+            game: "skirmish".into(),
+            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
+            param: Some(8 << 40),
+            wasm: None,
+            loaded_map: None,
+            starts: starts.clone(),
+            models: Vec::new(),
+            channels: Default::default(),
+        };
+        let mut s = sim::Sim::new(&o, None).expect("the sim");
+        s.tick().expect("a tick");
+        let bases = s.bases().expect("the match's bases");
+        assert_eq!(bases.map(|(x, y)| [x, y]).to_vec(), starts);
+        assert_eq!(
+            (s.units_of(0).len(), s.units_of(1).len()),
+            (9, 9),
+            "a factory and 8 units a side"
+        );
+    }
+
     /// An order moves only the observer's own units in the current view,
     /// and one picked before an observer change moves none.
     #[test]
@@ -2251,6 +2329,7 @@ mod tests {
             param: None,
             wasm: None,
             loaded_map: None,
+            starts: Vec::new(),
             models: Vec::new(),
             channels: Default::default(),
         };
@@ -2338,6 +2417,7 @@ mod tests {
             param: None,
             wasm: None,
             loaded_map: None,
+            starts: Vec::new(),
             models: Vec::new(),
             channels: Default::default(),
         };
