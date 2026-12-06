@@ -8318,19 +8318,67 @@ could cross.
   `26906f477288cc39`, `dry` unchanged. Re-pinned on the merged tree (with the world-anchored
   shadow noise and the terrain's culling): `wet` `afc38ac545aea21b`, `observer`
   `39cde4b10e52c1f9`, `off` `55f7ed15960c2b76`; `dry` stays `2e4d9f59189e7ecf`.
-- **Bench baselines that move** (open, to re-record with the user's consent): `nav-sim`'s
-  `water` scenario (the water map at 2560 cells) and the `ae-client --bench` scenes on the
-  water map (all but `water-overview`, on the coast, and the `scar-*` scenes, on the land map).
+- **Bench baselines that move**: `nav-sim`'s `water` scenario (the water map at 2560 cells) and
+  the `ae-client --bench` scenes on the water map. Re-recorded with the rest ("The `--battle2`
+  fixes measured" below).
+
+## The `--battle2` fixes measured; baselines re-recorded (2026-12-06)
+
+Master before the fixes (`28a32ff`, with F8) against master with all of them (`a14e464`: the
+terrain's culling, the water volume's skip, the world-anchored shadow noise and eased zoom, the
+lake banks' ramp, the coloured smoke shadows, the shadow trims). This machine (RTX 3060 Ti,
+driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise idle (load under
+2, GPU under 10% before each set), before and after run back to back.
+
+- **`ae-client --bench all`**, `gpu_total`, two sets each (21 minutes apart):
+
+  | scene | before | after | change |
+  |---|---|---|---|
+  | cliffs | 1.131 / 1.140 ms | 0.994 / 0.998 ms | −12.1 / −12.5% (`pass/terrain` −18%) |
+  | water-overview | 1.592 / 1.595 ms | 1.497 / 1.503 ms | −6.0 / −5.8% (`water volume` 22.5 → 5.1 µs, `water underwater` 114 → 59 µs) |
+  | water-close | 1.462 / 1.467 ms | 1.402 / 1.412 ms | −4.1 / −3.7% |
+  | battle | 2.210 / 2.202 ms | 2.147 / 2.146 ms | −2.8 / −2.5% (`shadows` 38 → 5 µs; `particle shadows` 39 → 61 µs, fragments +8%) |
+  | live-fox | 2.659 / 2.699 ms | 2.862 / 2.876 ms | +7.6 / +6.5% |
+
+  The other scenes moved −0.2 to −3.7% (`shadows` 37–47 µs → 5 µs wherever the darts drew an
+  empty cascade), or stayed within ±2% (close, palette, scar-*, water-under). Two more
+  `live-fox` pairs, alternating, gave +5.6% and +3.4%: every pass but `shadows` (−17%) slowed by
+  4–12% with the same fragment counts, `terrain lod` (a compute pass no fix touched) included.
+  The scene is bound by the CPU (`cpu_frame` 2.7 ms ≈ `gpu_total`) and the GPU ran at 800–900
+  MHz during those runs, so the likeliest cause is the clocks falling further with less GPU work;
+  not proven (locking the clocks needs root).
+- **What F8 costs**: master before F8 (`8e659c1`) against `28a32ff`, `--bench all`: `gpu_total`
+  within −2.8% to +1.1% a scene, the build without F8 not the faster. The ~5 µs a pass that empty
+  passes show (`lights`, `hill shadows`) is there without F8 too: the timer's floor on this driver.
+- **`ae-tool bench nav-sim`**, the water scenario (2560 cells, 10,000 units, 600 ticks): fallback
+  slots 55 → 0, flow fields built 214 → 205, field expansions −4.6%, abstract expansions +3.5%
+  (the banks' new shape; the state hash changes with them). The land scenario is unchanged.
+- **The F8 table** (`--gpu-profile`, captures at the user's window sizes, 240 frames; times per
+  draw run higher than the bench's) at the user's two views, `gpu_total` (median of the frames'
+  sums):
+  - 683 m (`--camera 10507,12901,683,0.793,0.802`, 3809×1539, tick 16,945): 13.23 → 10.33 ms.
+    `terrain` 4.15 → 3.59 ms (fragments 6.11M → 5.95M, 0.659 → 0.586 ns each: the underwater
+    caustic's skipped lookups), `water underwater` 0.62 → 0.27, `water volume` 0.22 → 0,
+    `shadows` 0.79 → 0.40, `units` 2.30 → 1.18 and `units reflect` 0.83 → 0.43. The units'
+    share is mostly the battle's: the lake fix changes the sim, and at this tick the after run
+    draws 3.38M unit vertices against 9.26M (the groups that stood on the banks fight). After,
+    with one switch each: no shadows 7.85 ms, no water 7.86, `--sun-angle 0` 8.98,
+    `--unit-lod-pixels 8` 9.56.
+  - 28 m (`--camera 10537,13092,28,0.648,0.874`, 3089×1546, tick 1,541, 6 s streamed): 18.56 →
+    15.30 ms. `terrain` 7.60 → 4.97 ms (the culling), `units` 2.87 → 2.38, `particles packets`
+    1.18 → 0.72, `water volume` 0.12 → 0. After, with one switch each: no shadows 10.37 ms
+    (`terrain` 2.54, `units` 1.06: the shadow lookups are about 3.7 ms of the 15), no particles
+    9.96, half-resolution particles 14.21, the sorted blend 16.91, no water 14.03.
+- **Baselines re-recorded**: `bench/results/baseline/gpu-*.json` (all 23 scenes, `battle-mech`
+  new) from the second after set, `nav-sim.json` from the after run. Their `commit` reads
+  `a14e464-dirty`: the tree carried an uncommitted override of `--capture`'s size, which
+  `--bench` does not use. The GPU records' `pass/*` now run from after the barriers.
 
 ## TODO (open, not a priority now)
 
 - **What per-draw profiling costs.** With the user's consent for a bench: the same scene's
   `pass/*` at `ProfileLevel::Passes` against `Draws` (each pass's time and the sum of its
   shaders'), to know how far F8's numbers sit above the bench's.
-- **Re-record the GPU baseline** (`bench/results/baseline/gpu-*.json`): its `pass/*` times
-  began before the pass's barriers ("GPU profiling in the window"). Needs the machine to
-  itself: `AE_BENCH_MACHINE=<id> ./target/release/ae-client --bench all --label baseline`.
-
 - **Soft shadows** ("Soft shadows: a sun disc for the hills and the units"):
   - The disc still adds 16–38% to `gpu_total` in the unit scenes re-run with the smaller search
     (above; live-fox left out, its GPU clocks down). One screen-space
@@ -8492,8 +8540,6 @@ could cross.
       strand (the diagnosis's prototype to tick 17,100).
     - The jagged rim: bank cells beside water that the jitter pushed past the ramp's foot are
       too steep for amphibious units and hovercraft to step into the water from.
-    - Re-record, with the user's consent, the bench baselines the water map's new banks move:
-      `nav-sim` (its `water` scenario) and the `ae-client --bench` scenes on the water map.
   - **The particles' coloured shadows were blocky, already at a moderate zoom, and vanished when
     zoomed out.** Blocky at `--camera 10507,12901,683,0.793,0.802` (683 m; the HUD showed an
     error target of 2.00 px): a smoke column over the causeway cast a shadow of a few large,

@@ -174,8 +174,8 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 - `ae-tool bench` records benchmarks and `ae-tool bench-diff` compares two runs and exits 1 on a
   regression. `ae-client --bench` does the same for GPU scenes. Its `pass/<name>` times run from
   after the pass's barriers to its end since 2026-12-06 (before, they also took in the barriers
-  and the wait for the previous pass); `bench/results/baseline/`'s GPU records predate that and
-  have not been re-recorded.
+  and the wait for the previous pass); `bench/results/baseline/`'s GPU records were re-recorded
+  after it, at `a14e464`.
 - Tracy profiling is behind the `tracy` feature.
 - CI runs the formatter, clippy and the tests on four platforms (see [CI](#ci)).
 
