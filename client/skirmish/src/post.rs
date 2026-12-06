@@ -44,10 +44,33 @@ struct Meter {
 #[derive(Clone, Copy)]
 pub struct Inputs {
     pub scene: ImageId,
+    /// The water volume's image (`water.volume.out`), read in place of the
+    /// scene on the frames the volume is drawn.
+    pub volume: Option<ImageId>,
     pub depth: ImageId,
     pub glow: ImageId,
     /// The fog of war's planes: the meter undoes its dimming.
     pub vision: Option<BufferId>,
+}
+
+impl Inputs {
+    /// The image the meter and the tonemap read this frame.
+    fn shown(&self, volume_drawn: bool) -> ImageId {
+        match self.volume {
+            Some(v) if volume_drawn => v,
+            _ => self.scene,
+        }
+    }
+
+    /// Both images the scene can come from, as the meter and the tonemap
+    /// declare them: either may be read on a given frame.
+    fn sampled<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        let pass = pass.sampled(self.scene, stage);
+        match self.volume {
+            Some(v) => pass.sampled(v, stage),
+            None => pass,
+        }
+    }
 }
 
 pub struct Post {
@@ -67,6 +90,8 @@ pub struct Post {
     extent: (u32, u32),
     bloom_on: bool,
     vision_on: bool,
+    /// This frame's: the water volume is drawn (`Water::volume_shows`).
+    volume_drawn: bool,
 }
 
 impl Post {
@@ -134,8 +159,8 @@ impl Post {
                 .transfer_dst(histogram)
                 .executes(move |m: &mut M, r| r.fill(get(m).histogram, 0, WHOLE_SIZE, 0)),
         );
-        let mut meter_pass = Pass::compute("exposure meter")
-            .sampled(inputs.scene, cs)
+        let mut meter_pass = inputs
+            .sampled(Pass::compute("exposure meter"), cs)
             .sampled(inputs.depth, cs)
             .sampled(inputs.glow, cs)
             .read_write(histogram, cs)
@@ -192,9 +217,8 @@ impl Post {
                 }),
         );
         g.add_pass(
-            tonemap
-                .reads(Pass::raster("tonemap"))
-                .sampled(inputs.scene, fs)
+            inputs
+                .sampled(tonemap.reads(Pass::raster("tonemap")), fs)
                 .sampled(bloom[0], fs)
                 .sampled(exposure, fs)
                 .color(display, LoadOp::DontCare)
@@ -220,11 +244,21 @@ impl Post {
             extent: (c.width, c.height),
             bloom_on: true,
             vision_on: false,
+            volume_drawn: false,
         }
     }
 
-    pub fn update(&mut self, c: &Config, f: &FrameData, ix: &Indices<'_>, vision: Option<[f32; 4]>, up: &mut Uploads) {
+    pub fn update(
+        &mut self,
+        c: &Config,
+        f: &FrameData,
+        ix: &Indices<'_>,
+        vision: Option<[f32; 4]>,
+        volume_drawn: bool,
+        up: &mut Uploads,
+    ) {
         self.bloom_on = f.flags & debug::BLOOM != 0;
+        self.volume_drawn = volume_drawn;
         self.vision_on = vision.is_some() && self.inputs.vision.is_some();
         let bloom = if self.bloom_on { c.bloom } else { 0.0 };
         // The engine steps the clock: 1/60 s a frame in a readback, real
@@ -291,7 +325,7 @@ impl Post {
             up,
             slice_bytes(&tone),
             &[
-                ix.sampled(self.inputs.scene),
+                ix.sampled(self.inputs.shown(volume_drawn)),
                 ix.sampled(self.bloom[0]),
                 ix.sampled(self.exposure),
             ],
@@ -308,7 +342,7 @@ impl Post {
             (true, Some(v)) => r.storage_buffer(v),
             _ => 0,
         };
-        push.image(0, r.sampled(self.inputs.scene))
+        push.image(0, r.sampled(self.inputs.shown(self.volume_drawn)))
             .image(1, r.sampled(self.inputs.depth))
             .image(2, r.sampled(self.inputs.glow))
             .sampler(0, r.sampler(self.sampler));

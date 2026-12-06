@@ -368,12 +368,13 @@ impl SceneModule for Scene {
             }
             p.declare_draw(g, particles_of);
         }
-        let post_scene = match (water.as_mut(), c.tiers.volume) {
-            (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of).unwrap_or(scene),
-            _ => scene,
+        let volume = match (water.as_mut(), c.tiers.volume) {
+            (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of),
+            _ => None,
         };
         let post_inputs = post::Inputs {
-            scene: post_scene,
+            scene,
+            volume,
             depth,
             glow,
             vision: c.vision.map(|_| received.vision),
@@ -587,7 +588,14 @@ impl SceneModule for Scene {
         }
         self.lights.update(c, f, ix, up);
         let vision = c.vision.filter(|_| f.flags & debug::VISION != 0);
-        self.post.update(c, f, ix, vision, up);
+        let volume_drawn = match (self.water.as_mut(), c.ground.water_level) {
+            (Some(wt), Some(level)) => {
+                wt.volume_drawn = wt.volume_shows(water_drawn, level, frame::mat(&f.view_proj));
+                wt.volume_drawn
+            }
+            _ => false,
+        };
+        self.post.update(c, f, ix, vision, volume_drawn, up);
     }
 }
 

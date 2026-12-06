@@ -922,6 +922,80 @@ fn terrain_renders_offscreen() {
     assert_clean(&gpu);
 }
 
+/// The terrain culls the faces turned away from the eye: over hills seen
+/// from low down, where rays leave the ground through far slopes before
+/// they meet it again, and from afar, where the leaves span several LOD
+/// depths (each bisection reverses the LEB's winding, which
+/// `terrain.vert` undoes), the image is the one both sides draw
+/// (`terrain.cull=0`) and the terrain pass shades fewer fragments. The
+/// cameras are inside the map: from outside it, a hill the map's edge
+/// cuts shows the ground behind it through the cut, not its inside faces.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn terrain_culls_its_hidden_side() {
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let source = source(generate(513, 513, 7), 8.0, 400.0, None);
+    let (w, h) = (320, 200);
+    let render = |cull: bool,
+                  at: glam::Vec2,
+                  yaw: f32,
+                  pitch: f32,
+                  distance: f32|
+     -> (Vec<u8>, ae_render::executor::PassStatistics) {
+        let mut app = App::new(source.clone());
+        app.settings = format!("terrain.cull={}\n", u8::from(cull));
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = at;
+            view.camera.yaw = yaw;
+            view.camera.pitch = pitch;
+            view.camera.distance = distance;
+        }
+        let config = ExecutorConfig {
+            profile: true,
+            ..config()
+        };
+        let mut run = Headless::new(&gpu, &mut app, target(w, h), config).unwrap();
+        run.frames(&mut app, 24).unwrap();
+        run.wait().unwrap();
+        let names = run.stats().pass_names;
+        let statistics = run.pass_statistics();
+        assert!(!statistics.is_empty(), "the device has pipelineStatisticsQuery");
+        let terrain = names.iter().position(|n| n == "terrain").expect("a terrain pass");
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        (pixels, statistics[terrain])
+    };
+    // Low over the hills (rays cross ridges and come down behind them)
+    // and over the whole map from inside it, its LOD from the deepest
+    // leaves at the camera to shallow ones at the rim.
+    let views = [
+        ("hills west", glam::Vec2::new(600.0, 2052.0), 1.57, 0.12, 500.0),
+        ("hills south-west", glam::Vec2::new(800.0, 800.0), 0.8, 0.1, 400.0),
+        ("the map", glam::Vec2::new(2052.0, 2052.0), 0.0, 0.5, 1800.0),
+    ];
+    for (view, at, yaw, pitch, distance) in views {
+        let (both, both_stats) = render(false, at, yaw, pitch, distance);
+        let (culled, culled_stats) = render(true, at, yaw, pitch, distance);
+        let name = view.replace(' ', "_");
+        capture(&format!("terrain_culls_{name}_both"), &both, w, h);
+        capture(&format!("terrain_culls_{name}_culled"), &culled, w, h);
+        let differ = both.chunks(4).zip(culled.chunks(4)).filter(|(a, b)| a != b).count();
+        let worst = both.iter().zip(&culled).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        let (f0, f1) = (both_stats.fragment_invocations, culled_stats.fragment_invocations);
+        eprintln!("{view}: fragments {f0} both sides, {f1} culled; {differ} pixels differ, by {worst} at most");
+        assert!(f1 < f0, "{view}: culling shades fewer fragments ({f1} against {f0})");
+        assert!(
+            worst <= 1,
+            "{view}: the culled image is the both-sides one ({differ} pixels, by {worst})"
+        );
+    }
+    assert_clean(&gpu);
+}
+
 /// The render world's components the module reads, as Skirmish's sim
 /// declares them (`Position`, `Orientation` and their previous ticks'.
 /// `Body`, `Team`, `Look`, `Ghost`, `Dive`).
@@ -10250,6 +10324,73 @@ fn water_volume_shows_snells_window_and_crosses_the_near_plane_smoothly() {
         "largest 25 cm step changed {} channels by more than 48 (step, rows): {max_step:?}",
         max_step.0
     );
+}
+
+/// The water volume's pass shades nothing while the near plane is above
+/// the highest the waves reach (the post chain reads the scene, and the
+/// frame is the one without the volume tier), and every pixel below.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn water_volume_skips_its_pass_above_the_water() {
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let source = volume_test_source();
+    let (w, h) = (161, 161);
+    let full = WaterTiers {
+        reflect: true,
+        refract: true,
+        waves: true,
+        volume: true,
+    };
+    // The eye's height above the water, the pitch: the frame and the
+    // volume pass's fragment invocations (none when it is skipped).
+    let render = |tiers: WaterTiers, eye_height: f32, pitch: f32| -> (Vec<u8>, Option<u64>) {
+        let mut app = App::new(source.clone()).with_water().with_water_tiers(tiers);
+        {
+            let view = app.view();
+            let mut v = view.lock().unwrap();
+            v.time = Some(0.0);
+            v.fog = false;
+            v.camera.target = glam::Vec2::splat(256.0);
+            v.camera.yaw = 0.0;
+            v.camera.distance = 28.0;
+            v.camera.pitch = pitch;
+            v.camera_focus = Some(eye_height - v.camera.offset_dir().y * v.camera.distance);
+        }
+        let config = ExecutorConfig {
+            profile: true,
+            ..config()
+        };
+        let mut run = Headless::new(&gpu, &mut app, target(w, h), config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        let names = run.stats().pass_names;
+        let statistics = run.pass_statistics();
+        assert!(!statistics.is_empty(), "the device has pipelineStatisticsQuery");
+        let volume = names
+            .iter()
+            .position(|n| n == "water volume")
+            .map(|p| statistics[p].fragment_invocations);
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        (pixels, volume)
+    };
+    // 10 m up: above the waves' bound (4 m) and the margin.
+    let (above, fragments) = render(full, 10.0, 0.6);
+    let (reference, none) = render(WaterTiers { volume: false, ..full }, 10.0, 0.6);
+    assert_eq!(none, None, "no volume pass without the tier");
+    assert_eq!(fragments, Some(0), "the volume pass is skipped above the water");
+    assert!(
+        above == reference,
+        "above the water the frame is the one without the volume"
+    );
+    let (_, fragments) = render(full, -3.0, -0.3);
+    assert_eq!(
+        fragments,
+        Some(u64::from(w * h)),
+        "under the water the volume shades every pixel"
+    );
+    assert_clean(&gpu);
 }
 
 #[test]

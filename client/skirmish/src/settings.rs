@@ -37,6 +37,10 @@ pub struct Config {
     pub working: WorkingSpace,
     pub hdr: bool,
     pub ground: Ground,
+    /// The main view's terrain culls the faces turned away from the eye
+    /// (`terrain.cull`, default 1; 0 draws both sides, the reference the
+    /// tests compare against).
+    pub terrain_cull: bool,
     pub units: bool,
     pub water: bool,
     pub shadows: bool,
@@ -95,6 +99,7 @@ impl Config {
             },
             hdr: env.encoding.uses_display(),
             ground,
+            terrain_cull: env.setting_or("terrain.cull", 1u8) != 0,
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
             shadows: env.has(m::DECLARE_SHADOWS) && env.has(m::DECLARE_UNITS),

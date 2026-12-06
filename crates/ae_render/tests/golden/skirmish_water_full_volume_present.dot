@@ -164,8 +164,10 @@ digraph frame_graph {
   p29 -> p30 [label="particles.packets.color"];
   p29 -> p30 [label="particles.packets.glow"];
   p30 -> p31 [label="scene"];
+  p30 -> p33 [label="scene"];
   p30 -> p33 [label="glow"];
   p30 -> p35 [label="glow"];
+  p30 -> p38 [label="scene"];
   p31 -> p33 [label="water.volume.out"];
   p31 -> p38 [label="water.volume.out"];
   p32 -> p33 [label="exposure.histogram"];
@@ -222,9 +224,8 @@ digraph frame_graph {
   // resource water.reflection.depth: sampled -, storage image -, storage buffer -
   // physical 20 Transient: depth
   // resource depth: sampled 3, storage image -, storage buffer -
-  // physical 21 Transient: scene -> display
+  // physical 21 Transient: scene
   // resource scene: sampled 4, storage image -, storage buffer -
-  // resource display: sampled 6, storage image -, storage buffer -
   // physical 22 Transient: glow
   // resource glow: sampled 5, storage image -, storage buffer -
   // physical 23 Transient: water.refraction
@@ -243,7 +244,8 @@ digraph frame_graph {
   // resource bloom.0: sampled 16, storage image -, storage buffer -
   // physical 30 Transient: bloom.1
   // resource bloom.1: sampled 17, storage image -, storage buffer -
-  // physical 31 Transient: ui.mask
+  // physical 31 Transient: display
+  // resource display: sampled 6, storage image -, storage buffer -
+  // physical 32 Transient: ui.mask
   // resource ui.mask: sampled -, storage image -, storage buffer -
-  // handoff physical 21: scene -> display at pass 38
 }

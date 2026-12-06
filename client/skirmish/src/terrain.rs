@@ -349,7 +349,20 @@ impl Terrain {
                     fragment,
                     topology: tvk::TOPOLOGY_TRIANGLE_LIST,
                     polygon: if wire { tvk::POLYGON_LINE } else { tvk::POLYGON_FILL },
-                    cull: tvk::CULL_NONE,
+                    // Cull the hidden side: faces turned away from the eye,
+                    // where rays leave the ground through far slopes before
+                    // they meet it again. `terrain.vert` winds every leaf as
+                    // the LEB's roots wind, and with the engine's view and
+                    // projection the ground facing the eye then winds
+                    // clockwise in framebuffer space. The front face is
+                    // counter-clockwise (`ae_render::scene::pipelines`), so
+                    // the visible ground is the back face: the pipelines
+                    // cull FRONT (`terrain_culls_its_hidden_side` checks it).
+                    cull: if c.terrain_cull {
+                        tvk::CULL_FRONT
+                    } else {
+                        tvk::CULL_NONE
+                    },
                     depth: Some(DepthTarget {
                         format: DEPTH_FORMAT,
                         test: true,

@@ -10,11 +10,13 @@
 //!   reflection).
 //! * Volume (with refraction): `water volume` shades the underwater volume
 //!   over the scene into its own image, which the post chain reads, and the
-//!   surface becomes its rich variant.
+//!   surface becomes its rich variant. On frames where the near plane is
+//!   above the highest the surface gets (or the water is off), the pass
+//!   records nothing and the post chain reads the scene itself.
 
 use crate::lights::LightBuffers;
 use crate::terrain::{DEPTH_FORMAT, GLOW_FORMAT, Received, SCENE_FORMAT, Targets, Terrain};
-use crate::waves::{Patch, WaveImages};
+use crate::waves::{Patch, WAVE_BOUND, WaveImages};
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
@@ -108,6 +110,8 @@ pub struct Water {
     /// surface's push block (`Waves::surface_push`).
     pub ride: Option<(Patch, u32)>,
     pub surface_push: Option<Push>,
+    /// This frame's: the volume is drawn ([`Water::volume_shows`]).
+    pub volume_drawn: bool,
 }
 
 impl Water {
@@ -249,6 +253,7 @@ impl Water {
             waves,
             ride: None,
             surface_push: None,
+            volume_drawn: false,
         }
     }
 
@@ -309,6 +314,11 @@ impl Water {
         let pass = terrain.ground_reads(pass, gs);
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let (w, t) = get(m);
+            // Nothing recorded: the pass is skipped and the post chain
+            // reads the scene (`Post::update`).
+            if !w.volume_drawn {
+                return;
+            }
             let mut push = t.push_block();
             push.words[0] = u32::from(t.water_drawn());
             push.image(12, r.sampled(w.targets.scene))
@@ -324,5 +334,25 @@ impl Water {
         }));
         self.volume = Some((output, pipeline));
         Some(output)
+    }
+
+    /// Whether the volume can shade a pixel this frame. `waterEntry`
+    /// (`water_volume.glsl`) is 0 where the near plane's point is above the
+    /// surface, so with the water drawn the volume shows only when the near
+    /// plane's lowest corner is below the highest the surface gets: the
+    /// level, plus the waves' bound when they displace it, plus a margin for
+    /// the GPU's unprojection.
+    pub fn volume_shows(&self, water_drawn: bool, level: f32, view_proj: glam::Mat4) -> bool {
+        if self.volume.is_none() || !water_drawn {
+            return false;
+        }
+        let inverse = view_proj.inverse();
+        // Reverse-Z: the near plane is at depth 1.
+        let lowest = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+            .map(|(x, y)| inverse.project_point3(glam::Vec3::new(x, y, 1.0)).y)
+            .into_iter()
+            .fold(f32::INFINITY, f32::min);
+        let crest = level + if self.waves.is_some() { WAVE_BOUND } else { 0.0 };
+        lowest < crest + 0.25
     }
 }

@@ -30,6 +30,9 @@ use ae_render_sdk::{spirv, vk};
 use glam::{Vec2, Vec3};
 
 pub const SIZE: u32 = 1024;
+/// The patch's heights stay within this many metres of the water level
+/// (`water_patch.glsl`'s `WAVE_BOUND`: the blur clamps there).
+pub const WAVE_BOUND: f32 = 4.0;
 pub const FORMAT: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
 const MAX_SOURCES: u64 = wave_sources::MAX_SOURCES as u64;
 const SOURCE_WORDS: u64 = wave_sources::SOURCE_WORDS as u64;

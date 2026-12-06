@@ -21,7 +21,20 @@ out gl_PerVertex {
 
 void main() {
     Leaf leaf = leaves[gl_InstanceIndex];
+    uint depth = depthOf(uint(leaf.b.z));
     ivec2 v0 = leaf.a.xy, v1 = leaf.a.zw, v2 = leaf.b.xy;
+    // Each bisection reverses the winding (both children of (v0, v1, v2),
+    // (v0, m, v1) and (v1, m, v2), turn the other way), so the leaves'
+    // winding alternates with their depth. Swapping v0 and v2 at even
+    // depths winds every leaf as the roots (depth 1) wind, which the main
+    // view's pipelines rely on to cull the hidden side (`terrain.rs`). The
+    // sub-mesh is symmetric under the swap, so the triangles and their
+    // lattice points are the same, only their order flips.
+    if ((depth & 1u) == 0u) {
+        ivec2 t = v0;
+        v0 = v2;
+        v2 = t;
+    }
     ivec2 p = (inWeights.x * v0 + inWeights.y * v1 + inWeights.z * v2) / SUBMESH_DENOM;
 
     vec2 cell = latticeToCell(p);
@@ -40,5 +53,5 @@ void main() {
     gl_ClipDistance[2] = cell.y;
     gl_ClipDistance[3] = u.map.y - cell.y;
     outWorld = world;
-    outDepth = depthOf(uint(leaf.b.z));
+    outDepth = depth;
 }
