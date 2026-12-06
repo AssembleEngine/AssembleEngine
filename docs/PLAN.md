@@ -3161,6 +3161,12 @@ above was its Nov 19 bitset walk).
   walk stops after it), within mean 0.001 (max 11).
 - Not yet measured in the engine (TODO).
 
+The comparison blends removed (2026-12-06, `3e9d510`): the moments, slices, froxels, reference
+and volume blends, with their 16 shaders, the sim's visible depth range they read, the half
+targets' extra images and buffers, and the GPU test `particles_order_independence`, whose ground
+truths were the reference and the volume. The particles blend sorted (the default) or as
+packets. The M7 notes above keep their measurements; the code is in `3e9d510`'s parent.
+
 ### M0 risk spikes
 
 | Risk | Experiment | Fallback |
@@ -8427,12 +8433,9 @@ From M12 (2026-11-19):
   vote, the adaptive checkerboard; "Packets, second step") is not measured in the engine. Bench
   `battle`, `scorched` and `live-fox` with sorted half and full, packets half, and packets full
   with and without the checkerboard. If the packets win the dense case and roughly tie the
-  scattered one, make them the default at full resolution. Then:
-  - sparks smaller than a pixel still hit or miss pixel centres in every blend (they flicker as
-    the camera moves); draw them no smaller than a pixel, as antialiased points;
-  - the moments, slices and froxels are comparison blends nobody draws with (about 700 shader
-    and 200 Rust lines, and the sim's visible depth range for two of them): remove them, keep
-    the reference and the volume as the order test's ground truths.
+  scattered one, make them the default at full resolution. Then sparks smaller than a pixel:
+  they still hit or miss pixel centres in both blends (they flicker as the camera moves); draw
+  them no smaller than a pixel, as antialiased points.
 - **Automatic exposure (eye adaptation), as AAA games do — done (2026-11-21).** A compute pass
   meters the HDR scene's log luminance into a 128-bin histogram (four taps per 4×4 block);
   `exposure.adapt` trims the darkest and brightest 2%, targets the key, eases exponentially in EV
@@ -8603,8 +8606,8 @@ From M12 (2026-11-19):
     ray; steps against error; Hi-Z off/on step counts and time; one scene with a mesa and units
     where a beam is visible only toward the sun and a shadowed one is ambient; the volume switched
     off byte-identical to no pass; zero validation messages; `bench-diff` on new fog scenes.
-    The M7 order test's volume reference (`ParticleBlend::Volume`) is a separate, per-pixel
-    exact integrator and a good correctness oracle for local media.
+    The M7 order test's volume reference (removed in `3e9d510`; its parent has it) was a
+    per-pixel exact integrator, a correctness oracle for local media worth bringing back here.
 - **Glow for lights with a visible representation (volumetric or textured).** The glow is
   emitter-only, so a clustered light with no geometry (the `--lights` scenes, a glTF
   `KHR_lights_punctual` on a bone) writes nothing, and its ground pool — a lit surface — is
@@ -9583,22 +9586,6 @@ consent.
     holds their clocks too (and skips the paused interval on resume).
 - **Pie in the sky, some time: look-at / IK for unit scripts** (TODO, not planned in detail;
   after M14). Aiming a joint chain at a point, feet on uneven ground.
-- **Pie in the sky, some time: revisit the froxels** (`ParticleBlend::Froxels`, M7 stretch goal).
-  - Seen in play, they look poor: too coarse and too discrete, as if the smoke updated at a lower
-    frame rate than the rest of the scene.
-  - Likely causes to look at:
-    - one centre ray per 4x4 column, so small puffs pop in and out between columns;
-    - the bilinear resolve over coarse columns;
-    - the exponential slices following the frame's particle depth range, which moves every frame.
-  - Directions:
-    - several jittered rays per column, with temporal reprojection and accumulation (as Hillaire
-      does);
-    - a fixed depth distribution instead of one fitted to each frame;
-    - a filter better than bilinear between columns (tricubic, or guided by depth).
-  - The other direction is to stop building a froxel grid for smoke and give smoke a camera-space
-    march like the global fog's (TODO, "Participating media and volumetric fog"): the same
-    per-sample integration, transmittance and Hi-Z skip, with the puffs as local density.
-  - The bar stays the same: no popping, close to the volume reference, and a cost near the sort's.
 - **Pie in the sky, some time: zstd-backed archives instead of zip** (`ae_vfs`; the mount/read
   abstraction stays, the container changes).
   - Why: archives are now how a whole game ships, and deflate is the weak link: modest ratios, a

@@ -362,12 +362,13 @@ matches master outside the HUD. The wave sources (wakes, impacts) are the module
 § Effects.
 
 Particles (done, `ad0b847`): `particles.rs` (pool, spawn, sim, radix sort, the water split's
-partition and underwater draw, every blend: sorted, moments, reference, volume, slices, froxels,
-packets, at half or full resolution; the coloured shadows; the bursts' lights) and `effects.rs`
+partition and underwater draw, the sorted and packets blends at half or full resolution; the
+coloured shadows; the bursts' lights) and `effects.rs`
 (master's `assets/effects.json` as Rust data). The bursts are the module's: `particles.explode=N`
 sets off N explosions around the first frame's focus, seeded as master's `--explode` (the client
 passes `--explode`, `--particle-blend`, `--particles-full`, `--no-particle-checkerboard` as
-settings; `--particle-blend` now also takes `reference` and `volume`). The packets at full
+settings; `--particle-blend` takes `sorted` or `packets`: the moments, slices, froxels, reference
+and volume blends were removed in `3e9d510`). The packets at full
 resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
 PLAN.md "Packets, second step").
 

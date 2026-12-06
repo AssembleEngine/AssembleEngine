@@ -356,10 +356,7 @@ does not. Every particle is either emissive or a medium
 (`EffectDef::emissive`). The flag travels to the fragment with the
 particle (the third component of its depth varying; `PackedPuff.ext.w`
 for the packets), not as alpha 0: since 2026-11-22 fire and flash cover
-what is behind them (alpha > 0) and still bloom. The test-only OIT blends (`Moments`, `Slices`,
-`Reference`, `Volume`, `Froxels`) do not write the per-particle glow; the
-composite clears it and adds no emission (their tests run with the bloom
-off).
+what is behind them (alpha > 0) and still bloom.
 
 The bloom is three quarter-size passes (`bloom.downsample`,
 `bloom.blur_x`, `bloom.blur_y`, RA3-graphics' `bloom.comp`): the brightest

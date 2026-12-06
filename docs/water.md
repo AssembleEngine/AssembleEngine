@@ -322,8 +322,6 @@ flashes fade out toward the waterline. Other particles that intersect the
 surface go into the submerged layer. The underwater draw writes exposed
 refraction colour with the wet mask intact at either particle resolution.
 Above-water particles draw over the surface.
-The moments, slices, froxels, reference and volume modes each use a single
-above-water layer.
 
 Loss of sight stops new wakes and bubbles from the contact. Effects
 already emitted decay over their own lifetimes. Switching observers clears
