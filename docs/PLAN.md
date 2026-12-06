@@ -8468,6 +8468,17 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
     vertex shader runs per corner, 10.66M invocations against the indexed draw's 5.88M.
     That leaves the visibility mode 0.07 ms above `off` far, and 0.64–0.66 ms below it near and
     mid.
+  - Against master (`7f37449`), each view's two runs back to back, the passes the branch does not
+  touch (shadows, particles, lights, water blur, terrain and water lod, units pose) within 4% of
+  each other between the two runs; the table's runs were not paired and drifted: master's near
+  frame ran 11% faster than the branch's `off` in every pass alike, so the GPU's clock moved, not
+  the work.
+
+    | View | master | branch (visibility) | gpu_total master → branch |
+    |---|---|---|---|
+    | near (28 m) | 1.554 | 1.059 (−32%) | 4.66 → 4.25 (−9%) |
+    | mid (400 m) | 1.510 | 1.022 (−32%) | 5.01 → 4.60 (−8%) |
+    | far (2,000 m) | 1.699 | 1.708 (+0.5%) | 6.98 → 6.85 (−2%, within the drift) |
 - **Measured before the visibility mode shaded from the buffer** (at `cd6109d`, when
   `visibility` was the depth mode plus the buffer's writes; 2026-12-06, one capture per cell: `ae-client --battle2 --ticks 1541 --capture F
   --gpu-profile --prepass M`, release, 1280x720, 20,441 rows, the camera at
@@ -8782,8 +8793,8 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
     - A depth prepass is built on its branch ("Depth prepass and visibility buffer"; the terrain
       shaded 1.48 fragments a pixel, and what later geometry covers was shaded too). Its depth
       mode was measured at 1280x720 (0.4 ms saved near, 0.5 ms lost far); the default mode,
-      which shades from the visibility buffer in compute, saves 0.64–0.66 ms of the 1.6 ms near
-      and mid and costs 0.07 ms more far.
+      which shades from the visibility buffer in compute, saves 32% of the terrain's and the units'
+      time near and mid against master (about 0.5 ms) and is even far.
     - Still open: the smoke's layers, and the water's passes that
       shade pixels nothing shows.
     Candidates from the code, not measured:
@@ -9926,8 +9937,8 @@ overdraw-bound and the simpler path is exhausted. Keep the item here so the deci
 forgotten. The branch `feat/depth-prepass` now builds one ("Depth prepass and visibility
 buffer"): the depth prepass writes an `R32G32_UINT` buffer naming each pixel's surface, and in
 its default mode the terrain and the units are shaded from it in compute, the pixels grouped by
-kind. At 1280x720 in `--battle2` it takes 0.93–0.96 ms where the forward path takes 1.6 ms near
-and mid, and 1.74 ms against 1.67 ms far.
+kind. At 1280x720 in `--battle2`, run back to back with master, it takes 32% less time than
+master's terrain and units near and mid (about 0.5 ms; 8–9% of the frame) and the same far.
 
 **Gate to reopen.** A measured scene where meshlet/LOD/HiZ culling is already on and the remaining
 cost is dominated by shading the same triangle multiple times or by vertex work that clustering
