@@ -24,6 +24,11 @@ fn main() {
     s = s.variant("particles_sim.comp", "particles_sim_water.comp", "WATER_SPLIT");
     s = s.variant("particles_spawn.comp", "particles_spawn_water.comp", "WATER_SPLIT");
     s = s.variant("particles.vert", "particles_underwater.vert", "WATER_SPLIT");
+    s = s.variant(
+        "particles_packets.comp",
+        "particles_packets_checker.comp",
+        "CHECKERBOARD",
+    );
     s = s.variant("water.frag", "water_mesh.frag", "WATER_MESH");
     s = s.variant("water.frag", "water_mesh_reflect.frag", "WATER_MESH,REFLECT");
     s = s.variant("water.frag", "water_mesh_refract.frag", "WATER_MESH,REFRACT");

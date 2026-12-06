@@ -35,7 +35,8 @@
 //! the camera target before a capture, wherever the observer looks; over
 //! water a shell throws up a column of spray instead; `--no-particles`
 //! turns them off; they draw at half resolution, `--particles-full` at
-//! full) and leave a scar on the ground (a decal,
+//! full, where `--particle-blend packets` shades a checkerboard and rebuilds
+//! the rest, `--no-particle-checkerboard` every pixel) and leave a scar on the ground (a decal,
 //! relit by its micro-height, its centre glowing like hot metal for up to
 //! two seconds; `--no-decals`). The scars are Recoil's
 //! (`assets/decals/scars`; `--scars DIR` for another set, `--scars
@@ -258,6 +259,9 @@ struct Options {
     scars: Option<String>,
     /// Particles at full resolution (`--particles-full`), not half.
     particles_full: bool,
+    /// The packets at full resolution shade a checkerboard and rebuild the
+    /// rest (`--no-particle-checkerboard`: every pixel).
+    particle_checkerboard: bool,
     /// `--particle-blend sorted|moments|slices|froxels|packets|reference|volume` (comparison; sorted
     /// by default).
     particle_blend: &'static str,
@@ -364,6 +368,7 @@ impl Default for Options {
             decal_relief: DecalReliefSettings::default(),
             scars: None,
             particles_full: false,
+            particle_checkerboard: true,
             particle_blend: "sorted",
             unit_lod_pixels: 2.0,
             unit_lod_budget: 0.0,
@@ -399,7 +404,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 7.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -602,6 +607,7 @@ fn parse() -> Result<Options> {
             "--rcsm-force" => o.decal_relief.adaptive_quality = false,
             "--scars" => o.scars = Some(value("--scars", &mut args)?),
             "--particles-full" => o.particles_full = true,
+            "--no-particle-checkerboard" => o.particle_checkerboard = false,
             "--particle-blend" => {
                 let v = value("--particle-blend", &mut args)?;
                 o.particle_blend = PARTICLE_BLENDS.iter().copied().find(|b| *b == v).with_context(|| {
@@ -1441,8 +1447,9 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     // The module's own bursts and test lights (the engine gathers none).
     let blend = o.particle_blend;
     inputs.options += &format!(
-        "particles.blend={blend}\nparticles.full={}\nparticles.explode={}\nlights.scatter={}\nunits.lod_pixels={}\nunits.lod_budget={}\n",
+        "particles.blend={blend}\nparticles.full={}\nparticles.checkerboard={}\nparticles.explode={}\nlights.scatter={}\nunits.lod_pixels={}\nunits.lod_budget={}\n",
         u8::from(o.particles_full),
+        u8::from(o.particle_checkerboard),
         o.explode,
         o.lights,
         o.unit_lod_pixels,
@@ -1631,6 +1638,7 @@ fn run(o: Options) -> Result<ExitCode> {
         return bench::run(&bench::BenchOptions {
             record_threads: o.record_threads,
             particles_full: o.particles_full,
+            particle_checkerboard: o.particle_checkerboard,
             particle_blend: o.particle_blend,
             unit_lod_pixels: o.unit_lod_pixels,
             unit_lod_budget: o.unit_lod_budget,

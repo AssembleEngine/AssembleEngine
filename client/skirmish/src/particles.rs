@@ -18,7 +18,9 @@
 //! * `particles underwater`: the split's particles below the surface, into
 //!   the refraction.
 //! * `particles ...`: the draw at half resolution (`particles.full=1`: at
-//!   full) by `particles.blend`, then the composite over the scene.
+//!   full) by `particles.blend`, then the composite over the scene. The
+//!   packets at full resolution shade a checkerboard and rebuild or trace
+//!   the other half (`particles.checkerboard=0`: every pixel).
 //!
 //! A burst's light (its effect's `light`) is a point light in the frame's
 //! list while it lasts; on the ground it is lifted on the GPU.
@@ -380,6 +382,9 @@ struct PacketTargets {
     masks: BufferId,
     puffs: BufferId,
     words: [u32; 6],
+    /// Shades half the pixels and rebuilds or traces the rest
+    /// (`particles_packets.comp` CHECKERBOARD; full resolution only).
+    checkerboard: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -709,6 +714,7 @@ impl Particles {
                     Class::Transient,
                 ),
                 words: [extent.0, extent.1, bin_size, bins_x, summary_words, mask_words],
+                checkerboard: downscale == 1 && env.setting_or("particles.checkerboard", 1u8) != 0,
             }
         });
         Self {
@@ -1193,7 +1199,11 @@ impl Particles {
         });
         let blend = g.pipeline(&Pipeline::Compute {
             name: "particles packets",
-            code: code(spirv!("particles_packets.comp")),
+            code: if pk.checkerboard {
+                code(spirv!("particles_packets_checker.comp"))
+            } else {
+                code(spirv!("particles_packets.comp"))
+            },
             flags: PIPELINE_SUBGROUP_32,
             spec: Vec::new(),
         });

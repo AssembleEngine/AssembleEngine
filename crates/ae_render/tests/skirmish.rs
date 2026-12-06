@@ -6899,6 +6899,247 @@ fn particles_packets_both_resolutions() {
     assert_clean(&gpu);
 }
 
+/// The packets' checkerboard at full resolution (`particles.checkerboard`,
+/// on by default) against every pixel shaded:
+/// * an explosion: the rebuilt pixels stay close to the traced ones (the
+///   neighbours that differ sharply have the pixel between them traced);
+/// * a spark about 1.5 pixels across, centred on a shaded pixel and on a
+///   skipped one (whose shaded neighbours it does not reach: a small puff
+///   forces the trace), draws as with every pixel shaded.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particles_packets_checkerboard() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::Headless;
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        ..camera
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let eye = camera.eye(|_| ground);
+    let render = |bursts: &[Burst], effects: &[EffectDef], checkerboard: bool| -> Vec<u8> {
+        let mut app = App::new(source.clone()).with_tone(ae_render::scene::game::ToneParams {
+            bloom: 0.0,
+            ..Default::default()
+        });
+        app.settings += &format!("particles.checkerboard={}\n", u8::from(checkerboard));
+        app = app.with_particle_setup(bursts, effects, 1, ParticleBlend::Packets);
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let mut run = Headless::new(&gpu, &mut app, target(extent.width, extent.height), config()).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let save = |name: &str, pixels: &[u8]| {
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(std::path::Path::new(&dir).join(name), ppm).unwrap();
+        }
+    };
+
+    // An explosion: the catalogue's effects.
+    let boom = explosion([128.0, 2.0, 128.0], true, 1.0, 7);
+    let effects = default_effects();
+    let checker = render(&boom, &effects, true);
+    let exact = render(&boom, &effects, false);
+    save("particles-checker-boom.ppm", &checker);
+    save("particles-checker-boom-exact.ppm", &exact);
+    let diffs: Vec<u8> = checker.iter().zip(&exact).map(|(a, b)| a.abs_diff(*b)).collect();
+    let mean = diffs.iter().map(|&d| d as f64).sum::<f64>() / diffs.len() as f64;
+    let max = diffs.iter().copied().max().unwrap_or(0);
+    let over = diffs.chunks(4).filter(|p| p[..3].iter().any(|&d| d > 16)).count();
+    println!("explosion, checkerboard against every pixel: mean {mean:.3} max {max}, {over} pixels over 16");
+    assert!(
+        mean < 0.5,
+        "the checkerboard strays from the traced explosion: mean {mean:.3}"
+    );
+
+    // A spark about 1.5 pixels across, centred on a pixel's centre.
+    let centre = Vec3::new(128.0, 40.0, 128.0);
+    let clip = view_proj * centre.extend(1.0);
+    let at_pixel = |x: u32, y: u32| -> Vec3 {
+        let ndc = Vec2::new(
+            (x as f32 + 0.5) / extent.width as f32 * 2.0 - 1.0,
+            (y as f32 + 0.5) / extent.height as f32 * 2.0 - 1.0,
+        );
+        let p = view_proj.inverse() * Vec4::new(ndc.x * clip.w, ndc.y * clip.w, clip.z, clip.w);
+        p.truncate() / p.w
+    };
+    let right = (centre - eye).cross(Vec3::Y).normalize();
+    let screen = |p: Vec3| {
+        let c = view_proj * p.extend(1.0);
+        Vec2::new(c.x / c.w * extent.width as f32, c.y / c.w * extent.height as f32) * 0.5
+    };
+    let per_metre = (screen(centre + right) - screen(centre)).length();
+    let spark = EffectDef {
+        gamut: ae_render::colorspace::Gamut::Bt709,
+        color_start: [1.0, 0.7, 0.3, 1.0],
+        color_end: [1.0, 0.7, 0.3, 1.0],
+        size: [1.5 / per_metre; 2],
+        life: [100.0, 100.0],
+        speed: [0.0, 0.0],
+        up: 0.0,
+        spread: 0.0,
+        gravity: 0.0,
+        drag: 0.0,
+        emissive: true,
+        emission: [40_000.0; 2],
+        cover: 0.0,
+        fade_in: 0.0,
+        light: None,
+    };
+    let none = render(&[], &[spark], true);
+    // Shaded where x + y is even (tiles start at multiples of 16).
+    for (x, y, what) in [(160u32, 120u32, "shaded"), (161, 120, "skipped")] {
+        let burst = Burst {
+            pos: at_pixel(x, y).to_array(),
+            ground: false,
+            effect: 0,
+            count: 1,
+            scale: 1.0,
+            seed: 1,
+        };
+        let checker = render(&[burst], &[spark], true);
+        let exact = render(&[burst], &[spark], false);
+        let i = ((y * extent.width + x) * 4) as usize;
+        let lit = (0..3).map(|c| exact[i + c] as i32 - none[i + c] as i32).max().unwrap();
+        let mut worst = 0u8;
+        for wy in y - 3..=y + 3 {
+            for wx in x - 3..=x + 3 {
+                let j = ((wy * extent.width + wx) * 4) as usize;
+                for c in 0..3 {
+                    worst = worst.max(checker[j + c].abs_diff(exact[j + c]));
+                }
+            }
+        }
+        println!("spark on a {what} pixel: lit by {lit}, checkerboard against every pixel: max {worst} around it");
+        assert!(lit > 20, "the spark on the {what} pixel does not show: {lit}");
+        assert!(
+            worst <= 2,
+            "the spark on the {what} pixel differs with the checkerboard: {worst}"
+        );
+    }
+
+    // More ranks in a bin than one streamed chunk (2,048): 2,100 all but
+    // clear puffs in front of a blue one, which comes last in the stream.
+    let still = |color: [f32; 4]| EffectDef {
+        color_start: color,
+        color_end: color,
+        size: [12.0, 12.0],
+        emissive: false,
+        emission: [0.0; 2],
+        ..spark
+    };
+    let layers = [still([0.0, 0.0, 0.0, 1e-5]), still([0.05, 0.05, 0.9, 1.0])];
+    let dir = (centre - eye).normalize();
+    let deep = [
+        Burst {
+            pos: (centre - dir * 20.0).to_array(),
+            ground: false,
+            effect: 0,
+            count: 2100,
+            scale: 1.0,
+            seed: 3,
+        },
+        Burst {
+            pos: centre.to_array(),
+            ground: false,
+            effect: 1,
+            count: 1,
+            scale: 1.0,
+            seed: 4,
+        },
+    ];
+    let i = {
+        let c = view_proj * centre.extend(1.0);
+        let (x, y) = (
+            ((c.x / c.w * 0.5 + 0.5) * extent.width as f32) as u32,
+            ((c.y / c.w * 0.5 + 0.5) * extent.height as f32) as u32,
+        );
+        ((y * extent.width + x) * 4) as usize
+    };
+    let mut frames = Vec::new();
+    for checkerboard in [false, true] {
+        let mut app = App::new(source.clone()).with_tone(ae_render::scene::game::ToneParams {
+            bloom: 0.0,
+            ..Default::default()
+        });
+        app.settings += &format!(
+            "particles.capacity=4096\nparticles.checkerboard={}\n",
+            u8::from(checkerboard)
+        );
+        app = app.with_particle_setup(&deep, &layers, 1, ParticleBlend::Packets);
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let mut run = Headless::new(&gpu, &mut app, target(extent.width, extent.height), config()).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        let p = &pixels[i..i + 3];
+        println!("2,101 ranks in a bin, checkerboard {checkerboard}: {p:?} at the blue puff");
+        assert!(
+            p[2] as f32 > 1.5 * p[0] as f32,
+            "the blue puff past the first chunk is missing (checkerboard {checkerboard}): {p:?}"
+        );
+        frames.push(pixels);
+    }
+    // Its edges are traced (they differ sharply): the repair walk streams
+    // past the first chunk too.
+    let diffs: Vec<u8> = frames[0].iter().zip(&frames[1]).map(|(a, b)| a.abs_diff(*b)).collect();
+    let mean = diffs.iter().map(|&d| d as f64).sum::<f64>() / diffs.len() as f64;
+    let max = diffs.iter().copied().max().unwrap_or(0);
+    println!("2,101 ranks in a bin, checkerboard against every pixel: mean {mean:.3} max {max}");
+    assert!(
+        mean < 0.5 && max < 40,
+        "the checkerboard strays past the first chunk: mean {mean:.3} max {max}"
+    );
+    assert_clean(&gpu);
+}
+
 /// A medium's light from the clustered lights arrives as illuminance: at
 /// the same distance, four times the intensity adds four times the light,
 /// well past the old 10-bit ceiling (1022) that saturated every light over

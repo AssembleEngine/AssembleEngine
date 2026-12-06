@@ -278,8 +278,9 @@ pub struct GpuDevice {
     pub pipeline_statistics: bool,
     /// A compute pipeline can pin 32-lane, full subgroups
     /// (`subgroupSizeControl` and `computeFullSubgroups` are enabled, 32 is in
-    /// the size range for compute, and eight subgroups fit a workgroup), as
-    /// the tile-binned particle blend needs
+    /// the size range for compute, eight subgroups fit a workgroup, and
+    /// compute has the basic, ballot and arithmetic operations), as the
+    /// tile-binned particle blend needs
     /// ([`crate::pipeline::compute_pipeline_subgroup32`]).
     pub compute_subgroups_32: bool,
     /// `multiDrawIndirect`, `shaderDrawParameters` and
@@ -452,9 +453,11 @@ impl GpuDevice {
                     .contains(vk::ShaderStageFlags::COMPUTE)
                 && control.max_compute_workgroup_subgroups >= 8
                 && subgroup.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
-                && subgroup
-                    .supported_operations
-                    .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::BALLOT)
+                && subgroup.supported_operations.contains(
+                    vk::SubgroupFeatureFlags::BASIC
+                        | vk::SubgroupFeatureFlags::BALLOT
+                        | vk::SubgroupFeatureFlags::ARITHMETIC,
+                )
         };
         let has_hdr_metadata = unsafe { vk_instance.enumerate_device_extension_properties(physical) }?
             .iter()

@@ -105,6 +105,8 @@ pub struct BenchOptions {
     pub record_threads: usize,
     /// `--particles-full`.
     pub particles_full: bool,
+    /// `--no-particle-checkerboard` clears it.
+    pub particle_checkerboard: bool,
     /// `--particle-blend`.
     pub particle_blend: &'static str,
     /// `--unit-lod-pixels` (0: every unit model at its full level).
@@ -144,6 +146,7 @@ impl Default for BenchOptions {
             save: true,
             record_threads: 1,
             particles_full: false,
+            particle_checkerboard: true,
             particle_blend: "sorted",
             unit_lod_pixels: 2.0,
             unit_lod_budget: 0.0,
@@ -646,6 +649,7 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
         }
     }
     o.particles_full = b.particles_full;
+    o.particle_checkerboard = b.particle_checkerboard;
     o.particle_blend = b.particle_blend;
     o.unit_lod_pixels = b.unit_lod_pixels;
     o.unit_lod_budget = b.unit_lod_budget;
