@@ -10,6 +10,17 @@ const float SHADOW_EDGE_START = 0.90;
 const float SHADOW_EDGE_END = 1.0 - 5.0 / float(SHADOW_LEVEL_SIZE);
 const float SHADOW_RECEIVER_PAD_TEXELS = 4.0;
 
+// The particles' coloured shadows (`shadows.color`, particles_shadow.*):
+// each cascade's tile is SHADOW_COLOR_SIZE texels across (shadows.rs's
+// COLOR_HEIGHT). Alpha holds a depth toward the sun less
+// SHADOW_COLOR_DEPTH_MID, the depth range's middle, next to the camera's
+// focus (`shadows.rs` `cascades`): half floats step there by about 0.13 m,
+// where the raw depth (about 0.48 at the focus) stepped by 2.1 m at a
+// 683 m view, 4.1 m at 2000 m and 8.1 m at 4000 m, against the receivers'
+// 2 m ramp. The pass clears alpha to -1, below every caster.
+const int SHADOW_COLOR_SIZE = 384;
+const float SHADOW_COLOR_DEPTH_MID = 0.5;
+
 // Terrain shades opaque shadows at its heightfield within this distance
 // of the rasterized surface. The page request pass uses the same bound.
 float shadowTerrainHeightMargin(float outerTexel) {

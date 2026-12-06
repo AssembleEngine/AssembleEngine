@@ -188,6 +188,46 @@ float shadowSoft(uint image, uint samplerIndex, int level, vec2 uv, float depth,
 }
 #undef vsmTexture
 
+// The particles' coloured shadow on a level (`shadows.color`, written by
+// particles_shadow.frag): what the receiver at `uv`, depth `z` (biased, as
+// the depth lookup's), lets through; `texel` the depth map's texel in
+// metres, `perMetre` depth a metre, `lean` the receiver's plane as in
+// shadowSoft.
+//  * rgb, the optical depth, is filtered bilinearly: the shadow's edge is
+//    a ramp a colour texel wide.
+//  * alpha, the casters' sunward surface (see SHADOW_COLOR_DEPTH_MID), is
+//    gathered over the same four texels, each compared with the
+//    receiver's plane carried to that texel's centre; the receiver is
+//    tinted, over a 2 m ramp, when a caster lies above its plane at any of
+//    them. Alpha filtered bilinearly (a covered texel's depth blended with
+//    the empty texels' around it) cut the shadow at the covered texel's
+//    centre, a hard block on the texel grid; compared at the receiver's
+//    own depth, it left ground rising sunward from a low puff unshaded,
+//    the plane being metres higher a colour texel away.
+vec3 shadowTint(uint tintImage, uint tintSampler, int level, vec2 uv, float z, float perMetre, float texel,
+                vec2 lean) {
+#define tintTex AE_S2D_AT(tintImage, tintSampler)
+    ivec2 size = textureSize(tintTex, 0);
+    int side = size.y;
+    vec2 at = clamp(uv * float(side) - 0.5, vec2(0.0), vec2(float(side - 1)));
+    // The footprint, inside this level's tile of the atlas.
+    ivec2 a = clamp(ivec2(floor(at)), ivec2(0), ivec2(side - 2));
+    vec2 f = at - vec2(a);
+    vec2 tile = vec2(float(level * side), 0.0);
+    vec3 od = textureLod(tintTex, (tile + at + 0.5) / vec2(size), 0.0).rgb;
+    // Gather order: (0, 1), (1, 1), (1, 0), (0, 0).
+    vec4 tops = textureGather(tintTex, (tile + vec2(a + 1)) / vec2(size), 3);
+    // The plane's rise a colour texel over (SHADOW_LEVEL_SIZE / side depth
+    // texels).
+    vec2 rise = lean * (texel * float(SHADOW_LEVEL_SIZE) / float(side) * perMetre);
+    vec4 plane = z - SHADOW_COLOR_DEPTH_MID + (vec4(0.0, 1.0, 1.0, 0.0) - f.x) * rise.x
+        + (vec4(1.0, 1.0, 0.0, 0.0) - f.y) * rise.y;
+    vec4 over = tops - plane;
+    float below = clamp(max(max(over.x, over.y), max(over.z, over.w)) / (2.0 * perMetre), 0.0, 1.0);
+#undef tintTex
+    return exp(-od * below);
+}
+
 // Return a negative value when the level cannot answer. When the page
 // pool fills, the caller can continue to a coarser level.
 float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, bool colored,
@@ -203,13 +243,7 @@ float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, ui
         : shadowPcf(shadowImage, shadowSampler, level, uv, depth);
     if (lit < 0.0) return lit;
     if (colored) {
-#define tintTex AE_S2D_AT(tintImage, tintSampler)
-        float h = 0.5 / float(textureSize(tintTex, 0).y);
-        vec2 inside = clamp(uv, h, 1.0 - h);
-        vec4 s = textureLod(tintTex, vec2((inside.x + float(level)) / float(UNIT_CASCADES), inside.y), 0.0);
-        float below = clamp((s.a - c.z) / (2.0 * depthScale), 0.0, 1.0);
-        tint = exp(-s.rgb * below);
-#undef tintTex
+        tint = shadowTint(tintImage, tintSampler, level, uv, c.z, depthScale, texel, lean);
     }
     if (level == UNIT_CASCADES - 1) {
         float fade = smoothstep(0.75, 0.97, max(abs(c.x), abs(c.y)));

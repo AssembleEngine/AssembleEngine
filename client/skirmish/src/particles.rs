@@ -707,8 +707,9 @@ impl Particles {
         );
     }
 
-    /// `particle shadows`: the coloured shadows into `color` (cleared every
-    /// frame).
+    /// `particle shadows`: the coloured shadows into `color`, cleared every
+    /// frame to no optical depth and, in alpha, a depth below every caster
+    /// (`shadow_pages.glsl`'s `SHADOW_COLOR_DEPTH_MID`).
     pub fn declare_shadows<M: 'static>(
         &self,
         g: &mut Graph<M>,
@@ -717,7 +718,7 @@ impl Particles {
     ) {
         let pass = self
             .b
-            .draw_reads(Pass::raster("particle shadows").color_clear(color, [0.0; 4]));
+            .draw_reads(Pass::raster("particle shadows").color_clear(color, [0.0, 0.0, 0.0, -1.0]));
         g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_shadows(r)));
     }
 
