@@ -8247,6 +8247,87 @@ publishes it to the module as `sun.angle`. Branch `soft-shadows`.
     fox only into the cascades where it covers a few texels.
   - The 2.6 ms of `units` at any distance: a distance LOD for the fox (a reduced mesh or the
     dart) would cut it.
+- **Seen in `ae-client --battle2`** (2026-12-06, the user's run: both bots, the bases on either
+  side of the causeway over the water map's river; screenshots, no captures kept):
+  - **Units' shadows flicker when zoomed out**, most on the units along the river bank. Not
+    looked into. Candidates: the unit levels switching without hysteresis, each switch redrawing
+    the unit's cached shadow pages ("Unit vertices" above); a unit smaller than a texel of the
+    coarse cascades (`client/skirmish/src/shadows.rs`, three clipmap cascades scaled with the
+    camera's distance) hitting or missing texels as it moves.
+  - **Two groups stopped on the shores and do not move** (not even trying), by their looks one
+    of mechs and one of monsters, each of several hundred units of every kind (not only the
+    amphibious ones), standing on the sand at the water's edge while the rest of their army
+    went on. Not looked into: whether they hold an
+    order (a cohort or field that gave up, e.g. a jam at the causeway's 88 m lane), or the bot
+    never ordered them (`ae_bot::SkirmishBot` orders only idle units, in waves).
+  - **The particles' coloured shadows are blocky, already at a moderate zoom, and vanish when
+    zoomed out.** Blocky at `--camera 10507,12901,683,0.793,0.802` (683 m; the HUD showed an
+    error target of 2.00 px): a smoke column over the causeway casts a shadow of a few large,
+    hard-edged rectangles. Further out the rectangles grow, then the coloured shadow is gone.
+    Not checked yet; what the code gives (`client/skirmish/src/shadows.rs`,
+    `shaders/particles_shadow.*`, `unit_shadows.glsl`):
+    - The coloured map is 384² texels a cascade (`COLOR_HEIGHT`) against the depth pool's
+      2,048² (`LEVEL_TEXELS`): 5.3 times coarser in every cascade. At 683 m (16:9) the
+      cascades' radii are 1,024, 2,048 and 4,096 m (`cascades`: the outer one is the power of
+      two above about 3 times the focus distance), so the coloured texels are 5.3, 10.7 and
+      21.3 m against the depth's 1, 2 and 4 m: even the finest is wider than a unit, and the
+      receiver reads the coloured map at the level its depth lookup chose.
+    - Alpha holds one depth toward the sun per texel (the max over the texel's particles); a
+      receiver below it is tinted by the whole texel's sum, so a texel shades as one block.
+    - The cascades grow with the camera's distance, so zoomed out a puff covers a fraction of a
+      texel, and beyond the last cascade's fade nothing is drawn.
+    - Next: confirm which level the blocks come from (tint the receivers by level), then give
+      the coloured map the depth map's texel size where puffs are (pages like the depth's, or
+      a smaller cascade of its own), and fade the coloured shadow out with its texel's size
+      rather than cut it.
+  - **High GPU load, 80 fps, at the same camera** (`--camera 10507,12901,683,0.793,0.802`;
+    match time 9:25, tick 16,945, 6,720 units, the sim paused, v-sync on, HDR10, a 3809×1539
+    window, 1.59 times 2560×1440's pixels). The view: the two armies packed along the
+    causeway, a line each side of an empty gap where they fight, water over most of the
+    screen. The user's toggles in the window (frame rates as shown, v-sync on, so a rate near
+    the display's refresh may be capped):
+    - H (shadows off): 80 → 140 fps, 12.5 → 7.1 ms a frame: the shadows cost at least 5.4 ms.
+    - O (water surface off): 80 → 94 fps, 12.5 → 10.6 ms: the water costs about 1.9 ms.
+
+    No per-pass timings: the client has none in a window, and no bench scene holds this view.
+    Candidates, none checked:
+    - The units' reflection: every unit on the causeway is beside water, so the water tiles
+      that cut `units reflect` for the mechs in `--battle` keep all of them here, and each is
+      drawn a second time.
+    - The units' shadows (the toggle says they are most of it): at 683 m the finest cascade's
+      radius is 1,024 m, so every unit in view is drawn into the shadow pages, probably into
+      all three cascades, as the zoomed-out foxes were ("Zoomed out, the foxes are drawn again
+      by the shadows" above: draw a unit only into the cascades where it covers a few texels).
+      With a sun disc (default 10°) the receivers' soft lookup searches too; `--sun-angle 0`
+      would split the two.
+    - The units themselves at full model in a 683 m view (error target 2 px), and the water's
+      tier over most of a large window.
+    - Next: a bench scene from `--battle2` (the armies on the causeway, this camera), then
+      `pass/*` against `battle-mech`, to split the shadows' 5.4 ms between `shadow pages`,
+      `shadows`, `shadow tiles` and the receivers' lookups.
+  - **Low fps zoomed right in, too**: 64 fps (15.6 ms) at
+    `--camera 10537,13092,28,0.648,0.874` (28 m; match time 0:58, tick 1,721, 20,618 units,
+    the sim paused, v-sync off, HDR10, a 3089×1546 window). The view: a few mechs, the
+    causeway's ground and a smoke column with fire that covers most of the screen. The frame
+    should be cheap and is not, so some work does not scale with the view: drawn for things
+    that do not reach the picture. Not measured; candidates from the code:
+    - The particles' coloured shadows draw every live smoke particle of the whole battle, once
+      per cascade (`particles_shadow.vert`: the simulation's caster list, not the camera's, "so
+      smoke off screen still shades the view"); at 28 m the cascades' radii are 32, 64 and
+      128 m, so nearly all of it is clipped after its vertices.
+    - The unit shadows' casters: everything within the cascades and `CASTER_REACH` (400 m)
+      toward the sun; with the armies packed on the causeway that may be thousands of units for
+      a 128 m view.
+    - The smoke itself: with the camera inside the column, each puff covers much of the screen
+      and many layer up (the packets' full-resolution blend, the default since `542be3d`); this
+      is in the picture but may cost more than it shows.
+    - Work for all units or particles whatever the view: the units' cull and pose, the
+      particles' simulation, sort and binning.
+    - Tooling: the window renders with profiling off (`GpuRenderConfig::profile: false` in
+      `main.rs`), so it cannot show per-pass times; `ExecutorStats` already carries
+      `pass_gpu_ms` and `pass_names` when profiling is on, and `--capture` prints them. An
+      option (or key) to print them in the window would answer this view and the previous one
+      without a bench scene.
 - **The shadow snapshot is serial**: `snapshot_shadows` copies every `.prev` column on the
   tick's thread while the crew waits (`sim-dispatch` `tick_8t` +8% for one 8-byte column at
   50,000 rows). Split it by page across the crew.

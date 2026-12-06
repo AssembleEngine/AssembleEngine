@@ -119,6 +119,9 @@ their gun arm or head before they fire, shoot while running, and play a death an
 
 `ae-client --battle` starts 10,000 a side on a 3,600 m square. At 4 workers a tick takes about 19 ms
 while the armies march and 30–33 ms while they fight; the tick budget at 30 Hz is 33 ms.
+`ae-client --battle2` starts them on the water map, one base on each side of the road's causeway
+over the river (88 m wide, about 1.5 km long), the shortest land route between them; its tick times
+are not measured yet.
 
 ### Rendering
 
@@ -344,6 +347,7 @@ cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45 
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 10 degrees across; up to 30)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
+cargo run --release -p ae-client -- --battle2                            # as --battle on the water map, the bases on either side of the causeway over the river
 cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
 cargo run --release -p ae-client -- --battle --unit-lod-budget 1         # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)
 cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units at their own size at any distance (default 7: a unit smaller on screen is drawn 7 px across)
