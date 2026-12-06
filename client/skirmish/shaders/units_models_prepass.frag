@@ -1,9 +1,7 @@
 #version 460
 // The depth prepass's alpha-masked models: the mask's test only (the base
 // colour's alpha against the material's cutoff, as units_models.frag.glsl's
-// MASKED), and with VISIBILITY the surface (visibility.glsl). The shading
-// after it tests the mask again: a discarded face can tie the depth of the
-// surface behind it, which EQUAL alone would let through.
+// MASKED), and the surface (visibility.glsl).
 #define MODELS
 #include "units_common.glsl"
 #include "units_models.glsl"
@@ -12,10 +10,8 @@
 layout(location = 3) in vec4 inUv;
 layout(location = 4) in vec4 inColor;
 layout(location = 5) flat in uint inMaterial;
-#ifdef VISIBILITY
 layout(location = 7) flat in uvec2 inVis;
 layout(location = 0) out uvec2 outVis;
-#endif
 
 void main() {
     Material m = materials[inMaterial & 0x0fffffffu];
@@ -29,7 +25,5 @@ void main() {
     if (alpha < m.emissive.w) {
         discard;
     }
-#ifdef VISIBILITY
     outVis = inVis;
-#endif
 }

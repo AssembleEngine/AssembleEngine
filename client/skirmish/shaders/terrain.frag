@@ -32,8 +32,8 @@
 #define resolveDepth sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
 vec3 inWorld;
 uint inDepth;
-// gl_FragCoord with the surface's depth (the light clusters' slice): the
-// full-screen triangle's own is 0.
+// gl_FragCoord with the surface's depth (the light clusters' slice):
+// compute has none.
 vec4 surfaceFragCoord;
 vec4 outColor;
 vec4 outGlow;
@@ -374,6 +374,15 @@ void main() {
     inWorld = resolveWorld(shadeXY, size, z);
     surfaceFragCoord = vec4(shadeXY, z, 1.0);
     inDepth = depthOf(uint(leaves[vis.x & ~VIS_KIND].b.z));
+    if (vis.y == VIS_WIRE) {
+        // The wireframe's line (debug; the prepass drew it over the
+        // surface, `prepass_wire.frag`): lighter on deeper (smaller) leaves
+        // keeps dense areas readable. Over the sky the depth meets no
+        // surface.
+        float y = z > 0.0 ? inWorld.y : 0.0;
+        outColor = vec4(vec3(0.02 + 0.004 * float(inDepth) + 0.00002 * y), 1.0);
+        return;
+    }
 #endif
     float cs = u.map.w;
     vec2 cell = inWorld.xz / cs;

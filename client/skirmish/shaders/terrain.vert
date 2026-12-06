@@ -25,8 +25,9 @@ out gl_PerVertex {
     float gl_ClipDistance[4];
 #endif
 };
-// The depth prepass (PREPASS) and the shading after it test depth EQUAL:
-// their positions must be bit-identical.
+// Every variant places a vertex bit for bit as the depth prepass's
+// (PREPASS) does: what draws over its depth (the wireframe, the water
+// overlay) meets it exactly.
 invariant gl_Position;
 
 void main() {

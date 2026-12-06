@@ -9,8 +9,9 @@
 //! graph and recording them in its callbacks. The frame, in order: the
 //! hills' shadows (when the ground changed), the waves, the terrain's LOD, the units' poses, the lights' clusters, the
 //! shadows, the depth prepass (the units' and the terrain's depth and
-//! visibility; their shading then tests EQUAL), the terrain, the
-//! reflection, the units, the particles' sim,
+//! visibility buffer), the visibility buffer's pixels grouped by kind, the
+//! terrain's shading (compute), the reflection, the units' shading
+//! (compute), the particles' sim,
 //! the water's refraction and surface, the particles, the water's volume,
 //! then exposure, bloom and the tonemap into the display.
 
@@ -191,13 +192,10 @@ impl SceneModule for Scene {
             Class::Transient,
         );
         let color = vk::USAGE_COLOR_ATTACHMENT | vk::USAGE_SAMPLED;
-        // With the visibility buffer the terrain and the units are shaded
-        // in compute (`visibility.rs`), into the cleared scene and glow.
-        let resolved = c.prepass == settings::Prepass::Visibility;
-        let shaded = match resolved {
-            true => color | vk::USAGE_STORAGE | vk::USAGE_TRANSFER_DST,
-            false => color,
-        };
+        // The terrain and the units are shaded in compute from the
+        // visibility buffer (`visibility.rs`), into the cleared scene and
+        // glow.
+        let shaded = color | vk::USAGE_STORAGE | vk::USAGE_TRANSFER_DST;
         let scene = g.image(
             "scene",
             ImageSpec::color_2d(SCENE_FORMAT, w, h, shaded),
@@ -206,13 +204,11 @@ impl SceneModule for Scene {
         let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, shaded), Class::Transient);
         let display = g.image(DISPLAY_NAME, display_spec(w, h), Class::Transient);
         // The depth prepass's visibility buffer (`visibility.glsl`).
-        let visibility = (c.prepass == settings::Prepass::Visibility).then(|| {
-            g.image(
-                "visibility",
-                ImageSpec::color_2d(terrain::VISIBILITY_FORMAT, w, h, color | vk::USAGE_STORAGE),
-                Class::Transient,
-            )
-        });
+        let visibility = g.image(
+            "visibility",
+            ImageSpec::color_2d(terrain::VISIBILITY_FORMAT, w, h, color | vk::USAGE_STORAGE),
+            Class::Transient,
+        );
         let targets = Targets {
             scene,
             glow,
@@ -244,21 +240,11 @@ impl SceneModule for Scene {
         let sky = lighting::sky_radiance(c.working);
         let e = lighting::exposure(c.ev100);
         let clear = [sky[0] * e, sky[1] * e, sky[2] * e, 1.0];
-        // The terrain's LOD first; on a wet map its frame block carries the
-        // mirror, then (with refraction) the underwater constants.
-        // The visibility buffer's terrain reads the inverse view-projection
-        // there too (`terrain.frag`'s RESOLVE), on a dry map as well.
-        let resolve = c.prepass == settings::Prepass::Visibility;
-        let frame_tail = if c.water || resolve {
-            size_of::<reflect::MirrorFrame>()
-                + if refract || resolve {
-                    size_of::<params::UnderwaterFrame>()
-                } else {
-                    0
-                }
-        } else {
-            0
-        };
+        // The terrain's LOD first; its frame block carries the mirror, then
+        // the underwater constants: the shading reads the inverse
+        // view-projection there (`terrain.frag`'s RESOLVE), on a dry map as
+        // well.
+        let frame_tail = size_of::<reflect::MirrorFrame>() + size_of::<params::UnderwaterFrame>();
         let terrain = terrain::Terrain::declare(
             g,
             &c,
@@ -300,7 +286,6 @@ impl SceneModule for Scene {
                 reflect_tier,
                 refract,
                 hull_waves,
-                c.prepass,
                 targets.visibility,
                 units_of,
             )
@@ -339,38 +324,27 @@ impl SceneModule for Scene {
         if let (Some(p), Some(maps)) = (&particles, maps) {
             p.declare_shadows(g, maps.color, particles_of);
         }
-        // The depth prepass: every opaque surface's depth (and with
-        // `prepass=2` its visibility), the units first (they hide the
-        // ground). The terrain's and the units' shading then test EQUAL.
-        if c.prepass.on() {
-            let mut pass = Pass::raster("depth prepass");
-            if let Some(v) = targets.visibility {
-                pass = pass.color_clear(v, [0.0; 4]);
-            }
-            pass = terrain.prepass_reads(pass.depth_clear(depth, 0.0), units.is_none());
-            if let Some(u) = &units {
-                pass = u.draw_reads(pass, true);
-            }
-            let draws = c.prepass_draws;
-            g.add_pass(pass.executes(move |s: &mut Scene, r| {
-                if !draws {
-                    return;
-                }
-                if let Some(u) = s.units.as_ref() {
-                    u.record_prepass(r);
-                }
-                s.terrain.record_prepass(r);
-            }));
+        // The depth prepass: every opaque surface's depth and visibility,
+        // the units first (they hide the ground).
+        let mut pass = Pass::raster("depth prepass").color_clear(targets.visibility, [0.0; 4]);
+        pass = terrain.prepass_reads(pass.depth_clear(depth, 0.0), units.is_none());
+        if let Some(u) = &units {
+            pass = u.prepass_reads(pass);
         }
-        // With the visibility buffer: its pixels grouped by kind, each
-        // kind's shading a compute dispatch over its run (`visibility.rs`).
-        let shading = targets
-            .visibility
-            .filter(|_| resolved)
-            .map(|v| visibility::Shading::declare(g, v, targets.scene, targets.glow, clear, (w, h)));
-        terrain.declare_draw(g, targets, lights.buffers, clear, shading, |s: &mut Scene| {
-            &mut s.terrain
-        });
+        let draws = c.prepass_draws;
+        g.add_pass(pass.executes(move |s: &mut Scene, r| {
+            if !draws {
+                return;
+            }
+            if let Some(u) = s.units.as_ref() {
+                u.record_prepass(r);
+            }
+            s.terrain.record_prepass(r);
+        }));
+        // The visibility buffer's pixels grouped by kind; each kind's
+        // shading is a compute dispatch over its run (`visibility.rs`).
+        let shading = visibility::Shading::declare(g, targets.visibility, targets.scene, targets.glow, clear, (w, h));
+        terrain.declare_draw(g, targets, lights.buffers, shading, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
         let reflection = reflect_tier.then(|| {
@@ -388,7 +362,7 @@ impl SceneModule for Scene {
             )
         });
         if let Some(u) = &units {
-            u.declare_draw(g, targets, shading, units_of);
+            u.declare_draw(g, shading, units_of);
         }
         // With refraction the particles' sim runs before the view under the
         // water, which draws the split's particles below the surface.
@@ -605,17 +579,12 @@ impl SceneModule for Scene {
             },
         );
         let mut tail = Vec::new();
-        let resolve = c.prepass == settings::Prepass::Visibility;
         let level = c.ground.water_level.filter(|_| c.water);
-        if level.is_some() || resolve {
-            // A dry map's mirror is never read: any plane will do.
-            let mirror = reflect::MirrorFrame::of(f, level.unwrap_or(0.0));
-            tail.extend_from_slice(program::bytes_of(&mirror));
-            if (level.is_some() && (c.tiers.refract || c.tiers.volume)) || resolve {
-                let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params);
-                tail.extend_from_slice(program::bytes_of(&u));
-            }
-        }
+        // A dry map's mirror is never read: any plane will do.
+        let mirror = reflect::MirrorFrame::of(f, level.unwrap_or(0.0));
+        tail.extend_from_slice(program::bytes_of(&mirror));
+        let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params);
+        tail.extend_from_slice(program::bytes_of(&u));
         self.terrain.update(f, ix, &ubo, &tail, up);
         // The waves' patch, which the hulls, the casters, the mirror and the
         // water read this frame.

@@ -588,12 +588,6 @@ impl App {
             inputs = inputs.with_particles();
         }
         inputs.options = self.tone.settings() + &self.settings;
-        // `AE_TEST_PREPASS=0|1|2` runs the suite in one depth-prepass mode
-        // (the module's `prepass`); a test's own `prepass=` comes first and
-        // wins.
-        if let Ok(p) = std::env::var("AE_TEST_PREPASS") {
-            inputs.options += &format!("prepass={p}\n");
-        }
         if let Some(setup) = self.decals.take() {
             let placed: Vec<String> = setup.feed.0.lock().unwrap().iter().map(Decal::words).collect();
             let r = setup.relief;
@@ -929,12 +923,56 @@ fn terrain_renders_offscreen() {
     assert_clean(&gpu);
 }
 
+/// The terrain's wireframe (debug) draws over the ground: the depth
+/// prepass draws its lines into the visibility buffer (`prepass_wire.frag`)
+/// and the terrain's compute shading gives those pixels the line's colour.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn terrain_wireframe_draws_over_the_shading() {
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::terrain::info::Wireframe;
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let source = source(generate(257, 257, 3), 8.0, 200.0, None);
+    let (w, h) = (320, 200);
+    let render = |wireframe: Wireframe| -> Vec<u8> {
+        let mut app = App::new(source.clone());
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = glam::Vec2::new(1024.0, 1024.0);
+            view.camera.pitch = 0.6;
+            view.camera.distance = 900.0;
+            view.wireframe = wireframe;
+        }
+        let mut run = Headless::new(&gpu, &mut app, target(w, h), config()).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let off = render(Wireframe::Off);
+    let on = render(Wireframe::Triangles);
+    capture("terrain_wireframe_off", &off, w, h);
+    capture("terrain_wireframe_on", &on, w, h);
+    let differ = on.chunks(4).zip(off.chunks(4)).filter(|(a, b)| a != b).count();
+    let pixels = off.len() / 4;
+    eprintln!("wireframe: {differ} of {pixels} pixels differ");
+    // The lines cover a part of the ground, not all of it, and not none.
+    assert!(
+        differ * 20 > pixels && differ * 10 < pixels * 9,
+        "the wireframe changes {differ} of {pixels} pixels"
+    );
+    assert_clean(&gpu);
+}
+
 /// The terrain culls the faces turned away from the eye: over hills seen
 /// from low down, where rays leave the ground through far slopes before
 /// they meet it again, and from afar, where the leaves span several LOD
 /// depths (each bisection reverses the LEB's winding, which
 /// `terrain.vert` undoes), the image is the one both sides draw
-/// (`terrain.cull=0`) and the terrain pass shades fewer fragments. The
+/// (`terrain.cull=0`) and the depth prepass rasterises fewer fragments. The
 /// cameras are inside the map: from outside it, a hill the map's edge
 /// cuts shows the ground behind it through the cut, not its inside faces.
 #[test]
@@ -949,11 +987,10 @@ fn terrain_culls_its_hidden_side() {
                   at: glam::Vec2,
                   yaw: f32,
                   pitch: f32,
-                  distance: f32,
-                  prepass: u8|
-     -> (Vec<u8>, ae_render::executor::PassStatistics, bool) {
+                  distance: f32|
+     -> (Vec<u8>, ae_render::executor::PassStatistics) {
         let mut app = App::new(source.clone());
-        app.settings = format!("terrain.cull={}\nprepass={prepass}\n", u8::from(cull));
+        app.settings = format!("terrain.cull={}\n", u8::from(cull));
         {
             let view = app.view();
             let mut view = view.lock().unwrap();
@@ -972,15 +1009,15 @@ fn terrain_culls_its_hidden_side() {
         let names = run.stats().pass_names;
         let statistics = run.pass_statistics();
         assert!(!statistics.is_empty(), "the device has pipelineStatisticsQuery");
-        // The ground is rasterised first by the depth prepass when there is
-        // one (the shading after it runs only where the ground shows).
-        let prepass = names.iter().position(|n| n == "depth prepass");
-        let terrain = prepass
-            .or_else(|| names.iter().position(|n| n == "terrain"))
-            .expect("a terrain pass");
+        // The ground is rasterised by the depth prepass (the shading after
+        // it runs only where the ground shows).
+        let prepass = names
+            .iter()
+            .position(|n| n == "depth prepass")
+            .expect("the depth prepass");
         let pixels = app.readback().unwrap();
         RenderApp::destroy(&mut app, &gpu);
-        (pixels, statistics[terrain], prepass.is_some())
+        (pixels, statistics[prepass])
     };
     // Low over the hills (rays cross ridges and come down behind them)
     // and over the whole map from inside it, its LOD from the deepest
@@ -991,30 +1028,11 @@ fn terrain_culls_its_hidden_side() {
         ("the map", glam::Vec2::new(2052.0, 2052.0), 0.0, 0.5, 1800.0),
     ];
     for (view, at, yaw, pitch, distance) in views {
-        let (both, both_stats, prepass) = render(false, at, yaw, pitch, distance, 2);
-        let (culled, culled_stats, _) = render(true, at, yaw, pitch, distance, 2);
-        assert!(prepass, "{view}: prepass=2 draws the depth prepass");
-        // Without the prepass the terrain's own pass culls, and the frame
-        // is the one shaded from the visibility buffer (its positions from
-        // the depth, its gradients from the ground's plane): scattered
-        // pixels, a few codes off, where the position's rounding differs.
-        let (off, off_stats, prepass) = render(true, at, yaw, pitch, distance, 0);
-        assert!(!prepass, "{view}: prepass=0 draws no depth prepass");
-        assert!(
-            off_stats.fragment_invocations > 0,
-            "{view}: the terrain shades without it"
-        );
-        let resolved = off.chunks(4).zip(culled.chunks(4)).filter(|(a, b)| a != b).count();
-        let worst = off.iter().zip(&culled).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
-        eprintln!("{view}: drawn against resolved: {resolved} pixels differ, by {worst} at most");
-        capture(&format!("terrain_culls_{}_off", view.replace(' ', "_")), &off, w, h);
+        let (both, both_stats) = render(false, at, yaw, pitch, distance);
+        let (culled, culled_stats) = render(true, at, yaw, pitch, distance);
         let name = view.replace(' ', "_");
         capture(&format!("terrain_culls_{name}_both"), &both, w, h);
         capture(&format!("terrain_culls_{name}_culled"), &culled, w, h);
-        assert!(
-            worst <= 4 && resolved * 50 < off.len() / 4,
-            "{view}: the frame without the prepass is the resolved one ({resolved} pixels, by {worst})"
-        );
         let differ = both.chunks(4).zip(culled.chunks(4)).filter(|(a, b)| a != b).count();
         let worst = both.iter().zip(&culled).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
         let (f0, f1) = (both_stats.fragment_invocations, culled_stats.fragment_invocations);
@@ -4929,7 +4947,7 @@ fn units_draw_models() {
     let mut visibility = Vec::new();
     // The frame and the (rows, visible) counts, with or without the units'
     // shadow map (the models' caster).
-    let mut render = |shadows: bool, prepass: u8, draws: bool| -> Vec<u8> {
+    let mut render = |shadows: bool, draws: bool| -> Vec<u8> {
         let feed = unit_world(1, at_rest(columns.clone()), 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
             world: feed,
@@ -4941,11 +4959,11 @@ fn units_draw_models() {
             min_pixels: 6.0,
             models: models.clone(),
         });
-        app.settings = format!("prepass={prepass}\nprepass.draws={}\n", u8::from(draws));
+        app.settings = format!("prepass.draws={}\n", u8::from(draws));
         if shadows {
             app = app.with_shadows();
         }
-        if prepass == 2 && draws {
+        if draws {
             app = app.with_probe("visibility");
         }
         {
@@ -4971,14 +4989,14 @@ fn units_draw_models() {
         };
         run_headless(&gpu, &mut app, target, 8, config).unwrap();
         let pixels = app.readback().unwrap();
-        if prepass == 2 && draws {
+        if draws {
             visibility = app.probed().expect("the visibility buffer");
         }
         if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
             let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
             ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
             std::fs::write(
-                std::path::Path::new(&dir).join(format!("models-{}-{prepass}-{}.ppm", shadows as u8, u8::from(draws))),
+                std::path::Path::new(&dir).join(format!("models-{}-{}.ppm", shadows as u8, u8::from(draws))),
                 ppm,
             )
             .unwrap();
@@ -4988,36 +5006,12 @@ fn units_draw_models() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         pixels
     };
-    let pixels = render(false, 2, true);
-    let shaded = render(true, 2, true);
-    // The depth prepass changes no pixel: the frame without it and with
-    // depth only is the same. (The green block's base lies on the ground:
-    // its masked-away pixels tie the ground's depth, so the shading after
-    // the prepass must keep the mask.)
-    let forward = render(false, 0, true);
-    let depth_only = render(false, 1, true);
-    let differ = depth_only
-        .chunks(4)
-        .zip(forward.chunks(4))
-        .filter(|(a, b)| a != b)
-        .count();
-    assert_eq!(differ, 0, "prepass=1: pixels that differ from prepass=0");
-    // The visibility buffer's terrain is shaded from it (its position from
-    // the depth): close to the drawn one, not the same bits.
-    let (mut worst, mut off) = (0u8, 0usize);
-    for (a, b) in pixels.chunks(4).zip(forward.chunks(4)) {
-        let d = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-        worst = worst.max(d);
-        off += usize::from(d > 2);
-    }
-    assert!(
-        worst <= 2,
-        "prepass=2 against prepass=0: worst {worst} codes, {off} pixels off by more than 2"
-    );
-    // And the shading does read the prepass's depth: with the prepass's
-    // draws left out its depth stays cleared, nothing passes EQUAL, and the
-    // ground and the units (the whole view) are not drawn.
-    let skipped = render(false, 2, false);
+    let pixels = render(false, true);
+    let shaded = render(true, true);
+    // The shading reads what the prepass wrote: with the prepass's draws
+    // left out its depth and visibility stay cleared, every pixel is the
+    // sky's, and the ground and the units (the whole view) are not drawn.
+    let skipped = render(false, false);
     let differ = skipped.chunks(4).zip(pixels.chunks(4)).filter(|(a, b)| a != b).count();
     assert!(
         differ * 10 > pixels.len() / 4 * 9,

@@ -288,10 +288,6 @@ struct Options {
     /// than B triangles a pixel of the unit's box on the screen (0: no
     /// budget, the error alone decides).
     unit_lod_budget: f32,
-    /// `--prepass off|depth|visibility`: the scene's depth prepass (the
-    /// module's `prepass`; default visibility: depth and the visibility
-    /// buffer).
-    prepass: u8,
     /// `--unit-min-pixels N`: units smaller than this on screen are drawn
     /// this large (pixels across; 0: at their own size at any distance).
     unit_min_pixels: f32,
@@ -396,7 +392,6 @@ impl Default for Options {
             particle_blend: "packets",
             unit_lod_pixels: 2.0,
             unit_lod_budget: 0.0,
-            prepass: 2,
             unit_min_pixels: UNIT_MIN_PIXELS,
             explode: 0,
             capture_frames: 60,
@@ -430,7 +425,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--prepass off|depth|visibility] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -604,14 +599,6 @@ fn parse() -> Result<Options> {
                 o.unit_lod_pixels = value("--unit-lod-pixels", &mut args)?
                     .parse()
                     .context("--unit-lod-pixels")?
-            }
-            "--prepass" => {
-                o.prepass = match value("--prepass", &mut args)?.as_str() {
-                    "off" => 0,
-                    "depth" => 1,
-                    "visibility" => 2,
-                    other => bail!("--prepass: off, depth or visibility, not {other}"),
-                }
             }
             "--unit-lod-budget" => {
                 o.unit_lod_budget = value("--unit-lod-budget", &mut args)?
@@ -1581,14 +1568,13 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     // The module's own bursts and test lights (the engine gathers none).
     let blend = o.particle_blend;
     inputs.options += &format!(
-        "particles.blend={blend}\nparticles.full={}\nparticles.checkerboard={}\nparticles.explode={}\nlights.scatter={}\nunits.lod_pixels={}\nunits.lod_budget={}\nprepass={}\n",
+        "particles.blend={blend}\nparticles.full={}\nparticles.checkerboard={}\nparticles.explode={}\nlights.scatter={}\nunits.lod_pixels={}\nunits.lod_budget={}\n",
         u8::from(o.particles_full),
         u8::from(o.particle_checkerboard),
         o.explode,
         o.lights,
         o.unit_lod_pixels,
-        o.unit_lod_budget,
-        o.prepass
+        o.unit_lod_budget
     );
     let r = o.decal_relief;
     inputs.options += &format!(
@@ -1850,7 +1836,6 @@ fn run(o: Options) -> Result<ExitCode> {
             particle_blend: o.particle_blend,
             unit_lod_pixels: o.unit_lod_pixels,
             unit_lod_budget: o.unit_lod_budget,
-            prepass: o.prepass,
             unit_min_pixels: o.unit_min_pixels,
             decal_relief: o.decal_relief,
             camera: o.camera,

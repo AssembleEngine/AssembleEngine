@@ -30,40 +30,14 @@ impl Ground {
     }
 }
 
-/// The main view's depth prepass (`prepass`: 0 off, 1 depth, 2 depth
-/// and visibility, the default).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prepass {
-    /// The terrain's draw clears the depth and every opaque draw writes it.
-    Off,
-    /// The opaque surfaces' depth first; their shading then tests EQUAL and
-    /// writes none.
-    Depth,
-    /// The same, and the prepass writes each pixel's surface into the
-    /// `visibility` image (`visibility.glsl`).
-    Visibility,
-}
-
-impl Prepass {
-    pub fn on(self) -> bool {
-        self != Prepass::Off
-    }
-
-    /// The prepass's depth state, and the shading's after it (EQUAL, no
-    /// write), else the shading's own (GREATER_OR_EQUAL, written).
-    pub fn depth(self, prepass: bool) -> ae_render_sdk::abi::table::DepthTarget {
-        use ae_render_sdk::abi::table::vk as tvk;
-        let shading_after = self.on() && !prepass;
-        ae_render_sdk::abi::table::DepthTarget {
-            format: crate::terrain::DEPTH_FORMAT,
-            test: true,
-            write: !shading_after,
-            compare: if shading_after {
-                tvk::COMPARE_EQUAL
-            } else {
-                tvk::COMPARE_GREATER_OR_EQUAL
-            },
-        }
+/// The depth state of the scene's opaque draws that write depth: the
+/// depth prepass's and the water overlay's (reverse Z, nearer is greater).
+pub fn depth_target() -> ae_render_sdk::abi::table::DepthTarget {
+    ae_render_sdk::abi::table::DepthTarget {
+        format: crate::terrain::DEPTH_FORMAT,
+        test: true,
+        write: true,
+        compare: ae_render_sdk::abi::table::vk::COMPARE_GREATER_OR_EQUAL,
     }
 }
 
@@ -78,10 +52,9 @@ pub struct Config {
     /// (`terrain.cull`, default 1; 0 draws both sides, the reference the
     /// tests compare against).
     pub terrain_cull: bool,
-    pub prepass: Prepass,
-    /// The prepass records its draws (`prepass.draws`, default 1). 0 keeps
-    /// the pass and its clears but draws nothing: a test's proof that the
-    /// shading after it reads its depth (nothing passes EQUAL).
+    /// The depth prepass records its draws (`prepass.draws`, default 1). 0
+    /// keeps the pass and its clears but draws nothing: a test's proof
+    /// that the shading reads what it wrote (every pixel is then the sky).
     pub prepass_draws: bool,
     pub units: bool,
     pub water: bool,
@@ -132,6 +105,18 @@ impl Config {
             shadows: env.setting_or("ground.shadows", 0u8) != 0,
             tileset: env.setting_or("tileset", 0u8) != 0,
         };
+        // A model's draw record has 14 bits of the visibility buffer's y
+        // and its triangle 18 (`visibility.glsl`).
+        let commands = env.setting_or("models.commands", 0u32);
+        assert!(
+            commands <= 1 << 14,
+            "{commands} model commands: the visibility buffer names 16384"
+        );
+        let triangles = env.setting_or("models.indices", 0u64) / 3;
+        assert!(
+            triangles <= 1 << 18,
+            "{triangles} model triangles: the visibility buffer names 262144"
+        );
         Self {
             width: env.width,
             height: env.height,
@@ -142,25 +127,6 @@ impl Config {
             hdr: env.encoding.uses_display(),
             ground,
             terrain_cull: env.setting_or("terrain.cull", 1u8) != 0,
-            prepass: match env.setting_or("prepass", 2u8) {
-                0 => Prepass::Off,
-                1 => Prepass::Depth,
-                _ => {
-                    // A model's draw record has 14 bits of the visibility
-                    // buffer's y and its triangle 18 (`visibility.glsl`).
-                    let commands = env.setting_or("models.commands", 0u32);
-                    assert!(
-                        commands <= 1 << 14,
-                        "{commands} model commands: the visibility buffer names 16384"
-                    );
-                    let triangles = env.setting_or("models.indices", 0u64) / 3;
-                    assert!(
-                        triangles <= 1 << 18,
-                        "{triangles} model triangles: the visibility buffer names 262144"
-                    );
-                    Prepass::Visibility
-                }
-            },
             prepass_draws: env.setting_or("prepass.draws", 1u8) != 0,
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
