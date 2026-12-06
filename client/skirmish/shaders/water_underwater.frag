@@ -70,25 +70,32 @@ void main() {
     vec3 color = scene.rgb * keep + water * (1.0 - keep) * u.photometry.x;
 
     if (u.shallowWater.w > 0.0) {
-        vec3 shadowTint;
-        float shadow = min(sunAt(world.xz, world.y), unitSunAt(world, vec3(0, 1, 0), shadowTint));
-        float time = u.water.w;
-        vec2 surface = world.xz + depth * u.sun.xz / max(u.sun.y, 0.08);
-        vec2 q = fract(surface * u.shallowWater.w + time * vec2(0.031, -0.023));
-        vec2 q2 = fract(surface * (u.shallowWater.w * 1.37) + time * vec2(-0.019, 0.037) + 0.5);
         float pixelWorld = distance(world, u.camPos.xyz) / max(u.lod.y, 1.0);
-        float lod = max(log2(pixelWorld * u.shallowWater.w * float(textureSize(AE_S2D(14, 1), 0).x)), 0.0);
-        // The two drifting copies' mean, as the prototype keeps the web
-        // (their product leaves only the points where threads cross).
-        float web = 0.5 * (textureLod(AE_S2D(14, 1), q, lod).r + textureLod(AE_S2D(14, 1), q2, lod).r);
         // The web's threads are about a tenth of its tile apart. From RTS
         // heights they fall a few pixels apart, where the two drifting
         // copies beat into a regular weave over the whole shelf: they fade
         // out from 12 pixels a thread to 5, before they get there.
         float threadsPerPixel = pixelWorld * u.shallowWater.w * 10.0;
         float resolved = 1.0 - smoothstep(0.08, 0.2, threadsPerPixel);
-        float caustic = web * smoothstep(0.0, 0.5, depth) * exp(-depth * 0.18) * shadow * resolved;
-        color += scene.rgb * shadowTint * caustic * 0.5;
+        float settle = smoothstep(0.0, 0.5, depth);
+        float absorb = exp(-depth * 0.18);
+        // Where a factor is 0 the caustic adds nothing, so the web and the
+        // shadow lookups (the hills' and the units') are skipped: zoomed out,
+        // the web is finer than a pixel over the whole view.
+        if (resolved != 0.0 && settle != 0.0 && absorb != 0.0) {
+            vec3 shadowTint;
+            float shadow = min(sunAt(world.xz, world.y), unitSunAt(world, vec3(0, 1, 0), shadowTint));
+            float time = u.water.w;
+            vec2 surface = world.xz + depth * u.sun.xz / max(u.sun.y, 0.08);
+            vec2 q = fract(surface * u.shallowWater.w + time * vec2(0.031, -0.023));
+            vec2 q2 = fract(surface * (u.shallowWater.w * 1.37) + time * vec2(-0.019, 0.037) + 0.5);
+            float lod = max(log2(pixelWorld * u.shallowWater.w * float(textureSize(AE_S2D(14, 1), 0).x)), 0.0);
+            // The two drifting copies' mean, as the prototype keeps the web
+            // (their product leaves only the points where threads cross).
+            float web = 0.5 * (textureLod(AE_S2D(14, 1), q, lod).r + textureLod(AE_S2D(14, 1), q2, lod).r);
+            float caustic = web * settle * absorb * shadow * resolved;
+            color += scene.rgb * shadowTint * caustic * 0.5;
+        }
     }
 
     if (sub && u.subWater.w > 0.5) {

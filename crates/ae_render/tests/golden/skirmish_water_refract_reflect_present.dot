@@ -10,13 +10,13 @@ digraph frame_graph {
   p9 [label="6: lights\nCompute (conditional)", fillcolor="#d1e7dd"];
   p0 [label="7: hill shadows\nCompute (conditional)", fillcolor="#d1e7dd"];
   p5 [label="8: units cull\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p6 [label="9: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p10 [label="10: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p11 [label="11: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p18 [label="12: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p12 [label="13: particle shadows\nGraphics", fillcolor="#cfe2ff"];
-  p2 [label="14: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p14 [label="15: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p18 [label="9: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p12 [label="10: particle shadows\nGraphics", fillcolor="#cfe2ff"];
+  p2 [label="11: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p14 [label="12: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p6 [label="13: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p10 [label="14: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p11 [label="15: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
   p15 [label="16: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
   p16 [label="17: units reflect\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p13 [label="18: terrain\nGraphics", fillcolor="#cfe2ff"];
@@ -64,6 +64,7 @@ digraph frame_graph {
   p6 -> p10 [label="shadows.map"];
   p6 -> p10 [label="units.visible"];
   p6 -> p10 [label="units.indirect"];
+  p6 -> p10 [label="shadows.history"];
   p6 -> p17 [label="units.visible"];
   p6 -> p17 [label="units.indirect"];
   p6 -> p21 [label="units.visible"];

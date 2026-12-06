@@ -43,6 +43,7 @@ digraph frame_graph {
   p5 -> p9 [label="shadows.map"];
   p5 -> p9 [label="units.visible"];
   p5 -> p9 [label="units.indirect"];
+  p5 -> p9 [label="shadows.history"];
   p5 -> p13 [label="units.visible"];
   p5 -> p13 [label="units.indirect"];
   p6 -> p7 [label="lights.store"];

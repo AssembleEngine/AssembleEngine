@@ -150,6 +150,7 @@ void main() {
         for (int level = 0; level < UNIT_CASCADES; ++level) {
             shadowCache.origin[level] = u.unitShadowOrigin[level];
             shadowCache.scale[level] = u.unitShadowScale[level];
+            shadowCache.darts[level] = uvec4(SHADOW_DART_VERTICES, 0u, 0u, 0u);
         }
         shadowCache.valid = 1u;
     }
