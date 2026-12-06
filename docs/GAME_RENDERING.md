@@ -366,8 +366,10 @@ partition and underwater draw, every blend: sorted, moments, reference, volume, 
 packets, at half or full resolution; the coloured shadows; the bursts' lights) and `effects.rs`
 (master's `assets/effects.json` as Rust data). The bursts are the module's: `particles.explode=N`
 sets off N explosions around the first frame's focus, seeded as master's `--explode` (the client
-passes `--explode`, `--particle-blend`, `--particles-full` as settings; `--particle-blend` now
-also takes `reference` and `volume`).
+passes `--explode`, `--particle-blend`, `--particles-full`, `--no-particle-checkerboard` as
+settings; `--particle-blend` now also takes `reference` and `volume`). The packets at full
+resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
+PLAN.md "Packets, second step").
 
 - Contract: `AssetKind::Texels` (`Graph::texels`): a texture the module made (the puff), mipped
   by the engine's mip generator and kept while its bytes are the same. A graphics pass may write

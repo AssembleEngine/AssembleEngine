@@ -3114,6 +3114,53 @@ Packets, blend mode 8, and the half/full decision (`ParticleBlend::Packets`,
 - Validation clean (synchronization validation on): 41 GPU tests; client captures of the crossing map with explosions at
   both resolutions report 0 errors and 0 warnings.
 
+Packets, second step (2026-12-06, `4b34b06`): the Dec 5 Mode 8 work of `~/particles` (the port
+above was its Nov 19 bitset walk).
+- **Measured in `~/particles` first** (`--capture`, 100,000 particles in one fire-and-smoke
+  column, 1280x720, RTX 3060 Ti; frame ms, medians of three runs of 600 frames, the last 60
+  timed; the close-up is the default camera at 3 m instead of 7.5; a second session's first run
+  was noisy and is left out):
+
+  | | default | close-up |
+  |---|---|---|
+  | Mode 1, the sorted raster | 39.5 | 91.8 |
+  | bitsets (the engine's walk until now) | 20.2–22.5 | 33.5–35.9 |
+  | bitsets, square coverage | 17.2–17.9 | 29.7–30.3 |
+  | bitsets, square coverage, adaptive checkerboard | 16.6–17.1 | 21.0 |
+  | streamed lists (`--mode8`) | 17.3 | 23.4 |
+  | streamed, tight and alpha bins, alpha and square coverage | 9.7 | 13.9 |
+  | the same, adaptive checkerboard | 9.0 | 10.8 |
+  | the same, plain checkerboard | 7.7 | 10.4 |
+
+  In this dense column every tile-binned walk beats the raster (2 to 4 times): the raster pays
+  every layer of overdraw, the walk stops each pixel once it is opaque. The engine's 1.8 times
+  (above) is the opposite case, scattered particles in `bench battle`, where the bins' fixed
+  cost dominates. The alpha options trim the KTX sprites' transparent margins, which the
+  engine's round puff hardly has; tight bins matter once quads rotate.
+- **Ported:**
+  - Streamed tile lists: each tile counts the ranks under its share of the bin's summary
+    words, places them with a prefix sum over the workgroup (`subgroupInclusiveAdd`; the
+    32-lane device check now requires subgroup arithmetic) and streams them front to back
+    through shared memory, 2,048 at a time; every packet walks the dense list in batches of
+    32, and the tile stops once none of its pixels is live.
+  - One coverage vote: a candidate's disc against the packet's ray rectangle, then each lane's
+    pixel against the disc (no second ballot). The disc bounds a round puff at any rotation of
+    its quad.
+  - The adaptive checkerboard (`particles_packets_checker.comp`, full resolution only, on by
+    default; `particles.checkerboard=0`, `ae-client --no-particle-checkerboard`): 8x8 packets,
+    each lane shades one pixel of a horizontal pair and rebuilds the other from its four
+    shaded neighbours, weighted by how much each axis's pair differs. The skipped pixel is
+    traced where the neighbours differ by more than 0.1 (exposed radiance mapped by
+    `x / (1 + x)`, or cover), where the scene depth steps by more than 3% under particles, or
+    where a puff at most about 4 pixels across covers it: such a puff can lie between the
+    shaded pixels, so its neighbours never see it.
+- **Tests:** the order test's packets numbers and `particles_packets_both_resolutions` are
+  unchanged. The new `particles_packets_checkerboard`: an explosion within mean 0.002 (max 16)
+  of every pixel shaded; a 1.5-pixel spark centred on a shaded and on a skipped pixel identical
+  to every pixel shaded; 2,101 ranks in one bin, past the first chunk (the test fails when the
+  walk stops after it), within mean 0.001 (max 11).
+- Not yet measured in the engine (TODO).
+
 ### M0 risk spikes
 
 | Risk | Experiment | Fallback |
@@ -8376,6 +8423,16 @@ From M12 (2026-11-19):
   sorted draw at either, so the sorted half-resolution draw stays the default and `Packets`
   stays a comparison blend. Write-up above ("Packets, blend mode 8, and the half/full
   decision").
+- **Packets at full resolution as the default?** The second step (streamed lists, one coverage
+  vote, the adaptive checkerboard; "Packets, second step") is not measured in the engine. Bench
+  `battle`, `scorched` and `live-fox` with sorted half and full, packets half, and packets full
+  with and without the checkerboard. If the packets win the dense case and roughly tie the
+  scattered one, make them the default at full resolution. Then:
+  - sparks smaller than a pixel still hit or miss pixel centres in every blend (they flicker as
+    the camera moves); draw them no smaller than a pixel, as antialiased points;
+  - the moments, slices and froxels are comparison blends nobody draws with (about 700 shader
+    and 200 Rust lines, and the sim's visible depth range for two of them): remove them, keep
+    the reference and the volume as the order test's ground truths.
 - **Automatic exposure (eye adaptation), as AAA games do — done (2026-11-21).** A compute pass
   meters the HDR scene's log luminance into a 128-bin histogram (four taps per 4×4 block);
   `exposure.adapt` trims the darkest and brightest 2%, targets the key, eases exponentially in EV
