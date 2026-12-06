@@ -35,7 +35,12 @@ pub const COLOR_HEIGHT: u32 = 384;
 pub const COLOR_WIDTH: u32 = CASCADES as u32 * COLOR_HEIGHT;
 const COMMAND_BYTES: u64 = 20;
 const DART_COMMAND_BYTES: u64 = 16;
-const UNIT_VERTICES: u32 = 12;
+/// `shadows.history` (`shadow_cache.glsl`): its header, then a caster per
+/// row.
+const HISTORY_HEADER_BYTES: u64 = 160;
+const HISTORY_CASTER_BYTES: u64 = 64;
+/// The header's dart draws, one a cascade (`ShadowCache::darts`).
+const HISTORY_DARTS: u64 = 112;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cascades {
@@ -212,8 +217,8 @@ impl Shadows {
         let capacity = units.shape.capacity as u64;
         let cache = g.buffer(
             "shadows.history",
-            112 + 64 * capacity,
-            vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST,
+            HISTORY_HEADER_BYTES + HISTORY_CASTER_BYTES * capacity,
+            vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST | vk::BUFFER_INDIRECT,
             Class::State,
         );
         let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8]| {
@@ -400,6 +405,7 @@ impl Shadows {
             .read(units.instances, vs)
             .read(units.visible, vs)
             .indirect(units.indirect)
+            .indirect(self.cache)
             .read(units.palette, vs)
             .uniform(units.frame, gs)
             .uniform(units.table, gs);
@@ -492,7 +498,8 @@ impl Shadows {
             }
             push.words = [k, 0, map, 0];
             r.push(&push);
-            r.draw(UNIT_VERTICES, rows);
+            // No instances where the cascade has no page to draw.
+            r.draw_indirect(self.cache, HISTORY_DARTS + k as u64 * DART_COMMAND_BYTES, 1, 0);
             if let (Some(shape), Some(pipelines)) = (models, casters.model) {
                 let total = shape.commands;
                 let cascade = DART_COMMAND_BYTES + (k + 1) as u64 * total as u64 * COMMAND_BYTES;

@@ -46,6 +46,8 @@ void main() {
     uint slot = prune ? preceding.y : preceding.x;
     if (prune) requests = outerRequests;
     bool reuse = shadowCache.reuse != 0u;
+    // The cascades given a backed dirty page, one bit each.
+    uint drawn = 0u;
     for (uint i = 0u; i < PAGES_PER_THREAD; ++i) {
         ivec2 page = address(first + i);
         uint mask = 1u << i;
@@ -59,12 +61,20 @@ void main() {
                     uint old = imageLoad(shadowStorage, page).r;
                     dirty = (old & SHADOW_SLOT_MASK) != entry;
                 }
-                if (dirty) entry |= SHADOW_PAGE_DIRTY;
+                if (dirty) {
+                    entry |= SHADOW_PAGE_DIRTY;
+                    drawn |= 1u << (page.y - SHADOW_LEVEL_SIZE) / SHADOW_LEVEL_PAGES;
+                }
                 imageStore(shadowStorage, ivec2(int(slot), SHADOW_CLEAR_ROW), uvec4(uint(dirty)));
             }
             ++slot;
         }
         imageStore(shadowStorage, page, uvec4(entry));
+    }
+    // The darts draw into a cascade only where it has a page to draw
+    // (table rows run from the coarsest cascade down, shadowTableAddress).
+    for (int row = 0; row < UNIT_CASCADES; ++row) {
+        if ((drawn & (1u << row)) != 0u) shadowCache.darts[UNIT_CASCADES - 1 - row].y = shadowCache.casterCount;
     }
     if (lane == THREADS - 1u) {
         uint total = prune ? prefix[lane].y : prefix[lane].x;

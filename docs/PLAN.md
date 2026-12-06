@@ -8577,11 +8577,39 @@ could cross.
       that cut `units reflect` for the mechs in `--battle` keep all of them here, and each is
       drawn a second time.
     - The units' shadows (the toggle says they are most of it): at 683 m the finest cascade's
-      radius is 1,024 m, so every unit in view is drawn into the shadow pages, probably into
-      all three cascades, as the zoomed-out foxes were ("Zoomed out, the foxes are drawn again
-      by the shadows" above: draw a unit only into the cascades where it covers a few texels).
-      With a sun disc (default 10°) the receivers' soft lookup searches too; `--sun-angle 0`
-      would split the two.
+      radius is 1,024 m, so every unit in view is drawn into the shadow pages. Counted since
+      (2026-12-06, `fix/shadow-cost`'s temporary counters; this camera and a 300 m one,
+      `--camera 10507,12901,300,0.793,0.802`, after 16,945 ticks of
+      `--battle2 --units 10000`, 3809×1539 captures; the counters' 300 m view is the 683 m
+      capture's camera moved, 60 frames on): not into all three cascades, as guessed
+      here before. At 683 m only cascade 0 gets model casters (cascades 1 and 2 drew only the
+      darts' 70,680 vertices); at 300 m cascade 1 gets a few too (270,825 model vertices
+      against cascade 0's 6.20 million); the diagnosis found cascade 0 only at 1,400 m. From
+      2.5 km out (the foxes' case, "Zoomed out, the foxes are drawn again by the shadows"
+      above) it is unchecked. With a sun disc (default 10°) the receivers' soft lookup
+      searches too; `--sun-angle 0` would split the two. Trimmed since, the image unchanged:
+      - `water underwater` multiplied its caustic's hill and unit shadow lookups by
+        `resolved`, which is 0 where the web is finer than a pixel. Its factors that need no
+        lookup now come first, and the lookups and the web's two fetches run only where none
+        is 0: the pass's `unitShadowAt` calls fell from 2,820,334 to 0 at 683 m and from
+        4,238,347 to 663,735 at 300 m.
+      - The darts' shadow draw ran once a cascade for every row, also into cascades with no
+        page to draw (the darts write only to backed dirty pages). It is indirect now, its
+        instances set by `shadow_allocate.comp` (0 for a cascade without such a page):
+        `shadow darts` fell from 212.0k vertex invocations to 70.7k at 683 m (cascades 1
+        and 2 skipped) and to 141.4k at 300 m (cascade 2). The models' casters were
+        indirect already, counted only for casters touching such a page.
+      - The captures before and after (`--gpu-profile`, the counts above from its table and
+        the counters): equal but for 68 pixels at 683 m and 8 at 300 m, one level of one
+        channel apart, in the smoke over the causeway; two captures of the same build differ
+        the same way there (60 and 476 pixels). With `--no-particles` both pairs are
+        byte-identical.
+
+      Open: the receivers' soft search over the packed armies (12.6 million `unitShadowAt`
+      calls on 5.86 million pixels at 683 m before the trim, 2.82 million of them
+      underwater's); the casters' level, picked by the camera's error rather than the
+      cascade's texels; caching the pages of posed casters (an animated caster marks its pages
+      dirty every frame, `shadow_mark.comp`); and the units' reflection (above).
     - The units themselves at full model in a 683 m view (error target 2 px), and the water's
       tier over most of a large window.
     - Next: a bench scene from `--battle2` (the armies on the causeway, this camera), then

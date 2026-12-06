@@ -16,11 +16,11 @@ digraph frame_graph {
   p15 [label="12: lights\nCompute (conditional)", fillcolor="#d1e7dd"];
   p0 [label="13: hill shadows\nCompute (conditional)", fillcolor="#d1e7dd"];
   p11 [label="14: units cull\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p12 [label="15: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p16 [label="16: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p17 [label="17: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p2 [label="18: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p20 [label="19: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p2 [label="15: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p20 [label="16: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p12 [label="17: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p16 [label="18: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p17 [label="19: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
   p24 [label="20: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
   p18 [label="21: particle shadows\nGraphics", fillcolor="#cfe2ff"];
   p21 [label="22: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
@@ -84,6 +84,7 @@ digraph frame_graph {
   p12 -> p16 [label="shadows.map"];
   p12 -> p16 [label="units.visible"];
   p12 -> p16 [label="units.indirect"];
+  p12 -> p16 [label="shadows.history"];
   p12 -> p23 [label="units.visible"];
   p12 -> p23 [label="units.indirect"];
   p12 -> p28 [label="units.visible"];
