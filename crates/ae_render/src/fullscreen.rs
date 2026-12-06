@@ -475,7 +475,7 @@ impl FullscreenProgram {
         );
         let state = self.bindless.as_ref().expect("a checked program has a form");
         let indices: Vec<u32> = images.iter().map(|image| image.sampled.unwrap_or(0)).collect();
-        state.record(ctx, self.pipeline, &indices, sampler.index);
+        state.record(ctx, &self.label, self.pipeline, &indices, sampler.index);
         Ok(())
     }
 
@@ -565,7 +565,7 @@ impl BindlessProgram {
             self.label
         );
         let sampler = samplers.first().copied().unwrap_or(0);
-        self.state.record(ctx, self.pipeline, images, sampler);
+        self.state.record(ctx, &self.label, self.pipeline, images, sampler);
         Ok(())
     }
 
@@ -644,8 +644,9 @@ impl BindlessState {
     }
 
     /// Record the pass: the slot's handle table gets `images`, then the
-    /// push block names the block, the sampler and the table.
-    fn record(&self, ctx: &PassContext<'_>, pipeline: vk::Pipeline, images: &[u32], sampler: u32) {
+    /// push block names the block, the sampler and the table. The draw is a
+    /// span named `label` (the program's).
+    fn record(&self, ctx: &PassContext<'_>, label: &str, pipeline: vk::Pipeline, images: &[u32], sampler: u32) {
         let table = &self.tables[ctx.slot];
         let bytes: Vec<u8> = images.iter().flat_map(|index| index.to_le_bytes()).collect();
         // The indices are the same every frame, so this writes once per
@@ -675,8 +676,8 @@ impl BindlessState {
                 &[ctx.global_set],
                 &[],
             );
-            ctx.device.cmd_draw(ctx.cmd, 3, 1, 0, 0);
         }
+        ctx.span(label, || unsafe { ctx.device.cmd_draw(ctx.cmd, 3, 1, 0, 0) });
     }
 
     fn retire(&mut self, bindless: &mut crate::bindless::Bindless) {

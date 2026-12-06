@@ -11,6 +11,7 @@
 
 use crate::device::{GpuDevice, GpuInstance};
 use crate::executor::{Binding, Executor, ExecutorConfig, ExecutorStats, ImageBinding, Recorder};
+use crate::profile::{ProfileLevel, ProfileSummary, ProfileWindow};
 use crate::swapchain::{Acquired, HdrRequest, PresentPolicy, Swapchain, SwapchainOptions, TargetFormat, color_range};
 use crate::window::{SdlWindow, SurfaceSource, WindowEvents};
 use ae_framegraph::{FrameGraph, ResourceId};
@@ -147,6 +148,8 @@ pub struct GpuRenderConfig {
     pub present: PresentPolicy,
     /// Cap on frames per second (0 = present-paced only).
     pub max_fps: u32,
+    /// Start with GPU profiling on ([`ProfileLevel::Draws`]);
+    /// [`GpuRenderThread::set_profile`] turns it on and off.
     pub profile: bool,
     pub verbose: bool,
     /// `ExecutorConfig::record_threads`.
@@ -177,6 +180,13 @@ pub struct GpuRenderStats {
     pub error: Option<String>,
     pub acquire_ms: f32,
     pub present_ms: f32,
+    /// The swapchain's extent.
+    pub extent: [u32; 2],
+    /// GPU profiling is on.
+    pub profiling: bool,
+    /// While profiling: the last 2 s of frames ([`ProfileWindow`]), as of
+    /// the last report; `None` until a profiled frame was read back.
+    pub profile: Option<ProfileSummary>,
 }
 
 #[derive(Default)]
@@ -188,6 +198,8 @@ struct Control {
     minimized: AtomicBool,
     /// A new HDR state (toggle, SDL event, display change).
     hdr: Mutex<Option<HdrControl>>,
+    /// GPU profiling wanted (per pass and per draw).
+    profile: AtomicBool,
     /// The render thread leaked its GPU objects after a hang; the surface
     /// must not be destroyed under the leaked swapchain.
     leaked: AtomicBool,
@@ -209,6 +221,7 @@ impl GpuRenderThread {
         let instance = Arc::new(GpuInstance::new(&extensions, None)?);
         let surface = window.create_surface(&instance.entry, &instance.instance)?;
         let control = Arc::new(Control::default());
+        control.profile.store(config.profile, Ordering::Release);
         let stats = Arc::new(Mutex::new(GpuRenderStats::default()));
         let size = window.pixel_size();
         let thread_instance = instance.clone();
@@ -274,6 +287,13 @@ impl GpuRenderThread {
         }
     }
 
+    /// Turn GPU profiling on (per pass and per draw,
+    /// [`ProfileLevel::Draws`]) or off (no query pools, no queries) from the
+    /// next frame. Either way the window of frames starts over.
+    pub fn set_profile(&self, on: bool) {
+        self.control.profile.store(on, Ordering::Release);
+    }
+
     pub fn running(&self) -> bool {
         self.join.as_ref().is_some_and(|join| !join.is_finished())
     }
@@ -330,11 +350,13 @@ fn render_main<A: RenderApp>(
         gpu.clone(),
         ExecutorConfig {
             frames_in_flight: config.frames_in_flight,
-            profile: config.profile,
+            profile: false,
             record_threads: config.record_threads,
             ..ExecutorConfig::default()
         },
     )?;
+    let mut profiling = false;
+    let mut window = ProfileWindow::default();
     let mut target = TargetInfo {
         extent: swapchain.extent,
         format: swapchain.format.format,
@@ -348,6 +370,7 @@ fn render_main<A: RenderApp>(
         device: gpu.device_name.clone(),
         present_mode: format!("{:?}", swapchain.present_mode),
         output: output_label(target, app.hdr_metadata()),
+        extent: [swapchain.extent.width, swapchain.extent.height],
         ..GpuRenderStats::default()
     };
     if config.verbose {
@@ -409,6 +432,7 @@ fn render_main<A: RenderApp>(
                 }
                 stats.swapchain_recreates += 1;
                 stats.present_mode = format!("{:?}", swapchain.present_mode);
+                stats.extent = [swapchain.extent.width, swapchain.extent.height];
                 dirty = false;
                 let next = TargetInfo {
                     extent: swapchain.extent,
@@ -438,8 +462,17 @@ fn render_main<A: RenderApp>(
             }
             last_frame = Instant::now();
 
+            let wanted = control.profile.load(Ordering::Acquire);
+            if wanted != profiling {
+                executor.set_profile(if wanted { ProfileLevel::Draws } else { ProfileLevel::Off })?;
+                profiling = wanted;
+                stats.profiling = wanted;
+                stats.profile = None;
+                window.reset();
+            }
             let (graph, backbuffer) = app.declare(target, executor.bindless_mut())?;
             if executor.set_graph(graph)? {
+                window.reset();
                 app.on_rebake(&executor.graph_indices())?;
                 if trace {
                     dump_plan(&executor, &[], true);
@@ -507,8 +540,21 @@ fn render_main<A: RenderApp>(
             }
             stats.present_ms = present_started.elapsed().as_secs_f32() * 1000.0;
             stats.frames += 1;
+            if profiling {
+                let now = Instant::now();
+                for frame in executor.take_gpu_detail() {
+                    window.push(now, frame);
+                }
+            }
             stats.executor = executor.stats();
             if last_report.elapsed() >= Duration::from_millis(250) {
+                if profiling {
+                    stats.profile = window.summary(&stats.executor.pass_names).map(|mut summary| {
+                        summary.queries = stats.executor.profile_queries;
+                        summary.unmeasured = stats.executor.profile_unmeasured;
+                        summary
+                    });
+                }
                 stats.app_status = app.status();
                 stats.validation_errors = gpu.instance.counters.errors();
                 stats.validation_warnings = gpu.instance.counters.warnings();
@@ -646,6 +692,16 @@ impl<P: Sync> Headless<P> {
     /// See [`Executor::take_gpu_frames`].
     pub fn take_gpu_frames(&mut self) -> Vec<Vec<f32>> {
         self.executor.take_gpu_frames()
+    }
+
+    /// See [`Executor::take_gpu_detail`].
+    pub fn take_gpu_detail(&mut self) -> Vec<crate::profile::GpuFrame> {
+        self.executor.take_gpu_detail()
+    }
+
+    /// See [`Executor::set_profile`].
+    pub fn set_profile(&mut self, level: ProfileLevel) -> Result<()> {
+        self.executor.set_profile(level)
     }
 
     /// See [`Executor::pass_statistics`].

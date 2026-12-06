@@ -176,8 +176,10 @@ impl TextBatch {
                 0,
                 pipeline::push_bytes(&local_to_clip.to_cols_array()),
             );
-            ctx.device.cmd_draw(ctx.cmd, 6, quads.end - quads.start, 0, quads.start);
         }
+        ctx.span("text", || unsafe {
+            ctx.device.cmd_draw(ctx.cmd, 6, quads.end - quads.start, 0, quads.start)
+        });
         Ok(())
     }
 }

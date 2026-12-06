@@ -13,6 +13,7 @@
 use crate::bindless::{Bindless, BufferHandle, ImageHandle, SampledKind, StorageImageHandle};
 use crate::device::GpuDevice;
 use crate::memory::{OwnedBuffer, OwnedImage};
+use crate::profile::{GpuFrame, ProfileLevel, ShaderSample};
 use ae_framegraph::barriers::{AccessState, BarrierDesc, StateKey, StateStore, pass_barriers};
 use ae_framegraph::{
     BakeOptions, BakedGraph, FrameGraph, LoadOp, PassId, PassKind, ResourceDesc, ResourceId, Role, ShaderStage, bake,
@@ -21,8 +22,11 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+pub use crate::profile::PassStatistics;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ImageBinding {
@@ -91,9 +95,59 @@ pub struct PassContext<'a> {
     /// The global bindless set for this frame slot.
     pub global_set: vk::DescriptorSet,
     bindings: &'a [Option<Binding>],
+    /// The pass's place in baked order.
+    index: u32,
+    /// [`ProfileLevel::Draws`]: the frame's per-draw queries.
+    draws: Option<&'a DrawQueries>,
 }
 
 impl PassContext<'_> {
+    /// Record one draw or dispatch: `record` records it. At
+    /// [`ProfileLevel::Draws`] timestamps and a pipeline-statistics query go
+    /// around it, booked to `label` (the pipeline's name) in this pass;
+    /// otherwise this is `record()` alone. Wrap only the draw or dispatch
+    /// (a statistics query may not span a barrier or a transfer's rules).
+    pub fn span<T>(&self, label: &str, record: impl FnOnce() -> T) -> T {
+        let Some(draws) = self.draws else {
+            return record();
+        };
+        let index = draws.next.fetch_add(1, Ordering::Relaxed);
+        if index >= draws.capacity {
+            // The pool grows for the next frames (`begin_frame`).
+            return record();
+        }
+        let device = self.device;
+        unsafe {
+            device.cmd_write_timestamp2(
+                self.cmd,
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                draws.timestamps,
+                2 * index,
+            );
+            if draws.statistics != vk::QueryPool::null() {
+                device.cmd_begin_query(self.cmd, draws.statistics, index, vk::QueryControlFlags::empty());
+            }
+        }
+        let result = record();
+        unsafe {
+            if draws.statistics != vk::QueryPool::null() {
+                device.cmd_end_query(self.cmd, draws.statistics, index);
+            }
+            device.cmd_write_timestamp2(
+                self.cmd,
+                vk::PipelineStageFlags2::ALL_COMMANDS,
+                draws.timestamps,
+                2 * index + 1,
+            );
+        }
+        draws.spans.lock().unwrap_or_else(|p| p.into_inner()).push(Span {
+            index,
+            pass: self.index,
+            label: label.into(),
+        });
+        result
+    }
+
     pub fn image(&self, resource: ResourceId) -> Result<ImageBinding> {
         match self.bindings.get(resource.index()).copied().flatten() {
             Some(Binding::Image(image)) => Ok(image),
@@ -148,7 +202,8 @@ pub trait SharedRecorder<R>: Sync {
 pub struct ExecutorConfig {
     /// Frames in flight: data, not a constant baked into allocation sizes.
     pub frames_in_flight: usize,
-    /// GPU timestamps per pass.
+    /// GPU timestamps per pass from the start ([`ProfileLevel::Passes`]);
+    /// [`Executor::set_profile`] changes the level later.
     pub profile: bool,
     pub bake: BakeOptions,
     /// Threads that record passes (one command buffer per pass) when the
@@ -181,6 +236,12 @@ pub struct ExecutorStats {
     pub wait_ms: f32,
     pub record_ms: f32,
     pub submit_ms: f32,
+    /// Queries the last profiled frame wrote (timestamps and statistics,
+    /// per pass and per draw).
+    pub profile_queries: u32,
+    /// [`ProfileLevel::Draws`]: spans of the last frame the draw pools had
+    /// no room for (the pools grow for the next frames).
+    pub profile_unmeasured: u32,
     /// Average GPU time per baked pass (profiling only), baked order.
     pub pass_gpu_ms: Vec<f32>,
     /// Names of the baked passes, baked order (as `pass_gpu_ms`).
@@ -209,9 +270,21 @@ struct Slot {
     query_capacity: u32,
     /// Timestamps written by the last submit of this slot.
     pending_queries: u32,
-    /// With `pipelineStatisticsQuery`: a pipeline statistics query per
-    /// baked pass ([`PassStatistics`]), as large as `queries`' half.
+    /// With `pipelineStatisticsQuery` at [`ProfileLevel::Passes`]: a
+    /// pipeline statistics query per baked pass ([`PassStatistics`]), as
+    /// large as `queries`' half.
     statistics: vk::QueryPool,
+    /// [`ProfileLevel::Draws`]: two timestamps per span, and with
+    /// `pipelineStatisticsQuery` a statistics query per span; room for
+    /// `draw_capacity` spans.
+    draw_timestamps: vk::QueryPool,
+    draw_statistics: vk::QueryPool,
+    draw_capacity: u32,
+    /// The spans the last submit of this slot measured, by query index.
+    draw_spans: Vec<Span>,
+    /// Spans the last submit asked for (more than `draw_capacity`: the
+    /// pools grow once the slot is idle).
+    draw_needed: u32,
     /// With recording threads: a pool and a primary command buffer per
     /// baked pass (a pool is used by one thread at a time).
     pass_cmds: Vec<(vk::CommandPool, vk::CommandBuffer)>,
@@ -253,6 +326,7 @@ impl StateStore for Store<'_> {
 pub struct Executor<R> {
     gpu: Arc<GpuDevice>,
     config: ExecutorConfig,
+    profile: ProfileLevel,
     graph: FrameGraph<R>,
     baked: Option<BakedGraph>,
     slots: Vec<Slot>,
@@ -269,10 +343,10 @@ pub struct Executor<R> {
     frame: u64,
     stats: ExecutorStats,
     gpu_accum: Vec<(f64, u64)>,
-    /// Per-frame GPU pass times (ms, baked order), oldest first, while
-    /// profiling; capped at [`MAX_GPU_FRAMES`] and drained by
-    /// [`Executor::take_gpu_frames`].
-    gpu_frames: Vec<Vec<f32>>,
+    /// Profiled frames, oldest first; capped at [`MAX_GPU_FRAMES`] and
+    /// drained by [`Executor::take_gpu_frames`] or
+    /// [`Executor::take_gpu_detail`].
+    gpu_frames: Vec<GpuFrame>,
     /// The last profiled frame's counts per pass (baked order), with
     /// `pipelineStatisticsQuery`.
     pass_statistics: Vec<PassStatistics>,
@@ -319,6 +393,11 @@ impl<R> Executor<R> {
                 query_capacity: 0,
                 pending_queries: 0,
                 statistics: vk::QueryPool::null(),
+                draw_timestamps: vk::QueryPool::null(),
+                draw_statistics: vk::QueryPool::null(),
+                draw_capacity: 0,
+                draw_spans: Vec::new(),
+                draw_needed: 0,
                 pass_cmds: Vec::new(),
             });
         }
@@ -326,6 +405,11 @@ impl<R> Executor<R> {
         Ok(Self {
             gpu,
             config,
+            profile: if config.profile {
+                ProfileLevel::Passes
+            } else {
+                ProfileLevel::Off
+            },
             graph: FrameGraph::new(),
             baked: None,
             slots,
@@ -401,6 +485,36 @@ impl<R> Executor<R> {
         self.external_states.clear();
     }
 
+    /// What the executor measures now.
+    pub fn profile(&self) -> ProfileLevel {
+        self.profile
+    }
+
+    /// Measure at `level` from the next frame. A change waits for the
+    /// device, drops every query pool and the frames read so far, and
+    /// creates the pools `level` needs: [`ProfileLevel::Off`] keeps none and
+    /// records no query.
+    pub fn set_profile(&mut self, level: ProfileLevel) -> Result<()> {
+        if level == self.profile {
+            return Ok(());
+        }
+        self.gpu.wait_idle();
+        let passes = self.baked.as_ref().map_or(0, |b| b.passes.len());
+        self.profile = level;
+        for slot in &mut self.slots {
+            destroy_queries(&self.gpu.device, slot);
+            if passes > 0 {
+                create_pass_queries(&self.gpu, slot, passes, level)?;
+            }
+        }
+        self.gpu_accum = vec![(0.0, 0); passes];
+        self.gpu_frames.clear();
+        self.pass_statistics.clear();
+        self.stats.profile_queries = 0;
+        self.stats.profile_unmeasured = 0;
+        Ok(())
+    }
+
     pub fn set_graph(&mut self, graph: FrameGraph<R>) -> Result<bool> {
         let signature = graph.signature();
         if let Some(baked) = self.baked.clone()
@@ -441,31 +555,9 @@ impl<R> Executor<R> {
                 slot.physical.push(entry);
             }
             slot.states.clear();
-            if self.config.profile && self.gpu.timestamp_period > 0.0 {
-                let needed = 2 * baked.passes.len() as u32;
-                if slot.query_capacity < needed {
-                    if slot.queries != vk::QueryPool::null() {
-                        unsafe { self.gpu.device.destroy_query_pool(slot.queries, None) };
-                    }
-                    let info = vk::QueryPoolCreateInfo::default()
-                        .query_type(vk::QueryType::TIMESTAMP)
-                        .query_count(needed);
-                    slot.queries = unsafe { self.gpu.device.create_query_pool(&info, None) }?;
-                    slot.query_capacity = needed;
-                    if slot.statistics != vk::QueryPool::null() {
-                        unsafe { self.gpu.device.destroy_query_pool(slot.statistics, None) };
-                        slot.statistics = vk::QueryPool::null();
-                    }
-                    if self.gpu.pipeline_statistics {
-                        let info = vk::QueryPoolCreateInfo::default()
-                            .query_type(vk::QueryType::PIPELINE_STATISTICS)
-                            .query_count(needed / 2)
-                            .pipeline_statistics(PassStatistics::FLAGS);
-                        slot.statistics = unsafe { self.gpu.device.create_query_pool(&info, None) }?;
-                    }
-                }
-            }
+            create_pass_queries(&self.gpu, slot, baked.passes.len(), self.profile)?;
             slot.pending_queries = 0;
+            slot.draw_spans.clear();
             if self.pool.is_some() {
                 destroy_pass_cmds(&self.gpu.device, &mut slot.pass_cmds);
                 for index in 0..baked.passes.len() {
@@ -493,6 +585,7 @@ impl<R> Executor<R> {
         self.stats.estimated_bytes = baked.estimated_bytes();
         self.gpu_accum = vec![(0.0, 0); baked.passes.len()];
         self.gpu_frames.clear();
+        self.pass_statistics.clear();
         self.baked = Some(baked);
         self.graph = graph;
         Ok(true)
@@ -703,45 +796,35 @@ impl<R> Executor<R> {
         // queued writes here needs no update-after-bind feature.
         self.stats.bindless_writes += self.bindless.begin_frame(&self.gpu.device, slot_index);
         if slot.pending_queries > 0 {
-            let mut data = vec![0u64; slot.pending_queries as usize];
-            let result = unsafe {
-                self.gpu
-                    .device
-                    .get_query_pool_results(slot.queries, 0, &mut data, vk::QueryResultFlags::TYPE_64)
-            };
-            if result.is_ok() {
-                let period = self.gpu.timestamp_period as f64;
-                let mut frame = Vec::with_capacity(data.len() / 2);
-                for (pass, pair) in data.as_chunks::<2>().0.iter().enumerate() {
-                    let ms = pair[1].saturating_sub(pair[0]) as f64 * period / 1.0e6;
-                    frame.push(ms as f32);
-                    if let Some(accum) = self.gpu_accum.get_mut(pass) {
-                        accum.0 += ms;
-                        accum.1 += 1;
-                    }
+            let frame = read_queries(&self.gpu, slot, &mut self.gpu_accum);
+            if let Some(frame) = frame {
+                let per_span = if slot.draw_statistics != vk::QueryPool::null() {
+                    3
+                } else {
+                    2
+                };
+                let pass_statistics = if slot.statistics != vk::QueryPool::null() {
+                    slot.pending_queries / 2
+                } else {
+                    0
+                };
+                self.stats.profile_queries =
+                    slot.pending_queries + pass_statistics + per_span * slot.draw_spans.len() as u32;
+                self.stats.profile_unmeasured = slot.draw_needed.saturating_sub(slot.draw_capacity);
+                if !frame.statistics.is_empty() {
+                    self.pass_statistics = frame.statistics.clone();
                 }
                 if self.gpu_frames.len() >= MAX_GPU_FRAMES {
                     self.gpu_frames.remove(0);
                 }
                 self.gpu_frames.push(frame);
             }
-            if slot.statistics != vk::QueryPool::null() {
-                let passes = slot.pending_queries as usize / 2;
-                // One element per query: its counters.
-                let mut counts = vec![[0u64; PassStatistics::COUNTERS]; passes];
-                let result = unsafe {
-                    self.gpu.device.get_query_pool_results(
-                        slot.statistics,
-                        0,
-                        &mut counts,
-                        vk::QueryResultFlags::TYPE_64,
-                    )
-                };
-                if result.is_ok() {
-                    self.pass_statistics = counts.into_iter().map(PassStatistics::from_counts).collect();
-                }
-            }
             slot.pending_queries = 0;
+        }
+        slot.draw_spans.clear();
+        if self.profile == ProfileLevel::Draws && slot.draw_needed > slot.draw_capacity {
+            // The slot is idle (its fence was waited): grow its draw pools.
+            create_draw_queries(&self.gpu, slot, slot.draw_needed.next_power_of_two())?;
         }
         Ok(FrameToken { slot: slot_index })
     }
@@ -750,6 +833,12 @@ impl<R> Executor<R> {
     /// the frames whose timestamps were collected since the last call (or
     /// the last rebake), oldest first. Empty unless profiling.
     pub fn take_gpu_frames(&mut self) -> Vec<Vec<f32>> {
+        self.take_gpu_detail().into_iter().map(|f| f.passes).collect()
+    }
+
+    /// [`Self::take_gpu_frames`] with each frame's counters per pass and,
+    /// at [`ProfileLevel::Draws`], its shaders per pass.
+    pub fn take_gpu_detail(&mut self) -> Vec<GpuFrame> {
         std::mem::take(&mut self.gpu_frames)
     }
 
@@ -986,6 +1075,13 @@ impl<R> Executor<R> {
             } else {
                 vk::QueryPool::null()
             },
+            draws: (timestamps && slot.draw_timestamps != vk::QueryPool::null()).then(|| DrawQueries {
+                timestamps: slot.draw_timestamps,
+                statistics: slot.draw_statistics,
+                capacity: slot.draw_capacity,
+                next: AtomicU32::new(0),
+                spans: Mutex::new(Vec::new()),
+            }),
         };
         let recorded = plans.iter().filter(|p| !p.skipped).count();
         let mut cmds = Vec::with_capacity(plans.len() + 1);
@@ -1028,6 +1124,12 @@ impl<R> Executor<R> {
                 device.cmd_reset_query_pool(head, slot.queries, 0, 2 * baked.passes.len() as u32);
                 if slot.statistics != vk::QueryPool::null() {
                     device.cmd_reset_query_pool(head, slot.statistics, 0, baked.passes.len() as u32);
+                }
+                if let Some(draws) = &frame.draws {
+                    device.cmd_reset_query_pool(head, draws.timestamps, 0, 2 * draws.capacity);
+                    if draws.statistics != vk::QueryPool::null() {
+                        device.cmd_reset_query_pool(head, draws.statistics, 0, draws.capacity);
+                    }
                 }
             }
         }
@@ -1085,6 +1187,12 @@ impl<R> Executor<R> {
                 .context("vkQueueSubmit2")?;
         }
         slot.pending_queries = if timestamps { 2 * baked.passes.len() as u32 } else { 0 };
+        if let Some(draws) = frame.draws {
+            slot.draw_needed = draws.next.into_inner();
+            let mut spans = draws.spans.into_inner().unwrap_or_else(|p| p.into_inner());
+            spans.sort_by_key(|s| s.index);
+            slot.draw_spans = spans;
+        }
         self.stats.submit_ms = submit_started.elapsed().as_secs_f32() * 1000.0;
         self.stats.barriers += barrier_count;
         self.stats.frames += 1;
@@ -1135,51 +1243,44 @@ struct PassPlan {
     rendering: Option<Rendering>,
 }
 
+/// [`ProfileLevel::Draws`]: one frame's per-draw queries, shared by the
+/// recording threads.
+struct DrawQueries {
+    timestamps: vk::QueryPool,
+    /// Null without `pipelineStatisticsQuery`.
+    statistics: vk::QueryPool,
+    capacity: u32,
+    /// The next span's query index (past `capacity`: the spans the pool had
+    /// no room for).
+    next: AtomicU32,
+    spans: Mutex<Vec<Span>>,
+}
+
+/// One measured draw or dispatch.
+#[derive(Clone, Debug)]
+struct Span {
+    /// Its query: timestamps `2 * index` and `2 * index + 1`, statistics
+    /// `index`.
+    index: u32,
+    /// Its pass, baked order.
+    pass: u32,
+    label: Arc<str>,
+}
+
+/// The statistics a pipeline-statistics query collects, in the order
+/// Vulkan writes them (bit order; [`PassStatistics::from_counts`]).
+const STATISTICS_FLAGS: vk::QueryPipelineStatisticFlags = vk::QueryPipelineStatisticFlags::from_raw(
+    vk::QueryPipelineStatisticFlags::INPUT_ASSEMBLY_VERTICES.as_raw()
+        | vk::QueryPipelineStatisticFlags::INPUT_ASSEMBLY_PRIMITIVES.as_raw()
+        | vk::QueryPipelineStatisticFlags::VERTEX_SHADER_INVOCATIONS.as_raw()
+        | vk::QueryPipelineStatisticFlags::CLIPPING_INVOCATIONS.as_raw()
+        | vk::QueryPipelineStatisticFlags::CLIPPING_PRIMITIVES.as_raw()
+        | vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS.as_raw()
+        | vk::QueryPipelineStatisticFlags::COMPUTE_SHADER_INVOCATIONS.as_raw(),
+);
+
 /// What every pass of one frame records with; shared by the recording
 /// threads.
-/// One pass's pipeline statistics in a frame
-/// (`VK_QUERY_TYPE_PIPELINE_STATISTICS`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PassStatistics {
-    /// Vertices and primitives the input assembly read.
-    pub vertices: u64,
-    pub primitives: u64,
-    /// Vertex shader runs (after the post-transform cache's reuse).
-    pub vertex_invocations: u64,
-    /// Primitives that reached clipping, and those it passed on (the
-    /// rest were outside the view).
-    pub clipping_invocations: u64,
-    pub clipping_primitives: u64,
-    pub fragment_invocations: u64,
-    pub compute_invocations: u64,
-}
-
-impl PassStatistics {
-    /// The counters, in the order Vulkan writes them (bit order).
-    const FLAGS: vk::QueryPipelineStatisticFlags = vk::QueryPipelineStatisticFlags::from_raw(
-        vk::QueryPipelineStatisticFlags::INPUT_ASSEMBLY_VERTICES.as_raw()
-            | vk::QueryPipelineStatisticFlags::INPUT_ASSEMBLY_PRIMITIVES.as_raw()
-            | vk::QueryPipelineStatisticFlags::VERTEX_SHADER_INVOCATIONS.as_raw()
-            | vk::QueryPipelineStatisticFlags::CLIPPING_INVOCATIONS.as_raw()
-            | vk::QueryPipelineStatisticFlags::CLIPPING_PRIMITIVES.as_raw()
-            | vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS.as_raw()
-            | vk::QueryPipelineStatisticFlags::COMPUTE_SHADER_INVOCATIONS.as_raw(),
-    );
-    const COUNTERS: usize = 7;
-
-    fn from_counts(c: [u64; Self::COUNTERS]) -> Self {
-        Self {
-            vertices: c[0],
-            primitives: c[1],
-            vertex_invocations: c[2],
-            clipping_invocations: c[3],
-            clipping_primitives: c[4],
-            fragment_invocations: c[5],
-            compute_invocations: c[6],
-        }
-    }
-}
-
 struct FrameRecording<'a> {
     gpu: &'a GpuDevice,
     slot: usize,
@@ -1187,9 +1288,11 @@ struct FrameRecording<'a> {
     bindings: &'a [Option<Binding>],
     /// Null without timestamps.
     queries: vk::QueryPool,
-    /// A pipeline statistics query per pass; null without timestamps or
-    /// the feature.
+    /// A pipeline statistics query per pass; null without timestamps, the
+    /// feature, or at [`ProfileLevel::Draws`].
     statistics: vk::QueryPool,
+    /// [`ProfileLevel::Draws`].
+    draws: Option<DrawQueries>,
 }
 
 impl FrameRecording<'_> {
@@ -1209,6 +1312,12 @@ impl FrameRecording<'_> {
                 unsafe { device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, self.queries, at) };
             }
         };
+        if !plan.skipped {
+            self.gpu.begin_label(cmd, name);
+            emit_barriers(device, cmd, &plan.barriers, self.bindings)?;
+        }
+        // The pass's time starts after its barriers: their transitions and
+        // the wait for the previous pass's tail are not booked to it.
         timestamp(2 * plan.index as u32);
         // Every pass begins and ends its query, a skipped one too, so the
         // pool's results are all available.
@@ -1216,8 +1325,6 @@ impl FrameRecording<'_> {
             unsafe { device.cmd_begin_query(cmd, self.statistics, plan.index as u32, vk::QueryControlFlags::empty()) };
         }
         if !plan.skipped {
-            self.gpu.begin_label(cmd, name);
-            emit_barriers(device, cmd, &plan.barriers, self.bindings)?;
             let mut ctx = PassContext {
                 device,
                 cmd,
@@ -1226,6 +1333,8 @@ impl FrameRecording<'_> {
                 render_area: vk::Rect2D::default(),
                 global_set: self.global_set,
                 bindings: self.bindings,
+                index: plan.index as u32,
+                draws: self.draws.as_ref(),
             };
             match &plan.rendering {
                 Some(r) => {
@@ -1352,13 +1461,8 @@ impl<R> Drop for Executor<R> {
                 device.destroy_command_pool(slot.pool, None);
                 device.destroy_fence(slot.fence, None);
                 device.destroy_semaphore(slot.image_available, None);
-                if slot.queries != vk::QueryPool::null() {
-                    device.destroy_query_pool(slot.queries, None);
-                }
-                if slot.statistics != vk::QueryPool::null() {
-                    device.destroy_query_pool(slot.statistics, None);
-                }
             }
+            destroy_queries(device, &mut slot);
         }
     }
 }
@@ -1383,6 +1487,171 @@ fn name_hash<R>(graph: &FrameGraph<R>, baked: &BakedGraph) -> u64 {
         }
     }
     hash
+}
+
+/// Spans a slot's draw pools first have room for; they grow to the next
+/// power of two above what a frame asked for.
+const INITIAL_DRAW_SPANS: u32 = 256;
+
+/// Destroy and create `pool` as `count` queries of `kind`.
+fn replace_pool(gpu: &GpuDevice, pool: &mut vk::QueryPool, kind: vk::QueryType, count: u32) -> Result<()> {
+    if *pool != vk::QueryPool::null() {
+        unsafe { gpu.device.destroy_query_pool(*pool, None) };
+        *pool = vk::QueryPool::null();
+    }
+    let mut info = vk::QueryPoolCreateInfo::default().query_type(kind).query_count(count);
+    if kind == vk::QueryType::PIPELINE_STATISTICS {
+        info = info.pipeline_statistics(STATISTICS_FLAGS);
+    }
+    *pool = unsafe { gpu.device.create_query_pool(&info, None) }?;
+    Ok(())
+}
+
+/// The pools `level` needs for `passes` passes in `slot` (idle): pass
+/// timestamps, and either a statistics query per pass (`Passes`) or the
+/// draw pools (`Draws`).
+fn create_pass_queries(gpu: &GpuDevice, slot: &mut Slot, passes: usize, level: ProfileLevel) -> Result<()> {
+    if level == ProfileLevel::Off || gpu.timestamp_period <= 0.0 {
+        return Ok(());
+    }
+    let needed = 2 * passes as u32;
+    let device = &gpu.device;
+    if slot.query_capacity < needed {
+        replace_pool(gpu, &mut slot.queries, vk::QueryType::TIMESTAMP, needed)?;
+        slot.query_capacity = needed;
+        if slot.statistics != vk::QueryPool::null() {
+            unsafe { device.destroy_query_pool(slot.statistics, None) };
+            slot.statistics = vk::QueryPool::null();
+        }
+    }
+    let pass_statistics = level == ProfileLevel::Passes && gpu.pipeline_statistics;
+    if pass_statistics && slot.statistics == vk::QueryPool::null() {
+        replace_pool(
+            gpu,
+            &mut slot.statistics,
+            vk::QueryType::PIPELINE_STATISTICS,
+            slot.query_capacity / 2,
+        )?;
+    } else if !pass_statistics && slot.statistics != vk::QueryPool::null() {
+        unsafe { device.destroy_query_pool(slot.statistics, None) };
+        slot.statistics = vk::QueryPool::null();
+    }
+    if level == ProfileLevel::Draws && slot.draw_timestamps == vk::QueryPool::null() {
+        create_draw_queries(gpu, slot, INITIAL_DRAW_SPANS)?;
+    }
+    Ok(())
+}
+
+/// `slot`'s (idle) draw pools, with room for `capacity` spans.
+fn create_draw_queries(gpu: &GpuDevice, slot: &mut Slot, capacity: u32) -> Result<()> {
+    replace_pool(gpu, &mut slot.draw_timestamps, vk::QueryType::TIMESTAMP, 2 * capacity)?;
+    if gpu.pipeline_statistics {
+        replace_pool(
+            gpu,
+            &mut slot.draw_statistics,
+            vk::QueryType::PIPELINE_STATISTICS,
+            capacity,
+        )?;
+    }
+    slot.draw_capacity = capacity;
+    slot.draw_needed = 0;
+    Ok(())
+}
+
+/// Every query pool of `slot` (idle), and what its last submit wrote.
+fn destroy_queries(device: &ash::Device, slot: &mut Slot) {
+    for pool in [
+        &mut slot.queries,
+        &mut slot.statistics,
+        &mut slot.draw_timestamps,
+        &mut slot.draw_statistics,
+    ] {
+        if *pool != vk::QueryPool::null() {
+            unsafe { device.destroy_query_pool(*pool, None) };
+            *pool = vk::QueryPool::null();
+        }
+    }
+    slot.query_capacity = 0;
+    slot.pending_queries = 0;
+    slot.draw_capacity = 0;
+    slot.draw_needed = 0;
+    slot.draw_spans.clear();
+}
+
+/// The queries `slot`'s last submit wrote (its fence has signalled), as a
+/// frame; each pass's time is also added to `accum`. `None` if the pass
+/// timestamps could not be read.
+fn read_queries(gpu: &GpuDevice, slot: &Slot, accum: &mut [(f64, u64)]) -> Option<GpuFrame> {
+    let device = &gpu.device;
+    let period = gpu.timestamp_period as f64;
+    let ms = |pair: &[u64; 2]| pair[1].saturating_sub(pair[0]) as f64 * period / 1.0e6;
+    let mut data = vec![0u64; slot.pending_queries as usize];
+    unsafe { device.get_query_pool_results(slot.queries, 0, &mut data, vk::QueryResultFlags::TYPE_64) }.ok()?;
+    let mut frame = GpuFrame::default();
+    for (pass, pair) in data.as_chunks::<2>().0.iter().enumerate() {
+        let t = ms(pair);
+        frame.passes.push(t as f32);
+        if let Some(accum) = accum.get_mut(pass) {
+            accum.0 += t;
+            accum.1 += 1;
+        }
+    }
+    let passes = frame.passes.len();
+    if slot.statistics != vk::QueryPool::null() {
+        // One element per query: its counters.
+        let mut counts = vec![[0u64; PassStatistics::COUNTERS]; passes];
+        let read =
+            unsafe { device.get_query_pool_results(slot.statistics, 0, &mut counts, vk::QueryResultFlags::TYPE_64) };
+        if read.is_ok() {
+            frame.statistics = counts.into_iter().map(PassStatistics::from_counts).collect();
+        }
+    }
+    // Spans hold the query indices 0..len, every one written.
+    let spans = slot.draw_spans.len();
+    if spans > 0 {
+        let mut stamps = vec![0u64; 2 * spans];
+        let read = unsafe {
+            device.get_query_pool_results(slot.draw_timestamps, 0, &mut stamps, vk::QueryResultFlags::TYPE_64)
+        };
+        if read.is_err() {
+            return Some(frame);
+        }
+        let mut counts = vec![[0u64; PassStatistics::COUNTERS]; spans];
+        let counted = slot.draw_statistics != vk::QueryPool::null()
+            && unsafe {
+                device.get_query_pool_results(slot.draw_statistics, 0, &mut counts, vk::QueryResultFlags::TYPE_64)
+            }
+            .is_ok();
+        let mut shaders: BTreeMap<(u32, Arc<str>), ShaderSample> = BTreeMap::new();
+        for (span, pair) in slot.draw_spans.iter().zip(stamps.as_chunks::<2>().0) {
+            let sample = shaders
+                .entry((span.pass, span.label.clone()))
+                .or_insert_with(|| ShaderSample {
+                    pass: span.pass,
+                    label: span.label.clone(),
+                    draws: 0,
+                    ms: 0.0,
+                    statistics: PassStatistics::default(),
+                });
+            sample.draws += 1;
+            sample.ms += ms(pair) as f32;
+            if counted {
+                sample.statistics += PassStatistics::from_counts(counts[span.index as usize]);
+            }
+        }
+        frame.shaders = shaders.into_values().collect();
+        if counted {
+            // Two statistics queries cannot be active at once: at `Draws` a
+            // pass's counters are its spans' sum.
+            frame.statistics = vec![PassStatistics::default(); passes];
+            for s in &frame.shaders {
+                if let Some(total) = frame.statistics.get_mut(s.pass as usize) {
+                    *total += s.statistics;
+                }
+            }
+        }
+    }
+    Some(frame)
 }
 
 fn destroy_pass_cmds(device: &ash::Device, cmds: &mut Vec<(vk::CommandPool, vk::CommandBuffer)>) {

@@ -7,9 +7,12 @@
 //! fixed camera or camera path. After `--warmup` frames (the subdivision
 //! settles; default 60) and at least a second (GPU clocks) it renders `--frames` frames (default 300) with
 //! per-pass GPU timestamps and reports:
-//! * time `pass/<name>`: median GPU time per frame; `gpu_total`: the sum of
-//!   the passes' medians (the per-frame sums' spread), both without
-//!   the readback copy only offscreen rendering has;
+//! * time `pass/<name>`: median GPU time per frame, from after the pass's
+//!   barriers to its end (since 2026-12-06: before, it began ahead of
+//!   them and took in their transitions and the wait for the previous
+//!   pass's tail; `bench/results/baseline/` predates the change);
+//!   `gpu_total`: the sum of the passes' medians (the per-frame sums'
+//!   spread), both without the readback copy only offscreen rendering has;
 //! * time `cpu_frame`: the render thread's CPU time per frame (declare,
 //!   prepare, record, submit; the wait for a free frame slot excluded), and
 //!   `cpu_record`, the executor's recording and barrier part of it (both

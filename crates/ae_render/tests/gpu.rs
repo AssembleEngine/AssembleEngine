@@ -123,6 +123,20 @@ fn run_demo(
     profile: bool,
     text: bool,
 ) -> (Vec<u8>, usize) {
+    run_demo_with(gpu, extent, bake, frames, profile, text, &mut |_, _| {})
+}
+
+/// [`run_demo`] with `before(frame, executor)` called before each frame's
+/// `begin_frame` (the graph is baked by then).
+fn run_demo_with(
+    gpu: &Arc<GpuDevice>,
+    extent: vk::Extent2D,
+    bake: BakeOptions,
+    frames: usize,
+    profile: bool,
+    text: bool,
+    before: &mut dyn FnMut(usize, &mut Executor<demo::DemoPass>),
+) -> (Vec<u8>, usize) {
     let config = ExecutorConfig {
         frames_in_flight: 2,
         profile,
@@ -191,7 +205,8 @@ fn run_demo(
     let params_id = resources.params_staging;
     let target_id = resources.target;
     let mut last = None;
-    for _ in 0..frames {
+    for frame in 0..frames {
+        before(frame, &mut executor);
         let token = executor.begin_frame().unwrap();
         executor
             .execute(
@@ -262,6 +277,82 @@ fn demo_graph_renders_validation_clean_and_aliasing_is_invisible() {
     };
     assert_ne!(pixel(64, 80), pixel(192, 80));
     assert_ne!(pixel(64, 80), pixel(4, 4));
+    assert_clean(&gpu);
+}
+
+/// F8's path: profiling switched between frames of a baked graph, off →
+/// per draw → per pass → off, validation clean (a per-draw statistics query
+/// inside a pass's would not be), with the same image as never profiling.
+/// Off reads nothing back; per draw names each span's shader and sums its
+/// counters into its pass; per pass has no shaders.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn profile_levels_switch_between_frames_validation_clean() {
+    use ae_render::profile::{GpuFrame, ProfileLevel};
+    let gpu = gpu();
+    let extent = vk::Extent2D {
+        width: 256,
+        height: 128,
+    };
+    let bake = BakeOptions { aliasing: true };
+    let (plain, _) = run_demo(&gpu, extent, bake, 16, false, false);
+    let mut read: Vec<(ProfileLevel, Vec<GpuFrame>)> = Vec::new();
+    let (switched, _) = run_demo_with(&gpu, extent, bake, 16, false, false, &mut |frame, executor| {
+        let level = [
+            ProfileLevel::Off,
+            ProfileLevel::Draws,
+            ProfileLevel::Passes,
+            ProfileLevel::Off,
+        ][frame / 4];
+        if level != executor.profile() {
+            // What was read at the old level; a switch drops the rest.
+            read.push((executor.profile(), executor.take_gpu_detail()));
+            executor.set_profile(level).unwrap();
+            assert_eq!(executor.profile(), level);
+        }
+        if frame == 15 {
+            read.push((level, executor.take_gpu_detail()));
+        }
+    });
+    assert_eq!(fnv(&switched), fnv(&plain), "profiling must not change the image");
+    let levels: Vec<ProfileLevel> = read.iter().map(|(l, _)| *l).collect();
+    assert_eq!(
+        levels,
+        [
+            ProfileLevel::Off,
+            ProfileLevel::Draws,
+            ProfileLevel::Passes,
+            ProfileLevel::Off
+        ]
+    );
+    assert!(read[0].1.is_empty() && read[3].1.is_empty(), "off reads nothing back");
+    let draws = &read[1].1;
+    assert!(!draws.is_empty(), "per-draw frames were read back");
+    for frame in draws {
+        assert_eq!(frame.passes.len(), 9, "one time per baked pass");
+        let mut labels: Vec<&str> = frame.shaders.iter().map(|s| &*s.label).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels, ["composite", "filter", "triangle"], "{:?}", frame.shaders);
+        assert!(frame.shaders.iter().all(|s| s.draws == 1), "{:?}", frame.shaders);
+        if gpu.pipeline_statistics {
+            let triangle = frame.shaders.iter().find(|s| &*s.label == "triangle").unwrap();
+            assert!(triangle.statistics.vertex_invocations >= 3, "{triangle:?}");
+            assert!(triangle.statistics.fragment_invocations > 0, "{triangle:?}");
+            let filter = frame.shaders.iter().find(|s| &*s.label == "filter").unwrap();
+            assert!(filter.statistics.compute_invocations > 0, "{filter:?}");
+            // A pass's counters are its spans' sum.
+            let pass = triangle.pass as usize;
+            assert_eq!(frame.statistics[pass], triangle.statistics);
+        }
+    }
+    let passes = &read[2].1;
+    assert!(!passes.is_empty(), "per-pass frames were read back");
+    for frame in passes {
+        assert_eq!(frame.passes.len(), 9);
+        assert!(frame.shaders.is_empty(), "per pass measures no draws");
+        assert_eq!(frame.statistics.len(), if gpu.pipeline_statistics { 9 } else { 0 });
+    }
     assert_clean(&gpu);
 }
 
@@ -545,7 +636,11 @@ fn depth_and_multiple_targets_with(depth_format: vk::Format, record_threads: usi
             let d = ctx.device;
             match *pass {
                 0..=2 => unsafe {
-                    let pipeline = if *pass == 2 { self.decal } else { self.mrt };
+                    let (pipeline, label) = if *pass == 2 {
+                        (self.decal, "decal")
+                    } else {
+                        (self.mrt, "mrt")
+                    };
                     d.cmd_bind_pipeline(ctx.cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
                     for r in &self.rects[*pass as usize] {
                         d.cmd_push_constants(
@@ -555,7 +650,7 @@ fn depth_and_multiple_targets_with(depth_format: vk::Format, record_threads: usi
                             0,
                             pipeline::push_bytes(r),
                         );
-                        d.cmd_draw(ctx.cmd, 6, 1, 0, 0);
+                        ctx.span(label, || d.cmd_draw(ctx.cmd, 6, 1, 0, 0));
                     }
                 },
                 3 => {
@@ -717,6 +812,11 @@ fn depth_and_multiple_targets_with(depth_format: vk::Format, record_threads: usi
     )
     .unwrap();
     executor.set_graph(graph).unwrap();
+    // On the threads, also per draw: the spans take their queries from one
+    // counter across the passes' threads.
+    if record_threads > 1 {
+        executor.set_profile(ae_render::profile::ProfileLevel::Draws).unwrap();
+    }
     let mut recorder = Draw {
         mrt,
         decal,
@@ -780,6 +880,16 @@ fn depth_and_multiple_targets_with(depth_format: vk::Format, record_threads: usi
         if record_threads > 1 { 3 } else { 0 },
         "recorded on the threads"
     );
+    let detail = executor.take_gpu_detail();
+    if record_threads > 1 {
+        assert!(!detail.is_empty(), "per-draw frames were read back");
+        for frame in &detail {
+            let shaders: Vec<(u32, &str, u32)> = frame.shaders.iter().map(|s| (s.pass, &*s.label, s.draws)).collect();
+            assert_eq!(shaders, [(0, "mrt", 1), (1, "mrt", 2), (2, "decal", 1)]);
+        }
+    } else {
+        assert!(detail.is_empty(), "profiling is off");
+    }
     drop(executor);
     unsafe {
         device.destroy_pipeline(mrt, None);

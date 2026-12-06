@@ -401,7 +401,13 @@ impl UiRenderer {
                 }
                 device.cmd_push_constants(cmd, self.layout, bindless::PUSH_STAGES, 0, pipeline::push_bytes(&push));
                 device.cmd_set_scissor(cmd, 0, &[scissor]);
-                device.cmd_draw(cmd, draw.vertices.end - draw.vertices.start, 1, draw.vertices.start, 0);
+                let label = match draw.op {
+                    Op::Paint { .. } => "rmlui paint",
+                    Op::Mask(_) => "rmlui mask",
+                };
+                ctx.span(label, || {
+                    device.cmd_draw(cmd, draw.vertices.end - draw.vertices.start, 1, draw.vertices.start, 0)
+                });
             }
         }
     }

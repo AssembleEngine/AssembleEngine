@@ -155,6 +155,7 @@ pub mod keys {
     pub const Y: u32 = 1 << 19;
     pub const F6: u32 = 1 << 20;
     pub const F7: u32 = 1 << 21;
+    pub const F8: u32 = 1 << 22;
     pub const F9: u32 = 1 << 23;
 }
 
@@ -459,6 +460,7 @@ fn toggle(key: sdl::SDL_Keycode) -> u32 {
         sdl::SDLK_Y => keys::Y,
         sdl::SDLK_F6 => keys::F6,
         sdl::SDLK_F7 => keys::F7,
+        sdl::SDLK_F8 => keys::F8,
         sdl::SDLK_F9 => keys::F9,
         sdl::SDLK_H => keys::H,
         sdl::SDLK_X => keys::X,

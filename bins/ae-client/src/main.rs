@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X]
-//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--mailbox]
+//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--gpu-profile] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
@@ -69,7 +69,24 @@
 //! G fog, C freeze the LOD, P print the camera, V v-sync (on by default;
 //! `--mailbox` starts it off), N toggle render module flag bit 0, M tileset,
 //! B blend weights, O water surface, H shadows, Z bloom, X explosion,
-//! U HDR/SDR, Esc quits.
+//! U HDR/SDR, F8 GPU profiling, Esc quits.
+//!
+//! F8 (`--gpu-profile` starts with it on; off by default, and off creates
+//! no query pool and records no query) times every pass and every draw and
+//! dispatch, with a pipeline-statistics query around each (`ProfileLevel::Draws`).
+//! The title then shows the GPU total (the sum of the passes' medians) and
+//! the three costliest passes, and P prints, after the camera line, the
+//! table of the last 2 s of frames (at most 240; it starts over at a rebake
+//! and at each F8): each pass (`pass/<name>`, as the bench names it),
+//! costliest first, with its median and max GPU time, its share of the
+//! total and its counters, and under it each shader (pipeline) it ran, its
+//! draws and dispatches summed per frame, with the time per invocation of
+//! its busiest stage. Passes at 0.000 ms fold into one line. The timestamps
+//! around each draw may make the GPU finish it before the next begins, so
+//! the times may run higher than with F8 off and than the bench's (not
+//! measured). With
+//! `--capture`, `--gpu-profile` prints the same table for the captured
+//! frames.
 //!
 //! `--hdr off|auto|hdr10|scrgb` picks the swapchain's encoding (M13 stage 5;
 //! auto by default: HDR10 whenever the surface offers the pair, else scRGB,
@@ -212,6 +229,8 @@ struct Options {
     camera_focus: Option<f32>,
     seconds: Option<f32>,
     exercise: bool,
+    /// `--gpu-profile`: start with GPU profiling on (F8).
+    gpu_profile: bool,
     game_ui: Option<hud::Source>,
     present: PresentPolicy,
     frames_in_flight: usize,
@@ -338,6 +357,7 @@ impl Default for Options {
             camera_focus: None,
             seconds: None,
             exercise: false,
+            gpu_profile: false,
             game_ui: None,
             present: PresentPolicy::Fifo,
             frames_in_flight: 2,
@@ -404,7 +424,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 7.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -451,6 +471,7 @@ fn parse() -> Result<Options> {
             }
             "--seconds" => o.seconds = Some(value("--seconds", &mut args)?.parse().context("--seconds")?),
             "--exercise" => o.exercise = true,
+            "--gpu-profile" => o.gpu_profile = true,
             "--probe-display" => o.probe_display = true,
             "--working-space" => {
                 o.working_space = value("--working-space", &mut args)?
@@ -1608,6 +1629,19 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     // it. `--capture-seconds`: the sim runs on, a stream every tick and two
     // frames per tick, the clocks pinned to the ticks.
     let mut headless = Headless::new(&gpu, &mut app, target, config)?;
+    // `--gpu-profile`: per pass and per draw, as F8 in the window; the
+    // table prints after the capture.
+    let mut profile = o.gpu_profile.then(ae_render::profile::ProfileWindow::default);
+    if profile.is_some() {
+        headless.set_profile(ae_render::profile::ProfileLevel::Draws)?;
+    }
+    let mut collect = |headless: &mut Headless<_>| {
+        if let Some(window) = profile.as_mut() {
+            for frame in headless.take_gpu_detail() {
+                window.push(Instant::now(), frame);
+            }
+        }
+    };
     if let Some((sim, link)) = live.as_mut() {
         let t = Instant::now();
         sim.stream(link, Duration::ZERO)?;
@@ -1622,6 +1656,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
             const TICK: f32 = 1.0 / 30.0;
             view.lock().unwrap().time = Some(0.0);
             headless.frames(&mut app, o.capture_frames as usize)?;
+            collect(&mut headless);
             for tick in 0..(seconds / TICK).round() as u32 {
                 if let Some((sim, link)) = live.as_mut() {
                     sim.tick()?;
@@ -1631,15 +1666,37 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
                 for half in 0..2 {
                     view.lock().unwrap().time = Some((tick as f32 + half as f32 * 0.5) * TICK);
                     headless.frames(&mut app, 1)?;
+                    collect(&mut headless);
                 }
             }
             headless.finish()?
         }
         None => {
-            headless.frames(&mut app, o.capture_frames as usize)?;
+            for _ in 0..o.capture_frames {
+                headless.frames(&mut app, 1)?;
+                collect(&mut headless);
+            }
             headless.finish()?
         }
     };
+    if let Some(summary) = profile.and_then(|w| w.summary(&executor.pass_names)) {
+        let summary = ae_render::profile::ProfileSummary {
+            queries: executor.profile_queries,
+            unmeasured: executor.profile_unmeasured,
+            ..summary
+        };
+        let units = (o.units > 0).then(|| format!("--units {}", o.units));
+        print!(
+            "{}",
+            summary.table(&profile_header(
+                &summary,
+                [extent.width, extent.height],
+                "SDR readback",
+                "offscreen",
+                units
+            ))
+        );
+    }
     drop(live);
     let pixels = app.readback().context("no readback")?;
     let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
@@ -1664,6 +1721,43 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// The lines over the GPU profile's table: what was drawn and how, and
+/// what to read the times with.
+fn profile_header(
+    summary: &ae_render::profile::ProfileSummary,
+    extent: [u32; 2],
+    output: &str,
+    present_mode: &str,
+    units: Option<String>,
+) -> Vec<String> {
+    let mut header = vec![format!(
+        "GPU profile: {}x{}, {output}, {present_mode}, {}; {} frames over {:.1} s (median and max); {} queries a frame{}",
+        extent[0],
+        extent[1],
+        units.unwrap_or_else(|| "no sim".into()),
+        summary.frames,
+        summary.seconds,
+        summary.queries,
+        if summary.unmeasured > 0 {
+            format!(
+                ", {} draws unmeasured in the last frame (the pools grow)",
+                summary.unmeasured
+            )
+        } else {
+            String::new()
+        }
+    )];
+    if present_mode.starts_with("FIFO") {
+        header.push("v-sync is on: FIFO lowers the GPU's clocks and inflates the pass times (V turns it off)".into());
+    }
+    header.push(
+        "timestamps around every draw may make each finish before the next starts: times may run higher than the bench's pass/*"
+            .into(),
+    );
+    header.push("ns/inv: GPU time per invocation of the busiest stage (= ms per million)".into());
+    header
 }
 
 fn run(o: Options) -> Result<ExitCode> {
@@ -1730,7 +1824,7 @@ fn run(o: Options) -> Result<ExitCode> {
         frames_in_flight: o.frames_in_flight,
         present: o.present,
         max_fps: 0,
-        profile: false,
+        profile: o.gpu_profile,
         verbose: false,
         record_threads: o.record_threads,
         hdr: HdrControl {
@@ -1745,6 +1839,7 @@ fn run(o: Options) -> Result<ExitCode> {
     let ui: sim::UiQueue = Arc::default();
     let sim_speed = sim::SimSpeed::default();
     let mut vsync = o.present == PresentPolicy::Fifo;
+    let mut profiling = o.gpu_profile;
     let ui_view = o.game_ui.as_ref().map(|_| sim::UiViewFeed::default());
     // Input goes to the client step on the render thread; what it asks of
     // the window comes back.
@@ -1887,6 +1982,40 @@ fn run(o: Options) -> Result<ExitCode> {
                 play::Request::Quit => quit_asked = true,
                 play::Request::ToggleHdr => toggle_hdr = true,
                 play::Request::ToggleVsync => toggle_vsync = true,
+                play::Request::ToggleProfile => {
+                    profiling = !profiling;
+                    thread.set_profile(profiling);
+                    println!(
+                        "GPU profiling {}",
+                        if profiling {
+                            "on: the title shows the GPU total and the 3 costliest passes, P prints every pass and shader"
+                        } else {
+                            "off"
+                        }
+                    );
+                }
+                play::Request::PrintProfile if profiling => {
+                    let render = thread.stats();
+                    let units = sim_thread
+                        .as_ref()
+                        .map(|t| t.stats())
+                        .filter(|s| s.ready)
+                        .map(|s| format!("{} units", s.units));
+                    match &render.profile {
+                        Some(summary) => print!(
+                            "{}",
+                            summary.table(&profile_header(
+                                summary,
+                                render.extent,
+                                &render.output,
+                                &render.present_mode,
+                                units
+                            ))
+                        ),
+                        None => println!("GPU profile: no frame read back yet"),
+                    }
+                }
+                play::Request::PrintProfile => {}
                 play::Request::TextInput(on) => window.set_text_input(on),
             }
         }
@@ -2033,7 +2162,13 @@ fn run(o: Options) -> Result<ExitCode> {
                 " (display SDR)".into()
             };
             let detail = detail + &format!(" | {}{display}", render.output);
-            window.set_title(&format!("AssembleEngine | {label} | {fps:.0} fps{detail}"));
+            // F8: the GPU total and the three costliest passes, first.
+            let gpu = match (&render.profile, render.profiling) {
+                (Some(summary), true) => format!(" | {}", summary.title()),
+                (None, true) => " | GPU profiling (no frame yet)".into(),
+                _ => String::new(),
+            };
+            window.set_title(&format!("AssembleEngine | {label} | {fps:.0} fps{gpu}{detail}"));
             sample = (Instant::now(), frames);
         }
         std::thread::sleep(Duration::from_millis(2));

@@ -37,6 +37,11 @@ pub enum Request {
     ToggleHdr,
     /// The V key: vsync on or off.
     ToggleVsync,
+    /// The F8 key: GPU profiling on or off.
+    ToggleProfile,
+    /// The P key, after the camera line: the GPU profile's table (while
+    /// profiling).
+    PrintProfile,
     /// A UI text field took or left the keyboard.
     TextInput(bool),
 }
@@ -202,6 +207,13 @@ impl ClientStep for Play {
                 explode_around(&mut view, &self.world.source, target, 3, seed);
                 self.last_boom = Instant::now();
             }
+        }
+        if events.pressed & keys::F8 != 0 {
+            self.request(Request::ToggleProfile);
+        }
+        // After `steer` printed the camera line.
+        if events.pressed & keys::P != 0 {
+            self.request(Request::PrintProfile);
         }
         if self.world.observer && events.pressed & keys::Y != 0 {
             self.world
@@ -381,16 +393,32 @@ mod tests {
         })
     }
 
-    /// Without a HUD: the window's keys come back as requests, a right click
+    /// Without a HUD: the window's keys come back as requests (P's after
+    /// the camera line), a right click
     /// orders (no units: nothing is selected) at the ground point, Y asks
     /// for the next observer and pause pauses.
     #[test]
     fn the_step_turns_the_world_input_into_requests_and_orders() -> anyhow::Result<()> {
         let mut rig = Rig::new(None)?;
-        rig.step([key(ui_keys::ESCAPE, 0), key(0, keys::U), key(0, keys::V)].concat());
+        rig.step(
+            [
+                key(ui_keys::ESCAPE, 0),
+                key(0, keys::U),
+                key(0, keys::V),
+                key(0, keys::F8),
+                key(0, keys::P),
+            ]
+            .concat(),
+        );
         assert_eq!(
             rig.requests.try_iter().collect::<Vec<_>>(),
-            [Request::Quit, Request::ToggleHdr, Request::ToggleVsync]
+            [
+                Request::Quit,
+                Request::ToggleHdr,
+                Request::ToggleVsync,
+                Request::ToggleProfile,
+                Request::PrintProfile
+            ]
         );
         rig.step(click(Click::RIGHT, (0.5, 0.5)).into());
         match &rig.orders()[..] {

@@ -3,7 +3,9 @@
 //! recorded. A command that names a resource the pass did not declare
 //! with a fitting role, or a range outside its buffer, or a pipeline of the
 //! wrong kind or attachments, stops the frame with an error that names the
-//! pass and the command. Nothing is recorded past it.
+//! pass and the command. Nothing is recorded past it. Each draw and
+//! dispatch is a span of its pipeline's name ([`PassContext::span`]: per-draw
+//! profiling).
 
 use super::pipelines::Built;
 use crate::executor::PassContext;
@@ -240,10 +242,12 @@ pub fn record(
                 first_instance,
             } => {
                 need_graphics()?;
-                bound
+                let built = bound
                     .context("draw before a pipeline")
                     .map_err(|e| fail(e.to_string()))?;
-                unsafe { device.cmd_draw(cmd, vertices, instances, first_vertex, first_instance) };
+                ctx.span(&built.name, || unsafe {
+                    device.cmd_draw(cmd, vertices, instances, first_vertex, first_instance)
+                });
             }
             Command::DrawIndexed {
                 indices,
@@ -253,14 +257,16 @@ pub fn record(
                 first_instance,
             } => {
                 need_graphics()?;
-                bound
+                let built = bound
                     .context("draw before a pipeline")
                     .map_err(|e| fail(e.to_string()))?;
                 let (left, size) = index.ok_or_else(|| fail("an indexed draw without an index buffer".into()))?;
                 if (first_index as u64 + indices as u64) * size > left {
                     return Err(fail(format!("indices {first_index}+{indices} past the index buffer")));
                 }
-                unsafe { device.cmd_draw_indexed(cmd, indices, instances, first_index, vertex_offset, first_instance) };
+                ctx.span(&built.name, || unsafe {
+                    device.cmd_draw_indexed(cmd, indices, instances, first_index, vertex_offset, first_instance)
+                });
             }
             Command::DrawIndirect {
                 buffer: r,
@@ -275,7 +281,7 @@ pub fn record(
                 stride,
             } => {
                 need_graphics()?;
-                bound
+                let built = bound
                     .context("draw before a pipeline")
                     .map_err(|e| fail(e.to_string()))?;
                 let indexed = matches!(c, Command::DrawIndexedIndirect { .. });
@@ -300,27 +306,27 @@ pub fn record(
                 if !offset.is_multiple_of(4) || !in_range(offset, span, b.size) {
                     return Err(fail(format!("{span} bytes at {offset} in a buffer of {}", b.size)));
                 }
-                unsafe {
+                ctx.span(&built.name, || unsafe {
                     if indexed {
                         device.cmd_draw_indexed_indirect(cmd, b.buffer, b.offset + offset, count, stride)
                     } else {
                         device.cmd_draw_indirect(cmd, b.buffer, b.offset + offset, count, stride)
                     }
-                };
+                });
             }
             Command::Dispatch(g) => {
-                if bound.is_none_or(|b| b.point != vk::PipelineBindPoint::COMPUTE) {
+                let Some(built) = bound.filter(|b| b.point == vk::PipelineBindPoint::COMPUTE) else {
                     return Err(fail("a dispatch without a compute pipeline".into()));
-                }
+                };
                 if (0..3).any(|i| g[i] > limits.workgroups[i]) {
                     return Err(fail(format!("{g:?} workgroups (at most {:?})", limits.workgroups)));
                 }
-                unsafe { device.cmd_dispatch(cmd, g[0], g[1], g[2]) };
+                ctx.span(&built.name, || unsafe { device.cmd_dispatch(cmd, g[0], g[1], g[2]) });
             }
             Command::DispatchIndirect { buffer: r, offset } => {
-                if bound.is_none_or(|b| b.point != vk::PipelineBindPoint::COMPUTE) {
+                let Some(built) = bound.filter(|b| b.point == vk::PipelineBindPoint::COMPUTE) else {
                     return Err(fail("a dispatch without a compute pipeline".into()));
-                }
+                };
                 if !info.has(r, |role| role == Role::IndirectBuffer || storage_any(role)) {
                     return Err(fail(format!("resource #{r} is not this pass's indirect buffer")));
                 }
@@ -328,7 +334,9 @@ pub fn record(
                 if !offset.is_multiple_of(4) || !in_range(offset, DISPATCH_BYTES, b.size) {
                     return Err(fail(format!("12 bytes at {offset} in a buffer of {}", b.size)));
                 }
-                unsafe { device.cmd_dispatch_indirect(cmd, b.buffer, b.offset + offset) };
+                ctx.span(&built.name, || unsafe {
+                    device.cmd_dispatch_indirect(cmd, b.buffer, b.offset + offset)
+                });
             }
             Command::FillBuffer {
                 buffer: r,

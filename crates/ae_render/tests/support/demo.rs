@@ -386,7 +386,7 @@ mod gpu {
             match *pass {
                 DemoPass::Triangle => unsafe {
                     device.cmd_bind_pipeline(ctx.cmd, vk::PipelineBindPoint::GRAPHICS, self.triangle);
-                    device.cmd_draw(ctx.cmd, 3, 1, 0, 0);
+                    ctx.span("triangle", || device.cmd_draw(ctx.cmd, 3, 1, 0, 0));
                 },
                 DemoPass::Upload { src, dst } => {
                     let (src, dst) = (ctx.buffer(src)?, ctx.buffer(dst)?);
@@ -414,9 +414,9 @@ mod gpu {
                         device.cmd_bind_pipeline(ctx.cmd, vk::PipelineBindPoint::COMPUTE, self.filter);
                     }
                     self.bind(ctx, vk::PipelineBindPoint::COMPUTE, push);
-                    unsafe {
-                        device.cmd_dispatch(ctx.cmd, dst.extent.width.div_ceil(8), dst.extent.height.div_ceil(8), 1);
-                    }
+                    ctx.span("filter", || unsafe {
+                        device.cmd_dispatch(ctx.cmd, dst.extent.width.div_ceil(8), dst.extent.height.div_ceil(8), 1)
+                    });
                 }
                 DemoPass::Composite { left, right } => {
                     let (left, right) = (ctx.image(left)?, ctx.image(right)?);
@@ -428,9 +428,7 @@ mod gpu {
                         device.cmd_bind_pipeline(ctx.cmd, vk::PipelineBindPoint::GRAPHICS, self.composite);
                     }
                     self.bind(ctx, vk::PipelineBindPoint::GRAPHICS, push);
-                    unsafe {
-                        device.cmd_draw(ctx.cmd, 3, 1, 0, 0);
-                    }
+                    ctx.span("composite", || unsafe { device.cmd_draw(ctx.cmd, 3, 1, 0, 0) });
                     if let Some(text) = &self.text {
                         text.draw(ctx)?;
                     }

@@ -8,6 +8,7 @@
 //! - `swapchain`, `memory`, `pipeline`: Vulkan plumbing;
 //! - `executor`: realizes a baked [`ae_framegraph`] graph, records and submits;
 //! - `thread`: the GPU render thread and the `RenderApp` interface;
+//! - `profile`: GPU profiling's frames, its window of the last 2 s and its table;
 //! - `module`, `scene`: the scene's render module (WASM) on the host, its engine
 //!   inputs and the engine's tail (UI, encode, present or readback);
 //! - `upload`: one-shot uploads of static buffers and images;
@@ -30,6 +31,7 @@ pub mod memory;
 pub mod models;
 pub mod module;
 pub mod pipeline;
+pub mod profile;
 pub mod scene;
 pub mod swapchain;
 pub mod terrain;
