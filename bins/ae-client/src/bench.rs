@@ -103,7 +103,7 @@ pub struct BenchOptions {
     pub save: bool,
     /// `--record-threads`.
     pub record_threads: usize,
-    /// `--particles-full`.
+    /// `--particles-full` (the default), `--particles-half`.
     pub particles_full: bool,
     /// `--no-particle-checkerboard` clears it.
     pub particle_checkerboard: bool,
@@ -145,9 +145,9 @@ impl Default for BenchOptions {
             out: PathBuf::from("bench/results"),
             save: true,
             record_threads: 1,
-            particles_full: false,
+            particles_full: true,
             particle_checkerboard: true,
-            particle_blend: "sorted",
+            particle_blend: "packets",
             unit_lod_pixels: 2.0,
             unit_lod_budget: 0.0,
             unit_min_pixels: super::UNIT_MIN_PIXELS,

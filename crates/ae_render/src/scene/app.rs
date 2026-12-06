@@ -315,6 +315,9 @@ impl SceneApp {
         if self.tail.output == Output::Readback {
             flags |= ae_render_abi::module::DECLARE_READBACK;
         }
+        if self.gpu.as_ref().is_some_and(|g| g.compute_subgroups_32) {
+            flags |= ae_render_abi::module::DECLARE_SUBGROUP_32;
+        }
         DeclareTarget {
             width: extent.width,
             height: extent.height,

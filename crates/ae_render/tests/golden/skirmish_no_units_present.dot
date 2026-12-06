@@ -5,27 +5,26 @@ digraph frame_graph {
   p3 [label="1: lights store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p4 [label="2: lights list\nTransfer (conditional)", fillcolor="#fff3cd"];
   p5 [label="3: lights\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p11 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p10 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
   p0 [label="5: hill shadows\nCompute (conditional)", fillcolor="#d1e7dd"];
   p2 [label="6: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
   p7 [label="7: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
   p6 [label="8: terrain\nGraphics", fillcolor="#cfe2ff"];
-  p8 [label="9: particles depth\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p9 [label="10: particles\nGraphics", fillcolor="#cfe2ff"];
-  p10 [label="11: particles composite\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p12 [label="12: exposure meter\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p13 [label="13: exposure adapt\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p14 [label="14: bloom downsample\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p15 [label="15: bloom blur x\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p16 [label="16: bloom blur y\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p17 [label="17: tonemap\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p18 [label="18: encode\nGraphics", fillcolor="#cfe2ff"];
-  p19 [label="19: ui\nGraphics", fillcolor="#cfe2ff"];
-  p20 [label="20: present\nPresent", fillcolor="#e2e3e5"];
+  p8 [label="9: particles packets\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p9 [label="10: particles composite\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p11 [label="11: exposure meter\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p12 [label="12: exposure adapt\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p13 [label="13: bloom downsample\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p14 [label="14: bloom blur x\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p15 [label="15: bloom blur y\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p16 [label="16: tonemap\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p17 [label="17: encode\nGraphics", fillcolor="#cfe2ff"];
+  p18 [label="18: ui\nGraphics", fillcolor="#cfe2ff"];
+  p19 [label="19: present\nPresent", fillcolor="#e2e3e5"];
   p0 -> p2 [label="hill shadows"];
   p0 -> p6 [label="hill shadows"];
   p0 -> p7 [label="hill shadows"];
-  p0 -> p9 [label="hill shadows"];
+  p0 -> p8 [label="hill shadows"];
   p1 -> p6 [label="decals.list"];
   p2 -> p6 [label="terrain.leaves"];
   p2 -> p6 [label="terrain.indirect"];
@@ -36,33 +35,31 @@ digraph frame_graph {
   p5 -> p7 [label="lights.list"];
   p5 -> p7 [label="lights.clusters"];
   p6 -> p8 [label="depth"];
-  p6 -> p10 [label="depth"];
-  p6 -> p10 [label="scene"];
-  p6 -> p10 [label="glow"];
-  p6 -> p12 [label="depth"];
-  p7 -> p9 [label="particles.state"];
-  p7 -> p9 [label="particles.keys"];
-  p7 -> p9 [label="particles.indirect"];
-  p8 -> p9 [label="particles.half.depth"];
-  p8 -> p10 [label="particles.half.depth"];
-  p9 -> p10 [label="particles.half.color"];
-  p9 -> p10 [label="particles.half.glow"];
-  p10 -> p12 [label="scene"];
-  p10 -> p12 [label="glow"];
-  p10 -> p14 [label="glow"];
-  p10 -> p17 [label="scene"];
+  p6 -> p9 [label="depth"];
+  p6 -> p9 [label="scene"];
+  p6 -> p9 [label="glow"];
+  p6 -> p11 [label="depth"];
+  p7 -> p8 [label="particles.state"];
+  p7 -> p8 [label="particles.keys"];
+  p7 -> p8 [label="particles.indirect"];
+  p8 -> p9 [label="particles.packets.color"];
+  p8 -> p9 [label="particles.packets.glow"];
+  p9 -> p11 [label="scene"];
+  p9 -> p11 [label="glow"];
+  p9 -> p13 [label="glow"];
+  p9 -> p16 [label="scene"];
+  p10 -> p11 [label="exposure.histogram"];
   p11 -> p12 [label="exposure.histogram"];
-  p12 -> p13 [label="exposure.histogram"];
-  p13 -> p14 [label="exposure"];
-  p13 -> p17 [label="exposure"];
+  p12 -> p13 [label="exposure"];
+  p12 -> p16 [label="exposure"];
+  p13 -> p14 [label="bloom.0"];
+  p13 -> p15 [label="bloom.0"];
   p14 -> p15 [label="bloom.0"];
-  p14 -> p16 [label="bloom.0"];
+  p14 -> p15 [label="bloom.1"];
   p15 -> p16 [label="bloom.0"];
-  p15 -> p16 [label="bloom.1"];
-  p16 -> p17 [label="bloom.0"];
-  p17 -> p18 [label="display"];
+  p16 -> p17 [label="display"];
+  p17 -> p18 [label="backbuffer"];
   p18 -> p19 [label="backbuffer"];
-  p19 -> p20 [label="backbuffer"];
   // physical 0 Transient: lights.list
   // resource lights.list: sampled -, storage image -, storage buffer 1
   // physical 1 Transient: lights.clusters
@@ -81,18 +78,20 @@ digraph frame_graph {
   // resource scene: sampled 4, storage image -, storage buffer -
   // physical 8 Transient: glow
   // resource glow: sampled 5, storage image -, storage buffer -
-  // physical 9 Transient: particles.half.depth
-  // resource particles.half.depth: sampled 9, storage image -, storage buffer -
-  // physical 10 Transient: particles.half.color
-  // resource particles.half.color: sampled 7, storage image -, storage buffer -
-  // physical 11 Transient: particles.half.glow
-  // resource particles.half.glow: sampled 8, storage image -, storage buffer -
-  // physical 12 Transient: bloom.0
-  // resource bloom.0: sampled 10, storage image -, storage buffer -
-  // physical 13 Transient: bloom.1
-  // resource bloom.1: sampled 11, storage image -, storage buffer -
-  // physical 14 Transient: display
+  // physical 9 Transient: particles.packets.color
+  // resource particles.packets.color: sampled 7, storage image 1, storage buffer -
+  // physical 10 Transient: particles.packets.glow
+  // resource particles.packets.glow: sampled 8, storage image 2, storage buffer -
+  // physical 11 Transient: particles.packets.masks
+  // resource particles.packets.masks: sampled -, storage image -, storage buffer 7
+  // physical 12 Transient: particles.packets.puffs
+  // resource particles.packets.puffs: sampled -, storage image -, storage buffer 8
+  // physical 13 Transient: bloom.0
+  // resource bloom.0: sampled 9, storage image -, storage buffer -
+  // physical 14 Transient: bloom.1
+  // resource bloom.1: sampled 10, storage image -, storage buffer -
+  // physical 15 Transient: display
   // resource display: sampled 6, storage image -, storage buffer -
-  // physical 15 Transient: ui.mask
+  // physical 16 Transient: ui.mask
   // resource ui.mask: sampled -, storage image -, storage buffer -
 }

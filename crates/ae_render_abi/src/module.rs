@@ -55,6 +55,10 @@ pub const DECLARE_WATER_REFRACT: u32 = 1 << 6;
 pub const DECLARE_WATER_WAVES: u32 = 1 << 7;
 /// Request underwater volume on a scene with [`DECLARE_WATER_REFRACT`].
 pub const DECLARE_WATER_VOLUME: u32 = 1 << 8;
+/// `declare` flag: the device pins 32-lane, full compute subgroups, so a
+/// pipeline with `table::PIPELINE_SUBGROUP_32` builds (without it, such a
+/// pipeline fails the declare).
+pub const DECLARE_SUBGROUP_32: u32 = 1 << 9;
 
 /// How the output image encodes the display's light ([`DeclareInput::encoding`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

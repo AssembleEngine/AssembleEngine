@@ -17,10 +17,12 @@
 //!   units' shadow cascades (with units' shadows).
 //! * `particles underwater`: the split's particles below the surface, into
 //!   the refraction.
-//! * `particles ...`: the draw at half resolution (`particles.full=1`: at
-//!   full) by `particles.blend`, then the composite over the scene. The
-//!   packets at full resolution shade a checkerboard and rebuild or trace
-//!   the other half (`particles.checkerboard=0`: every pixel).
+//! * `particles ...`: the draw by `particles.blend` (`packets` by default,
+//!   or `sorted`; sorted where the device cannot pin 32-lane subgroups) at
+//!   full resolution (`particles.full=0`: half), then the composite over
+//!   the scene. The packets at full resolution shade a checkerboard and
+//!   rebuild or trace the other half (`particles.checkerboard=0`: every
+//!   pixel).
 //!
 //! A burst's light (its effect's `light`) is a point light in the frame's
 //! list while it lasts; on the ground it is lifted on the GPU.
@@ -404,11 +406,15 @@ impl Particles {
         targets: Targets,
         split: bool,
     ) -> Self {
-        let blend = env
-            .setting("particles.blend")
-            .and_then(Blend::parse)
-            .unwrap_or(Blend::Sorted);
-        let downscale = if env.setting_or("particles.full", 0u8) != 0 {
+        // The packets at full resolution by default; sorted where the
+        // device cannot pin the packets' 32-lane subgroups, whatever was
+        // asked.
+        let packets = env.has(ae_render_sdk::abi::module::DECLARE_SUBGROUP_32);
+        let blend = match env.setting("particles.blend").and_then(Blend::parse) {
+            Some(Blend::Packets) | None if packets => Blend::Packets,
+            _ => Blend::Sorted,
+        };
+        let downscale = if env.setting_or("particles.full", 1u8) != 0 {
             1
         } else {
             2

@@ -22,6 +22,7 @@ ae_bench.workspace = true
 ae_profile.workspace = true
 anyhow.workspace = true
 ae_render = { path = "../../crates/ae_render" }
+ae_render_abi.workspace = true
 ash.workspace = true
 
 [build-dependencies]

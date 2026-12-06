@@ -133,7 +133,8 @@ impl Case {
             width: EXTENT.width,
             height: EXTENT.height,
             color_format: vk::Format::B8G8R8A8_SRGB,
-            flags: inputs.flags(),
+            // A device that pins 32-lane subgroups (the packets).
+            flags: inputs.flags() | ae_render_abi::module::DECLARE_SUBGROUP_32,
             encoding: self.encoding,
             levels: LEVELS,
             working: Default::default(),
