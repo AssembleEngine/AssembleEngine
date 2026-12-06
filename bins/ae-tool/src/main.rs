@@ -84,13 +84,15 @@ fn catalog_fmt(files: &[String]) -> Result<()> {
 }
 
 /// `model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F]
-/// [--min-spacing S] IN OUT` / `model info FILE`. The flags are the cook's
-/// tolerances for cubic-spline clips (`ae_gltf::cook::Tolerances`).
+/// [--min-spacing S] [--stance CLIP] [--footprint R] IN OUT` / `model info
+/// FILE`. The first four flags are the cook's tolerances for cubic-spline
+/// clips (`ae_gltf::cook::Tolerances`).
 fn model(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|c| c == "convert") {
         let mut tol = ae_gltf::cook::Tolerances::default();
         let mut files = Vec::new();
         let mut stance = None;
+        let mut footprint = None;
         let mut it = args[1..].iter();
         while let Some(a) = it.next() {
             let mut value = |name: &str| -> Result<f32> {
@@ -105,15 +107,16 @@ fn model(args: &[String]) -> Result<()> {
                 "--linear-floor" => tol.linear_floor = value(a)?,
                 "--min-spacing" => tol.min_spacing = value(a)?,
                 "--stance" => stance = Some(it.next().context("--stance needs a clip name")?.clone()),
+                "--footprint" => footprint = Some(value(a)?),
                 _ => files.push(a.clone()),
             }
         }
         let [input, output] = files.as_slice() else {
             bail!(
-                "usage: ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] [--stance CLIP] IN OUT"
+                "usage: ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] [--stance CLIP] [--footprint R] IN OUT"
             );
         };
-        return convert_model(input, output, &tol, stance.as_deref());
+        return convert_model(input, output, &tol, stance.as_deref(), footprint);
     }
     match args {
         [cmd, file] if cmd == "info" => model_info(file),
@@ -123,7 +126,16 @@ fn model(args: &[String]) -> Result<()> {
 
 /// `stance`: the clip whose first frame the model stands in, its footprint
 /// taken from that pose's box (for a model at rest in a T-pose).
-fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances, stance: Option<&str>) -> Result<()> {
+/// `footprint`: the footprint radius in model units, given rather than
+/// taken from a box (`ae_model::Model::footprint`): a unit of radius `r`
+/// draws the model `r / footprint` times its size.
+fn convert_model(
+    input: &str,
+    output: &str,
+    tol: &ae_gltf::cook::Tolerances,
+    stance: Option<&str>,
+    footprint: Option<f32>,
+) -> Result<()> {
     let start = std::time::Instant::now();
     let mut converted = ae_gltf::convert_file_with(Path::new(input), tol).with_context(|| input.to_string())?;
     for w in &converted.warnings {
@@ -134,6 +146,7 @@ fn convert_model(input: &str, output: &str, tol: &ae_gltf::cook::Tolerances, sta
         let clip = m.clip(name).with_context(|| format!("--stance {name}: no such clip"))?;
         m.stance = Some(ae_model::pose::clip_bounds(m, clip));
     }
+    converted.model.footprint = footprint;
     print_lod_rungs(&converted);
     let bytes = converted.model.to_bytes();
     std::fs::write(output, &bytes).with_context(|| format!("write {output}"))?;
@@ -217,7 +230,11 @@ fn model_info(file: &str) -> Result<()> {
     if let Some(b) = &m.stance {
         println!("  stance bounds {:?} .. {:?}", b.min, b.max);
     }
-    println!("  footprint {}", m.footprint());
+    println!(
+        "  footprint {}{}",
+        m.footprint(),
+        if m.footprint.is_some() { " (given)" } else { "" }
+    );
     // Every level's streams (ae_model::gpu), as the renderer uploads them.
     let (mut gpu_bytes, mut gpu_vertices) = (0usize, 0usize);
     for l in 0..m.levels() {

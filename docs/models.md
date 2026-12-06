@@ -11,6 +11,7 @@ model. glTF 2.0 is converted offline; the runtime reads only the engine format.
 ```text
 ae-tool model convert IN.gltf|IN.glb OUT.aemodel   # prints warnings, size, convert time
 ae-tool model convert --stance Idle IN.glb OUT.aemodel   # the footprint from clip Idle's first frame (a T-pose rig)
+ae-tool model convert --footprint 1.26 IN.glb OUT.aemodel   # the footprint given: a unit of radius r draws the model r / 1.26 times its size
 ae-tool model info FILE.aemodel                    # parts, textures, clips, load time
 ```
 
@@ -367,4 +368,4 @@ Tests: `cargo test -p ae_model -p ae_gltf`. They cover:
 - the vendored Khronos samples (`assets/models/khronos`, with their licences).
 
 Skirmish's mechs are reconverted from their sources in `assets/models/quaternius` (its README has
-the commands).
+the commands), its monsters from `assets/models/quaternius/monsters` (likewise).

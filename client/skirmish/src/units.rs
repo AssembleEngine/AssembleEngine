@@ -19,7 +19,7 @@ use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 
-pub const MAX_CLASSES: usize = 16;
+pub const MAX_CLASSES: usize = 32;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
 const UNIT_VERTICES: u32 = 12;
 const PLACEMENT_WORDS: u64 = 8;

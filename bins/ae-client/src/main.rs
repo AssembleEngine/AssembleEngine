@@ -877,7 +877,16 @@ const BATTLE_CAMERA: [f32; 5] = [1800.0, 1800.0, 3600.0, 3.54, 0.95];
 /// The skirmish unit looks' models: the `Look.class` and `Layers.model`
 /// of each def (`content/defs/units.json`). Enemies' looks are the own
 /// ones plus [`OWN_LOOKS`] (with an observer).
-const LOOK_MODELS: [(&str, u32); 4] = [("leela", 1), ("mike", 2), ("george", 3), ("stan", 4)];
+const LOOK_MODELS: [(&str, u32); 8] = [
+    ("leela", 1),
+    ("mike", 2),
+    ("george", 3),
+    ("stan", 4),
+    ("alien", 5),
+    ("orc", 6),
+    ("frog", 7),
+    ("demon", 8),
+];
 const OWN_LOOKS: u32 = sim::SKIRMISH_LOOKS.len() as u32;
 
 /// The content's Fox for every unit look, own and enemy, named as each

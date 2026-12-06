@@ -109,6 +109,7 @@ fn sample_model() -> Model {
             max: [2.0, 0.0, 0.0],
         },
         stance: None,
+        footprint: None,
     }
 }
 
@@ -139,6 +140,22 @@ fn a_stance_sets_the_footprint_and_round_trips() {
     assert_eq!(m.footprint(), 0.5);
     let back = Model::from_bytes(&m.to_bytes()).unwrap();
     assert_eq!(back, m);
+}
+
+#[test]
+fn a_given_footprint_overrides_the_boxes_and_round_trips() {
+    let mut m = sample_model();
+    let header = |b: &[u8]| String::from_utf8_lossy(&b[16..]).contains("footprint");
+    assert!(!header(&m.to_bytes()), "no footprint given, nothing written");
+    m.stance = Some(Bounds {
+        min: [-0.25, 0.0, -0.5],
+        max: [0.25, 3.0, 0.5],
+    });
+    m.footprint = Some(0.3);
+    assert_eq!(m.footprint(), 0.3);
+    let bytes = m.to_bytes();
+    assert!(header(&bytes));
+    assert_eq!(Model::from_bytes(&bytes).unwrap(), m);
 }
 
 #[test]

@@ -1,6 +1,17 @@
 {
   "version": 1,
   "defs": {
+    "alien": {
+      "extends": "fox",
+      "components": {
+        "Layers": {
+          "model": "alien"
+        },
+        "Look": {
+          "class": 5
+        }
+      }
+    },
     "big_fox": {
       "extends": "unit",
       "components": {
@@ -26,6 +37,28 @@
         },
         "Weapon": {
           "weapon": "big_fox_gun"
+        }
+      }
+    },
+    "demon": {
+      "extends": "gunner",
+      "components": {
+        "Layers": {
+          "model": "demon"
+        },
+        "Look": {
+          "class": 8
+        }
+      }
+    },
+    "den": {
+      "extends": "factory",
+      "components": {
+        "Factory": {
+          "builds": "alien",
+          "builds_2": "orc",
+          "builds_3": "frog",
+          "builds_4": "demon"
         }
       }
     },
@@ -90,6 +123,17 @@
         }
       }
     },
+    "frog": {
+      "extends": "marsh_fox",
+      "components": {
+        "Layers": {
+          "model": "frog"
+        },
+        "Look": {
+          "class": 7
+        }
+      }
+    },
     "gunner": {
       "extends": "unit",
       "components": {
@@ -143,6 +187,17 @@
         },
         "Weapon": {
           "weapon": "marsh_fox_gun"
+        }
+      }
+    },
+    "orc": {
+      "extends": "big_fox",
+      "components": {
+        "Layers": {
+          "model": "orc"
+        },
+        "Look": {
+          "class": 6
         }
       }
     },

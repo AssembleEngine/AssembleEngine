@@ -10,23 +10,27 @@
 //! package with start points needs no parameter at all. The client starts
 //! 10,000 a side (its `--units`).
 //!
-//! The units are four kinds (`content/defs/units.json`), each drawn at its
-//! own size (the model is fitted to `Body.radius`) and wearing the model
-//! its `Layers` names: `fox` (Scout, the mech Leela), `big_fox` (Heavy,
-//! Mike), `marsh_fox` (Amphibious, George) and `gunner` (Scout, Stan). The
-//! defs keep the names of the foxes they were. Each runs a script
-//! ([`unit`]) over its model's rig ([`names`]): it aims its weapon by
-//! turning its chest, then its gun arm (George, Mike, Stan) or its neck and
-//! head (Leela, and the Fox, `content/models/fox.aemodel`, which tests and
-//! the bench's fox scenes still use); it plays its `Shoot` clip over its
-//! gait when it fires (the Fox kicks its head), flinches when hit, and on
-//! death plays its `Death` clip (the Fox falls on its side), smokes and is
-//! removed.
+//! The units are four kinds (`content/defs/units.json`) in two factions
+//! ([`FACTIONS`]): allyteam 0 fields mechs, allyteam 1 monsters. Each is
+//! drawn at its own size (the model is fitted to `Body.radius`) and wears
+//! the model its `Layers` names: `fox` (Scout, the mech Leela) and `alien`,
+//! `big_fox` (Heavy, Mike) and `orc`, `marsh_fox` (Amphibious, George) and
+//! `frog`, `gunner` (Scout, Stan) and `demon`. A monster def is its mech
+//! def on another model; the mech defs keep the names of the foxes they
+//! were. Each runs a script ([`unit`]) over its model's rig ([`names`]): it
+//! aims its weapon by turning its chest, then its gun arm (George, Mike,
+//! Stan, and every monster: the left arm, whose hand holds the Demon's
+//! trident and the Orc's axe) or its neck and head (Leela, and the Fox,
+//! `content/models/fox.aemodel`, which tests and the bench's fox scenes
+//! still use); it plays its `Shoot` clip over its gait when it fires (a
+//! monster's is its punch, thrown with the free hand; the Fox kicks its
+//! head), flinches when hit, and on death plays its `Death` clip (the Fox
+//! falls on its side), smokes and is removed.
 //!
 //! Systems, in schedule order:
 //! * `map_starts` (host, tick 0): the map's start points.
-//! * `start` (tick 0): each allyteam's `factory` at its base and its
-//!   starting units ([`ROSTER`]) in a disc around it ([`place`]), as
+//! * `start` (tick 0): each allyteam's factory at its base and its
+//!   starting units ([`FACTIONS`]) in a disc around it ([`place`]), as
 //!   `SpawnRequest`s, and the `Match` entity (with the bases); the
 //!   engine's catalogue service spawns the defs (`content/defs/`). The
 //!   starting units hold their places until ordered.
@@ -180,6 +184,15 @@ pub const RUN_PER_METRE: f32 = 0.6;
 /// while it bears weight, over the cycle; Leela and George 12.5, Mike 8.8,
 /// Stan 9.5).
 pub const MECH_GAITS: [(&str, f32); 4] = [("leela", 0.139), ("george", 0.140), ("mike", 0.327), ("stan", 0.305)];
+/// The monsters' `Run` clip seconds a metre, times the radius: the model's
+/// footprint (as given at convert, to draw each about as tall as the mech
+/// it stands in for) over how fast a planted foot slides back while the
+/// clip plays, the pace at which the feet would hold the ground. An
+/// estimate from the foot bones of the `.glb`s (the four share the clip):
+/// the feet slide at 5.3 and 8.2 model units a second, 6.75 taken; not yet
+/// checked on a running unit. The same measure gives the mechs 0.09 to
+/// 0.15, under their [`MECH_GAITS`].
+pub const MONSTER_GAITS: [(&str, f32); 4] = [("alien", 0.160), ("demon", 0.187), ("orc", 0.233), ("frog", 0.120)];
 /// The layer a fired `Shoot` plays on, added over the gait's two.
 pub const SHOOT_LAYER: usize = 2;
 /// How long a gun arm fades from its clips into its aim, ms.
@@ -195,8 +208,28 @@ pub const START_TICKS: u64 = 30;
 
 /// Units each allyteam starts with when the parameter does not say.
 pub const START_UNITS: u64 = 6;
-/// The starting units' defs, in turn around the ring.
-pub const ROSTER: [&str; 6] = ["fox", "gunner", "big_fox", "fox", "marsh_fox", "gunner"];
+/// An allyteam's side: the factory def it starts with (which builds its
+/// unit defs) and its starting units' defs, in turn around the ring.
+pub struct Faction {
+    pub factory: &'static str,
+    pub roster: [&'static str; 6],
+}
+
+/// Each allyteam's faction: allyteam 0 fields the mechs, allyteam 1 the
+/// monsters. A monster def is the mech def of its role on a monster's
+/// model (`content/defs/units.json`): `alien` a `fox`, `demon` a
+/// `gunner`, `orc` a `big_fox`, `frog` a `marsh_fox`; the `den` a
+/// `factory` that builds them.
+pub const FACTIONS: [Faction; ALLIES as usize] = [
+    Faction {
+        factory: "factory",
+        roster: ["fox", "gunner", "big_fox", "fox", "marsh_fox", "gunner"],
+    },
+    Faction {
+        factory: "den",
+        roster: ["alien", "demon", "orc", "alien", "frog", "demon"],
+    },
+];
 
 /// The callin `acquire` posts when a unit's target is gone.
 pub const LOST: u32 = callin::GAME;
@@ -326,10 +359,12 @@ fn start(run: &Run) {
         .submit();
     for ally in 0..ALLIES {
         let (bx, by) = at[ally as usize];
-        spawn("factory", ally, bx, by);
+        let faction = &FACTIONS[ally as usize];
+        spawn(faction.factory, ally, bx, by);
         for i in 0..count[ally as usize] {
             let (dx, dy) = place(i);
-            spawn(ROSTER[i as usize % ROSTER.len()], ally, bx + dx, by + dy);
+            let roster = &faction.roster;
+            spawn(roster[i as usize % roster.len()], ally, bx + dx, by + dy);
         }
     }
 }
@@ -685,8 +720,10 @@ fn sort_seen(run: &Run) {
     }
 }
 
-/// The model's clips and bones the game uses: the Fox's, or a mech's
-/// (Quaternius' rig: `Body`, `Torso`, `Chest`, `Neck`, `Head`, arms).
+/// The model's clips and bones the game uses: the Fox's, a mech's
+/// (Quaternius' mech rig: `Body`, `Torso`, `Chest`, `Neck`, `Head`, arms)
+/// or a monster's (the rig of Quaternius' Ultimate Monsters: `Body`,
+/// `Abdomen`, `Torso`, `Neck`, `Head`, arms with fingers).
 #[derive(Clone, Copy)]
 pub struct Names {
     /// The idle clip (`Survey`, `Idle`).
@@ -709,13 +746,37 @@ pub struct Names {
     pub run_per_metre: f32,
 }
 
-/// A mech's gun arm: the upper arm points along the aim, the lower arm is
-/// held straight in line with it, and the palm is the muzzle.
+/// A gun arm: the upper arm turns so that `pointing` lies along the aim,
+/// the lower arm is held as it is at rest, and the palm is the muzzle. A
+/// mech's is its right arm (straight out to the right at rest, a T-pose;
+/// the palm `PalmR.R`); a monster's its left, the hand that holds its
+/// weapon (`Middle1.L`; at rest, an A-pose, the arm hangs out and down
+/// with the elbow a little bent, and `pointing` runs from the shoulder to
+/// the hand, so the hand lies on the aim).
 #[derive(Clone, Copy)]
 struct Arm {
     upper: u16,
     lower: u16,
     palm: u16,
+    /// Along the arm at rest, in the unit's frame.
+    pointing: Axis,
+}
+
+/// From bone `from` to bone `to` at rest, in the unit's (the model's)
+/// frame, normalised (`None`: no such bones, or one at the other).
+fn rest_dir(model: u64, from: u16, to: u16) -> Option<Axis> {
+    let at = |bone: u16| {
+        let mut chain = [(0u16, anim::math::IDENTITY); anim::MAX_CHAIN];
+        let n = anim::rest_chain(model, bone, &mut chain);
+        // Root first: the rest global of `bone`.
+        let g = chain[..n]
+            .iter()
+            .rev()
+            .fold(anim::math::IDENTITY, |g, (_, local)| anim::math::mul(&g, local));
+        (n > 0).then(|| anim::math::point(&g, [0.0; 3]))
+    };
+    let d = anim::math::sub(at(to)?, at(from)?);
+    (anim::math::len(d) > 0.0).then(|| Axis::model(anim::math::norm(d)))
 }
 
 fn names(model: u64) -> Option<Names> {
@@ -736,9 +797,28 @@ fn names(model: u64) -> Option<Names> {
             run_per_metre: RUN_PER_METRE,
         });
     }
+    // A mech's chest is `Chest` over `Torso`; a monster's `Torso` over
+    // `Abdomen`.
+    let (spine2, spine) = match bone("Chest") {
+        Some(chest) => (chest, bone("Torso")?),
+        None => (bone("Torso")?, bone("Abdomen")?),
+    };
     let arm = match (bone("UpperArm.R"), bone("LowerArm.R"), bone("PalmR.R")) {
-        (Some(upper), Some(lower), Some(palm)) => Some(Arm { upper, lower, palm }),
-        _ => None,
+        (Some(upper), Some(lower), Some(palm)) => Some(Arm {
+            upper,
+            lower,
+            palm,
+            pointing: Axis::RIGHT,
+        }),
+        _ => match (bone("UpperArm.L"), bone("LowerArm.L"), bone("Middle1.L")) {
+            (Some(upper), Some(lower), Some(hand)) => Some(Arm {
+                upper,
+                lower,
+                palm: hand,
+                pointing: rest_dir(model, upper, hand)?,
+            }),
+            _ => None,
+        },
     };
     Some(Names {
         survey: clip("Idle")?,
@@ -747,12 +827,13 @@ fn names(model: u64) -> Option<Names> {
         death: clip("Death").unwrap_or(0),
         head: bone("Head")?,
         neck: bone("Neck")?,
-        spine2: bone("Chest")?,
-        spine: bone("Torso")?,
+        spine2,
+        spine,
         root: bone("Body")?,
         arm,
         run_per_metre: MECH_GAITS
             .iter()
+            .chain(&MONSTER_GAITS)
             .find(|(name, _)| anim::model_id(name) == model)
             .map_or(RUN_PER_METRE, |&(_, g)| g),
     })
@@ -769,10 +850,10 @@ impl Names {
     }
 
     /// The bone that points along the aim, and where it points at rest:
-    /// the upper arm (out to the right) or the head (forward).
+    /// the upper arm (along the arm) or the head (forward).
     fn muzzle(&self) -> (u16, Axis) {
         match self.arm {
-            Some(a) => (a.upper, Axis::RIGHT),
+            Some(a) => (a.upper, a.pointing),
             None => (self.head, Axis::FORWARD),
         }
     }
@@ -1044,7 +1125,7 @@ fn fire(run: &Run) {
             let bone = aimed[i].fire_from[0];
             let model = layers[i].model;
             // Ahead of the muzzle along where it points: forward for a
-            // head, along the arm (out to the right at rest) for a gun arm.
+            // head, along the arm (as it is at rest) for a gun arm.
             let pointing = cache.of(model).map_or(Axis::FORWARD, |n| n.muzzle().1);
             let at = bone_world(ids[i], model, bone, tick, &positions[i], &bodies[i], &orientations[i]);
             let o = at.point(pointing.v.map(|v| v * FLASH_OFFSET * r));
@@ -1413,8 +1494,9 @@ async fn flinch(u: Unit, n: Names) -> u32 {
 }
 
 /// The aim bones turned back to rest, then given back to the clips
-/// (unless a callin comes first: its bits). A gun arm's rest is a T-pose:
-/// its chain fades back to the clips from where it aims at once, and its
+/// (unless a callin comes first: its bits). A gun arm's rest (a T-pose or
+/// an A-pose) is no pose to turn back to: its chain fades back to the
+/// clips from where it aims at once, and its
 /// answer goes with it (no request, none answered: an answer given this
 /// tick no longer holds); the script sleeps through the fade before it
 /// answers an aim again (callins that come meanwhile wait in `Callins`):
@@ -1453,8 +1535,9 @@ async fn relax(u: Unit, n: Names) -> u32 {
 /// Answer weapon 0's requests: the chest about up, then the rest of the
 /// chain ([`Names::chain`]: the neck and head, or the gun arm) toward the
 /// asked direction; a new request retargets the turn in progress. A gun
-/// arm fades in from its clips ([`ARM_FADE_MS`]; its rest is a T-pose)
-/// with its lower arm held straight. Returns the callins other than `AIM`
+/// arm fades in from its clips ([`ARM_FADE_MS`]; its rest is a T-pose or
+/// an A-pose) with its lower arm held as at rest. Returns the callins
+/// other than `AIM`
 /// that came meanwhile; a [`LOST`] ends it.
 async fn aim(u: Unit, n: Names) -> u32 {
     let mut other = 0;

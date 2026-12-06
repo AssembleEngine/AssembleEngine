@@ -415,6 +415,8 @@ struct Header {
     bounds: Bounds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stance: Option<Bounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    footprint: Option<f32>,
     vertices: Range,
     indices: Range,
 }
@@ -444,6 +446,11 @@ pub struct Model {
     /// T-pose's arms would set its footprint): a clip's first frame
     /// (`ae-tool model convert --stance CLIP`). None: the rest pose.
     pub stance: Option<Bounds>,
+    /// The footprint radius a unit's radius is fitted to, when given at
+    /// convert (`ae-tool model convert --footprint F`, for a model whose
+    /// box is wider than the size it is meant to be drawn at: arms or a
+    /// held weapon reaching out). None: the stance's or rest box's.
+    pub footprint: Option<f32>,
 }
 
 fn align16(n: usize) -> usize {
@@ -456,10 +463,12 @@ impl Model {
         &self.keys[t.keys.offset as usize..(t.keys.offset + t.keys.len) as usize]
     }
 
-    /// The footprint radius a unit's radius is fitted to: of the stance's
-    /// box if it has one, else of the rest box.
+    /// The footprint radius a unit's radius is fitted to: the one given at
+    /// convert if any, else of the stance's box if it has one, else of the
+    /// rest box.
     pub fn footprint(&self) -> f32 {
-        footprint(self.stance.as_ref().unwrap_or(&self.bounds))
+        self.footprint
+            .unwrap_or_else(|| footprint(self.stance.as_ref().unwrap_or(&self.bounds)))
     }
 
     /// The clip named `name`.
@@ -825,6 +834,7 @@ impl Model {
             clips,
             bounds: self.bounds,
             stance: self.stance,
+            footprint: self.footprint,
             vertices,
             indices,
         };
@@ -912,6 +922,7 @@ impl Model {
             keys,
             bounds: header.bounds,
             stance: header.stance,
+            footprint: header.footprint,
         };
         model.validate()?;
         Ok(model)

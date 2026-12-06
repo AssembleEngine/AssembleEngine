@@ -2,11 +2,13 @@
 //! (`games/skirmish/content/defs/`) is loaded through the VFS, checked
 //! against the game's schema, and the catalogue service spawns the
 //! `SpawnRequest`s of the game's `start` system; the model service has
-//! the content's models (the four mechs the defs name, and the Fox).
-//! * Each allyteam gets one factory at its base and its starting foxes
-//!   around it (the roster: two `fox`, two `gunner`, one `big_fox`, one
-//!   `marsh_fox`),
-//!   with the def's values (health, radius, sensors, nav agent and its
+//! the content's models (the four mechs and four monsters the defs name,
+//! and the Fox).
+//! * Each allyteam gets one factory of its faction at its base and its
+//!   starting foxes around it (the roster: two scouts, two gunners, a
+//!   heavy and an amphibian; allyteam 0's the mechs `fox`, `gunner`,
+//!   `big_fox` and `marsh_fox` from a `factory`, allyteam 1's the monsters
+//!   `alien`, `demon`, `orc` and `frog` from a `den`), with the def's values (health, radius, sensors, nav agent and its
 //!   movement class) and its `Team`.
 //! * Each allyteam's render world (`Runtime::stream`, Skirmish's stream
 //!   systems) holds them as its own rows and nothing else: the other base
@@ -179,12 +181,31 @@ impl Game {
         let model = self.models.model(id).expect("a content model").clone();
         let clip = |name: &str| model.clip(name).map(|c| c as u16 + 1);
         let bone = |name: &str| model.bone(name);
-        // Skirmish's `names`: the Fox's head, or a mech's gun arm (out to
-        // the right at rest) or head.
-        let (muzzle, pointing) = match (bone("b_Head_05"), bone("UpperArm.R"), bone("Head")) {
+        // Skirmish's `names`: the Fox's head; a mech's gun arm (its right,
+        // out to the right at rest); a monster's (its left, from the
+        // shoulder to the hand at rest: computed here from the file's rest
+        // matrices); or a head.
+        let rest_at = |b: usize| {
+            let mut g = math::IDENTITY;
+            let mut chain = vec![b];
+            while let Some(p) = model.bones[*chain.last().unwrap()].parent {
+                chain.push(p as usize);
+            }
+            for &k in chain.iter().rev() {
+                g = math::mul(&g, &affine_rows(&model.bones[k].rest));
+            }
+            [g[3], g[7], g[11]]
+        };
+        let (muzzle, pointing) = match (
+            bone("b_Head_05"),
+            bone("UpperArm.R").zip(bone("PalmR.R")),
+            bone("UpperArm.L").zip(bone("Middle1.L")),
+            bone("Head"),
+        ) {
             (Some(head), ..) => (head, [1.0, 0.0, 0.0]),
-            (None, Some(arm), _) => (arm, [0.0, 0.0, 1.0]),
-            (None, None, Some(head)) => (head, [1.0, 0.0, 0.0]),
+            (None, Some((arm, _)), ..) => (arm, [0.0, 0.0, 1.0]),
+            (None, None, Some((arm, hand)), _) => (arm, math::norm(math::sub(rest_at(hand), rest_at(arm)))),
+            (None, None, None, Some(head)) => (head, [1.0, 0.0, 0.0]),
             _ => panic!("model {id:#x} has no head or gun arm"),
         };
         Rig {
@@ -264,10 +285,20 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         factory_def.bytes[..8] == def_id("fox").to_le_bytes(),
         "`\"builds\": \"fox\"` is the fox def's id"
     );
-    let kinds = ["fox", "big_fox", "marsh_fox", "gunner"];
+    let den_def = game.catalog.get("den").unwrap().component("Factory").unwrap();
     ensure!(
-        game.catalog.defs.len() == 1 + kinds.len(),
-        "the factory and the unit kinds (the rest are abstract): {:?}",
+        den_def.bytes[..8] == def_id("alien").to_le_bytes(),
+        "the den builds the monsters"
+    );
+    // Each faction's factory and unit kinds: the mechs', then the
+    // monsters' (each a mech kind's values on another model).
+    let factions = [
+        ["factory", "fox", "big_fox", "marsh_fox", "gunner"],
+        ["den", "alien", "orc", "frog", "demon"],
+    ];
+    ensure!(
+        game.catalog.defs.len() == factions.len() * factions[0].len(),
+        "the factories and the unit kinds (the rest are abstract): {:?}",
         game.catalog.defs.values().map(|d| &d.name).collect::<Vec<_>>()
     );
     // Each kind's size and movement class (Scout, Heavy, Amphibious, Scout).
@@ -276,6 +307,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         ("big_fox", (5.0, 1)),
         ("marsh_fox", (3.5, 4)),
         ("gunner", (3.0, 0)),
+        ("alien", (2.5, 0)),
+        ("orc", (5.0, 1)),
+        ("frog", (3.5, 4)),
+        ("demon", (3.0, 0)),
     ]
     .into_iter()
     .map(|(n, s)| (def_id(n), s))
@@ -330,7 +365,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             0.85 * EXTENT as f32
         };
         let d = (x - base).hypot(y - base);
-        if def == def_id("factory") {
+        if def == def_id(factions[ally as usize][0]) {
             ensure!(
                 d < 1.0 && radius == 20.0,
                 "factory of {ally} at ({x}, {y}), radius {radius}"
@@ -343,11 +378,13 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             );
         }
     }
-    for ally in 0..2 {
-        let n = |def: &str| count.get(&(def_id(def), ally)).copied().unwrap_or(0);
+    // The roster: a factory, two scouts, a heavy, an amphibian and two
+    // gunners, each allyteam of its own faction.
+    for (ally, kinds) in factions.iter().enumerate() {
+        let n = |def: &str| count.get(&(def_id(def), ally as u32)).copied().unwrap_or(0);
         ensure!(
-            (n("factory"), n("fox"), n("big_fox"), n("marsh_fox"), n("gunner")) == (1, 2, 1, 1, 2),
-            "allyteam {ally}: {count:?}"
+            kinds.map(n) == [1, 2, 1, 1, 2],
+            "allyteam {ally} ({kinds:?}): {count:?}"
         );
     }
     for (o, rows) in views.iter().enumerate() {
@@ -367,7 +404,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     // (debug and release builds agree). A gameplay change moves it: re-pin
     // it on purpose and say so in the commit.
     // Each unit model's idle and run clips.
-    let gaits: BTreeMap<u64, (u16, u16)> = ["leela", "mike", "george", "stan"]
+    let gaits: BTreeMap<u64, (u16, u16)> = ["leela", "mike", "george", "stan", "alien", "orc", "frog", "demon"]
         .into_iter()
         .map(|name| {
             let r = game.rig(name_id(name));
@@ -502,7 +539,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (0, 10981, 0x86dd_ff11_b60b_c73a_d5c3_fcd2_6333_70e4),
+        (winner, at, d) == (1, 20402, 0x8b32_8722_c9f3_4039_4a68_a952_6157_5003),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(

@@ -79,7 +79,7 @@ pub const NO_POSE: u32 = u32::MAX;
 pub const POSE_ALWAYS: u32 = 1 << 31;
 
 /// Classes with their own colour; higher class ids use the last one.
-pub const MAX_CLASSES: usize = 16;
+pub const MAX_CLASSES: usize = 32;
 
 /// What a static scene writes into each new world ([`RenderLink::with_frame`]).
 type WriteFrame = Box<dyn Fn(&mut Writer) + Send + Sync>;

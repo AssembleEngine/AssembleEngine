@@ -51,7 +51,7 @@ pub const NO_POSE: u32 = u32::MAX;
 /// Set in a posed row's `pose` when its class has model lights: the cull
 /// poses it whether or not a view draws it (the lights ride its joints).
 pub const POSE_ALWAYS: u32 = 1 << 31;
-pub const MAX_CLASSES: usize = 16;
+pub const MAX_CLASSES: usize = 32;
 /// A blip's radius (it shows no `Body`), metres.
 pub const BLIP_RADIUS: f32 = 5.0;
 /// The observer that sees every row as its own (`games/skirmish`'s).

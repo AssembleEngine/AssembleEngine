@@ -113,8 +113,9 @@ that a player owns the units it orders.
 `games/skirmish` is the one game, and it is defined by data: units, buildings and weapons are JSON
 files checked against the game's schema. Two teams have bases, factories, weapons, armour and command
 queues (move, attack-move, stop). Host-side bots play either side through the same commands a player
-sends. The units are four mechs from Quaternius' Animated Mech Pack (CC0). They aim their gun arm or
-head before they fire, shoot while running, and play a death animation.
+sends. Allyteam 0 fields four mechs from Quaternius' Animated Mech Pack (CC0); allyteam 1 fields
+four of Quaternius' monsters (CC0), each with the stats of the mech it stands in for. They aim
+their gun arm or head before they fire, shoot while running, and play a death animation.
 
 `ae-client --battle` starts 10,000 a side on a 3,600 m square. At 4 workers a tick takes about 19 ms
 while the armies march and 30–33 ms while they fight; the tick budget at 30 Hz is 33 ms.
@@ -185,7 +186,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
-| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
+| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `games/alloc` | Guest heap allocation probe for `tests/guest_alloc.rs` | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |

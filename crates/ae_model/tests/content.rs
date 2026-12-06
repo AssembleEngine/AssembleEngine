@@ -141,8 +141,10 @@ fn the_games_models_pack_within_their_bounds() {
         // of its T-pose): about 1e-3 of the footprint, 3 to 8% of level 1's
         // error (2026-12-05).
         assert!(w.position < 1.5e-3, "{name}");
-        // In the clips' frames too (8-bit weights; up to 1.17e-3, 2026-12-05).
-        assert!(w.posed < 1.5e-3, "{name}");
+        // In the clips' frames too (8-bit weights; 2026-12-05): the mechs up
+        // to 1.17e-3; the Quaternius monsters 1.86e-3 to 3.62e-3 (at most
+        // 1.2 cm as drawn).
+        assert!(w.posed < 4e-3, "{name}");
         assert!(
             w.position_lod < 0.1,
             "{name}: the packing within a tenth of level 1's error"

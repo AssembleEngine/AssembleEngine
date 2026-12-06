@@ -161,13 +161,18 @@ impl SimSpeed {
     }
 }
 
-/// Looks of the skirmish game's `Look.class` (own; enemies tinted).
-pub const SKIRMISH_LOOKS: [[f32; 3]; 5] = [
+/// Looks of the skirmish game's `Look.class` (own; enemies tinted): the
+/// factories, the four mechs, the four monsters.
+pub const SKIRMISH_LOOKS: [[f32; 3]; 9] = [
     [0.55, 0.62, 0.75],
     [0.95, 0.75, 0.10],
     [0.20, 0.75, 0.30],
     [0.75, 0.20, 0.85],
     [0.10, 0.80, 0.90],
+    [0.55, 0.25, 0.80],
+    [0.40, 0.60, 0.15],
+    [0.25, 0.70, 0.45],
+    [0.85, 0.15, 0.10],
 ];
 
 const ENEMY_TINT: [f32; 3] = [0.95, 0.15, 0.1];

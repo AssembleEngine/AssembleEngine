@@ -7895,7 +7895,59 @@ more than 0.15 of the texture (up to 0.86; the full mesh's widest is 0.13).
   The workspace tests and the GPU suites (59 and 18) pass on the reconverted models.
 - The content's five models are reconverted (`fox.aemodel` and, with `--stance Idle`, the mechs).
 
+## Skirmish monsters: a second faction (2026-12-05)
+
+Allyteam 1 fields four of Quaternius' monsters (Poly Pizza, CC0; by their date the "Ultimate
+Monsters" pack) instead of the mechs; allyteam 0 keeps the mechs.
+
+- **Defs.** Each monster def extends the mech def it stands in for and changes only its model and
+  look: `alien` (`fox`, look 5), `demon` (`gunner`, 8), `orc` (`big_fox`, 6), `frog`
+  (`marsh_fox`, 7), and the `den` (`factory`) builds them. `FACTIONS` (`games/skirmish`) gives each
+  allyteam its factory and starting roster (`alien, demon, orc, alien, frog, demon`).
+- **Models.** `tools/glb_clips.py` keeps the four clips the game plays (`Idle`, `Run`, `Death`, and
+  `Punch` as `Shoot`) and repacks the buffer. The four share one 43-joint rig; the Demon's trident
+  and the Orc's axe are a second skin over the same joints with their own inverse bind matrices,
+  so those two have 86 joints.
+- **Size.** Fitted by their boxes, the A-pose arms and the weapons made the monsters 0.50 to 0.95
+  times their mechs' heights (the Demon 4.3 m against Stan's 6.9). `ae-tool model convert
+  --footprint R` stores the footprint radius in the model (`Model::footprint`, an optional header
+  field; models without it are unchanged byte for byte), and the monsters take 1.08, 1.26, 1.57
+  and 0.811, which draws each as tall as its mech (7.8, 6.9, 9.6, 10.8 m). Across the ground they
+  then reach past their radius: the Alien 1.5 times, the Demon 1.6, the Orc 1.05, the Frog 2.0.
+- **Rig.** A monster aims its left arm (`UpperArm.L`, `LowerArm.L`, the hand's `Middle1.L`), the
+  hand that holds the weapon, and fires from that hand along the arm's direction at rest, taken
+  from the rest chain (`rest_dir`); its `Shoot` is the right hand's punch, added over the run.
+  `MONSTER_GAITS` are estimates: the footprint over 6.75 model units a second, how fast a planted
+  foot slides back in the shared `Run` (5.3 and 8.2 measured on the two feet).
+- **Client.** Four more looks (9) make 19 classes with an observer (own, seen, the blip), so
+  `MAX_CLASSES` is 32 (the engine's units, the module's feed, units, pose and shader).
+- **Tests** (2026-12-05, each binary alone under a memory cap):
+  - The golden bot match moved on purpose: winner 1 at tick 20,402,
+    `0x8b32_8722_c9f3_4039_4a68_a952_6157_5003` (it was winner 0 at 10,981), the same at 1, 2
+    and 4 workers and in a release build. The archives run's golden moved too (`10bb7c2c…`).
+  - The aim test passes in a dev build: 10,000 standing mechs at 120 circling monsters, every
+    answered aim of either side scored against its own model's rig. How many of the monsters'
+    aims it scored was not printed. The archives run is the same in a release build too;
+    `ae-headless --test lockstep` and the `ae-client` tests pass on the resized models.
+  - `the_games_models_pack_within_their_bounds`: the monsters' error in the clips' frames is
+    1.86e-3 to 3.62e-3 of the footprint (8-bit weights; at most 1.2 cm drawn), the mechs' up to
+    1.17e-3; the bound is now 4e-3.
+  - The mechs reconvert byte for byte (Stan and George checked).
+  - Captured in the client (`--param` 170 m map, 12 a side): both factions fight at matching
+    heights, the monsters drawn as enemy classes too; validation silent.
+
 ## TODO (open, not a priority now)
+
+- **Skirmish monsters** ("Skirmish monsters: a second faction"):
+  - The left-arm aim and the weapon's direction have not been looked at close up. The aim test
+    scores the monsters' aims with the mechs' (count the monsters' apart to know they are covered).
+  - `the_games_models_pack_within_their_bounds` holds every model to the monsters' 4e-3 posed
+    bound; a bound per model would keep the mechs' 1.5e-3.
+  - Check `MONSTER_GAITS` on running units (feet sliding or not). The same measure gives the
+    mechs 0.09 to 0.15, under their `MECH_GAITS` (0.139 to 0.327).
+  - The monsters reach past their radius (the Frog twice); look at a packed group.
+  - Bench: `battle-mech` and the `-fox` scenes now carry monsters and eight looks, so they are not
+    comparable with the committed baseline; not run.
 
 - **Unit levels of detail** (prototype above, the ladder in "Unit levels of detail: a ladder to
   40 triangles"; measured there):

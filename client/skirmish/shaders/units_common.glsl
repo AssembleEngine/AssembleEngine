@@ -33,7 +33,7 @@
 #define VIEW_SEEN 1u
 #define NO_POSE 0xffffffffu
 #define POSE_ALWAYS 0x80000000u
-#define MAX_CLASSES 16u
+#define MAX_CLASSES 32u
 
 // Buffers: the handle table holds the frame block, the instances, the
 // visible list, the indirect, the lights (AE_LIGHT_BASE 4), then the
