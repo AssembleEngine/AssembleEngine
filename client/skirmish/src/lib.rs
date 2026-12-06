@@ -339,7 +339,11 @@ impl SceneModule for Scene {
             if let Some(u) = &units {
                 pass = u.draw_reads(pass, true);
             }
-            g.add_pass(pass.executes(|s: &mut Scene, r| {
+            let draws = c.prepass_draws;
+            g.add_pass(pass.executes(move |s: &mut Scene, r| {
+                if !draws {
+                    return;
+                }
                 if let Some(u) = s.units.as_ref() {
                     u.record_prepass(r);
                 }

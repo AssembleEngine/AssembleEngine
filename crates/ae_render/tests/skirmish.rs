@@ -4923,7 +4923,7 @@ fn units_draw_models() {
     let mut visibility = Vec::new();
     // The frame and the (rows, visible) counts, with or without the units'
     // shadow map (the models' caster).
-    let mut render = |shadows: bool, prepass: u8| -> Vec<u8> {
+    let mut render = |shadows: bool, prepass: u8, draws: bool| -> Vec<u8> {
         let feed = unit_world(1, at_rest(columns.clone()), 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
             world: feed,
@@ -4935,11 +4935,11 @@ fn units_draw_models() {
             min_pixels: 6.0,
             models: models.clone(),
         });
-        app.settings = format!("prepass={prepass}\n");
+        app.settings = format!("prepass={prepass}\nprepass.draws={}\n", u8::from(draws));
         if shadows {
             app = app.with_shadows();
         }
-        if prepass == 2 {
+        if prepass == 2 && draws {
             app = app.with_probe("visibility");
         }
         {
@@ -4965,7 +4965,7 @@ fn units_draw_models() {
         };
         run_headless(&gpu, &mut app, target, 8, config).unwrap();
         let pixels = app.readback().unwrap();
-        if prepass == 2 {
+        if prepass == 2 && draws {
             visibility = app.probed().expect("the visibility buffer");
         }
         if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
@@ -4982,17 +4982,27 @@ fn units_draw_models() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         pixels
     };
-    let pixels = render(false, 2);
-    let shaded = render(true, 2);
+    let pixels = render(false, 2, true);
+    let shaded = render(true, 2, true);
     // The depth prepass changes no pixel: the frame without it and with
     // depth only is the same. (The green block's base lies on the ground:
     // its masked-away pixels tie the ground's depth, so the shading after
     // the prepass must keep the mask.)
-    let others = [render(false, 0), render(false, 1)];
+    let others = [render(false, 0, true), render(false, 1, true)];
     for (mode, other) in others.into_iter().enumerate() {
         let differ = other.chunks(4).zip(pixels.chunks(4)).filter(|(a, b)| a != b).count();
         assert_eq!(differ, 0, "prepass={mode}: pixels that differ from prepass=2");
     }
+    // And the shading does read the prepass's depth: with the prepass's
+    // draws left out its depth stays cleared, nothing passes EQUAL, and the
+    // ground and the units (the whole view) are not drawn.
+    let skipped = render(false, 2, false);
+    let differ = skipped.chunks(4).zip(pixels.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(
+        differ * 10 > pixels.len() / 4 * 9,
+        "without the prepass's draws only {differ} of {} pixels change",
+        pixels.len() / 4
+    );
     let camera = camera.unwrap();
     let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
     let index = |p: Vec3| -> usize {

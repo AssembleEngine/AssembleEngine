@@ -79,6 +79,10 @@ pub struct Config {
     /// tests compare against).
     pub terrain_cull: bool,
     pub prepass: Prepass,
+    /// The prepass records its draws (`prepass.draws`, default 1). 0 keeps
+    /// the pass and its clears but draws nothing: a test's proof that the
+    /// shading after it reads its depth (nothing passes EQUAL).
+    pub prepass_draws: bool,
     pub units: bool,
     pub water: bool,
     pub shadows: bool,
@@ -152,6 +156,7 @@ impl Config {
                     Prepass::Visibility
                 }
             },
+            prepass_draws: env.setting_or("prepass.draws", 1u8) != 0,
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
             shadows: env.has(m::DECLARE_SHADOWS) && env.has(m::DECLARE_UNITS),
