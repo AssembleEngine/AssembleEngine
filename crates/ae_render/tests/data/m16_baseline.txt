@@ -4,7 +4,7 @@
 #
 # Regenerate on a given machine by running with an empty section and pasting
 # the line the test prints:
-#   cargo test -p ae_render --test gpu -- --ignored --test-threads=1 m16_baseline_
+#   cargo test -p ae_render --test skirmish -- --ignored --test-threads=1 m16_baseline_ --nocapture
 #
 # Fixtures, all at 320x180, 8 frames, shadows on, with the crossing maps:
 # `dry` (the land crossing), `wet` (the water crossing and M7 water),
@@ -37,8 +37,13 @@
 # (`unit_shadows.glsl`'s shadowSoft): every penumbra's grain changed. With
 # the angle set to 0 (a point sun) all four frames matched their hashes
 # before the change bit for bit.
+# Re-pinned 2026-12-06 on the merged tree when the water map's lake banks
+# began to ramp from the smooth shoreline (`ae_nav` `stamp_lake`, branch
+# fix/lake-bank): `wet`, `observer` and `off` draw the water crossing, whose
+# banks changed; `dry` (the land crossing) is unchanged. The terrain's back-face
+# culling (fix/terrain-cull) drew all four frames bit for bit.
 # NVIDIA GeForce RTX 3060 Ti | 0x9b154080
 dry 2e4d9f59189e7ecf
-wet e36133d5df4f77be
-observer 6eaa37fc7900ec95
-off 975f4828596b34c0
+wet afc38ac545aea21b
+observer 39cde4b10e52c1f9
+off 55f7ed15960c2b76
