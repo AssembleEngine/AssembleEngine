@@ -366,9 +366,10 @@ partition and underwater draw, the sorted and packets blends at half or full res
 coloured shadows; the bursts' lights) and `effects.rs`
 (master's `assets/effects.json` as Rust data). The bursts are the module's: `particles.explode=N`
 sets off N explosions around the first frame's focus, seeded as master's `--explode` (the client
-passes `--explode`, `--particle-blend`, `--particles-full`, `--no-particle-checkerboard` as
-settings; `--particle-blend` takes `sorted` or `packets`: the moments, slices, froxels, reference
-and volume blends were removed in `3e9d510`). The packets at full
+passes `--explode`, `--particle-blend`, `--particles-full`/`--particles-half`,
+`--no-particle-checkerboard` as settings; `--particle-blend` takes `packets`, the default since
+`542be3d` at full resolution, or `sorted`: the moments, slices, froxels, reference and volume
+blends were removed in `3e9d510`; without `DECLARE_SUBGROUP_32` the module draws sorted). The packets at full
 resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
 PLAN.md "Packets, second step").
 

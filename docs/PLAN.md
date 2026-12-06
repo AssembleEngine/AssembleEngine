@@ -3167,6 +3167,31 @@ targets' extra images and buffers, and the GPU test `particles_order_independenc
 truths were the reference and the volume. The particles blend sorted (the default) or as
 packets. The M7 notes above keep their measurements; the code is in `3e9d510`'s parent.
 
+Packets, the default (2026-12-06, `542be3d`). `ae-client --bench battle,scorched` at 1280x720,
+RTX 3060 Ti, each configuration three times interleaved; medians, µs (the runs agreed within
+about 2%, except sorted half in `scorched`: 3.8 and twice 5.0 ms of draw). `live-fox` has no
+particle passes and is left out.
+
+| | battle draw | battle GPU total | scorched draw | scorched GPU total |
+|---|---|---|---|---|
+| sorted, half | 129 | 1,933 | 4,743 | 8,583 |
+| sorted, full | 391 | 2,158 | 16,926 | 20,879 |
+| packets, half | 168 | 1,972 | 659 | 4,684 |
+| packets, full, checkerboard | 461 | 2,254 | 1,335 | 5,317 |
+| packets, full, every pixel | 324 | 2,122 | 1,681 | 5,613 |
+
+(Draw: `particles` for sorted, `particles packets` for the packets; the sim's 81 µs in `battle`
+and 189 in `scorched` is the same in all five.)
+- Close and dense (`scorched`, 120 m), the sorted draw pays every layer of overdraw: 4.7 ms at
+  half resolution, 16.9 at full. The packets stop each pixel once it is opaque: 0.66 and 1.3.
+- Far and scattered (`battle`, 900 m), the sorted half draw stays the cheapest; the packets at
+  full resolution cost 0.19 ms more GPU time without the checkerboard, 0.32 with it (TODO).
+- **Decision:** the packets at full resolution are the default (crisp particles, the worst
+  case from 8.6 to 5.3 ms). `particles.blend` defaults to `packets` and `particles.full` to 1;
+  `ae-client --particles-half` and `--particle-blend sorted` choose otherwise. The engine sets
+  `DECLARE_SUBGROUP_32` when the device pins 32-lane subgroups; without it the module draws
+  sorted whatever was asked.
+
 ### M0 risk spikes
 
 | Risk | Experiment | Fallback |
@@ -8429,13 +8454,17 @@ From M12 (2026-11-19):
   sorted draw at either, so the sorted half-resolution draw stays the default and `Packets`
   stays a comparison blend. Write-up above ("Packets, blend mode 8, and the half/full
   decision").
-- **Packets at full resolution as the default?** The second step (streamed lists, one coverage
-  vote, the adaptive checkerboard; "Packets, second step") is not measured in the engine. Bench
-  `battle`, `scorched` and `live-fox` with sorted half and full, packets half, and packets full
-  with and without the checkerboard. If the packets win the dense case and roughly tie the
-  scattered one, make them the default at full resolution. Then sparks smaller than a pixel:
-  they still hit or miss pixel centres in both blends (they flicker as the camera moves); draw
-  them no smaller than a pixel, as antialiased points.
+- **Packets at full resolution as the default — done (2026-12-06, `542be3d`).** Measurements
+  and the decision: "Packets, the default" above.
+- **The checkerboard where puffs are small.** In `battle` (900 m) it costs 42% more than shading
+  every pixel (461 against 324 µs). Not checked, but likely: nearly every puff there is under 4
+  pixels, so the small-puff rule traces nearly every skipped pixel and each tile walks its list
+  twice. A puff wider than 2 pixels always reaches a shaded neighbour, so the rule could stop at
+  2 (`SMALL_LOD` 6); then bench `battle` and `scorched` again.
+- **Sparks smaller than a pixel** still hit or miss pixel centres in both blends (they flicker as
+  the camera moves): draw them no smaller than a pixel, as antialiased points.
+- **`bench/results/baseline`** predates the packets' default: `battle` and `scorched` record the
+  sorted half-resolution draw; re-record them before judging later particle changes against it.
 - **Automatic exposure (eye adaptation), as AAA games do — done (2026-11-21).** A compute pass
   meters the HDR scene's log luminance into a 128-bin histogram (four taps per 4×4 block);
   `exposure.adapt` trims the darkest and brightest 2%, targets the key, eases exponentially in EV

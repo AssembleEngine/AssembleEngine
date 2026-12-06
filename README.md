@@ -352,8 +352,8 @@ AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120  
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
 cargo run --release -p ae-client -- --map coast --water-quality refract    # a water tier: off|m7|reflect|refract|full (default full); --water-reflection half|full
-cargo run --release -p ae-client -- --particles-full --no-decals         # particles at full resolution, no scorch marks (--scars generated: the engine's own mark)
-cargo run --release -p ae-client -- --particle-blend packets --particles-full   # the tile-binned packets at full resolution, a checkerboard rebuilt where it is smooth (--no-particle-checkerboard: every pixel)
+cargo run --release -p ae-client -- --particles-half --no-decals         # particles at half resolution, no scorch marks (--scars generated: the engine's own mark)
+cargo run --release -p ae-client -- --particle-blend sorted              # particles sorted back to front instead of the tile-binned packets (the default; --no-particle-checkerboard: the packets shade every pixel)
 cargo run --release -p ae-client -- --record-threads 4                   # record render passes on several threads
 cargo run --release -p ae-client -- --probe-display                      # the display's HDR state and the surface's colour spaces, then exit
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
