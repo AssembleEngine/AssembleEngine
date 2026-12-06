@@ -10,17 +10,16 @@
 #include "lights.glsl"
 
 #ifdef RESOLVE
-// A full-screen pass over the depth prepass's visibility buffer
-// (visibility.glsl, image 13): the pixels whose surface is a model's
-// triangle. Its three vertices are skinned and placed as the vertex shader
+// The shading from the depth prepass's visibility buffer (visibility.glsl,
+// image 13), in compute (visibility_shade.glsl: an invocation per pixel
+// whose surface is a model's triangle). Its three vertices are skinned and placed as the vertex shader
 // does, and the pixel's barycentrics (visibility_resolve.glsl) interpolate
-// them; the textures' gradients come from the barycentrics' (a quad here
-// may straddle surfaces). The prepass tested the alpha mask.
+// them; the textures' gradients come from the barycentrics'. The prepass
+// tested the alpha mask.
 #include "units_dart.glsl"
 #include "visibility.glsl"
 #include "visibility_resolve.glsl"
-layout(location = 0) in vec2 inScreen;
-#define resolveVisibility usampler2D(ae_images_uint[AE_IMAGE(13)], ae_samplers[AE_SAMPLER(1)])
+#include "units_shade.glsl"
 vec3 inWorld;
 vec3 inNormal;
 vec4 inTangent;
@@ -45,10 +44,10 @@ layout(location = 5) flat in uint inMaterial;
 layout(location = 6) flat in float inSceneAlpha;
 #endif
 #define surfaceFragCoord gl_FragCoord
-#endif
 layout(location = 0) out vec4 outColor;
 #ifndef MIRROR
 layout(location = 1) out vec4 outGlow;
+#endif
 #endif
 
 // Texture k of the material (0 base colour, 1 normal, 2 occlusion,
@@ -96,13 +95,9 @@ vec4 sampleMetallicRoughness(Material m) {
 }
 
 #ifdef RESOLVE
-// The pixel's surface from the visibility buffer: false where it is not a
-// model's.
-bool resolveModel() {
-    uvec2 vis = texelFetch(resolveVisibility, ivec2(gl_FragCoord.xy), 0).xy;
-    if ((vis.x & VIS_KIND) != VIS_MODEL) {
-        return false;
-    }
+// The pixel's surface from the visibility buffer.
+void resolveModel() {
+    uvec2 vis = texelFetch(resolveVisibility, shadePixel, 0).xy;
     uint row = vis.x & ~VIS_KIND;
     uint record = vis.y >> VIS_RECORD_SHIFT;
     uint first = 3u * (vis.y & ((1u << VIS_RECORD_SHIFT) - 1u));
@@ -116,10 +111,10 @@ bool resolveModel() {
     vec3 w0 = place(unit, s0.pos * fit), w1 = place(unit, s1.pos * fit), w2 = place(unit, s2.pos * fit);
     vec2 size = vec2(textureSize(resolveVisibility, 0));
     Barycentrics b = barycentrics(u.viewProj * vec4(w0, 1.0), u.viewProj * vec4(w1, 1.0), u.viewProj * vec4(w2, 1.0),
-                                  pixelNdc(gl_FragCoord.xy, size), size);
+                                  pixelNdc(shadeXY, size), size);
     vec3 l = b.l;
     inWorld = l.x * w0 + l.y * w1 + l.z * w2;
-    surfaceFragCoord = fragCoordAt(u.viewProj, inWorld);
+    surfaceFragCoord = fragCoordAt(u.viewProj, inWorld, shadeXY);
     inNormal = orient(unit, l.x * s0.normal + l.y * s1.normal + l.z * s2.normal);
     inTangent = vec4(orient(unit, l.x * s0.tangent.xyz + l.y * s1.tangent.xyz + l.z * s2.tangent.xyz), s0.tangent.w);
     inUv = l.x * s0.uv + l.y * s1.uv + l.z * s2.uv;
@@ -130,15 +125,12 @@ bool resolveModel() {
 #ifdef SUB
     inSceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
 #endif
-    return true;
 }
 #endif
 
 void main() {
 #ifdef RESOLVE
-    if (!resolveModel()) {
-        discard;
-    }
+    resolveModel();
 #endif
     bool wide = u.photometry.y > 0.5;
     Material m = materials[inMaterial & 0x0fffffffu];
@@ -223,3 +215,14 @@ void main() {
     outGlow = vec4(emitted * (1.0 - fog) * u.photometry.x, 1.0);
 #endif
 }
+
+#ifdef RESOLVE
+#undef main
+void main() {
+    if (!shadeBegin(VIS_MODEL >> 30u)) {
+        return;
+    }
+    resolveMain();
+    shadeEnd(outColor, outGlow);
+}
+#endif

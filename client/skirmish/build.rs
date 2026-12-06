@@ -22,12 +22,15 @@ fn main() {
     s = s.variant("water.frag", "water_reflect.frag", "REFLECT");
     s = s.variant("shadow_mark.comp", "shadow_mark_models.comp", "MODELS");
     s = s.variant("terrain.frag", "terrain_refract_owner.frag", "WATER_REFRACT_OWNER");
-    s = s.variant("terrain.frag", "terrain_resolve.frag", "RESOLVE");
+    // The shading from the visibility buffer, in compute (RESOLVE's
+    // `#pragma shader_stage(compute)`), and its classify passes.
+    s = s.variant("terrain.frag", "terrain_resolve.comp", "RESOLVE");
     s = s.variant(
         "terrain.frag",
-        "terrain_refract_owner_resolve.frag",
+        "terrain_refract_owner_resolve.comp",
         "WATER_REFRACT_OWNER,RESOLVE",
     );
+    s = s.variant("visibility_classify.comp", "visibility_count.comp", "COUNT");
     s = s.variant("water.frag", "water_refract.frag", "REFRACT");
     s = s.variant("water.frag", "water_full.frag", "REFRACT,REFLECT");
     s = s.variant("water.vert", "water_mesh.vert", "WATER_MESH");
@@ -120,7 +123,7 @@ fn main() {
         // The darts' shading from the visibility buffer (a full-screen pass).
         s = s.variant(
             "units.frag",
-            &format!("units{name}_resolve.frag"),
+            &format!("units{name}_resolve.comp"),
             &format!("{defines}RESOLVE"),
         );
         // The depth only (`prepass=1`), and the visibility buffer's (PULL:
@@ -140,7 +143,7 @@ fn main() {
         // The models' shading from the visibility buffer.
         s = s.variant(
             "units_models_opaque.frag",
-            &format!("units_models{name}_resolve.frag"),
+            &format!("units_models{name}_resolve.comp"),
             &format!("{defines}RESOLVE"),
         );
     }

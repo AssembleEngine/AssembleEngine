@@ -12,7 +12,7 @@ use crate::frame::{CascadeUniforms, frustum_planes, mat, sun_direction};
 use crate::lights::LightBuffers;
 use crate::program::{bytes_of, slice_bytes};
 use crate::settings::{Config, Prepass};
-use crate::terrain::{DEPTH_FORMAT, GLOW_FORMAT, GroundInputs, Received, SCENE_FORMAT, Samplers, Targets};
+use crate::terrain::{GLOW_FORMAT, GroundInputs, Received, SCENE_FORMAT, Samplers, Targets};
 use ae_render_sdk::abi::commands::Barrier;
 use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData};
 use ae_render_sdk::abi::table::vk as tvk;
@@ -510,26 +510,15 @@ impl Units {
             };
             let none = tvk::CULL_NONE;
             let variant = v.name;
-            // With the visibility buffer the darts' shading is a full-screen
-            // pass over it, in the units' pass (its depth attached for the
-            // models, neither tested nor written).
-            let resolve = |g: &mut Graph<M>, name: &str, fragment: &'static [u8]| {
-                g.pipeline(&Pipeline::Graphics {
+            // With the visibility buffer the shading is a compute dispatch
+            // over its darts' pixels and one over its models'
+            // (`visibility.rs`).
+            let resolve = |g: &mut Graph<M>, name: &str, code: &'static [u8]| {
+                g.pipeline(&Pipeline::Compute {
                     name,
-                    vertex: spirv!("fullscreen.vert"),
-                    fragment,
-                    topology: tvk::TOPOLOGY_TRIANGLE_LIST,
-                    polygon: tvk::POLYGON_FILL,
-                    cull: none,
-                    depth: Some(DepthTarget {
-                        format: DEPTH_FORMAT,
-                        test: false,
-                        write: false,
-                        compare: tvk::COMPARE_ALWAYS,
-                    }),
-                    colors: shaded(),
+                    code,
                     flags: 0,
-                    extra: Extra::default(),
+                    spec: Vec::new(),
                 })
             };
             if let (Kind::Shade, true) = (kind, visibility) {
@@ -579,7 +568,7 @@ impl Units {
                 darts: [spirv!("units.vert"), spirv!("units.frag")],
                 models: spirv!("units_models.vert"),
                 frags: opaque_frags,
-                resolve: [spirv!("units_resolve.frag"), spirv!("units_models_resolve.frag")],
+                resolve: [spirv!("units_resolve.comp"), spirv!("units_models_resolve.comp")],
                 prepass: [
                     spirv!("units_prepass.vert"),
                     spirv!("units_models_prepass_depth.vert"),
@@ -594,8 +583,8 @@ impl Units {
                 models: spirv!("units_models_wave.vert"),
                 frags: opaque_frags,
                 resolve: [
-                    spirv!("units_wave_resolve.frag"),
-                    spirv!("units_models_wave_resolve.frag"),
+                    spirv!("units_wave_resolve.comp"),
+                    spirv!("units_models_wave_resolve.comp"),
                 ],
                 prepass: [
                     spirv!("units_wave_prepass.vert"),
@@ -611,8 +600,8 @@ impl Units {
                 models: spirv!("units_models_sub.vert"),
                 frags: sub_frags,
                 resolve: [
-                    spirv!("units_sub_resolve.frag"),
-                    spirv!("units_models_sub_resolve.frag"),
+                    spirv!("units_sub_resolve.comp"),
+                    spirv!("units_models_sub_resolve.comp"),
                 ],
                 prepass: [
                     spirv!("units_sub_prepass.vert"),
@@ -628,8 +617,8 @@ impl Units {
                 models: spirv!("units_models_wave_sub.vert"),
                 frags: sub_frags,
                 resolve: [
-                    spirv!("units_wave_sub_resolve.frag"),
-                    spirv!("units_models_wave_sub_resolve.frag"),
+                    spirv!("units_wave_sub_resolve.comp"),
+                    spirv!("units_models_wave_sub_resolve.comp"),
                 ],
                 prepass: [
                     spirv!("units_wave_sub_prepass.vert"),
@@ -863,17 +852,16 @@ impl Units {
 
     /// A raster pass's reads of the models (the shadow casters).
     pub fn model_draw_reads<M>(&self, pass: Pass<M>) -> Pass<M> {
-        self.camera_model_reads(pass, false)
+        self.camera_model_reads(pass, false, ShaderStage::Vertex, ShaderStage::Graphics)
     }
 
     /// `pulled`: the indices are read as storage (the visibility buffer's
     /// prepass and resolve), not bound.
-    fn camera_model_reads<M>(&self, pass: Pass<M>, pulled: bool) -> Pass<M> {
-        let (vs, gs) = (ShaderStage::Vertex, ShaderStage::Graphics);
-        let (pass, vs) = match (&self.models, pulled) {
-            (Some(mi), true) => (pass.read(mi.indices, gs), gs),
-            (Some(mi), false) => (pass.index(mi.indices), vs),
-            (None, _) => (pass, vs),
+    fn camera_model_reads<M>(&self, pass: Pass<M>, pulled: bool, vs: ShaderStage, gs: ShaderStage) -> Pass<M> {
+        let pass = match (&self.models, pulled) {
+            (Some(mi), true) => pass.read(mi.indices, gs),
+            (Some(mi), false) => pass.index(mi.indices),
+            (None, _) => pass,
         };
         match &self.models {
             Some(mi) => pass
@@ -909,8 +897,20 @@ impl Units {
         &self,
         g: &mut Graph<M>,
         targets: Targets,
+        shading: Option<crate::visibility::Shading>,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) {
+        // With the visibility buffer: compute dispatches over its darts'
+        // and its models' pixels (`visibility.rs`).
+        if let (Some(shading), Some(v)) = (shading, self.visibility) {
+            let cs = ShaderStage::Compute;
+            let pass = self.camera_reads(Pass::compute("units"), true, Some(cs)).sampled(v, cs);
+            let pass = self
+                .lights
+                .reads(self.received.sampled_shadows_at(shading.reads(pass), cs), cs);
+            g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_resolve(r, &shading)));
+            return;
+        }
         self.declare_units_pass(g, "units", targets, false, get);
     }
 
@@ -938,10 +938,6 @@ impl Units {
             .color(targets.glow, LoadOp::Load)
             .depth(targets.depth, LoadOp::Load);
         let pass = self.draw_reads(pass, !overlay);
-        let pass = match self.visibility.filter(|_| !overlay) {
-            Some(v) => pass.sampled(v, ShaderStage::Fragment),
-            None => pass,
-        };
         let pass = self.received.sampled_shadows(pass);
         let pass = self.lights.reads(pass, ShaderStage::Fragment);
         g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r, overlay, false)));
@@ -951,22 +947,31 @@ impl Units {
     /// lists and commands, the models, the ground (and with `riding` the
     /// waves the hulls ride).
     pub fn draw_reads<M>(&self, pass: Pass<M>, riding: bool) -> Pass<M> {
-        let vs = ShaderStage::Vertex;
-        let gs = ShaderStage::Graphics;
+        self.camera_reads(pass, riding, None)
+    }
+
+    /// `stage`: the compute shading's (none: the draws').
+    fn camera_reads<M>(&self, pass: Pass<M>, riding: bool, stage: Option<ShaderStage>) -> Pass<M> {
         // With the visibility buffer the camera's draws (`riding`: the
-        // prepass and the shading, not the overlay) read the rows, the
-        // models and the indices in the fragment stage too (the resolve).
+        // prepass and the shading, not the overlay) read the indices (the
+        // prepass's masked fragments read the rows and the models too).
         let pulled = self.visibility.is_some() && riding;
-        let vs = if pulled { gs } else { vs };
-        let mut pass = pass
-            .read(self.instances, vs)
-            .read(self.visible, vs)
-            .indirect(self.indirect)
+        let gs = ShaderStage::Graphics;
+        let (vs, gs) = match stage {
+            Some(s) => (s, s),
+            None if pulled => (gs, gs),
+            None => (ShaderStage::Vertex, gs),
+        };
+        let mut pass = pass.read(self.instances, vs).read(self.visible, vs);
+        if stage.is_none() {
+            pass = pass.indirect(self.indirect);
+        }
+        pass = pass
             .read(self.palette, vs)
             .read(self.selected, vs)
             .uniform(self.frame, gs)
             .uniform(self.table, gs);
-        pass = self.camera_model_reads(pass, pulled);
+        pass = self.camera_model_reads(pass, pulled, vs, gs);
         if let (Some(waves), true) = (self.waves, riding) {
             pass = pass.sampled(waves, vs);
         }
@@ -1300,18 +1305,6 @@ impl Units {
             (false, false) => self.shade[variant],
         };
         let Some(set) = set else { return };
-        // The shading from the visibility buffer: a full-screen pass for
-        // the darts, one for the models.
-        if let Some(visibility) = self.visibility.filter(|_| !prepass && !overlay) {
-            let mut push = push;
-            push.image(13, r.sampled(visibility));
-            for pipeline in [Some(set.darts), set.resolve_models].into_iter().flatten() {
-                r.bind(pipeline);
-                r.push(&push);
-                r.draw(3, 1);
-            }
-            return;
-        }
         r.bind(set.darts);
         r.push(&push);
         r.draw_indirect(self.indirect, base, 1, 0);
@@ -1336,6 +1329,36 @@ impl Units {
                 true => r.draw_indirect(self.indirect, offset, count, COMMAND_BYTES as u32),
                 false => r.draw_indexed_indirect(self.indirect, offset, count, COMMAND_BYTES as u32),
             }
+        }
+    }
+
+    /// The shading from the visibility buffer: the darts' pixels, then the
+    /// models' (`units.frag`'s and `units_models.frag.glsl`'s RESOLVE).
+    fn record_resolve(&self, r: &mut Recorder<'_>, shading: &crate::visibility::Shading) {
+        let (Some(visibility), sub) = (self.visibility, self.active().is_some()) else {
+            return;
+        };
+        let mut push = self.push;
+        let riding = self.waves.is_some();
+        if let (true, Some((patch, image))) = (riding, self.ride) {
+            patch.push(&mut push);
+            push.image(14, image);
+        }
+        let variant = if riding { VARIANT_RIDING } else { 0 } | if sub { VARIANT_SUB } else { 0 };
+        let Some(set) = self.shade[variant] else { return };
+        let [pixels, spans, scene, glow] = shading.indices(r);
+        push.image(13, r.sampled(visibility))
+            .image(6, pixels)
+            .image(7, spans)
+            .image(8, scene)
+            .image(9, glow);
+        r.bind(set.darts);
+        r.push(&push);
+        shading.dispatch(r, crate::visibility::KIND_DART);
+        if let Some(models) = set.resolve_models {
+            r.bind(models);
+            r.push(&push);
+            shading.dispatch(r, crate::visibility::KIND_MODEL);
         }
     }
 

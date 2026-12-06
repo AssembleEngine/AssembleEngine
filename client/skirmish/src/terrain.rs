@@ -115,8 +115,12 @@ impl Received {
 
     /// A unit pass's shadow reads.
     pub fn sampled_shadows<M>(&self, pass: Pass<M>) -> Pass<M> {
-        let f = ShaderStage::Fragment;
-        pass.sampled(self.shadow_map, f).sampled(self.shadow_color, f)
+        self.sampled_shadows_at(pass, ShaderStage::Fragment)
+    }
+
+    /// The same, in `stage` (the visibility buffer's compute shading).
+    pub fn sampled_shadows_at<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        pass.sampled(self.shadow_map, stage).sampled(self.shadow_color, stage)
     }
 
     /// Every image and buffer the terrain's shading reads (the water's
@@ -126,7 +130,10 @@ impl Received {
     }
 
     fn sampled<M>(&self, pass: Pass<M>) -> Pass<M> {
-        let f = ShaderStage::Fragment;
+        self.sampled_at(pass, ShaderStage::Fragment)
+    }
+
+    fn sampled_at<M>(&self, pass: Pass<M>, f: ShaderStage) -> Pass<M> {
         pass.sampled(self.shadow_map, f)
             .sampled(self.shadow_color, f)
             .sampled(self.decal_atlas, f)
@@ -356,19 +363,23 @@ impl Terrain {
         let prepare = compute(g, "cbt prepare", spirv!("cbt_prepare.comp"));
         let update = compute(g, "cbt update", spirv!("cbt_update.comp"));
         let reduce = compute(g, "cbt reduce", spirv!("cbt_reduce.comp"));
-        // With the visibility buffer the shading is a full-screen pass over
-        // it (`terrain.frag`'s RESOLVE): no vertices, no depth test.
+        // With the visibility buffer the shading is a compute dispatch over
+        // its terrain pixels (`terrain.frag`'s RESOLVE, `visibility.rs`).
         let resolve = c.prepass == crate::settings::Prepass::Visibility;
+        let spec = |decals: Option<u32>| vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)];
         let raster =
             |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], wire: bool, decals: Option<u32>| {
-                let full = resolve && !wire;
+                if resolve && !wire {
+                    return g.pipeline(&Pipeline::Compute {
+                        name,
+                        code: fragment,
+                        flags: 0,
+                        spec: spec(decals),
+                    });
+                }
                 g.pipeline(&Pipeline::Graphics {
                     name,
-                    vertex: if full {
-                        spirv!("fullscreen.vert")
-                    } else {
-                        spirv!("terrain.vert")
-                    },
+                    vertex: spirv!("terrain.vert"),
                     fragment,
                     topology: tvk::TOPOLOGY_TRIANGLE_LIST,
                     polygon: if wire { tvk::POLYGON_LINE } else { tvk::POLYGON_FILL },
@@ -381,14 +392,14 @@ impl Terrain {
                     // counter-clockwise (`ae_render::scene::pipelines`), so
                     // the visible ground is the back face: the pipelines
                     // cull FRONT (`terrain_culls_its_hidden_side` checks it).
-                    cull: if c.terrain_cull && !full {
+                    cull: if c.terrain_cull {
                         tvk::CULL_FRONT
                     } else {
                         tvk::CULL_NONE
                     },
                     // After the depth prepass the shading tests EQUAL and
                     // writes none; the wireframe never writes.
-                    depth: (!full).then_some(if wire {
+                    depth: Some(if wire {
                         DepthTarget {
                             format: DEPTH_FORMAT,
                             test: true,
@@ -405,28 +416,18 @@ impl Terrain {
                     flags: 0,
                     extra: Extra {
                         // Unit shadows, decals, the decals' relief mode.
-                        spec: if wire {
-                            Vec::new()
-                        } else {
-                            vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)]
-                        },
+                        spec: if wire { Vec::new() } else { spec(decals) },
                         depth_bias: if wire { [4.0, 1.0] } else { [0.0, 0.0] },
-                        vertex_bindings: match full {
-                            true => Vec::new(),
-                            false => vec![VertexBinding {
-                                stride: 16,
-                                per_instance: false,
-                            }],
-                        },
-                        vertex_attributes: match full {
-                            true => Vec::new(),
-                            false => vec![VertexAttribute {
-                                location: 0,
-                                binding: 0,
-                                format: 108, // R32G32B32A32_SINT
-                                offset: 0,
-                            }],
-                        },
+                        vertex_bindings: vec![VertexBinding {
+                            stride: 16,
+                            per_instance: false,
+                        }],
+                        vertex_attributes: vec![VertexAttribute {
+                            location: 0,
+                            binding: 0,
+                            format: 108, // R32G32B32A32_SINT
+                            offset: 0,
+                        }],
                     },
                 })
             };
@@ -447,7 +448,7 @@ impl Terrain {
                 "terrain decals rcsm",
             ],
             match resolve {
-                true => spirv!("terrain_resolve.frag"),
+                true => spirv!("terrain_resolve.comp"),
                 false => spirv!("terrain.frag"),
             },
         );
@@ -463,7 +464,7 @@ impl Terrain {
                     "terrain refract decals rcsm",
                 ],
                 match resolve {
-                    true => spirv!("terrain_refract_owner_resolve.frag"),
+                    true => spirv!("terrain_refract_owner_resolve.comp"),
                     false => spirv!("terrain_refract_owner.frag"),
                 },
             )
@@ -567,6 +568,7 @@ impl Terrain {
         targets: Targets,
         lights: LightBuffers,
         clear: [f32; 4],
+        shading: Option<crate::visibility::Shading>,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) {
         let (leaves, indirect, vb, ib, frame, table) = (
@@ -578,44 +580,57 @@ impl Terrain {
             self.table,
         );
         let (ground, received, seabed) = (self.ground, self.received, self.seabed);
+        // With the visibility buffer: a compute dispatch over its terrain
+        // pixels (`visibility.rs`), reading the prepass's depth and the
+        // buffer (the wireframe overlay is not drawn then).
+        if let (Some(shading), Some(v)) = (shading, targets.visibility) {
+            let cs = ShaderStage::Compute;
+            let pass = Pass::compute("terrain")
+                .uniform(frame, cs)
+                .uniform(table, cs)
+                .read(leaves, cs)
+                .sampled(targets.depth, cs)
+                .sampled(v, cs);
+            let pass = shading.reads(pass);
+            let pass = match seabed {
+                Some(image) => pass.sampled(image, cs),
+                None => pass,
+            };
+            let pass = lights.reads(received.sampled_at(ground.sampled(pass, cs), cs), cs);
+            let depth = targets.depth;
+            g.add_pass(pass.executes(move |m: &mut M, r| {
+                let images = (r.sampled(depth), r.sampled(v));
+                get(m).record_resolve(r, images, &shading)
+            }));
+            return;
+        }
         let gs = ShaderStage::Graphics;
         let pass = Pass::raster("terrain")
             .uniform(frame, gs)
             .uniform(table, gs)
             .color_clear(targets.scene, clear)
             .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0]);
-        // After the depth prepass the depth is the prepass's; with the
-        // visibility buffer the pass reads it and the buffer, and draws no
-        // leaves (the wireframe overlay is not drawn then).
-        let resolve = targets.visibility.filter(|_| self.prepass.is_some());
-        let pass = match (resolve, self.prepass) {
-            (Some(v), _) => pass
-                .read(leaves, ShaderStage::Fragment)
-                .sampled(targets.depth, ShaderStage::Fragment)
-                .sampled(v, ShaderStage::Fragment),
-            (None, Some(_)) => pass
+        // After the depth prepass the depth is the prepass's.
+        let pass = match self.prepass {
+            Some(_) => pass
                 .read(leaves, ShaderStage::Vertex)
                 .indirect(indirect)
                 .vertex(vb)
                 .index(ib)
                 .depth(targets.depth, LoadOp::Load),
-            (None, None) => pass
+            None => pass
                 .read(leaves, ShaderStage::Vertex)
                 .indirect(indirect)
                 .vertex(vb)
                 .index(ib)
                 .depth_clear(targets.depth, 0.0),
         };
-        let depth = targets.depth;
         let pass = match seabed {
             Some(image) => pass.sampled(image, ShaderStage::Fragment),
             None => pass,
         };
         let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
-        g.add_pass(pass.executes(move |m: &mut M, r| {
-            let images = resolve.map(|v| (r.sampled(depth), r.sampled(v)));
-            get(m).record_draw(r, images)
-        }));
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
     }
 
     /// The depth prepass's reads (its draw's vertex stage); `ground`: the
@@ -821,26 +836,45 @@ impl Terrain {
         r.barrier(full);
     }
 
-    /// `resolve`: the depth's and the visibility buffer's image indices,
-    /// for the full-screen pass over them.
-    fn record_draw(&self, r: &mut Recorder<'_>, resolve: Option<(u32, u32)>) {
+    /// The shading's pipeline this frame (the sea floor's owner while the
+    /// water is drawn, the decals' relief mode) and its push block.
+    fn shading(&self, r: &Recorder<'_>) -> (PipelineId, Push) {
         let owner = self.owner.filter(|_| self.water);
         let (draw, decal_draws) = owner.unwrap_or((self.draw, self.decal_draws));
         let draw = decal_draws
             .zip(self.decals_live)
             .map_or(draw, |(p, mode)| p[mode as usize]);
-        r.bind(draw);
         let mut push = self.push;
         if let (Some(seabed), Some(_)) = (self.seabed, owner) {
             push.image(12, r.sampled(seabed));
         }
-        if let Some((depth, visibility)) = resolve {
-            push.words2[0] = depth;
-            push.words2[1] = visibility;
-            r.push(&push);
-            r.draw(3, 1);
-            return;
-        }
+        (draw, push)
+    }
+
+    /// The shading from the visibility buffer (`terrain.frag`'s RESOLVE):
+    /// `images`, the depth's and the buffer's indices.
+    fn record_resolve(
+        &self,
+        r: &mut Recorder<'_>,
+        (depth, visibility): (u32, u32),
+        shading: &crate::visibility::Shading,
+    ) {
+        let (pipeline, mut push) = self.shading(r);
+        let [pixels, spans, scene, glow] = shading.indices(r);
+        push.words[0] = pixels;
+        push.words[1] = spans;
+        push.words2[0] = depth;
+        push.words2[1] = visibility;
+        push.words2[2] = scene;
+        push.image(13, glow);
+        r.bind(pipeline);
+        r.push(&push);
+        shading.dispatch(r, crate::visibility::KIND_TERRAIN);
+    }
+
+    fn record_draw(&self, r: &mut Recorder<'_>) {
+        let (draw, push) = self.shading(r);
+        r.bind(draw);
         r.push(&push);
         r.vertex_buffer(0, self.vertices, 0);
         r.index_buffer(self.indices, 0, false);

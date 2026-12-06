@@ -1,8 +1,7 @@
 // Shading from the visibility buffer (visibility.glsl): a pixel's
 // perspective-correct barycentrics in its triangle, and their screen
-// derivatives, from the triangle's three clip positions (the full-screen
-// passes have no interpolators, and their 2x2 quads straddle surfaces, so
-// dFdx is no use). The method of The Forge's visibility buffer
+// derivatives, from the triangle's three clip positions (the shading runs
+// in compute: no interpolators, no dFdx). The method of The Forge's visibility buffer
 // (Schied and Dachsbacher, "Deferred Attribute Interpolation for
 // Memory-Efficient Deferred Shading", 2015).
 #ifndef AE_VISIBILITY_RESOLVE_GLSL
@@ -40,11 +39,11 @@ Barycentrics barycentrics(vec4 c0, vec4 c1, vec4 c2, vec2 ndc, vec2 size) {
     return b;
 }
 
-// gl_FragCoord at world point p: the full-screen triangle's own depth is 0,
-// and the light clusters' slice reads it.
-vec4 fragCoordAt(mat4 viewProj, vec3 p) {
+// gl_FragCoord of the pixel centred at xy whose surface is world point p
+// (compute has none; the light clusters' slice reads its depth).
+vec4 fragCoordAt(mat4 viewProj, vec3 p, vec2 xy) {
     vec4 clip = viewProj * vec4(p, 1.0);
-    return vec4(gl_FragCoord.xy, clip.z / clip.w, 1.0);
+    return vec4(xy, clip.z / clip.w, 1.0);
 }
 
 // The pixel's centre in normalized device coordinates.

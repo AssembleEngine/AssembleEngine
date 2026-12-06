@@ -39,6 +39,7 @@ mod shadows;
 mod terrain;
 mod ui;
 mod units;
+mod visibility;
 mod water;
 mod wave_sources;
 mod waves;
@@ -190,18 +191,25 @@ impl SceneModule for Scene {
             Class::Transient,
         );
         let color = vk::USAGE_COLOR_ATTACHMENT | vk::USAGE_SAMPLED;
+        // With the visibility buffer the terrain and the units are shaded
+        // in compute (`visibility.rs`), into the cleared scene and glow.
+        let resolved = c.prepass == settings::Prepass::Visibility;
+        let shaded = match resolved {
+            true => color | vk::USAGE_STORAGE | vk::USAGE_TRANSFER_DST,
+            false => color,
+        };
         let scene = g.image(
             "scene",
-            ImageSpec::color_2d(SCENE_FORMAT, w, h, color),
+            ImageSpec::color_2d(SCENE_FORMAT, w, h, shaded),
             Class::Transient,
         );
-        let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, color), Class::Transient);
+        let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, shaded), Class::Transient);
         let display = g.image(DISPLAY_NAME, display_spec(w, h), Class::Transient);
         // The depth prepass's visibility buffer (`visibility.glsl`).
         let visibility = (c.prepass == settings::Prepass::Visibility).then(|| {
             g.image(
                 "visibility",
-                ImageSpec::color_2d(terrain::VISIBILITY_FORMAT, w, h, color),
+                ImageSpec::color_2d(terrain::VISIBILITY_FORMAT, w, h, color | vk::USAGE_STORAGE),
                 Class::Transient,
             )
         });
@@ -354,7 +362,15 @@ impl SceneModule for Scene {
                 s.terrain.record_prepass(r);
             }));
         }
-        terrain.declare_draw(g, targets, lights.buffers, clear, |s: &mut Scene| &mut s.terrain);
+        // With the visibility buffer: its pixels grouped by kind, each
+        // kind's shading a compute dispatch over its run (`visibility.rs`).
+        let shading = targets
+            .visibility
+            .filter(|_| resolved)
+            .map(|v| visibility::Shading::declare(g, v, targets.scene, targets.glow, clear, (w, h)));
+        terrain.declare_draw(g, targets, lights.buffers, clear, shading, |s: &mut Scene| {
+            &mut s.terrain
+        });
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
         let reflection = reflect_tier.then(|| {
@@ -372,7 +388,7 @@ impl SceneModule for Scene {
             )
         });
         if let Some(u) = &units {
-            u.declare_draw(g, targets, units_of);
+            u.declare_draw(g, targets, shading, units_of);
         }
         // With refraction the particles' sim runs before the view under the
         // water, which draws the split's particles below the surface.

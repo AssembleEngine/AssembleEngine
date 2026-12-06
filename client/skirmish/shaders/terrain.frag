@@ -1,4 +1,7 @@
 #version 460
+#ifdef RESOLVE
+#pragma shader_stage(compute)
+#endif
 // Per-pixel normals come straight from the heightmap, so lighting does not depend on the
 // mesh resolution: coarse triangles in flat areas are indistinguishable from fine ones.
 #define GRAPHICS
@@ -12,21 +15,30 @@
 #endif
 
 #ifdef RESOLVE
-// A full-screen pass over the depth prepass's visibility buffer
-// (`visibility.glsl`): the pixels whose surface is a terrain leaf. Their
-// world position comes from the prepass's depth, the leaf's depth from the
-// buffer, and the gradients the draw took from dFdx from the neighbouring
-// pixels' rays met with the ground's plane at the pixel (a quad here may
-// straddle a unit or a ridge). Push words2.x, words2.y: the depth's and the
-// visibility buffer's image indices.
+// The shading from the depth prepass's visibility buffer, in compute
+// (`visibility_shade.glsl`: an invocation per pixel whose surface is a
+// terrain leaf). Its world position comes from the prepass's depth, the
+// leaf's depth from the buffer, and the gradients the draw took from dFdx
+// from the neighbouring pixels' rays met with the ground's plane at the
+// pixel. Push words2.x, words2.y: the depth's and the visibility buffer's
+// image indices; words.x, words.y the pixel list and its spans, words2.z
+// the scene's storage image, image 13 the glow's.
 #include "visibility.glsl"
-layout(location = 0) in vec2 inUv;
+#define SHADE_PIXELS ae.words.x
+#define SHADE_SPANS ae.words.y
+#define SHADE_SCENE ae.words2.z
+#define SHADE_GLOW AE_IMAGE(13)
+#include "visibility_shade.glsl"
 #define resolveDepth sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
 vec3 inWorld;
 uint inDepth;
 // gl_FragCoord with the surface's depth (the light clusters' slice): the
 // full-screen triangle's own is 0.
 vec4 surfaceFragCoord;
+vec4 outColor;
+vec4 outGlow;
+// The draw's main, called by the compute main at the end.
+#define main resolveMain
 
 vec3 resolveWorld(vec2 frag, vec2 size, float z) {
     vec4 world = u.inverseViewProj * vec4(frag / size * 2.0 - 1.0, z, 1.0);
@@ -55,9 +67,11 @@ layout(location = 1) flat in uint inDepth;
 #else
 #define TERRAIN_EYE u.camPos.xyz
 #endif
+#ifndef RESOLVE
 layout(location = 0) out vec4 outColor;
 #ifndef MIRROR
 layout(location = 1) out vec4 outGlow;
+#endif
 #endif
 
 vec3 hue(float h) {
@@ -354,15 +368,11 @@ void main() {
     outGlow = vec4(0.0);
 #endif
 #ifdef RESOLVE
-    ivec2 pixel = ivec2(gl_FragCoord.xy);
-    uvec2 vis = texelFetch(usampler2D(ae_images_uint[ae.words2.y], ae_samplers[AE_SAMPLER(0)]), pixel, 0).xy;
-    if ((vis.x & VIS_KIND) != VIS_TERRAIN) {
-        discard;
-    }
+    uvec2 vis = texelFetch(usampler2D(ae_images_uint[ae.words2.y], ae_samplers[AE_SAMPLER(0)]), shadePixel, 0).xy;
     vec2 size = vec2(textureSize(resolveDepth, 0));
-    float z = texelFetch(resolveDepth, pixel, 0).r;
-    inWorld = resolveWorld(gl_FragCoord.xy, size, z);
-    surfaceFragCoord = vec4(gl_FragCoord.xy, z, 1.0);
+    float z = texelFetch(resolveDepth, shadePixel, 0).r;
+    inWorld = resolveWorld(shadeXY, size, z);
+    surfaceFragCoord = vec4(shadeXY, z, 1.0);
     inDepth = depthOf(uint(leaves[vis.x & ~VIS_KIND].b.z));
 #endif
     float cs = u.map.w;
@@ -371,8 +381,8 @@ void main() {
     float hd = sampleHeight(cell - vec2(0, 1)), hu = sampleHeight(cell + vec2(0, 1));
     vec3 n = normalize(vec3(hl - hr, 2.0 * cs, hd - hu));
 #ifdef RESOLVE
-    vec3 dPdx = resolveOnPlane(gl_FragCoord.xy + vec2(1, 0), size, z, inWorld, n) - inWorld;
-    vec3 dPdy = resolveOnPlane(gl_FragCoord.xy + vec2(0, 1), size, z, inWorld, n) - inWorld;
+    vec3 dPdx = resolveOnPlane(shadeXY + vec2(1, 0), size, z, inWorld, n) - inWorld;
+    vec3 dPdy = resolveOnPlane(shadeXY + vec2(0, 1), size, z, inWorld, n) - inWorld;
 #else
     // In uniform control flow: the tileset samples with explicit gradients.
     vec3 dPdx = dFdx(inWorld), dPdy = dFdy(inWorld);
@@ -588,3 +598,14 @@ void main() {
 #endif
     outColor = vec4(color, 1.0);
 }
+
+#ifdef RESOLVE
+#undef main
+void main() {
+    if (!shadeBegin(VIS_TERRAIN >> 30u)) {
+        return;
+    }
+    resolveMain();
+    shadeEnd(outColor, outGlow);
+}
+#endif

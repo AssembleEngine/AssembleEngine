@@ -1,0 +1,78 @@
+#version 460
+// The visibility buffer's pixels grouped by kind (src/visibility.rs): one
+// pass of a counting sort over the kind digit (terrain, dart, model; the
+// sky is not shaded), the radix sorter's histogram and scatter with four
+// bins. A workgroup takes a 32x32 block in Morton order, 4 pixels a lane,
+// and counts its kinds in shared memory.
+//   COUNT:   adds the block's counts to each kind's total (spans[4k]).
+//   else:    takes the block's run in each kind with one atomic add on the
+//            kind's cursor (spans[4k + 2], set by visibility_spans.comp)
+//            and writes its pixels there, each at its rank in the block:
+//            a kind's pixels lie block by block, Morton order within.
+// Push: words.x the visibility buffer (storage image), words.y the pixels,
+// words.z the spans; words2.xy the target's size.
+#include "bindless.glsl"
+#include "visibility.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly uimage2D ae_ClassifyVisibility[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifyPixels { uint pixels[]; } ae_ClassifyPixels[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifySpans { uint spans[]; } ae_ClassifySpans[];
+#define visibilityImage ae_ClassifyVisibility[ae.words.x]
+#define pixels ae_ClassifyPixels[ae.words.y].pixels
+#define spans ae_ClassifySpans[ae.words.z].spans
+
+shared uint counts[4];
+#ifndef COUNT
+shared uint bases[4];
+#endif
+
+// Every other bit of v, packed: one axis of a Morton index.
+uint compact(uint v) {
+    v &= 0x55555555u;
+    v = (v ^ (v >> 1u)) & 0x33333333u;
+    v = (v ^ (v >> 2u)) & 0x0f0f0f0fu;
+    v = (v ^ (v >> 4u)) & 0x00ff00ffu;
+    return (v ^ (v >> 8u)) & 0x0000ffffu;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    if (lane < 4u) {
+        counts[lane] = 0u;
+    }
+    barrier();
+    uvec2 size = uvec2(ae.words2.x, ae.words2.y);
+    uvec2 block = gl_WorkGroupID.xy * 32u;
+    uint kinds[4];
+    uint ranks[4];
+    uvec2 at[4];
+    for (uint j = 0u; j < 4u; j++) {
+        uint m = lane + 256u * j;
+        at[j] = block + uvec2(compact(m), compact(m >> 1u));
+        kinds[j] = 0u;
+        if (all(lessThan(at[j], size))) {
+            kinds[j] = imageLoad(visibilityImage, ivec2(at[j])).x >> 30u;
+        }
+        if (kinds[j] != 0u) {
+            ranks[j] = atomicAdd(counts[kinds[j]], 1u);
+        }
+    }
+    barrier();
+#ifdef COUNT
+    if (lane >= 1u && lane < 4u && counts[lane] != 0u) {
+        atomicAdd(spans[4u * lane], counts[lane]);
+    }
+#else
+    if (lane >= 1u && lane < 4u) {
+        bases[lane] = counts[lane] != 0u ? atomicAdd(spans[4u * lane + 2u], counts[lane]) : 0u;
+    }
+    barrier();
+    for (uint j = 0u; j < 4u; j++) {
+        if (kinds[j] != 0u) {
+            pixels[bases[kinds[j]] + ranks[j]] = at[j].x | (at[j].y << 16u);
+        }
+    }
+#endif
+}
