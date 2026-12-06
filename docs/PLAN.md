@@ -8375,24 +8375,20 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
 
 ### Depth prepass and visibility buffer (branch `feat/depth-prepass`)
 
-- **Modes.** `prepass` setting / `ae-client --prepass off|depth|visibility` (default
-  visibility); `--bench` forwards it. `AE_TEST_PREPASS=0|1|2` runs the scene suite in a mode.
-  - `off`: the terrain and the units shade as they draw, as before the branch.
-  - `depth`: one raster pass, `depth prepass`, draws the terrain and the units (darts and models,
-    riding and submerged variants alike) into the depth first; the `terrain` and `units` passes
-    then draw again and test depth EQUAL with no depth write, so each covered pixel is shaded once.
-  - `visibility`: the same prepass also writes the visibility buffer, and the terrain and the
-    units are not drawn again: compute passes shade each pixel from the buffer (below).
-  The water overlay's units keep their own depth state in every mode.
-- **Bit-identical depth.** Every vertex shader the prepass shares with the shading declares
-  `invariant gl_Position`; the prepass draws their `PREPASS` variants, which keep only the
-  position (and what the alpha mask and the visibility buffer need), so validation reports no
-  unconsumed outputs. `invariant` alone moved 16 to 31 pixels of each m16 frame by at most 4
-  codes (re-pinned).
+- **The one path.** One raster pass, `depth prepass`, draws the terrain and the units (darts and
+  models, riding and submerged variants alike) into the depth and the visibility buffer; the
+  terrain and the units are not drawn again: compute passes shade each pixel from the buffer
+  (below). The water overlay's units (blips and ghosts over the water) are still drawn by a raster
+  pass of their own, which tests and writes depth. The branch first kept two other modes
+  (`--prepass off`: shading as the surfaces draw, as master; `--prepass depth`: the prepass's
+  depth, then the shading drawn again at depth EQUAL); both are removed, with the setting and the
+  flag. `prepass.draws=0` (a test's switch) keeps the pass and its clears and leaves out its
+  draws.
+- **Bit-identical positions.** The terrain's and the units' vertex shaders declare `invariant
+  gl_Position`, so every variant places a vertex as the prepass's `PREPASS` variant does (which
+  keeps only the position and what the alpha mask and the visibility buffer need). `invariant`
+  alone moved 16 to 31 pixels of each m16 frame by at most 4 codes (re-pinned).
 - **Alpha-masked models.** The prepass tests the mask (`units_models_prepass.frag`) and discards.
-  In the depth mode the shading keeps the mask too: a discarded face can lie exactly on the surface
-  behind it (a block's base on the ground), its depth ties, and EQUAL alone shaded 13 pixels of it
-  in `units_draw_models`. With no depth write the discard keeps early depth.
 - **Ties.** The prepass draws the units first and the terrain after them with a strict GREATER,
   so where the ground ties a unit's depth (a block's base) the unit keeps the pixel, as when the
   ground is drawn first and the unit over it.
@@ -8408,8 +8404,12 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
     first instance]`), each vertex reading its own index (`units_models.vert`'s PULL), so the
     provoking vertex's index / 3 names the triangle in `engine.models.indices`. The engine
     registers that range as storage too and tells the module its size (`models.indices`). The
-    visibility mode refuses more than 16,384 model commands or 262,144 model triangles (the
-    game's models hold 94,528 at all levels).
+    module refuses more than 16,384 model commands or 262,144 model triangles (the game's models
+    hold 94,528 at all levels).
+  - the wireframe (the debug key): the prepass draws the terrain's lines last (polygon mode
+    line, depth tested with a bias, not written) into the buffer alone, as terrain with
+    y = `VIS_WIRE` (`prepass_wire.frag`); the terrain's shading gives those pixels the line's
+    colour.
 - **The shading from it** (`visibility.rs`, all compute):
   - `visibility clear`: the scene and the glow (the sky keeps the clear colour).
   - `visibility count`, `visibility spans`, `visibility scatter`: the pixels grouped by kind, one
@@ -8430,21 +8430,22 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
     interpolated by the barycentrics, the textures sampled with the barycentrics' gradients.
   - The light clusters' slice takes the surface's depth (a compute invocation has no
     gl_FragCoord).
-  - The terrain's wireframe overlay (the debug key) is not drawn in this mode; `--prepass depth`
-    keeps it.
 - **Verified.**
-  - `units_draw_models`: off and depth give the same pixels; the visibility mode is within 2 codes
-    of off. It reads the buffer back: the ground, the two blocks' rows and records, the masked
+  - Before the other modes were removed, `units_draw_models` found off and depth giving the same
+    pixels and the visibility mode within 2 codes of off, and `terrain_culls_its_hidden_side`
+    found 275 to 497 scattered terrain pixels a few codes off (3 at most) over three hill views,
+    where the position's rounding differs. The m16 frames are pinned for the visibility path;
+    off and depth matched the hashes before it bit for bit, and removing them changed no frame.
+  - `units_draw_models` reads the buffer back: the ground, the two blocks' rows and records, the masked
     block's hole, the Fox, the dart. With `prepass.draws=0` (a test's switch: the pass and its
     clears stay, its draws are left out) over 90% of the pixels change, so the shading reads the
     prepass.
-  - `terrain_culls_its_hidden_side`: the visibility mode against off over three hill views:
-    275 to 497 scattered pixels a few codes off (3 at most), where the position's rounding
-    differs.
-  - The m16 frames are re-pinned for the visibility mode; with `prepass=0` and `prepass=1` all
-    four match the hashes before it bit for bit.
+  - `terrain_culls_its_hidden_side`: culled against both sides, the same image, fewer fragments
+    in the prepass.
+  - `terrain_wireframe_draws_over_the_shading`: the lines change 28,281 of 64,000 pixels.
 - **Measured** (at `a94bfe8`, 2026-12-07, one capture per cell, the same runs as below:
-  `ae-client --battle2 --ticks 1541 --capture F --gpu-profile --prepass M`, release, 1280x720,
+  `ae-client --battle2 --ticks 1541 --capture F --gpu-profile --prepass M`, the flag the branch
+  had then, release, 1280x720,
   20,441 rows, the camera at `10537,13092,DIST,0.648,PITCH`; the machine otherwise idle). Medians
   in ms of `depth prepass + terrain + units`, and for `visibility` also its four classification
   passes (`visibility clear`, `count`, `spans`, `scatter`); `gpu_total` is the sum of every
@@ -8791,9 +8792,9 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
       water volume pass, which copied the whole screen (4.78M fragments), is skipped with the
       eye above the water.
     - A depth prepass is built on its branch ("Depth prepass and visibility buffer"; the terrain
-      shaded 1.48 fragments a pixel, and what later geometry covers was shaded too). Its depth
-      mode was measured at 1280x720 (0.4 ms saved near, 0.5 ms lost far); the default mode,
-      which shades from the visibility buffer in compute, saves 32% of the terrain's and the units'
+      shaded 1.48 fragments a pixel, and what later geometry covers was shaded too). Its first
+      depth-only mode (removed) was measured at 1280x720 (0.4 ms saved near, 0.5 ms lost far);
+      the one path now, which shades from the visibility buffer in compute, saves 32% of the terrain's and the units'
       time near and mid against master (about 0.5 ms) and is even far.
     - Still open: the smoke's layers, and the water's passes that
       shade pixels nothing shows.
@@ -9935,9 +9936,9 @@ vertex-format and material-complexity problems; it is justified for pixel-sized 
 general cleanup. Revisit only if, after RG8/RG9/HiZ, the renderer is demonstrably vertex- or
 overdraw-bound and the simpler path is exhausted. Keep the item here so the decision is not
 forgotten. The branch `feat/depth-prepass` now builds one ("Depth prepass and visibility
-buffer"): the depth prepass writes an `R32G32_UINT` buffer naming each pixel's surface, and in
-its default mode the terrain and the units are shaded from it in compute, the pixels grouped by
-kind. At 1280x720 in `--battle2`, run back to back with master, it takes 32% less time than
+buffer"): the depth prepass writes an `R32G32_UINT` buffer naming each pixel's surface, and the
+terrain and the units are shaded from it in compute, the pixels grouped by kind (the only path;
+the branch's other modes are removed). At 1280x720 in `--battle2`, run back to back with master, it takes 32% less time than
 master's terrain and units near and mid (about 0.5 ms; 8–9% of the frame) and the same far.
 
 **Gate to reopen.** A measured scene where meshlet/LOD/HiZ culling is already on and the remaining
