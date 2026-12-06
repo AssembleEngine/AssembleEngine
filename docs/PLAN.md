@@ -8443,6 +8443,31 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
     differs.
   - The m16 frames are re-pinned for the visibility mode; with `prepass=0` and `prepass=1` all
     four match the hashes before it bit for bit.
+- **Measured** (at `a94bfe8`, 2026-12-07, one capture per cell, the same runs as below:
+  `ae-client --battle2 --ticks 1541 --capture F --gpu-profile --prepass M`, release, 1280x720,
+  20,441 rows, the camera at `10537,13092,DIST,0.648,PITCH`; the machine otherwise idle). Medians
+  in ms of `depth prepass + terrain + units`, and for `visibility` also its four classification
+  passes (`visibility clear`, `count`, `spans`, `scatter`); `gpu_total` is the sum of every
+  pass's median:
+
+  | View | off | depth | visibility | gpu_total off / depth / visibility |
+  |---|---|---|---|---|
+  | near (28 m) | 1.60 | 1.21 | 0.96 | 4.75 / 4.39 / 3.92 |
+  | mid (400 m) | 1.59 | 1.52 | 0.93 | 5.19 / 5.10 / 4.33 |
+  | far (2,000 m) | 1.67 | 2.36 | 1.74 | 6.73 / 7.44 / 6.98 |
+
+  - The classification costs 0.11 ms in all three views (clear 0.033, count 0.03, spans 0.01,
+    scatter 0.034); the clear also clears the scene and the glow, which the raster modes do in
+    their passes' load.
+  - The terrain's shading in compute takes 0.46–0.52 ms where the depth mode's EQUAL raster
+    took 0.76–0.94 ms for the same 708k–876k pixels.
+  - The units' shading drops most where they are small: far 0.11 ms against 0.88 ms in the
+    depth mode, which skins the 10.6M vertices a second time to shade 46k pixels.
+  - Far, the prepass costs 1.07 ms against the depth mode's 0.71 ms: its models are drawn
+    non-indexed (the pulled corners name the triangle, `units_models.vert`'s `PULL`), so the
+    vertex shader runs per corner, 10.66M invocations against the indexed draw's 5.88M.
+    That leaves the visibility mode 0.07 ms above `off` far, and 0.64–0.66 ms below it near and
+    mid.
 - **Measured before the visibility mode shaded from the buffer** (at `cd6109d`, when
   `visibility` was the depth mode plus the buffer's writes; 2026-12-06, one capture per cell: `ae-client --battle2 --ticks 1541 --capture F
   --gpu-profile --prepass M`, release, 1280x720, 20,441 rows, the camera at
@@ -8756,8 +8781,9 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
       eye above the water.
     - A depth prepass is built on its branch ("Depth prepass and visibility buffer"; the terrain
       shaded 1.48 fragments a pixel, and what later geometry covers was shaded too). Its depth
-      mode was measured at 1280x720 (0.4 ms saved near, 0.5 ms lost far); the shading from the
-      visibility buffer is not measured yet.
+      mode was measured at 1280x720 (0.4 ms saved near, 0.5 ms lost far); the default mode,
+      which shades from the visibility buffer in compute, saves 0.64–0.66 ms of the 1.6 ms near
+      and mid and costs 0.07 ms more far.
     - Still open: the smoke's layers, and the water's passes that
       shade pixels nothing shows.
     Candidates from the code, not measured:
@@ -9900,7 +9926,8 @@ overdraw-bound and the simpler path is exhausted. Keep the item here so the deci
 forgotten. The branch `feat/depth-prepass` now builds one ("Depth prepass and visibility
 buffer"): the depth prepass writes an `R32G32_UINT` buffer naming each pixel's surface, and in
 its default mode the terrain and the units are shaded from it in compute, the pixels grouped by
-kind. Its cost against the forward path is not measured yet.
+kind. At 1280x720 in `--battle2` it takes 0.93–0.96 ms where the forward path takes 1.6 ms near
+and mid, and 1.74 ms against 1.67 ms far.
 
 **Gate to reopen.** A measured scene where meshlet/LOD/HiZ culling is already on and the remaining
 cost is dominated by shading the same triangle multiple times or by vertex work that clustering
