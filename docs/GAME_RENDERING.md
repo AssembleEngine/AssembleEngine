@@ -47,7 +47,7 @@ Decided with the user (2026-11-30):
 
 | Stays in the engine (`ae_render`) | Moves to the game (`client/skirmish`) |
 | --- | --- |
-| device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, hill shadows' shading, fog of war shading |
+| device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, the hills' shadows (baked over the heights, `hills.rs`) and their shading, fog of war shading |
 | graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: the render world's rows into instance rows and poses (`feed.rs`), cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
 | uploads and GPU mips (`upload.rs`, `mipgen.comp`), memory | shadows: virtual shadow pages, unit and particle shadows |
 | the module host (`module.rs`) and the command replay | water: every tier, shore and caustics bakes, waves |
@@ -267,7 +267,7 @@ Done (`7520209`):
   gets the indices (for handle tables); in a compute or transfer pass, copies, fills and indirect
   dispatches may use buffers the pass declares for storage, ordered by the module's own barriers.
 - Engine inputs: `scene/inputs.rs` (`InputSet`) and `scene/ground.rs` (`Ground`: heights,
-  pyramid, errors, materials, hill shadows, tileset arrays, noise and table, and the edits). The
+  pyramid, errors, materials, tileset arrays, noise and table, and the edits). The
   map's shape reaches `declare` through settings (`ground.*`, `tileset`).
 - `client/skirmish`: crate, `build.rs` with the engine's variant list, all 120 scene shaders
   (copied; the engine's copies go with the deletion), a stub `lib.rs`.

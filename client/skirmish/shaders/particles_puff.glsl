@@ -13,8 +13,8 @@ float sunAt(vec3 p) {
     if ((u.flags.x & 1u) == 0u) {
         return 1.0;
     }
-    float s = textureLod(sunShadowTex, (p.xz / u.map.x + 0.5) * u.map.yz, 0.0).r;
-    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.x), s - p.y);
+    vec2 s = textureLod(sunShadowTex, (p.xz / u.map.x + 0.5) * u.map.yz, 0.0).rg;
+    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.x) + (s.x - s.y), s.x - p.y);
 }
 
 struct Puff {

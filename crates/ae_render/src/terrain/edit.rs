@@ -1,5 +1,5 @@
 //! Terrain edits on the render side: a CPU copy of the heightmap, error
-//! pyramid, materials and shadow heights that takes changed cells and produces the
+//! pyramid and materials that takes changed cells and produces the
 //! [`TerrainUpdate`] the renderer applies (texture regions only, so a
 //! small edit uploads a few kilobytes).
 //!
@@ -7,13 +7,12 @@
 //! [`Heightmap::from_cells`] builds them at load: corners average the
 //! cells around them, normalised with the map's load-time scale and offset
 //! (an edit may leave [0, 1]; the textures are float), so an edited map
-//! has the same heights, pyramid and shadows as one built from scratch with
-//! the same scale and offset. The shadow regions reach past the edit, as
-//! far away from the sun as its shadow (old or new) can fall.
+//! has the same heights and pyramid as one built from scratch with the
+//! same scale and offset. Each update carries the map's height range after
+//! it, for the bakes the scene module runs over the ground.
 
 use super::heightmap::{Heightmap, PYRAMID_BASE_LEVEL, Pyramid, Rect};
 use super::info::{TerrainInfo, TerrainUpdate};
-use super::sun;
 use super::view::TerrainSource;
 use crate::upload::Region;
 
@@ -21,8 +20,6 @@ pub struct TerrainEditor {
     heightmap: Heightmap,
     pyramid: Pyramid,
     materials: Option<Vec<u8>>,
-    /// Shadow heights ([`super::sun`]), kept in step with the heights.
-    shadow: Vec<f32>,
     info: TerrainInfo,
 }
 
@@ -59,19 +56,10 @@ impl TerrainEditor {
             levels: source.pyramid.levels.clone(),
             errors: source.pyramid.errors.clone(),
         };
-        let i = source.info;
-        let shadow = sun::shadow_heights(
-            &heightmap,
-            i.cell_size,
-            i.height_scale,
-            i.height_offset,
-            sun::direction(),
-        );
         Self {
             heightmap,
             pyramid,
             materials: source.materials.clone(),
-            shadow,
             info: source.info,
         }
     }
@@ -82,11 +70,6 @@ impl TerrainEditor {
 
     pub fn pyramid(&self) -> &Pyramid {
         &self.pyramid
-    }
-
-    /// Shadow heights of the current terrain ([`super::sun::shadow_heights`]).
-    pub fn shadow(&self) -> &[f32] {
-        &self.shadow
     }
 
     pub fn materials(&self) -> Option<&[u8]> {
@@ -128,21 +111,12 @@ impl TerrainEditor {
             }
         }
         let change = self.pyramid.update(&self.heightmap, scale, offset, &corners);
-        let shadowed = sun::update(
-            &mut self.shadow,
-            &self.heightmap,
-            self.info.cell_size,
-            scale,
-            offset,
-            sun::direction(),
-            &corners,
-        );
         let mut update = TerrainUpdate {
             version,
+            range: self.heightmap.world_range(scale, offset),
             ..TerrainUpdate::default()
         };
         update.heights = corners.iter().map(|&r| region(0, r, w, &self.heightmap.data)).collect();
-        update.shadows = shadowed.iter().map(|&r| region(0, r, w, &self.shadow)).collect();
         for (i, rects) in change.levels.iter().enumerate() {
             let side = self.pyramid.root_cells >> (PYRAMID_BASE_LEVEL as usize + i);
             update.pyramid.extend(
@@ -236,16 +210,10 @@ mod tests {
             );
             assert_eq!(editor.pyramid().levels, fresh.pyramid.levels);
             assert_eq!(editor.pyramid().errors, fresh.pyramid.errors);
-            let i = fresh.info;
             assert_eq!(
-                editor.shadow(),
-                sun::shadow_heights(
-                    &fresh.heightmap,
-                    i.cell_size,
-                    i.height_scale,
-                    i.height_offset,
-                    sun::direction()
-                )
+                update.range,
+                fresh.heightmap.world_range(scale, offset),
+                "the height range after {rect:?}"
             );
             // The height region is the cells' corners.
             let r = &update.heights[0];

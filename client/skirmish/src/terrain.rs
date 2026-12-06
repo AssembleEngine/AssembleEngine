@@ -149,13 +149,15 @@ impl GroundInputs {
             .sampled(self.pyramid, stage)
     }
 
-    pub fn declare<M>(g: &mut Graph<M>) -> Self {
+    /// The engine's ground images, with `heights` declared already and the
+    /// hills' shadows the module's (`hills.rs`).
+    pub fn declare<M>(g: &mut Graph<M>, heights: ImageId, shadows: ImageId) -> Self {
         Self {
-            heights: g.engine_image("engine.ground.heights"),
+            heights,
             pyramid: g.engine_image("engine.ground.pyramid"),
             errors: g.engine_image("engine.ground.errors"),
             materials: g.engine_image("engine.ground.materials"),
-            shadows: g.engine_image("engine.ground.shadows"),
+            shadows,
             albedo: g.engine_image("engine.tileset.albedo"),
             normals: g.engine_image("engine.tileset.normals"),
             noise: g.engine_image("engine.tileset.noise"),

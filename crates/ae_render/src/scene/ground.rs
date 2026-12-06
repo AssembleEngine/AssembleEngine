@@ -1,8 +1,11 @@
 //! The ground as engine inputs: what the engine computes from the map on
-//! the CPU (heights, the LOD's bound pyramid and errors, materials, the
-//! hills' shadow heights) and the tileset it generated, as images a scene
-//! module samples. Terrain edits land here (with the GPU idle), and the
-//! module hears of them through [`ae_render_abi::module::FRAME_GROUND_CHANGED`].
+//! the CPU (heights, the LOD's bound pyramid and errors, materials) and
+//! the tileset it generated, as images a scene module samples. Terrain
+//! edits land here (with the GPU idle), and the module hears of them
+//! through [`ae_render_abi::module::FRAME_GROUND_CHANGED`], with the
+//! corners they changed and the map's height range in its frame block
+//! ([`Ground::frame_edits`]): bakes over the ground (the hills' shadows)
+//! rerun where they can differ.
 //!
 //! | Input | Image |
 //! |---|---|
@@ -10,7 +13,6 @@
 //! | `engine.ground.pyramid` | RGBA32F with mips: the LOD's min/max bounds |
 //! | `engine.ground.errors` | R32F with mips: the LOD's errors |
 //! | `engine.ground.materials` | R8_UINT, one per cell (1×1 without) |
-//! | `engine.ground.shadows` | R32F, the hills' shadow height per corner (1×1 without) |
 //! | `engine.tileset.albedo`, `engine.tileset.normals` | sRGB and RG8 arrays with mips (1×1 without) |
 //! | `engine.tileset.noise` | R8 with mips: the anti-tiling noise (1×1 without) |
 //! | `engine.tileset.table` | the tileset's uniform block (`TilesetUbo`) |
@@ -18,17 +20,19 @@
 //! [`Ground::settings`] tells the module the map's shape: `ground.cells`,
 //! `ground.root`, `ground.cell`, `ground.height` (scale, offset),
 //! `ground.water` (a level or `none`), `ground.materials`, `ground.shadows`,
-//! `tileset`.
+//! `tileset`, and the sun's angular diameter in degrees, `sun.angle` (the
+//! module's hills' and units' penumbrae take it; `ground.shadows` says the
+//! hills cast shadows at all).
 
 use super::inputs::{InputSet, Sampled};
 use crate::bindless::Bindless;
 use crate::device::GpuDevice;
 use crate::memory::{OwnedBuffer, OwnedImage};
 use crate::terrain::info::TerrainUpdate;
-use crate::terrain::sun;
 use crate::terrain::tileset::{TILESET_UBO_BYTES, Tileset, TilesetUbo};
 use crate::terrain::view::{TerrainEdits, TerrainSource};
 use crate::upload::{self, MipFilter};
+use ae_render_abi::module::MAX_GROUND_EDITS;
 use anyhow::{Context as _, Result};
 use ash::vk;
 use std::fmt::Write as _;
@@ -47,7 +51,6 @@ struct Images {
     pyramid: OwnedImage,
     errors: OwnedImage,
     materials: OwnedImage,
-    shadows: OwnedImage,
     albedo: OwnedImage,
     normals: OwnedImage,
     noise: OwnedImage,
@@ -66,18 +69,41 @@ pub struct Ground {
     images: Option<Images>,
     /// Bumped by every applied edit.
     pub revision: u32,
+    /// The map's lowest and highest world height now (the last edit's).
+    range: [f32; 2],
+    /// The corners the edits applied since the last frame block changed
+    /// (inclusive rectangles).
+    changed: Vec<[u32; 4]>,
 }
 
 impl Ground {
     pub fn new(source: Arc<TerrainSource>, tileset: Option<Arc<Tileset>>, shadows: bool) -> Self {
         Self {
-            source,
             tileset,
             shadows,
             edits: Arc::new(Mutex::new(TerrainEdits::default())),
             images: None,
             revision: 0,
+            range: source
+                .heightmap
+                .world_range(source.info.height_scale, source.info.height_offset),
+            changed: Vec::new(),
+            source,
         }
+    }
+
+    /// The map's height range, and the corners changed since the last call
+    /// (at most [`MAX_GROUND_EDITS`] rectangles: more become the one
+    /// around them all), for the frame block.
+    pub fn frame_edits(&mut self) -> ([f32; 2], Vec<[u32; 4]>) {
+        let mut changed = std::mem::take(&mut self.changed);
+        if changed.len() > MAX_GROUND_EDITS {
+            let all = changed.iter().fold([u32::MAX, u32::MAX, 0, 0], |a, r| {
+                [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]
+            });
+            changed = vec![all];
+        }
+        (self.range, changed)
     }
 
     /// The map's shape for the module's declaration.
@@ -94,6 +120,7 @@ impl Ground {
         }
         let _ = writeln!(s, "ground.materials={}", u8::from(self.source.materials.is_some()));
         let _ = writeln!(s, "ground.shadows={}", u8::from(self.shadows));
+        let _ = writeln!(s, "sun.angle={}", self.source.info.sun_angle.to_degrees());
         let _ = writeln!(s, "tileset={}", u8::from(self.tileset.is_some()));
         if let Some(t) = &self.tileset {
             let _ = writeln!(s, "tileset.anti_tiling={}", t.anti_tiling);
@@ -145,25 +172,6 @@ impl Ground {
                 )?
             }
             None => upload::image(gpu, vk::Format::R8_UINT, 1, 1, &[&[0]], "ground materials")?,
-        };
-        let shadows = if self.shadows {
-            let h = sun::shadow_heights(
-                hm,
-                s.info.cell_size,
-                s.info.height_scale,
-                s.info.height_offset,
-                sun::direction(),
-            );
-            upload::image(
-                gpu,
-                vk::Format::R32_SFLOAT,
-                hm.width as u32,
-                hm.height as u32,
-                &[slice_bytes(&h)],
-                "ground shadow heights",
-            )?
-        } else {
-            upload::image(gpu, vk::Format::R32_SFLOAT, 1, 1, &[&[0; 4]], "ground shadow heights")?
         };
         let array = vk::ImageViewType::TYPE_2D_ARRAY;
         let (albedo, normals, table) = match self.tileset.as_deref() {
@@ -245,7 +253,6 @@ impl Ground {
         set.image(bindless, "engine.ground.pyramid", &pyramid, Sampled::Float)?;
         set.image(bindless, "engine.ground.errors", &errors, Sampled::Float)?;
         set.image(bindless, "engine.ground.materials", &materials, Sampled::Uint)?;
-        set.image(bindless, "engine.ground.shadows", &shadows, Sampled::Float)?;
         set.image(bindless, "engine.tileset.albedo", &albedo, Sampled::Array)?;
         set.image(bindless, "engine.tileset.normals", &normals, Sampled::Array)?;
         set.image(bindless, "engine.tileset.noise", &noise, Sampled::Float)?;
@@ -316,7 +323,6 @@ impl Ground {
             pyramid,
             errors,
             materials,
-            shadows,
             albedo,
             normals,
             noise,
@@ -342,7 +348,6 @@ impl Ground {
             } else {
                 &[]
             };
-            let shadows: &[upload::Region] = if self.shadows { &update.shadows } else { &[] };
             upload::update_images(
                 gpu,
                 &[
@@ -350,10 +355,16 @@ impl Ground {
                     (&images.pyramid, &update.pyramid),
                     (&images.errors, &update.errors),
                     (&images.materials, materials),
-                    (&images.shadows, shadows),
                 ],
             )
             .context("terrain edit upload")?;
+            self.changed.extend(
+                update
+                    .heights
+                    .iter()
+                    .map(|r| [r.x, r.y, r.x + r.width - 1, r.y + r.height - 1]),
+            );
+            self.range = update.range;
         }
         self.revision += pending.len() as u32;
         let mut edits = self.edits.lock().unwrap_or_else(|p| p.into_inner());
@@ -377,7 +388,6 @@ fn destroy(gpu: &GpuDevice, i: &mut Images) {
         &mut i.pyramid,
         &mut i.errors,
         &mut i.materials,
-        &mut i.shadows,
         &mut i.albedo,
         &mut i.normals,
         &mut i.noise,

@@ -4,7 +4,11 @@
 //! table, marks the pages the casters touch, allocates and clears them
 //! (and culls the model casters per cascade); `shadows` rasterises the
 //! casters into the pool with image atomics (no attachments: the render
-//! area is the pool's).
+//! area is the pool's); with a sun disc (`sun.angle` > 0) `shadow tiles`
+//! then sums up each drawn page's 16x16-texel tiles for the receivers'
+//! soft lookup (`unit_shadows.glsl`'s `shadowSoft`: percentage-closer soft
+//! shadows, the tiles skipping the search where nothing or everything is
+//! in reach).
 
 use crate::frame::{CascadeUniforms, sun_direction};
 use crate::units::Units;
@@ -22,7 +26,9 @@ pub const LEVEL_TEXELS: u32 = LEVEL_PAGES * PAGE_TEXELS;
 pub const POOL_COLUMNS: u32 = 64;
 pub const POOL_PAGES: u32 = POOL_COLUMNS * LEVEL_PAGES;
 pub const MAP_WIDTH: u32 = POOL_COLUMNS * PAGE_TEXELS;
-pub const MAP_HEIGHT: u32 = LEVEL_TEXELS + CASCADES as u32 * LEVEL_PAGES + 1;
+/// The pool's rows, the page table's, the clear row, then the tiles'
+/// summary (`shadow_pages.glsl`: 16-texel tiles, 4x4 to a page).
+pub const MAP_HEIGHT: u32 = LEVEL_TEXELS + CASCADES as u32 * LEVEL_PAGES + 1 + LEVEL_PAGES * PAGE_TEXELS / 16;
 pub const CASCADE_TEXELS: u32 = LEVEL_TEXELS;
 pub const CASTER_REACH: f32 = 400.0;
 pub const COLOR_HEIGHT: u32 = 384;
@@ -39,6 +45,9 @@ pub struct Cascades {
     pub scale: [Vec3; CASCADES],
     pub tinted: bool,
     pub finest_weight: f32,
+    /// tan(half the sun's angular diameter): 0 for a point sun (hard
+    /// shadows).
+    pub tan_half: f32,
 }
 
 impl Cascades {
@@ -47,7 +56,7 @@ impl Cascades {
             axes: [
                 self.axes[0].extend(if self.tinted { 1.0 } else { 0.0 }).to_array(),
                 self.axes[1].extend(self.finest_weight).to_array(),
-                self.axes[2].extend(0.0).to_array(),
+                self.axes[2].extend(self.tan_half).to_array(),
             ],
             origin: core::array::from_fn(|k| self.origin[k].extend(self.texel[k]).to_array()),
             scale: core::array::from_fn(|k| self.scale[k].extend(1.0).to_array()),
@@ -84,6 +93,7 @@ pub fn cascades(eye: Vec3, forward: Vec3, tan_half: (f32, f32), focus: f32, sun:
         scale: [Vec3::ZERO; CASCADES],
         tinted: false,
         finest_weight,
+        tan_half: 0.0,
     };
     for k in 0..CASCADES {
         let radius = outer_radius / (1u32 << (CASCADES - 1 - k)) as f32;
@@ -105,13 +115,15 @@ pub fn cascades(eye: Vec3, forward: Vec3, tan_half: (f32, f32), focus: f32, sun:
     out
 }
 
-/// The frame's cascades from its camera.
-pub fn frame_cascades(f: &FrameData, tinted: bool) -> Cascades {
+/// The frame's cascades from its camera, for a sun `sun_angle` degrees
+/// across.
+pub fn frame_cascades(f: &FrameData, tinted: bool, sun_angle: f32) -> Cascades {
     let eye = Vec3::new(f.eye[0], f.eye[1], f.eye[2]);
     let target = Vec3::new(f.focus[0], f.focus[1], f.focus[2]);
     let tan = (f.eye[3] * 0.5).tan();
     Cascades {
         tinted,
+        tan_half: (0.5 * sun_angle.max(0.0).to_radians()).tan(),
         ..cascades(
             eye,
             (target - eye).normalize(),
@@ -177,12 +189,15 @@ pub struct Shadows {
     mark: PipelineId,
     allocate: PipelineId,
     clear: PipelineId,
+    tiles: PipelineId,
     cull: Option<PipelineId>,
     /// The casters, `[plain, SUB]`.
     casters: [Casters; 2],
     /// The casters riding the waves, `[plain, SUB]`.
     riding: Option<[Casters; 2]>,
     casting: bool,
+    /// The sun is a disc: the receivers read the tiles' summary.
+    soft: bool,
 }
 
 impl Shadows {
@@ -222,6 +237,7 @@ impl Shadows {
         );
         let allocate = compute(g, "shadow allocate", spirv!("shadow_allocate.comp"));
         let clear = compute(g, "shadow clear", spirv!("shadow_clear.comp"));
+        let tiles = compute(g, "shadow tiles", spirv!("shadow_tiles.comp"));
         let cull = models.then(|| compute(g, "shadow cull", spirv!("shadow_cull.comp")));
         // The darts cast both sides, and so do the models' open pieces (the
         // two-sided command groups, as in the camera's draw, units.rs); the
@@ -361,10 +377,12 @@ impl Shadows {
             mark,
             allocate,
             clear,
+            tiles,
             cull,
             casters,
             riding,
             casting: false,
+            soft: false,
         }
     }
 
@@ -394,10 +412,17 @@ impl Shadows {
             let (s, u) = get(m);
             s.record_casters(r, u)
         }));
+        let tiles = Pass::compute("shadow tiles").image_read_write(maps.map, ShaderStage::Compute);
+        g.add_pass(tiles.executes(move |m: &mut M, r| {
+            let (s, u) = get(m);
+            s.record_tiles(r, u)
+        }));
     }
 
-    pub fn update(&mut self, casting: bool) {
+    /// `soft`: the sun is a disc this frame (`Cascades::tan_half` > 0).
+    pub fn update(&mut self, casting: bool, soft: bool) {
         self.casting = casting;
+        self.soft = soft;
     }
 
     fn record_pages(&self, r: &mut Recorder<'_>, u: &Units) {
@@ -427,6 +452,19 @@ impl Shadows {
             r.bind(cull);
             r.dispatch(rows.div_ceil(64), 1, 1);
         }
+    }
+
+    /// Each page drawn this frame sums up its tiles (`shadow_tiles.comp`).
+    fn record_tiles(&self, r: &mut Recorder<'_>, u: &Units) {
+        if !self.casting || !self.soft || u.rows() == 0 {
+            return;
+        }
+        let map = r.storage_image(self.maps.map);
+        let mut push = u.push_block();
+        push.words = [0, 0, map, 0];
+        r.push(&push);
+        r.bind(self.tiles);
+        r.dispatch(LEVEL_PAGES, LEVEL_PAGES * CASCADES as u32, 1);
     }
 
     fn record_casters(&self, r: &mut Recorder<'_>, u: &Units) {

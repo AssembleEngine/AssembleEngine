@@ -40,6 +40,9 @@ pub struct Config {
     pub units: bool,
     pub water: bool,
     pub shadows: bool,
+    /// The sun's angular diameter in degrees (`sun.angle`, the engine's:
+    /// the hills' penumbrae are computed with it); 0 is a point sun.
+    pub sun_angle: f32,
     pub particles: bool,
     /// The decals are drawn (`decals=CAPACITY`, with the engine's atlas),
     /// and their relief (`decals.*`; master's defaults when unset).
@@ -95,6 +98,7 @@ impl Config {
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
             shadows: env.has(m::DECLARE_SHADOWS) && env.has(m::DECLARE_UNITS),
+            sun_angle: env.setting_or("sun.angle", 0.0),
             particles: env.has(m::DECLARE_PARTICLES),
             decals: env.setting_or("decals", 0u32) > 0,
             relief: crate::decals::ReliefSettings::new(env),

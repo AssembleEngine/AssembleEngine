@@ -8,7 +8,7 @@
 //!   and the error pyramid behind the LOD metric;
 //! - `camera`: the RTS orbit camera (reverse-Z infinite projection);
 //! - `edit`: terrain edits after load (texture regions, incremental pyramid);
-//! - `sun`: the sun's direction and the hills' shadows (shadow heights);
+//! - `sun`: the sun's direction and angular size;
 //! - `tileset`: material tilesets (reusable surface layers, procedural for now);
 //! - `info`: the map as the renderer sees it, the LOD's view, the vision
 //!   grid, the edits as texels;

@@ -305,6 +305,11 @@ impl EngineSide for GameInputs {
             shared.shells = [[0; 4]; 3];
             view
         };
+        // The corners the edits changed since the last frame block, and the
+        // map's height range (the module's bakes over the ground).
+        let (ground_range, changed) = self.ground.frame_edits();
+        let mut ground_edits = [[0; 4]; m::MAX_GROUND_EDITS];
+        ground_edits[..changed.len()].copy_from_slice(&changed);
         let source = &self.ground.source;
         let time = view.time.unwrap_or_else(|| {
             if self.readback {
@@ -386,6 +391,9 @@ impl EngineSide for GameInputs {
             lod_eye: [lod_pos.x, lod_pos.y, lod_pos.z, lod_scale],
             lod: [view.tau, time, 0.0, 0.0],
             shells: view.shells,
+            ground_edits,
+            ground_range,
+            ground_edit_count: changed.len() as u32,
             ..FrameData::default()
         })
     }

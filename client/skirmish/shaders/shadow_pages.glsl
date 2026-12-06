@@ -19,6 +19,35 @@ const uint SHADOW_POOL_COLUMNS = 64u;
 const uint SHADOW_POOL_PAGES = SHADOW_POOL_COLUMNS * uint(SHADOW_LEVEL_PAGES);
 const int SHADOW_PAGE_ROWS = UNIT_CASCADES * SHADOW_LEVEL_PAGES;
 const int SHADOW_CLEAR_ROW = SHADOW_LEVEL_SIZE + SHADOW_PAGE_ROWS;
+
+// Soft shadows (unit_shadows.glsl's shadowSoft): the summary of each
+// physical page's 16x16-texel tiles (shadow_tiles.comp), the nearest
+// caster to the sun and the farthest texel as 16-bit fractions of the
+// depth range (high and low half), rounded outward; slot s keeps its 4x4
+// tiles at column (s % 64) * 4, row SHADOW_TILE_ROW + (s / 64) * 4.
+const int SHADOW_TILE_SIZE = 16;
+const int SHADOW_PAGE_TILES = SHADOW_PAGE_SIZE / SHADOW_TILE_SIZE;
+const int SHADOW_TILE_ROW = SHADOW_CLEAR_ROW + 1;
+const int SHADOW_MAP_WIDTH = int(SHADOW_POOL_COLUMNS) * SHADOW_PAGE_SIZE;
+const int SHADOW_MAP_HEIGHT = SHADOW_TILE_ROW + SHADOW_LEVEL_PAGES * SHADOW_PAGE_TILES;
+// The widest blocker search and filter, texels of a level: wider
+// penumbrae are cut to it.
+const float SHADOW_SOFT_RADIUS = 8.0;
+// How far toward the sun a caster can stand over its receiver, metres:
+// the tallest unit's shadow (the search's reach).
+const float SHADOW_SOFT_REACH = 40.0;
+
+// The texels the soft search and filter reach around a receiver at a level
+// of `texel` metres, for a sun `tanHalf` = tan(half its angle) across (0:
+// a point sun, today's bilinear lookup).
+float shadowSoftReach(float tanHalf, float texel) {
+    return tanHalf > 0.0 ? min(SHADOW_SOFT_RADIUS, SHADOW_SOFT_REACH * tanHalf / texel) : 0.0;
+}
+
+ivec2 shadowTileTexel(uint slot, ivec2 tile) {
+    return ivec2(int(slot % SHADOW_POOL_COLUMNS), int(slot / SHADOW_POOL_COLUMNS)) * SHADOW_PAGE_TILES + tile
+        + ivec2(0, SHADOW_TILE_ROW);
+}
 const uint SHADOW_REQUEST_CASTER = 1u;
 const uint SHADOW_REQUEST_DIRTY = 2u;
 const uint SHADOW_REQUEST_VIEW = 4u;

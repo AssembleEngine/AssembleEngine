@@ -282,7 +282,7 @@ image description carries (203 on Wayland), and the client applies them to the
 `vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
 the tail; the module redeclares for the new display spec.
 
-### The render contract (version 7)
+### The render contract (version 8)
 
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
@@ -294,7 +294,9 @@ returns the command words and the uploads (`ae_render_abi::commands`). Resource 
 Shaders use the bindless form (`sdk/ae-render-sdk/shaders/bindless.glsl`): the global set and a
 128-byte push block. Version 7 adds the imports `ae_world` `parents` and `children` (the render
 world's hierarchy) and `ae_model` `query` (a loaded model's bones, clips and tracks, which the
-module packs into its clip table).
+module packs into its clip table). Version 8 adds to `FrameData` the corners the terrain edits
+since the last frame changed (`ground_edits`, at most 8 rectangles, more sent as the one around
+them all) and the map's height range (`ground_range`), for the module's bakes over the ground.
 
 ### Draw sources are data
 
@@ -321,7 +323,7 @@ instance rows on a new tick only, then culls and draws on the GPU. Transforms ar
 
 ```
 engine (ae_render)
-  terrain: heightmap, error pyramid (patched in place on GroundUpdate), hill shadows,
+  terrain: heightmap, error pyramid (patched in place on GroundUpdate),
            material tilesets (loaded and mipped), edits from the ground feed
   units:   the render world's link (RenderLink), the model sets
   decals:  the atlas (Recoil's scars or the generated scorch mark), its relief cones
@@ -330,7 +332,8 @@ engine (ae_render)
 Skirmish's module (client/skirmish)
   terrain:   CBT/LEB subdivision ─▸ leaf buffer ─▸ draw, tileset blending, fog of war
   units:     GPU cull, posing, darts and models, the water's reflection and overlay
-  shadows:   heightfield shadow at any distance; units into a virtual shadow map with
+  shadows:   the hills' heightfield shadow at any distance (a compute bake over the heights,
+             again where a terrain edit's shadow reaches); units into a virtual shadow map with
              cached pages in nested clipmaps; particles as coloured optical depth
   water:     M7, reflect, refract, waves (wave particles, shore bake), underwater volume
   particles: GPU simulation, sort, seven blends; decals over the terrain; lights and clusters
@@ -679,7 +682,7 @@ Two rules keep this from tangling:
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract (version 7) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
+| the render module contract (version 8) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |

@@ -14,6 +14,16 @@ pub struct Heightmap {
 }
 
 impl Heightmap {
+    /// The lowest and highest world height (sample × `scale` + `offset`).
+    pub fn world_range(&self, scale: f32, offset: f32) -> [f32; 2] {
+        let (lo, hi) = self
+            .data
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+        let (a, b) = (lo * scale + offset, hi * scale + offset);
+        [a.min(b), a.max(b)]
+    }
+
     pub fn cells(&self) -> (usize, usize) {
         (self.width - 1, self.height - 1)
     }

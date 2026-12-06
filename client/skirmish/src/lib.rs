@@ -1,5 +1,5 @@
 //! Skirmish's client module: its HUD (`ui.rs`, through `ae-ui-sdk`) and
-//! its scene renderer (render contract version 7), one program whose
+//! its scene renderer (render contract version 8), one program whose
 //! halves share their state. The scene is declared as one frame graph
 //! that ends at `display`. The engine gives it
 //! the ground, the units' instance stream, the camera and the content it
@@ -7,7 +7,7 @@
 //!
 //! One file per feature, each declaring its resources and passes over the
 //! graph and recording them in its callbacks. The frame, in order: the
-//! waves, the terrain's LOD, the units' poses, the lights' clusters, the
+//! hills' shadows (when the ground changed), the waves, the terrain's LOD, the units' poses, the lights' clusters, the
 //! shadows, the terrain, the reflection, the units, the particles' sim,
 //! the water's refraction and surface, the particles, the water's volume,
 //! then exposure, bloom and the tonemap into the display.
@@ -20,6 +20,7 @@ mod effects;
 mod feed;
 mod frame;
 mod fx;
+mod hills;
 mod leb;
 mod lighting;
 mod lights;
@@ -125,6 +126,7 @@ struct Scene {
     /// The last refraction the feed's light offsets were made for.
     feed_refract: bool,
     shadows: Option<shadows::Shadows>,
+    hills: hills::Hills,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     waves: Option<waves::Waves>,
@@ -153,6 +155,10 @@ struct Scene {
 /// The water and the terrain it draws over (its callbacks' view).
 fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
     (s.water.as_ref().expect("water"), &s.terrain)
+}
+
+fn hills_of(s: &mut Scene) -> &mut hills::Hills {
+    &mut s.hills
 }
 
 fn units_of(s: &mut Scene) -> &mut units::Units {
@@ -190,7 +196,11 @@ impl SceneModule for Scene {
         let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, color), Class::Transient);
         let display = g.image(DISPLAY_NAME, display_spec(w, h), Class::Transient);
         let targets = Targets { scene, glow, depth };
-        let ground = terrain::GroundInputs::declare(g);
+        let samplers = terrain::Samplers::declare(g);
+        // The hills' shadows first: everything that shades samples them.
+        let heights = g.engine_image("engine.ground.heights");
+        let hills = hills::Hills::declare(g, &c, heights, samplers, hills_of);
+        let ground = terrain::GroundInputs::declare(g, heights, hills.image);
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
         let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
@@ -202,7 +212,6 @@ impl SceneModule for Scene {
                 }
             }));
         }
-        let samplers = terrain::Samplers::declare(g);
         let lights = lights::Lights::declare(g, env, ground.heights, samplers);
         let refract = c.water && (c.tiers.refract || c.tiers.volume);
         let reflect_tier = c.water && c.tiers.reflect;
@@ -377,6 +386,7 @@ impl SceneModule for Scene {
             feed,
             feed_refract: false,
             shadows,
+            hills,
             lights,
             terrain,
             waves,
@@ -402,6 +412,7 @@ impl SceneModule for Scene {
                 old.shape = std::mem::take(&mut new.shape);
                 *new = old;
             }
+            scene.hills.baked = old.hills.baked;
             scene.explode = old.explode;
             scene.emitted = old.emitted;
             scene.fx = old.fx;
@@ -507,18 +518,19 @@ impl SceneModule for Scene {
                 wv.live.blast(at, radius, f.lod[1] - age, seed);
             }
         }
+        self.hills.update(f, up);
         let c = &self.config;
         let casting = self.shadows.is_some() && f.flags & debug::SHADOWS != 0;
         // The cascades carry the particles' coloured shadows when those
         // are drawn.
         let tinted = self.particles.is_some();
         let unit_shadow = if casting {
-            shadows::frame_cascades(f, tinted).uniforms()
+            shadows::frame_cascades(f, tinted, c.sun_angle).uniforms()
         } else {
             frame::CascadeUniforms::default()
         };
         if let Some(s) = self.shadows.as_mut() {
-            s.update(casting);
+            s.update(casting, unit_shadow.axes[2][3] > 0.0);
         }
         let water_drawn = self.water.is_some() && f.flags & debug::WATER != 0;
         let ubo = frame::build(

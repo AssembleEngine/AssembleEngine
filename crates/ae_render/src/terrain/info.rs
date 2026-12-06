@@ -57,6 +57,9 @@ pub struct TerrainInfo {
     /// A material id per cell (`cells.0 × cells.1`, row-major) colours the
     /// ground; without it the colour comes from height and slope.
     pub has_materials: bool,
+    /// The sun's angular diameter in radians, for the hills' penumbrae
+    /// ([`super::sun`]; [`super::sun::ANGLE`] unless set).
+    pub sun_angle: f32,
 }
 
 impl TerrainInfo {
@@ -77,6 +80,7 @@ impl TerrainInfo {
             height_offset,
             water_level,
             has_materials: false,
+            sun_angle: super::sun::ANGLE,
         }
     }
 
@@ -100,22 +104,17 @@ pub struct TerrainUpdate {
     pub pyramid: Vec<upload::Region>,
     pub errors: Vec<upload::Region>,
     pub materials: Vec<upload::Region>,
-    /// Shadow heights ([`super::sun`]).
-    pub shadows: Vec<upload::Region>,
+    /// The map's lowest and highest world height after it
+    /// ([`super::heightmap::Heightmap::world_range`]).
+    pub range: [f32; 2],
 }
 
 impl TerrainUpdate {
     pub fn bytes(&self) -> usize {
-        [
-            &self.heights,
-            &self.pyramid,
-            &self.errors,
-            &self.materials,
-            &self.shadows,
-        ]
-        .iter()
-        .flat_map(|r| r.iter())
-        .map(|r| r.bytes.len())
-        .sum()
+        [&self.heights, &self.pyramid, &self.errors, &self.materials]
+            .iter()
+            .flat_map(|r| r.iter())
+            .map(|r| r.bytes.len())
+            .sum()
     }
 }

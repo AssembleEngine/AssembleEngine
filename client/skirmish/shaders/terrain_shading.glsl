@@ -2,8 +2,9 @@
 // include terrain_common.glsl first): the hills' and the units' shadows, fog of war,
 // distance fog, noise.
 
-// Shadow heights (src/terrain/sun.rs): per heightmap corner, the highest
-// point above it that the terrain toward the sun shades (world units).
+// The hills' shadow (src/terrain/sun.rs), per heightmap corner: the lit
+// height (r: the whole sun's disc shows above it) and the umbra's (g: none
+// below; equal with a point sun).
 #define sunShadowTex AE_S2D(6, 1)
 
 #include "unit_shadows.glsl"
@@ -16,15 +17,15 @@ float unitSunAt(vec3 p, vec3 n, out vec3 tint) {
     return unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), p, n, tint);
 }
 
-// Sunlight reaching height `y` over world point `xz` past the hills: 1 lit,
-// 0 in shadow, over a metre or so (a third of a cell on coarse maps) of
-// depth into the shadow. With FLAG_SHADOWS off, 1.
+// Sunlight reaching height `y` over world point `xz` past the hills: 1 at
+// the lit height and above, 0 a metre or so (a third of a cell on coarse
+// maps) under the umbra's. With FLAG_SHADOWS off, 1.
 float sunAt(vec2 xz, float y) {
     if ((u.cfg.z & FLAG_SHADOWS) == 0u) {
         return 1.0;
     }
-    float s = textureLod(sunShadowTex, (xz / u.map.w + 0.5) * u.height.zw, 0.0).r;
-    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.w), s - y);
+    vec2 s = textureLod(sunShadowTex, (xz / u.map.w + 0.5) * u.height.zw, 0.0).rg;
+    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.w) + (s.x - s.y), s.x - y);
 }
 
 // Vision (fog of war): two bit planes over the vision grid, line of sight

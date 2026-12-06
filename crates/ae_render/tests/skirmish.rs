@@ -2640,10 +2640,11 @@ fn auto_exposure_holds_the_key_across_sunlight() {
     assert_clean(&gpu);
 }
 
-/// The hills' shadows (`TerrainApp::with_shadows`): on a flat map with two
-/// towers, one in view and one whose footprint is off screen, the ground
-/// the CPU heightfield ([`ae_render::terrain::sun`]) puts in shadow darkens,
-/// the off-screen tower's shadow included; sunlit ground does not change;
+/// The hills' shadows (the module's `hill shadows` bake): on a flat map
+/// with two towers, one in view and one whose footprint is off screen, the
+/// ground a ray toward the sun's disc puts in a tower's umbra darkens, the
+/// off-screen tower's included; ground that sees part of the disc lands
+/// between the umbra and the sun; sunlit ground does not change;
 /// a unit in a tower's shadow darkens and one in the sun does not; shadows
 /// made but switched off draw exactly as none.
 #[test]
@@ -2675,9 +2676,9 @@ fn hills_shade_away_from_the_sun() {
         height: n,
         data: (0..n * n).map(|i| if tall(i % n, i / n) { 1.0 } else { 0.1 }).collect(),
     };
-    let shadow = sun::shadow_heights(&heightmap, cell, scale, 0.0, sun::direction());
     let pyramid = build_pyramid(&heightmap, scale, 0.0);
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    assert!(info.sun_angle > 0.0, "the default sun is a disc");
     let source = Arc::new(TerrainSource {
         heightmap,
         pyramid,
@@ -2784,7 +2785,6 @@ fn hills_shade_away_from_the_sun() {
                     |_, _| 0,
                 )
                 .unwrap();
-            assert!(!update.shadows.is_empty(), "the edit rewrites shadow heights");
             app.terrain_edits().lock().unwrap().pending.push(update);
             run.frames(&mut app, 12).unwrap();
         }
@@ -2851,11 +2851,58 @@ fn hills_shade_away_from_the_sun() {
             }
         }
     }
-    // Flat ground at corner resolution, sorted by the CPU heightfield:
-    // lit (no shadow within two corners) or deep in shadow (all four
-    // corners of the cell at least 8 m under the shadow height), clear of
-    // the towers and the units.
-    let s = |x: usize, y: usize| shadow[y * n + x] - 10.0;
+    // Flat ground at corner resolution, sorted by rays toward the sun's
+    // disc against the towers (90 m over the ground): lit (the disc's lower
+    // edge passes over both, no shade within two corners), deep in the
+    // umbra (all four corners of the cell), or in a penumbra (part of the
+    // disc hidden at all four), clear of the towers and the units. The bake
+    // reads the heights bilinearly, so a tower's sides slope over a cell:
+    // lit tests the towers grown by a cell, deep the plateau a cell in.
+    let s = sun::direction();
+    let flat = s.x.hypot(s.z);
+    let d = Vec2::new(s.x / flat, s.z / flat);
+    let e = s.y.atan2(flat);
+    let half = 0.5 * info.sun_angle;
+    let (lower, upper) = ((e - half).tan(), (e + half).tan());
+    // Where the ray from corner `p` toward the sun is inside box `b`
+    // (corners), in cells along it.
+    let inside = |p: Vec2, (x0, y0, x1, y1): (f32, f32, f32, f32)| -> Option<(f32, f32)> {
+        let (mut t0, mut t1) = (0.0f32, f32::MAX);
+        for (o, dir, lo, hi) in [(p.x, d.x, x0, x1), (p.y, d.y, y0, y1)] {
+            let (a, b) = ((lo - o) / dir, (hi - o) / dir);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+        (t0 <= t1).then_some((t0, t1))
+    };
+    let rise = 90.0 / cell; // the towers over the ground, in cells
+    let boxes = |grow: f32| {
+        towers.map(|(x0, y0, x1, y1)| (x0 as f32 - grow, y0 as f32 - grow, x1 as f32 + grow, y1 as f32 + grow))
+    };
+    let (grown, plateaus) = (boxes(1.0), boxes(0.0));
+    // The disc's lower edge clears tower `k` from corner `p`.
+    let clears = |p: Vec2, k: usize| inside(p, grown[k]).is_none_or(|(t, _)| rise <= t * lower);
+    let corner = |x: usize, y: usize| Vec2::new(x as f32, y as f32);
+    let clear = |x: usize, y: usize| (0..2).all(|k| clears(corner(x, y), k));
+    // The disc's upper edge is under tower `k`'s plateau, a cell past
+    // where the ray enters it, by more than the fade (6.4 m) and 2 m.
+    let deep = |x: usize, y: usize| {
+        (0..2).any(|k| {
+            inside(corner(x, y), plateaus[k])
+                .is_some_and(|(t0, t1)| t1 - t0 >= 1.5 && (rise - (t0 + 1.0) * upper) * cell >= 8.4)
+        })
+    };
+    // Part of the disc hidden by one tower (a quarter to three quarters of
+    // it, from the steepest rise to its plateau), the other clear.
+    let part = |x: usize, y: usize| {
+        (0..2).any(|k| {
+            clears(corner(x, y), 1 - k)
+                && inside(corner(x, y), plateaus[k]).is_some_and(|(t0, _)| {
+                    let hidden = (rise / t0 - lower) / (upper - lower);
+                    (0.25..0.75).contains(&hidden)
+                })
+        })
+    };
     let near_unit = |x: f32, y: f32| {
         [shaded_unit, sunny_unit]
             .iter()
@@ -2866,7 +2913,7 @@ fn hills_shade_away_from_the_sun() {
             .iter()
             .any(|&(x0, y0, x1, y1)| x + 3 >= x0 && x <= x1 + 3 && y + 3 >= y0 && y <= y1 + 3)
     };
-    let (mut lit, mut shaded, mut shaded_b) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut lit, mut shaded, mut shaded_b, mut penumbra) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for y in 3..n - 4 {
         for x in 3..n - 4 {
             let (wx, wy) = (x as f32 * cell + 4.0, y as f32 * cell + 4.0);
@@ -2874,29 +2921,34 @@ fn hills_shade_away_from_the_sun() {
                 continue;
             }
             let Some(i) = at(wx, wy, 10.0) else { continue };
-            if (x - 2..=x + 3).all(|cx| (y - 2..=y + 3).all(|cy| s(cx, cy) == 0.0)) {
+            let corners = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
+            if (x - 2..=x + 3).all(|cx| (y - 2..=y + 3).all(|cy| clear(cx, cy))) {
                 lit.push(i);
-            } else if [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
-                .iter()
-                .all(|&(cx, cy)| s(cx, cy) > 8.0)
-            {
+            } else if corners.iter().all(|&(cx, cy)| deep(cx, cy)) {
                 // Whose shadow: B's lies at smaller x than A's footprint.
                 if x < 60 { shaded_b.push(i) } else { shaded.push(i) }
+            } else if corners.iter().all(|&(cx, cy)| part(cx, cy)) {
+                penumbra.push(i);
             }
         }
     }
     println!(
-        "{} lit, {} shaded by tower A, {} by tower B (off screen)",
+        "{} lit, {} shaded by tower A, {} by tower B (off screen), {} in a penumbra",
         lit.len(),
         shaded.len(),
-        shaded_b.len()
+        shaded_b.len(),
+        penumbra.len()
     );
+    // The sun's disc (10 degrees by default) shortens the umbrae; the
+    // penumbrae lie at the shadows' ends (measured: 9 and 9 deep points,
+    // 10 in a penumbra).
     assert!(
-        lit.len() > 300 && shaded.len() > 20 && shaded_b.len() > 20,
-        "{} lit, {} shaded, {} shaded by B",
+        lit.len() > 300 && shaded.len() >= 6 && shaded_b.len() >= 6 && penumbra.len() >= 6,
+        "{} lit, {} shaded, {} shaded by B, {} in a penumbra",
         lit.len(),
         shaded.len(),
-        shaded_b.len()
+        shaded_b.len(),
+        penumbra.len()
     );
 
     let rgb = |p: &[u8], i: usize| [p[i], p[i + 1], p[i + 2]];
@@ -2920,6 +2972,24 @@ fn hills_shade_away_from_the_sun() {
             points.len()
         );
     }
+    // The penumbrae: darker than the sun, lighter than the umbrae.
+    let ratio = |i: usize| luma(&on, i) / luma(&plain, i);
+    let mut deep: Vec<f32> = shaded.iter().map(|&i| ratio(i)).collect();
+    deep.sort_by(f32::total_cmp);
+    let deep = deep[deep.len() / 2];
+    let between = penumbra
+        .iter()
+        .filter(|&&i| (deep + 0.02..0.99).contains(&ratio(i)))
+        .count();
+    println!(
+        "penumbra: {between} of {} between the umbrae (median {deep:.2} of the sun) and the sun",
+        penumbra.len()
+    );
+    assert!(
+        between * 10 >= penumbra.len() * 9,
+        "the penumbrae: {between} of {}",
+        penumbra.len()
+    );
     // The units: their sunlit faces (the top of the dart, 3 m up).
     let unit_luma = |p: &[u8], (x, y): (f32, f32)| {
         let i = at(x, y, 13.0).expect("unit in view");
@@ -2954,6 +3024,118 @@ fn hills_shade_away_from_the_sun() {
     assert_clean(&gpu);
 }
 
+/// The hills' shadows after terrain edits (`hills.rs` bakes the corners an
+/// edit's shadow can reach, and the whole map when the highest point
+/// moves): a tower off screen raised over the highest point, a new one at
+/// the map's edge, the first lowered under it again, the second taken away
+/// and the first raised a little (under the highest point, its longer
+/// shadow in view) draw the same frame, byte for byte, as the final map
+/// loaded fresh. Only the towers' shadows reach the view.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn hill_shadow_edits_match_a_fresh_bake() {
+    use ae_render::terrain::edit::TerrainEditor;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use ae_render::thread::{Headless, TargetInfo};
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let (cells, cell, scale) = (128usize, 8.0f32, 100.0f32);
+    type Rect = (usize, usize, usize, usize);
+    let tower_a: Rect = (60, 60, 66, 66);
+    let tower_b: Rect = (TOWER_B.0, TOWER_B.1, TOWER_B.2 - 1, TOWER_B.3 - 1);
+    // On the map's edge toward the sun (-x, +y): its shadow falls inward.
+    let tower_c: Rect = (0, 118, 5, 127);
+    let ground = |towers: &[(Rect, f32)]| {
+        let towers = towers.to_vec();
+        move |x: usize, y: usize| {
+            towers
+                .iter()
+                .find(|&&((x0, y0, x1, y1), _)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y))
+                .map_or(10.0, |&(_, h)| h)
+        }
+    };
+    let source = |towers: &[(Rect, f32)]| {
+        let (heightmap, _, _) = Heightmap::from_cells((cells, cells), ground(towers), Some((scale, 0.0)));
+        let pyramid = build_pyramid(&heightmap, scale, 0.0);
+        let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+        Arc::new(TerrainSource {
+            heightmap,
+            pyramid,
+            info,
+            materials: None,
+        })
+    };
+    let start = vec![(tower_a, 100.0), (tower_b, 100.0)];
+    // Each edit: the towers after it and the cells it changed.
+    let edits: Vec<(Vec<(Rect, f32)>, Rect)> = vec![
+        (vec![(tower_a, 100.0), (tower_b, 150.0)], tower_b),
+        (vec![(tower_a, 100.0), (tower_b, 150.0), (tower_c, 80.0)], tower_c),
+        (vec![(tower_a, 100.0), (tower_b, 60.0), (tower_c, 80.0)], tower_b),
+        (vec![(tower_a, 100.0), (tower_b, 60.0)], tower_c),
+        // Under the highest point: only the corners its shadow reaches.
+        (vec![(tower_a, 100.0), (tower_b, 90.0)], tower_b),
+    ];
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let render = |source: Arc<TerrainSource>, edits: &[(Vec<(Rect, f32)>, Rect)]| -> Vec<u8> {
+        let mut app = App::new(source.clone()).with_shadows();
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(CAMERA.0, CAMERA.1);
+            view.camera.pitch = 0.75;
+            view.camera.distance = CAMERA.2;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 12).unwrap();
+        let mut editor = TerrainEditor::new(&source);
+        for (version, (towers, (x0, y0, x1, y1))) in edits.iter().enumerate() {
+            let update = editor
+                .edit(
+                    version as u32 + 1,
+                    &[(*x0 as i32, *y0 as i32, *x1 as i32, *y1 as i32)],
+                    ground(towers),
+                    |_, _| 0,
+                )
+                .unwrap();
+            app.terrain_edits().lock().unwrap().pending.push(update);
+            run.frames(&mut app, 4).unwrap();
+        }
+        run.frames(&mut app, 12).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let before = render(source(&start), &[]);
+    let edited = render(source(&start), &edits);
+    let fresh = render(source(&edits.last().unwrap().0), &[]);
+    let moved = before.iter().zip(&fresh).filter(|(a, b)| a != b).count();
+    let differ = edited.iter().zip(&fresh).filter(|(a, b)| a != b).count();
+    println!("{moved} bytes differ from the map before the edits, {differ} from the fresh bake");
+    assert!(moved > 100, "the edits change the shadows in view: {moved} bytes");
+    assert_eq!(differ, 0, "the edited map against the fresh one");
+    assert_clean(&gpu);
+}
+
 /// The units' shadows (`shadows.draw` into the cascaded `shadows.map`): on
 /// flat ground seen from 75° up, a unit in view (A, pointing at the sun),
 /// a big one placed just off the left edge of the view (B, every corner
@@ -2964,6 +3146,8 @@ fn hills_shade_away_from_the_sun() {
 ///   unit out of view casts into it. Ground with no shadow within 2 m does
 ///   not change.
 /// * C's faces turned to the sun do not change (no self-shadowing acne).
+/// * The sun is a disc (the default): more of A's shadow edge lies between
+///   shade and sun than under a point sun.
 ///
 /// Forcing the lookup to 1 in `unit_shadows.glsl`, or drawing no casters
 /// in `UnitRenderer::record_shadows`, fails it.
@@ -2988,6 +3172,18 @@ fn units_cast_shadows() {
     };
     let pyramid = build_pyramid(&heightmap, scale, 0.0);
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    assert!(info.sun_angle > 0.0, "the default sun is a disc");
+    // The same map under a point sun: hard shadows, for the penumbrae.
+    let hard = Arc::new(TerrainSource {
+        heightmap: Heightmap {
+            width: n,
+            height: n,
+            data: heightmap.data.clone(),
+        },
+        pyramid: build_pyramid(&heightmap, scale, 0.0),
+        info: TerrainInfo { sun_angle: 0.0, ..info },
+        materials: None,
+    });
     let source = Arc::new(TerrainSource {
         heightmap,
         pyramid,
@@ -3074,7 +3270,12 @@ fn units_cast_shadows() {
     let shaded = |p: Vec3| units.iter().any(|&u| triangles(u).any(|t| hits(p, sun_dir, t)));
     let hidden = |p: Vec3| units.iter().any(|&u| triangles(u).any(|t| hits(p, eye - p, t)));
 
-    let render = |shadows: bool, view_shadows: bool, states: [u32; 3], prime_cache: bool| -> Vec<u8> {
+    let render = |source: &Arc<TerrainSource>,
+                  shadows: bool,
+                  view_shadows: bool,
+                  states: [u32; 3],
+                  prime_cache: bool|
+     -> Vec<u8> {
         let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
         columns[ATTR_VIEW].extend(states);
         for &(x, z, hx, hz, r) in &units {
@@ -3161,11 +3362,12 @@ fn units_cast_shadows() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         pixels
     };
-    let plain = render(false, true, [0; 3], false);
-    let switched_off = render(true, false, [0; 3], false);
-    let on = render(true, true, [0; 3], false);
-    let blip = render(true, true, [0, 2, 0], false);
-    let ghost = render(true, true, [0, 3, 0], true);
+    let plain = render(&source, false, true, [0; 3], false);
+    let switched_off = render(&source, true, false, [0; 3], false);
+    let on = render(&source, true, true, [0; 3], false);
+    let on_hard = render(&hard, true, true, [0; 3], false);
+    let blip = render(&source, true, true, [0, 2, 0], false);
+    let ghost = render(&source, true, true, [0, 3, 0], true);
 
     // The ground on a 0.5 m grid: deep in a dart's shadow (and its
     // neighbours 0.75 m away), or lit with no shadow within 2 m; visible
@@ -3173,7 +3375,8 @@ fn units_cast_shadows() {
     let at = |x: f32, z: f32| Vec3::new(x, ground + 0.01, z);
     let ring =
         |x: f32, z: f32, d: f32| [(-d, -d), (d, -d), (-d, d), (d, d), (0.0, 0.0)].map(|(dx, dz)| at(x + dx, z + dz));
-    let (mut deep_a, mut deep_b, mut lit) = (
+    let (mut deep_a, mut deep_b, mut lit, mut edge) = (
+        std::collections::BTreeSet::new(),
         std::collections::BTreeSet::new(),
         std::collections::BTreeSet::new(),
         std::collections::BTreeSet::new(),
@@ -3195,6 +3398,9 @@ fn units_cast_shadows() {
                 && (x - c.0).hypot(z - c.1) > 2.5 * c.4
             {
                 lit.insert(i);
+            } else if x >= 64.0 {
+                // Near A's shadow's edge: its penumbra.
+                edge.insert(i);
             }
         }
     }
@@ -3270,6 +3476,24 @@ fn units_cast_shadows() {
         faces += 1;
     }
     assert!(faces >= 1, "C shows a sunlit face");
+    // A's shadow edge: more of it between shade and sun than under a point
+    // sun, whose edge is a texel of bilinear blend. A is low (its shadow's
+    // far edge about 1.5 m from it): a 10 degree disc widens the edge by
+    // some 13 cm (measured: 116 points against 61).
+    let between = |p: &[u8]| {
+        edge.iter()
+            .filter(|&&i| (0.35 * luma(&plain, i)..0.95 * luma(&plain, i)).contains(&luma(p, i)))
+            .count()
+    };
+    let (soft, hard) = (between(&on), between(&on_hard));
+    println!(
+        "A's shadow edge: {soft} of {} points between shade and sun, {hard} under a point sun",
+        edge.len()
+    );
+    assert!(
+        2 * soft >= 3 * hard && soft >= hard + 30,
+        "the penumbra: {soft} against {hard}"
+    );
     assert_clean(&gpu);
 }
 

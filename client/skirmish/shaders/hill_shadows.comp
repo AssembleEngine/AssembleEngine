@@ -1,0 +1,102 @@
+#version 460
+// The hills' shadows (src/hills.rs): for each heightmap corner of the
+// push block's rectangle, the shadow heights for the sun's disc, from a
+// march toward the sun over the bilinear heightfield.
+//
+// For an elevation e, the shadow height over p is the highest point above
+// it that terrain toward the sun still shades, max over t of
+// H(p + t d) - t tan(e) (d the sun's horizontal direction). Each corner
+// keeps two (RG32F, world units):
+//   lit:   for the disc's lower edge: above it the whole disc shows;
+//   umbra: below it none does. Where the ground is in the umbra it is the
+//          upper edge's shadow height. Where the ground sees part of the
+//          disc it lies under the ground, placed so that the fade from lit
+//          down to it gives the ground its exact share: from the steepest
+//          rise toward the sun, R = max over t >= 1 of (H(p + t d) - H(p)) / t,
+//          the disc hides (R - tan lower) / (tan upper - tan lower) of
+//          itself, however many hills overlap.
+// With a point sun umbra is lit. The ray steps one cell at a time and stops
+// once even the map's highest point could no longer rise above lit, or it
+// leaves the map. A corner's result depends on the heights and the map's
+// height range only, never on the rectangle it is baked in.
+#include "bindless.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rg32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_hill_images[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer HillParams {
+    // x, y: a step of one cell toward the sun (cells); z, w: the height
+    // the disc's lower and upper edge gain over it (world units).
+    vec4 march;
+    // x: the map's highest point; y, z: world height = sample * y + z;
+    // w: 0 no sun above the horizon, 1 a point sun, 2 a disc.
+    vec4 ground;
+} ae_hill_params[];
+
+// Push words: the rectangle's corners (x0, y0, x1, y1, inclusive), then
+// the output image, the parameters, unused, the handle table.
+#define OUT ae_hill_images[ae.words2.x]
+#define P ae_hill_params[ae.words2.y]
+// The ground's normalised heights (engine.ground.heights), read texel by
+// texel.
+#define HEIGHTS AE_S2D(0, 0)
+
+const float NONE = -3.0e38;
+
+float groundAt(ivec2 c) {
+    return texelFetch(HEIGHTS, c, 0).r * P.ground.y + P.ground.z;
+}
+
+// The bilinear heightfield at q (corners), q within the map.
+float heightAt(vec2 q, ivec2 size) {
+    ivec2 i = min(ivec2(q), size - 2);
+    vec2 f = q - vec2(i);
+    float g00 = groundAt(i);
+    float g10 = groundAt(i + ivec2(1, 0));
+    float g01 = groundAt(i + ivec2(0, 1));
+    float g11 = groundAt(i + ivec2(1, 1));
+    float a = g00 + (g10 - g00) * f.x;
+    float b = g01 + (g11 - g01) * f.x;
+    return a + (b - a) * f.y;
+}
+
+void main() {
+    ivec2 c = ivec2(ae.words.xy) + ivec2(gl_GlobalInvocationID.xy);
+    if (c.x > int(ae.words.z) || c.y > int(ae.words.w)) {
+        return;
+    }
+    ivec2 size = textureSize(HEIGHTS, 0);
+    float here = groundAt(c);
+    uint kind = uint(P.ground.w);
+    if (kind == 0u || size.x < 2 || size.y < 2) {
+        imageStore(OUT, c, vec4(here, here, 0.0, 0.0));
+        return;
+    }
+    vec2 d = P.march.xy;
+    float rise0 = P.march.z;
+    float rise1 = P.march.w;
+    float top = P.ground.x;
+    vec2 last = vec2(size - 1);
+    float lit = here;
+    float umbra = NONE;
+    float steepest = NONE;
+    for (float t = 1.0; top - t * rise0 > lit; t += 1.0) {
+        vec2 q = vec2(c) + d * t;
+        if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, last))) {
+            break; // nothing beyond the map casts
+        }
+        float g = heightAt(q, size);
+        lit = max(lit, g - t * rise0);
+        umbra = max(umbra, g - t * rise1);
+        steepest = max(steepest, (g - here) / t);
+    }
+    if (kind == 1u || umbra == NONE) {
+        // A point sun, or nothing toward the sun (the map's edge).
+        umbra = lit;
+    } else if (lit > here && umbra < here) {
+        // The ground sees part of the disc: `hidden` of it.
+        float hidden = clamp((steepest - rise0) / (rise1 - rise0), 0.0, 1.0);
+        umbra = lit - (lit - here) / hidden;
+    }
+    imageStore(OUT, c, vec4(lit, umbra, 0.0, 0.0));
+}

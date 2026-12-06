@@ -1,0 +1,53 @@
+#version 460
+// The soft shadows' tile summary (shadow_pages.glsl): after the casters,
+// for each page drawn this frame (dirty), the nearest caster to the sun
+// and the farthest texel of each of its 16x16-texel tiles. Pages kept
+// from earlier frames keep their summary with their slot.
+#include "bindless.glsl"
+#include "shadow_storage.glsl"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+shared uint nearest[16];
+shared uint farthest[16];
+
+void main() {
+    int level = int(gl_WorkGroupID.y) / SHADOW_LEVEL_PAGES;
+    ivec2 page = ivec2(gl_WorkGroupID.x, int(gl_WorkGroupID.y) % SHADOW_LEVEL_PAGES);
+    uint entry = imageLoad(shadowStorage, shadowTableAddress(page, level)).r;
+    // The same entry for the whole group: an early return before the
+    // barriers is uniform.
+    if (entry == SHADOW_PAGE_UNBACKED || (entry & SHADOW_PAGE_DIRTY) == 0u
+        || (entry & SHADOW_SLOT_MASK) == SHADOW_PAGE_EMPTY) return;
+    uint slot = (entry & SHADOW_SLOT_MASK) - 1u;
+    uvec2 lane = gl_LocalInvocationID.xy;
+    uint tile = (lane.y / 4u) * uint(SHADOW_PAGE_TILES) + lane.x / 4u;
+    if (gl_LocalInvocationIndex < 16u) {
+        nearest[gl_LocalInvocationIndex] = 0u;
+        farthest[gl_LocalInvocationIndex] = 0xffffffffu;
+    }
+    barrier();
+    // Depths are non-negative floats: their bits order as they do.
+    ivec2 base = shadowPhysicalPage(slot) + ivec2(lane) * 4;
+    uint hi = 0u;
+    uint lo = 0xffffffffu;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            uint v = imageLoad(shadowStorage, base + ivec2(x, y)).r;
+            hi = max(hi, v);
+            lo = min(lo, v);
+        }
+    }
+    atomicMax(nearest[tile], hi);
+    atomicMin(farthest[tile], lo);
+    barrier();
+    if (gl_LocalInvocationIndex < 16u) {
+        uint t = gl_LocalInvocationIndex;
+        // Round outward: the nearest up, the farthest down.
+        uint high = min(uint(clamp(uintBitsToFloat(nearest[t]), 0.0, 1.0) * 65535.0) + 1u, 65535u);
+        uint low = uint(clamp(uintBitsToFloat(farthest[t]), 0.0, 1.0) * 65535.0);
+        low = low > 0u ? low - 1u : 0u;
+        ivec2 at = shadowTileTexel(slot, ivec2(int(t) % SHADOW_PAGE_TILES, int(t) / SHADOW_PAGE_TILES));
+        imageStore(shadowStorage, at, uvec4((high << 16) | low));
+    }
+}

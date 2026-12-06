@@ -26,7 +26,9 @@
 //! is drawn over the ground under it, which is tinted by its depth and lit
 //! by caustics; `--no-water` leaves only the tint. The hills cast the
 //! sun's shadows over the ground, the units and the water; `--no-shadows`
-//! turns them off. Units that die where the observer sees explode
+//! turns them off. The sun is a disc `--sun-angle DEG` across (10 by
+//! default, an art size; 0 is a point sun with hard shadows): the hills'
+//! and the units' shadows widen into a penumbra away from their casters. Units that die where the observer sees explode
 //! (particles: flash, fire, sparks, smoke, with a light; the game's stream
 //! system decides what the observer sees and the client module draws it.
 //! X sets one off under the mouse cursor, `--explode N` sets off N around
@@ -241,6 +243,8 @@ struct Options {
     reflection_scale: u32,
     /// The sun's shadows.
     shadows: bool,
+    /// The sun's angular diameter in degrees (`--sun-angle`).
+    sun_angle: f32,
     /// The tonemap's exposure, bloom and sun.
     tone: ae_render::scene::game::ToneParams,
     /// Particles (explosions).
@@ -349,6 +353,7 @@ impl Default for Options {
             water_look: None,
             reflection_scale: 2,
             shadows: true,
+            sun_angle: ae_render::terrain::sun::ANGLE.to_degrees(),
             tone: ae_render::scene::game::ToneParams {
                 auto: true,
                 ..Default::default()
@@ -394,7 +399,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 7.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -510,6 +515,15 @@ fn parse() -> Result<Options> {
                 }
             }
             "--no-shadows" => o.shadows = false,
+            "--sun-angle" => {
+                o.sun_angle = value("--sun-angle", &mut args)?.parse().context("--sun-angle")?;
+                let max = ae_render::terrain::sun::MAX_ANGLE.to_degrees();
+                anyhow::ensure!(
+                    (0.0..=max).contains(&o.sun_angle),
+                    "--sun-angle {}: expected 0 to {max} degrees",
+                    o.sun_angle
+                );
+            }
             "--ev100" => {
                 o.tone.ev100 = value("--ev100", &mut args)?.parse().context("--ev100")?;
                 ev100_given = true;
@@ -1051,7 +1065,10 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
     };
     let generated = started.elapsed();
     let pyramid = build_pyramid(&heightmap, scale, offset);
-    let info = TerrainInfo::new(&heightmap, &pyramid, cell_size, scale, offset, water);
+    let info = TerrainInfo {
+        sun_angle: o.sun_angle.to_radians(),
+        ..TerrainInfo::new(&heightmap, &pyramid, cell_size, scale, offset, water)
+    };
     eprintln!(
         "terrain {}x{} cells ({:.2} s), heights {:.0}..{:.0} m{}, error pyramid {:.2} s",
         info.cells.0,

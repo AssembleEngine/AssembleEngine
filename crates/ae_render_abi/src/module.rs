@@ -1,4 +1,4 @@
-//! The render contract (version 7): what a game's render module (a WASM
+//! The render contract (version 8): what a game's render module (a WASM
 //! module with its own memory; among its imports are the render world's rows
 //! and hierarchy, `ae_world`, and the loaded models, `ae_model`) exports and
 //! what the host and the module hand each other.
@@ -232,7 +232,7 @@ pub const EXPOSURE_BINS: u32 = 128;
 pub const SHADOW_CASCADES: u32 = 3;
 
 /// The render contract a game's scene module is built for.
-pub const CONTRACT_VERSION: u32 = 7;
+pub const CONTRACT_VERSION: u32 = 8;
 pub const DECLARE_AREA_BYTES: usize = 4096;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
@@ -268,8 +268,12 @@ pub struct FrameOutput {
 /// holds zeros, an `Upload` one nothing written yet.
 pub const FRAME_STATE_FRESH: u32 = 1 << 0;
 /// [`FrameData::flags`]: the ground changed since the last frame (a terrain
-/// edit reached the heightmap): bakes over it rerun.
+/// edit reached the heightmap): bakes over it rerun, over
+/// [`FrameData::ground_edits`].
 pub const FRAME_GROUND_CHANGED: u32 = 1 << 1;
+/// The most corner rectangles [`FrameData::ground_edits`] holds; the host
+/// sends more as the one around them all.
+pub const MAX_GROUND_EDITS: usize = 8;
 /// The bits from here up are the client's debug switches (keys), passed
 /// through; their meaning is the module's.
 /// The effects may follow the sim's clock: set by a window showing live
@@ -279,8 +283,8 @@ pub const FRAME_GROUND_CHANGED: u32 = 1 << 1;
 pub const FRAME_SIM_CLOCK: u32 = 1 << 2;
 pub const FRAME_DEBUG_SHIFT: u32 = 16;
 
-/// What the host writes before each version-6 `frame` (`#[repr(C)]`, 512
-/// bytes). The camera is the engine's (the client moves it); everything a
+/// What the host writes before each `frame` (`#[repr(C)]`, 656 bytes;
+/// version 8 added the ground's edits and height range). The camera is the engine's (the client moves it); everything a
 /// pass derives from it is the module's.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -335,6 +339,14 @@ pub struct FrameData {
     /// point is over water (the host's heights). What they draw is the
     /// module's.
     pub shells: [[u32; 4]; 3],
+    /// With [`FRAME_GROUND_CHANGED`]: the heightmap corners the edits
+    /// since the last frame changed, `ground_edit_count` inclusive
+    /// rectangles `[x0, y0, x1, y1]`.
+    pub ground_edits: [[u32; 4]; MAX_GROUND_EDITS],
+    /// The map's lowest and highest world height now (every frame).
+    pub ground_range: [f32; 2],
+    pub ground_edit_count: u32,
+    pub ground_pad: u32,
 }
 
 /// [`FrameData::shells`]' seed bit: over water.
@@ -360,7 +372,7 @@ pub mod debug {
     pub const UNDERWATER_CAMERA: u32 = 1 << 27;
 }
 
-pub const FRAME_DATA_BYTES: usize = 512;
+pub const FRAME_DATA_BYTES: usize = 656;
 const _: () = assert!(size_of::<FrameData>() == FRAME_DATA_BYTES);
 
 impl Default for FrameData {
@@ -402,6 +414,8 @@ mod v5_tests {
         assert_eq!(core::mem::offset_of!(FrameData, eye), 320);
         assert_eq!(core::mem::offset_of!(FrameData, lod_view_proj), 368);
         assert_eq!(core::mem::offset_of!(FrameData, lod), 448);
+        assert_eq!(core::mem::offset_of!(FrameData, ground_edits), 512);
+        assert_eq!(core::mem::offset_of!(FrameData, ground_range), 640);
         assert_eq!(size_of::<DeclareOutput>(), 32);
     }
 }

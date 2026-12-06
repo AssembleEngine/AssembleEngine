@@ -7936,7 +7936,154 @@ Monsters" pack) instead of the mechs; allyteam 0 keeps the mechs.
   - Captured in the client (`--param` 170 m map, 12 a side): both factions fight at matching
     heights, the monsters drawn as enemy classes too; validation silent.
 
+## Soft shadows: a sun disc for the hills and the units (2026-12-05)
+
+The sun is a disc `sun.angle` degrees across, 10 by default (an art size: the real sun is 0.53,
+whose penumbrae are under a shadow texel at play distance). `ae-client --sun-angle DEG` sets it
+(0 to 30; 0 is a point sun); `TerrainInfo::sun_angle` carries it and `Ground::settings`
+publishes it to the module as `sun.angle`. Branch `soft-shadows`.
+
+- **The hills** (the module's `hills.rs` and `hill_shadows.comp`; on the CPU, in
+  `terrain/sun.rs`, until 2026-12-06). The `hill shadows` image is RG32F, per corner:
+  - `lit`, the shadow height for the disc's lower edge: above it the whole disc shows;
+  - `umbra`: below it none does. Where the ground is in the umbra it is the upper edge's shadow
+    height. Where the ground sees part of the disc it lies under the ground, placed so that the
+    fade from `lit` gives the ground its exact share: the march also keeps the steepest rise
+    toward the sun, `R = max (H(p + t d) - H(p)) / t`, and the disc hides
+    `(R - tan lower) / (tan upper - tan lower)` of itself, however many hills overlap. With one
+    blocker `lit - umbra` is its distance times `tan upper - tan lower`.
+
+  One march toward the sun keeps every maximum, exact where `lit` is over the ground (past the
+  blocker that sets `lit` nothing rises steeper). `sunAt` (terrain, units, particles) fades from
+  `lit` down to `umbra`; with a point sun `umbra` is `lit` and the fade is the old one (bit for
+  bit with the CPU bake; the GPU bake is not compared at 0 degrees). A shadow's end softens with the distance from its caster; its sides stay as sharp as the
+  heightmap's corners. 8 bytes a corner (52 MB at 2561², against 26 MB of the point sun's R32F).
+  - The bake is a compute pass in the module, run on demand over the engine's heights: the whole
+    map on the first frame, when the module's state is fresh and when the sun moves or changes
+    size (the sun is fixed today; a redeclare with a new `sun.angle` rebakes), then after a
+    terrain edit only
+    the rectangles its shadow can reach, the edited corners moved away from the sun as far as the
+    map's relief over the lower edge's rise. An edit that moves the map's highest point bakes the
+    whole map (how far each march goes, and `umbra` where the whole disc shows, follow it; a
+    point sun's march does not). The engine sends the edited corners and the height range in the
+    frame block (render contract version 8: `FrameData::ground_edits`, at most 8 rectangles,
+    `ground_range`); `TerrainUpdate` carries the range from the editor. One thread per corner
+    marches as the CPU did, reading four texels for each bilinear sample, from absolute corner
+    coordinates, so a rectangle's bake equals the whole map's.
+  - Against the CPU bake it replaced (the branch's previous commit, built from the same tree), the
+    mesa close-up (`--map generated --units 0 --camera 10750,9800,700,3.14,0.6`) differs in 15
+    pixels at 30 degrees and 3 at 3 degrees, each by 1 of 255.
+  - Two earlier versions were wrong: one held `umbra` to the ground (the corner counted as its
+    own blocker), the next to one cell's rise under it (the next corner). Both left the ground's
+    penumbra nearly as dark as the umbra with a fixed-width fade at its end; seen in
+    `ae-client --map generated --units 0 --sun-angle 30`.
+  - The sides softened too for a while: the ground's share of the disc blurred across the sun's
+    direction, as wide as the disc at the blocker's distance (RGBA32F with the ground's height,
+    16 bytes a corner, and a gather on load and edits). Against the lit and umbra heights alone it
+    changed little: the largest difference 25 of 255 in a mesa close-up (203 pixels of 922k over
+    8) and 30 in a wide view at 30 degrees (1.3% over 8). Removed (2026-12-06).
+    `a_cliffs_penumbra_does_not_band` and `a_round_mesas_penumbra_does_not_band`, written for a
+    banding in that blur, then held the fade at the ground never to fall along a shadow, until
+    they went with the CPU bake.
+- **The units** (`unit_shadows.glsl`'s `shadowSoft`): percentage-closer soft shadows on the
+  virtual pages.
+  - `shadow tiles` (`shadow_tiles.comp`), after the casters, sums up each page drawn this frame:
+    per 16×16-texel tile, the caster nearest the sun and the farthest texel, 16 bits each rounded
+    outward, in 128 more rows of `shadows.map` keyed by physical slot (a cached page keeps its
+    summary).
+  - A receiver reads the tiles in reach: no caster nearer the sun, lit; every texel nearer, umbra.
+    Else gathers find the blockers' mean depth over the nearest caster's penumbra (4 when that
+    disc is under 3 texels across, else 8), and bilinear taps filter over theirs (4 up to a
+    2-texel radius, 8 up to 4, else 16). When the whole reach lies in one page its table entry is
+    read once. Each tap compares at the receiver's plane under it (no slope bias).
+    The taps' disc turns by a noise tied to the shadow map's texels (no temporal filter here).
+  - Reach: `SHADOW_SOFT_REACH` (40 m toward the sun) times tan(half the angle), at most
+    `SHADOW_SOFT_RADIUS` (8 texels) of a level. The receivers' page pad and the coarse levels'
+    pruning pad grow by it. With a point sun the receivers take the bilinear lookup as before and
+    `shadow tiles` records nothing.
+- **Tests** (RTX 3060 Ti, validation on, 0 messages in the Skirmish suite):
+  - `hills_shade_away_from_the_sun`, sorted by rays toward the disc against the towers (the
+    towers grown by a cell for lit ground, the plateau a cell in for the umbra): sunlit ground and
+    the sunlit unit unchanged byte for byte; 9 of 9 deep points under each tower a quarter darker
+    or more; 10 of 10 penumbra points (a quarter to three quarters of the disc hidden at all four
+    corners of a cell) between the umbrae (median 0.51 of the sun) and the sun; levelling a tower
+    by an edit (under the highest point) takes its shadow away.
+  - `hill_shadow_edits_match_a_fresh_bake`: an off-screen tower raised over the highest point, a
+    new one on the map's edge, the first lowered again, the second taken away and the first raised
+    under the highest point draw the frame of the final map loaded fresh, byte for byte (1,660
+    bytes differ from the map before the edits). With the reach cut to one cell it fails (1,641
+    bytes differ).
+  - `hills.rs`'s host tests: the disc's two rises, an edit's reach (away from the sun, clipped to
+    the map), and which frames bake what.
+  - The CPU bake's unit tests went with it, among them `a_wall_casts_a_penumbra_that_widens` and
+    the two that held the fade never to fall along a shadow (`a_cliffs_penumbra_does_not_band`,
+    `a_round_mesas_penumbra_does_not_band`).
+  - `units_cast_shadows`: against a point sun, A's shadow edge has 116 points between shade and
+    sun against 61 (A is a low dart; the 10 degree disc widens its edge by some 13 cm).
+  - The four M16 baseline frames, with the default angle set to 0, match the hashes pinned
+    before the branch bit for bit (checked with the GPU bake and the smaller search at the
+    merge); at 10 degrees they are re-pinned. With the CPU bake, `ae-client --map generated
+    --units 0 --sun-angle 0 --capture` was byte for byte the frame before the branch (not
+    rerun with the GPU bake). The Skirmish graph goldens gain `shadow tiles`.
+  - `units_cast_shadows` (its point-sun map through the GPU bake) passes unchanged: 116 edge
+    points between shade and sun against 61.
+  - At the merge (`2e52638` plus the re-pin): `tools/fmt.sh --check` and clippy clean; every
+    workspace package's tests, one package at a time; the 18 engine GPU tests; all 60 Skirmish
+    GPU tests (the four M16 ones after the re-pin); the module's 38 host tests. Validation
+    reported no messages but the one `gpu_assisted_validation_reports_an_unbound_handle`
+    provokes.
+- **Cost** (`ae-client --bench`, 1280×720, RTX 3060 Ti, machine otherwise idle, 2026-12-06;
+  `gpu_total`, the sum of the passes' medians, against the fork point `87d7feb`; base against
+  base showed no change):
+  - With a point sun (the default angle set to 0 for the run: bench scenes ignore `--sun-angle`)
+    all 23 scenes are 0.3–2.7% (6–33 µs) above the base: mostly the idle `hill shadows` and
+    `shadow tiles` passes at the timer's floor (about 5 µs each), and `water underwater` +9 µs
+    in water-close and water-overview.
+  - With the 10-degree disc, before the smaller search (16 texels, 8 + 16 taps): +10% to +46% in
+    the scenes with units, all in the receivers' lookup (near-fox 1.20 → 1.76 ms: `terrain` 287 →
+    563 µs, `units` 108 → 315 µs; army 0.83 → 1.07 ms; battle 1.61 → 1.99 ms).
+  - With the smaller search (8 texels, taps by radius, one table read per page): near-fox 1.65
+    ms, army 1.01, army-fox 1.53, battle 1.87, lights-200 1.22, lights-1000 1.50; 20–35% of the
+    disc's cost recovered. At 600 m and 150 m the frame is unchanged to the eye; at 60 m the
+    widest penumbrae are narrower (the cap binds when a texel is under about 0.44 m).
+  - The idle `hill shadows` pass reads about 5 µs a frame. One capture's whole-map bake on the
+    2560-cell water map (heights over a small range) took 0.059 ms; not a benchmark.
+
 ## TODO (open, not a priority now)
+
+- **Soft shadows** ("Soft shadows: a sun disc for the hills and the units"):
+  - The disc still adds 16–38% to `gpu_total` in the unit scenes re-run with the smaller search
+    (above; live-fox left out, its GPU clocks down). One screen-space
+    sun-visibility mask for the units' shadows, read by the terrain, the units and the water,
+    would run the search once a pixel instead of in each pass.
+  - Explore screen-space PCSS (MohammadBagher, Kautz, Holzschuch, Soler, "Screen-Space
+    Percentage-Closer Soft Shadows", SIGGRAPH 2010): a hard lookup and the blocker search once a
+    pixel, then a separable depth- and normal-aware blur in screen space sized by the penumbra
+    (about 2r taps instead of r²). It needs the receivers' depth first, and the scene is drawn
+    forward today (`terrain`, then `units`, then `water`, each shading as it draws), so a
+    depth-only prepass of the terrain and the units comes first; it would also be the shared mask
+    above and spare the shading of terrain later hidden by units. To measure before building: the
+    depth-only draws' cost, and how much of the soft lookup's cost falls on pixels a unit later
+    hides. Open: the blur assumes a locally flat receiver (right for the ground, approximate on
+    the units' bodies and silhouettes); the water surface is not in the opaque depth, so it would
+    keep the shadow-map lookup.
+  - With a point sun the module could leave `shadow tiles` undeclared (5 µs at the timer's floor).
+  - Close up, a penumbra wider than 8 texels of the finest level is cut to it. Filtering it on the
+    coarser level whose texels fit (the coarse levels' interior pages, pruned today when the pool
+    fits) would keep it.
+  - One angle serves the hills and the units; at 10 degrees a hill whose shadow reaches 300 m over
+    flat ground (the sun 42 degrees up) has a penumbra some 100 m wide there, and at 30 degrees a
+    mesa's shadow is mostly penumbra. Separate angles would let the terrain stay sharper.
+  - The bake's cost is not measured: the whole map's, in one dispatch on the first frame and after
+    an edit that moves the highest point, and an edit's. If the whole map's shows as a hitch, it
+    could be spread over frames or skip ground with the pyramid's maxima. The 8 bytes a corner
+    could be 4 (lit and umbra as 16 bits over the map's height range).
+  - No test holds the fade never to fall along a shadow since the CPU bake's went.
+  - The whole map bakes again whenever the host marks the module's state fresh, which it does
+    when any `State` or `Upload` resource is made: the first frame, and a redeclare that remakes
+    one (none of the module's is sized by the window, so a resize should not; not checked by a
+    run).
+  - `SHADOW_SOFT_REACH` is a constant; the tallest caster's height would bound the search.
 
 - **Skirmish monsters** ("Skirmish monsters: a second faction"):
   - The left-arm aim and the weapon's direction have not been looked at close up. The aim test

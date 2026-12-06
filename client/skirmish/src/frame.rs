@@ -51,8 +51,9 @@ pub struct FrameUbo {
     pub decal_relief: [u32; 4],
 }
 
-/// Direction to the sun (unit length): the engine's hill shadows were
-/// marched toward the same one (`terrain/sun.rs`).
+/// Direction to the sun (unit length), the engine's (`terrain/sun.rs`). The
+/// hills' shadows march toward it and bake again when it moves
+/// (`hills.rs`).
 pub fn sun_direction() -> Vec3 {
     Vec3::new(-0.5, 0.55, 0.35).normalize()
 }

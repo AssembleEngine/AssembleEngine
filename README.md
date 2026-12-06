@@ -140,6 +140,8 @@ What Skirmish's module draws today:
 
 - **Terrain**: a GPU-refined adaptive mesh (CBT/LEB) dressed by reusable material tilesets
   ([docs/tilesets.md](docs/tilesets.md)). The hills cast exact shadows on everything at any distance.
+  The sun is a disc 10° across by default (an art size; `--sun-angle`), so the hills' and the units'
+  shadows are sharp at their casters and widen into a penumbra away from them.
 - **Units**: glTF models converted offline, skinned on the GPU, culled on the GPU, with generated
   levels of detail. They cast shadows through a cascaded shadow map.
 - **Water**: tiers from off to `full`. `full` has planar reflection, refraction with a lit seabed and
@@ -196,9 +198,9 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_ui` | RmlUi documents and data models over a C ABI, the imports and calls of a client module's UI half, and the engine text backend | new |
 | `sdk/ae-ui-sdk`, `client/` | The client module's UI API, and Skirmish's client module (`client/skirmish`: HUD, intelligence panel and scene renderer) | new |
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
-| `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); the scene host (`scene`: the render module's graph, commands and engine inputs, and the tail: UI, encode, present or readback); the map's CPU side (`terrain`: heights, error pyramid, hill shadows, edits, tilesets); loaders (models, decal atlas); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
+| `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); the scene host (`scene`: the render module's graph, commands and engine inputs, and the tail: UI, encode, present or readback); the map's CPU side (`terrain`: heights, error pyramid, edits, tilesets); loaders (models, decal atlas); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
-| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 7: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
+| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 8: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
 | `client/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-wasip1-threads` over a host-made shared memory; not a workspace member) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
@@ -340,6 +342,7 @@ cargo run --release -p ae-client -- --client-module skirmish             # the c
 cargo run --release -p ae-client -- --tileset desert                     # another surface library on the same map (M: palette, B: blend weights)
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
+cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 10 degrees across; up to 30)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
 cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
 cargo run --release -p ae-client -- --battle --unit-lod-budget 1         # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)

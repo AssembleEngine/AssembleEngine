@@ -26,8 +26,13 @@
 # (2026-12-02): a blip there carries only its position and team, so it is drawn
 # at the blip radius (5 m) unturned, where the fixture had drawn it at 6 m and
 # turned. With those two the frame matched the old hash bit for bit.
+# Re-pinned 2026-12-06 when the sun became a disc 10 degrees across (the
+# soft-shadows branch): the hills' shadows grow penumbrae at their ends
+# (baked on the GPU, lit and umbra heights), the units' a percentage-closer
+# soft search (8 texels at most). With the angle set to 0 (a point sun) all
+# four frames matched the hashes before the branch bit for bit.
 # NVIDIA GeForce RTX 3060 Ti | 0x9b124100
-dry 2d0f4932cbde0816
-wet b904fc12b8f2e2ee
-observer e9c4149f4feefe76
-off 6958a02fef24d408
+dry 0c504dcdd9bfaa88
+wet 9a305789cca21a02
+observer 8992c5349bbe35dd
+off 92b8e30cb2e00363

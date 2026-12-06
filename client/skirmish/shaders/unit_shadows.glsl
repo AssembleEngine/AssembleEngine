@@ -44,17 +44,163 @@ float shadowPcf(uint image, uint samplerIndex, int level, vec2 uv, float depth) 
                        shadowCompare(image, samplerIndex, entry11, b, depth), weight.x);
     return mix(top, bottom, weight.y);
 }
+
+uint shadowEntry(uint image, uint samplerIndex, ivec2 page, int level) {
+    return texelFetch(vsmTexture(image, samplerIndex), shadowTableAddress(page, level), 0).r;
+}
+
+// The stored depths of texels a, a + (1, 0), a + (0, 1), a + 1 of a level,
+// all four in the page of table entry `entry` (0 where no caster); false
+// when the page has no backing. One gather.
+bool shadowQuadIn(uint image, uint samplerIndex, uint entry, ivec2 a, out vec4 depths) {
+    if (entry == SHADOW_PAGE_UNBACKED) return false;
+    if (entry == SHADOW_PAGE_EMPTY) {
+        depths = vec4(0.0);
+        return true;
+    }
+    vec2 corner = vec2(shadowPhysicalTexel(entry & SHADOW_SLOT_MASK, a) + 1);
+    // Gather order: (0, 1), (1, 1), (1, 0), (0, 0).
+    uvec4 g = textureGather(vsmTexture(image, samplerIndex),
+                            corner / vec2(SHADOW_MAP_WIDTH, SHADOW_MAP_HEIGHT), 0);
+    depths = uintBitsToFloat(g.wzxy);
+    return true;
+}
+
+// As shadowQuadIn, the page found: one gather inside a page, a lookup per
+// texel across a page boundary.
+bool shadowQuad(uint image, uint samplerIndex, int level, ivec2 a, out vec4 depths) {
+    a = clamp(a, ivec2(0), ivec2(SHADOW_LEVEL_SIZE - 2));
+    ivec2 page = a / SHADOW_PAGE_SIZE;
+    if (all(equal(page, (a + 1) / SHADOW_PAGE_SIZE))) {
+        return shadowQuadIn(image, samplerIndex, shadowEntry(image, samplerIndex, page, level), a, depths);
+    }
+    for (int i = 0; i < 4; ++i) {
+        ivec2 texel = a + ivec2(i & 1, i >> 1);
+        uint entry = shadowEntry(image, samplerIndex, texel / SHADOW_PAGE_SIZE, level);
+        if (entry == SHADOW_PAGE_UNBACKED) return false;
+        depths[i] = entry == SHADOW_PAGE_EMPTY ? 0.0 :
+            uintBitsToFloat(texelFetch(vsmTexture(image, samplerIndex),
+                                       shadowPhysicalTexel(entry & SHADOW_SLOT_MASK, texel), 0).r);
+    }
+    return true;
+}
+
+// Interleaved gradient noise (Jimenez).
+float shadowNoise(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Point i of n on a Vogel disc of radius 1, turned by `turn` radians.
+vec2 shadowVogel(int i, int n, float turn) {
+    float r = sqrt((float(i) + 0.5) / float(n));
+    float a = float(i) * 2.39996323 + turn;
+    return r * vec2(cos(a), sin(a));
+}
+
+// Percentage-closer soft shadows on a level: lit fraction at `uv`, depth
+// `depth` (the receiver's, biased), for a sun tan(half its angle) =
+// `tanHalf` across; a level `texel` metres a texel and `perMetre` depth a
+// metre; `lean` the receiver's plane, metres of depth per metre across the
+// light (each tap compares at the plane's depth under it, so a sloped
+// receiver does not shade itself). Negative when the level cannot answer
+// (a page without backing).
+//  1. The tiles in reach (shadow_tiles.comp): no caster nearer the sun
+//     than the receiver, lit; every texel nearer, umbra; else
+//  2. the blockers' mean depth over a disc as wide as the nearest one's
+//     penumbra (4 gathers up to 3 texels across, else 8), and
+//  3. a filter as wide as their penumbra, cut to SHADOW_SOFT_RADIUS texels
+//     (4 bilinear taps up to 2 texels, 8 up to 4, else 16).
+// When the whole reach lies in one page, its table entry is read once.
+// The taps' disc turns by a noise tied to the shadow map's texels, so it
+// stays on the ground as the camera moves (there is no temporal filter).
+float shadowSoft(uint image, uint samplerIndex, int level, vec2 uv, float depth, float tanHalf, float texel,
+                 float perMetre, vec2 lean) {
+    float reach = shadowSoftReach(tanHalf, texel);
+    if (reach < 1.0) return shadowPcf(image, samplerIndex, level, uv, depth);
+    vec2 at = uv * float(SHADOW_LEVEL_SIZE) - 0.5;
+    // The receiver's depth a texel over.
+    vec2 plane = lean * (texel * perMetre);
+    // Every texel a tap reads lies in [low, high].
+    ivec2 low = ivec2(floor(at - reach));
+    ivec2 high = ivec2(floor(at + reach)) + 1;
+    bool onePage = all(greaterThanEqual(low, ivec2(0))) && all(lessThan(high, ivec2(SHADOW_LEVEL_SIZE)))
+        && all(equal(low / SHADOW_PAGE_SIZE, high / SHADOW_PAGE_SIZE));
+    uint pageEntry = onePage ? shadowEntry(image, samplerIndex, low / SHADOW_PAGE_SIZE, level) : 0u;
+
+    // 1. The tiles.
+    ivec2 first = clamp(low, ivec2(0), ivec2(SHADOW_LEVEL_SIZE - 1)) / SHADOW_TILE_SIZE;
+    ivec2 last = clamp(high, ivec2(0), ivec2(SHADOW_LEVEL_SIZE - 1)) / SHADOW_TILE_SIZE;
+    float nearest = 0.0;
+    float farthest = 1.0;
+    for (int y = first.y; y <= last.y; ++y) {
+        for (int x = first.x; x <= last.x; ++x) {
+            ivec2 tile = ivec2(x, y);
+            uint entry = onePage ? pageEntry : shadowEntry(image, samplerIndex, tile / SHADOW_PAGE_TILES, level);
+            if (entry == SHADOW_PAGE_UNBACKED) return -1.0;
+            if (entry == SHADOW_PAGE_EMPTY) {
+                farthest = 0.0;
+                continue;
+            }
+            uint packed = texelFetch(vsmTexture(image, samplerIndex),
+                                     shadowTileTexel((entry & SHADOW_SLOT_MASK) - 1u, tile % SHADOW_PAGE_TILES), 0).r;
+            nearest = max(nearest, float(packed >> 16) / 65535.0);
+            farthest = min(farthest, float(packed & 0xffffu) / 65535.0);
+        }
+    }
+    if (nearest <= depth) return 1.0;
+    if (farthest > depth + reach * length(plane)) return 0.0;
+
+    // 2. The blockers: within the nearest caster's penumbra.
+    float turn = 6.2831853 * shadowNoise(floor(at * 4.0));
+    float search = clamp((nearest - depth) / perMetre * tanHalf / texel, 1.0, reach);
+    float sum = 0.0;
+    float count = 0.0;
+    int blockerTaps = search < 3.0 ? 4 : 8;
+    for (int i = 0; i < blockerTaps; ++i) {
+        vec2 o = shadowVogel(i, blockerTaps, turn) * search;
+        vec4 d;
+        ivec2 a = ivec2(floor(at + o));
+        if (!(onePage ? shadowQuadIn(image, samplerIndex, pageEntry, a, d)
+                      : shadowQuad(image, samplerIndex, level, a, d))) return -1.0;
+        vec4 blocks = vec4(greaterThan(d, vec4(depth + dot(o, plane))));
+        sum += dot(blocks, d);
+        count += dot(blocks, vec4(1.0));
+    }
+    if (count == 0.0) return 1.0;
+    float radius = min((sum / count - depth) / perMetre * tanHalf / texel, reach);
+    if (radius <= 1.0) return shadowPcf(image, samplerIndex, level, uv, depth);
+
+    // 3. The filter.
+    float lit = 0.0;
+    int taps = radius <= 2.0 ? 4 : radius <= 4.0 ? 8 : 16;
+    for (int i = 0; i < taps; ++i) {
+        vec2 o = shadowVogel(i, taps, turn) * radius;
+        vec2 p = at + o;
+        vec4 d;
+        ivec2 a = ivec2(floor(p));
+        if (!(onePage ? shadowQuadIn(image, samplerIndex, pageEntry, a, d)
+                      : shadowQuad(image, samplerIndex, level, a, d))) return -1.0;
+        vec4 l = vec4(greaterThanEqual(vec4(depth + dot(o, plane)), d));
+        vec2 f = fract(p);
+        lit += mix(mix(l.x, l.y, f.x), mix(l.z, l.w, f.x), f.y);
+    }
+    return lit / float(taps);
+}
 #undef vsmTexture
 
 // Return a negative value when the level cannot answer. When the page
 // pool fills, the caller can continue to a coarser level.
 float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, bool colored,
-                        int level, vec3 c, float depthScale, out vec3 tint) {
+                        int level, vec3 c, float depthScale, float tanHalf, float texel, vec2 lean,
+                        out vec3 tint) {
     vec2 uv = c.xy * 0.5 + 0.5;
     tint = vec3(1.0);
     if (max(abs(c.x), abs(c.y)) > SHADOW_EDGE_END) return -1.0;
 
-    float lit = shadowPcf(shadowImage, shadowSampler, level, uv, clamp(c.z, 0.0, 1.0));
+    float depth = clamp(c.z, 0.0, 1.0);
+    float lit = tanHalf > 0.0
+        ? shadowSoft(shadowImage, shadowSampler, level, uv, depth, tanHalf, texel, depthScale, lean)
+        : shadowPcf(shadowImage, shadowSampler, level, uv, depth);
     if (lit < 0.0) return lit;
     if (colored) {
 #define tintTex AE_S2D_AT(tintImage, tintSampler)
@@ -87,6 +233,11 @@ float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint ti
     if (lightDepth < 0.0 || lightDepth > 1.0) return 1.0;
     vec3 ld = vec3(dot(axes[0].xyz, push), dot(axes[1].xyz, push), dot(axes[2].xyz, push));
     bool colored = axes[0].w > 0.5;
+    // A sun disc (tan of half its angle; 0, a point) and the receiver's
+    // plane in light space (depth per metre across), for the soft lookup.
+    float tanHalf = axes[2].w;
+    vec3 nl = vec3(dot(axes[0].xyz, n), dot(axes[1].xyz, n), dot(axes[2].xyz, n));
+    vec2 lean = -nl.xy / max(nl.z, 0.25);
     float fineLit = 1.0;
     float coarseWeight = 0.0;
     for (int level = 0; level < UNIT_CASCADES; ++level) {
@@ -95,7 +246,7 @@ float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint ti
         vec3 c = ((lp - origin[level].xyz) + ld * origin[level].w) * scale[level].xyz;
         vec3 levelTint;
         float lit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored,
-                                      level, c, scale[level].z, levelTint);
+                                      level, c, scale[level].z, tanHalf, origin[level].w, lean, levelTint);
         if (lit < 0.0) continue;
         if (coarseWeight > 0.0) {
             tint = mix(tint, levelTint, coarseWeight);
