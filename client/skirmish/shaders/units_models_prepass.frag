@@ -2,7 +2,8 @@
 // The depth prepass's alpha-masked models: the mask's test only (the base
 // colour's alpha against the material's cutoff, as units_models.frag.glsl's
 // MASKED), and with VISIBILITY the surface (visibility.glsl). The shading
-// after it tests depth EQUAL, so it draws the opaque variant.
+// after it tests the mask again: a discarded face can tie the depth of the
+// surface behind it, which EQUAL alone would let through.
 #define MODELS
 #include "units_common.glsl"
 #include "units_models.glsl"

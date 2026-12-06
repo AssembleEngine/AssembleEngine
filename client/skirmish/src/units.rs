@@ -461,10 +461,12 @@ impl Units {
         // double-sided materials' open pieces, which have commands of their
         // own (`ae_model::Model::sided_indices`), four per variant, one per
         // command group (`ModelGroups`): opaque and masked, each culled and
-        // two-sided. The prepass keeps the vertex shaders (its depth must
-        // match the shading's bit for bit) and has fragments of its own;
-        // the shading after it tests EQUAL, so its masked groups need no
-        // mask (they draw the opaque fragment, with early depth).
+        // two-sided. The prepass draws the vertex shaders' PREPASS variants
+        // (`invariant`: its depth matches the shading's bit for bit) and
+        // fragments of its own. The shading after it keeps the mask: a
+        // face the prepass discarded can tie the depth of the surface
+        // behind it (a block's base on the ground), and EQUAL alone would
+        // shade it there. With no depth write the discard keeps early depth.
         let visibility = prepass == Prepass::Visibility;
         let has_models = models.is_some();
         let set = |g: &mut Graph<M>, v: &Variant, kind: Kind| -> Set {
@@ -492,9 +494,6 @@ impl Units {
                         false => (surface, spirv!("units_models_prepass.frag") as &[u8]),
                     },
                 ),
-                Kind::Shade if prepass.on() => {
-                    ((v.darts[0], v.darts[1]), (v.models, v.models), (v.frags[0], v.frags[0]))
-                }
                 _ => ((v.darts[0], v.darts[1]), (v.models, v.models), (v.frags[0], v.frags[1])),
             };
             let none = tvk::CULL_NONE;

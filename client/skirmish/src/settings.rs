@@ -141,7 +141,16 @@ impl Config {
             prepass: match env.setting_or("prepass", 2u8) {
                 0 => Prepass::Off,
                 1 => Prepass::Depth,
-                _ => Prepass::Visibility,
+                _ => {
+                    // A model's draw record has 14 bits of the visibility
+                    // buffer's y (`visibility.glsl`).
+                    let commands = env.setting_or("models.commands", 0u32);
+                    assert!(
+                        commands <= 1 << 14,
+                        "{commands} model commands: the visibility buffer names 16384"
+                    );
+                    Prepass::Visibility
+                }
             },
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),

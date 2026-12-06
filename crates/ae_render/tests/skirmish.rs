@@ -588,6 +588,12 @@ impl App {
             inputs = inputs.with_particles();
         }
         inputs.options = self.tone.settings() + &self.settings;
+        // `AE_TEST_PREPASS=0|1|2` runs the suite in one depth-prepass mode
+        // (the module's `prepass`); a test's own `prepass=` comes first and
+        // wins.
+        if let Ok(p) = std::env::var("AE_TEST_PREPASS") {
+            inputs.options += &format!("prepass={p}\n");
+        }
         if let Some(setup) = self.decals.take() {
             let placed: Vec<String> = setup.feed.0.lock().unwrap().iter().map(Decal::words).collect();
             let r = setup.relief;
@@ -943,10 +949,11 @@ fn terrain_culls_its_hidden_side() {
                   at: glam::Vec2,
                   yaw: f32,
                   pitch: f32,
-                  distance: f32|
-     -> (Vec<u8>, ae_render::executor::PassStatistics) {
+                  distance: f32,
+                  prepass: u8|
+     -> (Vec<u8>, ae_render::executor::PassStatistics, bool) {
         let mut app = App::new(source.clone());
-        app.settings = format!("terrain.cull={}\n", u8::from(cull));
+        app.settings = format!("terrain.cull={}\nprepass={prepass}\n", u8::from(cull));
         {
             let view = app.view();
             let mut view = view.lock().unwrap();
@@ -967,14 +974,13 @@ fn terrain_culls_its_hidden_side() {
         assert!(!statistics.is_empty(), "the device has pipelineStatisticsQuery");
         // The ground is rasterised first by the depth prepass when there is
         // one (the shading after it runs only where the ground shows).
-        let terrain = names
-            .iter()
-            .position(|n| n == "depth prepass")
+        let prepass = names.iter().position(|n| n == "depth prepass");
+        let terrain = prepass
             .or_else(|| names.iter().position(|n| n == "terrain"))
             .expect("a terrain pass");
         let pixels = app.readback().unwrap();
         RenderApp::destroy(&mut app, &gpu);
-        (pixels, statistics[terrain])
+        (pixels, statistics[terrain], prepass.is_some())
     };
     // Low over the hills (rays cross ridges and come down behind them)
     // and over the whole map from inside it, its LOD from the deepest
@@ -985,8 +991,21 @@ fn terrain_culls_its_hidden_side() {
         ("the map", glam::Vec2::new(2052.0, 2052.0), 0.0, 0.5, 1800.0),
     ];
     for (view, at, yaw, pitch, distance) in views {
-        let (both, both_stats) = render(false, at, yaw, pitch, distance);
-        let (culled, culled_stats) = render(true, at, yaw, pitch, distance);
+        let (both, both_stats, prepass) = render(false, at, yaw, pitch, distance, 2);
+        let (culled, culled_stats, _) = render(true, at, yaw, pitch, distance, 2);
+        assert!(prepass, "{view}: prepass=2 draws the depth prepass");
+        // Without the prepass the terrain's own pass culls, and the frame
+        // is the same.
+        let (off, off_stats, prepass) = render(true, at, yaw, pitch, distance, 0);
+        assert!(!prepass, "{view}: prepass=0 draws no depth prepass");
+        assert!(
+            off_stats.fragment_invocations > 0,
+            "{view}: the terrain shades without it"
+        );
+        assert!(
+            off == culled,
+            "{view}: the frame without the prepass is the one with it"
+        );
         let name = view.replace(' ', "_");
         capture(&format!("terrain_culls_{name}_both"), &both, w, h);
         capture(&format!("terrain_culls_{name}_culled"), &culled, w, h);
@@ -4904,7 +4923,7 @@ fn units_draw_models() {
     let mut visibility = Vec::new();
     // The frame and the (rows, visible) counts, with or without the units'
     // shadow map (the models' caster).
-    let mut render = |shadows: bool| -> Vec<u8> {
+    let mut render = |shadows: bool, prepass: u8| -> Vec<u8> {
         let feed = unit_world(1, at_rest(columns.clone()), 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
             world: feed,
@@ -4916,9 +4935,11 @@ fn units_draw_models() {
             min_pixels: 6.0,
             models: models.clone(),
         });
+        app.settings = format!("prepass={prepass}\n");
         if shadows {
             app = app.with_shadows();
-        } else {
+        }
+        if prepass == 2 {
             app = app.with_probe("visibility");
         }
         {
@@ -4944,7 +4965,7 @@ fn units_draw_models() {
         };
         run_headless(&gpu, &mut app, target, 8, config).unwrap();
         let pixels = app.readback().unwrap();
-        if !shadows {
+        if prepass == 2 {
             visibility = app.probed().expect("the visibility buffer");
         }
         if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
@@ -4961,8 +4982,17 @@ fn units_draw_models() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         pixels
     };
-    let pixels = render(false);
-    let shaded = render(true);
+    let pixels = render(false, 2);
+    let shaded = render(true, 2);
+    // The depth prepass changes no pixel: the frame without it and with
+    // depth only is the same. (The green block's base lies on the ground:
+    // its masked-away pixels tie the ground's depth, so the shading after
+    // the prepass must keep the mask.)
+    let others = [render(false, 0), render(false, 1)];
+    for (mode, other) in others.into_iter().enumerate() {
+        let differ = other.chunks(4).zip(pixels.chunks(4)).filter(|(a, b)| a != b).count();
+        assert_eq!(differ, 0, "prepass={mode}: pixels that differ from prepass=2");
+    }
     let camera = camera.unwrap();
     let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
     let index = |p: Vec3| -> usize {
