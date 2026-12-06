@@ -8329,8 +8329,8 @@ Branch `fix/pass-timings`. The window had no per-pass GPU times (the `--battle2`
        snap a page (64 texels) at a time as the camera moves, so every penumbra on a level changed
        in one frame. At 683 m that was about 11,173 pixels every 64 m of panning; the noise is now
        an integer hash of the quarter texel's place in the world (the diagnosis's counts with its
-       prototype: 6 pixels at 683 m, 649 → 0 at 1,600 m; capture size and frame as on that
-       branch). `soft_shadow_noise_holds_as_the_cascades_snap` holds it (320×240, two tall
+       prototype, which the fix ports unchanged: 6 pixels at 683 m, 649 → 0 at 1,600 m; their
+       capture size and frames are not recorded). `soft_shadow_noise_holds_as_the_cascades_snap` holds it (320×240, two tall
        darts): a 2 mm step across the finest cascade's snap changes 18 of 481 penumbra pixels, the
        same step beside it 21 (before the fix, 214 of 472 across it). The four M16 baseline
        frames are re-pinned (with a point sun they match before and after bit for bit), under
@@ -8344,14 +8344,10 @@ Branch `fix/pass-timings`. The window had no per-pass GPU times (the `--battle2`
        of frame time; one notch moves 0.03 octave in a 60 fps frame). A fast spin still moves more
        than 0.1 octave in a frame: four notches in one 60 fps frame, or a steady spin of more
        than a notch every two frames.
-    3. **The shadows resize with the units' minimum-size enlargement when zoomed out** (a unit
-       drawn larger than it is to stay a few pixels wide casts the larger shadow, which grows
-       and shrinks with the zoom). Open: to be decided with the shadows' cost (draw a unit only
-       into the cascades where it covers a few texels, "Zoomed out, the foxes are drawn again"
-       above).
-    4. **Moving casters alias at coarse texels with the sim running**: a unit about a texel
-       across hits or misses texels of the coarse cascades as it moves. Open; the user reports
-       this as their case, which 1 and 2 leave open.
+    3. **The shadows resize with the units' minimum-size enlargement when zoomed out.** Open:
+       to be decided with the shadows' cost.
+    4. **Moving casters alias at the coarse cascades' texels with the sim running.** Open; the
+       user reports this as their case, which 1 and 2 leave open.
   - **Two groups stopped on the shores and do not move** (not even trying), by their looks one
     of mechs and one of monsters, each of several hundred units of every kind (not only the
     amphibious ones), standing on the sand at the water's edge while the rest of their army
