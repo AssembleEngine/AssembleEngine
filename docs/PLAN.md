@@ -2578,6 +2578,22 @@ Particles' coloured shadows (`cargo test -p ae_render --test gpu particles_cast 
     `axes[0].w` is set (`Cascades::tinted`: the graph draws the colour this frame).
   - The colour is clamped half a texel inside its cascade, since the depth map's 1.5-texel margin
     is under one colour texel.
+  - Since 2026-12-06 (`shadowTint` in `unit_shadows.glsl`; the blocks of TODO's "Seen in
+    `ae-client --battle2`"): rgb is filtered bilinearly as before, but alpha is gathered over the
+    same four texels (the footprint kept inside the level's tile), each depth compared with the
+    receiver's plane (`lean`) carried to that texel's centre, and the receiver is tinted when a
+    caster lies above the plane at any of them. Alpha is stored less 0.5
+    (`SHADOW_COLOR_DEPTH_MID`, `shadow_pages.glsl`) in a target cleared to -1: at the focus
+    half floats step by about 0.13 m there, against 2.1 m (683 m view) to 8.1 m (4000 m) for the
+    raw depth near 0.5.
+- **Casters under a texel** (since 2026-12-06, `particles_shadow.vert`): a puff narrower than a
+  colour texel is splatted, its mean optical depth (the puff texture's profile at 8 rings) times
+  its area spread over a tent one texel wide each way on the texel grid, which the receivers'
+  bilinear filter turns back into the same tent. The tent's weights at the texels' centres sum to
+  one wherever the puff lies, so it leaves the same total darkening at any position against the
+  grid; from half a texel's radius to a whole one the puff's own shape takes over. Its sunward
+  surface keeps its true radius. The quad is laid along the grid (the puff's random turn moved
+  into the texture lookup), at least a texel each way.
   - The target (3.5 MB) exists whenever the units' map does, with or without particles; a 1x1
     stand-in otherwise.
 - **Test** `particles_cast_coloured_shadows` (flat map, one unit, still effects, validation on):
@@ -8329,26 +8345,73 @@ Branch `fix/pass-timings`. The window had no per-pass GPU times (the `--battle2`
     went on. Not looked into: whether they hold an
     order (a cohort or field that gave up, e.g. a jam at the causeway's 88 m lane), or the bot
     never ordered them (`ae_bot::SkirmishBot` orders only idle units, in waves).
-  - **The particles' coloured shadows are blocky, already at a moderate zoom, and vanish when
+  - **The particles' coloured shadows were blocky, already at a moderate zoom, and vanished when
     zoomed out.** Blocky at `--camera 10507,12901,683,0.793,0.802` (683 m; the HUD showed an
-    error target of 2.00 px): a smoke column over the causeway casts a shadow of a few large,
-    hard-edged rectangles. Further out the rectangles grow, then the coloured shadow is gone.
-    Not checked yet; what the code gives (`client/skirmish/src/shadows.rs`,
-    `shaders/particles_shadow.*`, `unit_shadows.glsl`):
+    error target of 2.00 px): a smoke column over the causeway cast a shadow of a few large,
+    hard-edged rectangles. Further out the rectangles grew, then the coloured shadow was gone.
+    Fixed on 2026-12-06 (`10e9ff3`); open below.
     - The coloured map is 384² texels a cascade (`COLOR_HEIGHT`) against the depth pool's
       2,048² (`LEVEL_TEXELS`): 5.3 times coarser in every cascade. At 683 m (16:9) the
-      cascades' radii are 1,024, 2,048 and 4,096 m (`cascades`: the outer one is the power of
-      two above about 3 times the focus distance), so the coloured texels are 5.3, 10.7 and
-      21.3 m against the depth's 1, 2 and 4 m: even the finest is wider than a unit, and the
-      receiver reads the coloured map at the level its depth lookup chose.
-    - Alpha holds one depth toward the sun per texel (the max over the texel's particles); a
-      receiver below it is tinted by the whole texel's sum, so a texel shades as one block.
-    - The cascades grow with the camera's distance, so zoomed out a puff covers a fraction of a
-      texel, and beyond the last cascade's fade nothing is drawn.
-    - Next: confirm which level the blocks come from (tint the receivers by level), then give
-      the coloured map the depth map's texel size where puffs are (pages like the depth's, or
-      a smaller cascade of its own), and fade the coloured shadow out with its texel's size
-      rather than cut it.
+      cascades' radii are 1,024, 2,048 and 4,096 m, so the coloured texels are 5.3, 10.7 and
+      21.3 m; at 2000 m, 10.7 to 42.7 m; at 4000 m, 21.3 to 85.3 m.
+    - Cause of the blocks (diagnosis branch `fix/particle-shadows`, debug modes, at full scale):
+      receivers at 683 m read level 0. Alpha, one sunward depth a texel in a target cleared to
+      0, was filtered bilinearly: a covered texel's depth blended with the empty texels' 0
+      fell below the receiver almost exactly at the covered texel's centre, and against the
+      2 m ramp (of an 8,592 m depth range) the cut was a step on the texel grid. The max of
+      the four texels instead (one gather) gave the same shadow with soft edges.
+    - Cause of the vanishing: puffs narrower than a texel missed the texels' centres (at
+      2000 m, 1,582 fragments for 1,337 casters over 3 cascades; 370 at 4000 m); the bilinear
+      cut needed a whole 2x2 footprint covered; and the depth test at the receiver's own depth
+      rejected ground within the footprint that lies metres above a low puff's stored depth
+      (ground depth changes about 1 m a metre across the light map). Half floats near 0.5
+      also stepped by 2.1 m (683 m) to 8.1 m (4000 m), at the scale of the 2 m ramp.
+    - The fix (`shadowTint` in `unit_shadows.glsl`, `particles_shadow.*`; "Particles' coloured
+      shadows" above): rgb bilinear; alpha gathered over the same four texels, each compared
+      with the receiver's plane carried to that texel's centre (the slope-corrected test, exact
+      for a planar receiver: a puff buried 0.5 m under flat ground still tints nothing);
+      alpha stored less 0.5 (about 0.13 m steps at the focus); a puff under a texel's radius
+      splatted as a tent a texel wide each way, its optical depth times its area kept, the
+      same total darkening at any position against the grid (the faint smudges the user
+      chose over an explicit fade). Water particles (bubbles, splash, bow spray, water
+      columns) still cast.
+    - Checked at full scale (`ae-client --battle2`, 10,000 a side, 1280x720 captures with
+      `--gpu-profile`, master's module against the branch's through `--client-module`; ticks
+      1,700 then 4 s streamed, unless noted), each against a module with the coloured lookup
+      off (the tick-16,945 row against master's frame directly):
+
+      | view | `particle shadows` fragments a frame, master → branch | what changes |
+      |---|---|---|
+      | 683 m | 5,709 → 14.8k | the hard-edged rectangles beside the west column (a notched block) are soft blobs of the same extent |
+      | 683 m, tick 16,945 (the user's moment, HUD 09:24; 12 frames, no streaming) | 1,602 → 5,307 | the stepped, hard-edged rectangles beside the west column are one soft blob; the east column's shadow softens too |
+      | 2000 m | 1,214 → 13.6k | master casts no coloured shadow; the branch, soft smudges beside both columns and fainter ones on the banks, the same extent as the diagnosis's prototype (a flat colour texel of tolerance) |
+      | 4000 m | 248 → 13.7k | no smudge told apart from the units' between-run noise, on master or the branch |
+      | 28 m (tick 1,541, 6 s streamed) | 2.74M → 2.76M | no visible change |
+
+      Medians over the captured frames (`--gpu-profile`). Images compared as the lit frame over
+      the frame with the coloured lookup off; units move a little between runs, so single
+      pixels differ in every pair.
+    - Test `particle_shadows_ramp_across_texels_and_keep_small_puffs` (skirmish GPU tests): a
+      puff 1.5 texels in radius steps by at most 0.02 of its 0.11 darkening between
+      neighbouring pixels (master: the whole 0.11 in one step); puffs of 0.4 texel's radius at
+      six phases across a texel each leave a smudge, summed darkening 5.2 to 6.5 (master:
+      none). `particles_cast_coloured_shadows` passes unchanged (80 and 77 pixels of its smoke
+      frames differ from master's by 1 or 2 codes, at the shadows' edges); the M16 frames'
+      hashes on this machine are master's.
+    - Open:
+      - The pass draws more fragments (the table above): every puff now covers at least a
+        texel each way in each of the three cascades. Its time and the receivers' cost of the
+        extra gather are not measured.
+      - A cascade picked per puff size (option B: puffs drawn only into the cascades where
+        they cover a few texels), pending the 28 m view's measured cost (the pass draws every
+        live smoke particle into all three cascades, "Low fps zoomed right in" below).
+      - Finer colour texels (option C) if the 5.3 m soft blobs at 683 m look too coarse.
+      - Puffs at the ground: the plane is carried from the receiver's biased depth (the
+        normal offset, about `1.5 / nl.z + 1` depth texels toward the sun: 3 m on flat ground
+        at 683 m, 6.5 m at 2000 m, level 0), so a puff whose top lies less than that above the
+        ground tints nothing, and a tent's centre depth stored up to a texel up-slope can
+        miss that lobe. Not seen in the checks above (2000 m matched the prototype with a
+        flat texel of tolerance); every puff in the test is 10 m up.
   - **High GPU load, 80 fps, at the same camera** (`--camera 10507,12901,683,0.793,0.802`;
     match time 9:25, tick 16,945, 6,720 units, the sim paused, v-sync on, HDR10, a 3809×1539
     window, 1.59 times 2560×1440's pixels). The view: the two armies packed along the
