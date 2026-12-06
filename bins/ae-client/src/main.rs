@@ -2566,6 +2566,56 @@ mod tests {
         );
     }
 
+    /// `--battle2`'s match (both bots) at `AE_CENSUS_UNITS` a side (default
+    /// 10,000) for `AE_CENSUS_TICKS` ticks (default 6,000) at
+    /// `AE_CENSUS_WORKERS` (default 4): every 1,500 ticks, each allyteam's
+    /// nav agents by mode (idle, waiting, moving, arrived, blocked,
+    /// unreachable) and how many of them moved less than a metre since the
+    /// last sample. Prints only; the stranded units on the lake's banks
+    /// (`docs/PLAN.md` TODO, "Seen in `ae-client --battle2`") showed here as
+    /// unreachable.
+    #[test]
+    #[ignore = "a full-scale match: 10,000 a side, minutes in release"]
+    fn battle2_census() {
+        use std::collections::BTreeMap;
+        let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let ticks = env("AE_CENSUS_TICKS", 6000);
+        let mut o = Options {
+            units: env("AE_CENSUS_UNITS", 10_000) as u32,
+            workers: env("AE_CENSUS_WORKERS", 4) as usize,
+            ..Options::default()
+        };
+        skirmish_defaults(&mut o, false, false).unwrap();
+        o.observer = None;
+        o.param = Some((o.units as u64).min(0xFFFF) << 40);
+        o.starts = BRIDGE_BASES.to_vec();
+        o.own_bot = true;
+        let mut s = sim::Sim::new(&sim_options(&o).unwrap(), None).expect("the sim");
+        let mut last: BTreeMap<u64, (f32, f32)> = BTreeMap::new();
+        for n in 1..=ticks {
+            s.tick().unwrap();
+            if !n.is_multiple_of(1500) {
+                continue;
+            }
+            let units = s.census();
+            for ally in 0..2 {
+                let (mut modes, mut still) = ([0u32; 6], 0u32);
+                for u in units.iter().filter(|u| u.ally == ally) {
+                    modes[(u.mode as usize).min(5)] += 1;
+                    still += last
+                        .get(&u.entity)
+                        .is_some_and(|&(x, y)| (u.x - x).hypot(u.y - y) < 1.0) as u32;
+                }
+                println!(
+                    "tick {n} ally {ally}: idle/waiting/moving/arrived/blocked/unreachable {modes:?}, \
+                     moved under 1 m since the last sample {still}"
+                );
+            }
+            last = units.iter().map(|u| (u.entity, (u.x, u.y))).collect();
+        }
+    }
+
     /// An order moves only the observer's own units in the current view,
     /// and one picked before an observer change moves none.
     #[test]

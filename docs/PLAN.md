@@ -8236,6 +8236,77 @@ with the eye above the water.
   equal to the tier without the volume; one fragment a pixel 3 m under it). The rest of
   `ae_render --test skirmish` passes, validation clean.
 
+## The lake's banks ramp from the smooth shoreline (2026-12-06)
+
+Branch `fix/lake-bank` (diagnosed on `fix/stuck-units`). The two groups stranded on the shores in
+`ae-client --battle2` (TODO, "Seen in `ae-client --battle2`") stood on lake banks no profile
+could cross.
+
+- **Cause.** `stamp_lake` (`ae_nav::terrain`) jitters each shoreline cell's edge
+  (`1 + jitter`, ±0.08 of the ellipse) and measured the bank's ramp (`BANK_RAMP`, 50 dm a
+  cell) from that jittered edge. The jitter differs from cell to cell, so every bank cell
+  carried its own height noise of ±0.04 `r_min` cells × 50 dm: at 2560 cells (the big lake's
+  `r_min` is 56) ±112 dm, steps between neighbours up to about 224 dm against the slope limits
+  of 135 (scout), 95 (heavy) and 110 dm (hovercraft, amphibious). Where the ramp lies below
+  the natural ground the bank was a belt 10–25 cells wide of dry sand impassable for every
+  land profile. Crowds pushed units onto it, `nav_cell_of` found no passable cell within its
+  3 rings, every order then failed (`mark_unreachable`) and the units never moved. At 768
+  cells (`r_min` 16) the noise stays within the limits, so the water tests had not seen it.
+- **Fix.** The ramp's distance beyond the shore is measured from the smooth ellipse,
+  `(sqrt(d) - 1).max(0) * r_min`; the jitter still picks which cells are water, and a dry
+  cell inside the ellipse sits at the ramp's foot.
+- **Test.** `ae_nav` `tests/water.rs` `lake_banks_are_passable_at_full_size`: on the water
+  map at 2560 cells, every dry cell within 12 cells of the water around both lakes passes the
+  nav grid's own slope test (`ProfileGrid` at clearance 0) for every profile but the ship.
+  Before the fix 6,415 of 15,859 such cells failed for the scout, 10,528 for the heavy and
+  8,534 of 13,782 for the hovercraft and the amphibious unit; after it none. About 1.5 s in
+  release, 1.9 s in dev.
+- **Not fixed (accepted).** The test leaves out two residues:
+  - The jagged rim. The jitter puts water up to about two cells past the ramp's foot, so a
+    bank cell beside such water stands up to about 150 dm above its bed, against the 110 dm
+    limit of amphibious units (on the bed) and hovercraft (on the surface, 4 m higher). They
+    fail the slope test on such cells beside the water: away from the road (two cells or
+    more), 351 and 109 cells beside the water around the big lake and the river there, 290
+    and 51 of 910 around the eastern lake. Scouts and heavies never enter that water, so it
+    does not stop them. Beside the water on the road and next to it, 635 more cells fail
+    for both: the causeway's sides stand above the water.
+  - The causeway's ends. The road keeps the natural ground's height, above the lowered bank,
+    so the road and the cells beside it form wedges at both ends of the causeway: about 170
+    impassable cells for scouts and heavies, every one on the road or beside it.
+- **Full scale.** `ae-client`'s ignored `battle2_census` (`--battle2`'s match, both bots,
+  10,000 a side, 4 workers, release; prints each allyteam's nav agents by mode every 1,500
+  ticks). Unreachable agents, allyteam 0 / 1:
+
+  | tick | before | after |
+  |---|---|---|
+  | 1,500 | 137 / 1,217 | 4 / 8 |
+  | 3,000 | 1,046 / 1,743 | 2 / 8 |
+  | 6,000 | 1,023 / 1,786 | 3 / 11 |
+  | 9,000 | 1,063 / 1,805 | 6 / 9 |
+
+  Agents that moved less than a metre in the 1,500 ticks before tick 6,000 (fighting and
+  holding included): 1,036 / 824 before, 5 / 29 after. The diagnosis's prototype of the same
+  change, to tick 17,100, gave 1,046 / 1,702 unreachable before and 5 / 11 after; the units
+  still stuck were in the causeway-end wedges (about 15). Both runs on a machine shared with
+  other work; the counts, not the times, are the result.
+- **Re-pin.** `GENERATED_CROSSING_HASH` (`tests/water.rs`, the water map at 768 cells,
+  1,000 units): `0x3a31_1bd7_f1a1_2fc9` → `0xcf1a_43c7_b6eb_b6ae`, the same in dev and
+  release; 925 units arrive in 1,500 ticks (895 before). Unchanged: `LAKE_CROSSING_HASH` (a
+  hand-built lake), the coast's hashes, `ae_nav`'s golden, `reference_sim` and
+  `service_vs_reference` tests (pathsim-equal), and the skirmish bot-match golden (the land
+  map).
+- **The M16 frame gate moves, not re-pinned on the branch** (open). `m16_baseline.txt`'s
+  `wet`, `observer` and `off` draw the water crossing at 512 cells, whose banks changed. Its
+  section is keyed to driver `0x9b124100`; the machine now runs `0x9b154080` (620.85.2.0),
+  where the gate skips, and another branch re-keys it, so the hashes are re-pinned on the
+  merged tree. On `0x9b154080` the tree before the fix draws the four pinned hashes bit for
+  bit; with the fix `wet` `9a305789cca21a02` → `74d93627e42874fc`, `observer`
+  `8992c5349bbe35dd` → `28976083c8534a2f`, `off` `92b8e30cb2e00363` → `26906f477288cc39`;
+  `dry` stays `0c504dcdd9bfaa88`.
+- **Bench baselines that move** (open, to re-record with the user's consent): `nav-sim`'s
+  `water` scenario (the water map at 2560 cells) and the `ae-client --bench` scenes on the
+  water map (all but `water-overview`, on the coast, and the `scar-*` scenes, on the land map).
+
 ## TODO (open, not a priority now)
 
 - **What per-draw profiling costs.** With the user's consent for a bench: the same scene's
@@ -8396,9 +8467,20 @@ with the eye above the water.
   - **Two groups stopped on the shores and do not move** (not even trying), by their looks one
     of mechs and one of monsters, each of several hundred units of every kind (not only the
     amphibious ones), standing on the sand at the water's edge while the rest of their army
-    went on. Not looked into: whether they hold an
-    order (a cohort or field that gave up, e.g. a jam at the causeway's 88 m lane), or the bot
-    never ordered them (`ae_bot::SkirmishBot` orders only idle units, in waves).
+    went on. **Cause found and fixed** ("The lake's banks ramp from the smooth shoreline"
+    above): the lake's banks carried per-cell height noise from the shoreline's jitter, a belt
+    of sand no profile could cross; units pushed onto it were on no passable cell, and every
+    order failed (unreachable). In `battle2_census` (10,000 a side, both bots) unreachable
+    agents at tick 6,000 went from 1,023 / 1,786 (allyteam 0 / 1) to 3 / 11. Open:
+    - The causeway-end wedges: the road keeps the natural ground's height above the lowered
+      bank, about 170 impassable cells at the causeway's two ends, where about 15 units still
+      strand (the diagnosis's prototype to tick 17,100).
+    - The jagged rim: bank cells beside water that the jitter pushed past the ramp's foot are
+      too steep for amphibious units and hovercraft to step into the water from.
+    - Re-record, with the user's consent, the bench baselines the water map's new banks move:
+      `nav-sim` (its `water` scenario) and the `ae-client --bench` scenes on the water map.
+    - Re-pin the M16 gate's `wet`, `observer` and `off` frames on the tree where the section is
+      keyed to this machine's driver (the values are in the section above).
   - **The particles' coloured shadows are blocky, already at a moderate zoom, and vanish when
     zoomed out.** Blocky at `--camera 10507,12901,683,0.793,0.802` (683 m; the HUD showed an
     error target of 2.00 px): a smoke column over the causeway casts a shadow of a few large,

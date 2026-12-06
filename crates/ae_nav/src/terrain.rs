@@ -749,8 +749,15 @@ fn stamp_lake(t: &mut Terrain, cx: i32, cy: i32, rx: i32, ry: i32, rough: i32, s
                 t.material[i] = Material::Water as u8;
                 t.move_cost[i] = 10;
             } else {
-                // Distance beyond the shore, in cells along the short axis.
-                let beyond = (d.sqrt() - edge.sqrt()) * r_min;
+                // Distance beyond the shore, in cells along the short axis,
+                // from the smooth ellipse, not the jittered edge: the jitter
+                // changes from cell to cell, and measured from it the ramp
+                // would carry that noise (±0.04 r_min cells, ±112 dm a cell
+                // at 2560 cells) into the bank's heights, steeper between
+                // neighbours than any profile climbs. The jitter only picks
+                // which cells are water; a dry cell inside the ellipse is at
+                // the ramp's foot.
+                let beyond = (d.sqrt() - 1.0).max(0.0) * r_min;
                 if beyond > bank as f32 {
                     continue;
                 }

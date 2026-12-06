@@ -28,6 +28,18 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// One nav agent in [`Sim::census`]: `mode` is `ae_nav::service::UnitMode`
+/// as a number.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub struct CensusRow {
+    pub entity: u64,
+    pub ally: u32,
+    pub mode: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// The observer that sees everything (`games/skirmish/src/view.rs`'s).
 pub const SPECTATOR: u32 = u32::MAX;
 
@@ -500,6 +512,29 @@ impl Sim {
     #[cfg(test)]
     pub fn bases(&self) -> Option<[(f32, f32); 2]> {
         ae_bot::bases(&self.rt, &self.world).unwrap()
+    }
+
+    /// Every nav agent's allyteam, nav mode and position (tests).
+    #[cfg(test)]
+    pub fn census(&self) -> Vec<CensusRow> {
+        let rows = |c: &str| -> std::collections::BTreeMap<u64, Vec<u8>> {
+            self.rt.rows(&self.world, c).unwrap().into_iter().collect()
+        };
+        let (team, pos) = (rows("Team"), rows("Position"));
+        let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        rows("NavMode")
+            .into_iter()
+            .filter_map(|(entity, m)| {
+                let (t, p) = (team.get(&entity)?, pos.get(&entity)?);
+                Some(CensusRow {
+                    entity,
+                    ally: u32_at(t, 0),
+                    mode: u32_at(&m, 0),
+                    x: f32::from_bits(u32_at(p, 0)),
+                    y: f32::from_bits(u32_at(p, 4)),
+                })
+            })
+            .collect()
     }
 
     /// The entities of `ids` that are the observer's own units.
