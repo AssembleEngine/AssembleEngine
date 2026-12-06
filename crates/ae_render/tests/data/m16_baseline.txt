@@ -31,8 +31,14 @@
 # (baked on the GPU, lit and umbra heights), the units' a percentage-closer
 # soft search (8 texels at most). With the angle set to 0 (a point sun) all
 # four frames matched the hashes before the branch bit for bit.
-# NVIDIA GeForce RTX 3060 Ti | 0x9b124100
-dry 0c504dcdd9bfaa88
-wet 9a305789cca21a02
-observer 8992c5349bbe35dd
-off 92b8e30cb2e00363
+# Re-keyed 2026-12-06 to driver 620.85.2 (0x9b154080), which drew the four
+# frames above bit for bit, and re-pinned when the units' soft shadows took
+# their taps' noise from the world's texels rather than the cascade's
+# (`unit_shadows.glsl`'s shadowSoft): every penumbra's grain changed. With
+# the angle set to 0 (a point sun) all four frames matched their hashes
+# before the change bit for bit.
+# NVIDIA GeForce RTX 3060 Ti | 0x9b154080
+dry 2e4d9f59189e7ecf
+wet e36133d5df4f77be
+observer 6eaa37fc7900ec95
+off 975f4828596b34c0

@@ -85,9 +85,15 @@ bool shadowQuad(uint image, uint samplerIndex, int level, ivec2 a, out vec4 dept
     return true;
 }
 
-// Interleaved gradient noise (Jimenez).
-float shadowNoise(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+// A noise in [0, 1] of a cell's integer place (an integer hash).
+float shadowHash(ivec2 q) {
+    uint h = uint(q.x) * 1664525u + uint(q.y) * 1013904223u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h) * (1.0 / 4294967296.0);
 }
 
 // Point i of n on a Vogel disc of radius 1, turned by `turn` radians.
@@ -100,10 +106,11 @@ vec2 shadowVogel(int i, int n, float turn) {
 // Percentage-closer soft shadows on a level: lit fraction at `uv`, depth
 // `depth` (the receiver's, biased), for a sun tan(half its angle) =
 // `tanHalf` across; a level `texel` metres a texel and `perMetre` depth a
-// metre; `lean` the receiver's plane, metres of depth per metre across the
-// light (each tap compares at the plane's depth under it, so a sloped
-// receiver does not shade itself). Negative when the level cannot answer
-// (a page without backing).
+// metre, its origin `cells` quarter texels from the light space's (see
+// unitShadowAt); `lean` the receiver's plane, metres of depth per metre
+// across the light (each tap compares at the plane's depth under it, so a
+// sloped receiver does not shade itself). Negative when the level cannot
+// answer (a page without backing).
 //  1. The tiles in reach (shadow_tiles.comp): no caster nearer the sun
 //     than the receiver, lit; every texel nearer, umbra; else
 //  2. the blockers' mean depth over a disc as wide as the nearest one's
@@ -111,10 +118,14 @@ vec2 shadowVogel(int i, int n, float turn) {
 //  3. a filter as wide as their penumbra, cut to SHADOW_SOFT_RADIUS texels
 //     (4 bilinear taps up to 2 texels, 8 up to 4, else 16).
 // When the whole reach lies in one page, its table entry is read once.
-// The taps' disc turns by a noise tied to the shadow map's texels, so it
-// stays on the ground as the camera moves (there is no temporal filter).
+// The taps' disc turns by a noise of the quarter texel's place in the
+// world (the level's origin plus its place in the level), so the grain
+// holds on the ground while the cascades' origins snap a page at a time as
+// the camera moves; it changes only with the level's texel size (there is
+// no temporal filter). Taken from the place in the level alone, every
+// penumbra on a level re-rolled at each snap of its origin.
 float shadowSoft(uint image, uint samplerIndex, int level, vec2 uv, float depth, float tanHalf, float texel,
-                 float perMetre, vec2 lean) {
+                 float perMetre, ivec2 cells, vec2 lean) {
     float reach = shadowSoftReach(tanHalf, texel);
     if (reach < 1.0) return shadowPcf(image, samplerIndex, level, uv, depth);
     vec2 at = uv * float(SHADOW_LEVEL_SIZE) - 0.5;
@@ -151,7 +162,7 @@ float shadowSoft(uint image, uint samplerIndex, int level, vec2 uv, float depth,
     if (farthest > depth + reach * length(plane)) return 0.0;
 
     // 2. The blockers: within the nearest caster's penumbra.
-    float turn = 6.2831853 * shadowNoise(floor(at * 4.0));
+    float turn = 6.2831853 * shadowHash(ivec2(floor(at * 4.0)) + cells);
     float search = clamp((nearest - depth) / perMetre * tanHalf / texel, 1.0, reach);
     float sum = 0.0;
     float count = 0.0;
@@ -191,15 +202,15 @@ float shadowSoft(uint image, uint samplerIndex, int level, vec2 uv, float depth,
 // Return a negative value when the level cannot answer. When the page
 // pool fills, the caller can continue to a coarser level.
 float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, bool colored,
-                        int level, vec3 c, float depthScale, float tanHalf, float texel, vec2 lean,
-                        out vec3 tint) {
+                        int level, vec3 c, float depthScale, float tanHalf, float texel, ivec2 cells,
+                        vec2 lean, out vec3 tint) {
     vec2 uv = c.xy * 0.5 + 0.5;
     tint = vec3(1.0);
     if (max(abs(c.x), abs(c.y)) > SHADOW_EDGE_END) return -1.0;
 
     float depth = clamp(c.z, 0.0, 1.0);
     float lit = tanHalf > 0.0
-        ? shadowSoft(shadowImage, shadowSampler, level, uv, depth, tanHalf, texel, depthScale, lean)
+        ? shadowSoft(shadowImage, shadowSampler, level, uv, depth, tanHalf, texel, depthScale, cells, lean)
         : shadowPcf(shadowImage, shadowSampler, level, uv, depth);
     if (lit < 0.0) return lit;
     if (colored) {
@@ -244,9 +255,17 @@ float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint ti
         // Apply the small bias after subtracting the origin, in local
         // light space. Adding it to a large world coordinate loses bits.
         vec3 c = ((lp - origin[level].xyz) + ld * origin[level].w) * scale[level].xyz;
+        // The level's origin in quarter texels (the soft taps' noise
+        // cells): shadows.rs snaps it to whole pages, a power of two of
+        // metres, so the division is exact. Integers: down to texels of
+        // 1/2,048 m (an orbit distance under a metre; the wheel stops at
+        // 5 m, 1/256 m) the light space of a 40,960 m map spans under 2^29
+        // quarter texels each way.
+        float pageMetres = origin[level].w * float(SHADOW_PAGE_SIZE);
+        ivec2 cells = ivec2(round(origin[level].xy / pageMetres)) * (SHADOW_PAGE_SIZE * 4);
         vec3 levelTint;
-        float lit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored,
-                                      level, c, scale[level].z, tanHalf, origin[level].w, lean, levelTint);
+        float lit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored, level, c,
+                                      scale[level].z, tanHalf, origin[level].w, cells, lean, levelTint);
         if (lit < 0.0) continue;
         if (coarseWeight > 0.0) {
             tint = mix(tint, levelTint, coarseWeight);
