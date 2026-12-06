@@ -116,6 +116,8 @@ pub struct BenchOptions {
     pub unit_lod_pixels: f32,
     /// `--unit-lod-budget` (0: no triangle budget).
     pub unit_lod_budget: f32,
+    /// `--prepass` (0 off, 1 depth, 2 depth and visibility).
+    pub prepass: u8,
     /// `--unit-min-pixels`.
     pub unit_min_pixels: f32,
     pub decal_relief: ae_render::decals::DecalReliefSettings,
@@ -153,6 +155,7 @@ impl Default for BenchOptions {
             particle_blend: "packets",
             unit_lod_pixels: 2.0,
             unit_lod_budget: 0.0,
+            prepass: 2,
             unit_min_pixels: super::UNIT_MIN_PIXELS,
             decal_relief: Default::default(),
             scar_count: None,
@@ -656,6 +659,7 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     o.particle_blend = b.particle_blend;
     o.unit_lod_pixels = b.unit_lod_pixels;
     o.unit_lod_budget = b.unit_lod_budget;
+    o.prepass = b.prepass;
     o.unit_min_pixels = b.unit_min_pixels;
     o.decal_relief = b.decal_relief;
     if scene.name.starts_with("scar-") || b.scar_count.is_some() {

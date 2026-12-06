@@ -11,8 +11,8 @@
 use crate::frame::{CascadeUniforms, frustum_planes, mat, sun_direction};
 use crate::lights::LightBuffers;
 use crate::program::{bytes_of, slice_bytes};
-use crate::settings::Config;
-use crate::terrain::{DEPTH_FORMAT, GLOW_FORMAT, GroundInputs, Received, SCENE_FORMAT, Samplers, Targets};
+use crate::settings::{Config, Prepass};
+use crate::terrain::{GLOW_FORMAT, GroundInputs, Received, SCENE_FORMAT, Samplers, Targets};
 use ae_render_sdk::abi::commands::Barrier;
 use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData};
 use ae_render_sdk::abi::table::vk as tvk;
@@ -201,18 +201,49 @@ struct ModelInputs {
     pose: PipelineId,
     scatter: PipelineId,
     append: PipelineId,
-    pipelines: ModelPipelines,
 }
 
-/// The pipelines of the units while the water refracts.
+/// The compute pipelines of the units while the water refracts.
 #[derive(Clone, Copy)]
 struct Sub {
     cull: PipelineId,
+    append: Option<PipelineId>,
+}
+
+/// One vertex variant's camera draw: the darts' pipeline and the models'
+/// four (with models).
+#[derive(Clone, Copy)]
+struct Set {
     darts: PipelineId,
     models: Option<ModelPipelines>,
-    append: Option<PipelineId>,
-    riding: Option<(PipelineId, ModelPipelines)>,
 }
+
+/// What a [`Set`] is for: the shading, the depth prepass, or the water
+/// overlay (which draws after the water, outside the prepass).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Shade,
+    Prepass,
+    Overlay,
+}
+
+/// A model draw's fragments: opaque, masked.
+type Frags = [&'static [u8]; 2];
+
+/// One vertex variant's shaders: the darts' (vertex, fragment), the models'
+/// vertex shader and fragments, and the depth prepass's vertex shaders (the
+/// darts', the models' opaque, masked with and without the surface).
+struct Variant {
+    name: &'static str,
+    darts: [&'static [u8]; 2],
+    models: &'static [u8],
+    frags: Frags,
+    prepass: [&'static [u8]; 4],
+}
+
+/// The vertex variants, indexed by bits: riding the waves, then SUB.
+const VARIANT_RIDING: usize = 1;
+const VARIANT_SUB: usize = 2;
 
 pub struct Units {
     pub shape: Shape,
@@ -234,7 +265,6 @@ pub struct Units {
     /// The waves the hulls ride, their riding pipelines, and this frame's
     /// patch (push words) with the wave image's index.
     pub waves: Option<ImageId>,
-    riding: Option<(PipelineId, ModelPipelines)>,
     pub ride: Option<(crate::waves::Patch, u32)>,
     /// The water's reflection's lists, filled by the same cull.
     pub mirror: Option<crate::reflect::UnitMirror>,
@@ -251,7 +281,12 @@ pub struct Units {
     selected: BufferId,
     placement: u64,
     cull: PipelineId,
-    darts: PipelineId,
+    /// The camera's draws by vertex variant (`VARIANT_*`): the shading's,
+    /// the depth prepass's (with `prepass` on), and the water overlay's
+    /// (with the prepass; without it the overlay draws the SUB shading).
+    shade: [Option<Set>; 4],
+    prepass: [Option<Set>; 4],
+    overlay: Option<Set>,
     models: Option<ModelInputs>,
     ground: GroundInputs,
     received: Received,
@@ -287,6 +322,7 @@ impl Units {
         reflect: bool,
         refract: bool,
         waves: Option<ImageId>,
+        prepass: Prepass,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) -> Self {
         let shape = Shape::new(env);
@@ -355,8 +391,19 @@ impl Units {
                 spec: Vec::new(),
             })
         };
+        let shaded = || {
+            vec![
+                ColorTarget::new(SCENE_FORMAT, Blend::Off),
+                ColorTarget::new(GLOW_FORMAT, Blend::Off),
+            ]
+        };
         let pipeline =
-            |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8], cull: u32| {
+            |g: &mut Graph<M>, name: &str, vertex: &'static [u8], fragment: &'static [u8], cull: u32, kind: Kind| {
+                let (depth, colors) = match kind {
+                    Kind::Shade => (prepass.depth(false), shaded()),
+                    Kind::Overlay => (Prepass::Off.depth(false), shaded()),
+                    Kind::Prepass => (prepass.depth(true), crate::terrain::prepass_targets(prepass)),
+                };
                 g.pipeline(&Pipeline::Graphics {
                     name,
                     vertex,
@@ -364,40 +411,12 @@ impl Units {
                     topology: tvk::TOPOLOGY_TRIANGLE_LIST,
                     polygon: tvk::POLYGON_FILL,
                     cull,
-                    depth: Some(DepthTarget {
-                        format: DEPTH_FORMAT,
-                        test: true,
-                        write: true,
-                        compare: tvk::COMPARE_GREATER_OR_EQUAL,
-                    }),
-                    colors: vec![
-                        ColorTarget::new(SCENE_FORMAT, Blend::Off),
-                        ColorTarget::new(GLOW_FORMAT, Blend::Off),
-                    ],
+                    depth: Some(depth),
+                    colors,
                     flags: 0,
                     extra: Extra::default(),
                 })
             };
-        // The darts draw both sides; the models cull back faces but for
-        // their double-sided materials' open pieces, which have commands of
-        // their own (`ae_model::Model::sided_indices`).
-        let raster = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
-            pipeline(g, name, vertex, fragment, tvk::CULL_NONE)
-        };
-        // A model draw's four pipelines, one per command group
-        // (`ModelGroups`): opaque and masked, each culled and two-sided.
-        let models4 = |g: &mut Graph<M>,
-                       names: [&'static str; 4],
-                       vertex: &'static [u8],
-                       [opaque, masked]: [&'static [u8]; 2]|
-         -> ModelPipelines {
-            [
-                pipeline(g, names[0], vertex, opaque, tvk::CULL_BACK),
-                pipeline(g, names[1], vertex, opaque, tvk::CULL_NONE),
-                pipeline(g, names[2], vertex, masked, tvk::CULL_BACK),
-                pipeline(g, names[3], vertex, masked, tvk::CULL_NONE),
-            ]
-        };
         let models = shape.models.map(|_| ModelInputs {
             vertices: g.engine_buffer("engine.models.vertices"),
             indices: g.engine_buffer("engine.models.indices"),
@@ -436,18 +455,142 @@ impl Units {
             pose: compute(g, "units pose", spirv!("units_pose.comp")),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
             append: compute(g, "units lights", spirv!("units_lights.comp")),
-            pipelines: models4(
-                g,
-                [
-                    "units models",
-                    "units models two-sided",
-                    "units models masked",
-                    "units models masked two-sided",
-                ],
-                spirv!("units_models.vert"),
-                [spirv!("units_models_opaque.frag"), spirv!("units_models_masked.frag")],
-            ),
         });
+        // One vertex variant's pipelines (`Set`) for one use: the darts
+        // draw both sides; the models cull back faces but for their
+        // double-sided materials' open pieces, which have commands of their
+        // own (`ae_model::Model::sided_indices`), four per variant, one per
+        // command group (`ModelGroups`): opaque and masked, each culled and
+        // two-sided. The prepass keeps the vertex shaders (its depth must
+        // match the shading's bit for bit) and has fragments of its own;
+        // the shading after it tests EQUAL, so its masked groups need no
+        // mask (they draw the opaque fragment, with early depth).
+        let visibility = prepass == Prepass::Visibility;
+        let has_models = models.is_some();
+        let set = |g: &mut Graph<M>, v: &Variant, kind: Kind| -> Set {
+            let suffix = match kind {
+                Kind::Shade => "",
+                Kind::Prepass => " prepass",
+                Kind::Overlay => " overlay",
+            };
+            let surface: &'static [u8] = if visibility {
+                spirv!("prepass_visibility.frag")
+            } else {
+                &[]
+            };
+            // The vertex shaders (the darts', the models' opaque and
+            // masked groups') and the fragments (the darts', opaque, masked).
+            let ((dart_vertex, dart_fragment), (vertex, masked_vertex), (opaque, masked)) = match kind {
+                Kind::Prepass => (
+                    (v.prepass[0], surface),
+                    match visibility {
+                        true => (v.prepass[1], v.prepass[2]),
+                        false => (v.prepass[1], v.prepass[3]),
+                    },
+                    match visibility {
+                        true => (surface, spirv!("units_models_prepass_visibility.frag") as &[u8]),
+                        false => (surface, spirv!("units_models_prepass.frag") as &[u8]),
+                    },
+                ),
+                Kind::Shade if prepass.on() => {
+                    ((v.darts[0], v.darts[1]), (v.models, v.models), (v.frags[0], v.frags[0]))
+                }
+                _ => ((v.darts[0], v.darts[1]), (v.models, v.models), (v.frags[0], v.frags[1])),
+            };
+            let none = tvk::CULL_NONE;
+            let variant = v.name;
+            Set {
+                darts: pipeline(
+                    g,
+                    &format!("units darts{variant}{suffix}"),
+                    dart_vertex,
+                    dart_fragment,
+                    none,
+                    kind,
+                ),
+                models: has_models.then(|| {
+                    let name = |group: &str| format!("units models{group}{variant}{suffix}");
+                    let two = |group: &str| format!("units models{group}{variant} two-sided{suffix}");
+                    [
+                        pipeline(g, &name(""), vertex, opaque, tvk::CULL_BACK, kind),
+                        pipeline(g, &two(""), vertex, opaque, none, kind),
+                        pipeline(g, &name(" masked"), masked_vertex, masked, tvk::CULL_BACK, kind),
+                        pipeline(g, &two(" masked"), masked_vertex, masked, none, kind),
+                    ]
+                }),
+            }
+        };
+        // The vertex variants (`variant`): plain; floating hulls riding the
+        // waves in the camera's draw (the overlay keeps the SUB draw); and
+        // with refraction, while the water is drawn, the SUB variants (the
+        // SUB cull splits blips and ghosts off to the overlay, and
+        // submerged rows sit at their depth: master's `UnitRefraction`).
+        let opaque_frags: Frags = [spirv!("units_models_opaque.frag"), spirv!("units_models_masked.frag")];
+        let sub_frags: Frags = [
+            spirv!("units_models_opaque_sub.frag"),
+            spirv!("units_models_masked_sub.frag"),
+        ];
+        let variants: [Option<Variant>; 4] = [
+            Some(Variant {
+                name: "",
+                darts: [spirv!("units.vert"), spirv!("units.frag")],
+                models: spirv!("units_models.vert"),
+                frags: opaque_frags,
+                prepass: [
+                    spirv!("units_prepass.vert"),
+                    spirv!("units_models_prepass.vert"),
+                    spirv!("units_models_prepass_masked.vert"),
+                    spirv!("units_models_prepass_masked_depth.vert"),
+                ],
+            }),
+            waves.map(|_| Variant {
+                name: " riding",
+                darts: [spirv!("units_wave.vert"), spirv!("units.frag")],
+                models: spirv!("units_models_wave.vert"),
+                frags: opaque_frags,
+                prepass: [
+                    spirv!("units_wave_prepass.vert"),
+                    spirv!("units_models_wave_prepass.vert"),
+                    spirv!("units_models_wave_prepass_masked.vert"),
+                    spirv!("units_models_wave_prepass_masked_depth.vert"),
+                ],
+            }),
+            refract.then_some(Variant {
+                name: " sub",
+                darts: [spirv!("units_sub.vert"), spirv!("units_sub.frag")],
+                models: spirv!("units_models_sub.vert"),
+                frags: sub_frags,
+                prepass: [
+                    spirv!("units_sub_prepass.vert"),
+                    spirv!("units_models_sub_prepass.vert"),
+                    spirv!("units_models_sub_prepass_masked.vert"),
+                    spirv!("units_models_sub_prepass_masked_depth.vert"),
+                ],
+            }),
+            (refract && waves.is_some()).then_some(Variant {
+                name: " riding sub",
+                darts: [spirv!("units_wave_sub.vert"), spirv!("units_sub.frag")],
+                models: spirv!("units_models_wave_sub.vert"),
+                frags: sub_frags,
+                prepass: [
+                    spirv!("units_wave_sub_prepass.vert"),
+                    spirv!("units_models_wave_sub_prepass.vert"),
+                    spirv!("units_models_wave_sub_prepass_masked.vert"),
+                    spirv!("units_models_wave_sub_prepass_masked_depth.vert"),
+                ],
+            }),
+        ];
+        let shade = variants.each_ref().map(|v| v.as_ref().map(|v| set(g, v, Kind::Shade)));
+        let prepass_sets = variants
+            .each_ref()
+            .map(|v| v.as_ref().filter(|_| prepass.on()).map(|v| set(g, v, Kind::Prepass)));
+        // The water overlay draws after the water, over the depth the
+        // prepass did not write: with a prepass, SUB pipelines of its own
+        // that test and write depth as the shading did without one.
+        let overlay = variants[VARIANT_SUB]
+            .as_ref()
+            .filter(|_| prepass.on())
+            .map(|v| set(g, v, Kind::Overlay));
         let cull = compute(
             g,
             "units cull",
@@ -456,28 +599,6 @@ impl Units {
                 false => spirv!("units_cull.comp"),
             },
         );
-        let darts = raster(g, "units darts", spirv!("units.vert"), spirv!("units.frag"));
-        // Floating hulls ride the waves in the camera's draw (the overlay
-        // keeps the SUB draw).
-        let riding = waves.map(|_| {
-            (
-                raster(g, "units darts riding", spirv!("units_wave.vert"), spirv!("units.frag")),
-                models4(
-                    g,
-                    [
-                        "units models riding",
-                        "units models riding two-sided",
-                        "units models masked riding",
-                        "units models masked riding two-sided",
-                    ],
-                    spirv!("units_models_wave.vert"),
-                    [spirv!("units_models_opaque.frag"), spirv!("units_models_masked.frag")],
-                ),
-            )
-        });
-        // With refraction, while the water is drawn: the SUB cull splits
-        // blips and ghosts off to the overlay, and submerged rows sit at
-        // their depth (master's `UnitRefraction`).
         let sub = refract.then(|| Sub {
             cull: compute(
                 g,
@@ -487,48 +608,7 @@ impl Units {
                     false => spirv!("units_cull_sub.comp"),
                 },
             ),
-            darts: raster(g, "units darts sub", spirv!("units_sub.vert"), spirv!("units_sub.frag")),
-            models: models.map(|_| {
-                models4(
-                    g,
-                    [
-                        "units models sub",
-                        "units models sub two-sided",
-                        "units models masked sub",
-                        "units models masked sub two-sided",
-                    ],
-                    spirv!("units_models_sub.vert"),
-                    [
-                        spirv!("units_models_opaque_sub.frag"),
-                        spirv!("units_models_masked_sub.frag"),
-                    ],
-                )
-            }),
             append: models.map(|_| compute(g, "units lights sub", spirv!("units_lights_sub.comp"))),
-            riding: waves.map(|_| {
-                (
-                    raster(
-                        g,
-                        "units darts riding sub",
-                        spirv!("units_wave_sub.vert"),
-                        spirv!("units_sub.frag"),
-                    ),
-                    models4(
-                        g,
-                        [
-                            "units models riding sub",
-                            "units models riding sub two-sided",
-                            "units models masked riding sub",
-                            "units models masked riding sub two-sided",
-                        ],
-                        spirv!("units_models_wave_sub.vert"),
-                        [
-                            spirv!("units_models_opaque_sub.frag"),
-                            spirv!("units_models_masked_sub.frag"),
-                        ],
-                    ),
-                )
-            }),
         });
         let cs = ShaderStage::Compute;
         let mirror = reflect.then(|| {
@@ -636,7 +716,6 @@ impl Units {
             sub_rows: 0,
             sub,
             waves,
-            riding,
             ride: None,
             mirror,
             water_tiles,
@@ -649,7 +728,9 @@ impl Units {
             selected,
             placement,
             cull,
-            darts,
+            shade,
+            prepass: prepass_sets,
+            overlay,
             models,
             ground,
             received,
@@ -781,27 +862,35 @@ impl Units {
         overlay: bool,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) {
+        let pass = Pass::raster(name)
+            .color(targets.scene, LoadOp::Load)
+            .color(targets.glow, LoadOp::Load)
+            .depth(targets.depth, LoadOp::Load);
+        let pass = self.draw_reads(pass, !overlay);
+        let pass = self.received.sampled_shadows(pass);
+        let pass = self.lights.reads(pass, ShaderStage::Fragment);
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r, overlay, false)));
+    }
+
+    /// The camera's draw's reads, the shading's and the prepass's: the rows,
+    /// lists and commands, the models, the ground (and with `riding` the
+    /// waves the hulls ride).
+    pub fn draw_reads<M>(&self, pass: Pass<M>, riding: bool) -> Pass<M> {
         let vs = ShaderStage::Vertex;
         let gs = ShaderStage::Graphics;
-        let mut pass = Pass::raster(name)
+        let mut pass = pass
             .read(self.instances, vs)
             .read(self.visible, vs)
             .indirect(self.indirect)
             .read(self.palette, vs)
             .read(self.selected, vs)
             .uniform(self.frame, gs)
-            .uniform(self.table, gs)
-            .color(targets.scene, LoadOp::Load)
-            .color(targets.glow, LoadOp::Load)
-            .depth(targets.depth, LoadOp::Load);
+            .uniform(self.table, gs);
         pass = self.model_draw_reads(pass);
-        if let (Some(waves), false) = (self.waves, overlay) {
+        if let (Some(waves), true) = (self.waves, riding) {
             pass = pass.sampled(waves, vs);
         }
-        let pass = self.ground.sampled_heights(pass, gs);
-        let pass = self.received.sampled_shadows(pass);
-        let pass = self.lights.reads(pass, ShaderStage::Fragment);
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r, overlay)));
+        self.ground.sampled_heights(pass, gs)
     }
 
     /// This frame refracts the units (the water is drawn and refracts):
@@ -1098,12 +1187,15 @@ impl Units {
         self.active().is_some()
     }
 
-    fn record_draw(&self, r: &mut Recorder<'_>, overlay: bool) {
-        let sub = self.active();
+    /// The camera's draw: the shading's (`overlay`: the water overlay's
+    /// rows instead) or, with `prepass`, the depth prepass's. Both pick
+    /// the same vertex variant, so their depths match.
+    fn record_draw(&self, r: &mut Recorder<'_>, overlay: bool, prepass: bool) {
+        let sub = self.active().is_some();
         // Without refraction this frame there is no overlay list, and it
         // holds only blips and ghosts: with none, nothing is recorded (the
         // pass is skipped, its barriers too).
-        if overlay && (sub.is_none() || self.overlay_rows == 0) {
+        if overlay && (!sub || self.overlay_rows == 0) {
             return;
         }
         // The overlay's commands follow the camera's and the cascades'.
@@ -1114,25 +1206,24 @@ impl Units {
         };
         let mut push = self.push;
         push.words[0] = u32::from(overlay);
-        let riding = match sub {
-            Some(s) => s.riding,
-            None => self.riding,
-        }
-        .filter(|_| !overlay);
-        if let (Some(_), Some((patch, image))) = (riding, self.ride) {
+        // Floating hulls ride the waves, but in the overlay.
+        let riding = self.waves.is_some() && !overlay;
+        if let (true, Some((patch, image))) = (riding, self.ride) {
             patch.push(&mut push);
             push.image(14, image);
         }
-        let darts = sub.map_or(self.darts, |s| s.darts);
-        r.bind(riding.map_or(darts, |(d, _)| d));
+        let variant = if riding { VARIANT_RIDING } else { 0 } | if sub { VARIANT_SUB } else { 0 };
+        let set = match (prepass, overlay) {
+            (true, _) => self.prepass[variant],
+            (false, true) => self.overlay.or(self.shade[variant]),
+            (false, false) => self.shade[variant],
+        };
+        let Some(set) = set else { return };
+        r.bind(set.darts);
         r.push(&push);
         r.draw_indirect(self.indirect, base, 1, 0);
-        let (Some(mi), Some(shape)) = (&self.models, self.shape.models) else {
+        let (Some(mi), Some(shape), Some(pipelines)) = (&self.models, self.shape.models, set.models) else {
             return;
-        };
-        let pipelines = match (riding, sub.and_then(|s| s.models)) {
-            (Some((_, p)), _) | (None, Some(p)) => p,
-            (None, None) => mi.pipelines,
         };
         r.index_buffer(mi.indices, 0, true);
         for (pipeline, first, count) in shape.draws(pipelines) {
@@ -1147,5 +1238,10 @@ impl Units {
                 COMMAND_BYTES as u32,
             );
         }
+    }
+
+    /// The units' depth (and surfaces) in the depth prepass.
+    pub fn record_prepass(&self, r: &mut Recorder<'_>) {
+        self.record_draw(r, false, true);
     }
 }

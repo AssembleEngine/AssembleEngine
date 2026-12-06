@@ -686,6 +686,7 @@ impl RenderApp for App {
                         vk::Format::R16G16B16A16_SFLOAT => 8,
                         vk::Format::R32G32B32A32_SFLOAT => 16,
                         vk::Format::R16G16_SFLOAT => 4,
+                        vk::Format::R32G32_UINT => 8,
                         f => {
                             assert!(
                                 matches!(
@@ -964,7 +965,13 @@ fn terrain_culls_its_hidden_side() {
         let names = run.stats().pass_names;
         let statistics = run.pass_statistics();
         assert!(!statistics.is_empty(), "the device has pipelineStatisticsQuery");
-        let terrain = names.iter().position(|n| n == "terrain").expect("a terrain pass");
+        // The ground is rasterised first by the depth prepass when there is
+        // one (the shading after it runs only where the ground shows).
+        let terrain = names
+            .iter()
+            .position(|n| n == "depth prepass")
+            .or_else(|| names.iter().position(|n| n == "terrain"))
+            .expect("a terrain pass");
         let pixels = app.readback().unwrap();
         RenderApp::destroy(&mut app, &gpu);
         (pixels, statistics[terrain])
@@ -4892,6 +4899,9 @@ fn units_draw_models() {
         height: 240,
     };
     let mut camera = None;
+    // The depth prepass's visibility buffer, probed in the run without
+    // shadows (`visibility.glsl`).
+    let mut visibility = Vec::new();
     // The frame and the (rows, visible) counts, with or without the units'
     // shadow map (the models' caster).
     let mut render = |shadows: bool| -> Vec<u8> {
@@ -4908,6 +4918,8 @@ fn units_draw_models() {
         });
         if shadows {
             app = app.with_shadows();
+        } else {
+            app = app.with_probe("visibility");
         }
         {
             let view = app.view();
@@ -4932,6 +4944,9 @@ fn units_draw_models() {
         };
         run_headless(&gpu, &mut app, target, 8, config).unwrap();
         let pixels = app.readback().unwrap();
+        if !shadows {
+            visibility = app.probed().expect("the visibility buffer");
+        }
         if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
             let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
             ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
@@ -5031,6 +5046,44 @@ fn units_draw_models() {
         (luma(&pixels, open) - luma(&shaded, open)).abs() <= 6,
         "open ground unchanged"
     );
+    // The visibility buffer names each pixel's surface: its kind (the top
+    // two bits) and object, and its triangle's provoking vertex.
+    let surface = |p: Vec3| -> (u32, u32, u32) {
+        let i = index(p) / 4 * 8;
+        let word = |at: usize| u32::from_le_bytes(visibility[at..at + 4].try_into().unwrap());
+        let (x, y) = (word(i), word(i + 4));
+        (x >> 30, x & ((1 << 30) - 1), y)
+    };
+    let (terrain, dart, model) = (1, 2, 3);
+    let (kind, leaf, vertex) = surface(open);
+    assert_eq!(kind, terrain, "open ground is the terrain's");
+    assert!(vertex < 64, "a vertex of the leaf's sub-mesh: {vertex} (leaf {leaf})");
+    for (row, &(x, y, h, r, _)) in units.iter().enumerate().filter(|u| u.1.4 == 0) {
+        let row = row as u32;
+        let front = surface(at(x, y, h, r, Vec3::new(0.8, 0.6, 0.0)));
+        let right = surface(at(x, y, h, r, Vec3::new(0.0, 0.6, 0.8)));
+        assert_eq!((front.0, front.1), (model, row), "row {row}'s red block");
+        assert_eq!(
+            (right.0, right.1),
+            (model, row),
+            "row {row}'s blue block (masked, kept)"
+        );
+        // Their materials are two primitives: two draw records (y's top 14
+        // bits), each with its own vertices (the low 18).
+        assert!(
+            front.2 >> 18 != right.2 >> 18,
+            "the two blocks' records differ: {front:?} {right:?}"
+        );
+        let centre = surface(at(x, y, h, r, Vec3::ZERO));
+        assert_eq!(centre.0, terrain, "row {row}'s green block is masked away: {centre:?}");
+    }
+    let fox = surface(at(fx, fy, fh, fr, Vec3::new(0.0, 0.3, 0.0)));
+    assert_eq!((fox.0, fox.1), (model, 1), "the Fox: {fox:?}");
+    let (kind, row, vertex) = surface(Vec3::new(560.0, 50.0, 580.0));
+    assert_eq!((kind, row), (dart, 2), "the dart (vertex {vertex})");
+    assert!(vertex < 12, "a vertex of the dart: {vertex}");
+    let sky = visibility.chunks(8).filter(|t| t.iter().all(|&b| b == 0)).count();
+    assert_eq!(sky, 0, "the view is all ground and units");
     assert_clean(&gpu);
 }
 

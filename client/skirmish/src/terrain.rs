@@ -21,6 +21,8 @@ use ae_render_sdk::{spirv, vk};
 pub const SCENE_FORMAT: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
 pub const GLOW_FORMAT: u32 = vk::FORMAT_B10G11R11_UFLOAT_PACK32;
 pub const DEPTH_FORMAT: u32 = vk::FORMAT_D32_SFLOAT;
+/// The depth prepass's visibility buffer (`visibility.glsl`).
+pub const VISIBILITY_FORMAT: u32 = vk::FORMAT_R32G32_UINT;
 const LEAF_BYTES: u64 = 32;
 const IND_WORDS: usize = 16;
 const MODE_SPLIT: u32 = 0;
@@ -33,6 +35,17 @@ pub struct Targets {
     pub scene: ImageId,
     pub glow: ImageId,
     pub depth: ImageId,
+    /// The depth prepass's visibility buffer (with `prepass=2`).
+    pub visibility: Option<ImageId>,
+}
+
+/// The depth prepass's pipeline state: its fragment shader (none: depth
+/// only) and colour targets, given the setting.
+pub fn prepass_targets(p: crate::settings::Prepass) -> Vec<ColorTarget> {
+    match p {
+        crate::settings::Prepass::Visibility => vec![ColorTarget::new(VISIBILITY_FORMAT, Blend::Off)],
+        _ => Vec::new(),
+    }
 }
 
 /// Images the terrain samples that other features own: the units' shadow
@@ -250,6 +263,8 @@ pub struct Terrain {
     /// This frame's relief mode when decals may be on screen.
     pub decals_live: Option<u32>,
     wire: PipelineId,
+    /// The depth prepass's draw (with `prepass` on).
+    prepass: Option<PipelineId>,
     ground: GroundInputs,
     received: Received,
     samplers: Samplers,
@@ -363,11 +378,17 @@ impl Terrain {
                     } else {
                         tvk::CULL_NONE
                     },
-                    depth: Some(DepthTarget {
-                        format: DEPTH_FORMAT,
-                        test: true,
-                        write: !wire,
-                        compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                    // After the depth prepass the shading tests EQUAL and
+                    // writes none; the wireframe never writes.
+                    depth: Some(if wire {
+                        DepthTarget {
+                            format: DEPTH_FORMAT,
+                            test: true,
+                            write: false,
+                            compare: tvk::COMPARE_GREATER_OR_EQUAL,
+                        }
+                    } else {
+                        c.prepass.depth(false)
                     }),
                     colors: vec![
                         ColorTarget::new(SCENE_FORMAT, Blend::Off),
@@ -428,6 +449,42 @@ impl Terrain {
             )
         });
         let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true, None);
+        // The depth prepass: the draw's vertex shader with only its
+        // position and surface (`invariant`: the positions match the
+        // draw's bit for bit), its cull and vertex input.
+        let prepass = c.prepass.on().then(|| {
+            g.pipeline(&Pipeline::Graphics {
+                name: "terrain prepass",
+                vertex: spirv!("terrain_prepass.vert"),
+                fragment: match c.prepass {
+                    crate::settings::Prepass::Visibility => spirv!("prepass_visibility.frag"),
+                    _ => &[],
+                },
+                topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+                polygon: tvk::POLYGON_FILL,
+                cull: if c.terrain_cull {
+                    tvk::CULL_FRONT
+                } else {
+                    tvk::CULL_NONE
+                },
+                depth: Some(c.prepass.depth(true)),
+                colors: prepass_targets(c.prepass),
+                flags: 0,
+                extra: Extra {
+                    vertex_bindings: vec![VertexBinding {
+                        stride: 16,
+                        per_instance: false,
+                    }],
+                    vertex_attributes: vec![VertexAttribute {
+                        location: 0,
+                        binding: 0,
+                        format: 108, // R32G32B32A32_SINT
+                        offset: 0,
+                    }],
+                    ..Extra::default()
+                },
+            })
+        });
         let rw = Role::StorageBufferReadWrite(ShaderStage::Compute);
         let lod = Pass::compute("terrain lod")
             .access(tree, rw)
@@ -461,6 +518,7 @@ impl Terrain {
             owner,
             decals_live: None,
             wire,
+            prepass,
             ground,
             received,
             samplers,
@@ -503,14 +561,45 @@ impl Terrain {
             .uniform(frame, gs)
             .uniform(table, gs)
             .color_clear(targets.scene, clear)
-            .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0])
-            .depth_clear(targets.depth, 0.0);
+            .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0]);
+        // After the depth prepass the depth is the prepass's.
+        let pass = match self.prepass {
+            Some(_) => pass.depth(targets.depth, LoadOp::Load),
+            None => pass.depth_clear(targets.depth, 0.0),
+        };
         let pass = match seabed {
             Some(image) => pass.sampled(image, ShaderStage::Fragment),
             None => pass,
         };
         let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
         g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
+    }
+
+    /// The depth prepass's reads (its draw's vertex stage); `ground`: the
+    /// heights too (the units' reads declare them when units are drawn).
+    pub fn prepass_reads<M>(&self, pass: Pass<M>, ground: bool) -> Pass<M> {
+        let vs = ShaderStage::Vertex;
+        let pass = pass
+            .read(self.leaves, vs)
+            .indirect(self.indirect)
+            .vertex(self.vertices)
+            .index(self.indices)
+            .uniform(self.frame, ShaderStage::Graphics)
+            .uniform(self.table, ShaderStage::Graphics);
+        match ground {
+            true => self.ground.sampled_heights(pass, ShaderStage::Graphics),
+            false => pass,
+        }
+    }
+
+    /// The leaves' depth (and surfaces) in the depth prepass.
+    pub fn record_prepass(&self, r: &mut Recorder<'_>) {
+        let Some(prepass) = self.prepass else { return };
+        r.bind(prepass);
+        r.push(&self.push);
+        r.vertex_buffer(0, self.vertices, 0);
+        r.index_buffer(self.indices, 0, false);
+        r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
     }
 
     /// The leaves' buffer size (the mirror's cull writes as many).

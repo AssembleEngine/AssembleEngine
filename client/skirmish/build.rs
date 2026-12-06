@@ -14,6 +14,11 @@ fn main() {
     s = s.variant("units_models.vert", "units_models_mirror.vert", "MIRROR");
     s = s.variant("units_models_opaque.frag", "units_models_opaque_mirror.frag", "MIRROR");
     s = s.variant("units_models_masked.frag", "units_models_masked_mirror.frag", "MIRROR");
+    s = s.variant(
+        "units_models_prepass.frag",
+        "units_models_prepass_visibility.frag",
+        "VISIBILITY",
+    );
     s = s.variant("water.frag", "water_reflect.frag", "REFLECT");
     s = s.variant("shadow_mark.comp", "shadow_mark_models.comp", "MODELS");
     s = s.variant("terrain.frag", "terrain_refract_owner.frag", "WATER_REFRACT_OWNER");
@@ -92,5 +97,31 @@ fn main() {
         "units_models_mirror_wave.vert",
         "MIRROR,RIDE_WAVES",
     );
+    // The depth prepass's vertex variants (position only, and what the
+    // alpha mask reads): one per camera variant.
+    s = s.variant("terrain.vert", "terrain_prepass.vert", "PREPASS");
+    for (name, defines) in [
+        ("", ""),
+        ("_wave", "RIDE_WAVES,"),
+        ("_sub", "SUB,"),
+        ("_wave_sub", "RIDE_WAVES,SUB,"),
+    ] {
+        s = s.variant(
+            "units.vert",
+            &format!("units{name}_prepass.vert"),
+            &format!("{defines}PREPASS"),
+        );
+        for (kind, more) in [
+            ("prepass", "PREPASS"),
+            ("prepass_masked", "PREPASS,PREPASS_MASKED"),
+            ("prepass_masked_depth", "PREPASS,PREPASS_MASKED,PREPASS_DEPTH"),
+        ] {
+            s = s.variant(
+                "units_models.vert",
+                &format!("units_models{name}_{kind}.vert"),
+                &format!("{defines}{more}"),
+            );
+        }
+    }
     s.compile();
 }

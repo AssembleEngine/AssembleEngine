@@ -42,8 +42,14 @@
 # fix/lake-bank): `wet`, `observer` and `off` draw the water crossing, whose
 # banks changed; `dry` (the land crossing) is unchanged. The terrain's back-face
 # culling (fix/terrain-cull) drew all four frames bit for bit.
+# Re-pinned 2026-12-06 for the depth prepass (branch feat/depth-prepass):
+# the terrain's and the units' vertex shaders declare `invariant
+# gl_Position`, so the prepass's depth and the shading's EQUAL test match
+# on any driver. That alone moves 16 to 31 pixels of each frame by at most
+# 4 codes. Without it, all four frames matched the hashes before the branch
+# bit for bit with the prepass off and on (`prepass=0` and `prepass=2`).
 # NVIDIA GeForce RTX 3060 Ti | 0x9b154080
-dry 2e4d9f59189e7ecf
-wet afc38ac545aea21b
-observer 39cde4b10e52c1f9
-off 55f7ed15960c2b76
+dry a50534c3e5f57608
+wet 920060d6de6960ec
+observer f95c601a78c9c072
+off 91bd8779e17e4e76

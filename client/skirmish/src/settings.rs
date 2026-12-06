@@ -30,6 +30,43 @@ impl Ground {
     }
 }
 
+/// The main view's depth prepass (`prepass`: 0 off, 1 depth, 2 depth
+/// and visibility, the default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prepass {
+    /// The terrain's draw clears the depth and every opaque draw writes it.
+    Off,
+    /// The opaque surfaces' depth first; their shading then tests EQUAL and
+    /// writes none.
+    Depth,
+    /// The same, and the prepass writes each pixel's surface into the
+    /// `visibility` image (`visibility.glsl`).
+    Visibility,
+}
+
+impl Prepass {
+    pub fn on(self) -> bool {
+        self != Prepass::Off
+    }
+
+    /// The prepass's depth state, and the shading's after it (EQUAL, no
+    /// write), else the shading's own (GREATER_OR_EQUAL, written).
+    pub fn depth(self, prepass: bool) -> ae_render_sdk::abi::table::DepthTarget {
+        use ae_render_sdk::abi::table::vk as tvk;
+        let shading_after = self.on() && !prepass;
+        ae_render_sdk::abi::table::DepthTarget {
+            format: crate::terrain::DEPTH_FORMAT,
+            test: true,
+            write: !shading_after,
+            compare: if shading_after {
+                tvk::COMPARE_EQUAL
+            } else {
+                tvk::COMPARE_GREATER_OR_EQUAL
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub width: u32,
@@ -41,6 +78,7 @@ pub struct Config {
     /// (`terrain.cull`, default 1; 0 draws both sides, the reference the
     /// tests compare against).
     pub terrain_cull: bool,
+    pub prepass: Prepass,
     pub units: bool,
     pub water: bool,
     pub shadows: bool,
@@ -100,6 +138,11 @@ impl Config {
             hdr: env.encoding.uses_display(),
             ground,
             terrain_cull: env.setting_or("terrain.cull", 1u8) != 0,
+            prepass: match env.setting_or("prepass", 2u8) {
+                0 => Prepass::Off,
+                1 => Prepass::Depth,
+                _ => Prepass::Visibility,
+            },
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
             shadows: env.has(m::DECLARE_SHADOWS) && env.has(m::DECLARE_UNITS),

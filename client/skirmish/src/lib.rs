@@ -8,7 +8,9 @@
 //! One file per feature, each declaring its resources and passes over the
 //! graph and recording them in its callbacks. The frame, in order: the
 //! hills' shadows (when the ground changed), the waves, the terrain's LOD, the units' poses, the lights' clusters, the
-//! shadows, the terrain, the reflection, the units, the particles' sim,
+//! shadows, the depth prepass (the units' and the terrain's depth and
+//! visibility; their shading then tests EQUAL), the terrain, the
+//! reflection, the units, the particles' sim,
 //! the water's refraction and surface, the particles, the water's volume,
 //! then exposure, bloom and the tonemap into the display.
 
@@ -195,7 +197,20 @@ impl SceneModule for Scene {
         );
         let glow = g.image("glow", ImageSpec::color_2d(GLOW_FORMAT, w, h, color), Class::Transient);
         let display = g.image(DISPLAY_NAME, display_spec(w, h), Class::Transient);
-        let targets = Targets { scene, glow, depth };
+        // The depth prepass's visibility buffer (`visibility.glsl`).
+        let visibility = (c.prepass == settings::Prepass::Visibility).then(|| {
+            g.image(
+                "visibility",
+                ImageSpec::color_2d(terrain::VISIBILITY_FORMAT, w, h, color),
+                Class::Transient,
+            )
+        });
+        let targets = Targets {
+            scene,
+            glow,
+            depth,
+            visibility,
+        };
         let samplers = terrain::Samplers::declare(g);
         // The hills' shadows first: everything that shades samples them.
         let heights = g.engine_image("engine.ground.heights");
@@ -274,6 +289,7 @@ impl SceneModule for Scene {
                 reflect_tier,
                 refract,
                 hull_waves,
+                c.prepass,
                 units_of,
             )
         });
@@ -310,6 +326,25 @@ impl SceneModule for Scene {
         // The particles' coloured shadows, with the units'.
         if let (Some(p), Some(maps)) = (&particles, maps) {
             p.declare_shadows(g, maps.color, particles_of);
+        }
+        // The depth prepass: every opaque surface's depth (and with
+        // `prepass=2` its visibility), the units first (they hide the
+        // ground). The terrain's and the units' shading then test EQUAL.
+        if c.prepass.on() {
+            let mut pass = Pass::raster("depth prepass");
+            if let Some(v) = targets.visibility {
+                pass = pass.color_clear(v, [0.0; 4]);
+            }
+            pass = terrain.prepass_reads(pass.depth_clear(depth, 0.0), units.is_none());
+            if let Some(u) = &units {
+                pass = u.draw_reads(pass, true);
+            }
+            g.add_pass(pass.executes(|s: &mut Scene, r| {
+                if let Some(u) = s.units.as_ref() {
+                    u.record_prepass(r);
+                }
+                s.terrain.record_prepass(r);
+            }));
         }
         terrain.declare_draw(g, targets, lights.buffers, clear, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
