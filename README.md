@@ -326,13 +326,14 @@ cargo test --release -p ae_sim --test guest_alloc -- --nocapture         # guest
 cargo test --release -p ae_services --test skirmish -- --nocapture       # the bot match golden, 10,000 foxes aiming
 cargo test -p ae_nav --test golden                                       # bit-equal to the pathsim prototype
 cargo test -p ae_nav --test reference_sim --test service_vs_reference    # whole sim and service equal pathsim
-cargo test --release -p ae_nav --test water                              # movement classes on water maps
+cargo test --release -p ae_nav --test water                              # movement classes on water maps; the lakes' banks passable at 2560 cells
 cargo test -p ae_nav --test coast                                       # the M16 coast fixture's digests
 
 # Navigation at scale
 ./target/release/ae-tool bench nav-sim --threads 8 --no-save            # 10k units, land + water, 1..8 workers
 cargo run --release -p ae_nav --bin navbench -- --quick                  # pathsim's navbench on the lifted reference
 ./target/release/ae-tool navbench --scaling                              # same binary, worker scaling (build navbench first)
+cargo test --release -p ae-client -- --ignored --nocapture battle2_census   # --battle2's agents by nav mode, 10,000 a side (AE_CENSUS_TICKS, default 6,000)
 
 # Rendering (needs a Vulkan 1.3 GPU)
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1         # the engine: executor, bindless, encode, text; validation must stay silent
