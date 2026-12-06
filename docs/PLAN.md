@@ -8074,7 +8074,9 @@ publishes it to the module as `sun.angle`. Branch `soft-shadows`.
     disc is under 3 texels across, else 8), and bilinear taps filter over theirs (4 up to a
     2-texel radius, 8 up to 4, else 16). When the whole reach lies in one page its table entry is
     read once. Each tap compares at the receiver's plane under it (no slope bias).
-    The taps' disc turns by a noise tied to the shadow map's texels (no temporal filter here).
+    The taps' disc turns by an integer hash of the quarter texel's place in the world (the
+    level's origin, whole pages, plus its place in the level), so the grain holds as the
+    cascades' origins snap; no temporal filter here.
   - Reach: `SHADOW_SOFT_REACH` (40 m toward the sun) times tan(half the angle), at most
     `SHADOW_SOFT_RADIUS` (8 texels) of a level. The receivers' page pad and the coarse levels'
     pruning pad grow by it. With a point sun the receivers take the bilinear lookup as before and
@@ -8318,11 +8320,38 @@ Branch `fix/pass-timings`. The window had no per-pass GPU times (the `--battle2`
     dart) would cut it.
 - **Seen in `ae-client --battle2`** (2026-12-06, the user's run: both bots, the bases on either
   side of the causeway over the water map's river; screenshots, no captures kept):
-  - **Units' shadows flicker when zoomed out**, most on the units along the river bank. Not
-    looked into. Candidates: the unit levels switching without hysteresis, each switch redrawing
-    the unit's cached shadow pages ("Unit vertices" above); a unit smaller than a texel of the
-    coarse cascades (`client/skirmish/src/shadows.rs`, three clipmap cascades scaled with the
-    camera's distance) hitting or missing texels as it moves.
+  - **Units' shadows flicker when zoomed out**, most on the units along the river bank. The
+    diagnosis (branch `fix/shadow-flicker`, not merged: captures of the `--battle2` scene with
+    shadows on, off and on again, the cascades' focus or the units' view point drifted with the
+    image held, the receivers' cascade as LOD colours) found four causes:
+    1. **The soft shadows' tap noise re-rolled at each snap of a cascade's origin.** Fixed:
+       `shadowSoft` took the noise from the quarter texel's place in the level, and the origins
+       snap a page (64 texels) at a time as the camera moves, so every penumbra on a level changed
+       in one frame. At 683 m that was about 11,173 pixels every 64 m of panning; the noise is now
+       an integer hash of the quarter texel's place in the world (the diagnosis's counts with its
+       prototype: 6 pixels at 683 m, 649 → 0 at 1,600 m; capture size and frame as on that
+       branch). `soft_shadow_noise_holds_as_the_cascades_snap` holds it (320×240, two tall
+       darts): a 2 mm step across the finest cascade's snap changes 18 of 481 penumbra pixels, the
+       same step beside it 21 (before the fix, 214 of 472 across it). The four M16 baseline
+       frames are re-pinned (with a point sun they match before and after bit for bit), under
+       driver 620.85.2, on which the gate had been skipping as an unknown device (it drew the old
+       hashes bit for bit).
+    2. **A wheel notch jumped across the cascades' fade.** Fixed: a notch multiplied the
+       distance by 0.88 at once, 0.18 of an octave against the finest cascades' 0.1-octave fade
+       (`shadows.rs` `cascades`), so one notch could switch every shadow's texel size, and the
+       units' minimum-size enlargement, in one frame. The wheel now aims a distance and the
+       camera glides there (`ae-client`'s `Zoom`: the logarithm closes by a factor e every 0.1 s
+       of frame time; one notch moves 0.03 octave in a 60 fps frame). A fast spin still moves more
+       than 0.1 octave in a frame: four notches in one 60 fps frame, or a steady spin of more
+       than a notch every two frames.
+    3. **The shadows resize with the units' minimum-size enlargement when zoomed out** (a unit
+       drawn larger than it is to stay a few pixels wide casts the larger shadow, which grows
+       and shrinks with the zoom). Open: to be decided with the shadows' cost (draw a unit only
+       into the cascades where it covers a few texels, "Zoomed out, the foxes are drawn again"
+       above).
+    4. **Moving casters alias at coarse texels with the sim running**: a unit about a texel
+       across hits or misses texels of the coarse cascades as it moves. Open; the user reports
+       this as their case, which 1 and 2 leave open.
   - **Two groups stopped on the shores and do not move** (not even trying), by their looks one
     of mechs and one of monsters, each of several hundred units of every kind (not only the
     amphibious ones), standing on the sand at the water's edge while the rest of their army

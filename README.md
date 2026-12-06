@@ -483,11 +483,14 @@ recorded in [Text rendering comparison](docs/text-rendering-comparison.txt).
 
 ## Client controls
 
-WASD / arrows pan, the wheel zooms, right- or middle-drag orbits and tilts, Q/E orbit, R/F tilt,
-Page Up/Page Down raise and lower the orbit point (Home returns it to the ground), shift moves faster; `+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail,
-T wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera, V v-sync, N render
-module flag 0, M tileset, B blend weights, O water, H shadows, Z bloom, X explosion under the mouse, **U HDR/SDR**,
-**F8 GPU profiling**, Esc quits (or, while a UI text field has focus, leaves it).
+WASD / arrows pan, the wheel zooms (the distance glides to each notch's, closing by a factor e every
+0.1 s, and notches add up), right- or middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page
+Up/Page Down raise and lower the orbit point (Home returns it to the ground), shift moves faster;
+`+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail, T
+wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera (as `--camera`, at the
+distance the zoom glides to), V v-sync, N render module flag 0, M tileset, B blend weights, O water,
+H shadows, Z bloom, X explosion under the mouse, **U HDR/SDR**, **F8 GPU profiling**, Esc quits (or,
+while a UI text field has focus, leaves it).
 
 F8 (or `--gpu-profile` at start; off by default, and off costs nothing: no query pools, no
 queries) times every pass and every draw and dispatch, each with a pipeline-statistics query. The
