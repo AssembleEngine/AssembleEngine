@@ -169,7 +169,7 @@ barriers are inferred):
 | Bubbles | `particles.underwater` (the split's below-water run) | `water_refract` | `water.refraction` (load) |
 | Water surface | `water.draw` (RICH adds the underside) | tier-specific variants | `scene`, `glow`, depth read |
 | Spray | `particles.draw` (above-water run) | `water_waves` | as today |
-| Underwater view | `water.volume` | `water_volume` (requires `water_refract`) | `water.volume.out`, which the meter and tonemap read in place of `scene` |
+| Underwater view | `water.volume` | `water_volume` (requires `water_refract`) | `water.volume.out`, which the meter and tonemap read in place of `scene` on the frames it draws (skipped while the near plane is above the level plus the waves' bound, or the water is off) |
 
 Ownership is decided by the baked graph, not the flags: `terrain.frag` loses the tint and
 caustics only in a graph with `water.underwater`; `water.draw` samples refraction only in

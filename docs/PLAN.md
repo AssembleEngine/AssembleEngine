@@ -7665,8 +7665,8 @@ Still open here:
 - `units pose`, 1.2–2.0 ms (one invocation a unit, bones in turn), in every tier.
 - The shadow cache redraws every posed caster every frame (`shadow_mark.comp`: a posed row is
   dynamic), in every cascade with a dirty page.
-- The water volume pass copies the screen every frame with the eye far above the water
-  (about 0.02 ms).
+- The water volume pass copied the screen every frame with the eye far above the water (about
+  0.02 ms here). Since 2026-12-06 it is skipped there ("The close view's hidden work" below).
 - The mirrored draw does not ride the waves: its `MIRROR,RIDE_WAVES` variants are built but
   unused, so a floating hull's reflection would sit on the flat level.
 - `REFLECT_SHIFT` is a screen fraction, so from far enough (about 12 km over this map) water
@@ -8189,6 +8189,51 @@ Branch `fix/pass-timings`. The window had no per-pass GPU times (the `--battle2`
   requests).
 - Saving a P printout as a bench record was considered and declined.
 
+## The close view's hidden work: the terrain's back faces, the volume's copy (2026-12-06)
+
+Branch `fix/terrain-cull`. At the user's 28 m view in `--battle2` (TODO, "Low fps zoomed right
+in") the terrain shaded 1.81 fragments a pixel, and the water volume pass shaded every pixel
+with the eye above the water.
+
+- **The terrain culls its hidden side.** Each LEB bisection reverses a triangle's winding (both
+  children of `(v0, v1, v2)`, `(v0, m, v1)` and `(v1, m, v2)`, turn the other way), so the leaves'
+  winding alternated with their depth: either cull mode removed every other depth's leaves (a
+  checkerboard of holes over mixed LOD). `terrain.vert` now swaps `v0` and `v2` at even depths,
+  so every leaf winds as the roots (depth 1) do. The 16-triangle sub-mesh is symmetric under the
+  swap: the same triangles and lattice points, only their vertex order flips, so neighbouring
+  leaves still share bit-identical vertices. The visible ground is then the back face of the
+  engine's counter-clockwise front face, so the main view's terrain pipelines (the draw, the
+  decal and refraction-owner variants, the wire overlay) cull `FRONT`. The mirror's terrain
+  pipeline (`reflect.rs`) still draws both sides. The module setting `terrain.cull=0` draws both
+  sides (the tests' reference).
+  - Counts: `ae-client --battle2 --camera 10537,13092,28,0.648,0.874 --ticks 1541
+    --capture-seconds 6 --gpu-profile`, a 3089x1546 capture (4,775,594 pixels; the capture size
+    set by a local patch, not committed), release: `pass/terrain` 8.64M fragment invocations
+    with both sides drawn, 7.09M culled (1.81 → 1.48 a pixel). Its 1,264 triangles were
+    unchanged; the two captures differ only where particles and units moved between the runs.
+    The GPU shared with other work, so no times.
+  - From outside the map, a hill the map's edge cuts now shows the ground behind it through the
+    cut, where both sides showed its inside faces.
+  - Frames: the module's `m16_baseline_*` frames hash the same before and after on this machine
+    (the pinned section is for another driver, so the test itself skips here).
+- **The water volume pass is skipped above the water.** Its shader writes the scene to
+  `water.volume.out` before it returns where the near plane is above the surface, and the post
+  chain read that image, so every frame copied the screen (4.78M fragments at 3089x1546, also
+  with the water switched off). `Water::volume_shows` now decides per frame on the CPU: the
+  volume can shade a pixel only when the near plane's lowest corner is below the water level
+  plus the waves' bound (`WAVE_BOUND`, 4 m, with the waves tier) plus 0.25 m, and the water is
+  drawn. Otherwise the pass records nothing (the executor skips it) and the exposure meter and
+  the tonemap read `scene`. Both declare `scene` and `water.volume.out`, so the scene lives to
+  the tonemap and `display` no longer aliases its memory: one more full-screen transient in the
+  volume tier (the `skirmish_water_full_volume_present` golden re-recorded). At the 28 m view
+  the pass is listed as skipped.
+- Tests: `terrain_culls_its_hidden_side` (low over hills from two places and the whole map from
+  inside it: the image is the both-sides one, bit for bit here, with fewer terrain fragments:
+  54,715 → 48,633, 66,563 → 60,119 and 57,773 → 56,741 at 320x200) and
+  `water_volume_skips_its_pass_above_the_water` (0 fragments 10 m above the water, the frame
+  equal to the tier without the volume; one fragment a pixel 3 m under it). The rest of
+  `ae_render --test skirmish` passes, validation clean.
+
 ## TODO (open, not a priority now)
 
 - **What per-draw profiling costs.** With the user's consent for a bench: the same scene's
@@ -8380,7 +8425,15 @@ Branch `fix/pass-timings`. The window had no per-pass GPU times (the `--battle2`
     the sim paused, v-sync off, HDR10, a 3089×1546 window). The view: a few mechs, the
     causeway's ground and a smoke column with fire that covers most of the screen. The frame
     should be cheap and is not, so some work does not scale with the view: drawn for things
-    that do not reach the picture. Not measured; candidates from the code:
+    that do not reach the picture.
+    - Done ("The close view's hidden work" above): the terrain culls its back faces (at this
+      camera, 3089x1546 capture: 8.64M → 7.09M terrain fragments, 1.81 → 1.48 a pixel), and the
+      water volume pass, which copied the whole screen (4.78M fragments), is skipped with the
+      eye above the water.
+    - Still open: a depth prepass (the terrain still shades 1.48 fragments a pixel, and what
+      later geometry covers is shaded too), the smoke's layers, and the water's passes that
+      shade pixels nothing shows.
+    Candidates from the code, not measured:
     - The particles' coloured shadows draw every live smoke particle of the whole battle, once
       per cascade (`particles_shadow.vert`: the simulation's caster list, not the camera's, "so
       smoke off screen still shades the view"); at 28 m the cascades' radii are 32, 64 and
