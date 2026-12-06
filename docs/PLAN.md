@@ -8295,14 +8295,13 @@ could cross.
   hand-built lake), the coast's hashes, `ae_nav`'s golden, `reference_sim` and
   `service_vs_reference` tests (pathsim-equal), and the skirmish bot-match golden (the land
   map).
-- **The M16 frame gate moves, not re-pinned on the branch** (open). `m16_baseline.txt`'s
-  `wet`, `observer` and `off` draw the water crossing at 512 cells, whose banks changed. Its
-  section is keyed to driver `0x9b124100`; the machine now runs `0x9b154080` (620.85.2.0),
-  where the gate skips, and another branch re-keys it, so the hashes are re-pinned on the
-  merged tree. On `0x9b154080` the tree before the fix draws the four pinned hashes bit for
-  bit; with the fix `wet` `9a305789cca21a02` → `74d93627e42874fc`, `observer`
-  `8992c5349bbe35dd` → `28976083c8534a2f`, `off` `92b8e30cb2e00363` → `26906f477288cc39`;
-  `dry` stays `0c504dcdd9bfaa88`.
+- **The M16 frame gate moves.** `m16_baseline.txt`'s `wet`, `observer` and `off` draw the
+  water crossing at 512 cells, whose banks changed. On the branch alone (driver `0x9b154080`,
+  620.85.2.0, before the noise re-key): `wet` `9a305789cca21a02` → `74d93627e42874fc`,
+  `observer` `8992c5349bbe35dd` → `28976083c8534a2f`, `off` `92b8e30cb2e00363` →
+  `26906f477288cc39`, `dry` unchanged. Re-pinned on the merged tree (with the world-anchored
+  shadow noise and the terrain's culling): `wet` `afc38ac545aea21b`, `observer`
+  `39cde4b10e52c1f9`, `off` `55f7ed15960c2b76`; `dry` stays `2e4d9f59189e7ecf`.
 - **Bench baselines that move** (open, to re-record with the user's consent): `nav-sim`'s
   `water` scenario (the water map at 2560 cells) and the `ae-client --bench` scenes on the
   water map (all but `water-overview`, on the coast, and the `scar-*` scenes, on the land map).
