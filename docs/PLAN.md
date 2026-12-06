@@ -7609,12 +7609,11 @@ an observer; `SKIRMISH_LOOKS` gained a fifth colour).
 - **Minimum size on screen.** Zoomed out, a crowd of mechs reads as a solid carpet: a unit whose
   body (2 × its radius) covers fewer than `units.min_pixels` pixels is drawn that many pixels
   across (`sizeUnit`, `units_common.glsl`), so the units stop shrinking while the ground keeps on.
-  `ae-client --unit-min-pixels N` sets it (default 7, as before; 0: units at their own size at any
+  `ae-client --unit-min-pixels N` sets it (default 1; 0: units at their own size at any
   distance; the bench takes it too). Captured 1,100 m out over 500 a side: at 7 the crowd is a
-  dark disc, at 0 the units have gaps between them. The default is still to be chosen.
+  dark disc, at 0 the units have gaps between them. The default was 7 until 2026-12-06; in
+  `--battle2` zoomed out, 7 px swelled the crowds into one another, so the user chose a 1 px floor.
 - **Not built yet / TODO:**
-  - Choose `units.min_pixels`' default, or a curve that keeps shrinking slower below it in place
-    of a floor.
   - `HitRecieve_1`/`_2` clips are left out; a hit mech jerks its head as the Fox does.
   - The death smoke sits on the ground at the unit's position, not where the clip lays the body.
   - The gait constants are measured once in Blender; the client has no foot-slide check.
