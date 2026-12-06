@@ -8408,7 +8408,20 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
   change, so the shading does read the prepass's depth. The scene suite passes with no validation message off (64 tests) and in the
   visibility mode (64, before the masked fix, which `units_draw_models` covers); in the depth
   mode the unit and water tests (9) pass.
-- **Not measured yet.** The cost: the prepass's draws against the shading's fragments saved.
+- **Measured** (2026-12-06, one capture per cell: `ae-client --battle2 --ticks 1541 --capture F
+  --gpu-profile --prepass M`, release, 1280x720, 20,441 rows, the camera at
+  `10537,13092,DIST,0.648,PITCH`; the desktop's apps on the GPU, so gpu_total moves by a few
+  tenths of a ms between runs). Medians in ms of `depth prepass + terrain + units`:
+
+  | View | off | depth | visibility | terrain fragments off → on |
+  |---|---|---|---|---|
+  | near (28 m) | 1.61 | 1.18 | 1.14 | 922k → 708k (units 317k → 213k) |
+  | mid (400 m) | 1.52 | 1.46 | 1.34 | 925k → 856k (units 97k → 66k) |
+  | far (2,000 m) | 1.72 | 2.22 | 2.22 | 923k → 876k (units 58k → 46k) |
+
+  Near, the prepass saves 0.4–0.5 ms (27–29%); far, it costs 0.5 ms: the prepass skins the
+  units' 10.8M vertices (3.6M triangles) a second time for 58k fragments. The visibility
+  buffer's writes cost about 6 µs at this size.
 
 ## TODO (open, not a priority now)
 
