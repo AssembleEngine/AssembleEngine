@@ -8059,6 +8059,271 @@ fn particles_cast_coloured_shadows() {
     assert_clean(&gpu);
 }
 
+/// The particles' coloured shadows at the colour map's resolution
+/// (`shadows.color`, 384 texels a cascade): flat ground under black puffs
+/// 10 m up, seen from 160 m through a narrow lens (0.25 rad), so a colour
+/// texel of the finest cascade (0.67 m) spans about 8 pixels. The puffs are
+/// placed in light space against that texel grid (`shadows.rs`'s
+/// `cascades`: its edges at multiples of 2/3 m along the sun's basis).
+/// * A puff of 1.5 texels' radius at a texel's corner: its shadow's edge is
+///   a ramp, not a step on the texel grid. Between neighbouring pixels the
+///   darkening changes by under 0.3 of its deepest (0.18 measured: 0.02 of
+///   0.11, the sun's share of this ground's light). With alpha, the
+///   casters' depth, filtered bilinearly (blended with the empty texels
+///   around, it cut the shadow at the covered texels' centres) the whole
+///   0.11 was one step.
+/// * A puff of 0.4 texel's radius at six phases across a texel (a corner,
+///   a centre and four between): each darkens the ground under it, a faint
+///   smudge (a conserving splat: its optical depth over a tent a texel
+///   wide each way), and the summed darkening varies by under 1.5 times
+///   between them (1.25 measured). Drawn at its size, none left a shadow.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particle_shadows_ramp_across_texels_and_keep_small_puffs() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::sun;
+    use ae_render::terrain::view::lod_view;
+    use ae_render::thread::Headless;
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 640,
+        height: 480,
+    };
+    let camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 1.3,
+        fov_y: 0.25,
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let eye = camera.eye(|_| ground);
+    let pixel = |p: Vec3| -> Option<usize> {
+        let clip = view_proj * p.extend(1.0);
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        (clip.w > 0.0 && u >= 1.0 && v >= 1.0 && u < extent.width as f32 - 1.0 && v < extent.height as f32 - 1.0)
+            .then(|| (v as usize * extent.width as usize + u as usize) * 4)
+    };
+    // The light's basis (`shadows.rs` `light_basis`) and the finest
+    // cascade's colour texel: radius 128 m (the view's outer cascade is
+    // 512 m) over 384 texels.
+    let sun_dir = sun::direction();
+    let right = Vec3::Y.cross(sun_dir).normalize();
+    let up = sun_dir.cross(right);
+    let texel = 2.0 * 128.0 / 384.0;
+    // A puff `height` above the ground at light-space (x, y) in texels.
+    let puff_at = |x: f32, y: f32, height: f32| {
+        let flat = right * (x * texel) + up * (y * texel);
+        flat + sun_dir * ((ground + height - flat.y) / sun_dir.y)
+    };
+    // The ground at the same light-space point: the shadow's centre.
+    let shadow_of = |x: f32, y: f32| puff_at(x, y, 0.0);
+    let light = |p: Vec3| Vec2::new(p.dot(right), p.dot(up)) / texel;
+    let centre = light(Vec3::new(camera.target.x, ground, camera.target.y)).round();
+    // The big puff left of the view's centre, the small ones in a row
+    // right of it, 7 texels apart plus a sixth of a texel each.
+    let big = (centre.x - 14.0, centre.y);
+    let small: Vec<(f32, f32)> = (0..6)
+        .map(|k| {
+            let phase = k as f32 / 6.0;
+            (centre.x + 2.0 + 7.0 * k as f32 + phase, centre.y + 4.0 + phase)
+        })
+        .collect();
+    let (big_radius, small_radius) = (1.5 * texel, 0.4 * texel);
+    let effects = vec![
+        still_effect([0.0, 0.0, 0.0, 1.0], 2.0 * big_radius, false),
+        still_effect([0.0, 0.0, 0.0, 1.0], 2.0 * small_radius, false),
+    ];
+    let one = |pos: Vec3, effect: u32| Burst {
+        pos: pos.to_array(),
+        ground: false,
+        effect,
+        count: 1,
+        scale: 1.0,
+        seed: 3,
+    };
+    let puffs: Vec<(Vec3, f32)> = std::iter::once((puff_at(big.0, big.1, 10.0), big_radius))
+        .chain(small.iter().map(|&(x, y)| (puff_at(x, y, 10.0), small_radius)))
+        .collect();
+    let bursts: Vec<Burst> = puffs
+        .iter()
+        .enumerate()
+        .map(|(k, &(p, _))| one(p, (k > 0) as u32))
+        .collect();
+
+    let render = |bursts: Option<&[Burst]>, name: &str| -> Vec<u8> {
+        // One unit, out of view (the colour map exists only with units).
+        let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+        let (x, z, hx, hz, r) = (30.0f32, 30.0f32, 1.0f32, 0.0f32, 2.0f32);
+        for (k, word) in [x, z, x, z]
+            .map(f32::to_bits)
+            .into_iter()
+            .chain(yaw(hx, hz).map(f32::to_bits))
+            .chain(yaw(hx, hz).map(f32::to_bits))
+            .chain([r.to_bits(), 0])
+            .enumerate()
+        {
+            columns[k].push(word);
+        }
+        let mut app = App::new(source.clone())
+            .with_units(UnitsSetup {
+                world: unit_world(1, at_rest(columns), 0),
+                looks: 0,
+                posed: Vec::new(),
+                capacity: 16,
+                tick_hz: 30,
+                classes: vec![UnitClass {
+                    gamut: ae_render::colorspace::Gamut::Bt709,
+                    color: [0.45, 0.45, 0.45],
+                    floats: false,
+                }],
+                min_pixels: 6.0,
+                models: Vec::new(),
+            })
+            .with_tone(ToneParams {
+                bloom: 0.0,
+                ..Default::default()
+            })
+            .with_shadows();
+        if let Some(bursts) = bursts {
+            app = app.with_particle_setup(bursts, &effects, 2, ParticleBlend::Sorted);
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let mut run = Headless::new(&gpu, &mut app, target(extent.width, extent.height), config()).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        capture(
+            &format!("particle-shadow-texels-{name}"),
+            &pixels,
+            extent.width,
+            extent.height,
+        );
+        RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let plain = render(None, "plain");
+    let smoke = render(Some(&bursts), "smoke");
+
+    // Distance from sphere centre `c` to the ray from `o` along `d`.
+    let ray_gap = |o: Vec3, d: Vec3, c: Vec3| {
+        let d = d.normalize();
+        let t = (c - o).dot(d);
+        if t <= 0.0 {
+            f32::INFINITY
+        } else {
+            (c - o - d * t).length()
+        }
+    };
+    // The ground's darkening by the smoke (blue, sRGB bytes), on a 0.05 m
+    // grid within `reach` texels (in light space) of `at`, away from the
+    // puffs as the camera sees them: by pixel.
+    let darkening = |at: (f32, f32), reach: f32| -> BTreeMap<usize, f32> {
+        let mut out = BTreeMap::new();
+        let middle = shadow_of(at.0, at.1);
+        let steps = (reach * texel / 0.05).ceil() as i32 * 2;
+        for iz in -steps..=steps {
+            for ix in -steps..=steps {
+                let p = Vec3::new(middle.x + ix as f32 * 0.05, ground, middle.z + iz as f32 * 0.05);
+                let l = light(p);
+                if (l.x - at.0).abs() > reach || (l.y - at.1).abs() > reach {
+                    continue;
+                }
+                if puffs.iter().any(|&(c, r)| ray_gap(eye, p - eye, c) < r + 0.5) {
+                    continue;
+                }
+                if let Some(i) = pixel(p) {
+                    out.insert(i, 1.0 - smoke[i + 2] as f32 / plain[i + 2].max(1) as f32);
+                }
+            }
+        }
+        out
+    };
+
+    // 1. The big puff's shadow: its deepest, and the largest change
+    //    between pixels side by side or one above the other.
+    let width = extent.width as usize * 4;
+    let shade = darkening(big, 5.0);
+    let deepest = shade.values().cloned().fold(0.0f32, f32::max);
+    let jump = shade
+        .iter()
+        .flat_map(|(&i, &d)| {
+            [i + 4, i + width]
+                .into_iter()
+                .filter_map(|j| shade.get(&j))
+                .map(move |&e| (d - e).abs())
+                .collect::<Vec<_>>()
+        })
+        .fold(0.0f32, f32::max);
+    println!(
+        "big puff: {} pixels, deepest darkening {deepest:.2}, largest step between neighbours {jump:.2}",
+        shade.len()
+    );
+    assert!(
+        shade.len() > 2000,
+        "the big puff's shadow in view: {} pixels",
+        shade.len()
+    );
+    assert!(deepest > 0.06, "the big puff darkens the ground: {deepest:.2}");
+    assert!(
+        jump < 0.3 * deepest,
+        "the big puff's shadow steps: {jump:.2} between neighbouring pixels of {deepest:.2}"
+    );
+
+    // 2. The small puffs: each darkens the ground under it.
+    let sums: Vec<f32> = small
+        .iter()
+        .map(|&at| {
+            let shade = darkening(at, 2.0);
+            assert!(
+                shade.len() > 500,
+                "a small puff's shadow in view: {} pixels",
+                shade.len()
+            );
+            shade.values().filter(|&&d| d > 0.0).sum::<f32>()
+        })
+        .collect();
+    println!("small puffs: summed darkening by phase {sums:.1?}");
+    let (low, high) = (
+        sums.iter().cloned().fold(f32::INFINITY, f32::min),
+        sums.iter().cloned().fold(0.0f32, f32::max),
+    );
+    assert!(low > 1.0, "a small puff leaves no shadow: {sums:.1?}");
+    assert!(
+        high < 1.5 * low,
+        "the small puffs' shadows vary with their phase: {sums:.1?}"
+    );
+    assert_clean(&gpu);
+}
+
 /// HDR output (M13 stage 2): an emitter decodes above paper white, and
 /// nothing decodes above the display's peak. A 203-nit paper white and a
 /// 441-nit peak (the reference display's): the explosion's flash is several
