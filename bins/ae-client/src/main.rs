@@ -60,13 +60,14 @@
 //! whose `Anim` names it are posed by their channels; others stand at the
 //! rest pose. A model replaces the class colour (no enemy tint).
 //!
-//! Controls: WASD / arrows pan, wheel zooms, right- or middle-drag orbits
-//! and tilts, Q/E orbit, R/F tilt, Page Up/Page Down raise and lower the
+//! Controls: WASD / arrows pan, wheel zooms (a glide: `Zoom`), right- or
+//! middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page Up/Page Down raise and lower the
 //! orbit point (Home: back to the ground), shift faster; `+`/`-` sim speed (doubles
 //! with no upper limit; the sim becomes compute-bound), Pause pauses and
 //! resumes the sim and every animation clock (water, decals, particles),
 //! `[`/`]` more or less terrain detail, T wireframe, L colour by LOD depth,
-//! G fog, C freeze the LOD, P print the camera, V v-sync (on by default;
+//! G fog, C freeze the LOD, P print the camera (as `--camera`, at the
+//! distance the zoom settles at), V v-sync (on by default;
 //! `--mailbox` starts it off), N toggle render module flag bit 0, M tileset,
 //! B blend weights, O water surface, H shadows, Z bloom, X explosion,
 //! U HDR/SDR, F8 GPU profiling, Esc quits.
@@ -1313,6 +1314,7 @@ fn steer(
     dt: f32,
     sim_speed: &sim::SimSpeed,
     water_volume: bool,
+    zoom: &mut Zoom,
 ) {
     view.underwater_camera = water_volume && source.info.water_level.is_some();
     let camera = &mut view.camera;
@@ -1347,7 +1349,7 @@ fn steer(
             .info
             .water_level
             .is_some_and(|level| view.camera_focus.unwrap_or(ground) < level);
-    camera.distance = (camera.distance * 0.88f32.powf(events.wheel)).clamp(min_zoom(submerged), w.max(h) * 2.0);
+    camera.distance = zoom.step(camera.distance, events.wheel, dt, (min_zoom(submerged), w.max(h) * 2.0));
     if events.pressed & keys::PLUS != 0 {
         sim_speed.faster();
         println!("sim speed {}", sim_speed.label());
@@ -1419,10 +1421,68 @@ fn steer(
     if events.pressed & keys::P != 0 {
         let c = &view.camera;
         let focus = view.camera_focus.map_or_else(String::new, |y| format!(",{y:.2}"));
+        // The distance the wheel's glide ends at: the line places the
+        // camera where it settles.
         println!(
             "--camera {:.0},{:.0},{:.0},{:.3},{:.3}{focus}  (error target {:.2} px)",
-            c.target.x, c.target.y, c.distance, c.yaw, c.pitch, view.tau
+            c.target.x,
+            c.target.y,
+            zoom.settled(c.distance),
+            c.yaw,
+            c.pitch,
+            view.tau
         );
+    }
+}
+
+/// The wheel's zoom. Each notch scales the distance the wheel aims at by
+/// 0.88, and the camera's distance glides there: its logarithm closes on
+/// the aim's exponentially, by a factor e every [`Zoom::EASE`] seconds of
+/// frame time, so the glide is the same at any frame rate and notches turned
+/// during a glide add up. A notch (0.18 of an octave) at once would be more
+/// than the finest shadow cascades' fade (a tenth of an octave,
+/// `client/skirmish/src/shadows.rs`), so every shadow's texel size could
+/// switch in one frame. A distance set by anything else (`--camera`, the
+/// test rigs) is taken as it is: the aim snaps to it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Zoom {
+    /// The distance the wheel aims at.
+    aim: f32,
+    /// The distance this zoom last gave the camera (`None` before the first
+    /// frame).
+    set: Option<f32>,
+}
+
+impl Zoom {
+    /// The glide's time constant, seconds.
+    const EASE: f32 = 0.1;
+    /// One wheel notch's factor on the distance.
+    const NOTCH: f32 = 0.88;
+
+    /// The camera's distance `dt` seconds on from `distance`, with `wheel`
+    /// notches turned since (positive in), kept in `[min, max]`.
+    fn step(&mut self, distance: f32, wheel: f32, dt: f32, (min, max): (f32, f32)) -> f32 {
+        let mut distance = distance;
+        if self.set != Some(distance) {
+            distance = distance.clamp(min, max);
+            self.aim = distance;
+        }
+        self.aim = (self.aim * Self::NOTCH.powf(wheel)).clamp(min, max);
+        let left = (distance / self.aim).ln() * (-dt / Self::EASE).exp();
+        // Within a hundredth of a percent: there.
+        let next = if left.abs() < 1e-4 {
+            self.aim
+        } else {
+            self.aim * left.exp()
+        };
+        self.set = Some(next);
+        next
+    }
+
+    /// Where the camera at `distance` settles: the wheel's aim while it
+    /// glides there, else `distance`.
+    fn settled(&self, distance: f32) -> f32 {
+        if self.set == Some(distance) { self.aim } else { distance }
     }
 }
 
@@ -2386,6 +2446,67 @@ mod tests {
         // The wheel goes down to the seabed only under water.
         assert!(min_zoom(true) < min_zoom(false));
         assert_eq!(min_zoom(false), 20.0);
+    }
+
+    #[test]
+    fn the_wheel_glides_the_same_at_any_frame_rate() {
+        const RANGE: (f32, f32) = (20.0, 10_000.0);
+        // One notch in at the first frame, then `seconds` of frames at `fps`.
+        let glide = |fps: u32, seconds: f32| {
+            let (mut zoom, dt) = (Zoom::default(), 1.0 / fps as f32);
+            let mut distance = zoom.step(1000.0, 0.0, dt, RANGE);
+            for frame in 0..(seconds * fps as f32).round() as u32 {
+                distance = zoom.step(distance, if frame == 0 { 1.0 } else { 0.0 }, dt, RANGE);
+            }
+            distance
+        };
+        // A notch does not land in one frame: 0.18 of an octave would switch
+        // the finest shadow cascades at once.
+        let first = glide(60, 1.0 / 60.0);
+        assert!((first / 1000.0).log2().abs() < 0.04, "{first}");
+        for seconds in [0.05, 0.1, 0.25] {
+            let (slow, fast) = (glide(60, seconds), glide(240, seconds));
+            let want = 880.0 * (1000.0f32 / 880.0).powf((-seconds / Zoom::EASE).exp());
+            assert!(
+                (slow / fast - 1.0).abs() < 1e-4,
+                "{seconds} s: {slow} at 60 fps, {fast} at 240"
+            );
+            assert!((slow / want - 1.0).abs() < 1e-4, "{seconds} s: {slow}, want {want}");
+        }
+        // Settled within a second, at the aim.
+        for fps in [60, 240] {
+            assert!((glide(fps, 1.0) / 880.0 - 1.0).abs() < 1e-6, "{fps} fps");
+        }
+    }
+
+    #[test]
+    fn wheel_notches_add_up_and_other_distances_snap() {
+        const RANGE: (f32, f32) = (20.0, 10_000.0);
+        let mut zoom = Zoom::default();
+        let mut distance = zoom.step(1000.0, 0.0, 0.0, RANGE);
+        assert_eq!((distance, zoom.settled(distance)), (1000.0, 1000.0));
+        // Three notches in three frames, then one out: two in all.
+        for wheel in [1.0, 1.0, 1.0, -1.0] {
+            distance = zoom.step(distance, wheel, 1.0 / 120.0, RANGE);
+        }
+        let aim = 1000.0 * 0.88f32 * 0.88;
+        assert!(distance > aim * 1.01, "still gliding: {distance}");
+        assert!((zoom.settled(distance) / aim - 1.0).abs() < 1e-5);
+        for _ in 0..120 {
+            distance = zoom.step(distance, 0.0, 1.0 / 120.0, RANGE);
+        }
+        assert!((distance / aim - 1.0).abs() < 1e-5, "{distance}");
+        // The aim stays in range: a spin past the limit glides to it.
+        for _ in 0..240 {
+            distance = zoom.step(distance, 10.0, 1.0 / 120.0, RANGE);
+        }
+        assert_eq!(distance, 20.0);
+        // A distance set by something else (`--camera`) is taken at once,
+        // and the wheel goes on from it.
+        distance = zoom.step(400.0, 0.0, 1.0 / 120.0, RANGE);
+        assert_eq!((distance, zoom.settled(distance)), (400.0, 400.0));
+        distance = zoom.step(distance, -1.0, 1.0 / 120.0, RANGE);
+        assert!((zoom.settled(distance) / (400.0 / 0.88) - 1.0).abs() < 1e-5);
     }
 
     #[test]

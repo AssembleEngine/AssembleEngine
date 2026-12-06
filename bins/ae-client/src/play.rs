@@ -67,6 +67,8 @@ pub struct Play {
     router: Router,
     world: World,
     held: HeldKeys,
+    /// The wheel's glide (`crate::Zoom`).
+    zoom: crate::Zoom,
     cursor: Option<(f32, f32)>,
     typing: bool,
     last: Instant,
@@ -90,6 +92,7 @@ impl Play {
             router: Router::default(),
             world,
             held: HeldKeys::default(),
+            zoom: crate::Zoom::default(),
             cursor: None,
             typing: false,
             last: Instant::now(),
@@ -189,6 +192,7 @@ impl ClientStep for Play {
                 dt,
                 &self.world.sim_speed,
                 self.world.water_volume,
+                &mut self.zoom,
             );
             // X: an explosion under the cursor; `--exercise`: three around
             // the camera's target every second (the module draws them).

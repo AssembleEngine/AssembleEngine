@@ -3543,7 +3543,7 @@ fn units_cast_shadows() {
     // A's shadow edge: more of it between shade and sun than under a point
     // sun, whose edge is a texel of bilinear blend. A is low (its shadow's
     // far edge about 1.5 m from it): a 10 degree disc widens the edge by
-    // some 13 cm (measured: 116 points against 61).
+    // some 13 cm (measured: 114 points against 61).
     let between = |p: &[u8]| {
         edge.iter()
             .filter(|&&i| (0.35 * luma(&plain, i)..0.95 * luma(&plain, i)).contains(&luma(p, i)))
@@ -3557,6 +3557,187 @@ fn units_cast_shadows() {
     assert!(
         2 * soft >= 3 * hard && soft >= hard + 30,
         "the penumbra: {soft} against {hard}"
+    );
+    assert_clean(&gpu);
+}
+
+/// The soft shadows' tap noise holds as the finest cascade's origin snaps
+/// by a page. The cascades centre on the camera's target, snapped to whole
+/// pages; the camera steps 2 mm along the light's x axis, once across the
+/// finest cascade's snap and once beside it (the noise floor of the step
+/// itself: pixels whose ground point crosses a noise cell). The penumbrae
+/// (two tall darts, so the filter is several texels wide) change no more
+/// across the snap than beside it.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn soft_shadow_noise_holds_as_the_cascades_snap() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::sun;
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+    assert!(info.sun_angle > 0.0, "the default sun is a disc");
+    let source = Arc::new(TerrainSource {
+        heightmap,
+        pyramid,
+        info,
+        materials: None,
+    });
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 1.3,
+        fov_y: 0.8,
+    };
+    camera.fov_y = App::new(source.clone()).view().lock().unwrap().camera.fov_y;
+
+    // The finest cascade's page, as `client/skirmish/src/shadows.rs`'s
+    // `cascades` sizes it: the outer cascade's radius is the power of two
+    // above 1.05 times the focus distance's coverage, the finest a quarter
+    // of it, 2,048 texels across in pages of 64.
+    let tan = (camera.fov_y * 0.5).tan();
+    let diagonal = (tan * extent.width as f32 / extent.height as f32).hypot(tan);
+    let size_log = (camera.distance * 1.8f32.hypot(2.8 * diagonal) * 1.05).log2();
+    assert!(size_log.ceil() - size_log > 0.15, "the finest cascade at full weight");
+    let page = size_log.ceil().exp2() / 64.0;
+    // The light's axes (`light_basis`): x is level, so a step of the target
+    // along it moves the cascades' focus along x alone.
+    let sun_dir = sun::direction();
+    let right = Vec3::Y.cross(sun_dir).normalize();
+    let up = sun_dir.cross(right);
+    let along = Vec2::new(right.x, right.z);
+    let focus = |target: Vec2| Vec3::new(target.x, ground, target.y);
+    let x0 = focus(camera.target).dot(right);
+    // Where the finest origin's x rounds to the next page.
+    let first = (x0 / page).round();
+    let snap = (first + 0.5) * page;
+    let step = 0.002f32;
+    let at = |dx: f32| camera.target + along * (snap - x0 + dx);
+    let y = focus(at(0.0)).dot(up) / page;
+    assert!(
+        (y - y.floor() - 0.5).abs() > 0.01,
+        "the focus's y stays clear of its own snap"
+    );
+    let (before, beside, after) = (at(-0.5 * step), at(-1.5 * step), at(0.5 * step));
+    for (name, target, pages) in [("before", before, 0.0), ("beside", beside, 0.0), ("after", after, 1.0)] {
+        let x = focus(target).dot(right) / page;
+        assert_eq!(x.round() - first, pages, "{name}: the finest origin's page");
+    }
+
+    // Two tall darts by the target: their shadows' far ends are wide
+    // penumbrae (the filter is cut to 8 texels).
+    let units = [
+        (camera.target.x - 14.0, camera.target.y + 6.0, 0.0f32, 1.0f32, 16.0f32),
+        (camera.target.x + 10.0, camera.target.y - 12.0, 1.0, 0.0, 12.0),
+    ];
+    let render = |target: Vec2, shadows: bool| -> Vec<u8> {
+        let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+        columns[ATTR_VIEW].extend([0; 2]);
+        for &(x, z, hx, hz, r) in &units {
+            for (k, word) in [x, z, x, z]
+                .map(f32::to_bits)
+                .into_iter()
+                .chain(yaw(hx, hz).map(f32::to_bits))
+                .chain(yaw(hx, hz).map(f32::to_bits))
+                .chain([r.to_bits(), 0])
+                .enumerate()
+            {
+                columns[k].push(word);
+            }
+        }
+        let classes = vec![UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.45, 0.45, 0.45],
+            floats: false,
+        }];
+        let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            world: unit_world(1, columns, 0),
+            looks: 0,
+            posed: Vec::new(),
+            capacity: 16,
+            tick_hz: 30,
+            classes,
+            min_pixels: 6.0,
+            models: Vec::new(),
+        });
+        if shadows {
+            app = app.with_shadows();
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = Camera { target, ..camera };
+            view.fog = false;
+        }
+        let target_info = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target_info, config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            let dx = (focus(target).dot(right) - snap) * 1000.0;
+            let name = format!("noise-snap-{dx:+.0}mm-{}.ppm", shadows as u8);
+            std::fs::write(std::path::Path::new(&dir).join(name), ppm).unwrap();
+        }
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let plain = render(before, false);
+    let (shot_before, shot_beside, shot_after) = (render(before, true), render(beside, true), render(after, true));
+
+    // The penumbra: pixels between shade and sun.
+    let luma = |p: &[u8], i: usize| p[i] as f32 * 0.3 + p[i + 1] as f32 * 0.59 + p[i + 2] as f32 * 0.11;
+    let penumbra: Vec<usize> = (0..plain.len() / 4)
+        .map(|k| k * 4)
+        .filter(|&i| (0.35 * luma(&plain, i)..0.95 * luma(&plain, i)).contains(&luma(&shot_before, i)))
+        .collect();
+    let changed = |other: &[u8]| {
+        penumbra
+            .iter()
+            .filter(|&&i| (0..3).any(|c| shot_before[i + c].abs_diff(other[i + c]) > 2))
+            .count()
+    };
+    let (across, floor) = (changed(&shot_after), changed(&shot_beside));
+    println!(
+        "page {page} m; of {} penumbra pixels, {across} change across the finest cascade's snap, {floor} beside it",
+        penumbra.len()
+    );
+    assert!(penumbra.len() > 300, "{} penumbra pixels", penumbra.len());
+    assert!(
+        across <= 2 * floor + penumbra.len() / 100,
+        "the noise re-rolls at the snap: {across} of {} penumbra pixels change across it, {floor} beside it",
+        penumbra.len()
     );
     assert_clean(&gpu);
 }
