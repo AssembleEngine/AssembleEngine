@@ -1,63 +1,339 @@
 {
   "suite": "gpu-palette",
-  "commit": "6a254e3-dirty",
+  "commit": "a14e464-dirty",
   "machine": "rtx3060ti",
   "records": [
     {
+      "metric": "stats/terrain/vertices",
+      "kind": "info",
+      "value": 4176.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/terrain/vertex_invocations",
+      "kind": "info",
+      "value": 1305.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/terrain/primitives",
+      "kind": "info",
+      "value": 1392.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/terrain/clipped_primitives",
+      "kind": "info",
+      "value": 993.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/terrain/fragment_invocations",
+      "kind": "info",
+      "value": 921600.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/water/vertices",
+      "kind": "info",
+      "value": 6.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/water/vertex_invocations",
+      "kind": "info",
+      "value": 6.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/water/primitives",
+      "kind": "info",
+      "value": 2.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/water/clipped_primitives",
+      "kind": "info",
+      "value": 2.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/water/fragment_invocations",
+      "kind": "info",
+      "value": 0.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom downsample/vertices",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom downsample/vertex_invocations",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom downsample/primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom downsample/clipped_primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom downsample/fragment_invocations",
+      "kind": "info",
+      "value": 57600.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur x/vertices",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur x/vertex_invocations",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur x/primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur x/clipped_primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur x/fragment_invocations",
+      "kind": "info",
+      "value": 57600.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur y/vertices",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur y/vertex_invocations",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur y/primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur y/clipped_primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/bloom blur y/fragment_invocations",
+      "kind": "info",
+      "value": 57600.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/tonemap/vertices",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/tonemap/vertex_invocations",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/tonemap/primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/tonemap/clipped_primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/tonemap/fragment_invocations",
+      "kind": "info",
+      "value": 921600.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/encode/vertices",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/encode/vertex_invocations",
+      "kind": "info",
+      "value": 3.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/encode/primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/encode/clipped_primitives",
+      "kind": "info",
+      "value": 1.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
+      "metric": "stats/encode/fragment_invocations",
+      "kind": "info",
+      "value": 921600.0,
+      "unit": "",
+      "spread": 0.0
+    },
+    {
       "metric": "gpu_total",
       "kind": "time",
-      "value": 372575.9990993538,
+      "value": 449471.9957001507,
       "unit": "ns",
-      "spread": 0.44132058784688133
+      "spread": 0.009330512741036977
+    },
+    {
+      "metric": "pass/lights store",
+      "kind": "time",
+      "value": 6080.0001956522465,
+      "unit": "ns",
+      "spread": 0.1315789493839217,
+      "tolerance": 0.3368420944236986
+    },
+    {
+      "metric": "pass/lights list",
+      "kind": "time",
+      "value": 5119.999870657921,
+      "unit": "ns",
+      "spread": 0.1999999818101055,
+      "tolerance": 0.4000000101048502
     },
     {
       "metric": "pass/exposure clear",
       "kind": "time",
-      "value": 1056.0000082477927,
+      "value": 6144.000217318535,
       "unit": "ns",
-      "spread": 0.06060608065002082,
-      "tolerance": 1.9393939242464782
-    },
-    {
-      "metric": "pass/terrain lod",
-      "kind": "time",
-      "value": 229120.00119686127,
-      "unit": "ns",
-      "spread": 0.008240253647522894
+      "spread": 0.0,
+      "tolerance": 0.3333333215430487
     },
     {
       "metric": "pass/lights",
       "kind": "time",
-      "value": 63.99999983841553,
+      "value": 5119.999870657921,
       "unit": "ns",
-      "spread": 0.500000056843419,
-      "tolerance": 32.00000008079223
+      "spread": 0.1999999818101055,
+      "tolerance": 0.4000000101048502
+    },
+    {
+      "metric": "pass/hill shadows",
+      "kind": "time",
+      "value": 5119.999870657921,
+      "unit": "ns",
+      "spread": 0.1999999818101055,
+      "tolerance": 0.4000000101048502
+    },
+    {
+      "metric": "pass/terrain lod",
+      "kind": "time",
+      "value": 236543.99812221527,
+      "unit": "ns",
+      "spread": 0.008658011657785064
     },
     {
       "metric": "pass/terrain",
       "kind": "time",
-      "value": 82943.99827718735,
+      "value": 80895.99758386612,
       "unit": "ns",
-      "spread": 0.04436726340000117
+      "spread": 0.028876526719297323
     },
     {
       "metric": "pass/water",
       "kind": "time",
-      "value": 3072.0001086592674,
+      "value": 5119.999870657921,
       "unit": "ns",
-      "spread": 0.33333335859707414,
-      "tolerance": 0.6666666430860974
+      "spread": 0.20000007275957798,
+      "tolerance": 0.4000000101048502
     },
     {
       "metric": "pass/exposure meter",
       "kind": "time",
-      "value": 15359.999611973763,
+      "value": 21503.999829292297,
       "unit": "ns",
-      "spread": 0.06666663028687768,
-      "tolerance": 0.13333333670161673
+      "spread": 0.04761906411781785
     },
     {
       "metric": "pass/exposure adapt",
+      "kind": "time",
+      "value": 19455.99913597107,
+      "unit": "ns",
+      "spread": 0.05263159910237656,
+      "tolerance": 0.1052631625694088
+    },
+    {
+      "metric": "pass/bloom downsample",
       "kind": "time",
       "value": 11264.000087976456,
       "unit": "ns",
@@ -65,51 +341,51 @@
       "tolerance": 0.18181818039810732
     },
     {
-      "metric": "pass/bloom downsample",
-      "kind": "time",
-      "value": 8191.999979317188,
-      "unit": "ns",
-      "spread": 0.12499998578914524,
-      "tolerance": 0.2500000006311893
-    },
-    {
       "metric": "pass/bloom blur x",
       "kind": "time",
-      "value": 4095.999989658594,
+      "value": 7168.000098317862,
       "unit": "ns",
-      "spread": 0.2499999715782905,
-      "tolerance": 0.5000000012623786
+      "spread": 0.0,
+      "tolerance": 0.2857142817953659
     },
     {
       "metric": "pass/bloom blur y",
       "kind": "time",
-      "value": 4095.999989658594,
+      "value": 7168.000098317862,
       "unit": "ns",
-      "spread": 0.2499999715782905,
-      "tolerance": 0.5000000012623786
+      "spread": 0.14285712429602676,
+      "tolerance": 0.2857142817953659
     },
     {
       "metric": "pass/tonemap",
       "kind": "time",
-      "value": 13311.99984997511,
+      "value": 18432.000651955605,
       "unit": "ns",
-      "spread": 0.0769231038312045,
-      "tolerance": 0.15384615557998443
+      "spread": 0.055555471343086145,
+      "tolerance": 0.11111110718101622
+    },
+    {
+      "metric": "pass/encode",
+      "kind": "time",
+      "value": 14336.000196635723,
+      "unit": "ns",
+      "spread": 0.07142852966606018,
+      "tolerance": 0.14285714089768295
     },
     {
       "metric": "pass/copy",
       "kind": "time",
-      "value": 151935.99462509155,
+      "value": 144383.9967250824,
       "unit": "ns",
-      "spread": 0.22388373688684823,
+      "spread": 0.007092149540850942,
       "tolerance": 0.5
     },
     {
       "metric": "pass/host read",
       "kind": "time",
-      "value": 6719.999946653843,
+      "value": 4927.999805659056,
       "unit": "ns",
-      "spread": 0.19047618717643644,
+      "spread": 0.20779219183885095,
       "tolerance": 0.5
     },
     {
@@ -122,39 +398,18 @@
     {
       "metric": "cpu_frame",
       "kind": "time",
-      "value": 91963.02133750911,
+      "value": 101102.01706314081,
       "unit": "ns",
-      "spread": 0.17854985282185812,
+      "spread": 0.16676230605476489,
       "tolerance": 0.5
     },
     {
       "metric": "cpu_record",
       "kind": "time",
-      "value": 51091.9988155365,
+      "value": 55991.001427173615,
       "unit": "ns",
-      "spread": 0.1951381504383844,
+      "spread": 0.19306671936138262,
       "tolerance": 0.5
-    },
-    {
-      "metric": "leaves",
-      "kind": "counter",
-      "value": 499200.0,
-      "unit": "",
-      "spread": 0.0
-    },
-    {
-      "metric": "drawn",
-      "kind": "counter",
-      "value": 26100.0,
-      "unit": "",
-      "spread": 0.0
-    },
-    {
-      "metric": "water_triangles",
-      "kind": "info",
-      "value": 0.0,
-      "unit": "triangles/frame",
-      "spread": 0.0
     },
     {
       "metric": "water_tier",
@@ -168,20 +423,6 @@
       "kind": "info",
       "value": 2.0,
       "unit": "divisor",
-      "spread": 0.0
-    },
-    {
-      "metric": "units_visible",
-      "kind": "info",
-      "value": 0.0,
-      "unit": "",
-      "spread": 0.0
-    },
-    {
-      "metric": "lights",
-      "kind": "info",
-      "value": 0.0,
-      "unit": "",
       "spread": 0.0
     },
     {
