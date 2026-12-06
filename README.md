@@ -355,6 +355,7 @@ cargo run --release -p ae-client -- --battle2                            # as --
 cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
 cargo run --release -p ae-client -- --battle --unit-lod-budget 1         # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)
 cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units at their own size at any distance (default 1: a unit smaller on screen is drawn 1 px across)
+cargo run --release -p ae-client -- --battle --prepass off              # no depth prepass (default visibility: the opaque surfaces' depth and the visibility buffer first, then their shading at EQUAL; depth: without the buffer)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 500 --camera 505,615,45,0.6,0.35 --capture-seconds 80 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed

@@ -3459,7 +3459,7 @@ Steps (commit and stop for compaction after each):
     a generated map with water, units and smoke. It also checks nothing is cut. New flags:
     `ae-client --capture-frames N` and `--lights N`.
   - Measured (1280×720, `gpu_total` in µs), against Forward+ without its depth bounds. This
-    engine has no depth prepass, so 1 slice means 2D tiles; a true Forward+ would need a depth
+    engine had no depth prepass, so 1 slice means 2D tiles; a true Forward+ would need a depth
     prepass first.
 
     | Scene | 1 slice | 24 fixed slices | 16 fitted slices (chosen) |
@@ -8373,6 +8373,41 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
   `a14e464-dirty`: the tree carried an uncommitted override of `--capture`'s size, which
   `--bench` does not use. The GPU records' `pass/*` now run from after the barriers.
 
+### Depth prepass and visibility buffer (branch `feat/depth-prepass`)
+
+- **What it does.** One raster pass, `depth prepass`, draws the terrain and the units (darts and
+  models, riding and submerged variants alike) into the depth before anything shades. The
+  terrain's and the units' shading passes then test depth EQUAL with no depth write, so each
+  covered pixel is shaded once by the surface that shows. The overlay units (the water's) keep
+  their own depth state.
+- **Bit-identical depth.** Every vertex shader the prepass shares with the shading declares
+  `invariant gl_Position`; the prepass draws their `PREPASS` variants, which keep only the position
+  (and the visibility output), so validation reports no unconsumed outputs. `invariant` changed
+  the frames' bits slightly: the m16 hashes are re-pinned (`crates/ae_render/tests/data/m16_baseline.txt`);
+  without it the frames matched the old pins.
+- **Alpha-masked models.** The prepass tests the mask (`units_models_prepass.frag`) and discards.
+  The shading keeps the mask too: a discarded face can lie exactly on the surface behind it (a
+  block's base on the ground), its depth ties, and EQUAL alone shaded 13 pixels of it in
+  `units_draw_models`. With no depth write the discard keeps early depth.
+- **Visibility buffer** (`R32G32_UINT`, a transient image; `visibility.glsl`), written in the same
+  pass from the provoking vertex's `gl_VertexIndex` through a flat varying (no geometry shader, so
+  no `gl_PrimitiveID`). The top two bits of x name the kind, 0 is the sky:
+  - terrain: x = the CBT leaf, y = the vertex in its 16-triangle sub-mesh;
+  - dart: x = the unit's row, y = its vertex (0..11);
+  - model: x = the row, y = the draw record (14 bits, `<< 18`) and the vertex within the
+    primitive (18 bits). A model's vertex indices restart in each primitive, so the record names
+    the stream offsets. The visibility mode refuses more than 16,384 model commands.
+  Nothing reads it yet; it is for what needs a pixel's surface (screen-space soft shadows,
+  picking, decals).
+- **Modes.** `prepass` setting / `ae-client --prepass off|depth|visibility` (default
+  visibility); `--bench` forwards it. `AE_TEST_PREPASS=0|1|2` runs the scene suite in a mode.
+- **Verified.** `units_draw_models` renders the three modes and requires the same pixels, and
+  reads the buffer back (ground, the two blocks' rows and records, the masked block's hole, the
+  Fox, the dart). The scene suite passes with no validation message off (64 tests) and in the
+  visibility mode (64, before the masked fix, which `units_draw_models` covers); in the depth
+  mode the unit and water tests (9) pass.
+- **Not measured yet.** The cost: the prepass's draws against the shading's fragments saved.
+
 ## TODO (open, not a priority now)
 
 - **What per-draw profiling costs.** With the user's consent for a bench: the same scene's
@@ -8386,12 +8421,10 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
   - Explore screen-space PCSS (MohammadBagher, Kautz, Holzschuch, Soler, "Screen-Space
     Percentage-Closer Soft Shadows", SIGGRAPH 2010): a hard lookup and the blocker search once a
     pixel, then a separable depth- and normal-aware blur in screen space sized by the penumbra
-    (about 2r taps instead of r²). It needs the receivers' depth first, and the scene is drawn
-    forward today (`terrain`, then `units`, then `water`, each shading as it draws), so a
-    depth-only prepass of the terrain and the units comes first; it would also be the shared mask
-    above and spare the shading of terrain later hidden by units. To measure before building: the
-    depth-only draws' cost, and how much of the soft lookup's cost falls on pixels a unit later
-    hides. Open: the blur assumes a locally flat receiver (right for the ground, approximate on
+    (about 2r taps instead of r²). It needs the receivers' depth first: the depth prepass
+    gives it ("Depth prepass and visibility buffer" above, on its branch). To measure before
+    building: the prepass's cost, and how much of the soft lookup's cost it already saves on
+    pixels a unit hides. Open: the blur assumes a locally flat receiver (right for the ground, approximate on
     the units' bodies and silhouettes); the water surface is not in the opaque depth, so it would
     keep the shadow-map lookup.
   - With a point sun the module could leave `shadow tiles` undeclared (5 µs at the timer's floor).
@@ -8670,8 +8703,10 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
       camera, 3089x1546 capture: 8.64M → 7.09M terrain fragments, 1.81 → 1.48 a pixel), and the
       water volume pass, which copied the whole screen (4.78M fragments), is skipped with the
       eye above the water.
-    - Still open: a depth prepass (the terrain still shades 1.48 fragments a pixel, and what
-      later geometry covers is shaded too), the smoke's layers, and the water's passes that
+    - A depth prepass is built on its branch ("Depth prepass and visibility buffer"), not yet
+      measured (the terrain shaded 1.48 fragments a pixel, and what later geometry covers was
+      shaded too).
+    - Still open: the smoke's layers, and the water's passes that
       shade pixels nothing shows.
     Candidates from the code, not measured:
     - The particles' coloured shadows draw every live smoke particle of the whole battle, once
@@ -9810,7 +9845,10 @@ clustered and the slides' follow-up is explicit that a visibility buffer adds st
 vertex-format and material-complexity problems; it is justified for pixel-sized triangles, not as a
 general cleanup. Revisit only if, after RG8/RG9/HiZ, the renderer is demonstrably vertex- or
 overdraw-bound and the simpler path is exhausted. Keep the item here so the decision is not
-forgotten.
+forgotten. A lighter form now exists on a branch: the depth prepass writes an
+`R32G32_UINT` buffer naming each pixel's surface (the leaf or unit row and its vertex; "Depth
+prepass and visibility buffer"), which the forward shading does not read. The deferred-shading
+decision below still stands.
 
 **Gate to reopen.** A measured scene where meshlet/LOD/HiZ culling is already on and the remaining
 cost is dominated by shading the same triangle multiple times or by vertex work that clustering
