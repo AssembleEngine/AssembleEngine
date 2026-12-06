@@ -21,7 +21,7 @@ const AMPHIBIOUS: u8 = 4;
 /// builds). A change means the water rules, the generator or the service
 /// changed behaviour; on another platform, a float determinism failure.
 const LAKE_CROSSING_HASH: u64 = 0x4a57_65ec_d44a_9671;
-const GENERATED_CROSSING_HASH: u64 = 0x3a31_1bd7_f1a1_2fc9;
+const GENERATED_CROSSING_HASH: u64 = 0xcf1a_43c7_b6eb_b6ae;
 
 /// Dry banks west and east of a deep lake (x 40..88, 6.8 m deep) with one
 /// shallow ford across it (y 50..58, 0.8 m deep).
@@ -331,4 +331,79 @@ fn terrain_alone_equals_the_plans_terrain() {
         ae_nav::scenario::coast_terrain(384).digest(),
         coast.nav.terrain.digest()
     );
+}
+
+/// The water map at 2560 cells (`ae-client --battle2`'s): every dry cell
+/// within 12 cells of the water around both lakes is open and within the
+/// slope limit of its open neighbours (the nav grid's own test, at
+/// clearance 0) for every profile but the ship. The banks used to ramp up
+/// from each shore cell's jittered edge, so the jitter's noise (±112 dm a
+/// cell at this size) made belts of them too steep for every profile; at
+/// 768 cells it stayed under the limits. Not checked: the bank cells next
+/// to deep water for hovercraft and amphibious units (the jagged rim, where
+/// the jitter puts water up to two cells past the smooth bank's foot), and
+/// the road and the cells beside it (the causeway's ends, where the road
+/// keeps the natural ground's height above the lowered bank).
+#[test]
+fn lake_banks_are_passable_at_full_size() {
+    use ae_nav::terrain::Material;
+    const RINGS: i32 = 12;
+    let t = ae_nav::scenario::water_crossing_terrain(2560);
+    let g = &t.geom;
+    let wet = |x: i32, y: i32| g.cell_index_xy(x, y).is_some_and(|i| t.depth(i) > 0);
+    let road = |x: i32, y: i32| {
+        (-1..=1).any(|dy| {
+            (-1..=1).any(|dx| {
+                g.cell_index_xy(x + dx, y + dy)
+                    .is_some_and(|j| t.material[j] == Material::Road as u8)
+            })
+        })
+    };
+    // The dry cells around the lakes (`Terrain::generate`'s centres, radii
+    // and roughness at 2560 cells) with their distance in cells to the
+    // nearest water (Chebyshev, up to `RINGS`).
+    let mut bank = Vec::new();
+    for (cx, cy, rx, ry, rough) in [(1330, 1620, 92, 56, 27), (2200, 1760, 78, 45, 25)] {
+        let (ex, ey) = (rx + rough + RINGS, ry + rough + RINGS);
+        for y in cy - ey..=cy + ey {
+            for x in cx - ex..=cx + ex {
+                let Some(i) = g.cell_index_xy(x, y) else { continue };
+                if t.depth(i) > 0 || t.blocked[i] != 0 || road(x, y) {
+                    continue;
+                }
+                let ring = (1..=RINGS).find(|&r| {
+                    (-r..=r).any(|d| wet(x + d, y - r) || wet(x + d, y + r) || wet(x - r, y + d) || wet(x + r, y + d))
+                });
+                if let Some(ring) = ring {
+                    bank.push((CellPos::new(x, y), ring));
+                }
+            }
+        }
+    }
+    assert!(bank.len() > 10_000, "the lakes' banks: {} cells", bank.len());
+    let mut failed = Vec::new();
+    for p in water_profiles(CELL).into_iter().filter(|p| p.id != SHIP) {
+        let first = if matches!(p.id, HOVER | AMPHIBIOUS) { 2 } else { 1 };
+        let grid = ProfileGrid::build(
+            &t,
+            &MovementProfile {
+                clearance_cells: 0,
+                ..p.clone()
+            },
+        );
+        let bad: Vec<_> = bank
+            .iter()
+            .filter(|&&(c, ring)| ring >= first && !grid.is_passable(&t, c))
+            .collect();
+        if !bad.is_empty() {
+            failed.push(format!(
+                "{}: {} of {} cells, first {:?}",
+                p.name,
+                bad.len(),
+                bank.iter().filter(|b| b.1 >= first).count(),
+                &bad[..bad.len().min(4)]
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "impassable bank cells: {failed:#?}");
 }
