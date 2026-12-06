@@ -163,15 +163,7 @@ use std::time::{Duration, Instant};
 
 /// The particle blends Skirmish's module draws (its `particles.blend`
 /// setting).
-const PARTICLE_BLENDS: [&str; 7] = [
-    "sorted",
-    "moments",
-    "slices",
-    "froxels",
-    "packets",
-    "reference",
-    "volume",
-];
+const PARTICLE_BLENDS: [&str; 2] = ["sorted", "packets"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MapKind {
@@ -262,8 +254,7 @@ struct Options {
     /// The packets at full resolution shade a checkerboard and rebuild the
     /// rest (`--no-particle-checkerboard`: every pixel).
     particle_checkerboard: bool,
-    /// `--particle-blend sorted|moments|slices|froxels|packets|reference|volume` (comparison; sorted
-    /// by default).
+    /// `--particle-blend sorted|packets` (sorted by default).
     particle_blend: &'static str,
     /// `--unit-lod-pixels P`: the most pixels a unit model's level of
     /// detail may stray on the screen (0: full models everywhere).
@@ -404,7 +395,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 7.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|moments|slices|froxels|packets|reference|volume] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -610,9 +601,11 @@ fn parse() -> Result<Options> {
             "--no-particle-checkerboard" => o.particle_checkerboard = false,
             "--particle-blend" => {
                 let v = value("--particle-blend", &mut args)?;
-                o.particle_blend = PARTICLE_BLENDS.iter().copied().find(|b| *b == v).with_context(|| {
-                    format!("--particle-blend {v}: sorted, moments, slices, froxels, packets, reference or volume")
-                })?;
+                o.particle_blend = PARTICLE_BLENDS
+                    .iter()
+                    .copied()
+                    .find(|b| *b == v)
+                    .with_context(|| format!("--particle-blend {v}: sorted or packets"))?;
             }
             "--explode" => o.explode = value("--explode", &mut args)?.parse().context("--explode N")?,
             "--capture-frames" => {

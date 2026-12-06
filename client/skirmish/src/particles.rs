@@ -1,6 +1,6 @@
 //! Particles (master's `particles.rs`): bursts of an effect spawned into a
 //! pool kept from frame to frame, simulated, sorted back to front and drawn
-//! over the scene, with every blend master had.
+//! over the scene, sorted or tile-binned (the packets).
 //!
 //! The bursts are the module's own. Master's came from the engine's effect
 //! gatherers (deaths, shells, the X key), which are gone with the move: the
@@ -46,33 +46,16 @@ const STATE_BYTES: u64 = 48;
 const SORT_BLOCKS: u32 = 4;
 const SORT_WORKGROUP: u32 = 256;
 const SORT_BINS: u64 = 256;
-/// The indirect block: the draw, the depth range, the casters' draw, the
+/// The indirect block: the draw, four unused words, the casters' draw, the
 /// split's below-water draw (`particles_common.glsl`).
 const INDIRECT_BYTES: u64 = 64;
 const CASTER_DRAW: u64 = 32;
 const UNDERWATER_DRAW: u64 = 48;
 const PUFF: usize = 128;
 const R8_UNORM: u32 = 9;
-pub const FROXEL: u32 = 4;
-pub const FROXEL_SLICES: u32 = 32;
 const PACKET_MASK_BUDGET: u64 = 8 << 20;
-pub const SLICES: usize = 4;
-pub const REFERENCE_LAYERS: u64 = 64;
 const HALF_COLOR: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
 const HALF_DEPTH: u32 = vk::FORMAT_R32_SFLOAT;
-const SLICE_FORMATS: [u32; 1 + SLICES] = [
-    vk::FORMAT_R16G16_SFLOAT,
-    vk::FORMAT_R16G16B16A16_SFLOAT,
-    vk::FORMAT_R16G16B16A16_SFLOAT,
-    vk::FORMAT_R16G16B16A16_SFLOAT,
-    vk::FORMAT_R16G16B16A16_SFLOAT,
-];
-const MOMENT_FORMATS: [u32; 4] = [
-    vk::FORMAT_R32_SFLOAT,
-    vk::FORMAT_R32G32B32A32_SFLOAT,
-    vk::FORMAT_R16G16B16A16_SFLOAT,
-    vk::FORMAT_R16G16B16A16_SFLOAT,
-];
 /// The handle table's words (`particles_common.glsl`, `AE_LIGHT_BASE`).
 const TABLE_LIGHTS: usize = 14;
 
@@ -81,16 +64,6 @@ const TABLE_LIGHTS: usize = 14;
 pub enum Blend {
     /// Sorted back to front, premultiplied over.
     Sorted,
-    /// Moment-based order-independent transparency.
-    Moments,
-    /// Per-pixel fragment lists, sorted in the resolve.
-    Reference,
-    /// The lists as a volume, integrated in the resolve.
-    Volume,
-    /// Four depth slices, accumulated and composited.
-    Slices,
-    /// A froxel grid, injected and integrated by compute.
-    Froxels,
     /// Sorted, blended per tile by compute (32-lane subgroups).
     Packets,
 }
@@ -99,22 +72,9 @@ impl Blend {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "sorted" => Self::Sorted,
-            "moments" => Self::Moments,
-            "reference" => Self::Reference,
-            "volume" => Self::Volume,
-            "slices" => Self::Slices,
-            "froxels" => Self::Froxels,
             "packets" => Self::Packets,
             _ => return None,
         })
-    }
-
-    pub fn lists(self) -> bool {
-        matches!(self, Self::Reference | Self::Volume)
-    }
-
-    pub fn needs_sort(self) -> bool {
-        matches!(self, Self::Sorted | Self::Packets)
     }
 }
 
@@ -237,10 +197,6 @@ pub fn stream_site(target: Vec2, n: u32, spread: f32) -> ([f32; 2], f32, u32) {
         ((h >> 16) as f32 / 65535.0 - 0.5) * spread,
     );
     ([target.x + dx, target.y + dz], 0.8 + (h % 7) as f32 * 0.2, h)
-}
-
-fn froxel_grid(extent: (u32, u32)) -> (u32, u32) {
-    (extent.0.div_ceil(FROXEL), extent.1.div_ceil(FROXEL))
 }
 
 fn sort_groups(capacity: u32) -> u32 {
@@ -366,11 +322,6 @@ struct Half {
     color: ImageId,
     glow: ImageId,
     depth: ImageId,
-    /// The moments' four images, or the slices' range and four slices.
-    images: Vec<ImageId>,
-    /// The lists' counts and fragments, or the froxels' dispatch, grid and
-    /// puffs.
-    buffers: Vec<BufferId>,
 }
 
 /// The packets' targets (half or full resolution).
@@ -457,8 +408,7 @@ impl Particles {
             .setting("particles.blend")
             .and_then(Blend::parse)
             .unwrap_or(Blend::Sorted);
-        // Every blend but the sorted ones draws at half resolution.
-        let downscale = if env.setting_or("particles.full", 0u8) != 0 && blend.needs_sort() {
+        let downscale = if env.setting_or("particles.full", 0u8) != 0 {
             1
         } else {
             2
@@ -571,9 +521,8 @@ impl Particles {
             flags: 0,
             extra: Extra::default(),
         });
-        // The water split: the sorted blends only (master's
-        // `prepare_water_split`).
-        let split = (split && blend.needs_sort()).then(|| {
+        // The water split (master's `prepare_water_split`).
+        let split = split.then(|| {
             [
                 compute(g, "particles spawn water", spirv!("particles_spawn_water.comp")),
                 compute(g, "particles sim water", spirv!("particles_sim_water.comp")),
@@ -618,70 +567,11 @@ impl Particles {
             let color = image(g, "particles.half.color", HALF_COLOR, attach);
             let glow = image(g, "particles.half.glow", GLOW_FORMAT, attach | vk::USAGE_TRANSFER_DST);
             let depth = image(g, "particles.half.depth", HALF_DEPTH, attach);
-            let images = match blend {
-                Blend::Moments => MOMENT_FORMATS
-                    .iter()
-                    .zip([
-                        "particles.moments.b0",
-                        "particles.moments",
-                        "particles.media",
-                        "particles.emissive",
-                    ])
-                    .map(|(&f, n)| image(g, n, f, attach))
-                    .collect(),
-                Blend::Slices => SLICE_FORMATS
-                    .iter()
-                    .zip([
-                        "particles.slices.range",
-                        "particles.slice.0",
-                        "particles.slice.1",
-                        "particles.slice.2",
-                        "particles.slice.3",
-                    ])
-                    .map(|(&f, n)| image(g, n, f, attach))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let scratch = storage | vk::BUFFER_TRANSFER_DST;
-            let pixels = half_extent.0 as u64 * half_extent.1 as u64;
-            let buffers = match blend {
-                Blend::Reference | Blend::Volume => vec![
-                    g.buffer("particles.lists.counts", pixels * 4, scratch, Class::Transient),
-                    g.buffer(
-                        "particles.lists.fragments",
-                        pixels * REFERENCE_LAYERS * 16,
-                        scratch,
-                        Class::Transient,
-                    ),
-                ],
-                Blend::Froxels => {
-                    let columns = froxel_grid(half_extent);
-                    let froxels = columns.0 as u64 * columns.1 as u64 * (FROXEL_SLICES as u64 + 1);
-                    vec![
-                        g.buffer(
-                            "particles.froxels.dispatch",
-                            16,
-                            scratch | vk::BUFFER_INDIRECT,
-                            Class::Transient,
-                        ),
-                        g.buffer("particles.froxels", froxels * 16, scratch, Class::Transient),
-                        g.buffer(
-                            "particles.froxels.puffs",
-                            capacity as u64 * 48,
-                            scratch,
-                            Class::Transient,
-                        ),
-                    ]
-                }
-                _ => Vec::new(),
-            };
             Half {
                 extent: half_extent,
                 color,
                 glow,
                 depth,
-                images,
-                buffers,
             }
         });
         let packets = (blend == Blend::Packets).then(|| {
@@ -852,7 +742,7 @@ impl Particles {
 
     /// The draw by the blend, then the composite over the scene.
     pub fn declare_draw<M: 'static>(&self, g: &mut Graph<M>, get: impl Fn(&mut M) -> &Particles + Copy + 'static) {
-        let (fs, cs) = (ShaderStage::Fragment, ShaderStage::Compute);
+        let fs = ShaderStage::Fragment;
         let t = self.targets;
         let b = self.b;
         let shadows = self.ground.shadows;
@@ -889,33 +779,6 @@ impl Particles {
             }
             return;
         };
-        // The clears the blend needs first: the lists' counts, the froxels,
-        // the glow a blend without one leaves black.
-        let sorted = self.blend.needs_sort();
-        let mut clear = Pass::transfer("particles clear");
-        let mut cleared: Vec<BufferId> = Vec::new();
-        if self.blend.lists() || self.blend == Blend::Froxels {
-            let at = if self.blend.lists() { 0 } else { 1 };
-            cleared.push(half.buffers[at]);
-            clear = clear.discard(half.buffers[at], Role::TransferDst);
-        }
-        if !sorted {
-            clear = clear.discard(half.glow, Role::TransferDst);
-        }
-        if !cleared.is_empty() || !sorted {
-            let glow = half.glow;
-            g.add_pass(clear.executes(move |m: &mut M, r| {
-                if !get(m).active {
-                    return;
-                }
-                for &buffer in &cleared {
-                    r.fill(buffer, 0, WHOLE_SIZE, 0);
-                }
-                if !sorted {
-                    r.clear_image(glow, [0.0; 4]);
-                }
-            }));
-        }
         // The scene's depth at half resolution.
         let depth_down = self.fullscreen_pipeline(
             g,
@@ -939,8 +802,7 @@ impl Particles {
         );
         let hd = half.depth;
         let premul = ae_render_sdk::scene::Blend::Premultiplied;
-        let additive = ae_render_sdk::scene::Blend::Additive;
-        let table = half_table_images(&half);
+        let table = HalfTable { depth: half.depth };
         match self.blend {
             Blend::Sorted => {
                 let pipeline = self.particle_pipeline(
@@ -959,215 +821,6 @@ impl Particles {
                     if s.active {
                         let images = table.resolve(r, s);
                         s.draw_particles(r, pipeline, &images);
-                    }
-                }));
-            }
-            Blend::Moments | Blend::Slices => {
-                let i = &half.images;
-                let (first, second, names, resolve) = if self.blend == Blend::Moments {
-                    (
-                        (
-                            code(spirv!("particles_moments.frag")),
-                            vec![(MOMENT_FORMATS[0], additive), (MOMENT_FORMATS[1], additive)],
-                        ),
-                        (
-                            code(spirv!("particles_moments_shade.frag")),
-                            vec![(MOMENT_FORMATS[2], additive), (MOMENT_FORMATS[3], additive)],
-                        ),
-                        [
-                            "particles moments",
-                            "particles moments shade",
-                            "particles moments resolve",
-                        ],
-                        code(spirv!("particles_moments_resolve.frag")),
-                    )
-                } else {
-                    (
-                        (
-                            code(spirv!("particles_slices_range.frag")),
-                            vec![(SLICE_FORMATS[0], ae_render_sdk::scene::Blend::Max)],
-                        ),
-                        (
-                            code(spirv!("particles_slices.frag")),
-                            SLICE_FORMATS[1..].iter().map(|&f| (f, additive)).collect(),
-                        ),
-                        ["particles slices range", "particles slices", "particles slices resolve"],
-                        code(spirv!("particles_slices_resolve.frag")),
-                    )
-                };
-                let split = first.1.len();
-                let (a, z) = i.split_at(split);
-                let p0 = self.particle_pipeline(g, names[0], first.0, &first.1);
-                let p1 = self.particle_pipeline(g, names[1], second.0, &second.1);
-                let p2 = self.fullscreen_pipeline(g, names[2], resolve, HALF_COLOR, ae_render_sdk::scene::Blend::Off);
-                // The indirect block is the draw's and the depth range's
-                // (the fragment stage reads it): the sim's last barrier
-                // makes its writes visible to both.
-                let mut pass = Pass::raster(names[0]);
-                for &image in a {
-                    pass = pass.color_clear(image, [0.0; 4]);
-                }
-                let pass = b.draw_reads(pass.sampled(hd, fs).sampled(shadows, ShaderStage::Vertex));
-                g.add_pass(pass.executes(move |m: &mut M, r| {
-                    let s = get(m);
-                    if s.active {
-                        let images = table.resolve(r, s);
-                        s.draw_particles(r, p0, &images);
-                    }
-                }));
-                let mut pass = Pass::raster(names[1]);
-                for &image in z {
-                    pass = pass.color_clear(image, [0.0; 4]);
-                }
-                for &image in a {
-                    pass = pass.sampled(image, fs);
-                }
-                let pass = b.draw_reads(pass.sampled(hd, fs).sampled(shadows, ShaderStage::Vertex));
-                g.add_pass(pass.executes(move |m: &mut M, r| {
-                    let s = get(m);
-                    if s.active {
-                        let images = table.resolve(r, s);
-                        s.draw_particles(r, p1, &images);
-                    }
-                }));
-                let mut pass = Pass::raster(names[2])
-                    .color(half.color, LoadOp::DontCare)
-                    .sampled(hd, fs);
-                for &image in i {
-                    pass = pass.sampled(image, fs);
-                }
-                let pass = pass
-                    .uniform(b.frame, ShaderStage::Graphics)
-                    .uniform(b.table, ShaderStage::Graphics);
-                g.add_pass(pass.executes(move |m: &mut M, r| {
-                    let s = get(m);
-                    if s.active {
-                        let images = table.resolve(r, s);
-                        s.fullscreen(r, p2, &images);
-                    }
-                }));
-            }
-            Blend::Froxels => {
-                let [bin, inject, integrate] = [
-                    ("particles froxels bin", code(spirv!("particles_froxels_bin.comp"))),
-                    (
-                        "particles froxels inject",
-                        code(spirv!("particles_froxels_inject.comp")),
-                    ),
-                    (
-                        "particles froxels integrate",
-                        code(spirv!("particles_froxels_integrate.comp")),
-                    ),
-                ]
-                .map(|(name, code)| {
-                    g.pipeline(&Pipeline::Compute {
-                        name,
-                        code,
-                        flags: 0,
-                        spec: Vec::new(),
-                    })
-                });
-                let resolve = self.fullscreen_pipeline(
-                    g,
-                    "particles froxels resolve",
-                    code(spirv!("particles_froxels_resolve.frag")),
-                    HALF_COLOR,
-                    ae_render_sdk::scene::Blend::Off,
-                );
-                let [dispatch, froxels, puffs] = [half.buffers[0], half.buffers[1], half.buffers[2]];
-                let rw = Role::StorageBufferReadWrite(cs);
-                let columns = froxel_grid(half.extent);
-                let pass = Pass::compute("particles froxels")
-                    .read(b.state, cs)
-                    .read(b.keys, cs)
-                    .read(b.indirect, cs)
-                    .uniform(b.frame, cs)
-                    .uniform(b.table, cs)
-                    .discard(dispatch, rw)
-                    .access(froxels, rw)
-                    .discard(puffs, rw)
-                    .sampled(hd, cs)
-                    .sampled(shadows, cs);
-                g.add_pass(pass.executes(move |m: &mut M, r| {
-                    let s = get(m);
-                    if !s.active {
-                        return;
-                    }
-                    let images = table.resolve(r, s);
-                    let mut push = s.push;
-                    for (at, &index) in images.iter().enumerate() {
-                        push.image(at, index);
-                    }
-                    r.bind(bin);
-                    r.push(&push);
-                    r.dispatch(s.capacity.div_ceil(64), 1, 1);
-                    r.barrier(Barrier::compute_to_indirect());
-                    r.bind(inject);
-                    r.push(&push);
-                    r.dispatch_indirect(dispatch, 0);
-                    r.barrier(Barrier::compute());
-                    r.bind(integrate);
-                    r.push(&push);
-                    r.dispatch(columns.0.div_ceil(8), columns.1.div_ceil(8), 1);
-                }));
-                let pass = Pass::raster("particles froxels resolve")
-                    .color(half.color, LoadOp::DontCare)
-                    .sampled(hd, fs)
-                    .read(froxels, fs)
-                    .read(b.indirect, fs)
-                    .uniform(b.frame, ShaderStage::Graphics)
-                    .uniform(b.table, ShaderStage::Graphics);
-                g.add_pass(pass.executes(move |m: &mut M, r| {
-                    let s = get(m);
-                    if s.active {
-                        let images = table.resolve(r, s);
-                        s.fullscreen(r, resolve, &images);
-                    }
-                }));
-            }
-            Blend::Reference | Blend::Volume => {
-                let (list, resolve, names) = if self.blend == Blend::Reference {
-                    (
-                        code(spirv!("particles_reference.frag")),
-                        code(spirv!("particles_reference_resolve.frag")),
-                        ["particles lists", "particles lists resolve"],
-                    )
-                } else {
-                    (
-                        code(spirv!("particles_volume.frag")),
-                        code(spirv!("particles_volume_resolve.frag")),
-                        ["particles volume", "particles volume resolve"],
-                    )
-                };
-                let p0 = self.particle_pipeline(g, names[0], list, &[]);
-                let p1 = self.fullscreen_pipeline(g, names[1], resolve, HALF_COLOR, ae_render_sdk::scene::Blend::Off);
-                let [counts, fragments] = [half.buffers[0], half.buffers[1]];
-                // No attachments: the pass takes its area from the half
-                // depth it samples (declared first).
-                let pass = Pass::raster(names[0])
-                    .sampled(hd, fs)
-                    .sampled(shadows, ShaderStage::Vertex)
-                    .read_write(counts, fs)
-                    .discard(fragments, Role::StorageBufferWrite(fs));
-                g.add_pass(b.draw_reads(pass).executes(move |m: &mut M, r| {
-                    let s = get(m);
-                    if s.active {
-                        let images = table.resolve(r, s);
-                        s.draw_particles(r, p0, &images);
-                    }
-                }));
-                let pass = Pass::raster(names[1])
-                    .color(half.color, LoadOp::DontCare)
-                    .sampled(hd, fs)
-                    .read(counts, fs)
-                    .read(fragments, fs)
-                    .uniform(b.frame, ShaderStage::Graphics)
-                    .uniform(b.table, ShaderStage::Graphics);
-                g.add_pass(pass.executes(move |m: &mut M, r| {
-                    let s = get(m);
-                    if s.active {
-                        let images = table.resolve(r, s);
-                        s.fullscreen(r, p1, &images);
                     }
                 }));
             }
@@ -1446,7 +1099,7 @@ impl Particles {
             pool: [self.capacity, records.len() as u32, total, head],
             flags: [
                 (f.flags & debug::SHADOWS != 0 && g.shadows) as u32,
-                matches!(self.blend, Blend::Moments | Blend::Froxels) as u32,
+                0,
                 tinted.is_some() as u32,
                 (self.downscale == 1) as u32,
             ],
@@ -1470,8 +1123,7 @@ impl Particles {
         };
         self.casting = tinted.is_some();
         up.write(self.b.frame, 0, bytes_of(&ubo));
-        // The table: the frame, the pool, the scratch of the blend, the
-        // packets' targets, the lights.
+        // The table: the frame, the pool, the packets' targets, the lights.
         let none = ae_render_sdk::abi::table::NO_INDEX;
         let mut table = [none; crate::program::TABLE_WORDS];
         let b = self.b;
@@ -1484,11 +1136,6 @@ impl Particles {
             ix.storage_buffer(b.keys_tmp),
             ix.storage_buffer(b.histograms),
         ]);
-        if let Some(h) = &self.half {
-            for (k, &buffer) in h.buffers.iter().enumerate() {
-                table[7 + k] = ix.storage_buffer(buffer);
-            }
-        }
         if let Some(pk) = &self.packets {
             table[10] = ix.storage_buffer(pk.masks);
             table[11] = ix.storage_buffer(pk.puffs);
@@ -1568,25 +1215,23 @@ impl Particles {
         };
         run(r, spawn, &sim_push, total.div_ceil(64).max(1));
         run(r, sim, &sim_push, self.capacity.div_ceil(64));
-        if self.blend.needs_sort() {
-            let groups = sort_groups(self.capacity);
-            for pass in 0..4u32 {
+        let groups = sort_groups(self.capacity);
+        for pass in 0..4u32 {
+            let mut push = self.push;
+            push.words[0] = pass * 8;
+            push.words[1] = pass & 1;
+            run(r, self.p.histogram, &push, groups);
+            run(r, self.p.scatter, &push, groups);
+        }
+        if let Some((s, _)) = split {
+            for phase in 0..3u32 {
                 let mut push = self.push;
-                push.words[0] = pass * 8;
-                push.words[1] = pass & 1;
-                run(r, self.p.histogram, &push, groups);
-                run(r, self.p.scatter, &push, groups);
-            }
-            if let Some((s, _)) = split {
-                for phase in 0..3u32 {
-                    let mut push = self.push;
-                    push.words[0] = phase;
-                    run(r, s[2], &push, if phase == 2 { 1 } else { self.capacity.div_ceil(64) });
-                }
+                push.words[0] = phase;
+                run(r, s[2], &push, if phase == 2 { 1 } else { self.capacity.div_ceil(64) });
             }
         }
-        // The indirect block is the draws' arguments and, in the fragment
-        // stage, the depth range the moments and froxels read.
+        // The indirect block is the draws' arguments; the keys and the pool
+        // are read by the draws and the packets.
         r.barrier(Barrier {
             src_stages: Barrier::COMPUTE,
             src_access: Barrier::SHADER_WRITE,
@@ -1629,36 +1274,14 @@ impl Particles {
     }
 }
 
-/// Master's `half_table`: the half depth, the puff, the blend's images
-/// (resolved to indices each frame).
+/// The half depth and the puff (resolved to indices each frame).
 #[derive(Clone, Copy)]
 struct HalfTable {
     depth: ImageId,
-    images: [Option<ImageId>; 5],
-}
-
-fn half_table_images(half: &Half) -> HalfTable {
-    let mut images = [None; 5];
-    for (slot, &image) in images.iter_mut().zip(&half.images) {
-        *slot = Some(image);
-    }
-    HalfTable {
-        depth: half.depth,
-        images,
-    }
 }
 
 impl HalfTable {
-    fn resolve(&self, ix: &Indices<'_>, s: &Particles) -> [u32; 7] {
-        let none = ae_render_sdk::abi::table::NO_INDEX;
-        let mut out = [none; 7];
-        out[0] = ix.sampled(self.depth);
-        out[1] = s.puff_index(ix);
-        for (k, image) in self.images.iter().enumerate() {
-            if let Some(image) = image {
-                out[2 + k] = ix.sampled(*image);
-            }
-        }
-        out
+    fn resolve(&self, ix: &Indices<'_>, s: &Particles) -> [u32; 2] {
+        [ix.sampled(self.depth), s.puff_index(ix)]
     }
 }

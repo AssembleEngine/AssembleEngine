@@ -30,29 +30,3 @@ float coverage(out float front) {
     float soft = clamp((scene - front) / max(inDepth.y, 1e-3), 0.0, 1.0);
     return r2 < 1.0 ? shape * soft : 0.0;
 }
-
-// The moments' depth: the log of the view depth over this frame's range of
-// visible particles, to [-1, 1].
-float warpDepth(float z) {
-    float lo = uintBitsToFloat(cmd.depthMin);
-    float hi = max(uintBitsToFloat(cmd.depthMax), lo * 1.0001);
-    return clamp(log(max(z, lo) / lo) / log(hi / lo), 0.0, 1.0) * 2.0 - 1.0;
-}
-
-// The particle's sphere along this pixel's view depth: its chord from the
-// near plane to the scene (false: empty), and the whole chord's length
-// (positive even when empty: it divides).
-bool chord(out float front, out float back, out float len) {
-    float r2 = dot(inCorner, inCorner);
-    if (r2 >= 1.0) {
-        front = back = 0.0;
-        len = 1.0;
-        return false;
-    }
-    float h = sqrt(1.0 - r2) * inDepth.y;
-    float d = texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r;
-    len = max(2.0 * h, 1e-3);
-    front = max(inDepth.x - h, u.camPos.w);
-    back = min(inDepth.x + h, d > 0.0 ? u.camPos.w / d : 1e30);
-    return front < back;
-}

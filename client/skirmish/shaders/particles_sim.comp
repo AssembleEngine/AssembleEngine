@@ -4,8 +4,6 @@
 // coloured shadows' casters when it is not emissive, in view or not). Key: far-to-near depth (16 bits, log
 // scale from the near plane) above the slot (16 bits): unique, so the
 // sorted order does not depend on the order of the appends.
-#extension GL_KHR_shader_subgroup_arithmetic : require
-#extension GL_KHR_shader_subgroup_basic : require
 #define PARTICLES_WRITE
 #include "particles_common.glsl"
 #include "lights.glsl"
@@ -77,20 +75,5 @@ void main() {
         else key |= 0x80000000u;
 #endif
         keys[atomicAdd(cmd.instanceCount, 1u)] = key;
-    }
-    // The visible depth range (the moments' depth warp, the froxels' slices; flags.y), one
-    // atomic per subgroup.
-    if (u.flags.y == 0u) {
-        return;
-    }
-    float lo = subgroupMin(visible ? max(d - radius, u.camPos.w) : 3.4e38);
-    float hi = subgroupMax(visible ? max(d + radius, u.camPos.w) : 0.0);
-    if (subgroupElect()) {
-        if (lo < 3.4e38) {
-            atomicMin(cmd.depthMin, floatBitsToUint(lo));
-        }
-        if (hi > 0.0) {
-            atomicMax(cmd.depthMax, floatBitsToUint(hi));
-        }
     }
 }

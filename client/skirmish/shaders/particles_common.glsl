@@ -7,8 +7,8 @@
 
 #include "bindless.glsl"
 // Buffers (table slots): 0 the frame block, 1 state, 2 keys, 3 indirect,
-// 4 spawns, 5 keysTmp, 6 histograms, 7..9 the half targets' reference or
-// froxel buffers, 10 and 11 the packets' masks and puffs, 12 and 13 their
+// 4 spawns, 5 keysTmp, 6 histograms, 7..9 unused, 10 and 11 the packets'
+// masks and puffs, 12 and 13 their
 // targets as storage images, 14..16 the lights.
 #define AE_LIGHT_BASE 14
 
@@ -23,7 +23,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 frustum[6];  // normalised planes, inside >= 0
     vec4 step;        // dt, time, 1/width, 1/height
     uvec4 pool;       // capacity, spawn records, spawn total, ring head
-    uvec4 flags;      // x & 1: hills' shadows; y: find the visible depth range (moments, froxels); z: list the shadow casters
+    uvec4 flags;      // x & 1: hills' shadows; y unused; z: list the shadow casters; w: full resolution
     vec4 map;         // cell size, 1/(corners x), 1/(corners y)
     vec4 height;      // scale, offset, water level, has water
     vec4 sun;         // xyz direction
@@ -63,12 +63,11 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) PARTICLES_ACCESS buf
 // coloured shadows' casters (live, not emissive; unsorted).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) PARTICLES_ACCESS buffer Keys { uint keys[]; } ae_Keys[];
 #define keys ae_Keys[AE_BUF(2)].keys
-// The draw's indirect arguments, then this frame's range of the visible
-// particles' view depths (float bits: positive floats order as uints),
-// then (32 bytes in) the coloured shadows' indirect arguments.
+// The draw's indirect arguments, then (32 bytes in) the coloured shadows'
+// indirect arguments.
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) PARTICLES_ACCESS buffer Indirect {
     uint vertexCount; uint instanceCount; uint firstVertex; uint firstInstance;
-    uint depthMin; uint depthMax; uint pad0; uint pad1;
+    uint pad0; uint pad1; uint pad2; uint pad3;
     uint casterVertexCount; uint casterCount; uint casterFirstVertex; uint casterFirstInstance;
 #ifdef WATER_SPLIT
     uint belowVertices; uint belowCount; uint belowFirstVertex; uint belowFirstInstance;
@@ -116,16 +115,4 @@ uint hash(uint x) {
 float rand01(inout uint state) {
     state = hash(state + 0x9e3779b9u);
     return float(state >> 8) * (1.0 / 16777216.0);
-}
-
-// A particle of premultiplied colour c as a medium over a chord of length
-// len: its extinction (from its alpha: what it covers), and its light per
-// metre (rgb / a times the extinction; rgb / len when it covers nothing:
-// a purely additive emissive one). Over
-// the whole chord it gives c, as blended.
-void medium(vec4 c, float len, out float sigma, out vec3 source) {
-    float a = min(c.a, 0.999);
-    float k = a > 1e-6 ? -log(1.0 - a) / a : 1.0;
-    sigma = a * k / len;
-    source = c.rgb * k / len;
 }

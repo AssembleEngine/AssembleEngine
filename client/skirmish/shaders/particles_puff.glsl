@@ -3,7 +3,7 @@
 // effect over the particle's life; media (smoke, dust) are lit by the sun
 // (past the hills) and the sky and fogged, emissive particles (fire,
 // sparks, flashes) add their colour, cover what is behind them by the
-// effect's cover (alpha; 0: they only add light), and fade in fog. Shared by the draw's vertex shader and the froxels'
+// effect's cover (alpha; 0: they only add light), and fade in fog. Shared by the draw's vertex shader and the packets'
 // binning, so both see the same puff. After particles_common.glsl.
 #include "photometry.glsl"
 
