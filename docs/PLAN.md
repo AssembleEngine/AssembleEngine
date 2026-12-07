@@ -8804,6 +8804,47 @@ section and layer 7. The work on one thread (nav's 5.6-5.8 ms, `sort_seen`'s 1.4
 0.8) does not shrink and is now about 40% of the tick. The client's default is half the cores up
 to 8 (`default_workers`).
 
+**The nav plugin outside the step** (`7aba71b`: the plugin's steps timed as sections). The fight
+at 1x, 8 workers, ticks 1,650 to 2,050 (tick mean 22.0 ms, 17,644 units in nav), one run. Per
+tick: `host: nav` 12.07 ms, of which the step (`NavService::step`) 10.89 ms, its phases 10.73
+ms. The 1.17 ms outside the step:
+
+| step | per tick | what it does |
+|---|---|---|
+| gather | 0.48 ms | a `Row` (entity and four column pointers, 40 bytes) per unit from every chunk, then sorted by entity |
+| reconcile | 0.34 ms | the merge, `remove_units` (0.24 ms for about 5 units a tick), the unit list rebuilt and sorted (0.08 ms) |
+| columns in | 0.13 ms | positions, velocities and radii copied in service order through the rows |
+| scatter | 0.12 ms | the step's results and modes written back through the rows |
+| orders | 0.10 ms | `MoveOrder` and `OrderPoint` events into group commands |
+
+On the crossing map (§ M2 progress) the same work was 0.13 ms: one table and no deaths or
+spawns, so the rows came already in entity order and the reconcile was skipped. In the fight
+units die and factories add them every tick, across several tables. `remove_units` keeps the
+service's order: a `BTreeSet` of the gone ids, `units.retain` over every `Unit` (about 40 fields),
+then `index_of` rewritten for every unit, whatever the number removed.
+
+**`--battle2` at full speed** (`ae-client --battle2 --sim-speed max`, 10,000 a side, both bots,
+8 workers, window open, release, the machine otherwise idle; `AE_PAR_STATS=0-9000,1500`), one
+run. Per window of 1,500 ticks:
+
+| ticks | units streamed | ticks/s (x real time) | tick mean | nav | nav's `contexts` / `statuses` / `jobs` | nav outside the step | field builds (job workers) |
+|---|---|---|---|---|---|---|---|
+| 0-1,500 | 20,432 | 59.9 (2.00x) | 14.7 ms | 9.15 ms | 0.24 / 0.16 / 0.05 | 0.50 | 0.39 ms |
+| 1,500-3,000 | 19,785 | 48.9 (1.63x) | 18.1 | 11.52 | 0.75 / 0.39 / 0.23 | 0.97 | 1.16 |
+| 3,000-4,500 | 18,583 | 50.6 (1.69x) | 17.4 | 10.96 | 0.90 / 0.49 / 0.26 | 0.97 | 1.31 |
+| 4,500-6,000 | 18,170 | 50.8 (1.69x) | 17.4 | 10.84 | 1.08 / 0.65 / 0.35 | 0.98 | 1.80 |
+| 6,000-7,500 | 15,766 | 51.4 (1.71x) | 17.2 | 10.80 | 1.33 / 0.93 / 0.49 | 0.94 | 2.24 |
+| 7,500-9,000 | 13,153 | 54.0 (1.80x) | 16.5 | 10.34 | 1.51 / 1.16 / 0.59 | 0.81 | 2.30 |
+
+The run went on to tick 38,705 in its 420 s, ending with 4,803 units at 5.5 ms a tick. Nav is
+60-65% of the tick throughout; `sort_seen` holds 1.2-1.5 ms (one job). Avoidance and `steer`
+fall with the units (3.96 → 2.53, 2.30 → 1.74 ms), but `contexts`, `statuses` and `jobs` grow
+6x, 7x and 12x while the units fall by a third, and the field builds 6x. `statuses` walks every
+kept command each tick (`update_command_statuses`: the units' tallies, then each command in
+`command_order`), so it follows the live commands, not the units; the commands were not
+counted. The process used 4.6-4.8 cores, nav's pool 2.1-3.0 of them; no thread group waited
+more than 1.2% for a CPU.
+
 ## TODO (open, not a priority now)
 
 - **Thread pools.** Measured above (§ Parallel sections and thread pools measured). In order:
@@ -8811,6 +8852,12 @@ to 8 (`default_workers`).
     outside the step 1.3 ms, against 0.13 ms on the crossing map; `statuses`, `contexts`,
     `steer` and `jobs` outside their sections, 0.6-0.8 ms each), `sort_seen` (1.4 ms, one job),
     `fire`/`armor`/`apply`/`react` (0.8 ms), the stream's `view_rows` and `view_bones` (1.7 ms);
+  - the nav plugin outside the step (§ above, 1.2 ms in the fight): sort `(entity, row)` pairs
+    or keep the last order rather than 40-byte rows; remove units without rewriting every
+    `index_of` (or without `retain` over every `Unit`); a change of the service's order moves
+    the digest;
+  - nav's `contexts`, `statuses` and `jobs` grow over a `--battle2` match while the units fall
+    (§ above): count the live commands, cohorts and contexts per window, then see what grows;
   - the client's default workers (half the cores up to 8): 12 saved 6% of the fight's tick for
     15% more CPU (§ above); decide after the work on one thread shrinks;
   - sensor stamping into the sim's pool, split by rows rather than allyteams;
