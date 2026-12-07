@@ -261,6 +261,10 @@ pub struct GpuDevice {
     pub debug_utils: Option<ash::ext::debug_utils::Device>,
     /// `VK_EXT_hdr_metadata` was enabled (the swapchain sets its metadata).
     pub hdr_metadata: Option<ash::ext::hdr_metadata::Device>,
+    /// `VK_NV_device_diagnostic_checkpoints` was enabled: the executor sets
+    /// a checkpoint at each pass's start ([`GpuDevice::checkpoint`]), read
+    /// back after a device loss ([`GpuDevice::checkpoint_data`]).
+    pub checkpoints: Option<ash::nv::device_diagnostic_checkpoints::Device>,
     /// Nanoseconds per timestamp tick (0 if timestamps are unsupported).
     pub timestamp_period: f32,
     pub device_name: String,
@@ -459,9 +463,29 @@ impl GpuDevice {
                         | vk::SubgroupFeatureFlags::ARITHMETIC,
                 )
         };
-        let has_hdr_metadata = unsafe { vk_instance.enumerate_device_extension_properties(physical) }?
-            .iter()
-            .any(|ext| ext.extension_name_as_c_str().ok() == Some(ash::ext::hdr_metadata::NAME));
+        let device_extensions = unsafe { vk_instance.enumerate_device_extension_properties(physical) }?;
+        let has_extension = |name: &CStr| {
+            device_extensions
+                .iter()
+                .any(|ext| ext.extension_name_as_c_str().ok() == Some(name))
+        };
+        let has_hdr_metadata = has_extension(ash::ext::hdr_metadata::NAME);
+        // Checkpoints (NVIDIA): the executor marks each pass's start, and
+        // after a device loss the queue tells the last marker each stage
+        // reached. Only when the queue family reports stages to watch.
+        let has_checkpoints = has_extension(ash::nv::device_diagnostic_checkpoints::NAME) && {
+            let count = unsafe { vk_instance.get_physical_device_queue_family_properties2_len(physical) };
+            let mut checkpoint_props = vec![vk::QueueFamilyCheckpointPropertiesNV::default(); count];
+            let mut props: Vec<_> = checkpoint_props
+                .iter_mut()
+                .map(|c| vk::QueueFamilyProperties2::default().push_next(c))
+                .collect();
+            unsafe { vk_instance.get_physical_device_queue_family_properties2(physical, &mut props) };
+            drop(props);
+            !checkpoint_props[queue_family as usize]
+                .checkpoint_execution_stage_mask
+                .is_empty()
+        };
         let mut extensions: Vec<*const c_char> = if surface.is_some() {
             vec![ash::khr::swapchain::NAME.as_ptr()]
         } else {
@@ -471,6 +495,9 @@ impl GpuDevice {
         // surface (a headless device never sets metadata).
         if has_hdr_metadata && surface.is_some() {
             extensions.push(ash::ext::hdr_metadata::NAME.as_ptr());
+        }
+        if has_checkpoints {
+            extensions.push(ash::nv::device_diagnostic_checkpoints::NAME.as_ptr());
         }
         // `discard` compiles to OpDemoteToHelperInvocation for Vulkan 1.3
         // targets (a required 1.3 feature, but it must be enabled).
@@ -537,6 +564,8 @@ impl GpuDevice {
         let debug_utils = instance
             .debug_utils_enabled
             .then(|| ash::ext::debug_utils::Device::new(vk_instance, &device));
+        let checkpoints =
+            has_checkpoints.then(|| ash::nv::device_diagnostic_checkpoints::Device::new(vk_instance, &device));
         let timestamp_period = if properties.limits.timestamp_compute_and_graphics == vk::TRUE {
             properties.limits.timestamp_period
         } else {
@@ -551,6 +580,7 @@ impl GpuDevice {
             allocator: Mutex::new(Some(allocator)),
             debug_utils,
             hdr_metadata,
+            checkpoints,
             timestamp_period,
             device_name,
             fill_mode_non_solid,
@@ -612,6 +642,30 @@ impl GpuDevice {
     pub fn is_hung(&self) -> bool {
         self.hung.load(Ordering::Acquire)
     }
+
+    /// Record a checkpoint carrying `marker` (any nonzero value; the
+    /// executor packs the frame and the pass) if checkpoints are enabled.
+    pub fn checkpoint(&self, cmd: vk::CommandBuffer, marker: usize) {
+        if let Some(checkpoints) = &self.checkpoints {
+            unsafe { checkpoints.cmd_set_checkpoint(cmd, marker as *const c_void) };
+        }
+    }
+
+    /// After a device loss, the last checkpoint marker each watched
+    /// pipeline stage reached on the queue (top of pipe: the last work
+    /// started; bottom of pipe: the last finished). Empty without the
+    /// extension. Valid only once the device is lost (the extension's
+    /// rule).
+    pub fn checkpoint_data(&self) -> Vec<(vk::PipelineStageFlags, usize)> {
+        let Some(checkpoints) = &self.checkpoints else {
+            return Vec::new();
+        };
+        unsafe {
+            let mut data = vec![vk::CheckpointDataNV::default(); checkpoints.get_queue_checkpoint_data_len(self.queue)];
+            checkpoints.get_queue_checkpoint_data(self.queue, &mut data);
+            data.iter().map(|d| (d.stage, d.p_checkpoint_marker as usize)).collect()
+        }
+    }
 }
 
 impl Drop for GpuDevice {
@@ -624,11 +678,20 @@ impl Drop for GpuDevice {
 }
 
 /// Turn a Vulkan error into an error report. Device loss is fatal: there is
-/// no recovery path (the render thread exits and the run reports it).
+/// no recovery path (the render thread exits and the run reports it, with
+/// the checkpoints' passes when the device has them). The loss keeps its
+/// `vk::Result` in the chain ([`is_device_lost`]).
 pub fn fatal(err: vk::Result) -> anyhow::Error {
     if err == vk::Result::ERROR_DEVICE_LOST {
-        anyhow!("Vulkan device lost (fatal: device-loss recovery is not implemented)")
+        anyhow::Error::new(err).context("Vulkan device lost (fatal: device-loss recovery is not implemented)")
     } else {
         anyhow!("{err:?}")
     }
+}
+
+/// `err` is, or wraps, `VK_ERROR_DEVICE_LOST` (through [`fatal`] or a `?`
+/// on a `vk::Result`).
+pub fn is_device_lost(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|e| e.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST))
 }

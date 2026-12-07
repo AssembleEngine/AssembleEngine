@@ -375,7 +375,7 @@ fn render_main<A: RenderApp>(
     };
     if config.verbose {
         println!(
-            "[render] GPU: {} | swapchain {} {}x{} {:?} | {} frames in flight | validation {}",
+            "[render] GPU: {} | swapchain {} {}x{} {:?} | {} frames in flight | validation {} | checkpoints {}",
             gpu.device_name,
             swapchain.target().describe(),
             swapchain.extent.width,
@@ -383,6 +383,7 @@ fn render_main<A: RenderApp>(
             swapchain.present_mode,
             config.frames_in_flight,
             gpu.instance.validation,
+            gpu.checkpoints.is_some(),
         );
     }
     let mut dirty = false;
@@ -566,6 +567,14 @@ fn render_main<A: RenderApp>(
         }
         Ok(())
     })();
+    // A device loss names the passes in flight (checkpoints), while the
+    // device and the executor's bake are still here.
+    if let Err(err) = &result
+        && crate::device::is_device_lost(err)
+        && let Some(report) = executor.checkpoint_report()
+    {
+        eprintln!("[render] device lost; checkpoints: {report}");
+    }
     gpu.wait_idle();
     stats.executor = executor.stats();
     if trace {

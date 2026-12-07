@@ -464,6 +464,40 @@ impl<R> Executor<R> {
         stats
     }
 
+    /// After a device loss: the passes the queue's checkpoints name, one
+    /// entry per watched stage. A pass's checkpoint is set at its start, so
+    /// top of pipe names the last pass that started; bottom of pipe names
+    /// the first pass whose predecessors all finished. The passes from the
+    /// second to the first were in flight. `None` without checkpoints.
+    /// Names come from the current bake.
+    pub fn checkpoint_report(&self) -> Option<String> {
+        let data = self.gpu.checkpoint_data();
+        if data.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = self
+            .baked
+            .iter()
+            .flat_map(|b| b.order())
+            .map(|p| self.graph.passes[p.0 as usize].name.as_str())
+            .collect();
+        let entries: Vec<String> = data
+            .iter()
+            .map(|&(stage, marker)| match checkpoint_pass(marker) {
+                (_, None) => format!("{stage:?}: no checkpoint"),
+                (frame, Some(i)) => format!(
+                    "{stage:?}: frame {frame}, pass {i} {:?}",
+                    names.get(i).copied().unwrap_or("?")
+                ),
+            })
+            .collect();
+        Some(format!(
+            "{} (last frame recorded: {})",
+            entries.join("; "),
+            self.frame.wrapping_sub(1)
+        ))
+    }
+
     /// The global descriptor set's registry.
     pub fn bindless(&self) -> &Bindless {
         &self.bindless
@@ -1063,6 +1097,7 @@ impl<R> Executor<R> {
         let frame = FrameRecording {
             gpu: &gpu,
             slot: token.slot,
+            frame: self.frame,
             global_set: self.bindless.set(token.slot),
             bindings: &bindings,
             queries: if timestamps {
@@ -1284,6 +1319,8 @@ const STATISTICS_FLAGS: vk::QueryPipelineStatisticFlags = vk::QueryPipelineStati
 struct FrameRecording<'a> {
     gpu: &'a GpuDevice,
     slot: usize,
+    /// The executor's frame number (the checkpoints' markers).
+    frame: u64,
     global_set: vk::DescriptorSet,
     bindings: &'a [Option<Binding>],
     /// Null without timestamps.
@@ -1314,6 +1351,7 @@ impl FrameRecording<'_> {
         };
         if !plan.skipped {
             self.gpu.begin_label(cmd, name);
+            self.gpu.checkpoint(cmd, checkpoint_marker(self.frame, plan.index));
             emit_barriers(device, cmd, &plan.barriers, self.bindings)?;
         }
         // The pass's time starts after its barriers: their transitions and
@@ -1660,6 +1698,17 @@ fn destroy_pass_cmds(device: &ash::Device, cmds: &mut Vec<(vk::CommandPool, vk::
     }
 }
 
+/// A pass's checkpoint marker: the frame above the low 16 bits, the pass's
+/// place in baked order plus one below (a marker is never zero).
+fn checkpoint_marker(frame: u64, pass: usize) -> usize {
+    ((frame as usize) << 16) | ((pass + 1) & 0xffff)
+}
+
+/// The frame and the pass (baked order) of a marker.
+fn checkpoint_pass(marker: usize) -> (u64, Option<usize>) {
+    ((marker >> 16) as u64, (marker & 0xffff).checked_sub(1))
+}
+
 /// How long a frame fence may take before the GPU is considered hung.
 const FENCE_TIMEOUT_NS: u64 = 5_000_000_000;
 
@@ -1673,5 +1722,31 @@ fn wait_fence(gpu: &GpuDevice, fence: vk::Fence) -> Result<()> {
             bail!("the GPU did not finish a frame within 5 s (hang)")
         }
         Err(err) => Err(crate::device::fatal(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_markers_round_trip() {
+        for (frame, pass) in [(0u64, 0usize), (1, 41), (123_456, 300), (1 << 40, 65_534)] {
+            let marker = checkpoint_marker(frame, pass);
+            assert_ne!(marker, 0);
+            assert_eq!(checkpoint_pass(marker), (frame, Some(pass)));
+        }
+        assert_eq!(checkpoint_pass(0), (0, None));
+    }
+
+    #[test]
+    fn device_loss_is_found_through_fatal_and_question_mark() {
+        let fatal = crate::device::fatal(vk::Result::ERROR_DEVICE_LOST).context("waiting for a frame fence");
+        assert!(crate::device::is_device_lost(&fatal));
+        assert!(format!("{fatal:#}").contains("Vulkan device lost"));
+        let raw = (|| -> Result<()> { Err(vk::Result::ERROR_DEVICE_LOST)? })().context("vkResetFences");
+        assert!(crate::device::is_device_lost(&raw.unwrap_err()));
+        let other = crate::device::fatal(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert!(!crate::device::is_device_lost(&other));
     }
 }
