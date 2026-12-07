@@ -196,7 +196,7 @@ texture set for every map.
   Terrain colour and normal detail come from shared material tilesets, not per-map textures. `ae_map`
   bakes nav grids, render error pyramid, shore travel-time field from it.
 - Hot reload: render module, shaders, UI documents, styles and the UI module always; catalogue at tick boundary (dev/single-player);
-  sim module when schema-compatible.
+  sim module when schema-compatible (not built: TODO, "Sim module hot reload").
 - `ae_net`: relay-paced lockstep (`TickBundle{tick, commands}`), adaptive input delay, QUIC (`quinn`),
   schema-versioned commands with 64-bit ids; handshake checks engine, module, schema, content hashes.
   Late join v1 = fast-forward from command log. Teams/allyteams/neutral are engine-level.
@@ -8664,6 +8664,37 @@ reproduced.
 
 ## TODO (open, not a priority now)
 
+- **Sim module hot reload** (not built; dev and single-player only, as the catalogue's: in
+  lockstep every player would have to swap at the same tick with the same bytes). A client module
+  reload never touches the sim: the new instance's render world fills at the next stream. For
+  the sim guest (`games/skirmish`) there are two ways; keeping the memory first, the copy later
+  with saves:
+  - **Keep the memory, swap the code.** The sim's memory is shared, made by the host and imported
+    by every worker instance (`env.memory`): the module's part (static data, stack, libc's
+    `sbrk` region) up to `module_pages`, then the page pool (`GuestSpace`). A new module
+    instantiates over the same memory.
+    - Kept as they are: the columns (pool pages; the entities, archetypes and rows are
+      `ae_ecs`'s, on the host), the entity ids, the tick and the host's ranges.
+    - Reset, as the old build's: the module's part, zeroed before the new module instantiates
+      (a threaded module initialises its data once, behind a flag in that data, so the old flag
+      would skip the new data); the new build's initial memory must still fit under
+      `module_pages`. The guest heap's pool pages, freed together (`GuestPages` knows them):
+      dlmalloc's state is in the old statics. This holds only while the guest keeps no state on
+      its heap across ticks, which nothing checks; what its constructors build, they build
+      again.
+    - Lost: the unit scripts. A script is a suspended `async fn` in the slot arena whose state
+      machine and drop function are the old build's (`script.rs`: the arena "loads only into the
+      same module build"). The arena is zeroed and every unit's script starts again; the drops
+      run with the old code first, or are skipped, the heap being freed anyway.
+    - Checked first, refused otherwise: every existing component keeps its id, size and layout
+      in the new schema. A new component starts as an empty column; systems, the schedule,
+      events and stream systems may change (the layers follow the new schema).
+    - Cost: one instantiation a worker, whatever the number of units.
+  - **A new sim, the entities copied.** Build a runtime from the new module, copy every entity's
+    components into it by the schema (ids, sizes, the digest layout: no game code), keep the
+    entity ids (orders and the client's selection carry them), and retire the old one at a tick
+    boundary. It allows a changed schema through a migration step, costs a copy of every column,
+    and is the core of saves (none exist yet). The scripts start again here too.
 - **Client module reload gaps** ("Client module hot reload keeps the scene"):
   - With the sim paused, a reload shows no units until it resumes: only a tick streams into the
     new instance's render world.
