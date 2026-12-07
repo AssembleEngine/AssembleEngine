@@ -544,7 +544,12 @@ impl HostSystem for Nav {
         let nav = &mut self.service;
         let s = &mut self.scratch;
 
+        // Each step's time while `ae_profile::par` records (one thread:
+        // the sections have no pieces).
+        let timed = |name: &'static str, items: usize| ae_profile::par::section(name, items, 1, true);
+
         // 1. Rows, by entity.
+        let gather = timed("nav.plugin.gather", 0);
         s.rows.clear();
         for chunk in ctx.chunks() {
             let (positions, bodies, agents, modes) = unsafe {
@@ -566,11 +571,13 @@ impl HostSystem for Nav {
             }
         }
         s.rows.sort_unstable_by_key(|r| r.entity);
+        drop(gather);
 
         // 2. Reconcile units with rows: a merge of two entity-sorted lists,
         // skipped when the sets are equal (no unit joined or left).
         let same = s.rows.len() == s.units.len() && s.rows.iter().zip(&s.units).all(|(r, u)| r.entity == u.0);
         if !same {
+            let reconcile = timed("nav.plugin.reconcile", s.rows.len().abs_diff(s.units.len()));
             let (mut gone, mut new) = (Vec::new(), Vec::new());
             let (mut a, mut b) = (0, 0);
             while a < s.rows.len() || b < s.units.len() {
@@ -592,8 +599,10 @@ impl HostSystem for Nav {
                 }
             }
             if !gone.is_empty() {
+                let _remove = timed("nav.plugin.remove_units", gone.len());
                 nav.remove_units(&gone);
             }
+            let add = timed("nav.plugin.add_units", new.len());
             // New units join in ascending entity order.
             for &k in &new {
                 let r = s.rows[k];
@@ -632,13 +641,17 @@ impl HostSystem for Nav {
                     },
                 );
             }
+            drop(add);
+            let _units = timed("nav.plugin.unit_list", s.rows.len());
             s.units.clear();
             s.units.extend(nav.entities().enumerate().map(|(i, e)| (e, i as u32)));
             s.units.sort_unstable_by_key(|u| u.0);
+            drop(reconcile);
         }
         debug_assert_eq!(s.rows.len(), s.units.len());
 
         // 3. Orders, grouped in order of each group's first event.
+        let orders_section = timed("nav.plugin.orders", 0);
         let orders: Vec<MoveOrder> = ctx.events(MOVE_ORDER)?;
         let points: Vec<OrderPoint> = ctx.events(ORDER_POINT)?;
         for (command, facing) in group_orders(&orders, &points, |e| nav.local_id(e))? {
@@ -656,7 +669,10 @@ impl HostSystem for Nav {
             }
         }
 
+        drop(orders_section);
+
         // 4. Terrain edits, as one patch.
+        let edits_section = timed("nav.plugin.edits", 0);
         let edits: Vec<TerrainEdit> = ctx.events(TERRAIN_EDIT)?;
         if !edits.is_empty() {
             let geom = &nav.terrain.geom;
@@ -691,9 +707,12 @@ impl HostSystem for Nav {
             }
         }
 
+        drop(edits_section);
+
         // 5. Step on the bodies, in service order. Rows and units are now
         // the same entities, both sorted: row k is unit `units[k].1`.
         let n = s.rows.len();
+        let columns = timed("nav.plugin.columns_in", n);
         s.order.resize(n, 0);
         for (k, u) in s.units.iter().enumerate() {
             s.order[u.1 as usize] = k;
@@ -709,8 +728,10 @@ impl HostSystem for Nav {
             s.vy.push(b.vy);
             s.radius.push(b.radius);
         }
+        drop(columns);
         {
             ae_profile::zone!("nav_step");
+            let _step = timed("nav.plugin.step", n);
             let mut cols = BodyColumns {
                 pos_x: &mut s.px,
                 pos_y: &mut s.py,
@@ -720,6 +741,7 @@ impl HostSystem for Nav {
             };
             nav.in_pool(|nav| nav.step(&mut cols));
         }
+        let scatter = timed("nav.plugin.scatter", n);
         s.modes.resize(n, 0);
         nav.write_modes(&mut s.modes);
         for (i, &k) in s.order.iter().enumerate() {
@@ -731,6 +753,7 @@ impl HostSystem for Nav {
             }
         }
         s.rows.clear();
+        drop(scatter);
 
         // 6. Terrain versions that took effect.
         for c in nav.take_terrain_changes() {

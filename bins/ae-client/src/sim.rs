@@ -160,6 +160,13 @@ impl SimSpeed {
         self.set((self.current() * 2.0).min(f32::MAX))
     }
 
+    /// Start at `speed` (`--sim-speed`; at least [`MIN_SPEED`]).
+    pub fn starting_at(speed: f32) -> Self {
+        let s = Self::default();
+        s.set(speed.max(MIN_SPEED));
+        s
+    }
+
     /// Half as fast (clamped at [`MIN_SPEED`]).
     pub fn slower(&self) -> f32 {
         self.set((self.current() * 0.5).max(MIN_SPEED))
@@ -822,6 +829,7 @@ fn run(
                 (t1 - t0).as_secs_f64() * 1e3,
                 t1.elapsed().as_secs_f64() * 1e3,
                 late,
+                sim.streamed.rows,
             );
         }
         if let Some(feed) = ui_view {
@@ -868,12 +876,15 @@ fn run(
     Ok(())
 }
 
-/// `AE_PAR_STATS=FROM-TO`: parallel-section statistics and per-thread CPU
-/// use (`ae_profile::par`) over sim ticks FROM to TO, printed once at TO.
-/// Measurement only.
+/// `AE_PAR_STATS=FROM-TO[,EVERY]`: parallel-section statistics and
+/// per-thread CPU use (`ae_profile::par`) over sim ticks FROM to TO, printed
+/// at TO, or every EVERY ticks (each window on its own). Measurement only.
 struct ParWindow {
+    /// The current window's first tick, its end, the last window's end.
     from: u64,
+    end: u64,
     to: u64,
+    every: u64,
     started: Option<(Instant, Vec<ae_profile::par::ThreadSample>, u64)>,
     tick_ms: Vec<f64>,
     stream_ms: Vec<f64>,
@@ -882,18 +893,25 @@ struct ParWindow {
 impl ParWindow {
     fn from_env() -> Option<Self> {
         let v = std::env::var("AE_PAR_STATS").ok()?;
-        let parsed = v
+        let (range, every) = match v.split_once(',') {
+            Some((r, e)) => (r, e.trim().parse::<u64>().ok().filter(|&e| e > 0)),
+            None => (v.as_str(), Some(u64::MAX)),
+        };
+        let parsed = range
             .split_once('-')
-            .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
-            .filter(|(a, b)| a < b);
-        let Some((from, to)) = parsed else {
-            eprintln!("AE_PAR_STATS={v}: expected FROM-TO (sim ticks, FROM < TO); ignored");
+            .and_then(|(a, b)| Some((a.trim().parse::<u64>().ok()?, b.trim().parse::<u64>().ok()?)))
+            .filter(|(a, b)| a < b)
+            .zip(every);
+        let Some(((from, to), every)) = parsed else {
+            eprintln!("AE_PAR_STATS={v}: expected FROM-TO[,EVERY] (sim ticks, FROM < TO); ignored");
             return None;
         };
         eprintln!("par stats: ticks {from} to {to}");
         Some(Self {
             from,
+            end: to.min(from.saturating_add(every)),
             to,
+            every,
             started: None,
             tick_ms: Vec::new(),
             stream_ms: Vec::new(),
@@ -909,13 +927,13 @@ impl ParWindow {
         }
     }
 
-    fn after(&mut self, tick: u64, tick_ms: f64, stream_ms: f64, late: u64) {
+    fn after(&mut self, tick: u64, tick_ms: f64, stream_ms: f64, late: u64, units: usize) {
         let Some((started, before, late0)) = &self.started else {
             return;
         };
         self.tick_ms.push(tick_ms);
         self.stream_ms.push(stream_ms);
-        if tick < self.to {
+        if tick < self.end {
             return;
         }
         let wall_ns = started.elapsed().as_nanos() as u64;
@@ -929,10 +947,12 @@ impl ParWindow {
         let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
         let (tick_mean, stream_mean) = (mean(&self.tick_ms), mean(&self.stream_ms));
         let (tick_median, stream_median) = (median(&mut self.tick_ms), median(&mut self.stream_ms));
+        let rate = n as f64 / (wall_ns as f64 / 1e9);
         let mut out = format!(
-            "par stats, ticks {} to {tick} ({n} ticks, {} late): tick mean {tick_mean:.3} median {tick_median:.3} ms, stream mean {stream_mean:.3} median {stream_median:.3} ms\n",
+            "par stats, ticks {} to {tick} ({n} ticks, {} late, {rate:.1} ticks/s = {:.2}x, {units} units streamed): tick mean {tick_mean:.3} median {tick_median:.3} ms, stream mean {stream_mean:.3} median {stream_median:.3} ms\n",
             self.from,
-            late - late0
+            late - late0,
+            rate * TICK_SECONDS as f64,
         );
         out += "  parallel sections (par: threads busy on average; thr: threads that ran pieces; peak: pieces running at once, every pool):\n";
         out += &ae_profile::par::format_report(&ae_profile::par::report());
@@ -942,8 +962,17 @@ impl ParWindow {
         );
         out += &ae_profile::par::format_thread_groups(&groups, wall_ns);
         eprint!("{out}");
+        self.tick_ms.clear();
+        self.stream_ms.clear();
         self.started = None;
-        self.from = u64::MAX;
+        if tick < self.to {
+            // The next window starts with the next tick.
+            self.from = tick;
+            self.end = self.to.min(tick.saturating_add(self.every));
+            self.before(tick, late);
+        } else {
+            self.from = u64::MAX;
+        }
     }
 }
 

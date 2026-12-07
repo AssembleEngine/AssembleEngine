@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X]
-//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--gpu-profile] [--mailbox]
+//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
@@ -64,7 +64,8 @@
 //! Controls: WASD / arrows pan, wheel zooms (a glide: `Zoom`), right- or
 //! middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page Up/Page Down raise and lower the
 //! orbit point (Home: back to the ground), shift faster; `+`/`-` sim speed (doubles
-//! with no upper limit; the sim becomes compute-bound), Pause pauses and
+//! with no upper limit; the sim becomes compute-bound; `--sim-speed X|max` sets
+//! where it starts), Pause pauses and
 //! resumes the sim and every animation clock (water, decals, particles),
 //! `[`/`]` more or less terrain detail, T wireframe, L colour by LOD depth,
 //! G fog, C freeze the LOD, P print the camera (as `--camera`, at the
@@ -149,10 +150,10 @@
 //! `--record-threads N` records the frame's passes on N threads, one
 //! command buffer per pass (default 1: all on the render thread).
 //!
-//! `AE_PAR_STATS=FROM-TO` prints, at sim tick TO, the parallel sections'
-//! statistics and each thread group's CPU time and time waiting for a CPU
-//! over ticks FROM to TO (`ae_profile::par`), with the window's tick and
-//! stream times.
+//! `AE_PAR_STATS=FROM-TO[,EVERY]` prints, at sim tick TO (or every EVERY
+//! ticks, each window on its own), the parallel sections' statistics and
+//! each thread group's CPU time and time waiting for a CPU over the window
+//! (`ae_profile::par`), with its tick and stream times and tick rate.
 //!
 //! `--seconds` closes the window after S seconds; `--exercise` sets off
 //! explosions every second (with particles) and resizes,
@@ -229,6 +230,9 @@ impl WaterQuality {
 }
 
 struct Options {
+    /// `--sim-speed`: the sim's starting speed (`max`: no wait between
+    /// ticks).
+    sim_speed: f32,
     map: MapKind,
     map_cells: i32,
     relief: f32,
@@ -357,6 +361,7 @@ struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            sim_speed: 1.0,
             map: MapKind::Water,
             map_cells: 2560,
             relief: 1.0,
@@ -431,7 +436,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -475,6 +480,16 @@ fn parse() -> Result<Options> {
                 );
                 o.camera = Some([*x, *z, *distance, *yaw, *pitch]);
                 o.camera_focus = rest.first().copied();
+            }
+            "--sim-speed" => {
+                o.sim_speed = match value("--sim-speed", &mut args)?.as_str() {
+                    "max" => f32::MAX,
+                    v => v
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|s| s.is_finite() && *s > 0.0)
+                        .context("--sim-speed takes a positive number or `max`")?,
+                }
             }
             "--seconds" => o.seconds = Some(value("--seconds", &mut args)?.parse().context("--seconds")?),
             "--exercise" => o.exercise = true,
@@ -1906,7 +1921,7 @@ fn run(o: Options) -> Result<ExitCode> {
     let mut ground_thread = None;
     let mut edits = None;
     let ui: sim::UiQueue = Arc::default();
-    let sim_speed = sim::SimSpeed::default();
+    let sim_speed = sim::SimSpeed::starting_at(o.sim_speed);
     let mut vsync = o.present == PresentPolicy::Fifo;
     let mut profiling = o.gpu_profile;
     let ui_view = o.game_ui.as_ref().map(|_| sim::UiViewFeed::default());
