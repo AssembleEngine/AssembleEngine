@@ -47,8 +47,8 @@
 //! (`games/skirmish`, built on first use; `--game NAME` for a test guest)
 //! with `--units` (default 10000, 0 for none) foxes a side on the
 //! same map, `--workers` sim workers, ticked at 30 Hz on its own thread.
-//! Units are drawn by look (the content's Fox for the foxes, a dart for the
-//! factory; enemies tinted red), interpolated between ticks; the observer's
+//! Units are drawn by look (the content's Fox for the foxes, the engine's
+//! placeholder model for the factory, in its class colour; enemies tinted red), interpolated between ticks; the observer's
 //! own units, the enemies it sees, and radar blips. The terrain shows at
 //! once, the units once the world is built. The renderer has room for the
 //! starting units, the factories and [`sim::PRODUCTION_ROOM`] more.
@@ -58,7 +58,8 @@
 //! once by `ae-tool` into `target/models` (`models.rs`). The model is also
 //! the sim's animation model named by the file's lower-case stem: units
 //! whose `Anim` names it are posed by their channels; others stand at the
-//! rest pose. A model replaces the class colour (no enemy tint).
+//! rest pose. A model shows the class colour (and the enemy tint) only on
+//! its `ae.class_colour` materials.
 //!
 //! Controls: WASD / arrows pan, wheel zooms (a glide: `Zoom`), right- or
 //! middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page Up/Page Down raise and lower the

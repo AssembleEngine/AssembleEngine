@@ -180,9 +180,10 @@ pub struct UnitsSetup {
     /// frames, so the module times them by it (`units.tick_hz`).
     pub tick_hz: u32,
     /// A model per class (`models[class]`, [`crate::models`]); a class
-    /// without one (or beyond the list) is drawn as a dart. A model's
-    /// class colour is not used. Empty: darts only, and the renderer is
-    /// exactly the darts' one.
+    /// without one (or beyond the list) is drawn with the placeholder
+    /// ([`crate::models::placeholder`]). A model's class colour shows only
+    /// on its [`crate::models::CLASS_COLOUR`] materials (all of the
+    /// placeholder).
     pub models: Vec<Option<Arc<ae_model::Model>>>,
 }
 

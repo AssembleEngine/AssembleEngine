@@ -36,8 +36,8 @@
 //!   every clip frame.
 //! * A model is fitted to the unit: its footprint radius (the largest
 //!   distance of its rest bounds from the origin along x or z) is drawn at
-//!   the unit's drawn size, as the dart's body radius is. Model space is
-//!   the engine's (+X forward, +Y up, +Z right), the dart's local frame.
+//!   the unit's drawn size (its body radius). Model space is the
+//!   engine's (+X forward, +Y up, +Z right).
 //!
 //! Materials (step 2 of M11): base colour (factor × vertex colour ×
 //! texture), alpha mask, normal map, occlusion and emissive; the units'
@@ -56,12 +56,27 @@ use ash::vk;
 use glam::Mat4;
 use std::sync::Arc;
 
+/// The material name whose base colour the unit's class colour
+/// multiplies (in the working space; the placeholder's, and any model's
+/// part that shows the unit's side).
+pub const CLASS_COLOUR: &str = "ae.class_colour";
+
+/// The units' placeholder model, for a class without a model of its own:
+/// a flat-shaded tetrahedron nose forward (`assets/models/placeholder/
+/// dart.glb`, `tools/placeholder_dart.py`), white in [`CLASS_COLOUR`],
+/// converted at build time (`build.rs`).
+pub fn placeholder() -> Arc<Model> {
+    static MODEL: std::sync::OnceLock<Arc<Model>> = std::sync::OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/placeholder.aemodel"));
+            Arc::new(Model::from_bytes(bytes).expect("the placeholder model"))
+        })
+        .clone()
+}
+
 /// Bytes of one `VkDrawIndexedIndirectCommand`.
 pub const COMMAND_BYTES: u64 = 20;
-/// Bytes before the first model command in the indirect buffer: the darts'
-/// `VkDrawIndirectCommand`.
-pub const DART_COMMAND_BYTES: u64 = 16;
-
 /// The shadow cascades whose copies of the commands the unit lists carry
 /// (the layout the scene module's culls and casters read:
 /// `ae_render_abi::module::SHADOW_CASCADES`).
@@ -72,15 +87,12 @@ pub const CASCADES: u32 = ae_render_abi::module::SHADOW_CASCADES;
 /// to 6): the model format's limit.
 pub const MAX_LEVELS: usize = ae_model::MAX_LEVELS;
 
-/// Vertices of one dart (the darts' command in the template).
-pub const DART_VERTICES: u32 = 12;
-
 /// Where the water overlay's commands start in the units' indirect buffer
-/// with `commands` model commands: after the darts' command, the camera's
-/// model commands and each shadow cascade's copy (units_common.glsl
-/// `overlayWord`). The overlay's commands follow in the camera's layout.
+/// with `commands` model commands: after the camera's model commands and
+/// each shadow cascade's copy (units_common.glsl `overlayWord`). The
+/// overlay's commands follow in the camera's layout.
 pub const fn overlay_offset(commands: u32) -> u64 {
-    DART_COMMAND_BYTES + COMMAND_BYTES * commands as u64 * (1 + CASCADES as u64)
+    COMMAND_BYTES * commands as u64 * (1 + CASCADES as u64)
 }
 /// Bytes of a palette matrix: 3x4, the rows of an affine transform.
 pub const PALETTE_ENTRY_BYTES: u64 = 48;
@@ -123,7 +135,7 @@ struct GpuClass {
     /// (centre, radius).
     sphere: [f32; 4],
     /// First entry in the class-commands list, commands per level (one
-    /// per primitive; 0: no model, a dart), rest palette offset, joints.
+    /// per primitive; 0: no model, not drawn), rest palette offset, joints.
     /// The list holds the levels' commands in turn, the full level first.
     cmd: [u32; 4],
     /// x: 1 / footprint radius.
@@ -229,6 +241,11 @@ pub struct ModelSet {
     pub geometry: OwnedBuffer,
     pub index_offset: u64,
     pub materials: OwnedBuffer,
+    /// Per triangle of the indices its slot in its class's commands
+    /// ([`ModelClass::commands`]; the same in every class drawn with its
+    /// model), two u16 a word: the visibility buffer names a triangle, and
+    /// the scene module's resolve finds its draw record through this.
+    pub triangle_table: OwnedBuffer,
     pub class_table: OwnedBuffer,
     pub draw_table: OwnedBuffer,
     pub class_commands: OwnedBuffer,
@@ -258,10 +275,9 @@ pub struct ModelSet {
     pub max_bones: u32,
     /// The rest palettes, 12 floats per entry.
     rest: Vec<f32>,
-    /// The indirect buffer's initial contents: the darts' command, then
-    /// the models' (instance counts 0), then the models' again for each
-    /// shadow cascade, then the darts' and the models' for the water
-    /// overlay (at [`overlay_offset`]).
+    /// The indirect buffer's initial contents: the models' commands
+    /// (instance counts 0), then again for each shadow cascade, then for
+    /// the water overlay (at [`overlay_offset`]).
     pub template: Vec<u8>,
     /// Model class (index into `classes`) of each unit class.
     pub class_model: Vec<Option<usize>>,
@@ -431,7 +447,7 @@ fn gpu_material(mat: &ae_model::Material, tex: &mut Textures<'_>, model: &Model,
             mat.normal_scale,
             mat.occlusion_strength,
             mat.double_sided as u32 as f32,
-            0.0,
+            (mat.name == CLASS_COLOUR) as u32 as f32,
         ],
         pbr: [mat.metallic, mat.roughness, 0.0, 0.0],
         tex: [0; 4],
@@ -481,14 +497,14 @@ impl ModelSet {
     /// the camera's, then one per shadow cascade, each `capacity` rows.
     pub const REGIONS: u32 = 1 + CASCADES;
 
-    /// Entries of the visible list: the darts' region, then each model
-    /// class's levels' regions.
+    /// Entries of the visible list: each model class's levels' regions.
     pub fn visible_len(&self, capacity: u32) -> u64 {
         let levels: u64 = self.classes.iter().map(|c| c.levels as u64).sum();
-        capacity as u64 * (1 + Self::REGIONS as u64 * levels)
+        capacity as u64 * Self::REGIONS as u64 * levels
     }
 
-    /// `models[class]` for each unit class (`None`: a dart); `capacity`
+    /// `models[class]` for each unit class (`None`: not drawn; the scene's
+    /// units give every class one, the placeholder by default); `capacity`
     /// units per visible-list region.
     pub fn new(
         gpu: &GpuDevice,
@@ -528,6 +544,10 @@ impl ModelSet {
         let mut unique: Vec<Arc<Model>> = Vec::new();
         let mut words: Vec<u32> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
+        // Per triangle of `indices` its slot in its class's commands (the
+        // same for every class drawn with its model): level by level, two a
+        // primitive (culled, two-sided).
+        let mut slots: Vec<u16> = Vec::new();
         let mut materials: Vec<GpuMaterial> = Vec::new();
         // Per unique model: per level and primitive (its streams placed in
         // the buffer; first index and index count of its culled and its
@@ -560,6 +580,13 @@ impl ModelSet {
                 "a unit model with {} levels of detail, at most {MAX_LEVELS}",
                 model.levels()
             );
+            let per_level = 2 * model.primitives.len();
+            ensure!(
+                model.levels() * per_level <= 1 << 16,
+                "a unit model with {} levels of {} primitives: the triangles' slots are u16",
+                model.levels(),
+                model.primitives.len()
+            );
             let levels: Vec<Level> = (0..model.levels())
                 .map(|level| {
                     (0..model.primitives.len())
@@ -579,9 +606,13 @@ impl ModelSet {
                             // Culled, and two-sided (a double-sided
                             // material's open pieces).
                             let (lists, _) = model.sided_indices(level, p);
+                            let mut side = 0usize;
                             let parts = lists.map(|list| {
                                 let first = indices.len() as u32;
                                 indices.extend_from_slice(&list);
+                                let slot = (level * per_level + 2 * p + side) as u16;
+                                slots.resize(indices.len() / 3, slot);
+                                side += 1;
                                 (first, list.len() as u32)
                             });
                             Ok((record, parts))
@@ -652,9 +683,9 @@ impl ModelSet {
             let Some(model) = model else { continue };
             let m = unique.iter().position(|u| Arc::ptr_eq(u, model)).unwrap();
             let (levels, base_material) = &placed[m];
-            // The darts' region, then per model class and level the
-            // camera's region and one per shadow cascade.
-            let visible_base = capacity * (1 + Self::REGIONS * regions);
+            // Per model class and level the camera's region and one per
+            // shadow cascade.
+            let visible_base = capacity * Self::REGIONS * regions;
             for (level, prims) in levels.iter().enumerate() {
                 let level_base = visible_base + level as u32 * Self::REGIONS * capacity;
                 for (k, (p, &(streams, parts))) in model.primitives.iter().zip(prims).enumerate() {
@@ -732,9 +763,6 @@ impl ModelSet {
             groups[group] += 1;
         }
         let mut template: Vec<u8> = Vec::new();
-        for w in [DART_VERTICES, 0, 0, 0] {
-            template.extend_from_slice(&w.to_le_bytes());
-        }
         let (mut records, mut draws) = (Vec::new(), Vec::new());
         for (k, (_, mc, level, primitive, record, draw)) in pending.into_iter().enumerate() {
             let per_level = classes[mc].commands.len() / classes[mc].levels as usize;
@@ -746,18 +774,24 @@ impl ModelSet {
             draws.push(draw);
         }
         // Each cascade's copy of the commands (counted by the cull, drawn by
-        // the shadow caster), then the water overlay's darts' and models'
-        // (refraction frames: blips and ghosts, drawn after the water).
-        let camera = template[DART_COMMAND_BYTES as usize..].to_vec();
+        // the shadow caster), then the water overlay's (refraction frames:
+        // blips and ghosts, drawn after the water).
+        let camera = template.clone();
         for _ in 0..CASCADES {
             template.extend_from_slice(&camera);
         }
         debug_assert_eq!(template.len() as u64, overlay_offset(draws.len() as u32));
-        for w in [DART_VERTICES, 0, 0, 0] {
-            template.extend_from_slice(&w.to_le_bytes());
-        }
         template.extend_from_slice(&camera);
         debug_assert!(classes.iter().all(|c| !c.commands.contains(&u32::MAX)));
+        // Every triangle's slot leads back to its own command in every
+        // class drawn with its model (the visibility buffer's resolve finds
+        // the draw record this way).
+        debug_assert!(classes.iter().all(|mc| {
+            mc.commands.iter().enumerate().all(|(slot, &k)| {
+                let d = draws[k as usize];
+                (d.first_index / 3..(d.first_index + d.index_count) / 3).all(|t| usize::from(slots[t as usize]) == slot)
+            })
+        }));
         let mut class_commands = Vec::new();
         for mc in &classes {
             table[mc.class as usize].cmd[0] = class_commands.len() as u32;
@@ -769,6 +803,15 @@ impl ModelSet {
         geometry.resize(geometry.len().next_multiple_of(16), 0);
         let index_offset = geometry.len() as u64;
         geometry.extend_from_slice(pipeline::slice_bytes(&indices));
+        debug_assert_eq!(slots.len() * 3, indices.len());
+        // The slots two a word (a u32 storage buffer, at least one).
+        let mut triangle_slots: Vec<u32> = slots
+            .chunks(2)
+            .map(|p| u32::from(p[0]) | (u32::from(p.get(1).copied().unwrap_or(0)) << 16))
+            .collect();
+        if triangle_slots.is_empty() {
+            triangle_slots.push(0);
+        }
         let storage = vk::BufferUsageFlags::STORAGE_BUFFER;
         let mut made: Vec<OwnedBuffer> = Vec::new();
         let result = (|| -> Result<()> {
@@ -783,6 +826,12 @@ impl ModelSet {
                 pipeline::slice_bytes(&materials),
                 storage,
                 "model materials",
+            )?);
+            made.push(upload::buffer(
+                gpu,
+                pipeline::slice_bytes(&triangle_slots),
+                storage,
+                "model triangles",
             )?);
             made.push(upload::buffer(
                 gpu,
@@ -831,17 +880,19 @@ impl ModelSet {
         let [
             geometry,
             materials,
+            triangle_table,
             class_table,
             draw_table,
             class_commands,
             anim,
             class_light_table,
             model_light_table,
-        ]: [OwnedBuffer; 8] = made.try_into().ok().unwrap();
+        ]: [OwnedBuffer; 9] = made.try_into().ok().unwrap();
         Ok(Self {
             geometry,
             index_offset,
             materials,
+            triangle_table,
             class_table,
             draw_table,
             class_commands,
@@ -863,7 +914,7 @@ impl ModelSet {
         })
     }
 
-    /// Commands among the models' (after the darts').
+    /// The camera's model commands.
     pub fn commands(&self) -> u32 {
         self.draws.len() as u32
     }
@@ -890,6 +941,7 @@ impl ModelSet {
         for b in [
             &mut self.geometry,
             &mut self.materials,
+            &mut self.triangle_table,
             &mut self.class_table,
             &mut self.draw_table,
             &mut self.class_commands,

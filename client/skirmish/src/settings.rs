@@ -105,12 +105,13 @@ impl Config {
             shadows: env.setting_or("ground.shadows", 0u8) != 0,
             tileset: env.setting_or("tileset", 0u8) != 0,
         };
-        // A model's draw record has 14 bits of the visibility buffer's y
-        // and its triangle 18 (`visibility.glsl`).
-        let commands = env.setting_or("models.commands", 0u32);
+        // The visibility buffer names a unit's row in 20 bits and a model's
+        // triangle in 18 (`visibility.glsl`); the triangles' slots are u16
+        // (`units_models.glsl`).
+        let capacity = env.setting_or("units.capacity", 0u32);
         assert!(
-            commands <= 1 << 14,
-            "{commands} model commands: the visibility buffer names 16384"
+            capacity <= 1 << 20,
+            "{capacity} unit rows: the visibility buffer names 1048576"
         );
         let triangles = env.setting_or("models.indices", 0u64) / 3;
         assert!(

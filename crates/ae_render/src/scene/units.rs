@@ -8,6 +8,7 @@
 //! |---|---|
 //! | `engine.models.vertices`, `engine.models.indices` | the models' geometry (storage; index) |
 //! | `engine.models.materials`, `.classes`, `.draws`, `.commands`, `.anim`, `.class_lights`, `.lights` | the model set's tables |
+//! | `engine.models.triangles` | per triangle of the indices its slot in its class's commands (u16 pairs) |
 //! | `engine.models.template` | the indirect buffer's first contents (transfer source) |
 //! | `engine.models.rest` | the rest palettes (transfer source) |
 //!
@@ -57,11 +58,22 @@ impl Units {
         self.destroy(gpu);
         let capacity = self.setup.capacity;
         anyhow::ensure!(capacity > 0, "unit capacity 0");
-        let model_set = if self.setup.models.iter().any(Option::is_some) {
-            Some(ModelSet::new(gpu, bindless, &self.setup.models, capacity, MAX_CLASSES).context("unit models")?)
-        } else {
-            None
-        };
+        // Every class has a model: the placeholder where the setup gives
+        // none.
+        let classes_len = self.setup.classes.len().clamp(1, MAX_CLASSES);
+        let models: Vec<_> = (0..classes_len)
+            .map(|c| {
+                Some(
+                    self.setup
+                        .models
+                        .get(c)
+                        .cloned()
+                        .flatten()
+                        .unwrap_or_else(models::placeholder),
+                )
+            })
+            .collect();
+        let model_set = Some(ModelSet::new(gpu, bindless, &models, capacity, MAX_CLASSES).context("unit models")?);
         let mut classes = [[0.8, 0.8, 0.8, 0.0]; MAX_CLASSES];
         for (slot, class) in classes.iter_mut().zip(&self.setup.classes) {
             let c = working.from_gamut(class.gamut, class.color);
@@ -96,6 +108,7 @@ impl Units {
             )?;
             for (name, b) in [
                 ("engine.models.materials", &s.materials),
+                ("engine.models.triangles", &s.triangle_table),
                 ("engine.models.classes", &s.class_table),
                 ("engine.models.draws", &s.draw_table),
                 ("engine.models.commands", &s.class_commands),

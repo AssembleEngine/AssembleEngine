@@ -92,7 +92,7 @@ pub struct Reflection {
     prepare: PipelineId,
     cull: PipelineId,
     draw: PipelineId,
-    units: Option<(UnitMirror, PipelineId, Option<crate::units::ModelPipelines>)>,
+    units: Option<(UnitMirror, crate::units::ModelPipelines)>,
 }
 
 impl Reflection {
@@ -198,16 +198,8 @@ impl Reflection {
         );
         let unit_pipelines = units
             .and_then(|u| u.mirror.map(|mirror| (u, mirror)))
-            .map(|(u, mirror)| {
-                let darts = mirrored(
-                    g,
-                    "units mirror",
-                    spirv!("units_mirror.vert"),
-                    spirv!("units_mirror.frag"),
-                    Extra::default(),
-                    tvk::CULL_NONE,
-                );
-                let models = u.shape.models.map(|_| {
+            .map(|(_, mirror)| {
+                let models = {
                     let model = |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], cull: u32| {
                         mirrored(
                             g,
@@ -228,8 +220,8 @@ impl Reflection {
                         model(g, "units models masked mirror", masked, tvk::CULL_BACK),
                         model(g, "units models masked mirror two-sided", masked, tvk::CULL_NONE),
                     ]
-                });
-                (mirror, darts, models)
+                };
+                (mirror, models)
             });
         let cs = ShaderStage::Compute;
         let wr = Role::StorageBufferWrite(cs);
@@ -331,7 +323,7 @@ impl Reflection {
     }
 
     fn record_units(&self, r: &mut Recorder<'_>, u: &Units) {
-        let Some((mirror, darts, models)) = &self.units else {
+        let Some((mirror, models)) = &self.units else {
             return;
         };
         let mut push = u.push_block();
@@ -341,6 +333,6 @@ impl Reflection {
         }
         push.words[2] = r.storage_buffer(mirror.visible);
         push.words[3] = r.storage_buffer(mirror.indirect);
-        u.record_mirror(r, push, mirror.indirect, *darts, *models);
+        u.record_mirror(r, push, mirror.indirect, *models);
     }
 }

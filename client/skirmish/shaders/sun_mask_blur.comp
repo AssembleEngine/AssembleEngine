@@ -1,0 +1,114 @@
+#version 460
+// One pass of the sun mask's blur (sun_mask.comp): each pixel's hard
+// lookup filtered over its penumbra, a Gaussian (sigma half the radius)
+// along one axis of the ellipse that the penumbra's disc on the receiver
+// makes on the screen: the major axis (words.z = 0), then the minor (1).
+// Screen-space anisotropic blurred soft shadows (Zheng and Saito, SIGGRAPH
+// 2011, whose ellipse is the orthographic view's): here the receiver's
+// plane gives the metres the next pixel right and down lie at (the rays
+// through them met with it), and the ellipse is the disc of the radius in
+// those, so a slope seen at a grazing angle takes few pixels across its
+// foreshortened axis and the penumbra keeps its width on the ground from
+// any view. A tap counts only where its depth lies on the pixel's plane
+// (within a quarter of the radius, or 0.2% of the pixel's distance from the
+// camera, along the view); off it (another unit, the ground behind a unit's
+// silhouette, the sky, past the screen's edge) it is left out and the
+// others' weights renormalised: nothing bleeds in. The ground a unit hides
+// does not count: a shadow lookup for each such tap cost half the blur
+// (docs/PLAN.md), and leaving it out narrows the penumbra next to a unit's
+// feet a little. A radius of 0 (lit, umbra, or a point sun) keeps the pixel
+// as it is; one under half a pixel along the axis too. At most
+// SUN_MASK_TAPS taps each side, spaced wider when the radius is.
+//
+// The terrain's push block (its frame block), with words.z the axis and
+// words2.x the depth's sampled image. The major axis reads the mask
+// (sun_mask.glsl's texel; words.x, sampled) and writes every pixel's lit
+// (words.y, R16F storage); the minor reads those (words.x, sampled) and the
+// mask's centre (words.y, storage), and writes the filtered lit into the
+// mask where the radius is not 0.
+#define GRAPHICS
+#define RESOLVE
+#include "terrain_common.glsl"
+#include "sun_mask.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(r16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_SunLit[];
+layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform uimage2D ae_SunMask[];
+
+#define depthTex sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
+#define maskTex usampler2D(ae_images_uint[ae.words.x], ae_samplers[AE_SAMPLER(0)])
+#define litTex sampler2D(ae_images[ae.words.x], ae_samplers[AE_SAMPLER(0)])
+
+// The lit fraction the pass filters at pixel `t`.
+float litAt(bool major, ivec2 t) {
+    return major ? sunMaskLit(texelFetch(maskTex, t, 0).xy) : texelFetch(litTex, t, 0).r;
+}
+
+const int SUN_MASK_TAPS = 8;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(depthTex, 0);
+    if (any(greaterThanEqual(q, size))) return;
+    bool major = ae.words.z == 0u;
+    uvec2 m = major ? texelFetch(maskTex, q, 0).xy : imageLoad(ae_SunMask[ae.words.y], q).xy;
+    float radius = sunMaskRadius(m);
+    float lit = litAt(major, q);
+    float z = texelFetch(depthTex, q, 0).r;
+    if (radius > 0.0 && z > 0.0) {
+        vec2 sz = vec2(size);
+        vec2 xy = vec2(q) + 0.5;
+        vec3 p = sunMaskWorld(xy, sz, z);
+        vec3 n = sunMaskNormal(m);
+        // The metric of the receiver's plane in pixels: a pixel step s
+        // spans |s.x dx + s.y dy| metres, s^T G s squared. The disc of the
+        // radius is the ellipse s^T G s = radius^2: along G's eigenvector
+        // of eigenvalue l it reaches radius / sqrt(l) pixels.
+        vec3 dx = sunMaskOnPlane(xy + vec2(1.0, 0.0), sz, z, p, n) - p;
+        vec3 dy = sunMaskOnPlane(xy + vec2(0.0, 1.0), sz, z, p, n) - p;
+        float a = dot(dx, dx), b = dot(dx, dy), d = dot(dy, dy);
+        float mean = 0.5 * (a + d);
+        float spread = sqrt(max(0.25 * (a - d) * (a - d) + b * b, 0.0));
+        // The major axis: the smaller eigenvalue (fewer metres a pixel).
+        float l = major ? mean - spread : mean + spread;
+        vec2 axis = abs(a - l) > abs(d - l) ? vec2(-b, a - l) : vec2(d - l, -b);
+        float len = length(axis);
+        axis = len > 1e-20 ? axis / len : (major ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+        float pixels = radius / sqrt(max(l, 1e-12));
+        if (pixels >= 0.5) {
+            int taps = min(int(ceil(pixels)), SUN_MASK_TAPS);
+            float spacing = max(1.0, pixels / float(taps));
+            float k = -2.0 / (pixels * pixels); // -1 / (2 sigma^2), sigma = pixels / 2
+            // A tap's depth on the pixel's plane: reverse Z (near / w) is
+            // affine on a plane across the screen, so it is the pixel's
+            // plus the plane's slopes, from the next pixels' points. The
+            // tolerance in depth: z falls by z / w a metre along the view.
+            float zx = sunMaskDepth(p + dx) - z, zy = sunMaskDepth(p + dy) - z;
+            float view = max(distance(p, u.camPos.xyz), 1e-3);
+            float tolerance = z / view * max(0.25 * radius, 0.002 * view);
+            float sum = lit;
+            float weights = 1.0;
+            for (int i = -taps; i <= taps; ++i) {
+                if (i == 0) continue;
+                float o = float(i) * spacing;
+                ivec2 t = ivec2(floor(xy + axis * o));
+                float w = exp(k * o * o);
+                bool inside = all(greaterThanEqual(t, ivec2(0))) && all(lessThan(t, size));
+                float tz = inside ? texelFetch(depthTex, t, 0).r : 0.0;
+                vec2 step = vec2(t) + 0.5 - xy;
+                bool onPlane = tz > 0.0 && abs(tz - (z + step.x * zx + step.y * zy)) <= tolerance;
+                if (!onPlane) continue;
+                sum += w * litAt(major, t);
+                weights += w;
+            }
+            lit = sum / weights;
+        }
+        if (!major) {
+            imageStore(ae_SunMask[ae.words.y], q, uvec4(floatBitsToUint(lit), m.y, 0u, 0u));
+        }
+    }
+    if (major) {
+        imageStore(ae_SunLit[ae.words.y], q, vec4(lit));
+    }
+}

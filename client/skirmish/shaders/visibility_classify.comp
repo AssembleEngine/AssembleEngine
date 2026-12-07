@@ -1,8 +1,8 @@
 #version 460
 // The visibility buffer's pixels grouped by kind (src/visibility.rs): one
-// pass of a counting sort over the kind digit (terrain, dart, model; the
-// sky is not shaded), the radix sorter's histogram and scatter with four
-// bins. A workgroup takes a 32x32 block in Morton order, 4 pixels a lane,
+// pass of a counting sort over the kind (visibility.glsl's visKind:
+// terrain, model; the sky is not shaded), the radix sorter's histogram and
+// scatter with three bins. A workgroup takes a 32x32 block in Morton order, 4 pixels a lane,
 // and counts its kinds in shared memory.
 //   COUNT:   adds the block's counts to each kind's total (spans[4k]).
 //   else:    takes the block's run in each kind with one atomic add on the
@@ -23,9 +23,9 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifySpans
 #define pixels ae_ClassifyPixels[ae.words.y].pixels
 #define spans ae_ClassifySpans[ae.words.z].spans
 
-shared uint counts[4];
+shared uint counts[3];
 #ifndef COUNT
-shared uint bases[4];
+shared uint bases[3];
 #endif
 
 // Every other bit of v, packed: one axis of a Morton index.
@@ -39,7 +39,7 @@ uint compact(uint v) {
 
 void main() {
     uint lane = gl_LocalInvocationIndex;
-    if (lane < 4u) {
+    if (lane < 3u) {
         counts[lane] = 0u;
     }
     barrier();
@@ -53,7 +53,7 @@ void main() {
         at[j] = block + uvec2(compact(m), compact(m >> 1u));
         kinds[j] = 0u;
         if (all(lessThan(at[j], size))) {
-            kinds[j] = imageLoad(visibilityImage, ivec2(at[j])).x >> 30u;
+            kinds[j] = visKind(imageLoad(visibilityImage, ivec2(at[j])).xy);
         }
         if (kinds[j] != 0u) {
             ranks[j] = atomicAdd(counts[kinds[j]], 1u);
@@ -61,11 +61,11 @@ void main() {
     }
     barrier();
 #ifdef COUNT
-    if (lane >= 1u && lane < 4u && counts[lane] != 0u) {
+    if (lane >= 1u && lane < 3u && counts[lane] != 0u) {
         atomicAdd(spans[4u * lane], counts[lane]);
     }
 #else
-    if (lane >= 1u && lane < 4u) {
+    if (lane >= 1u && lane < 3u) {
         bases[lane] = counts[lane] != 0u ? atomicAdd(spans[4u * lane + 2u], counts[lane]) : 0u;
     }
     barrier();

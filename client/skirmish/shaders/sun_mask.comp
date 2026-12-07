@@ -1,0 +1,69 @@
+#version 460
+// The sun mask: the units' shadow at every opaque pixel of the main view,
+// once a pixel, from the depth prepass (screen-space percentage-closer
+// soft shadows, after MohammadBagher, Kautz, Holzschuch and Soler,
+// "Screen-Space Percentage-Closer Soft Shadows", 2010). Per pixel the hard
+// lookup and the penumbra's radius on the receiver (unit_shadows.glsl's
+// shadowPenumbra: the tiles and the blocker search), which
+// sun_mask_blur.comp then filters over in screen space; the particles'
+// coloured shadow (not blurred) beside it. The terrain's and the units'
+// shading read both at their pixel (terrain.frag, units_shade.glsl).
+//
+// The receiver: the depth's point, on the ground the bilinear ground under
+// it (terrain_shading.glsl's unitShadowReceiver), and the normal the depth
+// prepass stored (visibility.glsl): the ground's (groundNormalAt, its
+// slopes), or the model's interpolated vertex normal, reversed on a back
+// face.
+//
+// The terrain's push block (terrain.rs: its frame block, heights, the
+// shadow map 7 and the coloured shadows 8), with words.x, words.y the mask's
+// (sun_mask.glsl's texel) and the tint's storage images, words2.x, words2.y the depth's and the
+// visibility buffer's sampled images.
+#define GRAPHICS
+// The frame block's inverse view-projection.
+#define RESOLVE
+#include "terrain_common.glsl"
+#include "terrain_shading.glsl"
+#include "visibility.glsl"
+#include "sun_mask.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly uimage2D ae_SunMask[];
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_SunTint[];
+
+#define depthTex sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
+#define visibilityTex usampler2D(ae_images_uint[ae.words2.y], ae_samplers[AE_SAMPLER(0)])
+
+// The depth's world point at pixel `q` (its depth in `z`).
+vec3 worldAt(ivec2 q, vec2 size, out float z) {
+    z = texelFetch(depthTex, q, 0).r;
+    return sunMaskWorld(vec2(q) + 0.5, size, z);
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    vec2 size = vec2(textureSize(depthTex, 0));
+    if (any(greaterThanEqual(q, ivec2(size)))) return;
+    uvec2 vis = texelFetch(visibilityTex, q, 0).xy;
+    uint kind = visKind(vis);
+    uvec2 mask = sunMaskPack(1.0, 0.0, vec3(0.0, 1.0, 0.0));
+    vec3 tint = vec3(1.0);
+    if (kind != VIS_KIND_SKY) {
+        float z;
+        vec3 p = worldAt(q, size, z);
+        vec3 n = visNormal(vis);
+        vec3 receiver = kind == VIS_KIND_TERRAIN ? unitShadowReceiver(p) : p;
+        float radius;
+        float lit = unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes,
+                                 u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), receiver, n, true,
+                                 tint, radius);
+        mask = sunMaskPack(lit, radius, n);
+    }
+    imageStore(ae_SunMask[ae.words.x], q, uvec4(mask, 0u, 0u));
+    // The tint only when the particles' coloured shadows are drawn (the
+    // shading reads it then only).
+    if (u.unitShadowAxes[0].w > 0.5) {
+        imageStore(ae_SunTint[ae.words.y], q, vec4(tint, 1.0));
+    }
+}

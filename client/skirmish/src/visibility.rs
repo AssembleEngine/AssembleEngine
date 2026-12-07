@@ -1,7 +1,7 @@
 //! The visibility mode's shading order (`prepass=2`). After the depth
 //! prepass, the visibility buffer's pixels are grouped by kind: one pass of
-//! a counting sort over the kind digit (the radix sorter's histogram and
-//! scatter with four bins, `visibility_classify.comp`). A workgroup takes a
+//! a counting sort over the kind (the radix sorter's histogram and scatter
+//! with three bins, `visibility_classify.comp`). A workgroup takes a
 //! 32x32 block in Morton order and counts its kinds in shared memory; the
 //! count pass adds them to each kind's total, `visibility_spans.comp` lays
 //! the kinds' runs out and their dispatches, and the scatter pass takes the
@@ -9,16 +9,17 @@
 //! kind's pixels then lie block by block (the blocks in no fixed order:
 //! every pixel is shaded once whatever its place), Morton order within.
 //! Each kind is shaded by a compute dispatch over its run (the terrain's,
-//! the darts', the models'), writing the scene and the glow, which are
+//! the models'), writing the scene and the glow, which are
 //! cleared first: the sky keeps the clear colour.
 
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 
-/// The kinds (`visibility.glsl`'s top two bits); 0, the sky, is not shaded.
+/// The kinds (`visibility.glsl`'s `visKind`); 0, the sky, is not shaded.
 pub const KIND_TERRAIN: u64 = 1;
-pub const KIND_DART: u64 = 2;
-pub const KIND_MODEL: u64 = 3;
+pub const KIND_MODEL: u64 = 2;
+/// The kinds, the sky's included.
+const KINDS: u64 = 3;
 /// A kind's words in the spans (count, first, cursor, 0) and in the
 /// dispatches (x, 1, 1, 0).
 const KIND_BYTES: u64 = 16;
@@ -52,13 +53,13 @@ impl Shading {
         );
         let spans = g.buffer(
             "visibility.spans",
-            4 * KIND_BYTES,
+            KINDS * KIND_BYTES,
             storage | vk::BUFFER_TRANSFER_DST,
             Class::Transient,
         );
         let dispatch = g.buffer(
             "visibility.dispatch",
-            4 * KIND_BYTES,
+            KINDS * KIND_BYTES,
             storage | vk::BUFFER_INDIRECT,
             Class::Transient,
         );

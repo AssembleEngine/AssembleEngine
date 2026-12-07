@@ -4,17 +4,18 @@
 // integer lattice, so vertices shared by neighbouring leaves are bit-identical.
 #define GRAPHICS
 #include "terrain_common.glsl"
-#include "visibility.glsl"
 
 layout(location = 0) in ivec4 inWeights; // (w0, w1, w2, 0), sum = SUBMESH_DENOM
 
 // PREPASS (the depth prepass's variant): only the position, the clip
-// distances and the surface (visibility.glsl).
+// distances and the surface (visibility.glsl): the leaf, and where the
+// ground's normal is looked up (prepass_terrain.frag).
 #ifndef PREPASS
 layout(location = 0) out vec3 outWorld;
 layout(location = 1) flat out uint outDepth;
 #else
-layout(location = 7) flat out uvec2 outVis;
+layout(location = 0) out vec2 outXZ;
+layout(location = 7) flat out uint outLeaf;
 #endif
 
 out gl_PerVertex {
@@ -67,6 +68,7 @@ void main() {
     outWorld = world;
     outDepth = depth;
 #else
-    outVis = uvec2(VIS_TERRAIN | uint(gl_InstanceIndex), uint(gl_VertexIndex));
+    outXZ = world.xz;
+    outLeaf = uint(gl_InstanceIndex);
 #endif
 }

@@ -22,11 +22,21 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geom
 // non-indexed, a vertex per corner) and its resolve.
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ModelIndices { uint modelIndices[]; } ae_ModelIndices[];
 #define modelIndices ae_ModelIndices[AE_BUF(23)].modelIndices
+// Per triangle of the indices its slot in its class's commands (the
+// level, the primitive and the side: cmd.y a level), two u16 a word: the
+// visibility buffer's triangle gives its draw record
+// (units_models.frag.glsl's resolveModel).
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ModelTriangles { uint modelTriangles[]; } ae_ModelTriangles[];
+#define modelTriangles ae_ModelTriangles[AE_BUF(24)].modelTriangles
+
+uint modelTriangleSlot(uint triangle) {
+    return (modelTriangles[triangle >> 1u] >> (16u * (triangle & 1u))) & 0xffffu;
+}
 
 struct Material {
     vec4 baseColor;
     vec4 emissive;  // rgb; w: alpha cutoff (negative: opaque)
-    vec4 params;    // normal scale, occlusion strength, double-sided, unused
+    vec4 params;    // normal scale, occlusion strength, double-sided, class colour (models.rs CLASS_COLOUR)
     vec4 pbr;       // x: metallic factor, y: roughness factor
     uvec4 tex;      // texture slots: base colour, normal, occlusion, emissive (0: none)
     uvec4 uvSet;
@@ -53,7 +63,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Pale
 
 struct ModelClass {
     vec4 sphere; // bounding sphere (at rest, or over its clips), fitted units
-    uvec4 cmd;   // first entry in classCommands, commands per level (0: a dart), rest palette offset, joints
+    uvec4 cmd;   // first entry in classCommands, commands per level (0: no model, not drawn), rest palette offset, joints
     vec4 fit;    // x: 1 / footprint radius
     uvec4 pose;  // in anim[]: first bone, bones, first joint, 0
     uvec4 levels;  // x: levels of detail (1: the full one alone)

@@ -12,9 +12,24 @@
 // Sunlight reaching world point p (normal n) past the units; `tint` past
 // the particles. Handles: the units' shadow map 7 with the comparison
 // sampler 4, the particles' coloured shadows 8 with sampler 3 (each a
-// 1x1 stand-in when off).
+// 1x1 stand-in when off). The terrain's shading from the visibility buffer
+// (RESOLVE) reads the sun mask instead (terrain.frag).
+#ifndef RESOLVE
 float unitSunAt(vec3 p, vec3 n, out vec3 tint) {
-    return unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), p, n, tint);
+    float radius;
+    return unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), p, n, false, tint, radius);
+}
+#endif
+
+// Where the units' shadow is looked up for the ground drawn at `world`:
+// the bilinear ground under it (what the hills' shadow heights and the
+// units' feet are measured against), not the LOD mesh's height, held
+// within the margin the page requests allow; the terrain's shading and the
+// sun mask (sun_mask.comp) alike.
+vec3 unitShadowReceiver(vec3 world) {
+    float ground = sampleHeight(world.xz / u.map.w);
+    float margin = shadowTerrainHeightMargin(u.unitShadowOrigin[UNIT_CASCADES - 1].w);
+    return vec3(world.x, clamp(ground, world.y - margin, world.y + margin), world.z);
 }
 
 // Sunlight reaching height `y` over world point `xz` past the hills: 1 at

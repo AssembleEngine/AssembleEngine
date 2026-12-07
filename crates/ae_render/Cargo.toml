@@ -26,6 +26,11 @@ ae_model.workspace = true
 gpu-allocator = { version = "0.28.0", default-features = false, features = ["std", "vulkan"] }
 sdl3-sys = { version = "0.7.2", features = ["use-ash-v0-38"] }
 
+[build-dependencies]
+# The units' placeholder model (`assets/models/placeholder/dart.glb`),
+# converted at build time so the renderer links no glTF importer.
+ae_gltf.workspace = true
+
 [dev-dependencies]
 wat = "1"
 ae_abi.workspace = true

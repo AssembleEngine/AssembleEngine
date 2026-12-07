@@ -1,4 +1,4 @@
-// The units' shadow map (src/shadow.rs) for the classes with models: every
+// The units' shadow map (src/shadow.rs): every
 // model command in one multi-draw per cascade (ae.words.x), one instance
 // per unit of the command's class the cull found in the cascade (the
 // class's region of the visible list for that cascade), skinned as
@@ -8,7 +8,7 @@
 #define MODELS
 #include "units_common.glsl"
 #include "units_models.glsl"
-#include "units_dart.glsl"
+#include "units_place.glsl"
 
 #ifdef MASKED
 // For the masked caster's alpha test (units_models_shadow_masked.frag):

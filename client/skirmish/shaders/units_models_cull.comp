@@ -6,7 +6,8 @@
 // a unit off the screen still casts its shadow), counted in each of that level's
 // commands (one per primitive, classCommands), and queued for the pose
 // (queuePose, then flushPose once per invocation after the cull; a row with
-// POSE_ALWAYS is queued whatever draws it); the others as darts.
+// POSE_ALWAYS is queued whatever draws it). Every class has a model (the
+// engine's placeholder by default); one without commands is not drawn.
 // With SUB (refraction frames), blips and ghosts go to the water
 // overlay's commands instead of the camera's (appendOverlay).
 // Every row's placement goes to the end of the visible list (placeUnit,
@@ -21,7 +22,7 @@
 #define MODELS
 #include "units_common.glsl"
 #include "units_models.glsl"
-#include "units_dart.glsl"
+#include "units_place.glsl"
 
 // How far a floating hull may ride off its flat-water position (the full
 // tier's waves, water_patch.glsl WAVE_BOUND): the cull widens its sphere by
@@ -114,13 +115,7 @@ void cull(uint i) {
     if (mirrorListsBound() && eligible(i)) {
         Unit m = mirrorUnit(unit, i);
         placeUnit(ae.words.z, i, m);
-        if (mc.cmd.y == 0u) {
-            vec3 c = m.pos + vec3(0.0, 0.4 * m.size, 0.0);
-            float mr = 1.6 * m.size + rideMargin(m);
-            if (mirrorReachesWater(c, mr) && inMirrorView(c, mr)) {
-                mirrorVisible[atomicAdd(mirrorWords[1], 1u)] = i;
-            }
-        } else {
+        if (mc.cmd.y != 0u) {
             vec4 s = mc.sphere;
             vec3 c = place(m, s.xyz);
             float mr = s.w * m.size + rideMargin(m);
@@ -131,20 +126,6 @@ void cull(uint i) {
     }
 #endif
     if (mc.cmd.y == 0u) {
-        vec3 centre = unit.pos + vec3(0.0, 0.4 * unit.size, 0.0);
-        float r = 1.6 * unit.size + rideMargin(unit);
-#ifdef MIRROR
-        if (!mirrorReachesWater(centre, r)) return;
-#endif
-        if (inView(centre, r)) {
-#if defined(SUB) && !defined(MIRROR)
-            if (!eligible(i)) {
-                visible[u.counts.y - 1u - atomicAdd(cmdWords[overlayWord() + 1u], 1u)] = i;
-                return;
-            }
-#endif
-            visible[atomicAdd(cmdWords[1], 1u)] = i;
-        }
         return;
     }
     vec4 sphere = mc.sphere;

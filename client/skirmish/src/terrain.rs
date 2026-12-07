@@ -150,6 +150,8 @@ pub struct GroundInputs {
     pub errors: ImageId,
     pub materials: ImageId,
     pub shadows: ImageId,
+    /// The ground's slopes (`slopes.rs`; its normal).
+    pub slopes: ImageId,
     pub albedo: ImageId,
     pub normals: ImageId,
     pub noise: ImageId,
@@ -158,22 +160,25 @@ pub struct GroundInputs {
 
 impl GroundInputs {
     /// A unit pass's ground reads: the heights, the hill shadows, the
-    /// pyramid.
+    /// slopes, the pyramid.
     pub fn sampled_heights<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
         pass.sampled(self.heights, stage)
             .sampled(self.shadows, stage)
+            .sampled(self.slopes, stage)
             .sampled(self.pyramid, stage)
     }
 
     /// The engine's ground images, with `heights` declared already and the
-    /// hills' shadows the module's (`hills.rs`).
-    pub fn declare<M>(g: &mut Graph<M>, heights: ImageId, shadows: ImageId) -> Self {
+    /// hills' shadows and the slopes the module's (`hills.rs`,
+    /// `slopes.rs`).
+    pub fn declare<M>(g: &mut Graph<M>, heights: ImageId, shadows: ImageId, slopes: ImageId) -> Self {
         Self {
             heights,
             pyramid: g.engine_image("engine.ground.pyramid"),
             errors: g.engine_image("engine.ground.errors"),
             materials: g.engine_image("engine.ground.materials"),
             shadows,
+            slopes,
             albedo: g.engine_image("engine.tileset.albedo"),
             normals: g.engine_image("engine.tileset.normals"),
             noise: g.engine_image("engine.tileset.noise"),
@@ -187,6 +192,7 @@ impl GroundInputs {
             .sampled(self.errors, stage)
             .sampled(self.materials, stage)
             .sampled(self.shadows, stage)
+            .sampled(self.slopes, stage)
             .sampled(self.albedo, stage)
             .sampled(self.normals, stage)
             .sampled(self.noise, stage)
@@ -434,7 +440,7 @@ impl Terrain {
         let prepass = g.pipeline(&Pipeline::Graphics {
             name: "terrain prepass",
             vertex: spirv!("terrain_prepass.vert"),
-            fragment: spirv!("prepass_visibility.frag"),
+            fragment: spirv!("prepass_terrain.frag"),
             topology: tvk::TOPOLOGY_TRIANGLE_LIST,
             polygon: tvk::POLYGON_FILL,
             cull,
@@ -528,6 +534,7 @@ impl Terrain {
         targets: Targets,
         lights: LightBuffers,
         shading: crate::visibility::Shading,
+        sun: Option<crate::sun_mask::SunMask>,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) {
         let (frame, table, leaves) = (self.frame, self.table, self.leaves);
@@ -546,10 +553,22 @@ impl Terrain {
             None => pass,
         };
         let pass = lights.reads(received.sampled_at(ground.sampled(pass, cs), cs), cs);
+        let pass = match sun {
+            Some(sun) => sun.reads(pass, cs),
+            None => pass,
+        };
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let images = (r.sampled(depth), r.sampled(v));
-            get(m).record_resolve(r, images, &shading)
+            get(m).record_resolve(r, images, &shading, sun)
         }));
+    }
+
+    /// A compute pass's reads of the terrain's frame block and handle
+    /// table, with the heights (the sun mask's, `sun_mask.rs`, which pushes
+    /// the terrain's block).
+    pub fn frame_reads<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        let pass = pass.uniform(self.frame, stage).uniform(self.table, stage);
+        self.ground.sampled_heights(pass, stage)
     }
 
     /// The depth prepass's reads (its draw's vertex stage); `ground`: the
@@ -656,6 +675,10 @@ impl Terrain {
             ix.storage_buffer(r.decal_materials),
         ];
         handles.extend(self.lights.handles(ix));
+        // The ground's slopes, a sampled image (the push block's image
+        // slots are taken; `terrain_common.glsl`'s slopeTex).
+        debug_assert_eq!(handles.len(), 13);
+        handles.push(ix.sampled(self.ground.slopes));
         up.write_pod(self.table, 0, &handles);
         let gi = &self.ground;
         let mut push = Push::default();
@@ -776,14 +799,19 @@ impl Terrain {
     }
 
     /// The shading from the visibility buffer (`terrain.frag`'s RESOLVE):
-    /// `images`, the depth's and the buffer's indices.
+    /// `images`, the depth's and the buffer's indices; the sun mask in
+    /// place of the shadow map and the coloured shadows (images 7, 8).
     fn record_resolve(
         &self,
         r: &mut Recorder<'_>,
         (depth, visibility): (u32, u32),
         shading: &crate::visibility::Shading,
+        sun: Option<crate::sun_mask::SunMask>,
     ) {
         let (pipeline, mut push) = self.shading(r);
+        if let Some(sun) = sun {
+            push.image(7, r.sampled(sun.mask)).image(8, r.sampled(sun.tint));
+        }
         let [pixels, spans, scene, glow] = shading.indices(r);
         push.words[0] = pixels;
         push.words[1] = spans;

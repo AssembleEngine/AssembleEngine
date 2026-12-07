@@ -1797,8 +1797,8 @@ fn tileset_scene(
 /// silhouette a quarter of the way around the shortest arc.
 /// The HUD's selection reaches the scene inside the one client module: a
 /// click the module's UI half takes picks a unit, and its scene half draws
-/// that unit white (a dart) or lightened halfway to white (a model, whose
-/// vertex colour is white), the others as without a selection.
+/// that unit lightened halfway to white (the placeholder, after its class
+/// colour, and a block model), the others as without a selection.
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn the_module_draws_the_units_its_hud_selected() {
@@ -1922,7 +1922,7 @@ fn the_module_draws_the_units_its_hud_selected() {
         height: 240,
     };
     let mut camera = None;
-    // Each unit's pixel, models or darts, with the first selected or not.
+    // Each unit's pixel, block models or the placeholder, with the first selected or not.
     let mut render = |models: bool, click: bool| -> Vec<[i32; 3]> {
         let feed = unit_world(7, at_rest(columns.clone()), 0);
         let setup = UnitsSetup {
@@ -1986,7 +1986,7 @@ fn the_module_draws_the_units_its_hud_selected() {
     };
     for models in [false, true] {
         let (plain, selected) = (render(models, false), render(models, true));
-        let what = if models { "model" } else { "dart" };
+        let what = if models { "model" } else { "placeholder" };
         let [r, g, b] = plain[0];
         assert!(r > 2 * g && r > 2 * b, "an unselected {what} is red: {r} {g} {b}");
         let [r, g, b] = selected[0];
@@ -3250,6 +3250,117 @@ fn hill_shadow_edits_match_a_fresh_bake() {
     assert_clean(&gpu);
 }
 
+/// The ground's slopes after terrain edits (`slopes.rs` bakes the edited
+/// corners and one more around them; the terrain's shading takes its
+/// normal from them): towers in view raised, added next to each other,
+/// lowered and taken away draw the same frame, byte for byte, as the final
+/// map loaded fresh. Leaving the border corner out of the bake fails it.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn ground_slope_edits_match_a_fresh_bake() {
+    use ae_render::terrain::edit::TerrainEditor;
+    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use ae_render::thread::{Headless, TargetInfo};
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let (cells, cell, scale) = (128usize, 8.0f32, 100.0f32);
+    type Rect = (usize, usize, usize, usize);
+    let a: Rect = (60, 60, 63, 63);
+    // Touching a's corners: their shared corners take both edits.
+    let b: Rect = (64, 60, 66, 62);
+    let c: Rect = (58, 66, 61, 69);
+    let ground = |towers: &[(Rect, f32)]| {
+        let towers = towers.to_vec();
+        move |x: usize, y: usize| {
+            towers
+                .iter()
+                .find(|&&((x0, y0, x1, y1), _)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y))
+                .map_or(10.0, |&(_, h)| h)
+        }
+    };
+    let source = |towers: &[(Rect, f32)]| {
+        let (heightmap, _, _) = Heightmap::from_cells((cells, cells), ground(towers), Some((scale, 0.0)));
+        let pyramid = build_pyramid(&heightmap, scale, 0.0);
+        let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
+        Arc::new(TerrainSource {
+            heightmap,
+            pyramid,
+            info,
+            materials: None,
+        })
+    };
+    let start = vec![(a, 30.0)];
+    // Each edit: the towers after it and the cells it changed.
+    let edits: Vec<(Vec<(Rect, f32)>, Rect)> = vec![
+        (vec![(a, 60.0)], a),
+        (vec![(a, 60.0), (b, 40.0)], b),
+        (vec![(a, 60.0), (b, 40.0), (c, 25.0)], c),
+        (vec![(a, 20.0), (b, 40.0), (c, 25.0)], a),
+        (vec![(a, 20.0), (c, 25.0)], b),
+    ];
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let render = |source: Arc<TerrainSource>, edits: &[(Vec<(Rect, f32)>, Rect)]| -> Vec<u8> {
+        let mut app = App::new(source.clone());
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            // On ground no edit touches: the camera's height is the
+            // loaded map's under its target.
+            view.camera.target = Vec2::new(62.0 * cell, 76.0 * cell);
+            view.camera.pitch = 0.9;
+            view.camera.distance = 220.0;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 12).unwrap();
+        let mut editor = TerrainEditor::new(&source);
+        for (version, (towers, (x0, y0, x1, y1))) in edits.iter().enumerate() {
+            let update = editor
+                .edit(
+                    version as u32 + 1,
+                    &[(*x0 as i32, *y0 as i32, *x1 as i32, *y1 as i32)],
+                    ground(towers),
+                    |_, _| 0,
+                )
+                .unwrap();
+            app.terrain_edits().lock().unwrap().pending.push(update);
+            run.frames(&mut app, 4).unwrap();
+        }
+        run.frames(&mut app, 12).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let before = render(source(&start), &[]);
+    let edited = render(source(&start), &edits);
+    let fresh = render(source(&edits.last().unwrap().0), &[]);
+    let moved = before.iter().zip(&fresh).filter(|(a, b)| a != b).count();
+    let differ = edited.iter().zip(&fresh).filter(|(a, b)| a != b).count();
+    println!("{moved} bytes differ from the map before the edits, {differ} from the fresh bake");
+    assert!(moved > 100, "the edits change the ground in view: {moved} bytes");
+    assert_eq!(differ, 0, "the edited map against the fresh one");
+    assert_clean(&gpu);
+}
+
 /// The units' shadows (`shadows.draw` into the cascaded `shadows.map`): on
 /// flat ground seen from 75° up, a unit in view (A, pointing at the sun),
 /// a big one placed just off the left edge of the view (B, every corner
@@ -3341,7 +3452,9 @@ fn units_cast_shadows() {
             .then(|| (v as usize * extent.width as usize + u as usize) * 4)
     };
 
-    // The darts as units.vert builds them: (x, z, heading x, heading z, radius).
+    // The darts as the placeholder model draws them
+    // (assets/models/placeholder/dart.glb): (x, z, heading x, heading z,
+    // radius).
     const CORNERS: [[f32; 3]; 4] = [[1.3, 0.25, 0.0], [-0.9, 0.0, -0.8], [-0.9, 0.0, 0.8], [-0.5, 0.9, 0.0]];
     const FACES: [usize; 12] = [0, 1, 3, 0, 3, 2, 1, 2, 3, 0, 2, 1];
     let corners = |(x, z, hx, hz, r): (f32, f32, f32, f32, f32)| -> [Vec3; 4] {
@@ -3593,7 +3706,9 @@ fn units_cast_shadows() {
     // A's shadow edge: more of it between shade and sun than under a point
     // sun, whose edge is a texel of bilinear blend. A is low (its shadow's
     // far edge about 1.5 m from it): a 10 degree disc widens the edge by
-    // some 13 cm (measured: 114 points against 61).
+    // some 13 cm. Measured: 114 points against 61 with the per-pixel soft
+    // lookup; 92 with the sun mask's blur, 89 once the blur leaves out the
+    // ground a unit hides (sun_mask_blur.comp).
     let between = |p: &[u8]| {
         edge.iter()
             .filter(|&&i| (0.35 * luma(&plain, i)..0.95 * luma(&plain, i)).contains(&luma(p, i)))
@@ -3605,7 +3720,7 @@ fn units_cast_shadows() {
         edge.len()
     );
     assert!(
-        2 * soft >= 3 * hard && soft >= hard + 30,
+        3 * soft >= 4 * hard && soft >= hard + 20,
         "the penumbra: {soft} against {hard}"
     );
     assert_clean(&gpu);
@@ -4803,7 +4918,8 @@ fn model_box(m: &mut ae_model::Model, min: [f32; 3], max: [f32; 3], material: u3
 /// Units drawn with models (M11 step 2), validation clean: a piece model
 /// built here (a red opaque block at its front, +X; a blue alpha-masked
 /// block at its right, +Z; a green block in the middle masked away by its
-/// alpha), the Khronos Fox (textured, skinned, at rest) and a dart in one
+/// alpha), the Khronos Fox (textured, skinned, at rest) and a class
+/// without a model (the engine's placeholder, in its class colour) in one
 /// frame. The front and the right land where the heading puts them (the
 /// model is neither turned nor mirrored), the masked-away block shows the
 /// ground, the Fox shows its texture, and every unit passes the cull. With
@@ -5070,7 +5186,10 @@ fn units_draw_models() {
     let [cr, cg, cb] = pixel(at(fx, fy, fh, fr, Vec3::new(0.0, 0.3, 0.0)));
     assert!(cr > cb + 30 && cr > 60, "the Fox's texture: {cr} {cg} {cb}");
     let [cr, cg, cb] = pixel(Vec3::new(560.0, 50.0, 580.0));
-    assert!(cr > 2 * cg && cb > 2 * cg, "the dart: {cr} {cg} {cb}");
+    assert!(
+        cr > 2 * cg && cb > 2 * cg,
+        "the placeholder in its class colour: {cr} {cg} {cb}"
+    );
     // With the units' shadow map: the ground down-sun of the first block
     // unit's red block (its top centre's shadow) darkens; open ground does
     // not change.
@@ -5101,18 +5220,28 @@ fn units_draw_models() {
         (luma(&pixels, open) - luma(&shaded, open)).abs() <= 6,
         "open ground unchanged"
     );
-    // The visibility buffer names each pixel's surface: its kind (the top
-    // two bits) and object, and its triangle's provoking vertex.
-    let surface = |p: Vec3| -> (u32, u32, u32) {
+    // The visibility buffer names each pixel's surface (`visibility.glsl`):
+    // its kind (x's top bit; all ones the sky), its object (x's low 20
+    // bits), its triangle (y's low 18) and its normal (10 + 10 bits folded
+    // onto the octahedron).
+    let surface = |p: Vec3| -> (u32, u32, u32, Vec3) {
         let i = index(p) / 4 * 8;
         let word = |at: usize| u32::from_le_bytes(visibility[at..at + 4].try_into().unwrap());
         let (x, y) = (word(i), word(i + 4));
-        (x >> 30, x & ((1 << 30) - 1), y)
+        let kind = if x == u32::MAX { 0 } else { (x >> 31) + 1 };
+        let o = Vec2::new(((x >> 20) & 1023) as f32, ((y >> 18) & 1023) as f32) / 1023.0 * 2.0 - 1.0;
+        let mut n = Vec3::new(o.x, 1.0 - o.x.abs() - o.y.abs(), o.y);
+        if n.y < 0.0 {
+            let (nx, nz) = (n.x, n.z);
+            n.x = (1.0 - nz.abs()) * nx.signum();
+            n.z = (1.0 - nx.abs()) * nz.signum();
+        }
+        (kind, x & ((1 << 20) - 1), y & ((1 << 18) - 1), n.normalize())
     };
-    let (terrain, dart, model) = (1, 2, 3);
-    let (kind, leaf, vertex) = surface(open);
+    let (terrain, model) = (1, 2);
+    let (kind, leaf, _, normal) = surface(open);
     assert_eq!(kind, terrain, "open ground is the terrain's");
-    assert!(vertex < 64, "a vertex of the leaf's sub-mesh: {vertex} (leaf {leaf})");
+    assert!(normal.y > 0.5, "the ground's normal points up: {normal} (leaf {leaf})");
     for (row, &(x, y, h, r, _)) in units.iter().enumerate().filter(|u| u.1.4 == 0) {
         let row = row as u32;
         let front = surface(at(x, y, h, r, Vec3::new(0.8, 0.6, 0.0)));
@@ -5123,21 +5252,26 @@ fn units_draw_models() {
             (model, row),
             "row {row}'s blue block (masked, kept)"
         );
-        // Their materials are two primitives: two draw records (y's top 14
-        // bits), each with its own vertices (the low 18).
+        // Their materials are two primitives: two triangles, each with its
+        // own slot and so its own draw record. The points are on the
+        // blocks' tops: their normals point up (the opaque prepass's and
+        // the masked one's).
         assert!(
-            front.2 >> 18 != right.2 >> 18,
-            "the two blocks' records differ: {front:?} {right:?}"
+            front.2 != right.2,
+            "the two blocks' triangles differ: {front:?} {right:?}"
         );
+        for (name, s) in [("red", front), ("blue", right)] {
+            assert!(s.3.y > 0.999, "row {row}'s {name} block's top: normal {}", s.3);
+        }
         let centre = surface(at(x, y, h, r, Vec3::ZERO));
         assert_eq!(centre.0, terrain, "row {row}'s green block is masked away: {centre:?}");
     }
     let fox = surface(at(fx, fy, fh, fr, Vec3::new(0.0, 0.3, 0.0)));
     assert_eq!((fox.0, fox.1), (model, 1), "the Fox: {fox:?}");
-    let (kind, row, vertex) = surface(Vec3::new(560.0, 50.0, 580.0));
-    assert_eq!((kind, row), (dart, 2), "the dart (vertex {vertex})");
-    assert!(vertex < 12, "a vertex of the dart: {vertex}");
-    let sky = visibility.chunks(8).filter(|t| t.iter().all(|&b| b == 0)).count();
+    // The class without a model: the engine's placeholder.
+    let (kind, row, triangle, _) = surface(Vec3::new(560.0, 50.0, 580.0));
+    assert_eq!((kind, row), (model, 2), "the placeholder (triangle {triangle})");
+    let sky = visibility.chunks(8).filter(|t| t.iter().all(|&b| b == 0xff)).count();
     assert_eq!(sky, 0, "the view is all ground and units");
     assert_clean(&gpu);
 }
@@ -5781,9 +5915,9 @@ fn units_pick_levels_by_screen_error() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         // The levels follow the placement records, the list's last words.
         let row_levels = visible[visible.len() - capacity..][..units.len()].to_vec();
-        // One primitive: the camera's command k (after the darts' 4 words)
-        // is level k; its instance count is its second word.
-        let counts = (0..levels).map(|k| indirect[4 + 5 * k + 1]).collect();
+        // One primitive: the camera's command k is level k; its instance
+        // count is its second word.
+        let counts = (0..levels).map(|k| indirect[5 * k + 1]).collect();
         (row_levels, counts)
     };
 
@@ -11982,7 +12116,7 @@ const SCENE_EXTENT: vk::Extent2D = vk::Extent2D {
 /// The mirror cull's water tiles (`units_mirror_water.comp`) keep every unit
 /// whose reflection the water can show and drop units far from any water
 /// on the screen. An 8 km map, sea along its west edge and land 30 m high
-/// elsewhere; a row of darts on the shore and a block of 400 about 3.5 km
+/// elsewhere; a row of units on the shore and a block of 400 about 3.5 km
 /// inland, from 3 km over the shore and from 20 km: the reflection target is
 /// identical with the tiles and with each unit's widened box tested alone
 /// (`units.mirror_tiles=0`, the conservative test before the tiles), the
@@ -12059,7 +12193,11 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
         width: 320,
         height: 240,
     };
-    // The reflection target and the darts' mirror instance count.
+    // The frame (the water shows the reflection where the water is) and the
+    // units' mirror instance count. Not the reflection target whole: the
+    // cull promises only the reflections some water pixel samples
+    // (units_mirror_cull.glsl), and a dropped inland unit's image there lies
+    // over land.
     let render = |settings: &str, target: Vec2, distance: f32| -> (Vec<u8>, u32) {
         let mut app = App::new(source.clone())
             .with_water()
@@ -12081,7 +12219,6 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
                 min_pixels: 1.0,
                 models: vec![None],
             })
-            .with_probe("water.reflection")
             .with_probe("units.indirect_reflect");
         app.settings = settings.into();
         {
@@ -12100,10 +12237,16 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
             color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
         };
         run_headless(&gpu, &mut app, info, 4, config()).unwrap();
-        let reflection = app.probed_named("water.reflection").unwrap();
-        let mirrored = words(&app.probed_named("units.indirect_reflect").unwrap())[1];
+        let frame = app.readback().unwrap();
+        // Every unit is the placeholder (one level, one primitive: two
+        // commands, culled and two-sided, each counting the unit). The
+        // buffer holds the camera's commands, each cascade's and the
+        // overlay's: 5 copies of 5 words.
+        let indirect = words(&app.probed_named("units.indirect_reflect").unwrap());
+        let commands = indirect.len() / 25;
+        let mirrored = (0..commands).map(|k| indirect[5 * k + 1]).sum::<u32>() / 2;
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
-        (reflection, mirrored)
+        (frame, mirrored)
     };
     let near = Vec2::new(sea as f32 * cell + 300.0, side * 0.5);
     let far = Vec2::new(2400.0, side * 0.5);
@@ -12122,7 +12265,7 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
         }
         assert!(
             tiled == whole,
-            "the reflection the water samples is unchanged ({distance} m)"
+            "the frame (the reflection the water samples) is unchanged ({distance} m)"
         );
     }
     assert_eq!(gpu.instance.counters.errors(), 0);

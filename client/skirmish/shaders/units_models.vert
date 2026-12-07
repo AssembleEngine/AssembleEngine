@@ -2,23 +2,26 @@
 // Every model command of one pipeline in one multi-draw: the command's
 // record by gl_DrawID; one instance per visible unit of its class (its
 // region of the visible list), skinned by the unit's palette range and
-// placed like the dart (units_dart.glsl).
+// placed by the unit (units_place.glsl).
 #define MODELS
 #include "units_common.glsl"
 #include "units_models.glsl"
-#include "units_dart.glsl"
-#include "visibility.glsl"
+#include "units_place.glsl"
 
 // PREPASS (the depth prepass's variants): the position, and with
 // PREPASS_MASKED what the alpha mask reads (units_models_prepass.frag).
 // PULL: the visibility buffer's draws, non-indexed over the same commands
 // (gl_VertexIndex is the corner's place in the index buffer, which the
-// vertex reads itself): the triangle (the corner / 3) is the surface
-// (visibility.glsl).
+// vertex reads itself): the row, the triangle (the corner / 3) and the
+// normal are the surface (visibility.glsl).
+#if !defined(PREPASS) || defined(PULL)
+layout(location = 1) out vec3 outNormal;
+#endif
 #ifndef PREPASS
 layout(location = 0) out vec3 outWorld;
-layout(location = 1) out vec3 outNormal;
 layout(location = 2) out vec4 outTangent;
+// The unit's class (its colour tints the class-colour materials).
+layout(location = 8) flat out uint outClass;
 #endif
 #if !defined(PREPASS) || defined(PREPASS_MASKED)
 layout(location = 3) out vec4 outUv;
@@ -54,10 +57,13 @@ void main() {
     Skinned s = skinVertex(d, uint(gl_VertexIndex), poseOffset(row));
 #endif
     vec3 world = place(unit, s.pos * modelClasses[d.cls].fit.x);
+#if !defined(PREPASS) || defined(PULL)
+    outNormal = orient(unit, s.normal);
+#endif
 #ifndef PREPASS
     outWorld = world;
-    outNormal = orient(unit, s.normal);
     outTangent = vec4(orient(unit, s.tangent.xyz), s.tangent.w);
+    outClass = unit.cls;
 #endif
 #if !defined(PREPASS) || defined(PREPASS_MASKED)
     outUv = s.uv;
@@ -73,7 +79,7 @@ void main() {
 #endif
 #endif
 #ifdef PULL
-    outVis = uvec2(VIS_MODEL | row, (record << VIS_RECORD_SHIFT) | corner / 3u);
+    outVis = uvec2(row, corner / 3u);
 #endif
 #ifdef MIRROR
     gl_Position = u.mirrorProj * vec4(world, 1.0);

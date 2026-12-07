@@ -1,4 +1,4 @@
-// A model's material (src/models.rs) lit like the darts (units.frag): sun
+// A model's material (src/models.rs) and the units' lighting: sun
 // past the hills, the units and the particles, sky, fog. glTF's
 // metallic-roughness: base colour, metallic and roughness (factors and
 // texture), normal map, occlusion and emissive.
@@ -16,7 +16,7 @@
 // does, and the pixel's barycentrics (visibility_resolve.glsl) interpolate
 // them; the textures' gradients come from the barycentrics'. The prepass
 // tested the alpha mask.
-#include "units_dart.glsl"
+#include "units_place.glsl"
 #include "visibility.glsl"
 #include "visibility_resolve.glsl"
 #include "units_shade.glsl"
@@ -26,6 +26,9 @@ vec4 inTangent;
 vec4 inUv;
 vec4 inColor;
 uint inMaterial;
+uint inClass;
+// A two-sided command's triangle seen from behind (resolveModel).
+bool inBackFace;
 // The UV sets' change one pixel right and one down.
 vec4 uvDx, uvDy;
 vec4 surfaceFragCoord;
@@ -39,6 +42,11 @@ layout(location = 2) in vec4 inTangent;
 layout(location = 3) in vec4 inUv;
 layout(location = 4) in vec4 inColor;
 layout(location = 5) flat in uint inMaterial;
+layout(location = 8) flat in uint inClass;
+// Only the two-sided pipelines draw back faces. The reflection flips the
+// front-face state with its winding (reflect.rs), so gl_FrontFacing names
+// the true front there too.
+#define inBackFace (!gl_FrontFacing)
 
 #ifdef SUB
 layout(location = 6) flat in float inSceneAlpha;
@@ -98,11 +106,14 @@ vec4 sampleMetallicRoughness(Material m) {
 // The pixel's surface from the visibility buffer.
 void resolveModel() {
     uvec2 vis = texelFetch(resolveVisibility, shadePixel, 0).xy;
-    uint row = vis.x & ~VIS_KIND;
-    uint record = vis.y >> VIS_RECORD_SHIFT;
-    uint first = 3u * (vis.y & ((1u << VIS_RECORD_SHIFT) - 1u));
-    DrawRecord d = draws[record];
+    uint row = visObject(vis);
+    uint triangle = visTriangle(vis);
+    uint first = 3u * triangle;
     Unit unit = placedUnit(row);
+    // The draw record: the triangle's slot in its class's commands (the
+    // same in every class drawn with its model), through the class's.
+    uint slot = modelTriangleSlot(triangle);
+    DrawRecord d = draws[classCommands[modelClasses[unit.cls].cmd.x + slot]];
     uint pose = poseOffset(row);
     float fit = modelClasses[d.cls].fit.x;
     Skinned s0 = skinVertex(d, modelIndices[first], pose);
@@ -110,8 +121,15 @@ void resolveModel() {
     Skinned s2 = skinVertex(d, modelIndices[first + 2u], pose);
     vec3 w0 = place(unit, s0.pos * fit), w1 = place(unit, s1.pos * fit), w2 = place(unit, s2.pos * fit);
     vec2 size = vec2(textureSize(resolveVisibility, 0));
-    Barycentrics b = barycentrics(u.viewProj * vec4(w0, 1.0), u.viewProj * vec4(w1, 1.0), u.viewProj * vec4(w2, 1.0),
-                                  pixelNdc(shadeXY, size), size);
+    vec4 c0 = u.viewProj * vec4(w0, 1.0), c1 = u.viewProj * vec4(w1, 1.0), c2 = u.viewProj * vec4(w2, 1.0);
+    Barycentrics b = barycentrics(c0, c1, c2, pixelNdc(shadeXY, size), size);
+    // A back face, as the rasterizer's gl_FrontFacing tells it: the
+    // screen's winding (counter-clockwise is front, the viewport keeps
+    // NDC's y down), from the clip positions' determinant, whose sign is
+    // the projected triangle's times w0 w1 w2 (right also with a corner
+    // behind the camera). Only a two-sided command's (the slot's low bit:
+    // a double-sided material's open pieces) are drawn.
+    inBackFace = (slot & 1u) != 0u && determinant(mat3(c0.xyw, c1.xyw, c2.xyw)) > 0.0;
     vec3 l = b.l;
     inWorld = l.x * w0 + l.y * w1 + l.z * w2;
     surfaceFragCoord = fragCoordAt(u.viewProj, inWorld, shadeXY);
@@ -121,6 +139,7 @@ void resolveModel() {
     uvDx = b.ddx.x * s0.uv + b.ddx.y * s1.uv + b.ddx.z * s2.uv;
     uvDy = b.ddy.x * s0.uv + b.ddy.y * s1.uv + b.ddy.z * s2.uv;
     inColor = l.x * s0.color + l.y * s1.color + l.z * s2.color;
+    inClass = unit.cls;
     inMaterial = d.material | (min(d.level, 7u) << 28u) | (selectedRow(row) ? 0x80000000u : 0u);
 #ifdef SUB
     inSceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
@@ -138,8 +157,6 @@ void main() {
     if (m.tex.x != 0u) {
         base *= sampleTex(m, 0u);
     }
-    // A unit the HUD selected: its base colour halfway to white.
-    base.rgb = mix(base.rgb, vec3(1.0), 0.5 * float(inMaterial >> 31));
     // Tinted by the level of detail (u.lod.y; the L key): green full,
     // then yellow, orange, red, magenta, blue, cyan, white (level 7).
     if (u.lod.y > 0.5) {
@@ -155,9 +172,17 @@ void main() {
     // glTF's base colour (sRGB) is BT.709: the lighting runs in the
     // working space.
     base.rgb = aeToWorking(base.rgb, wide);
+    // A class-colour material (params.w; the placeholder's): the unit's
+    // class colour (working space, as the frame block holds it).
+    if (m.params.w > 0.5) {
+        base.rgb *= u.classes[inClass].rgb;
+    }
+    // A unit the HUD selected: its base colour halfway to white.
+    base.rgb = mix(base.rgb, vec3(1.0), 0.5 * float(inMaterial >> 31));
     vec3 n = normalize(inNormal);
     vec3 t = inTangent.xyz;
-    if (m.params.z > 0.5 && dot(n, UNIT_VIEW_POS - inWorld) < 0.0) {
+    // A back face (a two-sided command's): its normal reversed (glTF).
+    if (inBackFace) {
         n = -n;
         t = -t;
     }
@@ -219,7 +244,7 @@ void main() {
 #ifdef RESOLVE
 #undef main
 void main() {
-    if (!shadeBegin(VIS_MODEL >> 30u)) {
+    if (!shadeBegin(VIS_KIND_MODEL)) {
         return;
     }
     resolveMain();

@@ -1,0 +1,36 @@
+#version 460
+// The ground's slopes (src/slopes.rs): for each heightmap corner of the
+// push block's rectangle, the ground's slope along world x and z (metres a
+// metre), a 3x3 Sobel over the corners' heights (the [1 2 1] weights
+// across, the edge's corners repeated past the map), into RG16F. The
+// ground's normal is normalize(-x, 1, -z) of the slopes filtered between
+// corners (terrain_common.glsl's groundNormalAt).
+//
+// Push words: the rectangle's corners (x0, y0, x1, y1, inclusive), then
+// the output image, the scale (world height a normalised one over 8 cells'
+// metres, as float bits), unused, the handle table (none). Image 0: the
+// ground's normalised heights (engine.ground.heights).
+#include "bindless.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rg16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_slope_images[];
+#define OUT ae_slope_images[ae.words2.x]
+#define HEIGHTS AE_S2D(0, 0)
+
+void main() {
+    ivec2 c = ivec2(ae.words.xy) + ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThan(c, ivec2(ae.words.zw)))) {
+        return;
+    }
+    ivec2 last = textureSize(HEIGHTS, 0) - 1;
+    float h[3][3]; // [z][x], each -1..1 around c
+    for (int z = 0; z < 3; z++) {
+        for (int x = 0; x < 3; x++) {
+            h[z][x] = texelFetch(HEIGHTS, clamp(c + ivec2(x - 1, z - 1), ivec2(0), last), 0).r;
+        }
+    }
+    float sx = (h[0][2] + 2.0 * h[1][2] + h[2][2]) - (h[0][0] + 2.0 * h[1][0] + h[2][0]);
+    float sz = (h[2][0] + 2.0 * h[2][1] + h[2][2]) - (h[0][0] + 2.0 * h[0][1] + h[0][2]);
+    imageStore(OUT, c, vec4(vec2(sx, sz) * uintBitsToFloat(ae.words2.y), 0.0, 0.0));
+}

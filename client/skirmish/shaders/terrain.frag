@@ -30,6 +30,21 @@
 #define SHADE_GLOW AE_IMAGE(13)
 #include "visibility_shade.glsl"
 #define resolveDepth sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
+
+// Sunlight reaching the shaded pixel past the units, `tint` past the
+// particles: the sun mask's (sun_mask.comp, its blur), images 7 and 8 in
+// place of the shadow map and the coloured shadows. p and n are the mask's
+// to choose (unitShadowReceiver).
+float unitSunAt(vec3 p, vec3 n, out vec3 tint) {
+    tint = vec3(1.0);
+    if (!UNIT_SHADOWS || u.unitShadowScale[0].w < 0.5) return 1.0;
+    if (u.unitShadowAxes[0].w > 0.5) {
+        tint = texelFetch(sampler2D(ae_images[AE_IMAGE(8)], ae_samplers[AE_SAMPLER(0)]), shadePixel, 0).rgb;
+    }
+    // The mask's lit fraction (sun_mask.glsl's texel, x).
+    return uintBitsToFloat(texelFetch(usampler2D(ae_images_uint[AE_IMAGE(7)], ae_samplers[AE_SAMPLER(0)]),
+                                      shadePixel, 0).x);
+}
 vec3 inWorld;
 uint inDepth;
 // gl_FragCoord with the surface's depth (the light clusters' slice):
@@ -373,8 +388,8 @@ void main() {
     float z = texelFetch(resolveDepth, shadePixel, 0).r;
     inWorld = resolveWorld(shadeXY, size, z);
     surfaceFragCoord = vec4(shadeXY, z, 1.0);
-    inDepth = depthOf(uint(leaves[vis.x & ~VIS_KIND].b.z));
-    if (vis.y == VIS_WIRE) {
+    inDepth = depthOf(uint(leaves[visLeaf(vis)].b.z));
+    if (visWire(vis)) {
         // The wireframe's line (debug; the prepass drew it over the
         // surface, `prepass_wire.frag`): lighter on deeper (smaller) leaves
         // keeps dense areas readable. Over the sky the depth meets no
@@ -386,9 +401,7 @@ void main() {
 #endif
     float cs = u.map.w;
     vec2 cell = inWorld.xz / cs;
-    float hl = sampleHeight(cell - vec2(1, 0)), hr = sampleHeight(cell + vec2(1, 0));
-    float hd = sampleHeight(cell - vec2(0, 1)), hu = sampleHeight(cell + vec2(0, 1));
-    vec3 n = normalize(vec3(hl - hr, 2.0 * cs, hd - hu));
+    vec3 n = groundNormalAt(cell);
 #ifdef RESOLVE
     vec3 dPdx = resolveOnPlane(shadeXY + vec2(1, 0), size, z, inWorld, n) - inWorld;
     vec3 dPdy = resolveOnPlane(shadeXY + vec2(0, 1), size, z, inWorld, n) - inWorld;
@@ -522,9 +535,7 @@ void main() {
     vec3 tint;
     // Bias from the heightfield surface, so texture normals cannot bend
     // or break the edges of a nearby unit's shadow.
-    float margin = shadowTerrainHeightMargin(u.unitShadowOrigin[UNIT_CASCADES - 1].w);
-    vec3 receiver = vec3(ground.x, clamp(ground.y, inWorld.y - margin, inWorld.y + margin), ground.z);
-    float units = unitSunAt(receiver, heightNormal, tint);
+    float units = unitSunAt(unitShadowReceiver(inWorld), heightNormal, tint);
     // Direct sun and sky as illuminance (lux), before the receiver cosine;
     // the sky is the hemispherical approximation (half on verticals). The
     // terrain is a rough dielectric (F0 0.04, the tileset's roughness);
@@ -611,7 +622,7 @@ void main() {
 #ifdef RESOLVE
 #undef main
 void main() {
-    if (!shadeBegin(VIS_TERRAIN >> 30u)) {
+    if (!shadeBegin(VIS_KIND_TERRAIN)) {
         return;
     }
     resolveMain();

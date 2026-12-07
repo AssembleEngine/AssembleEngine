@@ -197,6 +197,72 @@ float shadowSoft(uint image, uint samplerIndex, int level, vec2 uv, float depth,
     }
     return lit / float(taps);
 }
+// The sun mask's lookup (sun_mask.comp; screen-space percentage-closer
+// soft shadows after MohammadBagher, Kautz, Holzschuch and Soler, 2010):
+// the hard lookup (shadowPcf) and the penumbra's radius on the receiver,
+// metres, which the mask's blur filters it over (sun_mask_blur.comp). The
+// tiles and the blocker search are shadowSoft's (1 and 2); the radius is 0
+// where they settle the pixel (nothing nearer the sun in reach: lit; every
+// texel nearer: umbra) and where the search finds no blocker. Negative
+// when the level cannot answer.
+float shadowPenumbra(uint image, uint samplerIndex, int level, vec2 uv, float depth, float tanHalf, float texel,
+                     float perMetre, ivec2 cells, vec2 lean, out float radius) {
+    radius = 0.0;
+    float reach = shadowSoftReach(tanHalf, texel);
+    if (reach < 1.0) return shadowPcf(image, samplerIndex, level, uv, depth);
+    vec2 at = uv * float(SHADOW_LEVEL_SIZE) - 0.5;
+    vec2 plane = lean * (texel * perMetre);
+    ivec2 low = ivec2(floor(at - reach));
+    ivec2 high = ivec2(floor(at + reach)) + 1;
+    bool onePage = all(greaterThanEqual(low, ivec2(0))) && all(lessThan(high, ivec2(SHADOW_LEVEL_SIZE)))
+        && all(equal(low / SHADOW_PAGE_SIZE, high / SHADOW_PAGE_SIZE));
+    uint pageEntry = onePage ? shadowEntry(image, samplerIndex, low / SHADOW_PAGE_SIZE, level) : 0u;
+
+    // 1. The tiles.
+    ivec2 first = clamp(low, ivec2(0), ivec2(SHADOW_LEVEL_SIZE - 1)) / SHADOW_TILE_SIZE;
+    ivec2 last = clamp(high, ivec2(0), ivec2(SHADOW_LEVEL_SIZE - 1)) / SHADOW_TILE_SIZE;
+    float nearest = 0.0;
+    float farthest = 1.0;
+    for (int y = first.y; y <= last.y; ++y) {
+        for (int x = first.x; x <= last.x; ++x) {
+            ivec2 tile = ivec2(x, y);
+            uint entry = onePage ? pageEntry : shadowEntry(image, samplerIndex, tile / SHADOW_PAGE_TILES, level);
+            if (entry == SHADOW_PAGE_UNBACKED) return -1.0;
+            if (entry == SHADOW_PAGE_EMPTY) {
+                farthest = 0.0;
+                continue;
+            }
+            uint packed = texelFetch(vsmTexture(image, samplerIndex),
+                                     shadowTileTexel((entry & SHADOW_SLOT_MASK) - 1u, tile % SHADOW_PAGE_TILES), 0).r;
+            nearest = max(nearest, float(packed >> 16) / 65535.0);
+            farthest = min(farthest, float(packed & 0xffffu) / 65535.0);
+        }
+    }
+    if (nearest <= depth) return 1.0;
+    if (farthest > depth + reach * length(plane)) return 0.0;
+
+    // 2. The blockers: within the nearest caster's penumbra.
+    float turn = 6.2831853 * shadowHash(ivec2(floor(at * 4.0)) + cells);
+    float search = clamp((nearest - depth) / perMetre * tanHalf / texel, 1.0, reach);
+    float sum = 0.0;
+    float count = 0.0;
+    int blockerTaps = search < 3.0 ? 4 : 8;
+    for (int i = 0; i < blockerTaps; ++i) {
+        vec2 o = shadowVogel(i, blockerTaps, turn) * search;
+        vec4 d;
+        ivec2 a = ivec2(floor(at + o));
+        if (!(onePage ? shadowQuadIn(image, samplerIndex, pageEntry, a, d)
+                      : shadowQuad(image, samplerIndex, level, a, d))) return -1.0;
+        vec4 blocks = vec4(greaterThan(d, vec4(depth + dot(o, plane))));
+        sum += dot(blocks, d);
+        count += dot(blocks, vec4(1.0));
+    }
+    float lit = shadowPcf(image, samplerIndex, level, uv, depth);
+    if (count > 0.0 && lit >= 0.0) {
+        radius = min((sum / count - depth) / perMetre * tanHalf, reach * texel);
+    }
+    return lit;
+}
 #undef vsmTexture
 
 // The particles' coloured shadow on a level (`shadows.color`, written by
@@ -241,15 +307,21 @@ vec3 shadowTint(uint tintImage, uint tintSampler, int level, vec2 uv, float z, f
 
 // Return a negative value when the level cannot answer. When the page
 // pool fills, the caller can continue to a coarser level.
+// `penumbra`: the sun mask's lookup (shadowPenumbra, the radius in
+// `radius`), else the receiver's own (shadowSoft; `radius` 0).
 float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, bool colored,
                         int level, vec3 c, float depthScale, float tanHalf, float texel, ivec2 cells,
-                        vec2 lean, out vec3 tint) {
+                        vec2 lean, bool penumbra, out vec3 tint, out float radius) {
     vec2 uv = c.xy * 0.5 + 0.5;
     tint = vec3(1.0);
+    radius = 0.0;
     if (max(abs(c.x), abs(c.y)) > SHADOW_EDGE_END) return -1.0;
 
     float depth = clamp(c.z, 0.0, 1.0);
-    float lit = tanHalf > 0.0
+    float lit = penumbra
+        ? shadowPenumbra(shadowImage, shadowSampler, level, uv, depth, tanHalf, texel, depthScale, cells, lean,
+                         radius)
+        : tanHalf > 0.0
         ? shadowSoft(shadowImage, shadowSampler, level, uv, depth, tanHalf, texel, depthScale, cells, lean)
         : shadowPcf(shadowImage, shadowSampler, level, uv, depth);
     if (lit < 0.0) return lit;
@@ -264,8 +336,12 @@ float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, ui
     return lit;
 }
 
-float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, vec4 axes[3], vec4 origin[UNIT_CASCADES], vec4 scale[UNIT_CASCADES], vec3 sun, vec3 p, vec3 n, out vec3 tint) {
+// Sunlight reaching world point p (normal n) past the units, `tint` past
+// the particles. `penumbra`: the sun mask's lookup, the hard lit fraction
+// and in `radius` the penumbra's radius in metres (sampleShadowLevel).
+float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, vec4 axes[3], vec4 origin[UNIT_CASCADES], vec4 scale[UNIT_CASCADES], vec3 sun, vec3 p, vec3 n, bool penumbra, out vec3 tint, out float radius) {
     tint = vec3(1.0);
+    radius = 0.0;
 #ifdef MIRROR
     return 1.0;
 #endif
@@ -284,6 +360,7 @@ float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint ti
     vec3 nl = vec3(dot(axes[0].xyz, n), dot(axes[1].xyz, n), dot(axes[2].xyz, n));
     vec2 lean = -nl.xy / max(nl.z, 0.25);
     float fineLit = 1.0;
+    float fineRadius = 0.0;
     float coarseWeight = 0.0;
     for (int level = 0; level < UNIT_CASCADES; ++level) {
         // Apply the small bias after subtracting the origin, in local
@@ -298,15 +375,20 @@ float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint ti
         float pageMetres = origin[level].w * float(SHADOW_PAGE_SIZE);
         ivec2 cells = ivec2(round(origin[level].xy / pageMetres)) * (SHADOW_PAGE_SIZE * 4);
         vec3 levelTint;
+        float levelRadius;
         float lit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored, level, c,
-                                      scale[level].z, tanHalf, origin[level].w, cells, lean, levelTint);
+                                      scale[level].z, tanHalf, origin[level].w, cells, lean, penumbra, levelTint,
+                                      levelRadius);
         if (lit < 0.0) continue;
         if (coarseWeight > 0.0) {
             tint = mix(tint, levelTint, coarseWeight);
+            radius = mix(fineRadius, levelRadius, coarseWeight);
             return mix(fineLit, lit, coarseWeight);
         }
         tint = levelTint;
         fineLit = lit;
+        fineRadius = levelRadius;
+        radius = levelRadius;
         if (level == UNIT_CASCADES - 1) break;
 
         float edgeWeight = smoothstep(SHADOW_EDGE_START, SHADOW_EDGE_END, max(abs(c.x), abs(c.y)));

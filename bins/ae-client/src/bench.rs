@@ -63,7 +63,7 @@
 //! its own look (no observer), the skirmish's mechs, the sim still at tick
 //! 300, from `--battle`'s camera.
 //!
-//! The units are darts but in the `-fox` scenes and `battle-mech`, which draw the content's
+//! The units are the engine's placeholder model but in the `-fox` scenes and `battle-mech`, which draw the content's
 //! Fox (`content/models/fox.aemodel`) for every unit look, under each
 //! look's model name (the game's units wear mechs), animated by the sim
 //! (the clips the scripts and `face` play, their aim turns): the module uploads

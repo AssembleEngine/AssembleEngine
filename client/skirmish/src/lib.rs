@@ -7,7 +7,7 @@
 //!
 //! One file per feature, each declaring its resources and passes over the
 //! graph and recording them in its callbacks. The frame, in order: the
-//! hills' shadows (when the ground changed), the waves, the terrain's LOD, the units' poses, the lights' clusters, the
+//! hills' shadows and the ground's slopes (when the ground changed), the waves, the terrain's LOD, the units' poses, the lights' clusters, the
 //! shadows, the depth prepass (the units' and the terrain's depth and
 //! visibility buffer), the visibility buffer's pixels grouped by kind, the
 //! terrain's shading (compute), the reflection, the units' shading
@@ -37,6 +37,8 @@ mod program;
 mod reflect;
 mod settings;
 mod shadows;
+mod slopes;
+mod sun_mask;
 mod terrain;
 mod ui;
 mod units;
@@ -131,6 +133,7 @@ struct Scene {
     feed_refract: bool,
     shadows: Option<shadows::Shadows>,
     hills: hills::Hills,
+    slopes: slopes::Slopes,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     waves: Option<waves::Waves>,
@@ -163,6 +166,10 @@ fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
 
 fn hills_of(s: &mut Scene) -> &mut hills::Hills {
     &mut s.hills
+}
+
+fn slopes_of(s: &mut Scene) -> &mut slopes::Slopes {
+    &mut s.slopes
 }
 
 fn units_of(s: &mut Scene) -> &mut units::Units {
@@ -219,7 +226,9 @@ impl SceneModule for Scene {
         // The hills' shadows first: everything that shades samples them.
         let heights = g.engine_image("engine.ground.heights");
         let hills = hills::Hills::declare(g, &c, heights, samplers, hills_of);
-        let ground = terrain::GroundInputs::declare(g, heights, hills.image);
+        // The ground's slopes too (its normal).
+        let slopes = slopes::Slopes::declare(g, &c, heights, samplers, slopes_of);
+        let ground = terrain::GroundInputs::declare(g, heights, hills.image, slopes.image);
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
         let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
@@ -325,8 +334,11 @@ impl SceneModule for Scene {
             p.declare_shadows(g, maps.color, particles_of);
         }
         // The depth prepass: every opaque surface's depth and visibility,
-        // the units first (they hide the ground).
-        let mut pass = Pass::raster("depth prepass").color_clear(targets.visibility, [0.0; 4]);
+        // the units first (they hide the ground). The visibility buffer
+        // clears to the sky's texel, all ones (the clear's bits reach the
+        // uint target as they are).
+        let sky = [f32::from_bits(u32::MAX); 4];
+        let mut pass = Pass::raster("depth prepass").color_clear(targets.visibility, sky);
         pass = terrain.prepass_reads(pass.depth_clear(depth, 0.0), units.is_none());
         if let Some(u) = &units {
             pass = u.prepass_reads(pass);
@@ -341,10 +353,17 @@ impl SceneModule for Scene {
             }
             s.terrain.record_prepass(r);
         }));
+        // The units' shadow at every opaque pixel, which the shading reads
+        // (`sun_mask.rs`).
+        let sun = shadows.as_ref().map(|_| {
+            sun_mask::SunMask::declare(g, &terrain, targets, received, (w, h), |s: &mut Scene| {
+                (&s.terrain, s.shadows.as_ref().expect("shadows"))
+            })
+        });
         // The visibility buffer's pixels grouped by kind; each kind's
         // shading is a compute dispatch over its run (`visibility.rs`).
         let shading = visibility::Shading::declare(g, targets.visibility, targets.scene, targets.glow, clear, (w, h));
-        terrain.declare_draw(g, targets, lights.buffers, shading, |s: &mut Scene| &mut s.terrain);
+        terrain.declare_draw(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
         let reflection = reflect_tier.then(|| {
@@ -362,7 +381,7 @@ impl SceneModule for Scene {
             )
         });
         if let Some(u) = &units {
-            u.declare_draw(g, shading, units_of);
+            u.declare_draw(g, shading, sun, units_of);
         }
         // With refraction the particles' sim runs before the view under the
         // water, which draws the split's particles below the surface.
@@ -421,6 +440,7 @@ impl SceneModule for Scene {
             feed_refract: false,
             shadows,
             hills,
+            slopes,
             lights,
             terrain,
             waves,
@@ -447,6 +467,7 @@ impl SceneModule for Scene {
                 *new = old;
             }
             scene.hills.baked = old.hills.baked;
+            scene.slopes.baked = old.slopes.baked;
             scene.explode = old.explode;
             scene.emitted = old.emitted;
             scene.fx = old.fx;
@@ -553,6 +574,7 @@ impl SceneModule for Scene {
             }
         }
         self.hills.update(f, up);
+        self.slopes.update(f);
         let c = &self.config;
         let casting = self.shadows.is_some() && f.flags & debug::SHADOWS != 0;
         // The cascades carry the particles' coloured shadows when those

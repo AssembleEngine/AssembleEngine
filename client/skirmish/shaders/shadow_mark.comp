@@ -1,9 +1,8 @@
 #version 460
+#define MODELS
 #include "units_common.glsl"
-#ifdef MODELS
 #include "units_models.glsl"
-#endif
-#include "units_dart.glsl"
+#include "units_place.glsl"
 #include "water_patch.glsl"
 #include "shadow_storage.glsl"
 #include "shadow_cache.glsl"
@@ -17,7 +16,6 @@ ShadowCaster currentCaster(uint row) {
     bool dynamic = false;
     // The level of detail the camera's cull picked (units_models_cull.comp).
     uint level = 0u;
-#ifdef MODELS
     ModelClass model = modelClasses[unit.cls];
     if (model.cmd.y != 0u) {
         vec4 sphere = model.sphere;
@@ -27,7 +25,6 @@ ShadowCaster currentCaster(uint row) {
         radius = sphere.w * unit.size;
         level = min(ae_Levels[UNIT_VISIBLE_INDEX].levelWords[levelAt(row)], model.levels.x - 1u);
     }
-#endif
     // Wave riding tilts the sphere around the unit and raises or lowers its base.
     if (u.height.w > 0.5 && (uint(u.classes[unit.cls].w) & 1u) != 0u) {
         radius += length(centre - unit.pos);

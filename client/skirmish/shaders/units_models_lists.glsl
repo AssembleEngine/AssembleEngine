@@ -1,5 +1,5 @@
 // The instance count of model command k.
-uint countWord(uint k) { return 4u + 5u * k + 1u; }
+uint countWord(uint k) { return 5u * k + 1u; }
 
 // The first of the class's commands at `level` in classCommands.
 uint levelCommands(ModelClass mc, uint level) { return mc.cmd.x + level * mc.cmd.y; }

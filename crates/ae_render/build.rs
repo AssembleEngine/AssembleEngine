@@ -22,6 +22,7 @@ fn main() {
     // restamp the list, not reuse a warm build's.
     println!("cargo:rerun-if-env-changed=GLSLC");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
+    placeholder(&out);
     let glslc = std::env::var("GLSLC").unwrap_or_else(|_| "glslc".into());
     // The tests' own shaders (the frame graph demo, the bindless probes)
     // are compiled beside the engine's.
@@ -102,6 +103,23 @@ fn main() {
         writeln!(hashes, "{name} {:016x}", fnv(&bytes)).unwrap();
     }
     std::fs::write(Path::new(&out).join("spirv_hashes.txt"), hashes).expect("writing the SPIR-V hash list");
+}
+
+/// The units' placeholder model (`crate::models::placeholder`): the glTF
+/// converted to an engine model, its footprint radius 1 (a unit's radius
+/// reaches the tails' width, as the dart's did).
+fn placeholder(out: &str) {
+    let source = "../../assets/models/placeholder/dart.glb";
+    println!("cargo:rerun-if-changed={source}");
+    let mut converted = ae_gltf::convert_file(Path::new(source)).expect("converting the placeholder model");
+    assert!(
+        converted.warnings.is_empty(),
+        "the placeholder model: {:?}",
+        converted.warnings
+    );
+    converted.model.footprint = Some(1.0);
+    std::fs::write(Path::new(out).join("placeholder.aemodel"), converted.model.to_bytes())
+        .expect("writing the placeholder model");
 }
 
 /// FNV-1a, as the tests' frame hash uses it.

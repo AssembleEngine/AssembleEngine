@@ -88,18 +88,11 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Inst
 #ifdef CULL
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer Visible { uint visible[]; } ae_Visible[];
 #define visible ae_Visible[UNIT_VISIBLE_INDEX].visible
-#ifdef MODELS
-// The darts' VkDrawIndirectCommand (words 0..3), then one
-// VkDrawIndexedIndirectCommand (5 words) per model primitive and class
-// (counts.w of them), then the same commands again for each shadow
-// cascade.
+// One VkDrawIndexedIndirectCommand (5 words) per model primitive and
+// class (counts.w of them), then the same commands again for each shadow
+// cascade, then the water overlay's (overlayWord).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Indirect { uint cmdWords[]; } ae_Indirect[];
 #define cmdWords ae_Indirect[UNIT_INDIRECT_INDEX].cmdWords
-#else
-// The camera's command, then the water overlay's (overlayWord).
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Indirect { uint vertexCount; uint instanceCount; uint firstVertex; uint firstInstance; uint overlay[4]; } ae_Indirect[];
-#define cmd ae_Indirect[UNIT_INDIRECT_INDEX]
-#endif
 #else
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Visible { uint visible[]; } ae_Visible[];
 #define visible ae_Visible[UNIT_VISIBLE_INDEX].visible
@@ -137,10 +130,14 @@ uint levelAt(uint i) { return u.lists.x + 8u * u.counts.y + i; }
 // Sunlight reaching world point p (normal n) past the units; `tint` past
 // the particles. Handles: the units' shadow map 2 with the nearest
 // sampler 4, the particles' coloured shadows 3 with sampler 3 (each a
-// 1x1 stand-in when off).
+// 1x1 stand-in when off). The shading from the visibility buffer
+// (RESOLVE) reads the sun mask instead (units_shade.glsl).
+#ifndef RESOLVE
 float unitSunAt(vec3 p, vec3 n, out vec3 tint) {
-    return unitShadowAt(AE_IMAGE(2), AE_SAMPLER(4), AE_IMAGE(3), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), p, n, tint);
+    float radius;
+    return unitShadowAt(AE_IMAGE(2), AE_SAMPLER(4), AE_IMAGE(3), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), p, n, false, tint, radius);
 }
+#endif
 
 // Sunlight reaching world point p past the hills (terrain_shading.glsl's
 // sunAt with the units' uniforms).
@@ -335,7 +332,7 @@ Unit mirrorUnit(Unit unit, uint i) {
 // The reflection's lists, filled by the same dispatch (`units.cull` with
 // the reflection's buffers): words.y = 1, words.z the visible list,
 // words.w the indirect arguments (water/reflect.rs push_buffers), in the
-// main lists' layout (the darts' count at word 1, then the commands).
+// main lists' layout.
 // Declared apart so the main lists' macros do not rename them.
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer MirrorVisible { uint mirrorVisible[]; } ae_MirrorVisible[];
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer MirrorIndirect { uint mirrorWords[]; } ae_MirrorIndirect[];
@@ -354,13 +351,13 @@ bool inMirrorView(vec3 centre, float r) {
 #endif
 
 // The water overlay's commands in the indirect buffer (models.rs
-// overlay_offset, in words): after the darts' command, the camera's model
-// commands and each shadow cascade's copy; laid out as the camera's. In
+// overlay_offset, in words): after the camera's model commands and each
+// shadow cascade's copy; laid out as the camera's. In
 // refraction frames the SUB cull splits the camera's lists by eligible():
 // Own and Seen rows from the front of each region under the camera's
 // commands (drawn before the water copy), blips and ghosts from the back
 // under the overlay's (drawn over the water, units.water_overlay).
-uint overlayWord() { return 4u + 5u * u.counts.w * (1u + uint(UNIT_CASCADES)); }
+uint overlayWord() { return 5u * u.counts.w * (1u + uint(UNIT_CASCADES)); }
 
 #ifndef CULL
 // The row of instance `instance` in the list region at `base`: from the
@@ -375,7 +372,8 @@ uint drawnRow(uint base, uint instance) {
 }
 #endif
 
-// The class is drawn with a model (src/models.rs), not a dart.
+// The class has a model (src/models.rs; every class the engine gives
+// does, the placeholder by default).
 bool hasModel(uint cls) {
     return (uint(u.classes[cls].w) & 2u) != 0u;
 }

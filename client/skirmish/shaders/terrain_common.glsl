@@ -27,7 +27,9 @@
 // Buffers (bindless.glsl): the handle table holds, in order, the frame
 // block, the tree, bits, snapshot, leaves, indirect, the tileset block
 // (terrain.frag), the vision (terrain_shading.glsl), the decal list and
-// materials (terrain_decals.glsl), then the lights (AE_LIGHT_BASE 10).
+// materials (terrain_decals.glsl), then the lights (AE_LIGHT_BASE 10),
+// then the ground's slopes, a sampled image (slopeTex; the push block's
+// image slots are taken).
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform FrameUBO {
     mat4 viewProj;
     vec4 camPos;         // render camera
@@ -99,6 +101,9 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) BUF_QUAL buffer Indi
 #define heightTex AE_S2D(1, 1)  // normalised heights, linear filtering
 #define errorTex AE_S2D(2, 0)   // mip m: E_(m+1), exact error at spacing 2^(m+1)
 #define materialTex AE_US2D(3, 0) // material id per cell (FLAG_MATERIALS), else 1x1
+// The ground's slopes along world x and z per corner (slopes.rs), linear
+// filtering.
+#define slopeTex sampler2D(ae_images[AE_BUF(13)], ae_samplers[AE_SAMPLER(1)])
 
 #ifdef WATER_MESH
 #define CBT_DEPTH 16u
@@ -255,6 +260,21 @@ vec3 groundAt(vec2 p) {
     vec4 g = textureGather(heightTex, (i + 1.0) * u.height.zw, 0) * u.height.x;
     float lo = mix(g.w, g.z, f.x), hi = mix(g.x, g.y, f.x);
     return vec3(mix(lo, hi, f.y) + u.height.y, mix(g.z - g.w, g.y - g.x, f.y) / u.map.w, (hi - lo) / u.map.w);
+}
+
+// The ground's slope along world x and z (metres a metre) at cell
+// coordinate `cell`: the corners' Sobel slopes (slopes.rs), filtered
+// between them.
+vec2 groundSlopeAt(vec2 cell) {
+    return textureLod(slopeTex, (cell + 0.5) * u.height.zw, 0.0).rg;
+}
+
+// The ground's normal at cell coordinate `cell` (the terrain's shading
+// normal before its maps, the visibility buffer's, the units' shadow's
+// receiver normal).
+vec3 groundNormalAt(vec2 cell) {
+    vec2 s = groundSlopeAt(cell);
+    return normalize(vec3(-s.x, 1.0, -s.y));
 }
 
 // --------------------------------------------------------------------------------------

@@ -55,8 +55,16 @@
 # the change against the drawn frame at a few codes on scattered pixels.
 # With `prepass=0` and `prepass=1` all four frames matched the hashes before
 # it bit for bit.
+# Re-pinned 2026-12-07 for screen-space soft shadows and the visibility
+# layout (branch feat/vis-layout): the units' shadows are the sun mask's
+# (a hard lookup and the blocker search once a pixel, blurred in screen
+# space), the darts are the placeholder model (drawn, reflected and shadowed
+# as one), and the ground's normal is its Sobel slopes' (ground_slopes.comp).
+# Against the hashes before: 1,677 (dry) to 4,897 (wet) pixels change, 7 to
+# 278 by more than 8 codes, on the units in and over the river, the
+# causeway's steep edges and the units' outlines.
 # NVIDIA GeForce RTX 3060 Ti | 0x9b154080
-dry 7ab79b08e9a2a9b5
-wet 4cd63b7bcc1a84e8
-observer bd5fd3b9fa9e02a3
-off f18f1634a89cea90
+dry 9afce93b24f5bd5a
+wet e8a5cdc2b1bfc89f
+observer 647e6f9a8e682abb
+off f5ed49cfc22af652

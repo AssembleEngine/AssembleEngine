@@ -7,15 +7,11 @@ fn main() {
     s = s.variant("cbt_update.comp", "cbt_update_mirror.comp", "MIRROR");
     s = s.variant("terrain.vert", "terrain_mirror.vert", "MIRROR");
     s = s.variant("terrain.frag", "terrain_mirror.frag", "MIRROR");
-    s = s.variant("units_cull.comp", "units_cull_mirror.comp", "MIRROR");
     s = s.variant("units_models_cull.comp", "units_models_cull_mirror.comp", "MIRROR");
-    s = s.variant("units.vert", "units_mirror.vert", "MIRROR");
-    s = s.variant("units.frag", "units_mirror.frag", "MIRROR");
     s = s.variant("units_models.vert", "units_models_mirror.vert", "MIRROR");
     s = s.variant("units_models_opaque.frag", "units_models_opaque_mirror.frag", "MIRROR");
     s = s.variant("units_models_masked.frag", "units_models_masked_mirror.frag", "MIRROR");
     s = s.variant("water.frag", "water_reflect.frag", "REFLECT");
-    s = s.variant("shadow_mark.comp", "shadow_mark_models.comp", "MODELS");
     // The shading from the visibility buffer, in compute (RESOLVE's
     // `#pragma shader_stage(compute)`), and its classify passes.
     s = s.variant("terrain.frag", "terrain_resolve.comp", "RESOLVE");
@@ -53,27 +49,19 @@ fn main() {
     s = s.variant("cbt_prepare.comp", "cbt_prepare_water.comp", "WATER_MESH");
     s = s.variant("cbt_reduce.comp", "cbt_reduce_water.comp", "WATER_MESH");
     s = s.variant("cbt_update.comp", "water_lod_error.comp", "WATER_MESH");
-    s = s.variant("units_cull.comp", "units_cull_sub.comp", "SUB");
     s = s.variant("units_models_cull.comp", "units_models_cull_sub.comp", "SUB");
     s = s.variant("units_lights.comp", "units_lights_sub.comp", "SUB");
-    s = s.variant("units.vert", "units_sub.vert", "SUB");
-    s = s.variant("units.vert", "units_wave.vert", "RIDE_WAVES");
-    s = s.variant("units.vert", "units_wave_sub.vert", "RIDE_WAVES,SUB");
     s = s.variant("units_models.vert", "units_models_wave.vert", "RIDE_WAVES");
     s = s.variant("units_models.vert", "units_models_wave_sub.vert", "RIDE_WAVES,SUB");
-    s = s.variant("units.frag", "units_sub.frag", "SUB");
     s = s.variant("units_models.vert", "units_models_sub.vert", "SUB");
     s = s.variant("units_models_opaque.frag", "units_models_opaque_sub.frag", "SUB");
     s = s.variant("units_models_masked.frag", "units_models_masked_sub.frag", "SUB");
-    s = s.variant("units_shadow.vert", "units_shadow_sub.vert", "SUB");
     s = s.variant("units_models_shadow.vert", "units_models_shadow_sub.vert", "SUB");
     s = s.variant(
         "units_models_shadow_masked.vert",
         "units_models_shadow_masked_sub.vert",
         "SUB",
     );
-    s = s.variant("units_shadow.vert", "units_shadow_wave.vert", "RIDE_WAVES");
-    s = s.variant("units_shadow.vert", "units_shadow_wave_sub.vert", "RIDE_WAVES,SUB");
     s = s.variant(
         "units_models_shadow.vert",
         "units_models_shadow_wave.vert",
@@ -94,7 +82,6 @@ fn main() {
         "units_models_shadow_masked_wave_sub.vert",
         "RIDE_WAVES,SUB",
     );
-    s = s.variant("units.vert", "units_mirror_wave.vert", "MIRROR,RIDE_WAVES");
     s = s.variant(
         "units_models.vert",
         "units_models_mirror_wave.vert",
@@ -103,24 +90,13 @@ fn main() {
     // The depth prepass's vertex variants (position only, and what the
     // alpha mask reads): one per camera variant.
     s = s.variant("terrain.vert", "terrain_prepass.vert", "PREPASS");
-    s = s.variant("prepass_visibility.frag", "prepass_wire.frag", "WIRE");
+    s = s.variant("prepass_terrain.frag", "prepass_wire.frag", "WIRE");
     for (name, defines) in [
         ("", ""),
         ("_wave", "RIDE_WAVES,"),
         ("_sub", "SUB,"),
         ("_wave_sub", "RIDE_WAVES,SUB,"),
     ] {
-        s = s.variant(
-            "units.vert",
-            &format!("units{name}_prepass.vert"),
-            &format!("{defines}PREPASS"),
-        );
-        // The darts' shading from the visibility buffer (compute).
-        s = s.variant(
-            "units.frag",
-            &format!("units{name}_resolve.comp"),
-            &format!("{defines}RESOLVE"),
-        );
         // The models' (PULL: non-indexed, the triangle the surface), opaque
         // and masked.
         for (kind, more) in [
