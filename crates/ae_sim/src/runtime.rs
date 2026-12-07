@@ -1576,7 +1576,12 @@ fn run_hosts(
             .run(&mut ctx)
             .with_context(|| format!("host system `{}`", job.name))?;
         let e = buffer.take_events();
-        out.push((job.index, (buffer.take(), e), started.elapsed().as_nanos() as u64));
+        let ns = started.elapsed().as_nanos() as u64;
+        if ae_profile::par::enabled() {
+            let name: Arc<str> = format!("host: {}", job.name).into();
+            ae_profile::par::record_span(name, std::panic::Location::caller(), ns);
+        }
+        out.push((job.index, (buffer.take(), e), ns));
     }
     Ok(out)
 }

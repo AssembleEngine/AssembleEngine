@@ -3128,6 +3128,23 @@ impl NavService {
         }
         self.free_retired_hierarchies();
         ph.snapshot_ms = split();
+        if ae_profile::par::enabled() {
+            let at = std::panic::Location::caller();
+            for (name, ms) in [
+                ("nav.phase.jobs", ph.jobs_ms),
+                ("nav.phase.commands", ph.commands_ms),
+                ("nav.phase.contexts", ph.contexts_ms),
+                ("nav.phase.steer", ph.steer_ms),
+                ("nav.phase.avoidance", ph.avoidance_ms),
+                ("nav.phase.physics", ph.physics_ms),
+                ("nav.phase.progress", ph.progress_ms),
+                ("nav.phase.statuses", ph.statuses_ms),
+                ("nav.phase.submit", ph.submit_ms),
+                ("nav.phase.snapshot", ph.snapshot_ms),
+            ] {
+                ae_profile::par::record_span(name, at, (ms * 1e6) as u64);
+            }
+        }
         self.phases = ph;
     }
 

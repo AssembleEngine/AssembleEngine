@@ -311,6 +311,37 @@ pub fn section_at(
     }
 }
 
+/// Record a span timed elsewhere (a pipeline phase, a host system): its
+/// wall time only, since it may hold sections of its own. Shown with no
+/// parallelism or threads.
+pub fn record_span(name: impl Into<Name>, at: &'static Location<'static>, wall_ns: u64) {
+    if !enabled() {
+        return;
+    }
+    let key = Key {
+        name: name.into(),
+        file: at.file(),
+        line: at.line(),
+        pool: 1,
+        in_pool: true,
+    };
+    let b = Bucket {
+        calls: 1,
+        wall_ns,
+        opaque_calls: 1,
+        ..Bucket::default()
+    };
+    let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+    let t = sites
+        .get_or_insert_with(HashMap::new)
+        .entry(key)
+        .or_insert_with(|| Totals {
+            buckets: [Bucket::default(); BUCKETS],
+            peak_running: 0,
+        });
+    t.buckets[0].add(&b);
+}
+
 /// Distinct threads get distinct bits, modulo 64.
 fn thread_bit() -> u64 {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
