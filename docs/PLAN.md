@@ -8784,8 +8784,8 @@ the rest, on one thread:
 | `host: nav` | 12.03 | 6.46 | 11.02 | 5.22 |
 
 Nav runs 5.6 ms of the fight's tick on one thread at 8 workers and 5.8 at 12. The largest parts:
-the plugin outside the step (1.3 ms; it was 0.13 ms on the crossing map's 10,000 units, § host
-systems above), `statuses` and `contexts` outside their sections (0.8 ms each), `steer`'s
+the plugin outside the step (1.3 ms; it was 0.13 ms on the crossing map's 10,000 units, § M2
+progress), `statuses` and `contexts` outside their sections (0.8 ms each), `steer`'s
 (0.6 ms) and `jobs` (0.6 ms). `contexts`' section (`service.rs:3051`, `map` over about 6 items)
 keeps 3.7 threads busy at 8 and 4.2 at 12.
 
