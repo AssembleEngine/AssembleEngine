@@ -8616,6 +8616,52 @@ each stream clears the render world's frame and writes every row (`Writer::begin
 instance's world fills at the next tick. Checked offscreen only, with the same bytes and no units;
 not yet checked in a live client.
 
+## Device loss names the passes in flight (2026-12-07)
+
+A windowed release `ae-client` built from `fb9f0ff` (the sun mask and the visibility layout) lost
+the device about two minutes in: "waiting for a frame fence: Vulkan device lost". The kernel log
+gave the cause, an MMU fault rather than a hang: `NVRM: Xid 31 … MMU Fault: ENGINE GRAPHICS GPC0
+GPCCLIENT_GCC … FAULT_PDE ACCESS_TYPE_VIRT_READ`. GCC fetches descriptors and constants, so a
+shader most likely indexed a bindless array with a wild value (a garbage material or texture
+slot). Six scene GPU tests of the new passes (unit and soft shadows, models, culled model
+shadows, the submerged dart, ground slopes) under `AE_VK_GPU_AV=1 AE_VK_SYNC_VALIDATION=0`
+reported no out-of-range access: the fault needs more than test scale, and it has not been
+reproduced.
+
+- **Checkpoints.** `VK_NV_device_diagnostic_checkpoints` is enabled whenever the device lists it
+  and its queue family reports stages to watch (`device.rs`). The executor sets one at each
+  recorded pass's start, after its label (`record_pass`); the marker packs the frame (above bit
+  16) and the pass's place in baked order plus one. On a device loss the render thread prints,
+  before the device goes, what the queue's checkpoints name (`Executor::checkpoint_report`):
+  `[render] device lost; checkpoints: TOP_OF_PIPE: frame N, pass i "name"; BOTTOM_OF_PIPE: …`.
+  Top of pipe is the last pass that started, bottom of pipe the first whose predecessors all
+  finished; the passes from the second to the first were in flight.
+- **Any error path.** `device::fatal` keeps the `vk::Result` in the error chain, so
+  `device::is_device_lost` finds a loss reported by the fence wait, the submit, acquire,
+  present, or any `?` on a Vulkan call.
+- **Checked:** two unit tests (the marker's round trip; loss found through `fatal` and `?`), three
+  engine GPU tests (`parallel_recording_matches_serial` among them: checkpoints in pass command
+  buffers recorded on worker threads) and two scene GPU tests, zero validation messages. A
+  capture run (`--units 0`) recorded 1,624 `vkCmdSetCheckpointNV` calls (API dump layer).
+  The report itself has not run: nothing here loses the device on purpose.
+- **Cost.** `ae-client --bench all`, master (`15e5cfd`) against master with checkpoints, this
+  machine (RTX 3060 Ti, driver 620.85.02), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine
+  otherwise idle; four runs alternating (before, after, before, after), each binary's two runs
+  averaged. Median change over the 23 scenes:
+
+  | metric | change | run-to-run noise (median per scene) |
+  |---|---|---|
+  | `gpu_total` | +0.17% | 0.25–0.29% |
+  | `cpu_record` | +1.2% (about 1 µs on 60–160 µs) | 1.1–1.5% |
+  | `cpu_frame` | +1.0% | 1.0–1.6% |
+
+  `cpu_record` rose in 17 of 23 scenes: about 40 checkpoints a frame for about 1 µs, some 25 ns
+  each. `live-fox` (the scene that runs the sim) recorded in 162.7 / 164.0 µs before and
+  174.5 / 181.2 µs after, about +14 µs (+9%); its `cpu_frame` (2.75 ms) moved +0.8%, within
+  noise. Why it costs more there is not known. `bench-diff` flagged 9 `scar-*` passes in the
+  first pair; the two "before" runs flag the same 9 by the same amounts (the first run of the
+  session is faster), and the second pair flags none.
+
 ## TODO (open, not a priority now)
 
 - **Client module reload gaps** ("Client module hot reload keeps the scene"):
@@ -8624,6 +8670,15 @@ not yet checked in a live client.
   - A new instance that loads but fails `declare` has already replaced the old one, which
     `SceneApp::declare` destroyed: the scene stops instead of keeping the running module, as the
     watcher's doc says it does.
+- **The device loss of 2026-12-07** ("Device loss names the passes in flight"): not found. Its
+  next occurrence prints the passes in flight; a full-scale run under `AE_VK_GPU_AV=1` should
+  name the shader and the index. Suspects: `resolveModel`'s chain of unchecked indices (visibility
+  texel, row, class, command, draw record, material, texture slot) and the sun mask's passes.
+- **Device-loss recovery** is not built: a loss ends the render thread. Recreating the device
+  would replay the same frame and fault again for a bug like the one above; it is worth having
+  only for losses the engine does not cause (driver resets).
+- **Checkpoints outside the window.** Headless captures and tests report a loss without the
+  passes (only the render thread prints them).
 - **What per-draw profiling costs.** With the user's consent for a bench: the same scene's
   `pass/*` at `ProfileLevel::Passes` against `Draws` (each pass's time and the sum of its
   shaders'), to know how far F8's numbers sit above the bench's.
