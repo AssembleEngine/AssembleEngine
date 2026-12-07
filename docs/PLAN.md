@@ -8762,14 +8762,57 @@ sections, and `census`), `sort_seen`'s 1.4 ms and layers 10-13's 0.8 ms, about 7
 tick, plus 1.7 ms of the stream. The layers with many jobs keep 6.1-6.6 threads busy of 8. The
 pools do not crowd each other on 24 threads; on fewer cores, 8 crew and 8 nav threads would.
 
+**Nav's phases, and 12 workers** (`8c64399`: each host system's run and each nav
+`advance_tick` phase recorded as a span, wall time only). The same fight and window, four runs
+alternating 8, 12, 8, 12 workers; the two runs of a count agree within 0.1 ms on every figure
+below, which are their means. `census` takes 0.006 ms: layer 4 is nav. Per tick, a phase's
+time split into its parallel sections (`Par`; the two avoidance sorts run inside the `join`) and
+the rest, on one thread:
+
+| nav, per tick | 8 workers | of it in sections | 12 workers | of it in sections |
+|---|---|---|---|---|
+| `jobs` (apply results, the job barrier) | 0.57 ms | 0 | 0.56 ms | 0 |
+| `commands` | 0.44 | 0.06 | 0.44 | 0.07 |
+| `contexts` | 1.58 | 0.80 | 1.56 | 0.75 |
+| `steer` | 2.17 | 1.55 | 1.87 | 1.22 |
+| `avoidance` | 3.49 | 3.15 | 2.72 | 2.37 |
+| `physics` | 1.06 | 0.73 | 1.03 | 0.66 |
+| `progress` | 0.48 | 0.10 | 0.50 | 0.10 |
+| `statuses` | 0.83 | 0.06 | 0.90 | 0.06 |
+| `submit` | 0.08 | 0 | 0.08 | 0 |
+| the plugin outside the step (gather, reconcile, columns, scatter) | 1.31 | 0 | 1.35 | 0 |
+| `host: nav` | 12.03 | 6.46 | 11.02 | 5.22 |
+
+Nav runs 5.6 ms of the fight's tick on one thread at 8 workers and 5.8 at 12. The largest parts:
+the plugin outside the step (1.3 ms; it was 0.13 ms on the crossing map's 10,000 units, § host
+systems above), `statuses` and `contexts` outside their sections (0.8 ms each), `steer`'s
+(0.6 ms) and `jobs` (0.6 ms). `contexts`' section (`service.rs:3051`, `map` over about 6 items)
+keeps 3.7 threads busy at 8 and 4.2 at 12.
+
+| | 8 workers | 12 workers |
+|---|---|---|
+| tick mean / median | 21.7 / 20.6 ms | 20.4 / 19.3 ms |
+| ticks late (of 400) | 43, 44 | 32, 36 |
+| nav | 12.03 ms | 11.02 ms |
+| layer 7 (`orders acquire`) | 2.47 ms, 6.6 threads busy | 1.95 ms, 9.0 |
+| avoidance's ranges | 2.71 ms, 7.2 threads busy | 1.96 ms, 10.4 |
+| cores used (process) | 3.57 | 4.12 |
+| time waiting for a CPU | 0.7% | 0.8-1.4% |
+
+12 workers save 1.3 ms of the tick (6%) for 15% more CPU; the gain is avoidance, `steer`'s
+section and layer 7. The work on one thread (nav's 5.6-5.8 ms, `sort_seen`'s 1.4, layers 10-13's
+0.8) does not shrink and is now about 40% of the tick. The client's default is half the cores up
+to 8 (`default_workers`).
+
 ## TODO (open, not a priority now)
 
 - **Thread pools.** Measured above (§ Parallel sections and thread pools measured). In order:
-  - the work on one thread (§ above, per layer): nav between its parallel sections (about
-    4.9 ms of the fight's tick with `census`; split the two with nav's `TickPhases`),
-    `sort_seen` (1.4 ms, one job), `fire`/`armor`/`apply`/`react` (0.8 ms), the stream's
-    `view_rows` and `view_bones` (1.7 ms);
-  - the fight at 12 and 16 workers (ABAB), whether nav gains past 8;
+  - the work on one thread (§ above, per layer and per nav phase): nav's 5.6 ms (the plugin
+    outside the step 1.3 ms, against 0.13 ms on the crossing map; `statuses`, `contexts`,
+    `steer` and `jobs` outside their sections, 0.6-0.8 ms each), `sort_seen` (1.4 ms, one job),
+    `fire`/`armor`/`apply`/`react` (0.8 ms), the stream's `view_rows` and `view_bones` (1.7 ms);
+  - the client's default workers (half the cores up to 8): 12 saved 6% of the fight's tick for
+    15% more CPU (§ above); decide after the work on one thread shrinks;
   - sensor stamping into the sim's pool, split by rows rather than allyteams;
   - hierarchy repairs on a pool instead of scoped threads each call;
   - one thread budget for the crew and nav (and the crew's spin), for machines with fewer cores;
