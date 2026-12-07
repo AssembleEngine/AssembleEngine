@@ -8592,8 +8592,38 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
   units' 10.8M vertices (3.6M triangles) a second time for 58k fragments. The visibility
   buffer's writes cost about 6 µs at this size.
 
+## Client module hot reload keeps the scene (2026-12-07)
+
+A hot reload of the client module (`ae-client`'s watcher: "client module `skirmish`: N bytes,
+reloading") left the scene black while the HUD kept running. `SceneApp::declare` loads a new
+instance of the module and destroys the old one, and two things went wrong:
+
+- **Resource identities.** The executor keeps each external's last layout by identity, and every
+  `ModuleScene` numbered its host resources (state images, uploads) from the same base
+  (`0xAE5 << 40`). The new instance's images took the old ones' layouts and skipped their first
+  transition from `UNDEFINED` (the validation layer: `exposure` and `ground slopes` expected in
+  `SHADER_READ_ONLY_OPTIMAL`, found in `GENERAL`). The identities now come from one counter for
+  every module load (`scene/mod.rs`, `NEXT_IDENTITY`).
+- **Graph indices.** The executor gives the graph's indices to the scene (`on_rebake`) only when it
+  rebakes, and the same graph does not rebake: the new instance read every graph resource through
+  `NO_INDEX`. With the identities fixed this lost the device. The new instance now takes the old
+  one's indices (`ModuleScene::take_graph_indices`); a changed graph rebakes and replaces them.
+
+`a_module_reload_draws_the_same_scene` (`ae_render --test skirmish`, GPU) renders 8 frames, reloads
+the module and renders 8 more: before the fix all 64,000 pixels of the second frame were black,
+after it the two frames are byte-identical, with no validation messages. The units need nothing:
+each stream clears the render world's frame and writes every row (`Writer::begin`), so the new
+instance's world fills at the next tick. Checked offscreen only, with the same bytes and no units;
+not yet checked in a live client.
+
 ## TODO (open, not a priority now)
 
+- **Client module reload gaps** ("Client module hot reload keeps the scene"):
+  - With the sim paused, a reload shows no units until it resumes: only a tick streams into the
+    new instance's render world.
+  - A new instance that loads but fails `declare` has already replaced the old one, which
+    `SceneApp::declare` destroyed: the scene stops instead of keeping the running module, as the
+    watcher's doc says it does.
 - **What per-draw profiling costs.** With the user's consent for a bench: the same scene's
   `pass/*` at `ProfileLevel::Passes` against `Draws` (each pass's time and the sum of its
   shaders'), to know how far F8's numbers sit above the bench's.
