@@ -559,6 +559,10 @@ pass's time starts after its barriers.
 
 `ae_profile` is thin macros over Tracy, compiled to nothing without the `tracy` feature: tick
 phases, layers, systems, row-range jobs, service stages, capture, bake, per-pass record, submit.
+Its `par` module is always compiled and off until enabled: per call site, a parallel section's
+wall time, its pieces' busy time and threads, by item count (nav's `Par`, the crew's batches,
+nav jobs, sensors, spatial), and each thread group's CPU and CPU wait from `/proc`
+(`ae-headless --par-stats`, `ae-client` with `AE_PAR_STATS=FROM-TO`).
 
 ---
 
@@ -604,7 +608,7 @@ rows below.
    ae_store             ECS seam + page pool          (ae_ecs)
    ae_wasm              wasmtime instances, shared memory, determinism
    ae_abi               schema section, imports       (no deps, builds for WASM)
-   ae_profile           Tracy zones and plots; nothing without the feature
+   ae_profile           Tracy zones and plots (nothing without the feature); par stats
 
  GUESTS (not workspace members; built for wasm by the tools)
    sdk/ae-sdk + ae-sdk-macros      sim modules

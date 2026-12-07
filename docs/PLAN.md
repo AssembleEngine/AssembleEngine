@@ -8662,8 +8662,98 @@ reproduced.
   first pair; the two "before" runs flag the same 9 by the same amounts (the first run of the
   session is faster), and the second pair flags none.
 
+## Parallel sections and thread pools measured (2026-12-07)
+
+The question: `ae_ecs` picks a loop's split and width by timing (`Schedule::Bandit`, discounted
+UCB per call site), so should the engine's other parallel work, nav's in particular, do the
+same? The engine does not use that bandit: the sim crew runs module systems on fixed row ranges,
+and nav, sensors and the loaders split work by fixed rules.
+
+**The pools.** Five sets of threads run the engine's parallel work, none sharing a budget:
+
+| threads | size | what runs on them |
+|---|---|---|
+| the sim crew (`sim-worker-N`, `ae_sim::crew`) | `--workers` - 1 helpers, spinning 20,000 times before they sleep | module systems' row-range jobs; stream systems on one worker |
+| nav's rayon pool (`sim-par-N`, `ae_nav::par::Par`) | `worker_count` (the sim's workers) | avoidance, collision, steering passes, sorts |
+| rayon's global pool | one per core (24 here) | sensor stamping (one piece per allyteam), `ae_spatial`'s batches (no runtime caller), the water's detail maps at load |
+| nav's job pool (`nav-worker-N`, `ComputePool`) | 2 | flow-field builds and hierarchy repairs |
+| scoped threads per call | as asked, or one per core | hierarchy builds and repairs (`par_map`), the terrain's heightmap and tileset at load |
+
+The frame graph's recording pool (`--record-threads`, default 1) is a sixth when set.
+
+**Spatial queries.** `host(spatial)` rebuilds a uniform grid over every `Position` and `Body`
+each tick (0.13-0.14 ms a tick at 10,000 units) for `ae_sdk::spatial_radius`, one query at a
+time on the calling crew worker (`Grid::radius_one`). Skirmish schedules it but no system
+queries it: its enemy search (`nearest_enemy`) keeps its own grid in the module. Nav's avoidance
+has its own grid too.
+
+**The instrumentation** (`28103f2`). `ae_profile::par` records parallel sections per call site
+(source location): calls, items, wall time, the busy time of their pieces (so threads busy on
+average), the threads that ran pieces, by log2 of the items, and the most pieces running at once
+in every pool when one of the site's started. Off until enabled (one relaxed load a section),
+always compiled. It also samples every thread of the process from `/proc/self/task` (Linux): CPU
+time, time runnable but waiting for a CPU (`schedstat`), involuntary switches, grouped by thread
+name. Sites: nav's `Par` methods, `par_map`, each nav job, `sensors.stamp`, `ae_spatial`'s
+batches, and the crew's batches (each worker times its own run; with `overlap_hosts` the row is
+`sim.crew+hosts` and the host systems count as the caller's piece). `ae-headless --par-stats`
+prints the tables per worker count over the ticks after the world's build; `AE_PAR_STATS=FROM-TO`
+makes `ae-client` print them at sim tick TO. Sections nest (a repair job holds `par_map`,
+`sim.crew+hosts` holds nav), so their totals do not add up. Unnamed threads take their
+spawner's name (the global pool's show under the process's), and threads that exit (the scoped
+ones) lose their CPU time.
+
+**Idle armies.** `ae-headless`, Skirmish 5,000 foxes a side on the 2 km map (the README's
+command), no orders, 600 ticks, `--teams 2 --observers 1`, release, this machine (24 threads)
+otherwise idle, one run: 4 workers 3.00 ms median tick, 8 workers 2.92 ms. The process used 2.58
+cores at 4 and 3.99 at 8, mostly the crew spinning (`sim-worker` 1.03 → 2.03 cores). 9 of the
+tick's 13 crew batches had one job.
+
+**The fight.** `AE_PAR_STATS=1650-2050 ae-client --battle --seconds 100` (10,000 foxes a side,
+about 18,000 alive, window open on the RTX 3060 Ti, release, the machine otherwise idle), one
+run at 8 workers then one at 4 (the first run of a session tends to be faster):
+
+| | 4 workers | 8 workers |
+|---|---|---|
+| tick mean / median | 27.4 / 26.0 ms | 22.0 / 20.8 ms |
+| ticks late (of 400) | 128 | 48 |
+| stream mean | 2.9 ms | 3.0 ms |
+| cores used (process) | 2.95 | 3.63 |
+| time waiting for a CPU | 0.7% | 0.8% |
+
+Per tick at 8 workers (4 in brackets):
+
+- Avoidance's ranges (`avoidance.rs:251`) 2.69 ms (4.73), 7.2 threads busy of 8 (3.7 of 4);
+  `service.rs:3162` 1.50 ms (2.58), 7.1; the collision passes 0.13-0.18 ms each at about 6. Nav's
+  sections together 7.2 ms (11.4).
+- `service.rs:3051` (`map`) has about 6 items a call at about 1.2 ms each; half its calls have
+  one. The `join` at `avoidance.rs:226` has two pieces (0.44 ms).
+- The crew's batches 19.5 ms in all; those with one job 14.3 ms, 8 a tick, and they hold the nav
+  host system (nav was about 13 ms of the fight's tick on 2026-12-04). Batches of 16 or more jobs
+  keep 6.0-6.6 threads busy of 8 (3.7 of 4).
+- `sensors.stamp` 0.81 ms at 1.8 threads busy, on the 24-thread global pool. Stream systems
+  (one worker, by design) 1.77 ms of the 2.9 ms stream.
+- 19 flow-field builds a tick at 0.40 ms each on the 2 job workers; 7 hierarchy repairs in the
+  window at about 16 ms each, each starting scoped threads about 15 times.
+- Up to 33 pieces ran at once over every pool; no thread group waited more than 1% of its time
+  for a CPU.
+
+Read: nav's large sections scale close to linearly to 8, so a width tuner would choose all the
+threads on this machine; where a section keeps few busy, its pieces are few, not its threads too
+many. Nav's sections hold 7.2 of the roughly 13 ms nav takes, so about 5 ms of nav runs on one
+thread between them (an estimate until the crew's rows are per layer). The pools do not crowd
+each other on 24 threads; on fewer cores, 8 crew and 8 nav threads would.
+
 ## TODO (open, not a priority now)
 
+- **Thread pools.** Measured above (§ Parallel sections and thread pools measured). In order:
+  - per-layer crew rows, so nav's serial part is measured rather than estimated;
+  - the fight at 12 and 16 workers (ABAB), whether nav gains past 8;
+  - sensor stamping into the sim's pool, split by rows rather than allyteams;
+  - hierarchy repairs on a pool instead of scoped threads each call;
+  - one thread budget for the crew and nav (and the crew's spin), for machines with fewer cores;
+  - a width tuner per site only where a section turns out not to scale.
+- **`host(spatial)` has no reader in Skirmish.** It rebuilds its grid every tick (0.13 ms at
+  10,000 units). Drop it from Skirmish's schedule, or use it for `nearest_enemy`.
 - **Remove or improve the lesser water tiers.** Only `full` looks good (2026-12-07, battle2 at
   300-2,785 m). `m7` is milky, with its own constants, and ignores the map's look. `refract` (and
   `reflect`) shade with `water.frag`'s eight analytic sine trains, which beat into regular rings

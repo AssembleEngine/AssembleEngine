@@ -209,7 +209,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 8: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
 | `client/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-wasip1-threads` over a host-made shared memory; not a workspace member) | new |
-| `crates/ae_profile` | Tracy zones, plots and frame marks; nothing without the `tracy` feature | new |
+| `crates/ae_profile` | Tracy zones, plots and frame marks (nothing without the `tracy` feature); `par`: parallel-section statistics per call site and per-thread CPU, off until enabled | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
 | `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
@@ -317,6 +317,7 @@ cargo build --release -p ae-headless
 ./target/release/ae-headless --game sandbox --units 10000 --ticks 300 --workers 1 --fuel            # guest fuel per system
 # Skirmish with 5,000 foxes a side (--param-hi: map side 2,048 m >> 8 | foxes a side << 8)
 ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest
+./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 4,8 --teams 2 --observers 1 --par-stats   # the same, with parallel sections and thread CPU per worker count
 ./target/release/ae-tool bench sim-dispatch --threads 16 --no-save
 
 # Determinism
@@ -357,6 +358,7 @@ cargo run --release -p ae-client -- --battle --unit-lod-budget 1         # also 
 cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units at their own size at any distance (default 1: a unit smaller on screen is drawn 1 px across)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 500 --camera 505,615,45,0.6,0.35 --capture-seconds 80 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
+AE_PAR_STATS=1650-2050 cargo run --release -p ae-client -- --battle --seconds 100   # parallel sections per call site and each thread group's CPU and CPU wait over ticks 1,650-2,050 (PLAN.md § Parallel sections and thread pools measured)
 cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed
 cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
 cargo run --release -p ae-client -- --map coast --water-quality refract    # a water tier: off|m7|reflect|refract|full (default full); --water-reflection half|full
