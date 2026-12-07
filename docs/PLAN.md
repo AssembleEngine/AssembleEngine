@@ -8670,6 +8670,8 @@ reproduced.
   - A new instance that loads but fails `declare` has already replaced the old one, which
     `SceneApp::declare` destroyed: the scene stops instead of keeping the running module, as the
     watcher's doc says it does.
+  - The executor's `external_states` keeps the old instance's identities after a reload (a few
+    dozen entries each): nothing removes an external's state when its object is destroyed.
 - **The device loss of 2026-12-07** ("Device loss names the passes in flight"): not found. Its
   next occurrence prints the passes in flight; a full-scale run under `AE_VK_GPU_AV=1` should
   name the shader and the index. Suspects: `resolveModel`'s chain of unchecked indices (visibility
