@@ -8883,7 +8883,9 @@ The statuses' and contexts' tallies became sorted vectors instead of merged BTre
 little (0.15 → 0.14 ms): each of those steps is now mostly one parallel pass over the 18,800
 `Unit`s (60-90 µs). Sensor stamping (`ae_sensors::Coverage::stamp`) stamps each allyteam's
 distinct discs once (units in one sensor cell with one radius share one), on nav's pool
-(`Par::shared`): 0.90 → 0.22 ms a stream in `--battle2`'s first 1,500 ticks. Splitting it into
+(`Par::shared`; the run's thread table shows one `sim-par` group of 8): 0.90 → 0.22 ms a stream
+in `--battle2`'s first 1,500 ticks. Its `stamped` count (the bench's `stamped_cells` counter) now
+counts distinct discs' cells, so it falls; `bench-diff` flags only a counter that rises. Splitting it into
 bands of grid rows was tried first and dropped: the armies sit in one or two bands.
 
 `--battle2` at full speed after the fixes (same conditions as above, one run each, the same
@@ -8907,7 +8909,8 @@ In the last window, per tick: `contexts` 1.53 → 1.28 ms, `statuses` 1.18 → 1
 - **Thread pools and serial work.** Measured above (§ Parallel sections and thread pools
   measured, and § What grows). Left, in order:
   - context rebuilds after every terrain repair: a repair bumps the hierarchy version and drops
-    every cached context (most of the 0.7 ms a tick of context builds late in `--battle2`);
+    every cached context (in `--battle2`'s last window 3.8 of the 5.0 contexts missing a tick,
+    most of its 0.7 ms a tick of context builds);
     keeping the contexts a repair cannot change would change behaviour (when stages get theirs);
   - `contexts_attached` resets every unit's `last_region` whenever a command is touched, which
     with 1,000 live commands is most ticks; narrowing it to the commands' units changes
@@ -8921,7 +8924,10 @@ In the last window, per tick: `contexts` 1.53 → 1.28 ms, `statuses` 1.18 → 1
     and `view_bones` would need per-range frame writes (an ABI change);
   - the nav plugin's `remove_units` (0.2 ms for about 5 units): `retain` moves every later
     `Unit`; the service's order must stay (the digest);
-  - the field cache at its cap (2,048) in long fights: each eviction scans every field;
+  - the field cache at its cap (2,048) in long fights: 16,228 fields dropped (evictions and
+    repair purges together) against 15,221 field jobs in `--battle2`'s last window, so most
+    builds replace an evicted field; a larger cap costs memory, and each eviction scans every
+    field;
   - the client's default workers (half the cores up to 8): 12 saved 6% of the fight's tick for
     15% more CPU; decide after the work on one thread shrinks;
   - one thread budget for the crew and nav (and the crew's spin), for machines with fewer cores;
