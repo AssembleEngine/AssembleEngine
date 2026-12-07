@@ -212,18 +212,33 @@ impl Coverage {
     }
 
     /// Clear and stamp every unit's discs (allyteams in parallel when
-    /// `parallel`; the bits are the same either way).
+    /// `parallel`; the bits are the same either way). Units in one cell
+    /// with one radius share a disc, stamped once: `stamped` counts the
+    /// cells of distinct discs.
     pub fn stamp(&mut self, units: &Sensors<'_>, parallel: bool) {
         let n = units.len();
         let allies = self.allies();
-        // Rows per allyteam, in row order (a counting sort: deterministic).
-        let mut by_ally: Vec<Vec<u32>> = vec![Vec::new(); allies];
-        for (row, &a) in units.ally.iter().enumerate().take(n) {
-            if let Some(list) = by_ally.get_mut(a as usize) {
-                list.push(row as u32);
+        let grid = self.grid;
+        // Each allyteam's discs as keys: kind, radius, then cell.
+        let mut by_ally: Vec<Vec<u64>> = vec![Vec::new(); allies];
+        for r in 0..n {
+            let Some(keys) = by_ally.get_mut(units.ally[r] as usize) else {
+                continue;
+            };
+            let (cx, cy) = grid.cell(units.x[r], units.y[r]);
+            debug_assert!(cx < 1 << 20 && cy < 1 << 20);
+            for (kind, radius) in [
+                (0u64, units.los[r]),
+                (1, units.radar[r]),
+                (2, units.sonar.map_or(0.0, |s| s[r])),
+            ] {
+                if radius.is_nan() || radius <= 0.0 {
+                    continue;
+                }
+                let rc = grid.radius(radius) as u64;
+                keys.push(kind << 62 | rc << 40 | (cy as u64) << 20 | cx as u64);
             }
         }
-        let grid = self.grid;
         // On whichever rayon pool the caller is in (the global one unless
         // installed elsewhere).
         let section = ae_profile::par::section(
@@ -232,42 +247,43 @@ impl Coverage {
             if parallel { rayon::current_num_threads() } else { 1 },
             rayon::current_thread_index().is_some(),
         );
-        let stamp_ally = |(rows, ((los, radar), sonar)): (&Vec<u32>, ((&mut Bits, &mut Bits), &mut Bits))| -> u64 {
+        let stamp_ally = |(keys, ((los, radar), sonar)): (&mut Vec<u64>, ((&mut Bits, &mut Bits), &mut Bits))| -> u64 {
             let _c = section.chunk();
             los.clear();
             radar.clear();
             sonar.clear();
+            keys.sort_unstable();
+            keys.dedup();
             let mut discs: Vec<(u32, Vec<u32>)> = Vec::new();
             let mut stamped = 0;
-            for &row in rows {
-                let r = row as usize;
-                let (cx, cy) = grid.cell(units.x[r], units.y[r]);
-                for (bits, radius) in [
-                    (&mut *los, units.los[r]),
-                    (&mut *radar, units.radar[r]),
-                    (&mut *sonar, units.sonar.map_or(0.0, |s| s[r])),
-                ] {
-                    if radius.is_nan() || radius <= 0.0 {
-                        continue;
+            for &key in keys.iter() {
+                let bits = match key >> 62 {
+                    0 => &mut *los,
+                    1 => &mut *radar,
+                    _ => &mut *sonar,
+                };
+                let rc = (key >> 40 & 0x3F_FFFF) as u32;
+                let (cx, cy) = ((key & 0xF_FFFF) as u32, (key >> 20 & 0xF_FFFF) as u32);
+                let at = match discs.iter().position(|(d, _)| *d == rc) {
+                    Some(i) => i,
+                    None => {
+                        discs.push((rc, disc(rc)));
+                        discs.len() - 1
                     }
-                    let rc = grid.radius(radius);
-                    let at = match discs.iter().position(|(d, _)| *d == rc) {
-                        Some(i) => i,
-                        None => {
-                            discs.push((rc, disc(rc)));
-                            discs.len() - 1
-                        }
-                    };
-                    stamped += stamp_disc(bits, cx, cy, &discs[at].1);
-                }
+                };
+                stamped += stamp_disc(bits, cx, cy, &discs[at].1);
             }
             stamped
         };
         let pairs = self.los.iter_mut().zip(&mut self.radar).zip(&mut self.sonar);
         self.stamped = if parallel {
-            by_ally.par_iter().zip(pairs.collect::<Vec<_>>()).map(stamp_ally).sum()
+            by_ally
+                .par_iter_mut()
+                .zip(pairs.collect::<Vec<_>>())
+                .map(stamp_ally)
+                .sum()
         } else {
-            by_ally.iter().zip(pairs).map(stamp_ally).sum()
+            by_ally.iter_mut().zip(pairs).map(stamp_ally).sum()
         };
     }
 

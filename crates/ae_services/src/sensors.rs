@@ -12,6 +12,7 @@
 
 use ae_abi::engine::POSITION;
 use ae_abi::query::{COVER_LOS, COVER_RADAR, COVER_SONAR, SENSORS_COVER};
+use ae_nav::par::Par;
 use ae_sdk::Component;
 use ae_sdk::nav::{Position, Sensor, Team};
 use ae_sensors::{Coverage, SensorGrid, Sensors};
@@ -75,7 +76,7 @@ impl HostPlugin for SensorsPlugin {
         expect_component(schema, Sensor::SCHEMA).map(drop)
     }
 
-    fn instantiate(&self, _: &HostInit, schema: &Schema, names: &[&str]) -> Result<Vec<Box<dyn HostSystem>>> {
+    fn instantiate(&self, init: &HostInit, schema: &Schema, names: &[&str]) -> Result<Vec<Box<dyn HostSystem>>> {
         ensure!(
             sonar_id(schema).is_none(),
             "`Sonar` coverage is not stamped by `host(sensors)` yet"
@@ -87,6 +88,7 @@ impl HostPlugin for SensorsPlugin {
                     bail!("no host system `{n}` in the sensors plugin");
                 }
                 Ok(Box::new(Stamp {
+                    par: Par::shared(init.workers),
                     grid: SensorGrid::new(self.extent, self.extent, SENSOR_CELL),
                     latest: self.latest.clone(),
                     columns: Columns::default(),
@@ -106,6 +108,8 @@ struct Columns {
 }
 
 struct Stamp {
+    /// The nav service's pool (`Par::shared`): idle while streams run.
+    par: Par,
     grid: SensorGrid,
     latest: CoverageFeed,
     columns: Columns,
@@ -147,17 +151,15 @@ impl HostSystem for Stamp {
             Some(Ok(c)) if c.grid == self.grid && c.allies() == allies => c,
             _ => Coverage::new(self.grid, allies),
         };
-        coverage.stamp(
-            &Sensors {
-                x: &c.x,
-                y: &c.y,
-                ally: &c.ally,
-                los: &c.los,
-                radar: &c.radar,
-                sonar: None,
-            },
-            true,
-        );
+        let units = Sensors {
+            x: &c.x,
+            y: &c.y,
+            ally: &c.ally,
+            los: &c.los,
+            radar: &c.radar,
+            sonar: None,
+        };
+        self.par.install(|| coverage.stamp(&units, true));
         let coverage = Arc::new(coverage);
         *self.latest.lock().unwrap_or_else(|p| p.into_inner()) = Some(coverage.clone());
         ctx.answer_streams(Arc::new(Answers(coverage)))

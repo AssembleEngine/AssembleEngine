@@ -12,7 +12,7 @@
 use crate::thread_load;
 use ae_profile::par as par_stats;
 use rayon::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 /// Inputs below this many items run on the caller.
 const MIN_PARALLEL_ITEMS: usize = 1024;
@@ -43,6 +43,34 @@ impl Par {
             })
             .map(Arc::new);
         Self { pool, threads }
+    }
+
+    /// The process's pool of `threads` threads, shared by everyone asking
+    /// for that many (the nav service, the sensors' stamping): one set of
+    /// `sim-par` threads per size, kept while any holder lives.
+    pub fn shared(threads: usize) -> Self {
+        static POOLS: Mutex<Vec<(usize, Weak<rayon::ThreadPool>)>> = Mutex::new(Vec::new());
+        let threads = threads.max(1);
+        if threads == 1 {
+            return Self::new(1);
+        }
+        let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+        pools.retain(|(_, pool)| pool.strong_count() > 0);
+        if let Some(pool) = pools
+            .iter()
+            .find(|(t, _)| *t == threads)
+            .and_then(|(_, pool)| pool.upgrade())
+        {
+            return Self {
+                pool: Some(pool),
+                threads,
+            };
+        }
+        let par = Self::new(threads);
+        if let Some(pool) = &par.pool {
+            pools.push((threads, Arc::downgrade(pool)));
+        }
+        par
     }
 
     pub fn threads(&self) -> usize {
@@ -225,6 +253,21 @@ mod tests {
             assert_eq!(sums.iter().sum::<usize>(), 5000);
             assert!(items.iter().all(|&x| x == 2));
         }
+    }
+
+    #[test]
+    fn shared_pools_are_one_per_size_while_held() {
+        let same = |a: &Par, b: &Par| match (&a.pool, &b.pool) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        let (a, b, c) = (Par::shared(3), Par::shared(3), Par::shared(5));
+        assert!(same(&a, &b) && !same(&a, &c) && !same(&a, &Par::new(3)));
+        assert!(Par::shared(1).pool.is_none());
+        let weak = Arc::downgrade(a.pool.as_ref().unwrap());
+        drop((a, b));
+        assert_eq!(weak.strong_count(), 0, "dropped with its last holder");
+        assert_eq!(c.install(rayon::current_num_threads), 5);
     }
 
     /// The statistics see this call site. The recorder is process-wide, so

@@ -782,7 +782,7 @@ impl NavService {
             queued_terrain: VecDeque::new(),
             command_received_at: BTreeMap::new(),
             collider: Collider::new(),
-            par: Par::new(cfg.worker_count),
+            par: Par::shared(cfg.worker_count),
             collision_cfg: CollisionConfig {
                 solver_iterations: cfg.collision_iterations,
                 restitution: cfg.collision_restitution,
