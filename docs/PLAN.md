@@ -8695,7 +8695,8 @@ always compiled. It also samples every thread of the process from `/proc/self/ta
 time, time runnable but waiting for a CPU (`schedstat`), involuntary switches, grouped by thread
 name. Sites: nav's `Par` methods, `par_map`, each nav job, `sensors.stamp`, `ae_spatial`'s
 batches, and the crew's batches (each worker times its own run; with `overlap_hosts` the row is
-`sim.crew+hosts` and the host systems count as the caller's piece). `ae-headless --par-stats`
+`sim.crew+hosts` and the host systems count as the caller's piece; named per layer and stream
+system since `799f8a5`, below). `ae-headless --par-stats`
 prints the tables per worker count over the ticks after the world's build; `AE_PAR_STATS=FROM-TO`
 makes `ae-client` print them at sim tick TO. Sections nest (a repair job holds `par_map`,
 `sim.crew+hosts` holds nav), so their totals do not add up. Unnamed threads take their
@@ -8737,16 +8738,37 @@ Per tick at 8 workers (4 in brackets):
 - Up to 33 pieces ran at once over every pool; no thread group waited more than 1% of its time
   for a CPU.
 
+**Per layer** (`799f8a5`: the crew's rows named by layer and stream system). The same fight and
+window, one run at 8 workers then one at 4: tick mean 21.7 ms (27.5), 45 (133) of 400 ticks late.
+Per tick:
+
+| layer or stream system | jobs | 8 workers | threads busy | 4 workers | threads busy |
+|---|---|---|---|---|---|
+| layer 4: `nav` (host) and `census` | 1 | 12.11 ms | 1 + nav's pool | 15.82 ms | 1 + nav's pool |
+| of which nav's parallel sections | | 7.18 ms | | 11.40 ms | |
+| of which on one thread (nav between its sections, `census`) | | 4.93 ms | | 4.42 ms | |
+| layer 7: `orders acquire` | 36 | 2.46 ms | 6.6 | 3.89 ms | 3.7 |
+| layer 6: `sort_seen` | 1 | 1.37 ms | 1 | 1.32 ms | 1 |
+| layer 5: `spatial scan face craters judge` | 21 | 0.88 ms | 6.1 | 1.28 ms | 3.8 |
+| layer 8: `scripts` | 19 | 0.87 ms | 6.3 | 1.15 ms | 3.7 |
+| layer 9: `animate` | 19 | 0.71 ms | 6.4 | 0.91 ms | 3.7 |
+| layers 10-13: `fire`, `armor`, `apply`, `react` | 1 each | 0.81 ms | 1 | 0.81 ms | 1 |
+| stream: `view_rows`, `view_bones` | 1 each | 0.89 + 0.85 ms | 1 | 0.91 + 0.87 ms | 1 |
+
 Read: nav's large sections scale close to linearly to 8, so a width tuner would choose all the
 threads on this machine; where a section keeps few busy, its pieces are few, not its threads too
-many. Nav's sections hold 7.2 of the roughly 13 ms nav takes, so about 5 ms of nav runs on one
-thread between them (an estimate until the crew's rows are per layer). The pools do not crowd
-each other on 24 threads; on fewer cores, 8 crew and 8 nav threads would.
+many. What does not scale is the work on one thread: about 4.9 ms of layer 4 (nav between its
+sections, and `census`), `sort_seen`'s 1.4 ms and layers 10-13's 0.8 ms, about 7 ms of the 21.7 ms
+tick, plus 1.7 ms of the stream. The layers with many jobs keep 6.1-6.6 threads busy of 8. The
+pools do not crowd each other on 24 threads; on fewer cores, 8 crew and 8 nav threads would.
 
 ## TODO (open, not a priority now)
 
 - **Thread pools.** Measured above (§ Parallel sections and thread pools measured). In order:
-  - per-layer crew rows, so nav's serial part is measured rather than estimated;
+  - the work on one thread (§ above, per layer): nav between its parallel sections (about
+    4.9 ms of the fight's tick with `census`; split the two with nav's `TickPhases`),
+    `sort_seen` (1.4 ms, one job), `fire`/`armor`/`apply`/`react` (0.8 ms), the stream's
+    `view_rows` and `view_bones` (1.7 ms);
   - the fight at 12 and 16 workers (ABAB), whether nav gains past 8;
   - sensor stamping into the sim's pool, split by rows rather than allyteams;
   - hierarchy repairs on a pool instead of scoped threads each call;
