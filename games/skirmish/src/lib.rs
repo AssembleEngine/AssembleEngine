@@ -704,7 +704,7 @@ fn sort_seen(run: &Run) {
         .enumerate()
         .map(|(k, p)| (Near::key(p.ally, Near::cell(p.x), Near::cell(p.y)), k as u32))
         .collect();
-    order.sort_unstable();
+    radix_sort(&mut order);
     for (key, k) in order {
         let p = seen[k as usize];
         emit(&Seen {
@@ -717,6 +717,40 @@ fn sort_seen(run: &Run) {
             seq: k,
             reserved: 0,
         });
+    }
+}
+
+/// Sort `(key, index)` pairs given in index order by key, then index: a
+/// stable sort by key, a byte at a time from the lowest, skipping bytes
+/// every key shares (the order `sort_unstable` gives the pairs, in a
+/// fraction of the time).
+fn radix_sort(pairs: &mut Vec<(u64, u32)>) {
+    let n = pairs.len();
+    if n < 2 {
+        return;
+    }
+    let mut counts = [[0u32; 256]; 8];
+    for &(key, _) in pairs.iter() {
+        for (byte, c) in counts.iter_mut().enumerate() {
+            c[(key >> (8 * byte)) as usize & 0xFF] += 1;
+        }
+    }
+    let mut tmp = vec![(0u64, 0u32); n];
+    for (byte, c) in counts.iter_mut().enumerate() {
+        let shift = 8 * byte;
+        if c[(pairs[0].0 >> shift) as usize & 0xFF] as usize == n {
+            continue;
+        }
+        let mut at = 0;
+        for slot in c.iter_mut() {
+            (*slot, at) = (at, at + *slot);
+        }
+        for &pair in pairs.iter() {
+            let d = (pair.0 >> shift) as usize & 0xFF;
+            tmp[c[d] as usize] = pair;
+            c[d] += 1;
+        }
+        std::mem::swap(pairs, &mut tmp);
     }
 }
 
