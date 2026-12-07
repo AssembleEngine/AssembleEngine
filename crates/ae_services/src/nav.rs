@@ -570,7 +570,9 @@ impl HostSystem for Nav {
                 });
             }
         }
-        s.rows.sort_unstable_by_key(|r| r.entity);
+        // Unique keys: any sort gives this order (the stable one was a
+        // little faster here, 0.25 against 0.27 ms for 18,800 rows).
+        s.rows.sort_by_key(|r| r.entity);
         drop(gather);
 
         // 2. Reconcile units with rows: a merge of two entity-sorted lists,

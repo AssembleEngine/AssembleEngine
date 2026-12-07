@@ -2260,6 +2260,10 @@ impl NavService {
         drop(wait);
         ae_profile::par::gauge("nav.due.jobs", due.len() as f64);
         let _apply = timed("nav.due.apply", due.len());
+        // Fields that came in since the last hierarchy install, handed to
+        // the slots waiting for them in one pass (before an install and at
+        // the end).
+        let mut arrived: BTreeMap<FieldKey, Arc<FlowField>> = BTreeMap::new();
         for id in due {
             let meta = self.pending.remove(&id).unwrap();
             match &meta.kind {
@@ -2279,35 +2283,51 @@ impl NavService {
             self.nav.jobs_completed += 1;
             match result {
                 WorkerResult::Field { field, .. } => match field {
-                    Some(f) => self.insert_field(*f),
+                    Some(f) => {
+                        if let Some(f) = self.insert_field(*f) {
+                            // A key's first field wins, as when each was
+                            // handed out on arrival.
+                            arrived.entry(f.key.clone()).or_insert(f);
+                        }
+                    }
                     None => self.nav.jobs_failed += 1,
                 },
                 WorkerResult::Hierarchy { hierarchy } => {
+                    self.hand_out_fields(std::mem::take(&mut arrived));
                     let _t = timed("nav.due.install", self.units.len());
                     self.install_hierarchy(hierarchy);
                     self.start_repair();
                 }
             }
         }
+        self.hand_out_fields(arrived);
     }
 
-    fn insert_field(&mut self, f: FlowField) {
-        let _t = timed("nav.due.insert_field", self.cohorts.len());
+    /// Cache a built field; `None` when its sector changed since.
+    fn insert_field(&mut self, f: FlowField) -> Option<Arc<FlowField>> {
         if f.key.sector_version != self.hierarchy.sector_version(f.key.profile_id, f.key.sector) {
-            return;
+            return None;
         }
         self.nav.fields_built += 1;
         self.nav.field_expansions += f.expansions as u64;
         self.nav.last_field_ms = f.build_ms;
-        let f = self.field_cache.insert(f, self.tick);
+        Some(self.field_cache.insert(f, self.tick))
+    }
+
+    /// Give every slot still without a field the one built for its key.
+    fn hand_out_fields(&mut self, fields: BTreeMap<FieldKey, Arc<FlowField>>) {
+        if fields.is_empty() {
+            return;
+        }
+        let _t = timed("nav.due.hand_out", fields.len());
         for c in self.cohorts.values_mut() {
-            if c.profile_id != f.key.profile_id {
-                continue;
-            }
+            let profile = c.profile_id;
             for st in &mut c.stages {
                 for slot in st.slots.values_mut().flatten() {
-                    if slot.field.is_none() && slot.key == f.key {
-                        slot.field = Some(Arc::clone(&f));
+                    if slot.field.is_none() && slot.key.profile_id == profile {
+                        if let Some(f) = fields.get(&slot.key) {
+                            slot.field = Some(Arc::clone(f));
+                        }
                     }
                 }
             }
@@ -2422,7 +2442,8 @@ impl NavService {
             })
             .map(|u| (u.body.pos, u.body.radius, if u.arrived { u.command_id } else { None }))
             .collect();
-        if let Some(next) = self.crowd.update(
+        if let Some(next) = self.crowd.update_on(
+            &self.par,
             &self.hierarchy,
             standing.iter().map(|b| (b.0, b.1)),
             &self.traffic.slow,
@@ -2443,7 +2464,13 @@ impl NavService {
         for id in arriving {
             let base = Arc::clone(self.crowd_for(id));
             let mine = standing.iter().filter(|b| b.2 != Some(id)).map(|b| (b.0, b.1));
-            if let Some(next) = base.update(&self.hierarchy, mine, &self.traffic.slow, self.crowd_versions + 1) {
+            if let Some(next) = base.update_on(
+                &self.par,
+                &self.hierarchy,
+                mine,
+                &self.traffic.slow,
+                self.crowd_versions + 1,
+            ) {
                 self.crowd_versions += 1;
                 self.own_crowd.insert(id, Arc::new(next));
             }
@@ -2565,11 +2592,22 @@ impl NavService {
 
     fn refresh_route_polylines(&mut self, commands: &BTreeSet<u64>) {
         let _t = timed("nav.route_polylines", commands.len());
-        // Each cohort's line starts at its first unit (one pass over units).
+        // Each cohort's line starts at its first unit (one pass over units,
+        // for the cohorts of these commands only).
+        let wanted: BTreeSet<u32> = commands
+            .iter()
+            .filter_map(|id| self.commands.get(id))
+            .flat_map(|rec| rec.cohort_ids.iter().copied())
+            .collect();
         let mut first: BTreeMap<u32, WorldPos> = BTreeMap::new();
-        for u in &self.units {
-            if let Some(c) = u.cohort_id {
-                first.entry(c).or_insert(u.body.pos);
+        if !wanted.is_empty() {
+            for u in &self.units {
+                if let Some(c) = u.cohort_id.filter(|c| wanted.contains(c)) {
+                    first.entry(c).or_insert(u.body.pos);
+                    if first.len() == wanted.len() {
+                        break;
+                    }
+                }
             }
         }
         // (command, context, from, target) for every line, in drawing order;
@@ -2744,19 +2782,24 @@ impl NavService {
         self.nav.last_repair_sectors = self.hierarchy.sectors_recomputed;
         self.nav.last_repair_latency_ticks = self.last_terrain_edit_tick.map(|t| tick - t).unwrap_or(0);
         let h = Arc::clone(&self.hierarchy);
+        let purge = timed("nav.install.purge", self.field_cache.len());
         self.field_cache
             .purge_sector_versions(|pid, s| h.sector_version(pid, s));
         self.contexts.retain(|k, _| k.nav_version == h.version);
-        self.crowd = Arc::new(self.crowd.for_hierarchy(&h));
+        drop(purge);
+        let crowd = timed("nav.install.crowd", self.own_crowd.len());
+        self.crowd = Arc::new(self.crowd.for_hierarchy_on(&self.par, &h));
         for m in self.own_crowd.values_mut() {
-            *m = Arc::new(m.for_hierarchy(&h));
+            *m = Arc::new(m.for_hierarchy_on(&self.par, &h));
         }
+        drop(crowd);
         let crowd_versions: BTreeMap<u64, u32> = self
             .cohorts
             .values()
             .map(|c| (c.command_id, self.crowd_for(c.command_id).version))
             .collect();
         let geom = h.terrain.geom.clone();
+        let _buried = timed("nav.install.buried", self.units.len());
         // Displace units buried by the edit (scripted terrain event).
         for u in &mut self.units {
             let c = geom.world_to_cell(u.body.pos);
@@ -2776,7 +2819,9 @@ impl NavService {
                 self.nav.terrain_relocated_units += 1;
             }
         }
+        drop(_buried);
         // Re-key every stage; drop slots in changed sectors.
+        let rekey = timed("nav.install.rekey", self.cohorts.len());
         let dirty: BTreeSet<u32> = h.dirty_sectors.iter().copied().collect();
         let cids: Vec<u32> = self.cohorts.keys().copied().collect();
         let mut reslot_commands = BTreeSet::new();
@@ -2812,27 +2857,34 @@ impl NavService {
         for k in failed {
             self.fail_context(&k);
         }
-        for &cid in &cids {
-            let c = &self.cohorts[&cid];
-            let goal_comp = c.stages.last().and_then(|st| h.component_at(c.profile_id, st.target));
-            for u in self
-                .units
-                .iter()
-                .filter(|u| u.cohort_id == Some(cid) && !u.arrived && !u.unreachable)
-            {
-                let ok = u
-                    .slot_cell
-                    .map(|s| {
-                        h.grid(c.profile_id).is_passable(&h.terrain, s) && h.component_at(c.profile_id, s) == goal_comp
-                    })
-                    .unwrap_or(false);
-                if !ok {
-                    reslot_commands.insert(c.command_id);
-                }
+        drop(rekey);
+        // Commands with a unit on its way whose slot is now closed or cut
+        // off from the goal (a set: one pass over units in any order).
+        let _check = timed("nav.install.slots", self.units.len());
+        let goals: BTreeMap<u32, (u8, u64, Option<u32>)> = cids
+            .iter()
+            .map(|&cid| {
+                let c = &self.cohorts[&cid];
+                let goal_comp = c.stages.last().and_then(|st| h.component_at(c.profile_id, st.target));
+                (cid, (c.profile_id, c.command_id, goal_comp))
+            })
+            .collect();
+        for u in self.units.iter().filter(|u| !u.arrived && !u.unreachable) {
+            let Some(&(pid, command_id, goal_comp)) = u.cohort_id.and_then(|cid| goals.get(&cid)) else {
+                continue;
+            };
+            let ok = u
+                .slot_cell
+                .map(|s| h.grid(pid).is_passable(&h.terrain, s) && h.component_at(pid, s) == goal_comp)
+                .unwrap_or(false);
+            if !ok {
+                reslot_commands.insert(command_id);
             }
         }
+        drop(_check);
         // Distinguish invalid routes (lost connectivity) from merely
         // re-costed ones.
+        let routes = timed("nav.install.routes", self.units.len());
         let mut invalid_by_cmd: BTreeMap<u64, u32> = BTreeMap::new();
         let mut rerouted_by_cmd: BTreeMap<u64, u32> = BTreeMap::new();
         for i in 0..self.units.len() {
@@ -2840,12 +2892,11 @@ impl NavService {
             let (Some(cid), false, false) = (u.cohort_id, u.arrived, u.unreachable) else {
                 continue;
             };
-            let Some(c) = self.cohorts.get(&cid) else {
+            // The cohorts are those of `goals` still: nothing above changed them.
+            let Some(&(_, cmd, goal_comp)) = goals.get(&cid) else {
                 continue;
             };
-            let goal_comp = c.stages.last().and_then(|st| h.component_at(c.profile_id, st.target));
             let here = Self::nav_cell_of(&h, u.profile_id, u.body.pos).and_then(|p| h.component_at(u.profile_id, p));
-            let cmd = c.command_id;
             if goal_comp.is_none() || here != goal_comp {
                 Self::mark_unreachable(&mut self.units[i]);
                 *invalid_by_cmd.entry(cmd).or_insert(0) += 1;
@@ -2869,6 +2920,8 @@ impl NavService {
                 r.repair_rerouted_units = n;
             }
         }
+        drop(routes);
+        let _reslot = timed("nav.install.reslot", reslot_commands.len());
         for cmd in reslot_commands {
             self.reassign_slots(cmd);
         }
@@ -2981,20 +3034,7 @@ impl NavService {
         let scan = timed("nav.contexts.scan", self.units.len());
         // Cohort stages units are on, in parallel over ranges of units.
         let all = &self.units;
-        let used: BTreeSet<(u32, u32)> = self
-            .par
-            .ranges(all.len(), |a, b| {
-                let mut used: BTreeSet<(u32, u32)> = BTreeSet::new();
-                for u in &all[a..b] {
-                    if let (Some(cid), false, false) = (u.cohort_id, u.arrived, u.unreachable) {
-                        used.insert((cid, u.stage_idx));
-                    }
-                }
-                used
-            })
-            .into_iter()
-            .flatten()
-            .collect();
+        let used = stages_in_use(&self.par, all);
         let mut wanted: BTreeSet<(u32, usize)> = BTreeSet::new();
         for (cid, stage_idx) in used {
             let Some(c) = self.cohorts.get(&cid) else {
@@ -3598,11 +3638,6 @@ impl NavService {
         let tick = self.tick;
         let geom = self.hierarchy.terrain.geom.clone();
         for (i, &driven) in nav_driven.iter().enumerate() {
-            let goal = self.units[i]
-                .cohort_id
-                .and_then(|c| self.cohorts.get(&c))
-                .and_then(|c| c.stages.last())
-                .map(|s| geom.cell_center(s.target));
             let moved = self.units[i].body.pos.dist(self.units[i].last_pos);
             if driven && moved > self.cfg.cell_size * 0.004 {
                 if let Some(cid) = self.units[i].command_id {
@@ -3668,8 +3703,15 @@ impl NavService {
             }
             let settle = u.body.radius * 4.0 + self.cfg.cell_size * 2.0;
             let in_arrival_region = u.arrival_phase && u.slot.map(|s| s.dist(u.body.pos) <= settle).unwrap_or(false);
+            // The cohort's goal, looked up only for units arriving.
+            let goal = || {
+                u.cohort_id
+                    .and_then(|c| self.cohorts.get(&c))
+                    .and_then(|c| c.stages.last())
+                    .map(|s| geom.cell_center(s.target))
+            };
             let in_gathering = u.arrival_phase
-                && match (u.slot, goal) {
+                && match (u.slot, goal()) {
                     (Some(s), Some(g)) => u.body.pos.dist(g) <= s.dist(g) + settle,
                     _ => false,
                 };
@@ -3719,36 +3761,34 @@ impl NavService {
         let tally = timed("nav.statuses.tally", self.units.len());
         // Counted in parallel over ranges of units and merged (sums: the
         // same in any order).
+        // Each range's counts come sorted by key; the merge sorts the runs
+        // together and adds up equal keys.
         let all = &self.units;
         let parts = self.par.ranges(all.len(), |a, b| {
-            let mut tallies: BTreeMap<u64, (u32, u32, u32)> = BTreeMap::new();
-            let mut cohort_active: BTreeMap<u32, u32> = BTreeMap::new();
+            let mut tallies: Vec<(u64, (u32, u32, u32))> = Vec::new();
+            let mut cohort_active: Vec<(u32, u32)> = Vec::new();
             for u in &all[a..b] {
                 if let Some(cid) = u.command_id {
-                    let e = tallies.entry(cid).or_insert((0, 0, 0));
-                    e.0 += 1;
-                    e.1 += u.arrived as u32;
-                    e.2 += u.unreachable as u32;
+                    tallies.push((cid, (1, u.arrived as u32, u.unreachable as u32)));
                 }
                 if let (Some(c), false, false) = (u.cohort_id, u.arrived, u.unreachable) {
-                    *cohort_active.entry(c).or_insert(0) += 1;
+                    cohort_active.push((c, 1));
                 }
             }
-            (tallies, cohort_active)
+            (
+                sum_by_key(tallies, |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2)),
+                sum_by_key(cohort_active, |a, b| a + b),
+            )
         });
-        let mut tallies: BTreeMap<u64, (u32, u32, u32)> = BTreeMap::new();
-        let mut cohort_active: BTreeMap<u32, u32> = BTreeMap::new();
-        for (t, c) in parts {
-            for (k, v) in t {
-                let e = tallies.entry(k).or_insert((0, 0, 0));
-                e.0 += v.0;
-                e.1 += v.1;
-                e.2 += v.2;
-            }
-            for (k, v) in c {
-                *cohort_active.entry(k).or_insert(0) += v;
-            }
-        }
+        let (t, c): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+        let tallies: BTreeMap<u64, (u32, u32, u32)> = sum_by_key(t.into_iter().flatten().collect(), |a, b| {
+            (a.0 + b.0, a.1 + b.1, a.2 + b.2)
+        })
+        .into_iter()
+        .collect();
+        let cohort_active: BTreeMap<u32, u32> = sum_by_key(c.into_iter().flatten().collect(), |a, b| a + b)
+            .into_iter()
+            .collect();
         drop(tally);
         ae_profile::par::gauge("nav.commands.live", tallies.len() as f64);
         let history = timed("nav.statuses.history", self.command_order.len());
@@ -3844,20 +3884,11 @@ impl NavService {
             self.latency_ms.drain(..n);
             self.summarize_latency();
         }
-        // Cohort stages in use, in parallel over ranges of units.
+        // Cohort stages in use.
         let (all, cohorts) = (&self.units, &self.cohorts);
-        let parts = self.par.ranges(all.len(), |a, b| {
-            let mut used: BTreeSet<(u32, u32)> = BTreeSet::new();
-            for u in &all[a..b] {
-                if let (Some(cid), false, false) = (u.cohort_id, u.arrived, u.unreachable) {
-                    used.insert((cid, u.stage_idx));
-                }
-            }
-            used
-        });
         let mut groups = BTreeSet::new();
         let mut profiles = BTreeSet::new();
-        for (cid, si) in parts.into_iter().flatten().collect::<BTreeSet<_>>() {
+        for (cid, si) in stages_in_use(&self.par, all) {
             if let Some(c) = cohorts.get(&cid) {
                 if let Some(st) = c.stages.get(si as usize) {
                     groups.insert(st.ctx_key.clone());
@@ -4931,4 +4962,39 @@ fn same_body(a: &Body, b: &Body) -> bool {
 #[track_caller]
 fn timed(name: &'static str, items: usize) -> ae_profile::par::Section {
     ae_profile::par::section(name, items, 1, true)
+}
+
+/// `(key, value)` pairs sorted by key with equal keys' values combined by
+/// `add` (an order-independent sum).
+fn sum_by_key<K: Ord + Copy, V: Copy>(mut pairs: Vec<(K, V)>, add: impl Fn(V, V) -> V) -> Vec<(K, V)> {
+    pairs.sort_by_key(|p| p.0);
+    let mut out: Vec<(K, V)> = Vec::with_capacity(pairs.len().min(1024));
+    for (k, v) in pairs {
+        match out.last_mut() {
+            Some(last) if last.0 == k => last.1 = add(last.1, v),
+            _ => out.push((k, v)),
+        }
+    }
+    out
+}
+
+/// The `(cohort, stage)` pairs units still on their way are on, sorted and
+/// without repeats: in parallel over ranges of units.
+fn stages_in_use(par: &Par, units: &[Unit]) -> Vec<(u32, u32)> {
+    let parts = par.ranges(units.len(), |a, b| {
+        let mut used: Vec<(u32, u32)> = units[a..b]
+            .iter()
+            .filter_map(|u| match (u.cohort_id, u.arrived, u.unreachable) {
+                (Some(cid), false, false) => Some((cid, u.stage_idx)),
+                _ => None,
+            })
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        used
+    });
+    let mut used: Vec<(u32, u32)> = parts.into_iter().flatten().collect();
+    used.sort();
+    used.dedup();
+    used
 }

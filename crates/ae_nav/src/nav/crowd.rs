@@ -23,6 +23,7 @@
 //! so it is deterministic.
 use crate::math::{CellPos, WorldGeometry, WorldPos};
 use crate::nav::hierarchy::NavHierarchy;
+use crate::par::Par;
 
 pub const BLOCK_CELLS: i32 = 8;
 pub const LEVELS: u8 = 3;
@@ -174,6 +175,19 @@ impl CrowdMap {
         slow: &[u8],
         version: u32,
     ) -> Option<CrowdMap> {
+        self.update_on(&Par::new(1), h, bodies, slow, version)
+    }
+
+    /// [`Self::update`] with the edge extras computed on `par` (the same
+    /// map at any thread count).
+    pub fn update_on(
+        &self,
+        par: &Par,
+        h: &NavHierarchy,
+        bodies: impl Iterator<Item = (WorldPos, f32)>,
+        slow: &[u8],
+        version: u32,
+    ) -> Option<CrowdMap> {
         let geom = &h.terrain.geom;
         let mut area = vec![0.0f32; self.levels.len()];
         for (p, r) in bodies {
@@ -203,22 +217,42 @@ impl CrowdMap {
             version,
             levels,
             slow: slow.to_vec(),
-            ..self.clone()
+            ..self.without_extras()
         };
         next.route_levels = grow(&next.levels, next.blocks_x, next.blocks_y, MARGIN_BLOCKS);
-        next.rebuild_extras(h);
+        next.rebuild_extras(par, h);
         Some(next)
     }
 
     /// The same levels and version with edge extras for hierarchy `h` (after
     /// a terrain repair).
     pub fn for_hierarchy(&self, h: &NavHierarchy) -> CrowdMap {
-        let mut next = self.clone();
-        next.rebuild_extras(h);
+        self.for_hierarchy_on(&Par::new(1), h)
+    }
+
+    /// [`Self::for_hierarchy`] with the edge extras computed on `par`.
+    pub fn for_hierarchy_on(&self, par: &Par, h: &NavHierarchy) -> CrowdMap {
+        let mut next = self.without_extras();
+        next.rebuild_extras(par, h);
         next
     }
 
-    fn rebuild_extras(&mut self, h: &NavHierarchy) {
+    /// A copy without the edge extras, which `rebuild_extras` replaces.
+    fn without_extras(&self) -> CrowdMap {
+        CrowdMap {
+            version: self.version,
+            blocks_x: self.blocks_x,
+            blocks_y: self.blocks_y,
+            levels: self.levels.clone(),
+            route_levels: self.route_levels.clone(),
+            slow: self.slow.clone(),
+            nav_version: self.nav_version,
+            extra: Vec::new(),
+        }
+    }
+
+    /// Each edge's extra, per node in node order (ranges of nodes on `par`).
+    fn rebuild_extras(&mut self, par: &Par, h: &NavHierarchy) {
         self.nav_version = h.version;
         self.extra.clear();
         if self.levels.iter().all(|&l| l == 0) && self.slow.iter().all(|&l| l == 0) {
@@ -239,23 +273,27 @@ impl CrowdMap {
             dense[geom.sector_index(geom.sector_of(c))] = true;
         }
         for ph in &h.hierarchies {
-            let per_node: Vec<Vec<u32>> = ph
-                .in_edges
-                .iter()
-                .enumerate()
-                .map(|(node, edges)| {
-                    let to = &ph.nodes[node];
-                    edges
-                        .iter()
-                        .map(|&(from, c)| {
-                            let from = &ph.nodes[from as usize];
-                            if !dense[from.sector as usize] && !dense[to.sector as usize] {
-                                return 0;
-                            }
-                            self.line_extra(from.cell, to.cell, c)
+            let this = &*self;
+            let per_node: Vec<Vec<u32>> = par
+                .ranges(ph.in_edges.len(), |a, b| {
+                    (a..b)
+                        .map(|node| {
+                            let to = &ph.nodes[node];
+                            ph.in_edges[node]
+                                .iter()
+                                .map(|&(from, c)| {
+                                    let from = &ph.nodes[from as usize];
+                                    if !dense[from.sector as usize] && !dense[to.sector as usize] {
+                                        return 0;
+                                    }
+                                    this.line_extra(from.cell, to.cell, c)
+                                })
+                                .collect::<Vec<u32>>()
                         })
-                        .collect()
+                        .collect::<Vec<_>>()
                 })
+                .into_iter()
+                .flatten()
                 .collect();
             self.extra.push(per_node);
         }
