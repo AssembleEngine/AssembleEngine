@@ -232,7 +232,8 @@ Materials:
   generates a per-texel roughness map (charred centre rougher than the
   burnt ring); a custom layer takes its roughness from its texture too, and
   is fully rough where it has none.
-- **Darts**: 0.04 and roughness 0.7, so the flat blocks keep a slight sheen.
+- **The units' placeholder model** (a class without a model of its own): a
+  dielectric (0.04) of roughness 0.7, so the flat faces keep a slight sheen.
 - **Water**: `F0 = 0.06` (raised from water's 0.02, as before) and roughness
   0.22 to 0.43 from the unresolved wave slope — the old hand-tuned Phong
   exponents 900..60 at the same lobe widths. The sun glint is the shared GGX
@@ -332,7 +333,7 @@ glow as a second colour attachment (the graph's `glow` image,
 | Source | What it writes to the glow |
 |---|---|
 | terrain | a decal's black-body glow only (after vision and fog) |
-| units | a model material's emission only; darts write 0 |
+| units | a model material's emission only |
 | water | the sun's and the clustered lights' **crisp** glints only |
 | particles | the emission of emissive particles only; smoke writes 0 and its coverage hides the light behind it |
 

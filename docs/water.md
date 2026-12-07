@@ -660,10 +660,10 @@ units are within the shift of visible water. The tiles add about 20 µs to
 `units cull`.
 
 The GPU test `mirror_tiles_keep_the_reflections_the_water_shows` (`ae_render
---test skirmish`) renders an 8 km map with sea along one edge, 20 darts on the
+--test skirmish`) renders an 8 km map with sea along one edge, 20 units on the
 shore and 400 about 3.5 km inland, with the tiles and with
 `units.mirror_tiles=0`. The reflection target must be identical, the shore's
-darts must stay, and the tiles must never keep more units. From 20 km the
+units must stay, and the tiles must never keep more units. From 20 km the
 tiles keep the 20 and the box alone keeps all 420.
 
 ### The surface mesh

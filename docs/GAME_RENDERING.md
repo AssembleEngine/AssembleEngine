@@ -26,7 +26,7 @@ Decided with the user (2026-11-30):
 - Skirmish's module is the only scene renderer. The engine keeps HDR output, the UI (RmlUi, text)
   and, later, upscaling and whatever else proves universal.
 - Every rendering variant is ported as is (all particle blends, all water tiers, virtual shadow
-  maps, the decal relief modes, darts and models).
+  maps, the decal relief modes, the units' models).
 - The engine's gatherers of effect data (explosions, their lights, scorch marks, water impacts,
   wakes) are deleted with the move, not kept as temporary inputs. Until each is decided in part 3,
   Skirmish draws without them.
@@ -47,7 +47,7 @@ Decided with the user (2026-11-30):
 
 | Stays in the engine (`ae_render`) | Moves to the game (`client/skirmish`) |
 | --- | --- |
-| device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, the hills' shadows (baked over the heights, `hills.rs`) and their shading, fog of war shading |
+| device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, the hills' shadows (baked over the heights, `hills.rs`) and their shading, the ground's slopes (its normal, `slopes.rs`), fog of war shading |
 | graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: the render world's rows into instance rows and poses (`feed.rs`), cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
 | uploads and GPU mips (`upload.rs`, `mipgen.comp`), memory | shadows: virtual shadow pages, unit and particle shadows |
 | the module host (`module.rs`) and the command replay | water: every tier, shore and caustics bakes, waves |
@@ -322,7 +322,7 @@ Units, vision and shadows (done, `061a742`, `62ed6c4`):
   models' geometry two inputs (`engine.models.vertices`, `engine.models.indices`: a pass gives a
   resource one role).
 - Module: `units.rs` (rest palettes once, anim writes and poses, indirect reset, cull, the
-  model lights' append inside `lights`, darts and model multi-draws), `shadows.rs` (pool, pages,
+  model lights' append inside `lights`, the model multi-draws), `shadows.rs` (pool, pages,
   casters, cascades). `Received` takes the real pool when the scene has shadows.
 - Checked against master's path in the same build (the old path still runs without `--scene`):
   `--map land --units 40 --no-shadows` matches outside the HUD; a close view
@@ -550,8 +550,8 @@ Guards that cover less than before:
 
 - The SPIR-V gate (`tests/spirv.rs`) pins only the engine's and the tests' 19 shaders; the
   module's are not pinned (the frame-identity baselines, `m16_baseline_*`, run on the module).
-- The goldens and `ae-tool render-graph` declare darts only: model settings exist only after the
-  engine inputs are created, so their plans have no `units rest`, `units pose` or model casters.
+- The goldens and `ae-tool render-graph` declare the units before the engine inputs are created:
+  the model settings are not there yet, so their plans declare the model passes with no commands.
 - `ae-client --bench` records no longer carry the readback counters (`leaves`, `drawn`,
   `units_visible`, `units_cascade*`, `water_triangles`, `lights`, the `anim_*` uploads):
   `bench-diff` against the committed baseline will report them missing.
@@ -574,8 +574,8 @@ Exceptions to the boundary, for the user to decide:
 - The decal relief's cone maps are baked by the engine (`decals_relief.rs`, `decal_cones.comp`,
   cached on disk), as master did: asset preprocessing beside the atlas loader, like `mipgen`. The
   module could bake them itself into a `State` image on its first frame.
-- `models.rs` builds the units' indirect template in the module's layout (`DART_VERTICES`,
-  `ae_render_abi::module::SHADOW_CASCADES` copies, the water overlay's commands): the engine knows
+- `models.rs` builds the units' indirect template in the module's layout
+  (`ae_render_abi::module::SHADOW_CASCADES` copies, the water overlay's commands): the engine knows
   the module's culls' list layout. The module could build the template from the model tables.
 - `fullscreen.rs` keeps `FullscreenProgram` (a fullscreen pass over bindless images); only the
   engine tests use it now. `BindlessProgram` serves the encode.
@@ -692,11 +692,11 @@ are one now.
 - **Selection is the client's.** The UI half keeps it; the scene half turns it into a bit per
   instance row each frame (the stream writes the observer's rows in the view's order; the bits are
   built only when the view's tick is the stream's) and uploads it (`units.selected`): a selected
-  dart is white, a selected model's base colour halfway to white (in its fragment shader: the
+  model's base colour goes halfway to white (in its fragment shader, after the class colour: the
   fox's vertex colour is white already; the flag rides on the top bit of the flat material word,
   since a vertex output of its own cost the fox scenes 3–4% on `pass/units`), the reflection draws none
-  (`the_module_draws_the_units_its_hud_selected`, darts and a block model, which fails without
-  either tint). The bits are made once per view tick and selection change and kept for the last
+  (`the_module_draws_the_units_its_hud_selected`, the placeholder and a block model, which fails
+  without the tint). The bits are made once per view tick and selection change and kept for the last
   two ticks: the sim publishes the view before the stream, so a frame can read a view a tick
   ahead of its stream; a frame whose stream is a tick ahead of the view draws no selection. The sim thread
   keeps no selection: a right-click order carries the ids and their observer epoch

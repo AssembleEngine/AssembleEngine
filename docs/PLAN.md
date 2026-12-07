@@ -8393,28 +8393,123 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
   so where the ground ties a unit's depth (a block's base) the unit keeps the pixel, as when the
   ground is drawn first and the unit over it.
 - **Visibility buffer** (`R32G32_UINT`, a transient image; `visibility.glsl`), written from the
-  provoking vertex through a flat varying (no geometry shader, so no `gl_PrimitiveID`). The top
-  two bits of x name the kind, 0 is the sky:
-  - terrain: x = the CBT leaf, y = the vertex in its 16-triangle sub-mesh;
-  - dart: x = the unit's row in this frame's instance arrays (`feed.rs`; `Feed::entities` maps
-    it to the entity), y = its vertex (0..11; the face is y / 3);
-  - model: x = the row, y = the draw record (14 bits, `<< 18`) and the triangle (18 bits): the
-    prepass draws the models non-indexed over the same indirect commands
-    (`[index count, instances, first index, 0, 0]` read as `[vertices, instances, first vertex,
-    first instance]`), each vertex reading its own index (`units_models.vert`'s PULL), so the
-    provoking vertex's index / 3 names the triangle in `engine.models.indices`. The engine
-    registers that range as storage too and tells the module its size (`models.indices`). The
-    module refuses more than 16,384 model commands or 262,144 model triangles (the game's models
-    hold 94,528 at all levels).
+  provoking vertex through a flat varying (no geometry shader, so no `gl_PrimitiveID`). 64 bits
+  (branch `feat/vis-layout`): x holds the kind (bit 31: 0 terrain, 1 model), a spare bit, the
+  normal's first octahedral coordinate (10 bits) and the object (20 bits); y three spare bits,
+  the wireframe bit, the normal's second coordinate (10 bits) and the triangle (18 bits). The
+  prepass clears it to all ones, the sky; a surface's spare bit in x is 0, so none reads as the
+  sky.
+  - terrain: the object and the triangle hold the CBT leaf (20 bits, and the rest of its up to
+    21 above them); the normal is the ground's (`groundNormalAt`: the ground's slopes, below,
+    filtered at the world xz the vertex stage passes, `prepass_terrain.frag`).
+  - model: the object is the unit's row in this frame's instance arrays (`feed.rs`;
+    `Feed::entities` maps it to the entity); the triangle: the prepass draws the models
+    non-indexed over the same indirect commands (`[index count, instances, first index, 0, 0]`
+    read as `[vertices, instances, first vertex, first instance]`), each vertex reading its own
+    index (`units_models.vert`'s PULL), so the provoking vertex's index / 3 names the triangle
+    in `engine.models.indices`. The engine registers that range as storage too and tells the
+    module its size (`models.indices`). The draw record is not stored: the engine's
+    `engine.models.triangles` gives each triangle its slot in its class's commands (level,
+    primitive, side; the same for every class drawn with its model, two u16 a word), and the
+    class's commands (`engine.models.commands`, the class from the unit's row) the record. The
+    normal is the skinned vertex normal (the PULL vertex stage orients it; no normal map),
+    interpolated, and reversed on a back face (a two-sided command's, by its winding). The module
+    refuses more than 262,144 model triangles (the game's models hold 94,528 at all levels) and
+    more than 2^20 unit rows.
   - the wireframe (the debug key): the prepass draws the terrain's lines last (polygon mode
-    line, depth tested with a bias, not written) into the buffer alone, as terrain with
-    y = `VIS_WIRE` (`prepass_wire.frag`); the terrain's shading gives those pixels the line's
+    line, depth tested with a bias, not written) into the buffer alone, as terrain with the
+    wireframe bit (`prepass_wire.frag`); the terrain's shading gives those pixels the line's
     colour.
+  - The normal, 10 bits a coordinate, is about 0.2 degrees. On battle2 (tick 1541, 60 m, pitch
+    0.9), against the normal the models' shading uses: 98,137 model pixels lie within 0.5
+    degrees and 244 between 0.5 and 90 (186 within 2 and 13 where the shading's barycentrics
+    fall outside the triangle, in an earlier run), none reversed. The sun mask reads it for
+    every receiver (below); nothing else does yet.
+  - Back faces: the shading reversed a double-sided material's normal wherever it faced away
+    from the camera, its closed pieces' silhouettes included; it now reverses it on a back face,
+    by the winding of the triangle's projected corners (the sign of the clip positions'
+    determinant), on the two-sided commands only (the slot's low bit), as the prepass does by
+    `gl_FrontFacing` and glTF asks. Before, 1,162 model pixels (1.2%) of that view had the
+    stored normal reversed against the shading's. The frame moved in 9,986 pixels (636 by more
+    than 32 codes, patches the size of a triangle on the mechs' arms and shoulders); the layout
+    alone left it bit-identical.
+- **The ground's slopes** (`slopes.rs`, `ground_slopes.comp`): per heightmap corner the
+  ground's slope along world x and z (metres a metre), a 3x3 Sobel over the corners' heights
+  (the edge's corners repeated), in an RG16F image the module keeps. The whole map is baked on
+  the first frame and on a fresh state; after a terrain edit the edited corners and one more
+  around them. `groundNormalAt` (`terrain_common.glsl`) filters them between corners and
+  normalises (-x, 1, -z): the terrain's shading normal before its maps, the visibility
+  buffer's, the sun mask's. The image's index rides in the terrain's handle table (slot 13),
+  its push block's image slots being taken.
+  - It replaces four filtered height samples a cell each way (central differences), which
+    filtered corner slopes of that kernel reproduce: a temporary bake with central differences
+    left battle2 (60 m, pitch 0.9) within 10 codes of the frame before (5,394 pixels, f16
+    storage). Sobel's [1 2 1] weights across soften cliff lips and diagonal edges: the same view
+    moved 596,334 pixels, mean 0.96 codes, 6,184 by more than 32 (the lit strip along a cliff's
+    top darker); the cliffs at 150 m, pitch 0.12, mean 2.3 codes, 4,341 by more than 32.
+  - `ground_slope_edits_match_a_fresh_bake`: towers in view raised, added touching, lowered and
+    removed draw the frame of the final map loaded fresh, byte for byte; baking the edited
+    corners without the border fails it (9,555 bytes). The camera's target stays off the
+    edits: its height is the loaded map's under it.
+- **The sun mask's receiver normal** (`sun_mask.comp`): the one the prepass stored, for the
+  ground and the units alike; the units' normal from their depth's neighbours is gone. On
+  battle2 with a point sun (60 m, pitch 0.9) 26,965 pixels moved, 281 by more than 32 codes,
+  thin lines along the units' creases and silhouettes where the depth's neighbours mixed two
+  surfaces.
+- **Measured against master** (`aa190ed`; 2026-12-07, the machine idle, the benchmark lock held:
+  `ae-client --battle2 --ticks 1541 --camera 10537,13092,DIST,0.648,PITCH --gpu-profile
+  --capture F`, release, 1280x720, 20,441 rows, the default sun (a 10 degree disc); per view
+  master, branch, branch, master back to back, medians in ms, the mean of each side's two
+  runs). The branch is the sun mask's work in progress, the darts as models, this layout, the
+  winding, the slopes and the sun mask's stored normals together. Mid's first branch run
+  drifted (`terrain lod` +17%, `units pose` +20%, passes the branch does not touch): mid's
+  branch column is its second run.
+
+  | View | depth prepass | terrain | units | shadows | sun mask (+ blur x, y) | gpu_total |
+  |---|---|---|---|---|---|---|
+  | near (28 m, pitch 0.874) | 0.089 → 0.089 | 0.569 → 0.309 | 0.292 → 0.109 | 0.252 → 0.164 | 0.239 + 0.270 + 0.228 | 4.28 → 4.48 (+4.8%) |
+  | mid (400 m, 0.8) | 0.228 → 0.240 | 0.579 → 0.413 | 0.104 → 0.052 | 0.366 → 0.303 | 0.195 + 0.223 + 0.166 | 4.64 → 4.98 (+7.3%) |
+  | far (2,000 m, 0.9) | 1.011 → 1.026 | 0.437 → 0.338 | 0.103 → 0.063 | 0.686 → 0.707 | 0.130 + 0.071 + 0.067 | 6.70 → 6.75 (+0.9%) |
+
+  - The prepass's normals (the skinned vertex normal, the slopes' read) cost 0.012 ms mid and
+    0.015 ms far (1.5%, inside master's own spread there, 0.974–1.048).
+  - The terrain's and the units' shading drop 0.10–0.44 ms together: they read the sun mask
+    instead of the soft lookup. The mask and its blur cost 0.74 ms near, 0.58 mid and 0.27 far,
+    the blur two thirds of it near.
+  - `ground slopes` records nothing in these frames (it bakes on the first frame and on edits).
+  - The blur's cost, by variant (the same runs' conditions; per view each variant twice,
+    in mirrored order around the others; ms of `sun mask blur x` + `y`; runs where an
+    untouched pass, `terrain lod`, moved more than 2% left out):
+
+    | Variant | near | mid | pixels > 8 codes off, near / mid |
+    |---|---|---|---|
+    | as built | 0.497 | 0.386 | |
+    | A: no hidden-ground lookup (a tap off the plane is left out) | 0.266 | 0.170 | 2,146 / 2,188 |
+    | B: 4 taps a side, not 8 | 0.400 | 0.350 | 250 near |
+    | A and B | 0.237 | 0.167 | |
+    | D: one hidden-ground lookup a side, its nearest, standing for the side's others | 0.427 | 0.334 | 837 / 2 |
+
+    The hidden ground's full shadow lookups (`hardAt`) are about half the blur: one a side
+    (D) still pays most of it, so the first lookup in a group of lanes, not their number,
+    sets the cost. A's changes lie in slivers of ground along the units' silhouettes.
+  - A is the blur now (`sun_mask_blur.comp`). Against master again (the same conditions and
+    order; a branch run whose untouched `terrain lod` moved 8–11% left out: near's first, mid's
+    second): gpu_total near 4.27 → 4.24 (−0.6%, was +4.8%), mid 4.64 → 4.76 (+2.5%, was
+    +7.3%); the blur 0.266 ms near, 0.171 mid, 0.116 far. Far stays within the runs' noise:
+    master's own two runs there differ by 0.20 ms (6.87, 7.07), the branch's 6.56 and 7.10.
+    `units_cast_shadows`' penumbra under the disc: 89 points against a point sun's 61 (92 before
+    A, 114 with master's per-pixel lookup); the test asks for 4/3 of the point sun's and 20 more.
+  - Where the rest goes (the same conditions; each variant twice, in mirrored order; ms near /
+    mid): the mask pass 0.239 / 0.191, of which the blocker search 0.10 / 0.07 (without it
+    0.138 / 0.125: the tiles, the hard lookup, the particles' tint, the reads and writes) and
+    the blend into the next cascade 0.005 / 0.00; the blur 0.265 / 0.168, of which 0.064 / 0.063
+    is its floor (every pixel read, none filtered), the rest the penumbra pixels' taps. Skipping
+    the tiles without a penumbra would save at most part of the floor.
 - **The shading from it** (`visibility.rs`, all compute):
   - `visibility clear`: the scene and the glow (the sky keeps the clear colour).
   - `visibility count`, `visibility spans`, `visibility scatter`: the pixels grouped by kind, one
-    pass of a counting sort over the kind digit (the radix sorter's histogram and scatter with
-    four bins). A workgroup takes a 32x32 block in Morton order and counts its kinds in shared
+    pass of a counting sort over the kind (the radix sorter's histogram and scatter with three
+    bins: the sky, the terrain, the models). A workgroup takes a 32x32 block in Morton order and counts its kinds in shared
     memory; the totals give each kind's run and its indirect dispatch, and in the scatter a
     block takes its run in each kind with one atomic add on the kind's cursor. A kind's pixels
     lie block by block (the blocks in no fixed order; every pixel is shaded once wherever it
@@ -8424,10 +8519,11 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
     through `#pragma shader_stage(compute)`). The position comes from the prepass's depth, the
     leaf's depth from the buffer, and the texture gradients from the neighbouring pixels' rays
     met with the ground's plane (no dFdx in compute).
-  - `units`: the darts' pixels (the row and the face give the face; the position comes from the
-    pixel's perspective-correct barycentrics, `visibility_resolve.glsl`), then the models': the
-    triangle's three corners skinned and placed as the vertex shader does, every attribute
-    interpolated by the barycentrics, the textures sampled with the barycentrics' gradients.
+  - `units`: the models' pixels (the darts are gone: a class without a model draws the
+    engine's placeholder, `docs/models.md`): the triangle's three corners skinned and placed as
+    the vertex shader does, the position from the pixel's perspective-correct barycentrics
+    (`visibility_resolve.glsl`), every attribute interpolated by them, the textures sampled with
+    their gradients.
   - The light clusters' slice takes the surface's depth (a compute invocation has no
     gl_FragCoord).
 - **Verified.**
@@ -8502,19 +8598,22 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
   `pass/*` at `ProfileLevel::Passes` against `Draws` (each pass's time and the sum of its
   shaders'), to know how far F8's numbers sit above the bench's.
 - **Soft shadows** ("Soft shadows: a sun disc for the hills and the units"):
-  - The disc still adds 16–38% to `gpu_total` in the unit scenes re-run with the smaller search
-    (above; live-fox left out, its GPU clocks down). One screen-space
-    sun-visibility mask for the units' shadows, read by the terrain, the units and the water,
-    would run the search once a pixel instead of in each pass.
-  - Explore screen-space PCSS (MohammadBagher, Kautz, Holzschuch, Soler, "Screen-Space
-    Percentage-Closer Soft Shadows", SIGGRAPH 2010): a hard lookup and the blocker search once a
-    pixel, then a separable depth- and normal-aware blur in screen space sized by the penumbra
-    (about 2r taps instead of r²). It needs the receivers' depth first: the depth prepass
-    gives it ("Depth prepass and visibility buffer" above, on its branch). To measure before
-    building: the prepass's cost, and how much of the soft lookup's cost it already saves on
-    pixels a unit hides. Open: the blur assumes a locally flat receiver (right for the ground, approximate on
-    the units' bodies and silhouettes); the water surface is not in the opaque depth, so it would
-    keep the shadow-map lookup.
+  - The sun mask (screen-space PCSS, "Depth prepass and visibility buffer" above) costs about
+    what master's per-pixel soft lookup did: 0.50 ms near (mask 0.24, blur 0.27). Not built:
+    - Half resolution for the mask and its blur, upsampled by depth in the terrain's and the
+      units' shading (the particles' composite does the same): about 0.3 ms near estimated from
+      the breakdown; the risk is units a few pixels across and contact shadows.
+    - One blocker search for each 2x2 pixels, the hard lookup kept per pixel (the search is
+      0.10 ms near), and fewer blur taps (5 a side: B, −19% of the blur near).
+    - Skipping the blur's tiles with no penumbra: at most part of its 0.064 ms floor.
+    - The water's surface is not in the prepass's depth, so it keeps its own lookup: the hard
+      one (no search), on water pixels only. The particles receive no unit shadow.
+  - `units models prepass` is bound by triangles, not vertices: 10.30M vertex invocations and
+    3.43M triangles in 0.971 ms at far (`--battle2`), 0.28 ns a triangle, against 0.26 for the
+    indexed `units models mirror` with half the invocations. About 10 triangles a covered pixel
+    when zoomed out: the 2 px error rule keeps mechs a few pixels across near 340 triangles.
+    `--unit-lod-budget` (above) is the lever; an indexed prepass with `gl_PrimitiveID` would
+    save about 7%.
   - With a point sun the module could leave `shadow tiles` undeclared (5 µs at the timer's floor).
   - Close up, a penumbra wider than 8 texels of the finest level is cut to it. Filtering it on the
     coarser level whose texels fit (the coarse levels' interior pages, pruned today when the pool

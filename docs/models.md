@@ -107,8 +107,14 @@ of another version is refused ("convert it again").
 
 ## The renderer (`ae_render::models`, the units)
 
-`UnitsSetup::models[class]` gives a unit class a model; the others stay darts, and with no model
-at all the units renderer is exactly the darts' one (the same pipelines, buffers and goldens).
+`UnitsSetup::models[class]` gives a unit class a model; the others get the engine's placeholder
+(`models::placeholder`): a flat-shaded tetrahedron nose forward, authored as glTF
+(`assets/models/placeholder/dart.glb`, written by `tools/placeholder_dart.py`) and converted by
+`ae_render`'s build script (footprint radius 1), so every unit is a model. Its one material is
+named `ae.class_colour` (`models::CLASS_COLOUR`): the material table flags it (`params.w`) and the
+shading multiplies its base colour by the unit's class colour (in the working space, before the
+selection's lightening), which keeps the factory's colour and the enemy tint. Any model's
+material may take that name to show the unit's side.
 
 GPU-driven and bindless, after RecoilEngine's GL4 model path (one global geometry buffer,
 per-unit transform ranges, multi-draw) without its per-vertex quaternion interpolation:
@@ -150,10 +156,12 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   opened) keeps both sides. A one-sided material is all culled, as glTF asks. The commands come
   in four pipeline groups (`ModelSet::groups`, the module's `models.groups`: opaque culled,
   opaque two-sided, masked culled, masked two-sided), so every view draws the models with four
-  multi-draws (the camera's, the reflection's with the winding flipped, each cascade's; the darts
-  draw both sides). `ae-tool model info` prints each level's open pieces: on the mechs 11–21% of
+  multi-draws (the camera's, the reflection's with the winding flipped, each cascade's). `ae-tool model info` prints each level's open pieces: on the mechs 11–21% of
   the full levels' triangles (Leela 11%, George 21%), up to 40% of a coarse level (Stan's level 7:
-  16 of 40). The light's view is mirrored (its up axis runs down the map), so the culled casters
+  16 of 40). A back face (only the two-sided commands draw them) is shaded with its normal
+  reversed, as glTF asks: the raster draws know it by `gl_FrontFacing`, the shading from the
+  visibility buffer by the winding of the triangle's projected corners (the slot's low bit says
+  the command is two-sided). The light's view is mirrored (its up axis runs down the map), so the culled casters
   cull the front: the faces toward the sun stay and the map is unchanged.
 - **Cull** (`units_models_cull.comp`, in the units' cull pass): a model unit is tested with its
   model's bounding sphere, appended to its class's region at the level the camera picks (by its
@@ -163,8 +171,7 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   each cascade's sides in light space (not its depth: a caster nearer the sun than the cascade's
   box still shadows what is in it) and appends it to its class's region for that cascade, counted
   in that cascade's copy of the commands (after the camera's in the indirect buffer). The shadow
-  caster draws each cascade's commands; the darts' caster draws every dart and skips model
-  classes. Opaque and masked commands in a multi-draw each per cascade; the masked caster tests
+  caster draws each cascade's commands. Opaque and masked commands in a multi-draw each per cascade; the masked caster tests
   alpha as the camera does, so what is masked away casts no shadow. The graphs declare the reset
   and the cull before the shadows.
 - **Poses** (docs/animation.md, which replaced the hybrid design of `docs/hybrid-animation.md`):
@@ -198,23 +205,26 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
 - **Cull sphere**: a model with clips is culled with a sphere covering every vertex in every frame
   of every clip, 5% larger (motion between frames), for all units of its class. A custom bone's
   turn is not bounded: a head turned past that sphere can be culled at the screen's edge.
-- **Fit and frame**: model space is the dart's local frame (+X along the heading, +Y up, +Z to the
+- **Fit and frame**: model space is the unit's local frame (+X along the heading, +Y up, +Z to the
   right). The model's footprint radius (`Model::footprint`: its stance's or else its rest bounds'
-  largest extent from the origin along x or z) is drawn at the unit's drawn size, so the minimum pixel size applies as for darts.
+  largest extent from the origin along x or z) is drawn at the unit's drawn size, so the minimum
+  pixel size applies to every model.
 - **Materials**: base colour (factor × vertex colour × texture), alpha mask, normal map, occlusion,
-  emissive, double-sided, metallic-roughness (factors and texture) for the GGX speculars; lit like
-  the darts (sun past the hills, units and particles, sky, fog). glTF's default metallic 1 and
+  emissive, double-sided, metallic-roughness (factors and texture) for the GGX speculars, the
+  class colour on `ae.class_colour` materials; lit by the sun past the hills, units and
+  particles, the sky and fog. glTF's default metallic 1 and
   roughness 1 stand: a material with no pbr block is a rough metal. Blending is still drawn as a
   mask at 0.5.
   Implemented but not yet covered by a GPU test: normal maps, occlusion, emissive, the UV
   transform, non-default samplers, BC7 textures on the GPU.
 - **Device**: needs `multiDrawIndirect`, `shaderDrawParameters` and
-  `descriptorBindingPartiallyBound` (enabled when present; a units renderer with models refuses to
-  start without them), 1028 samplers per shader stage (checked), and `textureCompressionBC` for BC
+  `descriptorBindingPartiallyBound` (enabled when present; the units renderer (every class has a model)
+  refuses to start without them), 1028 samplers per shader stage (checked), and `textureCompressionBC` for BC
   textures. A model without triangles is refused.
 
 Tests (`crates/ae_render/tests/gpu.rs`, validation on): `units_draw_models`, a piece model built in
-the test (opaque front, masked right side, a block masked away), the Fox and a dart in one frame,
+the test (opaque front, masked right side, a block masked away), the Fox and a class without a
+model (the placeholder, in its class colour) in one frame,
 without and with the units' shadow map; front and right land where the heading puts them (not
 turned, not mirrored), the mask discards, the Fox shows its texture, the blocks cast shadows and
 the masked-away block none. `units_pose_matches_the_cpu_reference` (`tests/skirmish.rs`): two

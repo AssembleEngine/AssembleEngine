@@ -457,7 +457,7 @@ runaway loop stops the module rather than freezing the client. The UI half also 
 no text field has focus, focus loss and the viewport size), in drawable pixels and in order with
 the markup events. A module can claim buttons and the wheel, which the world then never sees, and
 reads where each view row stands on the screen to pick units. The selection stays in the client:
-the scene half draws it (selected darts white, models lightened), and a right-click order carries
+the scene half draws it (selected units lightened halfway to white), and a right-click order carries
 its ids to the sim, which moves only the observer's own units among them. Not built yet: a
 selection outline and other overlays, and font effects, gradients and filters
 (see the

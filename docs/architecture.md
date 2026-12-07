@@ -331,7 +331,7 @@ engine (ae_render)
 
 Skirmish's module (client/skirmish)
   terrain:   CBT/LEB subdivision ─▸ leaf buffer ─▸ draw, tileset blending, fog of war
-  units:     GPU cull, posing, darts and models, the water's reflection and overlay
+  units:     GPU cull, posing, the models (a placeholder for a class without one), the water's reflection and overlay
   shadows:   the hills' heightfield shadow at any distance (a compute bake over the heights,
              again where a terrain edit's shadow reaches); units into a virtual shadow map with
              cached pages in nested clipmaps; particles as coloured optical depth
