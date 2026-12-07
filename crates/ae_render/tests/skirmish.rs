@@ -923,6 +923,48 @@ fn terrain_renders_offscreen() {
     assert_clean(&gpu);
 }
 
+/// A hot reload (`SceneApp::reload`, the client's module watcher) swaps
+/// in a new instance of the module: the frames after it are the frames
+/// before it, not a blank scene.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn a_module_reload_draws_the_same_scene() {
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let source = source(generate(257, 257, 3), 8.0, 200.0, None);
+    let (w, h) = (320, 200);
+    let mut app = App::new(source);
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = glam::Vec2::new(1024.0, 1024.0);
+        view.camera.pitch = 0.6;
+        view.camera.distance = 900.0;
+        // The same time on both sides of the reload.
+        view.time = Some(1.0);
+    }
+    let mut run = Headless::new(&gpu, &mut app, target(w, h), config()).unwrap();
+    run.frames(&mut app, 8).unwrap();
+    run.wait().unwrap();
+    let before = app.readback().unwrap();
+    *app.inner().reload.lock().unwrap() = Some(module());
+    run.frames(&mut app, 8).unwrap();
+    run.wait().unwrap();
+    let after = app.readback().unwrap();
+    capture("module_reload_before", &before, w, h);
+    capture("module_reload_after", &after, w, h);
+    let status = RenderApp::status(&app);
+    assert!(status.is_empty(), "the reload was rejected: {status}");
+    let differ = before.chunks(4).zip(after.chunks(4)).filter(|(a, b)| a != b).count();
+    let black = after.chunks(4).filter(|p| p[..3] == [0, 0, 0]).count();
+    eprintln!("reload: {differ} pixels differ, {black} black of {}", before.len() / 4);
+    drop(run);
+    RenderApp::destroy(&mut app, &gpu);
+    assert_eq!(differ, 0, "the frame after the reload differs ({black} black pixels)");
+    assert_clean(&gpu);
+}
+
 /// The terrain's wireframe (debug) draws over the ground: the depth
 /// prepass draws its lines into the visibility buffer (`prepass_wire.frag`)
 /// and the terrain's compute shading gives those pixels the line's colour.

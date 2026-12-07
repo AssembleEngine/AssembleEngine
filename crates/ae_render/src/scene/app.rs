@@ -389,10 +389,16 @@ impl RenderApp for SceneApp {
             unsafe { gpu.device.device_wait_idle() }?;
             let loaded = self.load_scene(&bytes);
             match loaded {
-                Ok(scene) => {
-                    if let Some(mut old) = self.scene.replace(scene) {
+                Ok(mut scene) => {
+                    if let Some(mut old) = self.scene.take() {
+                        // The executor gives the graph's indices only when
+                        // it rebakes, which the same graph does not: the
+                        // new instance takes the old one's (a rebake for a
+                        // changed graph replaces them).
+                        scene.set_graph_indices(old.take_graph_indices());
                         old.destroy(&gpu, bindless);
                     }
+                    self.scene = Some(scene);
                     self.wasm = bytes;
                     self.generation += 1;
                 }

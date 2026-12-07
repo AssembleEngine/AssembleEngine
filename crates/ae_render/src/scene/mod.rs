@@ -44,6 +44,15 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The identities of the modules' host resources (16 apart: an upload's
+/// copies add their slot), one counter for every module load. The
+/// executor keys an external's last layout by identity: a reloaded
+/// module's new state images must not take its predecessor's, or they
+/// skip their first transition from `UNDEFINED` (the scene went black
+/// after a hot reload).
+static NEXT_IDENTITY: AtomicU64 = AtomicU64::new(0xAE5 << 40);
 pub use tail::{Output, OutputSpec, Tail, TailPass};
 
 /// A pass of a scene graph: the module's (its index in the module's graph)
@@ -260,7 +269,6 @@ pub struct ModuleScene {
     /// same table keeps them).
     built_from: Vec<u8>,
     host: BTreeMap<String, HostResource>,
-    next_identity: u64,
     declared: Option<Declared>,
     /// The executor's indices of the graph's own resources, by name.
     graph_indices: BTreeMap<String, [Option<u32>; 3]>,
@@ -349,7 +357,6 @@ impl ModuleScene {
             pipelines: Vec::new(),
             built_from: Vec::new(),
             host: BTreeMap::new(),
-            next_identity: 0xAE5 << 40,
             declared: None,
             graph_indices: BTreeMap::new(),
             indices_stale: true,
@@ -625,8 +632,7 @@ impl ModuleScene {
                 unsafe { gpu.device.device_wait_idle() }?;
                 old.destroy(gpu, bindless);
             }
-            let identity = self.next_identity;
-            self.next_identity += 16;
+            let identity = NEXT_IDENTITY.fetch_add(16, Ordering::Relaxed);
             let r = make_host_resource(gpu, bindless, name, desc, upload, frames, identity)?;
             self.fresh = true;
             self.host.insert(name.clone(), r);
@@ -677,6 +683,12 @@ impl ModuleScene {
     pub fn set_graph_indices(&mut self, indices: BTreeMap<String, [Option<u32>; 3]>) {
         self.graph_indices = indices;
         self.indices_stale = true;
+    }
+
+    /// The executor's indices of the graph's resources, for the module
+    /// that replaces this one (a reload).
+    pub fn take_graph_indices(&mut self) -> BTreeMap<String, [Option<u32>; 3]> {
+        std::mem::take(&mut self.graph_indices)
     }
 
     fn write_indices(&mut self, engine: &dyn EngineInputs) -> Result<()> {
