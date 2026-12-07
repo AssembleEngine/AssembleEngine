@@ -561,8 +561,11 @@ pass's time starts after its barriers.
 phases, layers, systems, row-range jobs, service stages, capture, bake, per-pass record, submit.
 Its `par` module is always compiled and off until enabled: per call site, a parallel section's
 wall time, its pieces' busy time and threads, by item count (nav's `Par`, the crew's batches,
-nav jobs, sensors, spatial), and each thread group's CPU and CPU wait from `/proc`
-(`ae-headless --par-stats`, `ae-client` with `AE_PAR_STATS=FROM-TO`).
+nav jobs, sensors, spatial), counts sampled per tick (`par::gauge`: nav's live commands,
+cohorts, cached contexts and fields), and each thread group's CPU and CPU wait from `/proc`
+(`ae-headless --par-stats`, also with `--replay`; `ae-client` with `AE_PAR_STATS=FROM-TO`).
+Nav's `Par::shared` hands one `sim-par` pool per size to the nav service and to the sensors'
+stamping.
 
 ---
 

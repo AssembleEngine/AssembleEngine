@@ -8845,25 +8845,91 @@ kept command each tick (`update_command_statuses`: the units' tallies, then each
 counted. The process used 4.6-4.8 cores, nav's pool 2.1-3.0 of them; no thread group waited
 more than 1.2% for a CPU.
 
+**What grows: many small commands** (2026-12-08; `6bbe1ca`: counts as `ae_profile::par::gauge`,
+the growing phases split into steps). The same `--battle2` run again, counts per tick (mean over
+the window):
+
+| | ticks 0-1,500 | ticks 7,500-9,000 |
+|---|---|---|
+| units in nav | 19,989 | 12,148 |
+| live commands (= kept: the history holds only commands a unit still carries) | 17 | 915 |
+| cohorts (all with a unit on its way) | 22 | 1,097 |
+| cohort slots | 109 | 3,500 |
+| cached contexts / cached fields | 36 / 561 | 118 / 1,556 (2,048 at most: the cap) |
+| contexts missing a tick | 0.3 | 5.0 |
+
+Nothing leaks: the fight splits into about 1,000 live orders of about 12 units each, and several
+serial steps cost per command or per cohort, some per cohort for each field or context that
+arrives. In a recorded 10,000-a-side bot battle (`--script bot --record`, the `--battle`
+parameter, 2,400 ticks; README) 2.4 of the 3.2 contexts missing a tick were for a new hierarchy
+version: a terrain repair (a crater) drops every cached context, and the stages rebuild them,
+24 a tick.
+
+**Fixes** (`346a166`, `94d31bf`, `a22c153`; digests unchanged: the recorded battle replays with
+all 80 checkpoints equal at 1, 4 and 8 workers, and recorded again with the new game module its
+bundles and checkpoints are byte-equal). On the recorded battle at 8 workers, one run each:
+
+| step | before | after | change |
+|---|---|---|---|
+| hierarchy install (24 in the run) | 15.6 ms | 4.2 ms | the slot check walked every unit once per cohort; now one pass, the cohorts' goals computed once; crowd extras on the pool, without cloning the old ones |
+| crowd update (every 50 ticks) | 2.3 ms | 1.5 ms | the crowd map's edge extras on nav's pool |
+| `progress` | 0.32 ms/tick | 0.23 | the cohort goal looked up only for units arriving |
+| route lines | 0.25 ms/call | 0.13 | the first-unit pass only for the commands being redrawn |
+| fields handed to slots | 0.07 ms/tick | 0.03 | one pass over the slots per batch of arrivals, not one per field |
+| `sort_seen` (Skirmish) | 1.30 ms | 1.03 | an LSD radix sort, the same order; the rest is 18,000 `emit` calls |
+| nav plugin gather | 0.27 ms | 0.25 | a stable sort (merges the tables' runs); a radix sort gained 0.02 more and was dropped |
+
+The statuses' and contexts' tallies became sorted vectors instead of merged BTree maps; it saved
+little (0.15 → 0.14 ms): each of those steps is now mostly one parallel pass over the 18,800
+`Unit`s (60-90 µs). Sensor stamping (`ae_sensors::Coverage::stamp`) stamps each allyteam's
+distinct discs once (units in one sensor cell with one radius share one), on nav's pool
+(`Par::shared`): 0.90 → 0.22 ms a stream in `--battle2`'s first 1,500 ticks. Splitting it into
+bands of grid rows was tried first and dropped: the armies sit in one or two bands.
+
+`--battle2` at full speed after the fixes (same conditions as above, one run each, the same
+units per window, so the same match):
+
+| ticks | ticks/s before → after | tick mean | stream mean |
+|---|---|---|---|
+| 0-1,500 | 59.7 → 63.3 (2.11x) | 14.7 → 14.3 ms | 2.05 → 1.52 ms |
+| 1,500-3,000 | 48.6 → 51.7 (1.72x) | 18.2 → 17.5 | 2.36 → 1.81 |
+| 3,000-4,500 | 50.4 → 53.4 (1.78x) | 17.4 → 16.8 | 2.40 → 1.89 |
+| 4,500-6,000 | 50.7 → 53.8 (1.79x) | 17.4 → 16.7 | 2.36 → 1.92 |
+| 6,000-7,500 | 51.2 → 54.6 (1.82x) | 17.2 → 16.4 | 2.30 → 1.93 |
+| 7,500-9,000 | 53.3 → 57.8 (1.93x) | 16.6 → 15.5 | 2.11 → 1.79 |
+
+In the last window, per tick: `contexts` 1.53 → 1.28 ms, `statuses` 1.18 → 1.01, `jobs` 0.62 →
+0.30, `progress` 0.51 → 0.31, `commands` 0.41 → 0.32, `sort_seen` 1.17 → 0.99, sensors 0.62 →
+0.17.
+
 ## TODO (open, not a priority now)
 
-- **Thread pools.** Measured above (§ Parallel sections and thread pools measured). In order:
-  - the work on one thread (§ above, per layer and per nav phase): nav's 5.6 ms (the plugin
-    outside the step 1.3 ms, against 0.13 ms on the crossing map; `statuses`, `contexts`,
-    `steer` and `jobs` outside their sections, 0.6-0.8 ms each), `sort_seen` (1.4 ms, one job),
-    `fire`/`armor`/`apply`/`react` (0.8 ms), the stream's `view_rows` and `view_bones` (1.7 ms);
-  - the nav plugin outside the step (§ above, 1.2 ms in the fight): sort `(entity, row)` pairs
-    or keep the last order rather than 40-byte rows; remove units without rewriting every
-    `index_of` (or without `retain` over every `Unit`); a change of the service's order moves
-    the digest;
-  - nav's `contexts`, `statuses` and `jobs` grow over a `--battle2` match while the units fall
-    (§ above): count the live commands, cohorts and contexts per window, then see what grows;
+- **Thread pools and serial work.** Measured above (§ Parallel sections and thread pools
+  measured, and § What grows). Left, in order:
+  - context rebuilds after every terrain repair: a repair bumps the hierarchy version and drops
+    every cached context (most of the 0.7 ms a tick of context builds late in `--battle2`);
+    keeping the contexts a repair cannot change would change behaviour (when stages get theirs);
+  - `contexts_attached` resets every unit's `last_region` whenever a command is touched, which
+    with 1,000 live commands is most ticks; narrowing it to the commands' units changes
+    behaviour;
+  - the serial steps left in `contexts` and `statuses` are each a pass over every `Unit` (60-90
+    µs) and per-command work: counts kept as units change would replace the passes;
+  - the hierarchy install's 4-7 ms spike (purge 1.2 ms, routes 1.0, crowd 0.6, slots 0.5);
+  - `sort_seen`'s 18,000 `emit` host calls a tick (about 0.7 ms): an `emit` of a slice (an ABI
+    addition);
+  - stream systems run as one job (one worker holds the frame): the stream pass's `view_rows`
+    and `view_bones` would need per-range frame writes (an ABI change);
+  - the nav plugin's `remove_units` (0.2 ms for about 5 units): `retain` moves every later
+    `Unit`; the service's order must stay (the digest);
+  - the field cache at its cap (2,048) in long fights: each eviction scans every field;
   - the client's default workers (half the cores up to 8): 12 saved 6% of the fight's tick for
-    15% more CPU (§ above); decide after the work on one thread shrinks;
-  - sensor stamping into the sim's pool, split by rows rather than allyteams;
-  - hierarchy repairs on a pool instead of scoped threads each call;
+    15% more CPU; decide after the work on one thread shrinks;
   - one thread budget for the crew and nav (and the crew's spin), for machines with fewer cores;
   - a width tuner per site only where a section turns out not to scale.
+
+  Decided against: hierarchy repairs on `sim-par` instead of scoped threads. They run on nav's
+  job workers during the tick, so their pieces would queue ahead of the tick's own sections;
+  starting the threads costs about 0.04 ms a tick.
 - **`host(spatial)` has no reader in Skirmish.** It rebuilds its grid every tick (0.13 ms at
   10,000 units). Drop it from Skirmish's schedule, or use it for `nearest_enemy`.
 - **Remove or improve the lesser water tiers.** Only `full` looks good (2026-12-07, battle2 at
