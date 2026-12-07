@@ -261,13 +261,14 @@ mod tests {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
-        let (a, b, c) = (Par::shared(3), Par::shared(3), Par::shared(5));
-        assert!(same(&a, &b) && !same(&a, &c) && !same(&a, &Par::new(3)));
+        // Sizes no other test asks for, so no one else holds these pools.
+        let (a, b, c) = (Par::shared(11), Par::shared(11), Par::shared(13));
+        assert!(same(&a, &b) && !same(&a, &c) && !same(&a, &Par::new(11)));
         assert!(Par::shared(1).pool.is_none());
         let weak = Arc::downgrade(a.pool.as_ref().unwrap());
         drop((a, b));
         assert_eq!(weak.strong_count(), 0, "dropped with its last holder");
-        assert_eq!(c.install(rayon::current_num_threads), 5);
+        assert_eq!(c.install(rayon::current_num_threads), 13);
     }
 
     /// The statistics see this call site. The recorder is process-wide, so
