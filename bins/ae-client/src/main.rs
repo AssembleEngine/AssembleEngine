@@ -1538,10 +1538,13 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     }
     if o.water {
         inputs = inputs.with_water(o.water_quality.tiers());
-        inputs.water_params =
-            Some(water_params(o.water_look.or_else(|| {
-                matches!(o.map, MapKind::Coast).then(ae_map::WaterLook::prototype)
-            })));
+        // A map without its own look gets the prototype's sea: the
+        // defaults are the M7 frame's (grey, milky water whose 48 m swell
+        // the full tier's three trains cross into a lattice), and only the
+        // refraction and full tiers read the look.
+        inputs.water_params = Some(water_params(Some(
+            o.water_look.unwrap_or_else(ae_map::WaterLook::prototype),
+        )));
         inputs.reflection_scale = o.reflection_scale;
     }
     if o.particles {

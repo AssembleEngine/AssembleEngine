@@ -52,11 +52,12 @@ pub struct TerrainType {
 /// the water stack reads instead of its own constants.
 ///
 /// Every field defaults to the value the M7 shaders and the renderer use
-/// today, so a map without the field and a map with an empty object render
-/// the same as before. The values are the shaders' units: absorption and
-/// the caustic scale are inverse metres, the colours are the water body's
-/// in-scattered radiance in cd/m² (the scene's working space), and the
-/// swell is metres.
+/// (milky water, a 48 m swell). A map without the field gets the client's
+/// look instead, the prototype's sea ([`WaterLook::prototype`]); an empty
+/// object, or the fields it leaves out, take these defaults. The values
+/// are the shaders' units: absorption and the caustic scale are inverse
+/// metres, the colours are the water body's in-scattered radiance in cd/m²
+/// (the scene's working space), and the swell is metres.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WaterLook {
@@ -119,8 +120,8 @@ impl WaterLook {
     /// transmitting water that loses red first (its `WATER_ABSORB`), a dark
     /// teal-blue in-scatter a few percent of sunlit sand (its underwater
     /// `scatter`), its default swell (0.55 m on a 105 m train, the first
-    /// train's direction) and its 14 m caustic tile. The coast fixture's
-    /// look; the M7 surface ignores it.
+    /// train's direction) and its 14 m caustic tile. The client's look for
+    /// a map without its own; the M7 surface ignores it.
     pub fn prototype() -> Self {
         Self {
             absorption: [0.42, 0.15, 0.13],
@@ -161,8 +162,8 @@ pub struct MapInfo {
     #[serde(default)]
     pub description: String,
     /// The water stack's settings ([`WaterLook`]); `None` (and no field in
-    /// the file) keeps the engine's defaults, so older archives round-trip
-    /// byte for byte.
+    /// the file) leaves the look to the client (`ae-client`: the
+    /// prototype's sea), and older archives round-trip byte for byte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water: Option<WaterLook>,
 }

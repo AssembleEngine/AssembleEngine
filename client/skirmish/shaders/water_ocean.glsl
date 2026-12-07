@@ -189,6 +189,31 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
     return (breaking * mix(0.5, 1.0, along) * 1.4 + edge) * seaState * mix(0.8, 1.0, wind);
 }
 
+// The swell's gradient as the surface shades it: each train fades out as
+// its crests close to within SWELL_FADE pixels of each other (`pix`: world
+// units per pixel), and `lost` gets the squared slope faded. Three straight
+// trains resolved a few pixels apart beat into a faint lattice from RTS
+// heights (a short, steep swell -- 48 m at scale 2.2 -- into a plain grid);
+// faded, their slope counts as roughness, which shows only where the swell
+// is steeper than the fine ripples. Shading only: the patch's height, which
+// the floating units ride, keeps the whole swell.
+const vec2 SWELL_FADE = vec2(20.0, 8.0);
+vec2 swellShadeGrad(Swell s, vec2 p, float t, float pix, out float lost) {
+    vec2 grad = vec2(0.0);
+    lost = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        float k = SWELL_FREQ[i] * s.scale;
+        float resolved = 1.0 - smoothstep(1.0 / SWELL_FADE.x, 1.0 / SWELL_FADE.y, pix * k / 6.2831853);
+        float phase = swellPhase(s, i, p, t);
+        float h = 0.5 + 0.5 * sin(phase);
+        float a = SWELL_AMP[i] * k * s.strength;
+        grad += swellDir(s, i) * (a * h * cos(phase) * resolved);
+        // The mean of (h cos)^2 over a period is 5/32.
+        lost += a * a * (5.0 / 32.0) * (1.0 - resolved);
+    }
+    return grad;
+}
+
 struct Ocean {
     vec3 N;        // world normal
     float rough;   // 0..1: unresolved and churned detail widening the highlight
@@ -215,7 +240,14 @@ Ocean oceanSurface(vec3 P, float t, float water) {
     // The prototype's normal takes the simulated waves' slope about 2.2
     // times (RA3's nDisp: 30 per raw unit per texel) and the swell's as it
     // is: wakes and rings read from above.
-    vec2 slope = swellGrad + (wave.xy - swellGrad) * (patchMix * 2.2);
+    vec2 dpx = dFdx(P.xz), dpy = dFdy(P.xz);
+    float pix = max(length(abs(dpx) + abs(dpy)), 1e-4);
+    float swellLost;
+    vec2 swellShade = swellShadeGrad(sw, P.xz, t, pix, swellLost) * shore;
+    swellLost *= shore * shore;
+    // The patch's waves include the whole swell: it comes off them as it
+    // is, and goes back on as shaded.
+    vec2 slope = swellShade + (wave.xy - swellGrad) * (patchMix * 2.2);
     // The wind ripples flatten in the lee of land and in the shallows.
     float wind = smoothstep(0.5, 6.0, still);
 
@@ -232,9 +264,7 @@ Ocean oceanSurface(vec3 P, float t, float water) {
     float churn = max(wakeChurn, surf);
     const float SURF_AGE = 3.0;
     float churnAge = (wakeChurn * churnSample.g / max(churnSample.r, 1e-5) + surf * SURF_AGE) / max(wakeChurn + surf, 1e-5);
-    vec2 dpx = dFdx(P.xz), dpy = dFdy(P.xz);
-    float pix = max(length(abs(dpx) + abs(dpy)), 1e-4);
-    float rough = 0.4 * smoothstep(0.03, 0.15, CHURN_FINE_FREQ * pix);
+    float rough = max(0.4 * smoothstep(0.03, 0.15, CHURN_FINE_FREQ * pix), clamp(sqrt(swellLost) * 4.0, 0.0, 1.0));
     float calmFine = 0.5 * mix(0.2, 1.0, wind);
     vec2 churnN = fineSlope(P.xz, dpx, dpy, t, pix) * mix(calmFine, mix(1.0, 0.5, smoothstep(0.0, 10.0, churnAge)), churn);
     if (churn > 0.001) {
@@ -244,10 +274,14 @@ Ocean oceanSurface(vec3 P, float t, float water) {
         // pinpoint glint.
         rough = max(rough, clamp(churn * (0.5 + 0.6 * lost), 0.0, 1.0));
     }
-    // Tangent space (x, z, up), as the prototype composes it: the waves,
-    // the churn, then + static * 0.2.
-    vec3 n = normalize(vec3(-slope + churnN * 1.2, 1.0));
-    n = normalize(n + detail * 0.2);
+    // Tangent space (x, z, up), composed as the prototype composes it
+    // (RA3's nDisp): the waves at half and the churn over an up of 0.5,
+    // then + static * 0.2 before normalising (the octaves' two unit
+    // normals add about 0.4 to the up). Normalising between the two, with
+    // an up of 1, left the fine ripples over calm water two thirds of
+    // their slope and the octaves less, and the glitter thinned to the
+    // sun's path.
+    vec3 n = normalize(vec3(-slope * 0.5 + churnN * 1.2, 0.5) + detail * 0.2);
     o.N = vec3(n.x, n.z, n.y);
     o.rough = rough;
     o.detail = detail.xy;
