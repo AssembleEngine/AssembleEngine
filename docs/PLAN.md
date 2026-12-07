@@ -8664,6 +8664,12 @@ reproduced.
 
 ## TODO (open, not a priority now)
 
+- **Remove or improve the lesser water tiers.** Only `full` looks good (2026-12-07, battle2 at
+  300-2,785 m). `m7` is milky, with its own constants, and ignores the map's look. `refract` (and
+  `reflect`) shade with `water.frag`'s eight analytic sine trains, which beat into regular rings
+  in the sun's path from 800 m. Either drop them (and `--water-quality`'s values, the bench
+  scenes' `m7` default, the tests that pin them) or bring them to `full`'s look: the map's
+  look, the prototype's normal composition, detail octaves instead of the trains.
 - **Sim module hot reload** (not built; dev and single-player only, as the catalogue's: in
   lockstep every player would have to swap at the same tick with the same bytes). A client module
   reload never touches the sim: the new instance's render world fills at the next stream. For

@@ -472,10 +472,17 @@ Where an RTS map differs from the prototype's island, the port departs from it:
   to 1,153 drawn), from 24 to 961 from 7 km, and from 280 to 1,577 from 700 m; not timed
   yet.
 
-The coast fixture takes the prototype's sea adapted to its shallow shelf
-(`ae_map::WaterLook::prototype`: the absorption and in-scatter above, the prototype's swell
-and caustic tile) unless a map package sets its own; the look the M7 constants reproduce made the full tier's
-water milky. Crossing's coast now runs a shipping lane: one hull in ten, a third of them
+Every map without its own `water` object (the coast fixture, the crossing maps, generated
+maps) takes the prototype's sea in the client (`ae_map::WaterLook::prototype`: the absorption
+and in-scatter above, the prototype's swell and caustic tile); a package's object wins, and
+the fields it leaves out keep the M7 defaults. The look the M7 constants reproduce made the
+full tier's water milky, and its 48 m swell (2.2 times shorter and steeper than the
+prototype's) crossed the three trains into a lattice from RTS heights. The M7 tier does not
+read the look. The full tier composes its normal as the prototype's `nDisp` (the waves at
+half and the churn over an up of 0.5, plus the detail octaves before normalising), and each
+swell train fades out of the shading as its crests close to within 20 to 8 pixels
+(`swellShadeGrad`, `water_ocean.glsl`), its slope counted as roughness; the patch's height,
+which floating units ride, keeps the whole swell. Crossing's coast now runs a shipping lane: one hull in ten, a third of them
 submarines, gather off the shelf at the southern end and sail north along the coast about a
 kilometre off the beach (`ae_nav::scenario::coast_plan_with`; the coast plan's digest is
 re-pinned).
