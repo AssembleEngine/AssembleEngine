@@ -92,9 +92,18 @@ float hash12(vec2 p) {
 }
 
 // Smooth value noise in 0..1.
+//
+// The corners are built from integers: hash12 turns an ulp of its input
+// into about 1e-4 of output per unit of magnitude, and with float corners
+// the compiler may fold `(i + 1) * 0.1031` differently in the two cells
+// that share a lattice line, so they disagreed on its corners and the
+// noise stepped along it (a straight seam across the seabed's weed beds,
+// where the lattice coordinates reach a thousand).
 float valueNoise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 t = f * f * (3.0 - 2.0 * f);
-    float a = hash12(i), b = hash12(i + vec2(1.0, 0.0)), c = hash12(i + vec2(0.0, 1.0)), d = hash12(i + vec2(1.0, 1.0));
+    ivec2 k = ivec2(i);
+    float a = hash12(vec2(k)), b = hash12(vec2(k + ivec2(1, 0))), c = hash12(vec2(k + ivec2(0, 1))),
+          d = hash12(vec2(k + ivec2(1, 1)));
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
