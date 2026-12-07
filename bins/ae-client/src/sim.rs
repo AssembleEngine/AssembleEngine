@@ -789,6 +789,7 @@ fn run(
     let (mut tick_sum, mut capture_sum, mut count) = (0.0, 0.0, 0u32);
     let mut report_started = Instant::now();
     let mut late = 0;
+    let mut par = ParWindow::from_env();
     while !stop.load(Ordering::Relaxed) {
         if speed.paused() {
             // No ticks while paused; on resume, schedule from now and do
@@ -806,12 +807,23 @@ fn run(
             period = Duration::from_secs_f32(TICK_SECONDS / rate);
             next = Instant::now();
         }
+        if let Some(p) = &mut par {
+            p.before(sim.world.tick, late);
+        }
         let t0 = Instant::now();
         let inputs = std::mem::take(&mut *ui.lock().unwrap_or_else(|p| p.into_inner()));
         sim.tick_with(&inputs)?;
         let t1 = Instant::now();
         // Interpolate over the tick length the viewer actually sees.
         sim.stream(link, period)?;
+        if let Some(p) = &mut par {
+            p.after(
+                sim.world.tick,
+                (t1 - t0).as_secs_f64() * 1e3,
+                t1.elapsed().as_secs_f64() * 1e3,
+                late,
+            );
+        }
         if let Some(feed) = ui_view {
             *feed.lock().unwrap_or_else(|p| p.into_inner()) = sim.ui_view();
         }
@@ -854,6 +866,85 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// `AE_PAR_STATS=FROM-TO`: parallel-section statistics and per-thread CPU
+/// use (`ae_profile::par`) over sim ticks FROM to TO, printed once at TO.
+/// Measurement only.
+struct ParWindow {
+    from: u64,
+    to: u64,
+    started: Option<(Instant, Vec<ae_profile::par::ThreadSample>, u64)>,
+    tick_ms: Vec<f64>,
+    stream_ms: Vec<f64>,
+}
+
+impl ParWindow {
+    fn from_env() -> Option<Self> {
+        let v = std::env::var("AE_PAR_STATS").ok()?;
+        let parsed = v
+            .split_once('-')
+            .and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
+            .filter(|(a, b)| a < b);
+        let Some((from, to)) = parsed else {
+            eprintln!("AE_PAR_STATS={v}: expected FROM-TO (sim ticks, FROM < TO); ignored");
+            return None;
+        };
+        eprintln!("par stats: ticks {from} to {to}");
+        Some(Self {
+            from,
+            to,
+            started: None,
+            tick_ms: Vec::new(),
+            stream_ms: Vec::new(),
+        })
+    }
+
+    /// Before the tick that makes the world's tick `tick + 1`.
+    fn before(&mut self, tick: u64, late: u64) {
+        if tick == self.from && self.started.is_none() {
+            ae_profile::par::reset();
+            ae_profile::par::enable(true);
+            self.started = Some((Instant::now(), ae_profile::par::threads(), late));
+        }
+    }
+
+    fn after(&mut self, tick: u64, tick_ms: f64, stream_ms: f64, late: u64) {
+        let Some((started, before, late0)) = &self.started else {
+            return;
+        };
+        self.tick_ms.push(tick_ms);
+        self.stream_ms.push(stream_ms);
+        if tick < self.to {
+            return;
+        }
+        let wall_ns = started.elapsed().as_nanos() as u64;
+        ae_profile::par::enable(false);
+        let groups = ae_profile::par::thread_groups(before, &ae_profile::par::threads());
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        };
+        let n = self.tick_ms.len();
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let (tick_mean, stream_mean) = (mean(&self.tick_ms), mean(&self.stream_ms));
+        let (tick_median, stream_median) = (median(&mut self.tick_ms), median(&mut self.stream_ms));
+        let mut out = format!(
+            "par stats, ticks {} to {tick} ({n} ticks, {} late): tick mean {tick_mean:.3} median {tick_median:.3} ms, stream mean {stream_mean:.3} median {stream_median:.3} ms\n",
+            self.from,
+            late - late0
+        );
+        out += "  parallel sections (par: threads busy on average; thr: threads that ran pieces; peak: pieces running at once, every pool):\n";
+        out += &ae_profile::par::format_report(&ae_profile::par::report());
+        out += &format!(
+            "  threads over {:.1} ms (wait: runnable, no CPU free):\n",
+            wall_ns as f64 / 1e6
+        );
+        out += &ae_profile::par::format_thread_groups(&groups, wall_ns);
+        eprint!("{out}");
+        self.started = None;
+        self.from = u64::MAX;
+    }
 }
 
 #[cfg(test)]

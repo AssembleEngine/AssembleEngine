@@ -115,6 +115,11 @@ pub struct WorkerOut {
     pub stream: Vec<crate::imports::StreamRequest>,
     /// Rows a stream system's `ae_stream_submit`s put in the frame.
     pub stream_rows: usize,
+    /// Wall time of [`Worker::run`] while `ae_profile::par` records (zero
+    /// otherwise), and the pieces running (every pool) when it started.
+    /// Measurement only.
+    pub busy_ns: u64,
+    pub running: usize,
 }
 
 pub struct Worker {
@@ -133,6 +138,8 @@ pub struct Worker {
 
 impl Worker {
     pub fn run(&mut self, batch: &Batch) -> WorkerOut {
+        let running = ae_profile::par::running();
+        let started = ae_profile::par::enabled().then(std::time::Instant::now);
         let mut out = WorkerOut {
             fuel: vec![0; batch.systems.len()],
             ..Default::default()
@@ -167,6 +174,8 @@ impl Worker {
         out.commands = ctx.commands.take();
         out.events = ctx.commands.take_events();
         out.sends = ctx.commands.take_sends();
+        out.busy_ns = started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+        out.running = running.at_start();
         out
     }
 
@@ -364,26 +373,47 @@ impl Crew {
     /// Run a batch on up to `active` workers (the caller is worker 0; no
     /// more helpers are woken than there are jobs). Outputs in worker order;
     /// their order does not matter to the merge.
+    #[track_caller]
     pub fn run(&mut self, batch: Arc<Batch>, active: usize) -> Vec<WorkerOut> {
-        self.run_beside(batch, active, || ()).0
+        self.run_named("sim.crew", batch, active, || ()).0
     }
 
     /// [`Self::run`], but the caller first runs `first` while the helpers
     /// start on the batch, then joins them on the jobs left.
+    ///
+    /// Its `ae_profile::par` section ("sim.crew+hosts") counts `first` as
+    /// part of the caller's piece: the caller is busy either way.
+    #[track_caller]
     pub fn run_beside<R>(
         &mut self,
         batch: Arc<Batch>,
         active: usize,
         first: impl FnOnce() -> R,
     ) -> (Vec<WorkerOut>, R) {
-        let helpers = active.clamp(1, self.size()).min(batch.jobs.len().max(1)) - 1;
+        self.run_named("sim.crew+hosts", batch, active, first)
+    }
+
+    #[track_caller]
+    fn run_named<R>(
+        &mut self,
+        name: &'static str,
+        batch: Arc<Batch>,
+        active: usize,
+        first: impl FnOnce() -> R,
+    ) -> (Vec<WorkerOut>, R) {
+        let pool = active.clamp(1, self.size());
+        let section = ae_profile::par::section_at(name, std::panic::Location::caller(), batch.jobs.len(), pool, true);
+        let helpers = pool.min(batch.jobs.len().max(1)) - 1;
         for mb in &self.mailboxes[..helpers] {
             *mb.slot.lock().unwrap() = Slot::Work(batch.clone());
             mb.posted.store(true, Ordering::Release);
             mb.cv.notify_all();
         }
+        let first_started = ae_profile::par::enabled().then(std::time::Instant::now);
         let r = first();
+        let first_ns = first_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
         let mut outs = vec![self.main.run(&batch)];
+        section.add_chunk(first_ns + outs[0].busy_ns, 0, outs[0].running);
         for mb in &self.mailboxes[..helpers] {
             spin_until(&mb.finished);
             let mut slot = mb.slot.lock().unwrap();
@@ -391,6 +421,7 @@ impl Crew {
                 match std::mem::replace(&mut *slot, Slot::Idle) {
                     Slot::Done(out) => {
                         mb.finished.store(false, Ordering::Release);
+                        section.add_chunk(out.busy_ns, outs.len(), out.running);
                         outs.push(out);
                         break;
                     }

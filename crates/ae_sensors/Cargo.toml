@@ -6,4 +6,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ae_profile.workspace = true
 rayon.workspace = true

@@ -124,6 +124,15 @@ impl ComputePool {
                             let Some((id, job)) = packet else { break };
                             let started = std::time::Instant::now();
                             let busy = crate::thread_load::busy();
+                            // One job, one section: how many there are and
+                            // how long each takes (the wait for them is
+                            // `TickPhases::jobs_ms`).
+                            let name = match job {
+                                WorkerJob::RepairHierarchy { .. } => "nav.jobs.repair",
+                                WorkerJob::BuildField { .. } => "nav.jobs.field",
+                            };
+                            let section = ae_profile::par::section(name, 1, n, true);
+                            let piece = section.chunk();
                             let result = match job {
                                 WorkerJob::RepairHierarchy {
                                     previous,
@@ -149,6 +158,8 @@ impl ComputePool {
                                 }
                             };
                             drop(busy);
+                            drop(piece);
+                            drop(section);
                             busy_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
                             // Hold `discarded` while publishing so a concurrent
                             // `discard(id)` either sees the result or marks it.

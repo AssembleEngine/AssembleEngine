@@ -30,6 +30,7 @@ dependencies = [
  "ae_map",
  "ae_model",
  "ae_nav",
+ "ae_profile",
  "ae_render",
  "ae_render_abi",
  "ae_sensors",
@@ -263,6 +264,7 @@ dependencies = [
 name = "ae_nav"
 version = "0.0.1"
 dependencies = [
+ "ae_profile",
  "criterion",
  "rayon",
  "serde",
@@ -332,6 +334,7 @@ dependencies = [
 name = "ae_sensors"
 version = "0.0.1"
 dependencies = [
+ "ae_profile",
  "rayon",
 ]
 
@@ -376,6 +379,7 @@ dependencies = [
 name = "ae_spatial"
 version = "0.0.1"
 dependencies = [
+ "ae_profile",
  "criterion",
  "rayon",
 ]

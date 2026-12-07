@@ -149,6 +149,11 @@
 //! `--record-threads N` records the frame's passes on N threads, one
 //! command buffer per pass (default 1: all on the render thread).
 //!
+//! `AE_PAR_STATS=FROM-TO` prints, at sim tick TO, the parallel sections'
+//! statistics and each thread group's CPU time and time waiting for a CPU
+//! over ticks FROM to TO (`ae_profile::par`), with the window's tick and
+//! stream times.
+//!
 //! `--seconds` closes the window after S seconds; `--exercise` sets off
 //! explosions every second (with particles) and resizes,
 //! minimizes and restores on a schedule. Validation follows

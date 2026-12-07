@@ -6,6 +6,10 @@
 //! ```
 //! The game parameter each system sees is `units | param_hi << 32`.
 //! `AE_TICK_DUMP=1` adds per-run tick statistics (odd vs even ticks, outliers).
+//! `--par-stats` adds, per worker count, each parallel section's statistics
+//! (`ae_profile::par`: calls, items, wall time, threads kept busy, by item
+//! count) and each thread group's CPU time and time waiting for a CPU, over
+//! the ticks (and streams) after the world's build.
 //! `--game` is a directory under `games/` (built for wasm32-wasip1-threads)
 //! or a `.wasm` path. Every worker count runs the same world from tick 0; the
 //! final digests must be equal, or the exit status is 1.
@@ -58,7 +62,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K]
+const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats]
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
        ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
@@ -82,6 +86,9 @@ struct Opts {
     digest: bool,
     every: u64,
     fuel: bool,
+    /// Per-site parallel-section statistics and per-thread CPU use, per
+    /// worker count (`ae_profile::par`).
+    par_stats: bool,
     teams: u32,
     observers: u32,
     range_rows: usize,
@@ -123,6 +130,7 @@ fn parse() -> Result<Opts> {
         digest: false,
         every: 0,
         fuel: false,
+        par_stats: false,
         range_rows: 1024,
         param_hi: 0,
         nav: None,
@@ -205,6 +213,7 @@ fn parse() -> Result<Opts> {
             },
             "--digest" => o.digest = true,
             "--fuel" => o.fuel = true,
+            "--par-stats" => o.par_stats = true,
             _ => bail!("unknown argument {a}\n{USAGE}"),
         }
     }
@@ -324,6 +333,14 @@ fn run() -> Result<bool> {
             .collect::<Result<Vec<_>>>()?;
         let (mut stream_ms, mut rows) = (Vec::new(), vec![0usize; writers.len()]);
         let mut view_ms = 0.0;
+        // After the world's build: only the ticks (and streams) count.
+        ae_profile::par::reset();
+        ae_profile::par::enable(o.par_stats);
+        let threads_before = if o.par_stats {
+            ae_profile::par::threads()
+        } else {
+            Vec::new()
+        };
         let started = Instant::now();
         for t in 0..o.ticks {
             let t0 = Instant::now();
@@ -350,6 +367,12 @@ fn run() -> Result<bool> {
             }
         }
         let wall_ms = started.elapsed().as_secs_f64() * 1e3 - view_ms;
+        let par_report = o.par_stats.then(|| {
+            let wall_ns = started.elapsed().as_nanos() as u64;
+            ae_profile::par::enable(false);
+            let groups = ae_profile::par::thread_groups(&threads_before, &ae_profile::par::threads());
+            (ae_profile::par::report(), groups, wall_ns)
+        });
         if std::env::var_os("AE_DIGEST_COST").is_some() {
             let t = Instant::now();
             for _ in 0..10 {
@@ -407,6 +430,18 @@ fn run() -> Result<bool> {
                 rt.system_name(i),
                 totals.host_system_ns[i] as f64 / ticks / 1e6
             );
+        }
+        if let Some((sites, groups, wall_ns)) = &par_report {
+            println!(
+                "    parallel sections over {} ticks (par: threads busy on average; thr: threads that ran pieces; peak: pieces running at once, every pool):",
+                o.ticks
+            );
+            print!("{}", ae_profile::par::format_report(sites));
+            println!(
+                "    threads over {:.1} ms (wait: runnable, no CPU free):",
+                *wall_ns as f64 / 1e6
+            );
+            print!("{}", ae_profile::par::format_thread_groups(groups, *wall_ns));
         }
         if o.fuel {
             for i in 0..rt.system_count() {

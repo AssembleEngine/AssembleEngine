@@ -433,6 +433,9 @@ fn par_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + 
         return items.iter().map(&f).collect();
     }
     let chunk = items.len().div_ceil(threads);
+    // Each call starts its own scoped threads: the pool size is `threads`.
+    let section = ae_profile::par::section("nav.hierarchy.par_map", items.len(), threads, false);
+    let section = &section;
     crate::thread_load::idle(|| {
         std::thread::scope(|scope| {
             let handles: Vec<_> = items
@@ -443,6 +446,7 @@ fn par_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + 
                     scope.spawn(move || {
                         crate::thread_load::register(&format!("hierarchy-helper-{i}"));
                         let _b = crate::thread_load::busy();
+                        let _c = section.chunk();
                         c.iter().map(f).collect::<Vec<R>>()
                     })
                 })

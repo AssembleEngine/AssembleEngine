@@ -2,7 +2,8 @@
 //!
 //! With the `tracy` cargo feature the macros and functions here report to a
 //! Tracy client; without it they expand to nothing, so instrumentation can
-//! stay in hot paths permanently.
+//! stay in hot paths permanently. [`par`] (parallel-section statistics) is
+//! always compiled and off until enabled at run time.
 //!
 //! ```
 //! ae_profile::start();
@@ -17,6 +18,8 @@
 #[cfg(feature = "tracy")]
 #[doc(hidden)]
 pub use tracy_client;
+
+pub mod par;
 
 /// True when the crate was built with Tracy support.
 pub const ENABLED: bool = cfg!(feature = "tracy");

@@ -10,6 +10,7 @@
 //! Results never depend on how the work is split: callers use these only for
 //! independent per-item work and combine the outputs in index order.
 use crate::thread_load;
+use ae_profile::par as par_stats;
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -69,17 +70,27 @@ impl Par {
         }
     }
 
+    /// The statistics section of one call (`ae_profile::par`).
+    #[track_caller]
+    fn section(&self, name: &'static str, items: usize) -> par_stats::Section {
+        par_stats::section(name, items, self.threads, rayon::current_thread_index().is_some())
+    }
+
     /// Run `a` and `b`, in parallel when there is a pool.
+    #[track_caller]
     pub fn join<A: Send, B: Send>(&self, a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + Send) -> (A, B) {
+        let section = self.section("nav.par.join", 2);
         match &self.pool {
             Some(pool) => run(pool, || {
                 rayon::join(
                     || {
                         let _b = thread_load::busy();
+                        let _c = section.chunk();
                         a()
                     },
                     || {
                         let _b = thread_load::busy();
+                        let _c = section.chunk();
                         b()
                     },
                 )
@@ -90,9 +101,12 @@ impl Par {
 
     /// Sort `items` (unstable). Callers sort by unique keys, so the result
     /// does not depend on the algorithm or the thread count.
+    #[track_caller]
     pub fn sort_unstable<T: Ord + Send>(&self, items: &mut [T]) {
+        let section = self.section("nav.par.sort", items.len());
         match &self.pool {
             Some(pool) if items.len() >= MIN_PARALLEL_ITEMS => run(pool, || {
+                let _section = section.opaque();
                 let _b = thread_load::busy();
                 items.par_sort_unstable()
             }),
@@ -101,11 +115,16 @@ impl Par {
     }
 
     /// `f` over every item, results in item order.
+    #[track_caller]
     pub fn map<T: Sync, R: Send>(&self, items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+        let section = self.section("nav.par.map", items.len());
         match &self.pool {
             // One busy span per rayon job, not per item.
             Some(pool) if items.len() > 1 => run(pool, || {
-                items.par_iter().map_init(thread_load::busy, |_, x| f(x)).collect()
+                items
+                    .par_iter()
+                    .map_init(|| (thread_load::busy(), section.chunk()), |_, x| f(x))
+                    .collect()
             }),
             _ => items.iter().map(f).collect(),
         }
@@ -113,7 +132,9 @@ impl Par {
 
     /// `f` over contiguous index ranges covering `0..n`, results in range
     /// order.
+    #[track_caller]
     pub fn ranges<R: Send>(&self, n: usize, f: impl Fn(usize, usize) -> R + Sync + Send) -> Vec<R> {
+        let section = self.section("nav.par.ranges", n);
         let k = self.pieces(n);
         match &self.pool {
             Some(pool) if k > 1 => {
@@ -123,6 +144,7 @@ impl Par {
                         .into_par_iter()
                         .map(|c| {
                             let _b = thread_load::busy();
+                            let _c = section.chunk();
                             f((c * chunk).min(n), ((c + 1) * chunk).min(n))
                         })
                         .collect()
@@ -133,17 +155,20 @@ impl Par {
     }
 
     /// `f` over contiguous mutable chunks of `items`, results in chunk order.
+    #[track_caller]
     pub fn chunks_mut<T: Send, R: Send>(&self, items: &mut [T], f: impl Fn(&mut [T]) -> R + Sync + Send) -> Vec<R> {
         self.chunks_mut_at(items, |_, c| f(c))
     }
 
     /// `f(start, chunk)` over contiguous mutable chunks of `items`, where
     /// `start` is the index of the chunk's first item; results in chunk order.
+    #[track_caller]
     pub fn chunks_mut_at<T: Send, R: Send>(
         &self,
         items: &mut [T],
         f: impl Fn(usize, &mut [T]) -> R + Sync + Send,
     ) -> Vec<R> {
+        let section = self.section("nav.par.chunks", items.len());
         let k = self.pieces(items.len());
         match &self.pool {
             Some(pool) if k > 1 => {
@@ -154,6 +179,7 @@ impl Par {
                         .enumerate()
                         .map(|(c, s)| {
                             let _b = thread_load::busy();
+                            let _c = section.chunk();
                             f(c * chunk, s)
                         })
                         .collect()
@@ -199,5 +225,22 @@ mod tests {
             assert_eq!(sums.iter().sum::<usize>(), 5000);
             assert!(items.iter().all(|&x| x == 2));
         }
+    }
+
+    /// The statistics see this call site. The recorder is process-wide, so
+    /// this looks only at its own site.
+    #[test]
+    fn sections_record_the_calling_site() {
+        ae_profile::par::enable(true);
+        let line = line!() + 1;
+        let parts = Par::new(2).ranges(4096, |lo, hi| hi - lo);
+        assert_eq!(parts.iter().sum::<usize>(), 4096);
+        let sites = ae_profile::par::report();
+        let site = sites
+            .iter()
+            .find(|s| s.name == "nav.par.ranges" && s.file.ends_with("par.rs") && s.line == line)
+            .expect("the ranges call's site");
+        assert_eq!((site.pool, site.in_pool), (2, false));
+        assert!(site.total.chunks > 1, "{:?}", site.total);
     }
 }

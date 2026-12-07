@@ -224,7 +224,16 @@ impl Coverage {
             }
         }
         let grid = self.grid;
+        // On whichever rayon pool the caller is in (the global one unless
+        // installed elsewhere).
+        let section = ae_profile::par::section(
+            "sensors.stamp",
+            n,
+            if parallel { rayon::current_num_threads() } else { 1 },
+            rayon::current_thread_index().is_some(),
+        );
         let stamp_ally = |(rows, ((los, radar), sonar)): (&Vec<u32>, ((&mut Bits, &mut Bits), &mut Bits))| -> u64 {
+            let _c = section.chunk();
             los.clear();
             radar.clear();
             sonar.clear();

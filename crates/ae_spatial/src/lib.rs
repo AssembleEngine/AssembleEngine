@@ -223,7 +223,7 @@ impl Grid {
 
     /// Items with centre within each circle; hits ascending by item index.
     pub fn radius(&self, queries: &[Circle], out: &mut Hits) {
-        self.batch(queries.len(), out, false, |q, items, _| {
+        self.batch("spatial.radius", queries.len(), out, false, |q, items, _| {
             self.radius_one(queries[q], items)
         });
     }
@@ -246,7 +246,7 @@ impl Grid {
 
     /// Items with centre inside each box; hits ascending by item index.
     pub fn boxes(&self, queries: &[Aabb], out: &mut Hits) {
-        self.batch(queries.len(), out, false, |q, items, _| {
+        self.batch("spatial.boxes", queries.len(), out, false, |q, items, _| {
             let b = queries[q];
             self.for_cells(b.min_x, b.min_y, b.max_x, b.max_y, |i| {
                 let (x, y) = (self.x[i as usize], self.y[i as usize]);
@@ -261,7 +261,7 @@ impl Grid {
     /// Up to `k` items nearest each point within `max_r`, ascending by
     /// (squared distance, item index); `values` holds the squared distances.
     pub fn nearest(&self, queries: &[Nearest], out: &mut Hits) {
-        self.batch(queries.len(), out, true, |q, items, values| {
+        self.batch("spatial.nearest", queries.len(), out, true, |q, items, values| {
             let Nearest { x, y, max_r, k } = queries[q];
             if k == 0 {
                 return;
@@ -318,7 +318,7 @@ impl Grid {
     /// Items whose disc each swept circle touches, ascending by (entry time
     /// along the segment, 0..=1, item index); `values` holds entry times.
     pub fn sweep(&self, queries: &[Segment], out: &mut Hits) {
-        self.batch(queries.len(), out, true, |q, items, values| {
+        self.batch("spatial.sweep", queries.len(), out, true, |q, items, values| {
             let s = queries[q];
             let reach = s.pad + self.max_radius;
             let (dx, dy) = (s.x1 - s.x0, s.y1 - s.y0);
@@ -373,15 +373,23 @@ impl Grid {
     /// appended to the chunk's.
     fn batch(
         &self,
+        name: &'static str,
         n: usize,
         out: &mut Hits,
         with_values: bool,
         run: impl Fn(usize, &mut Vec<u32>, &mut Vec<f32>) + Sync,
     ) {
         out.clear();
+        let section = ae_profile::par::section(
+            name,
+            n,
+            rayon::current_num_threads(),
+            rayon::current_thread_index().is_some(),
+        );
         let parts: Vec<(Vec<u32>, Vec<u32>, Vec<f32>)> = (0..n.div_ceil(CHUNK))
             .into_par_iter()
             .map(|chunk| {
+                let _c = section.chunk();
                 let (lo, hi) = (chunk * CHUNK, ((chunk + 1) * CHUNK).min(n));
                 let (mut counts, mut items, mut values) = (Vec::with_capacity(hi - lo), Vec::new(), Vec::new());
                 let (mut q_items, mut q_values) = (Vec::new(), Vec::new());

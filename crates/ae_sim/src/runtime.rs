@@ -869,6 +869,8 @@ impl Runtime {
                         error,
                         stream: _,
                         stream_rows: _,
+                        busy_ns: _,
+                        running: _,
                     } = out;
                     if let Some(error) = error {
                         return Err(error.context(format!("tick {tick}, layer {layer}")));
