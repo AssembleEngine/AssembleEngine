@@ -21,6 +21,8 @@ use ae_render_sdk::{spirv, vk};
 pub const SCENE_FORMAT: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
 pub const GLOW_FORMAT: u32 = vk::FORMAT_B10G11R11_UFLOAT_PACK32;
 pub const DEPTH_FORMAT: u32 = vk::FORMAT_D32_SFLOAT;
+/// The depth prepass's visibility buffer (`visibility.glsl`).
+pub const VISIBILITY_FORMAT: u32 = vk::FORMAT_R32G32_UINT;
 const LEAF_BYTES: u64 = 32;
 const IND_WORDS: usize = 16;
 const MODE_SPLIT: u32 = 0;
@@ -33,6 +35,13 @@ pub struct Targets {
     pub scene: ImageId,
     pub glow: ImageId,
     pub depth: ImageId,
+    /// The depth prepass's visibility buffer.
+    pub visibility: ImageId,
+}
+
+/// The depth prepass's colour target: the visibility buffer.
+pub fn prepass_targets() -> Vec<ColorTarget> {
+    vec![ColorTarget::new(VISIBILITY_FORMAT, Blend::Off)]
 }
 
 /// Images the terrain samples that other features own: the units' shadow
@@ -102,8 +111,12 @@ impl Received {
 
     /// A unit pass's shadow reads.
     pub fn sampled_shadows<M>(&self, pass: Pass<M>) -> Pass<M> {
-        let f = ShaderStage::Fragment;
-        pass.sampled(self.shadow_map, f).sampled(self.shadow_color, f)
+        self.sampled_shadows_at(pass, ShaderStage::Fragment)
+    }
+
+    /// The same, in `stage` (the visibility buffer's compute shading).
+    pub fn sampled_shadows_at<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        pass.sampled(self.shadow_map, stage).sampled(self.shadow_color, stage)
     }
 
     /// Every image and buffer the terrain's shading reads (the water's
@@ -113,7 +126,10 @@ impl Received {
     }
 
     fn sampled<M>(&self, pass: Pass<M>) -> Pass<M> {
-        let f = ShaderStage::Fragment;
+        self.sampled_at(pass, ShaderStage::Fragment)
+    }
+
+    fn sampled_at<M>(&self, pass: Pass<M>, f: ShaderStage) -> Pass<M> {
         pass.sampled(self.shadow_map, f)
             .sampled(self.shadow_color, f)
             .sampled(self.decal_atlas, f)
@@ -250,6 +266,8 @@ pub struct Terrain {
     /// This frame's relief mode when decals may be on screen.
     pub decals_live: Option<u32>,
     wire: PipelineId,
+    /// The depth prepass's draw.
+    prepass: PipelineId,
     ground: GroundInputs,
     received: Received,
     samplers: Samplers,
@@ -341,66 +359,23 @@ impl Terrain {
         let prepare = compute(g, "cbt prepare", spirv!("cbt_prepare.comp"));
         let update = compute(g, "cbt update", spirv!("cbt_update.comp"));
         let reduce = compute(g, "cbt reduce", spirv!("cbt_reduce.comp"));
-        let raster =
-            |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8], wire: bool, decals: Option<u32>| {
-                g.pipeline(&Pipeline::Graphics {
-                    name,
-                    vertex: spirv!("terrain.vert"),
-                    fragment,
-                    topology: tvk::TOPOLOGY_TRIANGLE_LIST,
-                    polygon: if wire { tvk::POLYGON_LINE } else { tvk::POLYGON_FILL },
-                    // Cull the hidden side: faces turned away from the eye,
-                    // where rays leave the ground through far slopes before
-                    // they meet it again. `terrain.vert` winds every leaf as
-                    // the LEB's roots wind, and with the engine's view and
-                    // projection the ground facing the eye then winds
-                    // clockwise in framebuffer space. The front face is
-                    // counter-clockwise (`ae_render::scene::pipelines`), so
-                    // the visible ground is the back face: the pipelines
-                    // cull FRONT (`terrain_culls_its_hidden_side` checks it).
-                    cull: if c.terrain_cull {
-                        tvk::CULL_FRONT
-                    } else {
-                        tvk::CULL_NONE
-                    },
-                    depth: Some(DepthTarget {
-                        format: DEPTH_FORMAT,
-                        test: true,
-                        write: !wire,
-                        compare: tvk::COMPARE_GREATER_OR_EQUAL,
-                    }),
-                    colors: vec![
-                        ColorTarget::new(SCENE_FORMAT, Blend::Off),
-                        ColorTarget::new(GLOW_FORMAT, Blend::Off),
-                    ],
-                    flags: 0,
-                    extra: Extra {
-                        // Unit shadows, decals, the decals' relief mode.
-                        spec: if wire {
-                            Vec::new()
-                        } else {
-                            vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)]
-                        },
-                        depth_bias: if wire { [4.0, 1.0] } else { [0.0, 0.0] },
-                        vertex_bindings: vec![VertexBinding {
-                            stride: 16,
-                            per_instance: false,
-                        }],
-                        vertex_attributes: vec![VertexAttribute {
-                            location: 0,
-                            binding: 0,
-                            format: 108, // R32G32B32A32_SINT
-                            offset: 0,
-                        }],
-                    },
-                })
-            };
-        // The draw and, with decals, one per relief mode.
-        let set = |g: &mut Graph<M>, names: [&'static str; 4], fragment: &'static [u8]| {
-            let draw = raster(g, names[0], fragment, false, None);
+        // The shading is a compute dispatch over the visibility buffer's
+        // terrain pixels (`terrain.frag`'s RESOLVE, `visibility.rs`).
+        let shading = |g: &mut Graph<M>, name: &'static str, code: &'static [u8], decals: Option<u32>| {
+            g.pipeline(&Pipeline::Compute {
+                name,
+                code,
+                flags: 0,
+                // Unit shadows, decals, the decals' relief mode.
+                spec: vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)],
+            })
+        };
+        // The shading and, with decals, one per relief mode.
+        let set = |g: &mut Graph<M>, names: [&'static str; 4], code: &'static [u8]| {
+            let draw = shading(g, names[0], code, None);
             let decals = c
                 .decals
-                .then(|| [0, 1, 2].map(|mode| raster(g, names[1 + mode as usize], fragment, false, Some(mode))));
+                .then(|| [0, 1, 2].map(|mode| shading(g, names[1 + mode as usize], code, Some(mode))));
             (draw, decals)
         };
         let (draw, decal_draws) = set(
@@ -411,7 +386,7 @@ impl Terrain {
                 "terrain decals normal",
                 "terrain decals rcsm",
             ],
-            spirv!("terrain.frag"),
+            spirv!("terrain_resolve.comp"),
         );
         // With refraction the terrain owns the sea floor's look (the seabed
         // layers in image 12) while the water is drawn.
@@ -424,10 +399,77 @@ impl Terrain {
                     "terrain refract decals normal",
                     "terrain refract decals rcsm",
                 ],
-                spirv!("terrain_refract_owner.frag"),
+                spirv!("terrain_refract_owner_resolve.comp"),
             )
         });
-        let wire = raster(g, "terrain wire", spirv!("terrain_wire.frag"), true, None);
+        // Cull the hidden side: faces turned away from the eye, where rays
+        // leave the ground through far slopes before they meet it again.
+        // `terrain.vert` winds every leaf as the LEB's roots wind, and with
+        // the engine's view and projection the ground facing the eye then
+        // winds clockwise in framebuffer space. The front face is
+        // counter-clockwise (`ae_render::scene::pipelines`), so the visible
+        // ground is the back face: the pipelines cull FRONT
+        // (`terrain_culls_its_hidden_side` checks it).
+        let cull = if c.terrain_cull {
+            tvk::CULL_FRONT
+        } else {
+            tvk::CULL_NONE
+        };
+        let vertex_input = || Extra {
+            vertex_bindings: vec![VertexBinding {
+                stride: 16,
+                per_instance: false,
+            }],
+            vertex_attributes: vec![VertexAttribute {
+                location: 0,
+                binding: 0,
+                format: 108, // R32G32B32A32_SINT
+                offset: 0,
+            }],
+            ..Extra::default()
+        };
+        // The depth prepass: the draw's vertex shader with only its
+        // position and surface (`invariant gl_Position`), its cull and
+        // vertex input.
+        let prepass = g.pipeline(&Pipeline::Graphics {
+            name: "terrain prepass",
+            vertex: spirv!("terrain_prepass.vert"),
+            fragment: spirv!("prepass_visibility.frag"),
+            topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+            polygon: tvk::POLYGON_FILL,
+            cull,
+            // Strictly nearer: the units come first in the prepass, and
+            // where the ground ties a unit's depth (a block's base) the
+            // unit keeps the pixel.
+            depth: Some(DepthTarget {
+                compare: tvk::COMPARE_GREATER,
+                ..crate::settings::depth_target()
+            }),
+            colors: prepass_targets(),
+            flags: 0,
+            extra: vertex_input(),
+        });
+        // The wireframe (debug), drawn by the prepass over the surfaces into
+        // the visibility buffer only (`prepass_wire.frag`; the terrain's
+        // shading draws its lines); it tests the depth and writes none.
+        let wire = g.pipeline(&Pipeline::Graphics {
+            name: "terrain wire",
+            vertex: spirv!("terrain_prepass.vert"),
+            fragment: spirv!("prepass_wire.frag"),
+            topology: tvk::TOPOLOGY_TRIANGLE_LIST,
+            polygon: tvk::POLYGON_LINE,
+            cull,
+            depth: Some(DepthTarget {
+                write: false,
+                ..crate::settings::depth_target()
+            }),
+            colors: prepass_targets(),
+            flags: 0,
+            extra: Extra {
+                depth_bias: [4.0, 1.0],
+                ..vertex_input()
+            },
+        });
         let rw = Role::StorageBufferReadWrite(ShaderStage::Compute);
         let lod = Pass::compute("terrain lod")
             .access(tree, rw)
@@ -461,6 +503,7 @@ impl Terrain {
             owner,
             decals_live: None,
             wire,
+            prepass,
             ground,
             received,
             samplers,
@@ -475,42 +518,70 @@ impl Terrain {
         }
     }
 
-    /// The draw (master's `terrain`), after everything that writes what it
-    /// samples (the shadow pool).
+    /// The shading (master's `terrain`), after everything that writes what
+    /// it samples (the shadow pool): a compute dispatch over the visibility
+    /// buffer's terrain pixels (`visibility.rs`), reading the prepass's
+    /// depth and the buffer.
     pub fn declare_draw<M: 'static>(
         &self,
         g: &mut Graph<M>,
         targets: Targets,
         lights: LightBuffers,
-        clear: [f32; 4],
+        shading: crate::visibility::Shading,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) {
-        let (leaves, indirect, vb, ib, frame, table) = (
-            self.leaves,
-            self.indirect,
-            self.vertices,
-            self.indices,
-            self.frame,
-            self.table,
-        );
+        let (frame, table, leaves) = (self.frame, self.table, self.leaves);
         let (ground, received, seabed) = (self.ground, self.received, self.seabed);
-        let gs = ShaderStage::Graphics;
-        let pass = Pass::raster("terrain")
-            .read(leaves, ShaderStage::Vertex)
-            .indirect(indirect)
-            .vertex(vb)
-            .index(ib)
-            .uniform(frame, gs)
-            .uniform(table, gs)
-            .color_clear(targets.scene, clear)
-            .color_clear(targets.glow, [0.0, 0.0, 0.0, 1.0])
-            .depth_clear(targets.depth, 0.0);
+        let (depth, v) = (targets.depth, targets.visibility);
+        let cs = ShaderStage::Compute;
+        let pass = Pass::compute("terrain")
+            .uniform(frame, cs)
+            .uniform(table, cs)
+            .read(leaves, cs)
+            .sampled(depth, cs)
+            .sampled(v, cs);
+        let pass = shading.reads(pass);
         let pass = match seabed {
-            Some(image) => pass.sampled(image, ShaderStage::Fragment),
+            Some(image) => pass.sampled(image, cs),
             None => pass,
         };
-        let pass = lights.reads(received.sampled(ground.sampled(pass, gs)), ShaderStage::Fragment);
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r)));
+        let pass = lights.reads(received.sampled_at(ground.sampled(pass, cs), cs), cs);
+        g.add_pass(pass.executes(move |m: &mut M, r| {
+            let images = (r.sampled(depth), r.sampled(v));
+            get(m).record_resolve(r, images, &shading)
+        }));
+    }
+
+    /// The depth prepass's reads (its draw's vertex stage); `ground`: the
+    /// heights too (the units' reads declare them when units are drawn).
+    pub fn prepass_reads<M>(&self, pass: Pass<M>, ground: bool) -> Pass<M> {
+        let vs = ShaderStage::Vertex;
+        let pass = pass
+            .read(self.leaves, vs)
+            .indirect(self.indirect)
+            .vertex(self.vertices)
+            .index(self.indices)
+            .uniform(self.frame, ShaderStage::Graphics)
+            .uniform(self.table, ShaderStage::Graphics);
+        match ground {
+            true => self.ground.sampled_heights(pass, ShaderStage::Graphics),
+            false => pass,
+        }
+    }
+
+    /// The leaves' depth and surfaces in the depth prepass, then the
+    /// wireframe's lines over them (debug, when it is on).
+    pub fn record_prepass(&self, r: &mut Recorder<'_>) {
+        r.bind(self.prepass);
+        r.push(&self.push);
+        r.vertex_buffer(0, self.vertices, 0);
+        r.index_buffer(self.indices, 0, false);
+        r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
+        if self.wireframe {
+            r.bind(self.wire);
+            r.push(&self.push);
+            r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
+        }
     }
 
     /// The leaves' buffer size (the mirror's cull writes as many).
@@ -689,25 +760,39 @@ impl Terrain {
         r.barrier(full);
     }
 
-    fn record_draw(&self, r: &mut Recorder<'_>) {
+    /// The shading's pipeline this frame (the sea floor's owner while the
+    /// water is drawn, the decals' relief mode) and its push block.
+    fn shading(&self, r: &Recorder<'_>) -> (PipelineId, Push) {
         let owner = self.owner.filter(|_| self.water);
         let (draw, decal_draws) = owner.unwrap_or((self.draw, self.decal_draws));
         let draw = decal_draws
             .zip(self.decals_live)
             .map_or(draw, |(p, mode)| p[mode as usize]);
-        r.bind(draw);
         let mut push = self.push;
         if let (Some(seabed), Some(_)) = (self.seabed, owner) {
             push.image(12, r.sampled(seabed));
         }
+        (draw, push)
+    }
+
+    /// The shading from the visibility buffer (`terrain.frag`'s RESOLVE):
+    /// `images`, the depth's and the buffer's indices.
+    fn record_resolve(
+        &self,
+        r: &mut Recorder<'_>,
+        (depth, visibility): (u32, u32),
+        shading: &crate::visibility::Shading,
+    ) {
+        let (pipeline, mut push) = self.shading(r);
+        let [pixels, spans, scene, glow] = shading.indices(r);
+        push.words[0] = pixels;
+        push.words[1] = spans;
+        push.words2[0] = depth;
+        push.words2[1] = visibility;
+        push.words2[2] = scene;
+        push.image(13, glow);
+        r.bind(pipeline);
         r.push(&push);
-        r.vertex_buffer(0, self.vertices, 0);
-        r.index_buffer(self.indices, 0, false);
-        r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
-        if self.wireframe {
-            r.bind(self.wire);
-            r.push(&self.push);
-            r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
-        }
+        shading.dispatch(r, crate::visibility::KIND_TERRAIN);
     }
 }

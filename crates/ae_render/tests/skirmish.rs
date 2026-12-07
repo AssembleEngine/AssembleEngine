@@ -686,6 +686,7 @@ impl RenderApp for App {
                         vk::Format::R16G16B16A16_SFLOAT => 8,
                         vk::Format::R32G32B32A32_SFLOAT => 16,
                         vk::Format::R16G16_SFLOAT => 4,
+                        vk::Format::R32G32_UINT => 8,
                         f => {
                             assert!(
                                 matches!(
@@ -922,12 +923,56 @@ fn terrain_renders_offscreen() {
     assert_clean(&gpu);
 }
 
+/// The terrain's wireframe (debug) draws over the ground: the depth
+/// prepass draws its lines into the visibility buffer (`prepass_wire.frag`)
+/// and the terrain's compute shading gives those pixels the line's colour.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn terrain_wireframe_draws_over_the_shading() {
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::terrain::info::Wireframe;
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let source = source(generate(257, 257, 3), 8.0, 200.0, None);
+    let (w, h) = (320, 200);
+    let render = |wireframe: Wireframe| -> Vec<u8> {
+        let mut app = App::new(source.clone());
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = glam::Vec2::new(1024.0, 1024.0);
+            view.camera.pitch = 0.6;
+            view.camera.distance = 900.0;
+            view.wireframe = wireframe;
+        }
+        let mut run = Headless::new(&gpu, &mut app, target(w, h), config()).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let off = render(Wireframe::Off);
+    let on = render(Wireframe::Triangles);
+    capture("terrain_wireframe_off", &off, w, h);
+    capture("terrain_wireframe_on", &on, w, h);
+    let differ = on.chunks(4).zip(off.chunks(4)).filter(|(a, b)| a != b).count();
+    let pixels = off.len() / 4;
+    eprintln!("wireframe: {differ} of {pixels} pixels differ");
+    // The lines cover a part of the ground, not all of it, and not none.
+    assert!(
+        differ * 20 > pixels && differ * 10 < pixels * 9,
+        "the wireframe changes {differ} of {pixels} pixels"
+    );
+    assert_clean(&gpu);
+}
+
 /// The terrain culls the faces turned away from the eye: over hills seen
 /// from low down, where rays leave the ground through far slopes before
 /// they meet it again, and from afar, where the leaves span several LOD
 /// depths (each bisection reverses the LEB's winding, which
 /// `terrain.vert` undoes), the image is the one both sides draw
-/// (`terrain.cull=0`) and the terrain pass shades fewer fragments. The
+/// (`terrain.cull=0`) and the depth prepass rasterises fewer fragments. The
 /// cameras are inside the map: from outside it, a hill the map's edge
 /// cuts shows the ground behind it through the cut, not its inside faces.
 #[test]
@@ -964,10 +1009,15 @@ fn terrain_culls_its_hidden_side() {
         let names = run.stats().pass_names;
         let statistics = run.pass_statistics();
         assert!(!statistics.is_empty(), "the device has pipelineStatisticsQuery");
-        let terrain = names.iter().position(|n| n == "terrain").expect("a terrain pass");
+        // The ground is rasterised by the depth prepass (the shading after
+        // it runs only where the ground shows).
+        let prepass = names
+            .iter()
+            .position(|n| n == "depth prepass")
+            .expect("the depth prepass");
         let pixels = app.readback().unwrap();
         RenderApp::destroy(&mut app, &gpu);
-        (pixels, statistics[terrain])
+        (pixels, statistics[prepass])
     };
     // Low over the hills (rays cross ridges and come down behind them)
     // and over the whole map from inside it, its LOD from the deepest
@@ -4892,9 +4942,12 @@ fn units_draw_models() {
         height: 240,
     };
     let mut camera = None;
+    // The depth prepass's visibility buffer, probed in the run without
+    // shadows (`visibility.glsl`).
+    let mut visibility = Vec::new();
     // The frame and the (rows, visible) counts, with or without the units'
     // shadow map (the models' caster).
-    let mut render = |shadows: bool| -> Vec<u8> {
+    let mut render = |shadows: bool, draws: bool| -> Vec<u8> {
         let feed = unit_world(1, at_rest(columns.clone()), 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
             world: feed,
@@ -4906,8 +4959,12 @@ fn units_draw_models() {
             min_pixels: 6.0,
             models: models.clone(),
         });
+        app.settings = format!("prepass.draws={}\n", u8::from(draws));
         if shadows {
             app = app.with_shadows();
+        }
+        if draws {
+            app = app.with_probe("visibility");
         }
         {
             let view = app.view();
@@ -4932,11 +4989,14 @@ fn units_draw_models() {
         };
         run_headless(&gpu, &mut app, target, 8, config).unwrap();
         let pixels = app.readback().unwrap();
+        if draws {
+            visibility = app.probed().expect("the visibility buffer");
+        }
         if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
             let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
             ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
             std::fs::write(
-                std::path::Path::new(&dir).join(format!("models-{}.ppm", shadows as u8)),
+                std::path::Path::new(&dir).join(format!("models-{}-{}.ppm", shadows as u8, u8::from(draws))),
                 ppm,
             )
             .unwrap();
@@ -4946,8 +5006,18 @@ fn units_draw_models() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         pixels
     };
-    let pixels = render(false);
-    let shaded = render(true);
+    let pixels = render(false, true);
+    let shaded = render(true, true);
+    // The shading reads what the prepass wrote: with the prepass's draws
+    // left out its depth and visibility stay cleared, every pixel is the
+    // sky's, and the ground and the units (the whole view) are not drawn.
+    let skipped = render(false, false);
+    let differ = skipped.chunks(4).zip(pixels.chunks(4)).filter(|(a, b)| a != b).count();
+    assert!(
+        differ * 10 > pixels.len() / 4 * 9,
+        "without the prepass's draws only {differ} of {} pixels change",
+        pixels.len() / 4
+    );
     let camera = camera.unwrap();
     let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
     let index = |p: Vec3| -> usize {
@@ -5031,6 +5101,44 @@ fn units_draw_models() {
         (luma(&pixels, open) - luma(&shaded, open)).abs() <= 6,
         "open ground unchanged"
     );
+    // The visibility buffer names each pixel's surface: its kind (the top
+    // two bits) and object, and its triangle's provoking vertex.
+    let surface = |p: Vec3| -> (u32, u32, u32) {
+        let i = index(p) / 4 * 8;
+        let word = |at: usize| u32::from_le_bytes(visibility[at..at + 4].try_into().unwrap());
+        let (x, y) = (word(i), word(i + 4));
+        (x >> 30, x & ((1 << 30) - 1), y)
+    };
+    let (terrain, dart, model) = (1, 2, 3);
+    let (kind, leaf, vertex) = surface(open);
+    assert_eq!(kind, terrain, "open ground is the terrain's");
+    assert!(vertex < 64, "a vertex of the leaf's sub-mesh: {vertex} (leaf {leaf})");
+    for (row, &(x, y, h, r, _)) in units.iter().enumerate().filter(|u| u.1.4 == 0) {
+        let row = row as u32;
+        let front = surface(at(x, y, h, r, Vec3::new(0.8, 0.6, 0.0)));
+        let right = surface(at(x, y, h, r, Vec3::new(0.0, 0.6, 0.8)));
+        assert_eq!((front.0, front.1), (model, row), "row {row}'s red block");
+        assert_eq!(
+            (right.0, right.1),
+            (model, row),
+            "row {row}'s blue block (masked, kept)"
+        );
+        // Their materials are two primitives: two draw records (y's top 14
+        // bits), each with its own vertices (the low 18).
+        assert!(
+            front.2 >> 18 != right.2 >> 18,
+            "the two blocks' records differ: {front:?} {right:?}"
+        );
+        let centre = surface(at(x, y, h, r, Vec3::ZERO));
+        assert_eq!(centre.0, terrain, "row {row}'s green block is masked away: {centre:?}");
+    }
+    let fox = surface(at(fx, fy, fh, fr, Vec3::new(0.0, 0.3, 0.0)));
+    assert_eq!((fox.0, fox.1), (model, 1), "the Fox: {fox:?}");
+    let (kind, row, vertex) = surface(Vec3::new(560.0, 50.0, 580.0));
+    assert_eq!((kind, row), (dart, 2), "the dart (vertex {vertex})");
+    assert!(vertex < 12, "a vertex of the dart: {vertex}");
+    let sky = visibility.chunks(8).filter(|t| t.iter().all(|&b| b == 0)).count();
+    assert_eq!(sky, 0, "the view is all ground and units");
     assert_clean(&gpu);
 }
 

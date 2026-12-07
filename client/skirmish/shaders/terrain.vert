@@ -4,11 +4,18 @@
 // integer lattice, so vertices shared by neighbouring leaves are bit-identical.
 #define GRAPHICS
 #include "terrain_common.glsl"
+#include "visibility.glsl"
 
 layout(location = 0) in ivec4 inWeights; // (w0, w1, w2, 0), sum = SUBMESH_DENOM
 
+// PREPASS (the depth prepass's variant): only the position, the clip
+// distances and the surface (visibility.glsl).
+#ifndef PREPASS
 layout(location = 0) out vec3 outWorld;
 layout(location = 1) flat out uint outDepth;
+#else
+layout(location = 7) flat out uvec2 outVis;
+#endif
 
 out gl_PerVertex {
     vec4 gl_Position;
@@ -18,6 +25,10 @@ out gl_PerVertex {
     float gl_ClipDistance[4];
 #endif
 };
+// Every variant places a vertex bit for bit as the depth prepass's
+// (PREPASS) does: what draws over its depth (the wireframe, the water
+// overlay) meets it exactly.
+invariant gl_Position;
 
 void main() {
     Leaf leaf = leaves[gl_InstanceIndex];
@@ -52,6 +63,10 @@ void main() {
     gl_ClipDistance[1] = u.map.x - cell.x;
     gl_ClipDistance[2] = cell.y;
     gl_ClipDistance[3] = u.map.y - cell.y;
+#ifndef PREPASS
     outWorld = world;
     outDepth = depth;
+#else
+    outVis = uvec2(VIS_TERRAIN | uint(gl_InstanceIndex), uint(gl_VertexIndex));
+#endif
 }

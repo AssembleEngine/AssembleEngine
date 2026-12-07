@@ -1,0 +1,27 @@
+#version 460
+// The kinds' runs in the visibility buffer's pixel list (src/visibility.rs),
+// from their totals (visibility_classify.comp's COUNT): each kind's first
+// pixel and the scatter's cursor (spans: count, first, cursor per kind),
+// and its shading's dispatch (64 pixels a workgroup).
+// Push: words.x the spans, words.y the dispatches.
+#include "bindless.glsl"
+
+layout(local_size_x = 1) in;
+
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer SpansSpans { uint spans[]; } ae_SpansSpans[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer SpansDispatch { uint dispatch[]; } ae_SpansDispatch[];
+#define spans ae_SpansSpans[ae.words.x].spans
+#define dispatch ae_SpansDispatch[ae.words.y].dispatch
+
+void main() {
+    uint first = 0u;
+    for (uint k = 1u; k < 4u; k++) {
+        uint count = spans[4u * k];
+        spans[4u * k + 1u] = first;
+        spans[4u * k + 2u] = first;
+        dispatch[4u * k] = (count + 63u) / 64u;
+        dispatch[4u * k + 1u] = 1u;
+        dispatch[4u * k + 2u] = 1u;
+        first += count;
+    }
+}

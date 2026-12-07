@@ -16,7 +16,15 @@ fn main() {
     s = s.variant("units_models_masked.frag", "units_models_masked_mirror.frag", "MIRROR");
     s = s.variant("water.frag", "water_reflect.frag", "REFLECT");
     s = s.variant("shadow_mark.comp", "shadow_mark_models.comp", "MODELS");
-    s = s.variant("terrain.frag", "terrain_refract_owner.frag", "WATER_REFRACT_OWNER");
+    // The shading from the visibility buffer, in compute (RESOLVE's
+    // `#pragma shader_stage(compute)`), and its classify passes.
+    s = s.variant("terrain.frag", "terrain_resolve.comp", "RESOLVE");
+    s = s.variant(
+        "terrain.frag",
+        "terrain_refract_owner_resolve.comp",
+        "WATER_REFRACT_OWNER,RESOLVE",
+    );
+    s = s.variant("visibility_classify.comp", "visibility_count.comp", "COUNT");
     s = s.variant("water.frag", "water_refract.frag", "REFRACT");
     s = s.variant("water.frag", "water_full.frag", "REFRACT,REFLECT");
     s = s.variant("water.vert", "water_mesh.vert", "WATER_MESH");
@@ -92,5 +100,45 @@ fn main() {
         "units_models_mirror_wave.vert",
         "MIRROR,RIDE_WAVES",
     );
+    // The depth prepass's vertex variants (position only, and what the
+    // alpha mask reads): one per camera variant.
+    s = s.variant("terrain.vert", "terrain_prepass.vert", "PREPASS");
+    s = s.variant("prepass_visibility.frag", "prepass_wire.frag", "WIRE");
+    for (name, defines) in [
+        ("", ""),
+        ("_wave", "RIDE_WAVES,"),
+        ("_sub", "SUB,"),
+        ("_wave_sub", "RIDE_WAVES,SUB,"),
+    ] {
+        s = s.variant(
+            "units.vert",
+            &format!("units{name}_prepass.vert"),
+            &format!("{defines}PREPASS"),
+        );
+        // The darts' shading from the visibility buffer (compute).
+        s = s.variant(
+            "units.frag",
+            &format!("units{name}_resolve.comp"),
+            &format!("{defines}RESOLVE"),
+        );
+        // The models' (PULL: non-indexed, the triangle the surface), opaque
+        // and masked.
+        for (kind, more) in [
+            ("prepass_pull", "PREPASS,PULL"),
+            ("prepass_masked_pull", "PREPASS,PREPASS_MASKED,PULL"),
+        ] {
+            s = s.variant(
+                "units_models.vert",
+                &format!("units_models{name}_{kind}.vert"),
+                &format!("{defines}{more}"),
+            );
+        }
+        // The models' shading from the visibility buffer.
+        s = s.variant(
+            "units_models_opaque.frag",
+            &format!("units_models{name}_resolve.comp"),
+            &format!("{defines}RESOLVE"),
+        );
+    }
     s.compile();
 }

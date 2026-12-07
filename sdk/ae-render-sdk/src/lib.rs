@@ -43,6 +43,7 @@ pub mod vk {
     pub const USAGE_DEPTH_STENCIL_ATTACHMENT: u32 = 0x20;
     pub const FORMAT_R32_UINT: u32 = 98;
     pub const FORMAT_R32_SFLOAT: u32 = 100;
+    pub const FORMAT_R32G32_UINT: u32 = 101;
     pub const FORMAT_R32G32_SFLOAT: u32 = 103;
     pub const FORMAT_R16_SFLOAT: u32 = 76;
     pub const FORMAT_R16G16_SFLOAT: u32 = 83;
