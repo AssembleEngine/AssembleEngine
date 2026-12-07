@@ -2246,6 +2246,7 @@ impl NavService {
 
     fn apply_due_jobs(&mut self) {
         let tick = self.tick;
+        let wait = timed("nav.due.wait", self.pending.len());
         let due: Vec<u64> = self
             .pending
             .iter()
@@ -2256,6 +2257,9 @@ impl NavService {
         // Deterministic barrier: a due result is applied at this boundary even
         // if the machine is slow (the tick waits instead of diverging).
         self.pool.wait_for(&wait_ids);
+        drop(wait);
+        ae_profile::par::gauge("nav.due.jobs", due.len() as f64);
+        let _apply = timed("nav.due.apply", due.len());
         for id in due {
             let meta = self.pending.remove(&id).unwrap();
             match &meta.kind {
@@ -2279,6 +2283,7 @@ impl NavService {
                     None => self.nav.jobs_failed += 1,
                 },
                 WorkerResult::Hierarchy { hierarchy } => {
+                    let _t = timed("nav.due.install", self.units.len());
                     self.install_hierarchy(hierarchy);
                     self.start_repair();
                 }
@@ -2287,6 +2292,7 @@ impl NavService {
     }
 
     fn insert_field(&mut self, f: FlowField) {
+        let _t = timed("nav.due.insert_field", self.cohorts.len());
         if f.key.sector_version != self.hierarchy.sector_version(f.key.profile_id, f.key.sector) {
             return;
         }
@@ -2338,6 +2344,7 @@ impl NavService {
     /// at most once per batch (its cohort's stages share one crowd version),
     /// so checking against its final context is the same as checking here.
     fn attach_context(&mut self, key: &ContextKey, out: &mut Attached) {
+        let _t = timed("nav.contexts.attach", self.cohorts.len());
         let Some((ctx, _)) = self.contexts.get(key) else {
             return;
         };
@@ -2476,6 +2483,7 @@ impl NavService {
             rekeyed,
             prune,
         } = attached;
+        let _t = timed("nav.contexts.attached", touched.len() + crowd_touched.len());
         if !prune.is_empty() {
             let (h, cohorts) = (&*self.hierarchy, &self.cohorts);
             let keeps: Vec<Vec<bool>> = self.par.map(&prune, |&(cid, si)| {
@@ -2526,6 +2534,7 @@ impl NavService {
 
     /// A context failed to build (its target is no longer valid).
     fn fail_context(&mut self, key: &ContextKey) {
+        let _t = timed("nav.contexts.fail", self.cohorts.len());
         let mut doomed: Vec<(u32, usize)> = Vec::new();
         for c in self.cohorts.values() {
             for (si, st) in c.stages.iter().enumerate() {
@@ -2555,6 +2564,7 @@ impl NavService {
     }
 
     fn refresh_route_polylines(&mut self, commands: &BTreeSet<u64>) {
+        let _t = timed("nav.route_polylines", commands.len());
         // Each cohort's line starts at its first unit (one pass over units).
         let mut first: BTreeMap<u32, WorldPos> = BTreeMap::new();
         for u in &self.units {
@@ -2968,6 +2978,7 @@ impl NavService {
     /// per tick, in key order), so a command's units have their coarse route
     /// on the tick it is interpreted; fields follow as paced worker jobs.
     fn request_stage_contexts(&mut self) {
+        let scan = timed("nav.contexts.scan", self.units.len());
         // Cohort stages units are on, in parallel over ranges of units.
         let all = &self.units;
         let used: BTreeSet<(u32, u32)> = self
@@ -2996,8 +3007,12 @@ impl NavService {
             wanted.insert((cid, si));
             wanted.insert((cid, si + 1));
         }
+        drop(scan);
+        ae_profile::par::gauge("nav.contexts.wanted", wanted.len() as f64);
+        let lookup = timed("nav.contexts.lookup", wanted.len());
         let mut missing: BTreeSet<ContextKey> = BTreeSet::new();
         let mut attached = Attached::default();
+        let mut misses = [0usize; 4];
         for (cid, si) in wanted {
             let Some(st) = self.cohorts.get(&cid).and_then(|c| c.stages.get(si)) else {
                 continue;
@@ -3035,7 +3050,28 @@ impl NavService {
             if key.crowd != 0 && self.crowd_by_version(key.crowd).is_none() {
                 continue;
             }
+            if ae_profile::par::enabled() && !missing.contains(&key) {
+                // Why the stage has no context: none yet, the hierarchy or
+                // the crowd map moved on, or another goal (measurement only).
+                let old = self.cohorts[&cid].stages[si].ctx.as_ref().map(|c| &c.key);
+                misses[match old {
+                    None => 0,
+                    Some(o) if o.nav_version != key.nav_version => 1,
+                    Some(o) if o.crowd != key.crowd => 2,
+                    Some(_) => 3,
+                }] += 1;
+            }
             missing.insert(key);
+        }
+        drop(lookup);
+        ae_profile::par::gauge("nav.contexts.missing", missing.len() as f64);
+        for (name, n) in [
+            ("nav.contexts.missing.new", misses[0]),
+            ("nav.contexts.missing.nav_version", misses[1]),
+            ("nav.contexts.missing.crowd", misses[2]),
+            ("nav.contexts.missing.other", misses[3]),
+        ] {
+            ae_profile::par::gauge(name, n as f64);
         }
         let keys: Vec<ContextKey> = missing.into_iter().take(CONTEXT_BUILDS_PER_TICK).collect();
         if keys.is_empty() {
@@ -3050,6 +3086,7 @@ impl NavService {
             .collect();
         let built = self.par.map(&crowds, |(k, m)| build_context(&h, k, m.as_ref()));
         let tick = self.tick;
+        let _insert = timed("nav.contexts.insert", keys.len());
         for (key, ctx) in keys.into_iter().zip(built) {
             match ctx {
                 Some(ctx) => {
@@ -3101,6 +3138,7 @@ impl NavService {
             }
         }
         if tick.is_multiple_of(CROWD_UPDATE_TICKS) {
+            let _t = timed("nav.crowd.update", self.units.len());
             self.update_crowd();
         }
         ph.commands_ms = split();
@@ -3143,6 +3181,24 @@ impl NavService {
                 ("nav.phase.snapshot", ph.snapshot_ms),
             ] {
                 ae_profile::par::record_span(name, at, (ms * 1e6) as u64);
+            }
+            let (stages, slots) = self.cohorts.values().fold((0, 0), |(a, b), c| {
+                (
+                    a + c.stages.len(),
+                    b + c.stages.iter().map(|st| st.slots.len()).sum::<usize>(),
+                )
+            });
+            for (name, v) in [
+                ("nav.units", self.units.len()),
+                ("nav.cohorts", self.cohorts.len()),
+                ("nav.cohort_stages", stages),
+                ("nav.cohort_slots", slots),
+                ("nav.contexts.cached", self.contexts.len()),
+                ("nav.fields.cached", self.field_cache.len()),
+                ("nav.jobs.pending", self.pending.len()),
+                ("nav.fields.evictions_so_far", self.field_cache.stats.evictions as usize),
+            ] {
+                ae_profile::par::gauge(name, v as f64);
             }
         }
         self.phases = ph;
@@ -3660,6 +3716,7 @@ impl NavService {
     }
 
     fn update_command_statuses(&mut self) {
+        let tally = timed("nav.statuses.tally", self.units.len());
         // Counted in parallel over ranges of units and merged (sums: the
         // same in any order).
         let all = &self.units;
@@ -3692,6 +3749,9 @@ impl NavService {
                 *cohort_active.entry(k).or_insert(0) += v;
             }
         }
+        drop(tally);
+        ae_profile::par::gauge("nav.commands.live", tallies.len() as f64);
+        let history = timed("nav.statuses.history", self.command_order.len());
         // Cohorts with no active unit are reclaimed (their shared fields and
         // contexts live on in the bounded caches).
         for c in self.cohorts.values_mut() {
@@ -3715,6 +3775,9 @@ impl NavService {
                 false
             });
         }
+        drop(history);
+        ae_profile::par::gauge("nav.commands.kept", self.command_order.len() as f64);
+        let statuses = timed("nav.statuses.commands", self.command_order.len());
         // Each kept command's cohorts that are still in use.
         for id in &self.command_order {
             if let Some(rec) = self.commands.get_mut(id) {
@@ -3770,6 +3833,8 @@ impl NavService {
                 CommandStatus::Executing
             };
         }
+        drop(statuses);
+        let _stages = timed("nav.statuses.stages", self.cohorts.len());
         // Latency summary and gauges (instrumentation only): over the latest
         // samples, recomputed when one came in.
         if self.latency_dirty {
@@ -4860,4 +4925,10 @@ pub fn brush_patch(
 fn same_body(a: &Body, b: &Body) -> bool {
     [a.pos.x, a.pos.y, a.vel.x, a.vel.y, a.radius].map(f32::to_bits)
         == [b.pos.x, b.pos.y, b.vel.x, b.vel.y, b.radius].map(f32::to_bits)
+}
+
+/// A serial step of the tick in the parallel statistics (measurement only).
+#[track_caller]
+fn timed(name: &'static str, items: usize) -> ae_profile::par::Section {
+    ae_profile::par::section(name, items, 1, true)
 }

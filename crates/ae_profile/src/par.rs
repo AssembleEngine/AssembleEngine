@@ -44,9 +44,80 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// Forget every site's totals.
+/// Forget every site's totals and every gauge.
 pub fn reset() {
     *SITES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *GAUGES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+static GAUGES: Mutex<Option<std::collections::BTreeMap<&'static str, Gauge>>> = Mutex::new(None);
+
+/// A count sampled over time (units, live commands, cache sizes): what a
+/// section's cost may follow. See [`gauge`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gauge {
+    pub samples: u64,
+    pub sum: f64,
+    pub min: f64,
+    pub max: f64,
+    pub last: f64,
+}
+
+impl Gauge {
+    pub fn mean(&self) -> f64 {
+        self.sum / self.samples.max(1) as f64
+    }
+}
+
+/// Record one sample of the count `name`, when recording is on.
+pub fn gauge(name: &'static str, value: f64) {
+    if !enabled() {
+        return;
+    }
+    let mut gauges = GAUGES.lock().unwrap_or_else(|e| e.into_inner());
+    let g = gauges.get_or_insert_with(Default::default).entry(name).or_default();
+    if g.samples == 0 {
+        g.min = value;
+        g.max = value;
+    }
+    g.samples += 1;
+    g.sum += value;
+    g.min = g.min.min(value);
+    g.max = g.max.max(value);
+    g.last = value;
+}
+
+/// Every gauge, by name.
+pub fn gauges() -> Vec<(&'static str, Gauge)> {
+    let gauges = GAUGES.lock().unwrap_or_else(|e| e.into_inner());
+    gauges.iter().flatten().map(|(k, g)| (*k, *g)).collect()
+}
+
+/// A text table of [`gauges`]; empty when there are none.
+pub fn format_gauges(gauges: &[(&'static str, Gauge)]) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    if gauges.is_empty() {
+        return s;
+    }
+    let _ = writeln!(
+        s,
+        "  {:>8} {:>11} {:>11} {:>11} {:>11}  gauge",
+        "samples", "mean", "min", "max", "last"
+    );
+    for (name, g) in gauges {
+        let _ = writeln!(
+            s,
+            "  {:>8} {:>11.1} {:>11.1} {:>11.1} {:>11.1}  {}",
+            g.samples,
+            g.mean(),
+            g.min,
+            g.max,
+            g.last,
+            name
+        );
+    }
+    s
 }
 
 /// Buckets by item count: bucket `b > 0` holds sections of `2^(b-1)` to

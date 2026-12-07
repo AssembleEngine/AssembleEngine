@@ -126,6 +126,13 @@ pub fn replay(o: &Opts, path: &str, verify: bool) -> Result<bool> {
     let mut rt = setup.runtime(workers, o.range_rows)?;
     let mut world = rt.world_for(h.param, workers)?;
     let mut checkpoints = replay.checkpoints.iter().peekable();
+    ae_profile::par::reset();
+    ae_profile::par::enable(o.par_stats);
+    let threads_before = if o.par_stats {
+        ae_profile::par::threads()
+    } else {
+        Vec::new()
+    };
     let started = Instant::now();
     let (mut checked, mut commands) = (0, 0u64);
     while world.tick < replay.end {
@@ -161,6 +168,17 @@ pub fn replay(o: &Opts, path: &str, verify: bool) -> Result<bool> {
         },
         rt.digest(&world)?.short()
     );
+    if o.par_stats {
+        let wall_ns = started.elapsed().as_nanos() as u64;
+        ae_profile::par::enable(false);
+        let groups = ae_profile::par::thread_groups(&threads_before, &ae_profile::par::threads());
+        println!("    parallel sections over {} ticks:", world.tick);
+        print!("{}", ae_profile::par::format_report(&ae_profile::par::report()));
+        println!("    threads over {:.1} ms:", wall_ns as f64 / 1e6);
+        print!("{}", ae_profile::par::format_thread_groups(&groups, wall_ns));
+        println!("    counts, one sample a tick (or a call):");
+        print!("{}", ae_profile::par::format_gauges(&ae_profile::par::gauges()));
+    }
     Ok(true)
 }
 

@@ -9,7 +9,8 @@
 //! `--par-stats` adds, per worker count, each parallel section's statistics
 //! (`ae_profile::par`: calls, items, wall time, threads kept busy, by item
 //! count) and each thread group's CPU time and time waiting for a CPU, over
-//! the ticks (and streams) after the world's build.
+//! the ticks (and streams) after the world's build; with `--replay`, over
+//! the replayed ticks, with the counts nav samples (`ae_profile::par::gauge`).
 //! `--game` is a directory under `games/` (built for wasm32-wasip1-threads)
 //! or a `.wasm` path. Every worker count runs the same world from tick 0; the
 //! final digests must be equal, or the exit status is 1.
@@ -371,7 +372,7 @@ fn run() -> Result<bool> {
             let wall_ns = started.elapsed().as_nanos() as u64;
             ae_profile::par::enable(false);
             let groups = ae_profile::par::thread_groups(&threads_before, &ae_profile::par::threads());
-            (ae_profile::par::report(), groups, wall_ns)
+            (ae_profile::par::report(), groups, wall_ns, ae_profile::par::gauges())
         });
         if std::env::var_os("AE_DIGEST_COST").is_some() {
             let t = Instant::now();
@@ -431,7 +432,7 @@ fn run() -> Result<bool> {
                 totals.host_system_ns[i] as f64 / ticks / 1e6
             );
         }
-        if let Some((sites, groups, wall_ns)) = &par_report {
+        if let Some((sites, groups, wall_ns, gauges)) = &par_report {
             println!(
                 "    parallel sections over {} ticks (par: threads busy on average; thr: threads that ran pieces; peak: pieces running at once, every pool):",
                 o.ticks
@@ -442,6 +443,10 @@ fn run() -> Result<bool> {
                 *wall_ns as f64 / 1e6
             );
             print!("{}", ae_profile::par::format_thread_groups(groups, *wall_ns));
+            if !gauges.is_empty() {
+                println!("    counts, one sample a tick (or a call):");
+                print!("{}", ae_profile::par::format_gauges(gauges));
+            }
         }
         if o.fuel {
             for i in 0..rt.system_count() {

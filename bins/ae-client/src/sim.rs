@@ -961,6 +961,11 @@ impl ParWindow {
             wall_ns as f64 / 1e6
         );
         out += &ae_profile::par::format_thread_groups(&groups, wall_ns);
+        let gauges = ae_profile::par::gauges();
+        if !gauges.is_empty() {
+            out += "  counts, one sample a tick (or a call):\n";
+            out += &ae_profile::par::format_gauges(&gauges);
+        }
         eprint!("{out}");
         self.tick_ms.clear();
         self.stream_ms.clear();

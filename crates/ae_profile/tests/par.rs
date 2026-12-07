@@ -47,7 +47,19 @@ fn sections_record_calls_pieces_threads_and_buckets() {
         let name: std::sync::Arc<str> = format!("layer {}: a b", 3).into();
         drop(par::section_at(name, std::panic::Location::caller(), 1, 2, true));
     }
+    par::gauge("count", 4.0);
+    par::gauge("count", 2.0);
+    par::gauge("count", 6.0);
     par::enable(false);
+    par::gauge("count", 100.0);
+    let gauges = par::gauges();
+    assert_eq!(gauges.len(), 1);
+    let (name, g) = gauges[0];
+    assert_eq!(
+        (name, g.samples, g.mean(), g.min, g.max, g.last),
+        ("count", 3, 4.0, 2.0, 6.0, 6.0)
+    );
+    assert!(par::format_gauges(&gauges).contains("count"));
 
     let sites = par::report();
     let site = |name: &str| {
@@ -104,7 +116,7 @@ fn sections_record_calls_pieces_threads_and_buckets() {
     }
 
     par::reset();
-    assert!(par::report().is_empty());
+    assert!(par::report().is_empty() && par::gauges().is_empty());
 
     // Thread groups: a named thread's CPU time shows under its name.
     let before = par::threads();
