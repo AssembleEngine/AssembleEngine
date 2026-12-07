@@ -39,6 +39,11 @@ fn sections_record_calls_pieces_threads_and_buckets() {
         s.add_chunk(1_000_000, 1, 2);
     }
     drop(par::section("sort", 5000, 4, false).opaque());
+    // A name made at run time, twice: one site.
+    for _ in 0..2 {
+        let name: std::sync::Arc<str> = format!("layer {}: a b", 3).into();
+        drop(par::section_at(name, std::panic::Location::caller(), 1, 2, true));
+    }
     par::enable(false);
 
     let sites = par::report();
@@ -48,7 +53,8 @@ fn sections_record_calls_pieces_threads_and_buckets() {
             .find(|s| s.name == name)
             .unwrap_or_else(|| panic!("{name}"))
     };
-    assert_eq!(sites.len(), 4);
+    assert_eq!(sites.len(), 5);
+    assert_eq!(site("layer 3: a b").total.calls, 2);
 
     let two = site("two");
     assert_eq!((two.pool, two.in_pool), (2, false));

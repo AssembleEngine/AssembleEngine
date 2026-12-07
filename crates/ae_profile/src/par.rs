@@ -25,8 +25,8 @@
 
 use std::collections::HashMap;
 use std::panic::Location;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -62,9 +62,37 @@ pub fn bucket_floor(b: usize) -> u64 {
     if b == 0 { 0 } else { 1 << (b - 1) }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A section's name: fixed, or made at run time (a schedule layer's).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Name {
+    Static(&'static str),
+    Shared(Arc<str>),
+}
+
+impl Name {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Name::Static(s) => s,
+            Name::Shared(s) => s,
+        }
+    }
+}
+
+impl From<&'static str> for Name {
+    fn from(s: &'static str) -> Self {
+        Name::Static(s)
+    }
+}
+
+impl From<Arc<str>> for Name {
+    fn from(s: Arc<str>) -> Self {
+        Name::Shared(s)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
-    name: &'static str,
+    name: Name,
     file: &'static str,
     line: u32,
     pool: u32,
@@ -121,7 +149,7 @@ struct Totals {
 /// One site's totals, from [`report`].
 #[derive(Clone, Debug)]
 pub struct Site {
-    pub name: &'static str,
+    pub name: String,
     pub file: &'static str,
     pub line: u32,
     /// Threads of the pool the section ran on (the caller included when it
@@ -151,7 +179,7 @@ pub fn report() -> Vec<Site> {
                 }
             }
             Site {
-                name: k.name,
+                name: k.name.as_str().to_string(),
                 file: k.file,
                 line: k.line,
                 pool: k.pool,
@@ -162,7 +190,7 @@ pub fn report() -> Vec<Site> {
             }
         })
         .collect();
-    out.sort_by(|a, b| b.total.wall_ns.cmp(&a.total.wall_ns).then(a.name.cmp(b.name)));
+    out.sort_by(|a, b| b.total.wall_ns.cmp(&a.total.wall_ns).then(a.name.cmp(&b.name)));
     out
 }
 
@@ -173,8 +201,8 @@ pub fn format_report(sites: &[Site]) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "  {:<34} {:>4} {:>8} {:>6} {:>9} {:>9} {:>9} {:>5} {:>5} {:>4}  site",
-        "section", "pool", "calls", "par%", "items/c", "µs/call", "total ms", "par", "thr", "peak"
+        "  {:>4} {:>8} {:>6} {:>9} {:>9} {:>9} {:>5} {:>5} {:>4}  section (site)",
+        "pool", "calls", "par%", "items/c", "µs/call", "total ms", "par", "thr", "peak"
     );
     let row = |s: &mut String, label: &str, pool: u32, b: &Bucket, peak: Option<u64>, site: &str| {
         let calls = b.calls.max(1) as f64;
@@ -186,8 +214,7 @@ pub fn format_report(sites: &[Site]) -> String {
         };
         let _ = writeln!(
             s,
-            "  {:<34} {:>4} {:>8} {:>6.1} {:>9.0} {:>9.1} {:>9.2} {:>5} {:>5} {:>4}  {}",
-            label,
+            "  {:>4} {:>8} {:>6.1} {:>9.0} {:>9.1} {:>9.2} {:>5} {:>5} {:>4}  {}{}",
             pool,
             b.calls,
             100.0 * b.parallel_calls as f64 / calls,
@@ -197,18 +224,19 @@ pub fn format_report(sites: &[Site]) -> String {
             par,
             thr,
             peak.map_or(String::new(), |p| p.to_string()),
+            label,
             site
         );
     };
     for site in sites {
         let label = format!("{}{}", site.name, if site.in_pool { "" } else { " (ext)" });
-        let at = format!("{}:{}", site.file, site.line);
+        let at = format!(" ({}:{})", site.file, site.line);
         row(&mut s, &label, site.pool, &site.total, Some(site.peak_running), &at);
         if site.buckets.len() > 1 {
             for (b, v) in &site.buckets {
                 row(
                     &mut s,
-                    &format!("    {}+ items", bucket_floor(*b)),
+                    &format!("  {}+ items", bucket_floor(*b)),
                     site.pool,
                     v,
                     None,
@@ -252,9 +280,9 @@ pub fn section(name: &'static str, items: usize, pool: usize, in_pool: bool) -> 
 }
 
 /// [`section`] at a given location, for a helper that takes its caller's
-/// (`#[track_caller]`).
+/// (`#[track_caller]`), and with a name made at run time if need be.
 pub fn section_at(
-    name: &'static str,
+    name: impl Into<Name>,
     at: &'static Location<'static>,
     items: usize,
     pool: usize,
@@ -266,7 +294,7 @@ pub fn section_at(
     Section {
         live: Some(Live {
             key: Key {
-                name,
+                name: name.into(),
                 file: at.file(),
                 line: at.line(),
                 pool: pool as u32,

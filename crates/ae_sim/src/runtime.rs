@@ -161,8 +161,8 @@ pub struct Runtime {
     /// The module's coroutine slot arena (`ae_abi::script`), if it declares one.
     scripts: Option<ScriptArena>,
     events_len: usize,
-    /// Profiler zone name per layer.
-    layer_labels: Vec<String>,
+    /// Profiler zone and `ae_profile::par` section name per layer.
+    layer_labels: Vec<Arc<str>>,
     /// The guest memory past the module's part, in pages: the guest heap's,
     /// every world's component columns and the host's ranges.
     pool: Arc<PagePool>,
@@ -504,10 +504,10 @@ impl Runtime {
             .iter()
             .enumerate()
             .map(|(k, l)| {
-                format!(
+                Arc::from(format!(
                     "layer {k}: {}",
                     l.iter().map(|&i| &*systems[i].name).collect::<Vec<_>>().join(" ")
-                )
+                ))
             })
             .collect();
         Ok(Self {
@@ -844,13 +844,20 @@ impl Runtime {
                         let (outs, host_outs) = if self.cfg.overlap_hosts {
                             // The helpers start the batch while this thread
                             // runs the host systems, then joins them.
-                            let (outs, host_outs) = self.crew.run_beside(Arc::new(batch), workers, run);
+                            let (outs, host_outs) = self.crew.run_beside(
+                                Arc::new(batch),
+                                workers,
+                                Some(self.layer_labels[layer].clone()),
+                                run,
+                            );
                             // Module-system time beyond the host systems'.
                             let host: u64 = host_outs.as_ref().map(|h| h.iter().map(|o| o.2).sum()).unwrap_or(0);
                             stats.systems_ns += (started.elapsed().as_nanos() as u64).saturating_sub(host);
                             (outs, host_outs)
                         } else {
-                            let outs = self.crew.run(Arc::new(batch), workers);
+                            let outs = self
+                                .crew
+                                .run(Arc::new(batch), workers, Some(self.layer_labels[layer].clone()));
                             stats.systems_ns += started.elapsed().as_nanos() as u64;
                             (outs, run())
                         };
@@ -1109,7 +1116,8 @@ impl Runtime {
             batch.stream = Some((observer, w.answers.clone(), frame_ptr, self.channels.clone()));
             let name = s.name.clone();
             let mut requests = Vec::new();
-            for out in self.crew.run(Arc::new(batch), 1) {
+            let label = ae_profile::par::enabled().then(|| Arc::from(format!("stream: {name}")));
+            for out in self.crew.run(Arc::new(batch), 1, label) {
                 if let Some(error) = out.error {
                     return Err(error.context(format!("stream system `{name}`")));
                 }

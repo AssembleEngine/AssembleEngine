@@ -372,31 +372,35 @@ impl Crew {
 
     /// Run a batch on up to `active` workers (the caller is worker 0; no
     /// more helpers are woken than there are jobs). Outputs in worker order;
-    /// their order does not matter to the merge.
+    /// their order does not matter to the merge. `label` names its
+    /// `ae_profile::par` section (default "sim.crew").
     #[track_caller]
-    pub fn run(&mut self, batch: Arc<Batch>, active: usize) -> Vec<WorkerOut> {
-        self.run_named("sim.crew", batch, active, || ()).0
+    pub fn run(&mut self, batch: Arc<Batch>, active: usize, label: Option<Arc<str>>) -> Vec<WorkerOut> {
+        self.run_named(label.map_or("sim.crew".into(), Into::into), batch, active, || ())
+            .0
     }
 
     /// [`Self::run`], but the caller first runs `first` while the helpers
     /// start on the batch, then joins them on the jobs left.
     ///
-    /// Its `ae_profile::par` section ("sim.crew+hosts") counts `first` as
-    /// part of the caller's piece: the caller is busy either way.
+    /// Its `ae_profile::par` section (`label`, default "sim.crew+hosts")
+    /// counts `first` as part of the caller's piece: the caller is busy
+    /// either way.
     #[track_caller]
     pub fn run_beside<R>(
         &mut self,
         batch: Arc<Batch>,
         active: usize,
+        label: Option<Arc<str>>,
         first: impl FnOnce() -> R,
     ) -> (Vec<WorkerOut>, R) {
-        self.run_named("sim.crew+hosts", batch, active, first)
+        self.run_named(label.map_or("sim.crew+hosts".into(), Into::into), batch, active, first)
     }
 
     #[track_caller]
     fn run_named<R>(
         &mut self,
-        name: &'static str,
+        name: ae_profile::par::Name,
         batch: Arc<Batch>,
         active: usize,
         first: impl FnOnce() -> R,
