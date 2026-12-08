@@ -9,17 +9,31 @@
 //            kind's cursor (spans[4k + 2], set by visibility_spans.comp)
 //            and writes its pixels there, each at its rank in the block:
 //            a kind's pixels lie block by block, Morton order within.
-// Push: words.x the visibility buffer (storage image), words.y the pixels,
-// words.z the spans; words2.xy the target's size.
+// MSAA: the buffer has samples, and each lane's pixel adds an entry per
+// distinct surface among them (a sample whose texel an earlier sample
+// holds adds none): x | y << 14 | sample << 28 (visibility_shade.glsl).
+// Push: words.x the visibility buffer (storage image; MSAA: sampled),
+// words.y the pixels, words.z the spans; words2.xy the target's size.
+#ifdef MSAA
+#extension GL_EXT_samplerless_texture_functions : require
+#endif
 #include "bindless.glsl"
 #include "visibility.glsl"
 
 layout(local_size_x = 256) in;
 
+#ifdef MSAA
+// The most samples a pixel has (visibility.rs checks the setting).
+#define MAX_SAMPLES 8u
+layout(set = AE_BINDLESS_SET, binding = 0) uniform utexture2DMS ae_ClassifyVisibilityMs[];
+#define visibilityImage ae_ClassifyVisibilityMs[ae.words.x]
+#else
+#define MAX_SAMPLES 1u
 layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly uimage2D ae_ClassifyVisibility[];
+#define visibilityImage ae_ClassifyVisibility[ae.words.x]
+#endif
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifyPixels { uint pixels[]; } ae_ClassifyPixels[];
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifySpans { uint spans[]; } ae_ClassifySpans[];
-#define visibilityImage ae_ClassifyVisibility[ae.words.x]
 #define pixels ae_ClassifyPixels[ae.words.y].pixels
 #define spans ae_ClassifySpans[ae.words.z].spans
 
@@ -45,18 +59,42 @@ void main() {
     barrier();
     uvec2 size = uvec2(ae.words2.x, ae.words2.y);
     uvec2 block = gl_WorkGroupID.xy * 32u;
-    uint kinds[4];
-    uint ranks[4];
+#ifdef MSAA
+    uint samples = min(uint(textureSamples(visibilityImage)), MAX_SAMPLES);
+#else
+    const uint samples = 1u;
+#endif
+    // Entry 4s + j: lane pixel j's sample s (0 when it adds none).
+    uint kinds[4u * MAX_SAMPLES];
+    uint ranks[4u * MAX_SAMPLES];
     uvec2 at[4];
     for (uint j = 0u; j < 4u; j++) {
         uint m = lane + 256u * j;
         at[j] = block + uvec2(compact(m), compact(m >> 1u));
-        kinds[j] = 0u;
-        if (all(lessThan(at[j], size))) {
-            kinds[j] = visKind(imageLoad(visibilityImage, ivec2(at[j])).xy);
-        }
-        if (kinds[j] != 0u) {
-            ranks[j] = atomicAdd(counts[kinds[j]], 1u);
+        bool inside = all(lessThan(at[j], size));
+#ifdef MSAA
+        uvec2 seen[MAX_SAMPLES];
+#endif
+        for (uint s = 0u; s < samples; s++) {
+            uint e = 4u * s + j;
+            kinds[e] = 0u;
+            if (!inside) {
+                continue;
+            }
+#ifdef MSAA
+            uvec2 v = texelFetch(visibilityImage, ivec2(at[j]), int(s)).xy;
+            seen[s] = v;
+            bool first = true;
+            for (uint t = 0u; t < s; t++) {
+                first = first && any(notEqual(seen[t], v));
+            }
+            kinds[e] = first ? visKind(v) : 0u;
+#else
+            kinds[e] = visKind(imageLoad(visibilityImage, ivec2(at[j])).xy);
+#endif
+            if (kinds[e] != 0u) {
+                ranks[e] = atomicAdd(counts[kinds[e]], 1u);
+            }
         }
     }
     barrier();
@@ -69,9 +107,17 @@ void main() {
         bases[lane] = counts[lane] != 0u ? atomicAdd(spans[4u * lane + 2u], counts[lane]) : 0u;
     }
     barrier();
-    for (uint j = 0u; j < 4u; j++) {
-        if (kinds[j] != 0u) {
-            pixels[bases[kinds[j]] + ranks[j]] = at[j].x | (at[j].y << 16u);
+    for (uint s = 0u; s < samples; s++) {
+        for (uint j = 0u; j < 4u; j++) {
+            uint e = 4u * s + j;
+            if (kinds[e] != 0u) {
+#ifdef MSAA
+                uint p = at[j].x | (at[j].y << 14u) | (s << 28u);
+#else
+                uint p = at[j].x | (at[j].y << 16u);
+#endif
+                pixels[bases[kinds[e]] + ranks[e]] = p;
+            }
         }
     }
 #endif

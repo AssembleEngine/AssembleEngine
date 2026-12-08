@@ -21,6 +21,16 @@ fn main() {
         "WATER_REFRACT_OWNER,RESOLVE",
     );
     s = s.variant("visibility_classify.comp", "visibility_count.comp", "COUNT");
+    // MSAA (`msaa=N`): the classify passes and the shading read the
+    // multisampled visibility buffer and depth.
+    s = s.variant("visibility_classify.comp", "visibility_classify_ms.comp", "MSAA");
+    s = s.variant("visibility_classify.comp", "visibility_count_ms.comp", "COUNT,MSAA");
+    s = s.variant("terrain.frag", "terrain_resolve_ms.comp", "RESOLVE,MSAA");
+    s = s.variant(
+        "terrain.frag",
+        "terrain_refract_owner_resolve_ms.comp",
+        "WATER_REFRACT_OWNER,RESOLVE,MSAA",
+    );
     s = s.variant("water.frag", "water_refract.frag", "REFRACT");
     s = s.variant("water.frag", "water_full.frag", "REFRACT,REFLECT");
     s = s.variant("water.vert", "water_mesh.vert", "WATER_MESH");
@@ -114,6 +124,11 @@ fn main() {
             "units_models_opaque.frag",
             &format!("units_models{name}_resolve.comp"),
             &format!("{defines}RESOLVE"),
+        );
+        s = s.variant(
+            "units_models_opaque.frag",
+            &format!("units_models{name}_resolve_ms.comp"),
+            &format!("{defines}RESOLVE,MSAA"),
         );
     }
     s.compile();

@@ -193,6 +193,7 @@ impl Reflection {
                     format: 108,
                     offset: 0,
                 }],
+                samples: 0,
             },
             tvk::CULL_NONE,
         );

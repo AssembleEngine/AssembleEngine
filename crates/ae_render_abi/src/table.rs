@@ -27,6 +27,9 @@ pub const TABLE_VERSION: u32 = 1;
 pub const TABLE_HEADER_WORDS: usize = 7;
 pub const PIPELINE_WORDS: usize = 64;
 pub const MAX_SPEC: usize = 8;
+/// A graphics pipeline's sample count's word (after the vertex
+/// attributes'; 0 in tables written before it, single-sampled).
+pub const PIPELINE_SAMPLES_WORD: usize = 61;
 pub const MAX_VERTEX_BINDINGS: usize = 2;
 pub const MAX_VERTEX_ATTRIBUTES: usize = 4;
 pub const SAMPLER_WORDS: usize = 12;
@@ -176,7 +179,8 @@ pub struct VertexAttribute {
 }
 
 /// The rarer pipeline state: specialization constants (constant id `i` is
-/// `spec[i]`, in every stage that declares it), depth bias, vertex input.
+/// `spec[i]`, in every stage that declares it), depth bias, vertex input,
+/// multisampling.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
     pub spec: Vec<u32>,
@@ -184,6 +188,9 @@ pub struct Extra {
     pub depth_bias: [f32; 2],
     pub vertex_bindings: Vec<VertexBinding>,
     pub vertex_attributes: Vec<VertexAttribute>,
+    /// The rasterization's sample count (a power of two, at most 64; 0 and
+    /// 1 are single-sampled): the pass's attachments must have as many.
+    pub samples: u32,
 }
 
 /// A pipeline as the module declares it.
@@ -435,6 +442,12 @@ impl TableBuilder {
                 for (i, a) in extra.vertex_attributes.iter().enumerate() {
                     w[45 + 4 * i..49 + 4 * i].copy_from_slice(&[a.location, a.binding, a.format, a.offset]);
                 }
+                assert!(
+                    extra.samples <= 64 && (extra.samples == 0 || extra.samples.is_power_of_two()),
+                    "pipeline {name}: {} samples",
+                    extra.samples
+                );
+                w[PIPELINE_SAMPLES_WORD] = extra.samples;
             }
             Pipeline::Compute {
                 name,
@@ -626,6 +639,10 @@ impl<'a> Table<'a> {
                         depth_bias: [f32::from_bits(w(28)?), f32::from_bits(w(29)?)],
                         vertex_bindings,
                         vertex_attributes,
+                        samples: match w(PIPELINE_SAMPLES_WORD)? {
+                            n if n <= 64 && (n == 0 || n.is_power_of_two()) => n,
+                            _ => return Err(what("a sample count that is not 0..64 and a power of two")),
+                        },
                     };
                     Pipeline::Graphics {
                         name,
@@ -754,6 +771,7 @@ mod tests {
                     format: 107,
                     offset: 0,
                 }],
+                samples: 4,
             },
         });
         t.pipeline(&Pipeline::Compute {

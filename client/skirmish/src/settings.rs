@@ -80,6 +80,16 @@ pub struct Config {
     /// The reflection's divisor (2: half resolution).
     pub reflection_scale: u32,
     pub water_params: crate::params::WaterParams,
+    /// The depth prepass's samples a pixel (`msaa`, default 1: none): the
+    /// terrain's and the units' edges are antialiased (`visibility.rs`).
+    pub msaa: u32,
+}
+
+/// The depth prepass's samples a pixel (`msaa=N`: 1, 2, 4 or 8).
+pub fn msaa(env: &Env) -> u32 {
+    let n = env.setting_or("msaa", 1u32);
+    assert!(matches!(n, 1 | 2 | 4 | 8), "msaa={n}: expected 1, 2, 4 or 8");
+    n
 }
 
 fn pair<T: core::str::FromStr + Copy>(env: &Env, key: &str, default: (T, T)) -> (T, T) {
@@ -148,6 +158,7 @@ impl Config {
             },
             reflection_scale: env.setting_or("water.reflection_scale", 2),
             water_params: crate::params::WaterParams::new(env),
+            msaa: msaa(env),
             vision: env.setting("vision").and_then(|v| {
                 let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 (w.len() == 4).then(|| [w[0], w[1], w[2], w[3]])

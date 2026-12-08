@@ -219,8 +219,8 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                 .depth_bias_constant_factor(extra.depth_bias[0])
                 .depth_bias_slope_factor(extra.depth_bias[1])
                 .line_width(1.0);
-            let multisample =
-                vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+            let multisample = vk::PipelineMultisampleStateCreateInfo::default()
+                .rasterization_samples(vk::SampleCountFlags::from_raw(extra.samples.max(1)));
             let attachments: Vec<_> = colors.iter().map(|c| blend_state(c.blend, c.write_mask)).collect();
             let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
             let dynamic_front_face = flags & t::PIPELINE_DYNAMIC_FRONT_FACE != 0;

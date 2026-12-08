@@ -105,7 +105,7 @@ vec4 sampleMetallicRoughness(Material m) {
 #ifdef RESOLVE
 // The pixel's surface from the visibility buffer.
 void resolveModel() {
-    uvec2 vis = texelFetch(resolveVisibility, shadePixel, 0).xy;
+    uvec2 vis = resolveVisAt(shadePixel).xy;
     uint row = visObject(vis);
     uint triangle = visTriangle(vis);
     uint first = 3u * triangle;
@@ -120,7 +120,7 @@ void resolveModel() {
     Skinned s1 = skinVertex(d, modelIndices[first + 1u], pose);
     Skinned s2 = skinVertex(d, modelIndices[first + 2u], pose);
     vec3 w0 = place(unit, s0.pos * fit), w1 = place(unit, s1.pos * fit), w2 = place(unit, s2.pos * fit);
-    vec2 size = vec2(textureSize(resolveVisibility, 0));
+    vec2 size = resolveSize;
     vec4 c0 = u.viewProj * vec4(w0, 1.0), c1 = u.viewProj * vec4(w1, 1.0), c2 = u.viewProj * vec4(w2, 1.0);
     Barycentrics b = barycentrics(c0, c1, c2, pixelNdc(shadeXY, size), size);
     // A back face, as the rasterizer's gl_FrontFacing tells it: the

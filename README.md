@@ -350,6 +350,7 @@ cargo run --release -p ae-client -- --client-module skirmish             # the c
 cargo run --release -p ae-client -- --tileset desert                     # another surface library on the same map (M: palette, B: blend weights)
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
+cargo run --release -p ae-client -- --msaa 4                            # 4x MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 1: none)
 cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 10 degrees across; up to 30)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
 cargo run --release -p ae-client -- --battle2                            # as --battle on the water map, the bases on either side of the causeway over the river

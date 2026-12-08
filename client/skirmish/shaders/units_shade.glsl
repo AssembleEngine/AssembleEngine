@@ -10,8 +10,18 @@
 #define SHADE_SPANS AE_IMAGE(7)
 #define SHADE_SCENE AE_IMAGE(8)
 #define SHADE_GLOW AE_IMAGE(9)
+// MSAA: words.z the other samples' results (visibility_shade.glsl).
+#define SHADE_SAMPLES ae.words.z
+#define SHADE_VISIBILITY AE_IMAGE(13)
 #include "visibility_shade.glsl"
+#ifdef MSAA
+#define resolveVisAt(p) texelFetch(ae_ShadeImagesUintMs[AE_IMAGE(13)], p, shadeSample)
+#define resolveSize vec2(textureSize(ae_ShadeImagesUintMs[AE_IMAGE(13)]))
+#else
 #define resolveVisibility usampler2D(ae_images_uint[AE_IMAGE(13)], ae_samplers[AE_SAMPLER(1)])
+#define resolveVisAt(p) texelFetch(resolveVisibility, p, 0)
+#define resolveSize vec2(textureSize(resolveVisibility, 0))
+#endif
 
 // Sunlight reaching the shaded pixel past the units, `tint` past the
 // particles: the sun mask's (sun_mask.comp, its blur), images 2 and 3 in

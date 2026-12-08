@@ -37,6 +37,11 @@ pub struct Targets {
     pub depth: ImageId,
     /// The depth prepass's visibility buffer.
     pub visibility: ImageId,
+    /// What the depth prepass draws into and the shading reads: `depth`
+    /// and `visibility`, or with MSAA their multisampled twins, which
+    /// `visibility::Multisampled` copies sample 0 of into those.
+    pub prepass_depth: ImageId,
+    pub prepass_visibility: ImageId,
 }
 
 /// The depth prepass's colour target: the visibility buffer.
@@ -392,7 +397,11 @@ impl Terrain {
                 "terrain decals normal",
                 "terrain decals rcsm",
             ],
-            spirv!("terrain_resolve.comp"),
+            if c.msaa > 1 {
+                spirv!("terrain_resolve_ms.comp")
+            } else {
+                spirv!("terrain_resolve.comp")
+            },
         );
         // With refraction the terrain owns the sea floor's look (the seabed
         // layers in image 12) while the water is drawn.
@@ -405,7 +414,11 @@ impl Terrain {
                     "terrain refract decals normal",
                     "terrain refract decals rcsm",
                 ],
-                spirv!("terrain_refract_owner_resolve.comp"),
+                if c.msaa > 1 {
+                    spirv!("terrain_refract_owner_resolve_ms.comp")
+                } else {
+                    spirv!("terrain_refract_owner_resolve.comp")
+                },
             )
         });
         // Cull the hidden side: faces turned away from the eye, where rays
@@ -421,6 +434,7 @@ impl Terrain {
         } else {
             tvk::CULL_NONE
         };
+        let samples = c.msaa;
         let vertex_input = || Extra {
             vertex_bindings: vec![VertexBinding {
                 stride: 16,
@@ -453,7 +467,10 @@ impl Terrain {
             }),
             colors: prepass_targets(),
             flags: 0,
-            extra: vertex_input(),
+            extra: Extra {
+                samples,
+                ..vertex_input()
+            },
         });
         // The wireframe (debug), drawn by the prepass over the surfaces into
         // the visibility buffer only (`prepass_wire.frag`; the terrain's
@@ -473,6 +490,7 @@ impl Terrain {
             flags: 0,
             extra: Extra {
                 depth_bias: [4.0, 1.0],
+                samples,
                 ..vertex_input()
             },
         });
@@ -539,7 +557,7 @@ impl Terrain {
     ) {
         let (frame, table, leaves) = (self.frame, self.table, self.leaves);
         let (ground, received, seabed) = (self.ground, self.received, self.seabed);
-        let (depth, v) = (targets.depth, targets.visibility);
+        let (depth, v) = (targets.prepass_depth, targets.prepass_visibility);
         let cs = ShaderStage::Compute;
         let pass = Pass::compute("terrain")
             .uniform(frame, cs)
@@ -815,6 +833,7 @@ impl Terrain {
         let [pixels, spans, scene, glow] = shading.indices(r);
         push.words[0] = pixels;
         push.words[1] = spans;
+        push.words[2] = shading.samples_index(r);
         push.words2[0] = depth;
         push.words2[1] = visibility;
         push.words2[2] = scene;

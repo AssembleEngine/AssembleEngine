@@ -1,0 +1,61 @@
+#version 460
+// MSAA (src/visibility.rs): each pixel's samples averaged into the scene
+// and the glow, after every kind's shading (visibility_shade.glsl). A
+// sample takes the result of the first sample of its pixel with its texel:
+// sample 0's is in the scene and the glow already (the clear's where it is
+// the sky), another's in the samples buffer, or the clear's for the sky.
+// Push: words.x the MS visibility buffer's sampled index, words.y the
+// samples buffer, words.z the scene's, words.w the glow's storage images;
+// words2.xy the target's size; images 0..3 the sky's clear colour's bits.
+#extension GL_EXT_samplerless_texture_functions : require
+#include "bindless.glsl"
+#include "visibility.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define MAX_SAMPLES 8
+
+layout(set = AE_BINDLESS_SET, binding = 0) uniform utexture2DMS ae_ResolveVisibility[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ResolveSamples { uvec4 samples[]; } ae_ResolveSamples[];
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_ResolveScene[];
+layout(r11f_g11f_b10f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_ResolveGlow[];
+#define visibilityImage ae_ResolveVisibility[ae.words.x]
+#define shaded ae_ResolveSamples[ae.words.y].samples
+#define sceneImage ae_ResolveScene[ae.words.z]
+#define glowImage ae_ResolveGlow[ae.words.w]
+
+void main() {
+    uvec2 size = uvec2(ae.words2.x, ae.words2.y);
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, size))) {
+        return;
+    }
+    ivec2 p = ivec2(at);
+    int n = min(textureSamples(visibilityImage), MAX_SAMPLES);
+    vec4 sky = vec4(uintBitsToFloat(AE_IMAGE(0)), uintBitsToFloat(AE_IMAGE(1)), uintBitsToFloat(AE_IMAGE(2)),
+                    uintBitsToFloat(AE_IMAGE(3)));
+    vec4 first = imageLoad(sceneImage, p);
+    vec4 firstGlow = imageLoad(glowImage, p);
+    uvec2 v[MAX_SAMPLES];
+    vec4 color = vec4(0.0), glow = vec4(0.0);
+    for (int s = 0; s < n; s++) {
+        v[s] = texelFetch(visibilityImage, p, s).xy;
+        int t = 0;
+        while (t < s && any(notEqual(v[t], v[s]))) {
+            t++;
+        }
+        if (t == 0) {
+            color += first;
+            glow += firstGlow;
+        } else if (v[t].x == VIS_SKY) {
+            color += sky;
+            glow += vec4(0.0, 0.0, 0.0, 1.0);
+        } else {
+            uvec4 w = shaded[(uint(t - 1) * size.y + at.y) * size.x + at.x];
+            color += vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+            glow += vec4(unpackHalf2x16(w.z), unpackHalf2x16(w.w));
+        }
+    }
+    imageStore(sceneImage, p, color / float(n));
+    imageStore(glowImage, p, glow / float(n));
+}
