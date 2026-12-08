@@ -80,7 +80,8 @@ They sit in the game's schedule beside its WASM systems and follow the same read
 - **Navigation** (`ae_nav`): flow fields, ORCA crowd avoidance and collision, taken from the pathsim
   prototype and still bit-equal to it. Movement classes cover land, ships, hovercraft, amphibious and
   fording units. The game moves units by emitting order events (move, stop, route, formation).
-- **Terrain edits**: the game can dig craters and change costs while units move. Navigation repairs
+- **Terrain edits**: the game can edit cells, blow craters (a bowl, a rim and ejecta from the dug
+  material, the ground evened out so no step blocks a unit) and change costs while units move. Navigation repairs
   its paths at most every 2 s, for all the edits since, and moves buried units out. The renderer
   patches its heightfield in place the tick an edit is made.
 - **Spatial index** (`ae_spatial`): batched radius, box, nearest-k and sweep queries.

@@ -9104,6 +9104,69 @@ on screen every 2 s.
 ran) was not built or formatted, and the `NavRepaired` rename left its `crossing` game behind. It
 is removed; git history keeps it (last at `2cd2b9f`). Earlier sections still name its files.
 
+## Impact craters (2026-12-08)
+
+Before, a killed fox lowered its one 8 m cell by 2 dm a metre of its radius, and lowerings added
+up: a cell with a few dozen more deaths than its neighbour became a step no class climbs. A
+screenshot of a battle showed a crowd held at a straight-edged patch; whether that
+was this is not established (see below).
+
+- **`TerrainCrater`** (`ae_sdk::nav`, `engine::TERRAIN_CRATER`): an event with a world position,
+  a bowl's radius and depth, a rim's height, how far the ejecta reach (in radii), the share of
+  the dug material the rim and ejecta take (`retention`; at most that and at most `rim` high,
+  or exactly that with `crater::EXACT`), and `max_step`. The nav plugin checks the ranges and
+  turns it into an `ae_nav::crater::Crater` in cell units, with its window: the ejecta's reach
+  plus a 3-cell margin, clipped to the map. It goes in the tick's patch after the cell edits.
+- **The shape** (`Crater::shape`) depends only on the crater: the bowl `depth · (1 − u²)` inside
+  the radius, the rim's weight `u²` inside and `u⁻³` outside, tapered over the blanket's last
+  fifth, in whole decimetres a cell (cell centres). The rim's height is the budget
+  (`retention` · dug / Σ weights), capped at `rim` unless `EXACT`; a rounding excess is taken back
+  from the thickest deposits. Adapted from a design for fine heightmaps: slope inheritance and the
+  edge blend need the current ground and mean little at 8 m cells, so they were left out.
+- **The evening out** (`Crater::apply`, in `Terrain::apply_patch`): the window's outermost ring
+  stays fixed, and each other cell is kept between the ring's heights less and plus `max_step`
+  a step of 8-neighbour distance (`bounds`, two chamfer passes). Then the window is swept
+  row-major (at most 64 sweeps, until one moves nothing); a step between open 8-neighbours
+  steeper than `max_step` and than before the crater loses half its excess from the higher cell
+  to the lower (against a ring cell the other cell moves alone). If a step is still too steep
+  (`steepened`), the crater is tried at half and a quarter of its shape, and otherwise left
+  out, so no crater leaves one. Without the fixed ring, 5,000 craters on one spot left 217
+  steps too steep at the window's edge (the outer ring sank, and its step outward became the
+  next crater's "before"); with it the basin stops at about 46 m and none is. Blocked cells
+  take no part. It reads the
+  ground, so it runs where each copy applies the patch: nav's repair job and the client's
+  `Ground` get the same result from the same patches (`held_edits_land_together…` now has a
+  crater in a patch and still compares version and digest at each landing).
+- `TerrainPatch::craters`; `ground_cells` and `touched_cells` include the windows, so
+  `dirty_cells`, `sector_rects` and `Ground::apply` cover them. `Terrain::set_ground` keeps the
+  water surface.
+- **Skirmish** emits one per kill: radius 4 × the body's (a fox: 10 m), depth 0.025 of the radius
+  times the crater scale, rim at most 0.006 of it (a tenth of an impact crater's 0.25 and
+  0.06, which ploughed the ground too much), ejecta to 3 radii, retention 0.6, `max_step`
+  80 dm (below the heavy's 95). `CRATER_DM_PER_M` is gone; `--crater-scale` still scales depth
+  and rim.
+- Checks:
+  - `ae_nav` `crater` tests: a bowl `depth` deep and a rim from what it dug; `EXACT` within a
+    decimetre a cell; no step over the limit after 5,000 craters on one spot, 1,000 ten times
+    as deep, or 3,000 scattered over 24 × 24 cells; a 20 m cliff beside them stays at most as
+    steep, and a blocked cell keeps its height.
+  - `ae_services --test ground_feed`: 271 cells changed in the 200-fox fight (237 lower, 34
+    higher), all reported; the digest is the same with and without the feed; the deepest first
+    crater is 2 dm at 100% and 11 dm at 500%.
+  - `ae_services --test skirmish`: after the bot match no step between open neighbours is
+    steeper than 80 dm and than at the start. The golden bot match was re-pinned on purpose:
+    allyteam 0 wins at tick 11,657 (digest `dce9cc2a…`, was 10,717), the same at 1, 2 and 4
+    workers and in release. `ae-headless --test packages` re-pinned (`932ec1d4…`; archive and
+    source runs agree). The workspace tests, fmt and clippy pass.
+- **The screenshot's patch is not explained.** A fox (radius 2.5, the scout's 135 dm limit) dug
+  0.5 m a kill, so slope alone needed some 27 more kills in a cell than beside it. A new test,
+  `held_crater_repairs_match_full_builds` (`ae_nav --test service_vs_reference`): 400 ticks of
+  stacked lowerings over a 100-cell field across sector borders, held repairs at 2 s; after every
+  landing passability, regions, edges and components equal a full build of the landed terrain.
+  So the held, per-sector repair is not it on that test. Open: reproduce it in the client.
+- Not measured: a crater touches about 9 × 9 cells, against one, so patches and repairs cover
+  more sectors (TODO, craters and the renderer).
+
 ## TODO (open, not a priority now)
 
 - **MSAA left** (§ MSAA on the visibility buffer):

@@ -406,7 +406,7 @@ into the same command and event streams, and hashed as their own digest part.
 **Navigation (`ae_nav` / `ae_services::nav`)**
 
 ```
- MoveOrder · OrderPoint · TerrainEdit · CostOverlay events
+ MoveOrder · OrderPoint · TerrainEdit · TerrainCrater · CostOverlay events
                      │
                      ▼
  ┌────────────────────────────────────────────────────────────────────┐
@@ -652,8 +652,9 @@ Two rules keep this from tangling:
 **A terrain edit, sim to shadows**
 
 ```
- game `quake` emits TerrainEdit (guest)
-   host(nav)          queue edit; hand its patch to the GroundFeed the same tick
+ game `quake` emits TerrainEdit (guest); Skirmish's `craters` emits TerrainCrater
+   host(nav)          queue edit; hand its patch to the GroundFeed the same tick (a crater is
+                      worked out where the patch is applied, on that copy's ground)
    GroundFeed         push patches (every patch nav applies, in its order)
    ground thread      apply them to its own copy (Ground); patch height texture + error pyramid
    host(nav)          repair the sectors touched, at most every 2 s; move buried units out
