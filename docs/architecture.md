@@ -71,7 +71,7 @@ Three rules explain most of the code:
 | host service pools | nav field jobs, steering, avoidance, physics (behind `ae_nav`) | change results by thread count |
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
 | sim thread (client) | `Runtime::tick_with` at game rate | block the window |
-| ground feed | landed terrain changes → renderer patches | affect the digest |
+| ground feed | nav's terrain patches, each tick → renderer patches | affect the digest |
 | net IO | packets, resend, digest reports | pace the sim itself (the relay does) |
 | watch (dev) | rebuild render module/shader on file change | swap a broken one in |
 
@@ -428,9 +428,10 @@ into the same command and event streams, and hashed as their own digest part.
 ```
 
 Movement classes (declared by the game with `movement_classes!`) decide passability, speed and
-depth handling: land, ship, hovercraft, amphibious, fording. Terrain edits bump a version; the
-service repairs paths, moves buried units out, and publishes `TerrainChanged` plus landed ground
-rectangles for the renderer.
+depth handling: land, ship, hovercraft, amphibious, fording. Terrain edits bump a version. The
+service hands each patch to the renderer's ground feed the tick it commits it. It repairs paths
+for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
+`TerrainChanged` when the repair lands.
 
 **Spatial index (`ae_spatial` / `ae_services::spatial`)**
 
@@ -652,10 +653,11 @@ Two rules keep this from tangling:
 
 ```
  game `quake` emits TerrainEdit (guest)
-   host(nav)          queue edit; repair sectors on the due tick; move buried units out
-   TerrainChanged     emitted, consumed by game `landed` next layer
-   GroundFeed         publish { version, changed rect, shared terrain }
-   ground thread      patch height texture + error pyramid in place
+   host(nav)          queue edit; hand its patch to the GroundFeed the same tick
+   GroundFeed         push patches (every patch nav applies, in its order)
+   ground thread      apply them to its own copy (Ground); patch height texture + error pyramid
+   host(nav)          repair the sectors touched, at most every 2 s; move buried units out
+   TerrainChanged     emitted when the repair lands, consumed by game `landed` next layer
    render             terrain leaves, terrain shadows, water depth, decals re-sample
 ```
 

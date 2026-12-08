@@ -9041,9 +9041,57 @@ plan. In that capture's GPU profile (not a benchmark) at 4x: the copy 0.114 ms, 
 - Why the scale: at 100% a Scout's crater is 0.5 m in one 8 m cell, and the heightmap's corners
   average the cells around them, so one crater moves the ground 12.5 cm over 16 m, which cannot
   be seen. The scale lets the depth be tried without rebuilding the game.
-- Not done: craters land every `CRATER_EVERY` (60) ticks, because each landing is a nav repair
-  that drops nav's destination contexts (one repair a crater put nav's jobs at 7 ms a tick); a
-  faster pace needs a cheaper repair.
+- Craters landed every `CRATER_EVERY` (60) ticks then, because each landing was a nav repair
+  that drops nav's destination contexts. The next section separates the ground a player sees
+  from the repair.
+
+## The ground a player sees, apart from nav's repairs (2026-12-08)
+
+Before, a terrain edit reached the screen only when its nav repair landed: the nav system
+published its terrain to the `GroundFeed` then. Each repair drops nav's destination contexts,
+so Skirmish dug its craters in batches every `CRATER_EVERY` (60) ticks, and the ground changed
+on screen every 2 s.
+
+- **The feed carries patches** (`ae_services::nav`). `NavService::keep_new_patches` turns on an
+  outbox, and `take_new_patches` returns every patch the service committed since the last call,
+  in its order, the tick it committed it. Cost edits and overlays are included, so a copy stays
+  bit-equal. The nav system pushes them to the `GroundFeed` after each step. A reader applies
+  them to its own `Ground`, a copy of the start terrain, with the same `Terrain::apply_patch`;
+  `Ground::apply` returns the cells whose ground height or material changed. After the patches
+  of a repair, the copy equals the terrain that repair lands, bit for bit:
+  `held_edits_land_together_and_their_patches_make_the_landed_terrain` (`ae_nav --test
+  service_vs_reference`) compares version and digest at each landing.
+- **ae-client's ground thread** keeps the `Ground`. Each turn it takes every patch waiting,
+  groups the changed cells by 32-cell tile (`tile_rects`) and makes one `TerrainEditor` update.
+  It prints only updates that took over 10 ms.
+- **Repairs at most every 2 s** (`NavConfig::repair_every_ms`; the nav plugin sets
+  `REPAIR_EVERY_MS` = 2000; the default 0 keeps pathsim's behaviour, so the nav golden and
+  reference tests are unchanged). It is a leading edge: an edit after a quiet spell starts a
+  repair at once, and the edits after it wait until 2 s of sim time have passed since that
+  start, then go in one repair. Edits held this way are not pending: nav holds back new commands
+  and context requests only while a repair is in flight, as before (two ticks), not for the 2 s.
+  `TerrainChanged` is still emitted when the repair lands.
+- **A rectangle per touched sector.** With `repair_every_ms` above 0, a repair covers one
+  rectangle per sector its edits touch (`sector_rects`), and `NavHierarchy::rebuild_local` takes
+  several rectangles. Before, it covered the rectangle around all its edits: for craters along a
+  front, most of the map. Sectors marked dirty, field cache purges and the pending sectors
+  steering avoids follow the smaller set. `local_repairs_over_several_rects_match_full_builds`
+  checks the result against a full build.
+- **Skirmish** digs each crater the tick after its kill (`CRATER_EVERY` is gone).
+- Checks: `ae_services --test ground_feed` now applies the patches to a `Ground`. Over 2,000 ticks
+  of the 200-fox fight, patches came in 73 ticks, against at most 34 repairs. The world's digest
+  is the same with and without the feed; the changed cells are all reported and only lower; the
+  500% scale digs deeper. The golden bot match was re-pinned on purpose (craters move by up to
+  59 ticks, and repairs gather differently): allyteam 0 now wins at tick 10,717 (digest
+  `20e5301c…`, was 11,047), the same at 1, 2 and 4 workers and in release. The nav suites,
+  `ae_services` and `ae-headless`'s replay, lockstep and packages tests pass unchanged.
+- Not measured: what nav and the renderer cost in a 10,000-fox battle now (TODO, craters and the
+  renderer).
+- Not done:
+  - The install still drops every destination context, at any repair. Keeping those whose
+    labels the dirty sectors cannot change would need incremental label repair.
+  - The repair job still copies the whole terrain and every profile's passability grid. At one
+    repair per 2 s that is a copy of a few tens of MB on a 2560² map.
 
 ## TODO (open, not a priority now)
 
@@ -9482,9 +9530,11 @@ plan. In that capture's GPU profile (not a benchmark) at 4x: the copy 0.114 ms, 
 
 - **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own
   commands, or have nav drop a malformed order instead of stopping the tick.
-- **Craters and the renderer.** A repair's ground update covers the rectangle of all its edits, and
-  a crater batch (`CRATER_EVERY`) spreads over a whole front, so each makes one wide update;
-  measure what a 10,000-fox battle costs there.
+- **Craters and the renderer.** In a battle the ground feed brings patches nearly every tick, and
+  each update the render thread applies runs `device_wait_idle` before its upload
+  (`scene::ground::apply_edits`). Measure what a 10,000-fox battle costs there. If it is too much,
+  have the update wait on the fences of the frame slots that read the heightmap instead, or
+  gather updates on the ground thread.
 - **Nav in a battle.** At 4 workers the fight's tick is 30 to 33 ms; at 8 (2026-12-04) nav is
   13 ms of the fight's 26.7 ms tick plus stream, its largest part. Local avoidance is the
   largest nav phase (about 5.5 ms, `Grid::nearest`). Each chaser gets its own move order to its
