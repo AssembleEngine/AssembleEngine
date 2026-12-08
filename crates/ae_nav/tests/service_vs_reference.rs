@@ -293,7 +293,8 @@ fn terrain_edits_are_reported_when_they_land() {
 /// once and the edits after it wait for the next, which starts when the
 /// time is up and lands them all together. The patches handed out the tick
 /// they are committed, applied in order to a copy of the start terrain,
-/// make each landed terrain bit for bit.
+/// make each landed terrain bit for bit. Held edits are not pending:
+/// nav holds back commands and contexts only while a repair is in flight.
 #[test]
 fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
     let (mut nav, mut cols) = setup(1);
@@ -303,6 +304,7 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
     let mut copy = (*nav.terrain).clone();
     let mut changes = Vec::new();
     let mut handed = Vec::new();
+    let mut awaiting = Vec::new();
     nav.in_pool(|nav| {
         for t in 1..=40u64 {
             if [2, 5, 9].contains(&t) {
@@ -321,9 +323,13 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
                 );
                 changes.push(c);
             }
+            if nav.stats().awaiting_hierarchy {
+                awaiting.push(t);
+            }
         }
     });
     assert_eq!(handed, [2, 5, 9], "each patch is handed out the tick it is committed");
+    assert_eq!(awaiting, [2, 3, 17, 18], "pending only while a repair is in flight");
     assert_eq!(changes.len(), 2, "{changes:?}");
     let (a, b) = (changes[0], changes[1]);
     // The first starts at once and lands two ticks later; the other two

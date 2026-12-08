@@ -82,9 +82,9 @@ pub struct NavPlugin {
     pub map: Map,
     /// Map side in cells (8 world units each); 2560 is pathsim's full map.
     pub map_cells: i32,
-    /// Where landed ground changes are published (render, tools); `None`
-    /// publishes nothing. Read-only sharing of the service's terrain, so
-    /// it never affects the sim.
+    /// Where nav's terrain patches go, each the tick nav commits it
+    /// (render, tools); `None` keeps none. A one-way copy out, so it never
+    /// affects the sim.
     pub ground: Option<Arc<GroundFeed>>,
     /// Allyteams the map's units are split into (0: none, and no `Team` or
     /// `Sensor` components): see [`NavPlugin::allies`] and

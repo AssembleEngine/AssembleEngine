@@ -9069,7 +9069,8 @@ on screen every 2 s.
   reference tests are unchanged). It is a leading edge: an edit after a quiet spell starts a
   repair at once, and the edits after it wait until 2 s of sim time have passed since that
   start, then go in one repair. Edits held this way are not pending: nav holds back new commands
-  and context requests only while a repair is in flight, as before (two ticks), not for the 2 s.
+  and context requests only while a repair is in flight, as before (two ticks), not for the 2 s
+  (the same test checks the ticks it is pending).
   `TerrainChanged` is still emitted when the repair lands.
 - **A rectangle per touched sector.** With `repair_every_ms` above 0, a repair covers one
   rectangle per sector its edits touch (`sector_rects`), and `NavHierarchy::rebuild_local` takes
@@ -9091,7 +9092,8 @@ on screen every 2 s.
   - The install still drops every destination context, at any repair. Keeping those whose
     labels the dirty sectors cannot change would need incremental label repair.
   - The repair job still copies the whole terrain and every profile's passability grid. At one
-    repair per 2 s that is a copy of a few tens of MB on a 2560² map.
+    repair per 2 s that is a copy of a few tens of MB on a 2560² map (an estimate from the
+    field sizes, not measured).
 
 ## TODO (open, not a priority now)
 

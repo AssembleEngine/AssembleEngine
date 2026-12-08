@@ -405,7 +405,7 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// The world; landed ground changes go to `ground`, if given.
+    /// The world; nav's terrain patches go to `ground`, if given.
     pub fn new(o: &SimOptions, ground: Option<Arc<GroundFeed>>) -> Result<Self> {
         let wasm = match &o.wasm {
             Some(w) => w.to_vec(),
@@ -719,7 +719,7 @@ pub struct SimThread {
 
 impl SimThread {
     /// Build the world and tick it at the nav rate times `speed`, streaming
-    /// into `link` and publishing landed ground changes to `ground`.
+    /// into `link` and handing nav's terrain patches to `ground`.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         o: SimOptions,

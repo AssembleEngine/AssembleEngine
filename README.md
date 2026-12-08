@@ -81,7 +81,8 @@ They sit in the game's schedule beside its WASM systems and follow the same read
   prototype and still bit-equal to it. Movement classes cover land, ships, hovercraft, amphibious and
   fording units. The game moves units by emitting order events (move, stop, route, formation).
 - **Terrain edits**: the game can dig craters and change costs while units move. Navigation repairs
-  its paths, moves buried units out, and the renderer patches its heightfield in place.
+  its paths at most every 2 s, for all the edits since, and moves buried units out. The renderer
+  patches its heightfield in place the tick an edit is made.
 - **Spatial index** (`ae_spatial`): batched radius, box, nearest-k and sweep queries.
 - **Sensors** (`ae_sensors`): line-of-sight and radar grids for each team, the basis of fog of war.
 
