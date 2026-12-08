@@ -8999,6 +8999,52 @@ and 4x the layer reports nothing; the 4x frame smooths the terrain's edge agains
 plan. In that capture's GPU profile (not a benchmark) at 4x: the copy 0.114 ms, the resolve
 0.136 ms, the terrain's shading 0.624 ms. Not yet timed against 1x.
 
+## A second game parameter; crater scale (2026-12-08)
+
+- `RunDesc::param2` (`ae_abi`; the descriptor grew from 56 to 64 bytes before the column table) is
+  a second game parameter next to `param`, the game's own. Guests read it with `Run::param2()`
+  (and `Unit::param2()` in scripts); host plugins get it in `HostInit::param2`.
+  `Runtime::world_with([param, param2], workers)` builds a world with both; `world_for(param,
+  workers)` is it with 0.
+- The replay and lockstep header (`ae_replay::Header::param2`) carries it after the checkpoint
+  interval; a replay header recorded before has none and reads as 0, and `Header::check` names a
+  difference (`second game parameter 0x2a in the replay, 0x3 here`). Unit tests: round trip, an
+  old header, the mismatch message; the net `Hello` round trip.
+- `ae-headless --param2 N` sets it (records, replays, lockstep clients and plain runs);
+  `ae-client --param2 N` too.
+- Skirmish: bits 0..16 are the crater scale in percent (`crater_percent`, 0: 100). A killed
+  unit's crater is `radius × CRATER_DM_PER_M × percent / 100` decimetres. `ae-client
+  --crater-scale X` sets those bits to `round(100 X)` (0.01 to 655.35). Checked:
+  `ae_services --test ground_feed` runs the same fight at 500% to the first landed batch: the
+  deepest crater is 50 dm, against 10 dm at 100%.
+- Craters dig. A crater used to set its cell's ground to `start_ground − depth`, an absolute
+  height, and nav lets the later edit of a cell win. Seen with `--battle2 --crater-scale 10`:
+  - the ground stopped going down once a cell had one crater (by design: "the same depth however
+    often it is made");
+  - a smaller unit's crater after a bigger one's raised the cell (radii 2.5 to 5 m: up to 5 m at
+    scale 10);
+  - under water it raised the river bed, at any scale: `start_ground` (`nav:ground`) is the
+    stored height, the water's surface there, while an edit's height is the ground.
+
+  `TerrainEdit` gained `terrain::LOWER` (`height` is then decimetres to lower the ground by,
+  0..=32767; not with `HEIGHT`), nav's `CellEdit` a `lower`: from the ground as the patch lands,
+  several in one patch adding up (a height set in the same patch drops the earlier ones and is
+  lowered by the later ones), the ground stopping at 0, the water surface staying. Craters use
+  it, with no depth cap. `start_ground`'s doc now says it is the surface under water. Unit tests:
+  `ae_nav` `lowerings_dig_from_the_ground_and_add_up` (in one patch, across patches, set then
+  lowered, the floor, the bed under water), `ae_services` `lower_edits_become_lowerings`. Nav's
+  golden and reference tests are unchanged (existing edits never lower).
+- The golden bot match (`ae_services --test skirmish`) moved, re-pinned on purpose: allyteam 0
+  now wins at tick 11,047 (digest `672ba172…`), where allyteam 1 won at 20,402; the same at 1, 2
+  and 4 workers and in dev and release. The archive's golden (`ae-headless --test packages`) did
+  not move.
+- Why the scale: at 100% a Scout's crater is 0.5 m in one 8 m cell, and the heightmap's corners
+  average the cells around them, so one crater moves the ground 12.5 cm over 16 m, which cannot
+  be seen. The scale lets the depth be tried without rebuilding the game.
+- Not done: craters land every `CRATER_EVERY` (60) ticks, because each landing is a nav repair
+  that drops nav's destination contexts (one repair a crater put nav's jobs at 7 ms a tick); a
+  faster pace needs a cheaper repair.
+
 ## TODO (open, not a priority now)
 
 - **MSAA left** (§ MSAA on the visibility buffer):
