@@ -8904,6 +8904,17 @@ In the last window, per tick: `contexts` 1.53 → 1.28 ms, `statuses` 1.18 → 1
 0.30, `progress` 0.51 → 0.31, `commands` 0.41 → 0.32, `sort_seen` 1.17 → 0.99, sensors 0.62 →
 0.17.
 
+**Swap-remove** (`1c8977e`, a change of results on purpose). `NavService::remove_units` gives
+each removed unit's place to the last unit, highest place first (a fixed order), instead of
+`retain` moving every later `Unit`; the nav plugin updates its entity-to-place list in place
+instead of rebuilding and sorting it. The service's order changes when units leave, so every
+match with deaths gets new digests: the golden bot match keeps its winner and end (allyteam 1
+at tick 20,402), its digest re-pinned to `0x8c24_a6e7_38e2_4437_346a_bf82_2505_c6df`, the
+same at 1 and 2 workers; a new recording of the 10,000-a-side bot battle replays equal at 1, 4
+and 8 workers; the churn test (`service_vs_reference.rs`) mirrors the swap in its columns. In
+that battle at 8 workers, ticks with arrivals or deaths: `remove_units` 0.20 → 0.03 ms, the
+whole reconcile 0.31 → 0.05 ms.
+
 ## TODO (open, not a priority now)
 
 - **Thread pools and serial work.** Measured above (§ Parallel sections and thread pools
@@ -8922,8 +8933,6 @@ In the last window, per tick: `contexts` 1.53 → 1.28 ms, `statuses` 1.18 → 1
     addition);
   - stream systems run as one job (one worker holds the frame): the stream pass's `view_rows`
     and `view_bones` would need per-range frame writes (an ABI change);
-  - the nav plugin's `remove_units` (0.2 ms for about 5 units): `retain` moves every later
-    `Unit`; the service's order must stay (the digest);
   - the field cache at its cap (2,048) in long fights: 16,228 fields dropped (evictions and
     repair purges together) against 15,221 field jobs in `--battle2`'s last window, so most
     builds replace an evicted field; a larger cap costs memory, and each eviction scans every
