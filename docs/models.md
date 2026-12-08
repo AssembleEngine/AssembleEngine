@@ -138,7 +138,10 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   material, layout and skin), and the level's measured error at the rest pose. The levels' triangle
   counts fall geometrically from the full mesh's to about 40, whatever the model. Each level
   triangle takes its UVs from one texture island of the full mesh (the island of the face nearest
-  its centre), so none spans the atlas. `ae-tool model convert` prints each level's triangles,
+  its centre), so none spans the atlas. Mirrored textures' folds (halves meeting at equal
+  positions and UVs, their UV areas of opposite sign) are kept as seams the simplifier may not
+  collapse across, unless that strays more than 1.25 times as far from the full mesh as
+  collapsing across them. `ae-tool model convert` prints each level's triangles,
   vertices, errors, the corners that found no wedge and those whose wedge lay off their
   triangle's island.
   PLAN.md § Unit levels of detail has the generation, the selection and the measured levels.
@@ -157,8 +160,8 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   in four pipeline groups (`ModelSet::groups`, the module's `models.groups`: opaque culled,
   opaque two-sided, masked culled, masked two-sided), so every view draws the models with four
   multi-draws (the camera's, the reflection's with the winding flipped, each cascade's). `ae-tool model info` prints each level's open pieces: on the mechs 11–21% of
-  the full levels' triangles (Leela 11%, George 21%), up to 40% of a coarse level (Stan's level 7:
-  16 of 40). A back face (only the two-sided commands draw them) is shaded with its normal
+  the full levels' triangles (Leela 11%, George 21%), up to all of a coarse level (George's level 7:
+  47 of 47). A back face (only the two-sided commands draw them) is shaded with its normal
   reversed, as glTF asks: the raster draws know it by `gl_FrontFacing`, the shading from the
   visibility buffer by the winding of the triangle's projected corners (the slot's low bit says
   the command is two-sided). The light's view is mirrored (its up axis runs down the map), so the culled casters

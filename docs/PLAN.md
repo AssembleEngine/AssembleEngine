@@ -7988,6 +7988,50 @@ more than 0.15 of the texture (up to 0.86; the full mesh's widest is 0.13).
   The workspace tests and the GPU suites (59 and 18) pass on the reconverted models.
 - The content's five models are reconverted (`fox.aemodel` and, with `--stance Idle`, the mechs).
 
+## Unit levels of detail: mirrored UV folds (2026-12-08)
+
+The user saw Mike's body panel, seen from above, drawn with dark streaks at a coarse level. The mechs'
+textures are mirrored: a panel's two halves share their UVs and meet at a fold, vertices of equal
+position and UV where the faces' UV areas change sign. The simplifier works on positions alone
+and collapsed the fold's vertices, so a level triangle ran from one edge of the panel to the other
+with the same u at both ends: one column of texels smeared across it (George's panel: u 0.3769 at
+z = ±0.262, 0.3407 at the fold, all three corners of the level triangle at 0.3769). The texture
+islands could not catch it: the two halves join at the fold and are one island.
+
+- **Built** (`ae_gltf::lod::Folds`): at a position and UV where faces of both orientations meet,
+  a vertex both sides use gets a copy for the negative faces, and every vertex there is tagged
+  `SimplifyVertex::Protect`. meshoptimizer then sees the fold as a seam that `Permissive` may
+  collapse along but not across. `Protect` only acts on seams: a fold vertex of one index is
+  manifold to meshopt, so it must be split.
+- **Candidates**, in order: the simplifier with the folds protected (`Simplify`), without
+  (`AcrossFolds`), the protected one with `Prune`, `simplify_sloppy`. Once a candidate fits,
+  `AcrossFolds` is still measured, and it is taken if the fitting one strays more than
+  `FOLD_COST` (1.25) times as far. Protecting the folds leaves fewer cheap collapses: George's
+  818-triangle rung lost its antenna (1.17 against 0.23 across the folds), and the coarse rungs
+  stray up to 1.8 times as far. Trying `AcrossFolds` before `Prune` gave Stan's level 7 back its 40
+  plain triangles (the pruned 32 had 52% of their corners without a wedge).
+- **Kept levels** (error over the footprint; `AF`: across the folds, as before):
+
+| Model | Triangles a level | Error / footprint |
+|---|---|---|
+| George | 3697, 1739, 809 AF, 375, 180, 85, 47 | 0.014, 0.034, 0.108, 0.557, 0.747, 0.813, 1.67 |
+| Mike | 2958, 1444, 704, 343, 167, 81 AF, 40 | 0.013, 0.031, 0.079, 0.591, 0.715, 0.795, 1.34 |
+| Stan | 2978, 1452, 708, 344, 168, 82 AF, 40 AF | 0.012, 0.034, 0.074, 0.495, 0.631, 0.870, 1.16 |
+| Leela | 1198, 607, 307, 155, 79 AF, 39 AF | 0.041, 0.136, 0.196, 0.930, 0.976, 1.02 |
+
+- **Measured** with a CPU render (rest pose, orthographic from six sides, the base colour texture's
+  nearest texel): pixels whose colour differs from the full model's by more than 90 (sum over RGB),
+  at levels 1 and 2. George 11.0, 23.1% → 3.6, 14.7%; Mike 11.3, 18.8% → 4.2, 12.2%; Stan 7.6,
+  12.7% → 3.4, 9.2%; Leela 7.2, 18.0% → 5.8, 15.8%. Close-ups from above: Mike's panel (a black
+  slab at level 1, streaks at level 2) and Stan's black wedge at level 1 are gone; Leela's visor
+  is kept at level 3. Not yet seen in the client.
+- George's level 7 (47 triangles) has 78% of its corners without a wedge and Mike's (40) 46%.
+- The Fox and the monsters have no folds: they reconvert byte for byte the same. The mechs are
+  reconverted (`--stance Idle`).
+- **Tests**: `no_level_triangle_crosses_a_uv_fold` (a field mirrored about its middle; fails
+  without the protection: a level-1 triangle from x − 8 = −1 to 1). `ae_gltf`,
+  `ae_model --test content` and the content Fox pass; the workspace and GPU suites were not run.
+
 ## Skirmish monsters: a second faction (2026-12-05)
 
 Allyteam 1 fields four of Quaternius' monsters (Poly Pizza, CC0; by their date the "Ultimate
