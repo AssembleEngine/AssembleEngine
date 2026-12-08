@@ -91,6 +91,10 @@
 //! `--capture`, `--gpu-profile` prints the same table for the captured
 //! frames.
 //!
+//! `--msaa 1|2|4|8` sets the scene's samples a pixel (1, the default, is
+//! none): the depth prepass and the shading of the terrain and the units
+//! are multisampled; the water, the particles and the overlays are not.
+//!
 //! `--hdr off|auto|hdr10|scrgb` picks the swapchain's encoding (M13 stage 5;
 //! auto by default: HDR10 whenever the surface offers the pair, else scRGB,
 //! else SDR; SDL's window HDR state only supplies the levels). An explicit `hdr10` or
@@ -267,6 +271,9 @@ struct Options {
     /// The reflection targets' divisor (`--water-reflection`): 2 is the
     /// default half resolution, 1 the full-resolution comparison.
     reflection_scale: u32,
+    /// The scene's depth prepass's samples a pixel (`--msaa N`: 1, 2, 4 or
+    /// 8; 1 is none): the terrain's and the units' edges are antialiased.
+    msaa: u32,
     /// The sun's shadows.
     shadows: bool,
     /// The sun's angular diameter in degrees (`--sun-angle`).
@@ -387,6 +394,7 @@ impl Default for Options {
             water_quality: WaterQuality::Full,
             water_look: None,
             reflection_scale: 2,
+            msaa: 1,
             shadows: true,
             sun_angle: ae_render::terrain::sun::ANGLE.to_degrees(),
             tone: ae_render::scene::game::ToneParams {
@@ -436,7 +444,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -551,6 +559,12 @@ fn parse() -> Result<Options> {
                     "half" => 2,
                     "full" => 1,
                     other => bail!("--water-reflection {other:?}: expected half or full"),
+                }
+            }
+            "--msaa" => {
+                o.msaa = value("--msaa", &mut args)?.parse().context("--msaa")?;
+                if !matches!(o.msaa, 1 | 2 | 4 | 8) {
+                    bail!("--msaa {}: expected 1 (none), 2, 4 or 8", o.msaa);
                 }
             }
             "--water-quality" => {
@@ -1589,6 +1603,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
         inputs = inputs.with_decals(ae_render::scene::decals::Decals::new(atlas, scars, DECALS));
     }
     inputs.options = o.tone.settings();
+    inputs.options += &format!("msaa={}\n", o.msaa);
     // The module's own bursts and test lights (the engine gathers none).
     let blend = o.particle_blend;
     inputs.options += &format!(

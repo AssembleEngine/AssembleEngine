@@ -28,8 +28,20 @@
 #define SHADE_SPANS ae.words.y
 #define SHADE_SCENE ae.words2.z
 #define SHADE_GLOW AE_IMAGE(13)
+// MSAA: words.z the other samples' results (visibility_shade.glsl).
+#define SHADE_SAMPLES ae.words.z
+#define SHADE_VISIBILITY ae.words2.y
 #include "visibility_shade.glsl"
+#ifdef MSAA
+#define resolveVisAt(p) texelFetch(ae_ShadeImagesUintMs[ae.words2.y], p, shadeSample)
+#define resolveDepthAt(p) texelFetch(ae_ShadeImagesMs[ae.words2.x], p, shadeSample)
+#define resolveSize vec2(textureSize(ae_ShadeImagesMs[ae.words2.x]))
+#else
 #define resolveDepth sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
+#define resolveVisAt(p) texelFetch(usampler2D(ae_images_uint[ae.words2.y], ae_samplers[AE_SAMPLER(0)]), p, 0)
+#define resolveDepthAt(p) texelFetch(resolveDepth, p, 0)
+#define resolveSize vec2(textureSize(resolveDepth, 0))
+#endif
 
 // Sunlight reaching the shaded pixel past the units, `tint` past the
 // particles: the sun mask's (sun_mask.comp, its blur), images 7 and 8 in
@@ -383,9 +395,9 @@ void main() {
     outGlow = vec4(0.0);
 #endif
 #ifdef RESOLVE
-    uvec2 vis = texelFetch(usampler2D(ae_images_uint[ae.words2.y], ae_samplers[AE_SAMPLER(0)]), shadePixel, 0).xy;
-    vec2 size = vec2(textureSize(resolveDepth, 0));
-    float z = texelFetch(resolveDepth, shadePixel, 0).r;
+    uvec2 vis = resolveVisAt(shadePixel).xy;
+    vec2 size = resolveSize;
+    float z = resolveDepthAt(shadePixel).r;
     inWorld = resolveWorld(shadeXY, size, z);
     surfaceFragCoord = vec4(shadeXY, z, 1.0);
     inDepth = depthOf(uint(leaves[visLeaf(vis)].b.z));

@@ -216,11 +216,17 @@ impl SceneModule for Scene {
             ImageSpec::color_2d(terrain::VISIBILITY_FORMAT, w, h, color | vk::USAGE_STORAGE),
             Class::Transient,
         );
+        // MSAA: the depth prepass draws multisampled twins of the depth and
+        // the buffer (`visibility.rs`).
+        let ms = (c.msaa > 1)
+            .then(|| visibility::Multisampled::declare(g, c.msaa, DEPTH_FORMAT, terrain::VISIBILITY_FORMAT, (w, h)));
         let targets = Targets {
             scene,
             glow,
             depth,
             visibility,
+            prepass_depth: ms.map_or(depth, |m| m.depth),
+            prepass_visibility: ms.map_or(visibility, |m| m.visibility),
         };
         let samplers = terrain::Samplers::declare(g);
         // The hills' shadows first: everything that shades samples them.
@@ -295,7 +301,7 @@ impl SceneModule for Scene {
                 reflect_tier,
                 refract,
                 hull_waves,
-                targets.visibility,
+                targets.prepass_visibility,
                 units_of,
             )
         });
@@ -338,8 +344,8 @@ impl SceneModule for Scene {
         // clears to the sky's texel, all ones (the clear's bits reach the
         // uint target as they are).
         let sky = [f32::from_bits(u32::MAX); 4];
-        let mut pass = Pass::raster("depth prepass").color_clear(targets.visibility, sky);
-        pass = terrain.prepass_reads(pass.depth_clear(depth, 0.0), units.is_none());
+        let mut pass = Pass::raster("depth prepass").color_clear(targets.prepass_visibility, sky);
+        pass = terrain.prepass_reads(pass.depth_clear(targets.prepass_depth, 0.0), units.is_none());
         if let Some(u) = &units {
             pass = u.prepass_reads(pass);
         }
@@ -353,6 +359,9 @@ impl SceneModule for Scene {
             }
             s.terrain.record_prepass(r);
         }));
+        if let Some(m) = ms {
+            m.declare_copy(g, depth, visibility);
+        }
         // The units' shadow at every opaque pixel, which the shading reads
         // (`sun_mask.rs`).
         let sun = shadows.as_ref().map(|_| {
@@ -362,7 +371,8 @@ impl SceneModule for Scene {
         });
         // The visibility buffer's pixels grouped by kind; each kind's
         // shading is a compute dispatch over its run (`visibility.rs`).
-        let shading = visibility::Shading::declare(g, targets.visibility, targets.scene, targets.glow, clear, (w, h));
+        let shading =
+            visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, clear, (w, h));
         terrain.declare_draw(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
@@ -383,6 +393,8 @@ impl SceneModule for Scene {
         if let Some(u) = &units {
             u.declare_draw(g, shading, sun, units_of);
         }
+        // MSAA: every kind shaded, the samples averaged in.
+        shading.declare_resolve(g, clear, (w, h));
         // With refraction the particles' sim runs before the view under the
         // water, which draws the split's particles below the surface.
         let split_waves = wave_images.map(|w| w.waves).filter(|_| split);

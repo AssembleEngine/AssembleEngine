@@ -239,6 +239,8 @@ struct Variant {
     /// The prepass's vertex shaders (PULL: non-indexed; opaque, masked).
     prepass: [&'static [u8]; 2],
     resolve: &'static [u8],
+    /// The shading of a multisampled visibility buffer (MSAA).
+    resolve_ms: &'static [u8],
 }
 
 /// The vertex variants, indexed by bits: riding the waves, then SUB.
@@ -328,6 +330,8 @@ impl Units {
     ) -> Self {
         let shape = Shape::new(env);
         let feed = feed_shape(env);
+        // The depth prepass's samples a pixel (`visibility.rs`).
+        let msaa = crate::settings::msaa(env);
         let capacity = shape.capacity as u64;
         // The clip table, packed from the engine's models (none without a
         // render world: nothing is posed).
@@ -400,9 +404,9 @@ impl Units {
         };
         let pipeline =
             |g: &mut Graph<M>, name: &str, vertex: &'static [u8], fragment: &'static [u8], cull: u32, kind: Kind| {
-                let colors = match kind {
-                    Kind::Overlay => shaded(),
-                    Kind::Prepass => crate::terrain::prepass_targets(),
+                let (colors, samples) = match kind {
+                    Kind::Overlay => (shaded(), 0),
+                    Kind::Prepass => (crate::terrain::prepass_targets(), msaa),
                 };
                 g.pipeline(&Pipeline::Graphics {
                     name,
@@ -414,7 +418,10 @@ impl Units {
                     depth: Some(crate::settings::depth_target()),
                     colors,
                     flags: 0,
-                    extra: Extra::default(),
+                    extra: Extra {
+                        samples,
+                        ..Extra::default()
+                    },
                 })
             };
         let models = ModelInputs {
@@ -485,7 +492,7 @@ impl Units {
         let resolve = |g: &mut Graph<M>, v: &Variant| {
             g.pipeline(&Pipeline::Compute {
                 name: &format!("units models{} resolve", v.name),
-                code: v.resolve,
+                code: if msaa > 1 { v.resolve_ms } else { v.resolve },
                 flags: 0,
                 spec: Vec::new(),
             })
@@ -507,6 +514,7 @@ impl Units {
             Some(Variant {
                 name: "",
                 resolve: spirv!("units_models_resolve.comp"),
+                resolve_ms: spirv!("units_models_resolve_ms.comp"),
                 prepass: [
                     spirv!("units_models_prepass_pull.vert"),
                     spirv!("units_models_prepass_masked_pull.vert"),
@@ -515,6 +523,7 @@ impl Units {
             waves.map(|_| Variant {
                 name: " riding",
                 resolve: spirv!("units_models_wave_resolve.comp"),
+                resolve_ms: spirv!("units_models_wave_resolve_ms.comp"),
                 prepass: [
                     spirv!("units_models_wave_prepass_pull.vert"),
                     spirv!("units_models_wave_prepass_masked_pull.vert"),
@@ -523,6 +532,7 @@ impl Units {
             refract.then_some(Variant {
                 name: " sub",
                 resolve: spirv!("units_models_sub_resolve.comp"),
+                resolve_ms: spirv!("units_models_sub_resolve_ms.comp"),
                 prepass: [
                     spirv!("units_models_sub_prepass_pull.vert"),
                     spirv!("units_models_sub_prepass_masked_pull.vert"),
@@ -531,6 +541,7 @@ impl Units {
             (refract && waves.is_some()).then_some(Variant {
                 name: " riding sub",
                 resolve: spirv!("units_models_wave_sub_resolve.comp"),
+                resolve_ms: spirv!("units_models_wave_sub_resolve_ms.comp"),
                 prepass: [
                     spirv!("units_models_wave_sub_prepass_pull.vert"),
                     spirv!("units_models_wave_sub_prepass_masked_pull.vert"),
@@ -1197,6 +1208,7 @@ impl Units {
             .image(7, spans)
             .image(8, scene)
             .image(9, glow);
+        push.words[2] = shading.samples_index(r);
         if let Some(sun) = sun {
             push.image(2, r.sampled(sun.mask)).image(3, r.sampled(sun.tint));
         }

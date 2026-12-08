@@ -72,6 +72,8 @@ struct Case {
     units: bool,
     output: Output,
     encoding: OutputEncoding,
+    /// The depth prepass's samples a pixel (`msaa`).
+    msaa: u32,
 }
 
 impl Case {
@@ -82,6 +84,7 @@ impl Case {
             units: true,
             output,
             encoding,
+            msaa: 1,
         }
     }
 
@@ -92,6 +95,7 @@ impl Case {
             units: true,
             output: Output::Present,
             encoding: OutputEncoding::Sdr,
+            msaa: 1,
         }
     }
 
@@ -140,6 +144,9 @@ impl Case {
             working: Default::default(),
             gamut: self.encoding.default_gamut(),
         };
+        if self.msaa > 1 {
+            inputs.options += &format!("msaa={}\n", self.msaa);
+        }
         let settings = inputs.settings();
         dot(&Describe {
             wasm: module(),
@@ -235,6 +242,13 @@ fn baked_plans_match_the_golden_dot_files() {
         (
             "skirmish_water_full_volume_present",
             Case::water(tiers(true, true, true, true)),
+        ),
+        (
+            "skirmish_water_full_volume_msaa4_present",
+            Case {
+                msaa: 4,
+                ..Case::water(tiers(true, true, true, true))
+            },
         ),
     ];
     let failures: Vec<String> = cases
