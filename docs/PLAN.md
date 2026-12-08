@@ -8915,7 +8915,44 @@ and 8 workers; the churn test (`service_vs_reference.rs`) mirrors the swap in it
 that battle at 8 workers, ticks with arrivals or deaths: `remove_units` 0.20 → 0.03 ms, the
 whole reconcile 0.31 → 0.05 ms.
 
+## MSAA on the visibility buffer (2026-12-08)
+
+`ae-client --msaa N` (1, 2, 4 or 8; default 1, no MSAA) reaches the module as the option
+`msaa=N` (`settings::msaa`). With N above 1:
+
+- **Prepass at N samples.** The depth prepass draws into `depth.ms` and `visibility.ms`
+  (transient, N samples). The module table's pipeline record carries the sample count in word
+  61 (`PIPELINE_SAMPLES_WORD`; 0 or 1 is one sample, so older tables still load); the prepass's
+  pipelines and the wireframe take N, the others 1.
+- **Copy.** A fullscreen raster pass, `visibility msaa copy`, writes sample 0 of each into the
+  single-sampled depth and visibility buffer, so the passes after it (water, overlay, particles,
+  shadows) are unchanged.
+- **Shading per distinct surface.** The classify passes (`_ms` variants) read the multisampled
+  buffer and add one entry for each distinct texel among a pixel's samples (the first sample
+  holding it); an entry packs x, y (14 bits each) and the sample (4 bits), so width and height
+  stay at most 16,384. The terrain's and the units' resolves (`_ms` variants) shade at that
+  sample's position; sample 0 goes to the scene and the glow as before, the others to
+  `visibility.samples` (half floats, `(N - 1) * width * height * 16` bytes).
+- **Resolve.** `visibility msaa resolve` (compute) gives each sample the shade of the first
+  sample with the same texel (sample 0: the scene and glow as shaded; sky: the clear colour)
+  and writes the average.
+
+Checked on the water map, `--units 200 --ticks 60 --capture` with `AE_VK_VALIDATION=1`: at 1x
+and 4x the layer reports nothing; the 4x frame smooths the terrain's edge against the sky; the
+12 earlier goldens are unchanged, and `skirmish_water_full_volume_msaa4_present` pins the 4x
+plan. In that capture's GPU profile (not a benchmark) at 4x: the copy 0.114 ms, the resolve
+0.136 ms, the terrain's shading 0.624 ms. Not yet timed against 1x.
+
 ## TODO (open, not a priority now)
+
+- **MSAA left** (§ MSAA on the visibility buffer):
+  - the water, the overlay's units and the particles draw at one sample, so shorelines stay
+    jagged;
+  - the unit-shadow mask is read at sample 0, so an edge sample can take its neighbour's shadow;
+  - `visibility.samples` is full size (about 100 MB at 1080p 4x): store only the edge samples;
+  - interior pixels shade at sample 0's position, not the pixel centre;
+  - `ae-client` does not check the device's supported sample counts;
+  - time 1x against 2x, 4x and 8x, and check units close up.
 
 - **Thread pools and serial work.** Measured above (§ Parallel sections and thread pools
   measured, and § What grows). Left, in order:
