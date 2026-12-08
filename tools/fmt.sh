@@ -38,7 +38,7 @@ esac
 # first `name = "..."` line in its manifest. A manifest under a guest's
 # directory (e.g. `games/skirmish/components`) belongs to that guest's
 # workspace and is formatted with it.
-manifests=$(find . -name Cargo.toml -not -path './vendor/*' -not -path './archive/*' -not -path './target/*' -not -path './ae_ecs/*' -print | sort)
+manifests=$(find . -name Cargo.toml -not -path './vendor/*' -not -path './target/*' -not -path './ae_ecs/*' -print | sort)
 members=""
 guests=""
 for manifest in $manifests; do

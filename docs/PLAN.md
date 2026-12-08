@@ -9098,6 +9098,12 @@ on screen every 2 s.
     repair per 2 s that is a copy of a few tens of MB on a 2560² map (an estimate from the
     field sizes, not measured).
 
+## The archive removed (2026-12-08)
+
+`archive/` (the retired games `crossing`, `scripted`, `puppet` and `duel`, and the tests only they
+ran) was not built or formatted, and the `NavRepaired` rename left its `crossing` game behind. It
+is removed; git history keeps it (last at `2cd2b9f`). Earlier sections still name its files.
+
 ## TODO (open, not a priority now)
 
 - **MSAA left** (§ MSAA on the visibility buffer):

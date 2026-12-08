@@ -67,8 +67,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
 - **GPU tests** are `#[ignore]`d. Without `--ignored` they are skipped. Without
   `--test-threads=1` many of them fail spuriously. Set `AE_TEST_CAPTURE_DIR=<dir>` to save their
   frames as PPM. The validation layer must report zero messages.
-- **One game.** `games/skirmish` is the game. The others are in `archive/`, which is not built or
-  formatted. `games/sandbox`, `alloc` and `coro` are the sim's test guests.
+- **One game.** `games/skirmish` is the game (the retired ones were removed; git history has
+  them). `games/sandbox`, `alloc` and `coro` are the sim's test guests.
 - **Guests are not workspace members.** `games/*`, `client/skirmish`, `crates/ae_render/tests/scene_module`,
   the spike guests and `crates/ae_sim/tests/guest` each have their own manifest. Tools and tests
   build sim guests through `ae_sim::build::game(name)` / `build_guest` (output in

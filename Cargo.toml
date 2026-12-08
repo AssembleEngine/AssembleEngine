@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "bins/*", "sdk/*", "spikes/parallel_guest"]
-exclude = ["vendor", "archive", "ae_ecs", "games/sandbox", "games/alloc", "games/coro", "spikes/parallel_guest/guest", "spikes/parallel_guest/guest2", "crates/ae_sim/tests/guest"]
+exclude = ["vendor", "ae_ecs", "games/sandbox", "games/alloc", "games/coro", "spikes/parallel_guest/guest", "spikes/parallel_guest/guest2", "crates/ae_sim/tests/guest"]
 
 [workspace.package]
 version = "0.0.1"

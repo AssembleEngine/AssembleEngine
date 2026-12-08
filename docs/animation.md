@@ -470,8 +470,8 @@ Changed:
   `hud.rs`, `play.rs`, `main.rs`), `bins/ae-headless/src/setup.rs`, `crates/ae_abi`,
   `crates/ae_render/src/{models,units}.rs`, `crates/ae_model/src/tests.rs`,
   `crates/ae_gltf/tests/khronos.rs`, `crates/ae_nav/src/bin/navbench.rs` and the
-  `crates/ae_services/tests` files that set up `AnimPlugin`. `archive/` is not built and is left
-  alone.
+  `crates/ae_services/tests` files that set up `AnimPlugin`. `archive/` was not built and was
+  left alone (it has since been removed).
 
 **One atomic change.** There is no intermediate step that keeps the old path alive to pass tests.
 Digests change on purpose (sim behaviour changes) and are re-pinned.
