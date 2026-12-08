@@ -808,15 +808,25 @@ impl HostSystem for Nav {
 
 /// One terrain patch from `edits`, in order, on a map of `cells_x` by
 /// `cells_y` cells: each edit's rectangle clipped to the map, a later edit of
-/// a cell winning field by field. Edits with unknown flags or values out of
+/// a cell winning field by field (lowerings add up). Edits with unknown flags or values out of
 /// range are errors (a game bug, not something to clamp silently).
 pub fn terrain_patch(edits: &[TerrainEdit], cells_x: i32, cells_y: i32) -> Result<TerrainPatch> {
     let mut patch = TerrainPatch::new();
     for e in edits {
         ensure!(
-            e.set & !(terrain::BLOCKED | terrain::HEIGHT | terrain::COST) == 0,
+            e.set & !(terrain::BLOCKED | terrain::HEIGHT | terrain::COST | terrain::LOWER) == 0,
             "terrain edit with unknown flags {:#x}",
             e.set
+        );
+        ensure!(
+            e.set & (terrain::HEIGHT | terrain::LOWER) != terrain::HEIGHT | terrain::LOWER,
+            "terrain edit: HEIGHT and LOWER together"
+        );
+        let lower = (e.set & terrain::LOWER != 0).then_some(e.height);
+        ensure!(
+            lower.is_none_or(|l| (0..=i16::MAX as i32).contains(&l)),
+            "terrain edit: lowering {} outside 0..=32767 decimetres",
+            e.height
         );
         let blocked = (e.set & terrain::BLOCKED != 0).then_some(e.blocked);
         let height = (e.set & terrain::HEIGHT != 0).then_some(e.height);
@@ -844,6 +854,7 @@ pub fn terrain_patch(edits: &[TerrainEdit], cells_x: i32, cells_y: i32) -> Resul
                     y,
                     blocked: blocked.map(|b| b == 1),
                     height: height.map(|h| h as i16),
+                    lower,
                     cost: cost.map(|c| c as u8),
                     material: None,
                 });
@@ -1078,6 +1089,28 @@ pub const CORRIDOR_TOLERANCE: f32 = 48.0;
 mod tests {
     use super::*;
     use ae_sdk::Entity;
+
+    /// A lowering edit reaches the patch as a lowering (several in a cell
+    /// add up); HEIGHT and LOWER together, or a negative lowering, are
+    /// errors.
+    #[test]
+    fn lower_edits_become_lowerings() {
+        let edit = |set: u32, height: i32| TerrainEdit {
+            x0: 2,
+            y0: 3,
+            x1: 2,
+            y1: 3,
+            set,
+            blocked: 0,
+            height,
+            cost: 0,
+        };
+        let p = terrain_patch(&[edit(terrain::LOWER, 40), edit(terrain::LOWER, 2)], 8, 8).unwrap();
+        assert_eq!(p.cells.len(), 1);
+        assert_eq!((p.cells[0].height, p.cells[0].lower), (None, Some(42)));
+        assert!(terrain_patch(&[edit(terrain::LOWER | terrain::HEIGHT, 4)], 8, 8).is_err());
+        assert!(terrain_patch(&[edit(terrain::LOWER, -1)], 8, 8).is_err());
+    }
 
     fn point(group: u64, index: u32, x: f32) -> OrderPoint {
         OrderPoint {

@@ -897,6 +897,7 @@ mod tests {
                     y,
                     blocked: Some(true),
                     height: None,
+                    lower: None,
                     cost: None,
                     material: None,
                 });
@@ -978,6 +979,7 @@ mod tests {
                         y: yy,
                         blocked,
                         height,
+                        lower: None,
                         cost,
                         material: None,
                     });

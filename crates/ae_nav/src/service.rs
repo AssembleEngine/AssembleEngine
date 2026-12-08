@@ -4946,6 +4946,7 @@ pub fn brush_patch(
                     y,
                     blocked,
                     height: height.map(|h| h + (((x * 31 + y * 17) & 7) as i16 * 4)),
+                    lower: None,
                     cost,
                     material: if blocked == Some(true) {
                         Some(crate::terrain::Material::Rock as u8)

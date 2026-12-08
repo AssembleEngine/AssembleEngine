@@ -10,6 +10,9 @@
 //! package with start points needs no parameter at all. The client starts
 //! 10,000 a side (its `--units`).
 //!
+//! Second game parameter: bits 0..16 = the crater depth in percent of
+//! [`CRATER_DM_PER_M`]'s (0: 100%; [`crater_percent`]); the rest is 0.
+//!
 //! The units are four kinds (`content/defs/units.json`) in two factions
 //! ([`FACTIONS`]): allyteam 0 fields mechs, allyteam 1 monsters. Each is
 //! drawn at its own size (the model is fitted to `Body.radius`) and wears
@@ -67,8 +70,10 @@
 //!   request (`Damage`, at least 1); damage lowers health; a hit fox shows
 //!   an impact at its chest and gets `HIT`, and one at 0 health is killed
 //!   into its death script (`life::kill`), while a building at 0 is
-//!   despawned; a killed fox leaves a crater in its cell (the map's
-//!   ground lowered by [`CRATER_DM_PER_M`] a metre of its radius, through
+//!   despawned; a killed fox digs a crater in its cell (the ground lowered
+//!   by [`CRATER_DM_PER_M`] a metre of its radius, times the second
+//!   parameter's crater scale, from where it is: craters in one cell add
+//!   up), through
 //!   nav's terrain edits), landed in batches every [`CRATER_EVERY`] ticks
 //!   (`craters`). Each step is a stream the next reads, in event order, so
 //!   the result never depends on how many workers emitted.
@@ -94,8 +99,7 @@ use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
 use ae_sdk::life::{self, Dying, Fate};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainEdit, mode,
-    start_ground, terrain,
+    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainEdit, mode, terrain,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::{Entity, Run, Spawn, despawn, emit, schedule, system};
@@ -254,8 +258,17 @@ pub const PACE_SLACK: f32 = 0.1;
 pub const CAP_MS: u32 = 8000;
 /// How long a fallen unit lies before it is removed, milliseconds.
 pub const LIE_MS: u32 = 3000;
-/// A killed unit's crater depth, decimetres a metre of its radius.
+/// A killed unit's crater depth, decimetres a metre of its radius (at a
+/// crater scale of 100%).
 pub const CRATER_DM_PER_M: f32 = 2.0;
+
+/// The crater scale in the second game parameter, percent (0 there: 100).
+pub fn crater_percent(param2: u64) -> u32 {
+    match param2 & 0xFFFF {
+        0 => 100,
+        n => n as u32,
+    }
+}
 /// Ticks between crater batches: each batch is one nav repair (a repair
 /// drops nav's destination contexts), not one a death. Shorter than a
 /// fallen unit lies, so every one is still there for its batch.
@@ -1277,20 +1290,21 @@ fn explode(unit: Entity, death: Option<u64>, tick: u64, pos: [f32; 3], radius: f
     effect::spawn(tick, effect, at);
 }
 
-/// The crater a killed unit leaves: its cell, [`CRATER_DM_PER_M`]
-/// decimetres a metre of its radius below the map's ground there (never
-/// deeper, however often units die on it).
-fn crater(p: Position, b: Body) -> TerrainEdit {
+/// The crater a killed unit digs: its cell's ground lowered by
+/// [`CRATER_DM_PER_M`] decimetres a metre of its radius times `percent` /
+/// 100, from where it is (each death there digs deeper; the ground stops at
+/// 0).
+fn crater(p: Position, b: Body, percent: u32) -> TerrainEdit {
     let (x, y) = ((p.x / CELL_SIZE) as i32, (p.y / CELL_SIZE) as i32);
-    let depth = (b.radius * CRATER_DM_PER_M) as i32;
+    let depth = (b.radius * CRATER_DM_PER_M * (percent as f32 / 100.0)) as i32;
     TerrainEdit {
         x0: x,
         y0: y,
         x1: x,
         y1: y,
-        set: terrain::HEIGHT,
+        set: terrain::LOWER,
         blocked: 0,
-        height: (start_ground(x, y) - depth).max(0),
+        height: depth.min(i16::MAX as i32),
         cost: 0,
     }
 }
@@ -1363,10 +1377,11 @@ fn craters(run: &Run) {
         return;
     }
     let (dying, positions, bodies) = (run.read::<Dying>(), run.read::<Position>(), run.read::<Body>());
+    let percent = crater_percent(run.param2());
     for i in run.rows() {
         let at = dying[i].killed_at;
         if at < tick && at + CRATER_EVERY >= tick {
-            emit(&crater(positions[i], bodies[i]));
+            emit(&crater(positions[i], bodies[i], percent));
         }
     }
 }

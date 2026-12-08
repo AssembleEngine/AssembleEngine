@@ -223,7 +223,8 @@ pub const CELL_SIZE: f32 = 8.0;
 /// `y1 < y0`). `set` selects the fields that apply ([`terrain`] flags).
 ///
 /// The nav service takes every edit emitted since its last run as one patch,
-/// in event order (a later edit of a cell wins). A patch becomes
+/// in event order (a later edit of a cell wins, except that lowerings add
+/// up). A patch becomes
 /// authoritative together with its navigation repair, a fixed sim-time delay
 /// later; one repair runs at a time, and patches made meanwhile land together
 /// with the next one. When a repair lands, units the edits buried are moved
@@ -240,7 +241,10 @@ pub struct TerrainEdit {
     pub set: u32,
     /// 1: solid (also makes the cell rock, cost 255); 0: open.
     pub blocked: u32,
-    /// Ground height in decimetres (0..=2400); the water surface stays.
+    /// With [`terrain::HEIGHT`]: the ground height in decimetres
+    /// (0..=2400). With [`terrain::LOWER`]: decimetres to lower the ground
+    /// by (0..=32767), from the ground as the edit lands (several add up;
+    /// the ground stops at 0). The water surface stays either way.
     pub height: i32,
     /// Traversal cost in tenths (10 = ordinary ground, 1..=255).
     pub cost: u32,
@@ -306,13 +310,16 @@ pub mod terrain {
     pub const BLOCKED: u32 = 1;
     pub const HEIGHT: u32 = 2;
     pub const COST: u32 = 4;
+    /// Lower the ground by [`super::TerrainEdit::height`] (not with
+    /// `HEIGHT`).
+    pub const LOWER: u32 = 8;
 }
 
 /// The map's ground height at cell `(x, y)` in decimetres, as the map
 /// starts (no [`TerrainEdit`] counts): content, the same on every peer and
-/// at any point in a tick. For edits relative to the map, such as a crater
-/// that is the same depth however often it is made. A cell off the map
-/// traps; the engine's nav service answers it (`nav:ground`).
+/// at any point in a tick. Under water this is the water's surface (the
+/// ground there is this less [`start_water`]). A cell off the map traps; the
+/// engine's nav service answers it (`nav:ground`).
 pub fn start_ground(x: i32, y: i32) -> i32 {
     let mut input = [0u8; 8];
     input[..4].copy_from_slice(&x.to_le_bytes());

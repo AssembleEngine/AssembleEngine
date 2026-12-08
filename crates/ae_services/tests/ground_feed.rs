@@ -7,6 +7,7 @@
 //!   later generation.
 //! * The published terrain differs from the map it started as only inside
 //!   the published rectangle, and only lower.
+//! * The second game parameter's crater scale (500%) digs deeper craters.
 //!
 //! The column arena is process-wide, so this file holds one test.
 
@@ -26,6 +27,8 @@ const TICKS: u64 = 2000;
 /// The bases on a 500 m square inside the map: the two discs start within
 /// weapon range of each other.
 const PARAM: u64 = 500 << 24 | UNITS << 40;
+/// Craters five times as deep (`skirmish::crater_percent`).
+const DEEP: u64 = 500;
 
 #[test]
 fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
@@ -68,7 +71,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         ground: Some(feed.clone()),
         ..nav
     };
-    let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav))?;
+    let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav.clone()))?;
 
     let mut world = rt.world_for(PARAM, 2)?;
     let mut first: Option<Vec<u64>> = None;
@@ -133,5 +136,29 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         update.version
     );
     println!("digest {:016x} with and without", digest.short());
+
+    // The deepest crater at the default scale, and with the scale at 500%
+    // up to the first batch that lands.
+    let deepest = |t: &ae_nav::terrain::Terrain| {
+        (0..t.height.len())
+            .map(|i| start.height[i] - t.height[i])
+            .max()
+            .unwrap_or(0)
+    };
+    let default = deepest(t);
+    let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav))?;
+    let mut world = rt.world_with([PARAM, DEEP], 2)?;
+    let deep = loop {
+        ensure!(world.tick < TICKS, "no crater landed at 500%");
+        rt.tick(&mut world, 2)?;
+        if let Some(u) = feed.take() {
+            break deepest(&u.terrain);
+        }
+    };
+    ensure!(
+        deep > default,
+        "the deepest crater at 500% ({deep} dm) is not deeper than at 100% ({default} dm)"
+    );
+    println!("deepest crater: {default} dm at 100%, {deep} dm at 500%");
     Ok(())
 }

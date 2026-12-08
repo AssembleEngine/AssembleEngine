@@ -176,7 +176,13 @@ pub struct CellEdit {
     pub x: i32,
     pub y: i32,
     pub blocked: Option<bool>,
+    /// Set the ground to this height (decimetres).
     pub height: Option<i16>,
+    /// Then lower the ground by this much (decimetres), from `height` or,
+    /// without it, from the ground as the patch lands; the ground stops at
+    /// 0. Several in one patch add up.
+    #[serde(default)]
+    pub lower: Option<i32>,
     pub cost: Option<u8>,
     pub material: Option<u8>,
 }
@@ -213,12 +219,14 @@ impl TerrainPatch {
     pub fn changes_ground(&self) -> bool {
         self.cells
             .iter()
-            .any(|e| e.blocked.is_some() || e.height.is_some() || e.material.is_some())
+            .any(|e| e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some())
     }
     pub fn push(&mut self, e: CellEdit) {
         self.cells.push(e);
     }
-    /// Sort and collapse duplicate cells. Later values win, deterministically.
+    /// Sort and collapse duplicate cells. Later values win, deterministically,
+    /// except lowerings, which add up (a later height drops the earlier
+    /// ones: they lowered what it replaces).
     pub fn finish(&mut self) {
         self.cells.sort_by_key(|e| (e.y, e.x));
         let mut out: Vec<CellEdit> = Vec::with_capacity(self.cells.len());
@@ -230,6 +238,10 @@ impl TerrainPatch {
                     }
                     if e.height.is_some() {
                         prev.height = e.height;
+                        prev.lower = None;
+                    }
+                    if let Some(l) = e.lower {
+                        prev.lower = Some(prev.lower.unwrap_or(0).saturating_add(l));
                     }
                     if e.cost.is_some() {
                         prev.cost = e.cost;
@@ -537,9 +549,11 @@ impl Terrain {
             if let Some(b) = e.blocked {
                 self.blocked[i] = b as u8;
             }
-            if let Some(h) = e.height {
-                // An edit sets the ground; the water surface stays where it is.
-                let ground = h.clamp(0, 2400);
+            if e.height.is_some() || e.lower.is_some() {
+                // An edit sets or lowers the ground; the water surface stays
+                // where it is.
+                let set = e.height.map_or(self.ground_height(i), |h| h.clamp(0, 2400));
+                let ground = (set as i32 - e.lower.unwrap_or(0).max(0)).max(0) as i16;
                 if self.water_depth.is_empty() {
                     self.height[i] = ground;
                 } else {
@@ -960,4 +974,75 @@ pub type SharedTerrain = Arc<Terrain>;
 /// features are authored) onto a map of another size.
 pub fn reference_cell(geom: &WorldGeometry, x: i32, y: i32) -> CellPos {
     geom.clamp_cell(CellPos::new(x * geom.cells_x / 2560, y * geom.cells_y / 2560))
+}
+
+#[cfg(test)]
+mod lower_tests {
+    use super::*;
+
+    fn lower(x: i32, y: i32, by: i32) -> CellEdit {
+        CellEdit {
+            x,
+            y,
+            blocked: None,
+            height: None,
+            lower: Some(by),
+            cost: None,
+            material: None,
+        }
+    }
+
+    /// Lowerings dig from the ground as it is: several in one patch add up,
+    /// later patches dig further, a height set in the same patch drops the
+    /// earlier ones and is lowered by the later ones, the ground stops at 0,
+    /// and under water the bed goes down while the surface stays.
+    #[test]
+    fn lowerings_dig_from_the_ground_and_add_up() {
+        let mut t = crate::scenario::water_crossing_terrain(64);
+        let cx = t.geom.cells_x;
+        let at = |x: i32, y: i32| (y * cx + x) as usize;
+        let dry = (0..t.len())
+            .find(|&i| t.depth(i) == 0 && t.ground_height(i) > 300)
+            .unwrap();
+        let wet = (0..t.len()).find(|&i| t.depth(i) > 0).unwrap();
+        let cell = |i: usize| (i as i32 % cx, i as i32 / cx);
+        let ((dx, dy), (wx, wy)) = (cell(dry), cell(wet));
+        let (g, bed, surface) = (t.ground_height(dry), t.ground_height(wet), t.height[wet]);
+
+        let mut p = TerrainPatch::new();
+        p.push(lower(dx, dy, 30));
+        p.push(lower(wx, wy, 25));
+        p.push(lower(dx, dy, 20));
+        p.finish();
+        t.apply_patch(p);
+        assert_eq!(t.ground_height(at(dx, dy)), g - 50, "two lowerings in one patch add up");
+        assert_eq!(t.ground_height(at(wx, wy)), bed - 25, "the bed goes down");
+        assert_eq!(t.height[at(wx, wy)], surface, "the surface stays");
+        assert_eq!(t.depth(at(wx, wy)), surface - bed + 25);
+
+        let mut p = TerrainPatch::new();
+        p.push(lower(dx, dy, 10));
+        p.finish();
+        t.apply_patch(p);
+        assert_eq!(t.ground_height(at(dx, dy)), g - 60, "a later patch digs further");
+
+        let mut p = TerrainPatch::new();
+        p.push(lower(dx, dy, 500));
+        p.push(CellEdit {
+            height: Some(200),
+            lower: None,
+            ..lower(dx, dy, 0)
+        });
+        p.push(lower(dx, dy, 15));
+        p.finish();
+        t.apply_patch(p);
+        assert_eq!(t.ground_height(at(dx, dy)), 185, "set, then lowered by what came after");
+
+        let mut p = TerrainPatch::new();
+        p.push(lower(dx, dy, 30_000));
+        p.finish();
+        assert!(p.changes_ground());
+        t.apply_patch(p);
+        assert_eq!(t.ground_height(at(dx, dy)), 0, "the ground stops at 0");
+    }
 }

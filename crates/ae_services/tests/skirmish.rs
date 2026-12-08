@@ -539,7 +539,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (1, 20402, 0x8c24_a6e7_38e2_4437_346a_bf82_2505_c6df),
+        (winner, at, d) == (0, 11047, 0x672b_a172_63de_7888_4a42_81ed_cb3d_b186),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
