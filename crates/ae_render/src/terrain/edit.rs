@@ -103,6 +103,16 @@ impl TerrainEditor {
         let corners: Vec<Rect> = cells.iter().map(|&(x0, y0, x1, y1)| (x0, y0, x1 + 1, y1 + 1)).collect();
         let (scale, offset) = (self.info.height_scale, self.info.height_offset);
         let w = self.heightmap.width;
+        // The samples before the edit, for the pyramid's errors (taken
+        // before any is written: the rectangles may overlap).
+        let was: Vec<Vec<f32>> = corners
+            .iter()
+            .map(|&(x0, y0, x1, y1)| {
+                (y0..=y1)
+                    .flat_map(|y| self.heightmap.data[y * w + x0..=y * w + x1].iter().copied())
+                    .collect()
+            })
+            .collect();
         for &(x0, y0, x1, y1) in &corners {
             for y in y0..=y1 {
                 for x in x0..=x1 {
@@ -110,10 +120,10 @@ impl TerrainEditor {
                 }
             }
         }
-        let change = self.pyramid.update(&self.heightmap, scale, offset, &corners);
+        let change = self.pyramid.update(&self.heightmap, scale, offset, &corners, &was);
         let mut update = TerrainUpdate {
             version,
-            range: self.heightmap.world_range(scale, offset),
+            range: self.pyramid.world_range(),
             ..TerrainUpdate::default()
         };
         update.heights = corners.iter().map(|&r| region(0, r, w, &self.heightmap.data)).collect();

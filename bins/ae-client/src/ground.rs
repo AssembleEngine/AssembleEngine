@@ -3,9 +3,9 @@
 //! rectangle around everything that changed, which for edits scattered
 //! over the map is most of it. A thread here compares the new terrain with
 //! the previous one inside that rectangle, tile by tile, and turns the
-//! changed tiles into texture regions with a [`TerrainEditor`] (the error
-//! pyramid update reads about the whole map, so it stays off the render
-//! and sim threads), then hands them to the render thread
+//! changed tiles into texture regions with a [`TerrainEditor`] (off the
+//! render and sim threads: an edit that lowers a large pyramid block's
+//! worst sample rescans that block), then hands them to the render thread
 //! (the scene's `Ground::edits`, `ae_render::scene::ground`).
 
 use ae_nav::terrain::{SharedTerrain, Terrain};

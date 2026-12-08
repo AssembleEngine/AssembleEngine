@@ -361,6 +361,9 @@ pub type Rect = (usize, usize, usize, usize);
 pub struct PyramidChange {
     pub levels: Vec<Vec<Rect>>,
     pub errors: Vec<Vec<Rect>>,
+    /// Blocks scanned whole because the change lowered their worst sample
+    /// (their error cannot follow from the changed samples alone).
+    pub rescans: usize,
 }
 
 /// Blocks `b` (of `n`, `s` cells a side, on an axis of `cells` cells)
@@ -374,15 +377,36 @@ fn blocks_reading(d0: usize, d1: usize, cells: usize, n: usize, s: usize) -> Opt
     Some((first, last))
 }
 
+/// Full scans of one level cheaper than this many samples run on the
+/// calling thread: below it, starting threads costs more than they save.
+const PARALLEL_SAMPLES: usize = 1 << 18;
+
 impl Pyramid {
     /// Recompute every block that reads a corner in any of `corners`
     /// (inclusive rectangles, in samples) after the heightmap changed
-    /// there; the result equals [`build_pyramid`] of the new heightmap.
-    /// The error of a block needs every sample in it, so the cost is about
-    /// one pass over the map per level whose blocks the rectangles all
-    /// reach (the top ones cover it), not over the rectangles; a block
-    /// several rectangles reach is computed once.
-    pub fn update(&mut self, hm: &Heightmap, height_scale: f32, height_offset: f32, corners: &[Rect]) -> PyramidChange {
+    /// there; `old[i]` holds the samples of `corners[i]` from before the
+    /// change (row-major). The result equals [`build_pyramid`] of the new
+    /// heightmap.
+    ///
+    /// A block's min and max come from its four sub-blocks (from level 3
+    /// on; below it the blocks are scanned). Its error is the largest
+    /// deviation of any of its samples from the plane through its corners,
+    /// so when the change leaves the corners alone only the changed samples'
+    /// deviations move: with the old error `E`, and the largest deviation in
+    /// the changed samples before (`a`) and after (`b`) the change, the new
+    /// error is `max(E, b)` if `a < E` (the worst sample lies elsewhere) and
+    /// `b` if `b >= E`. Only when the change lowered the block's worst
+    /// sample (`a == E > b`), or moved a corner, is the block scanned whole.
+    /// So an edit costs about its own samples per level, not the map.
+    pub fn update(
+        &mut self,
+        hm: &Heightmap,
+        height_scale: f32,
+        height_offset: f32,
+        corners: &[Rect],
+        old: &[Vec<f32>],
+    ) -> PyramidChange {
+        assert_eq!(corners.len(), old.len(), "one sample copy per rectangle");
         let cells = hm.cells();
         let k = self.root_cells.trailing_zeros();
         let h = |x: usize, y: usize| hm.at(x as isize, y as isize) * height_scale + height_offset;
@@ -390,6 +414,14 @@ impl Pyramid {
         let mut change = PyramidChange {
             levels: vec![Vec::new(); self.levels.len()],
             errors: vec![Vec::new(); self.errors.len()],
+            rescans: 0,
+        };
+        let edit = Edit {
+            corners,
+            old,
+            cells,
+            scale: height_scale,
+            offset: height_offset,
         };
         for l in 1..=k {
             let (n, s) = (self.root_cells >> l, 1usize << l);
@@ -407,20 +439,40 @@ impl Pyramid {
             }
             blocks.sort_unstable();
             blocks.dedup();
-            let mut stats = vec![[0.0f32; 3]; blocks.len()];
-            let per = blocks.len().div_ceil(threads).max(1);
-            let h = &h;
-            std::thread::scope(|sc| {
-                for (out, part) in stats.chunks_mut(per).zip(blocks.chunks(per)) {
-                    sc.spawn(move || {
-                        for (o, &(by, bx)) in out.iter_mut().zip(part) {
-                            *o = block_stats(h, cells, l, bx, by);
+            // The error of each block, where the changed samples give it.
+            let errors = &self.errors[l as usize - 1];
+            let mut error: Vec<Option<f32>> = blocks
+                .iter()
+                .map(|&(by, bx)| edit.error(&h, l, bx, by, errors[by * n + bx], &mut change.rescans))
+                .collect();
+            let scan: Vec<(usize, usize)> = blocks
+                .iter()
+                .zip(&error)
+                .filter(|(_, e)| e.is_none())
+                .map(|(&b, _)| b)
+                .collect();
+            let mut scanned = full_stats(&h, cells, l, &scan, threads).into_iter();
+            let stats: Vec<[f32; 3]> = blocks
+                .iter()
+                .zip(&mut error)
+                .map(|(&(by, bx), e)| match e {
+                    Some(e) => {
+                        // Level 3 and up (`Edit::error`): the sub-blocks'
+                        // level ran first.
+                        let fine = &self.levels[(l - 1 - PYRAMID_BASE_LEVEL) as usize];
+                        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let [a, b, _, _] = fine[(by * 2 + dy) * n * 2 + bx * 2 + dx];
+                            (lo, hi) = (lo.min(a), hi.max(b));
                         }
-                    });
-                }
-            });
+                        [lo, hi, *e]
+                    }
+                    None => scanned.next().expect("one scan per block without an error"),
+                })
+                .collect();
+            let errors = &mut self.errors[l as usize - 1];
             for (&(by, bx), st) in blocks.iter().zip(&stats) {
-                self.errors[l as usize - 1][by * n + bx] = st[2];
+                errors[by * n + bx] = st[2];
             }
             if l >= PYRAMID_BASE_LEVEL {
                 // E_{l-2} of the sub-blocks is current: their levels ran
@@ -429,7 +481,7 @@ impl Pyramid {
                 for (&(by, bx), &st) in blocks.iter().zip(&stats) {
                     let fine = |x: usize, y: usize| {
                         if l == 2 {
-                            block_stats(h, cells, 0, x, y)[2]
+                            block_stats(&h, cells, 0, x, y)[2]
                         } else {
                             self.errors[l as usize - 3][y * n * 4 + x]
                         }
@@ -442,6 +494,176 @@ impl Pyramid {
         }
         change
     }
+
+    /// The lowest and highest world height of the map (the top block's).
+    pub fn world_range(&self) -> [f32; 2] {
+        let [lo, hi, _, _] = self.levels.last().expect("the pyramid has a top level")[0];
+        [lo, hi]
+    }
+}
+
+/// The changed samples of a [`Pyramid::update`], with their old values.
+struct Edit<'a> {
+    corners: &'a [Rect],
+    old: &'a [Vec<f32>],
+    cells: (usize, usize),
+    scale: f32,
+    offset: f32,
+}
+
+impl Edit<'_> {
+    /// World height of sample `(x, y)` (clamped to the map) before the
+    /// change; `h` gives it after.
+    fn before(&self, h: &impl Fn(usize, usize) -> f32, x: usize, y: usize) -> f32 {
+        let (x, y) = (x.min(self.cells.0), y.min(self.cells.1));
+        for (&(x0, y0, x1, y1), old) in self.corners.iter().zip(self.old) {
+            if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
+                return old[(y - y0) * (x1 - x0 + 1) + x - x0] * self.scale + self.offset;
+            }
+        }
+        h(x, y)
+    }
+
+    /// The new error of the level-`l` block `(bx, by)`, whose error was
+    /// `was`, from the changed samples alone; `None` if it needs a full
+    /// scan (counted in `rescans` when the change lowered its worst
+    /// sample). Levels below 3 always scan: their blocks are a few dozen
+    /// samples, and their min and max have no stored sub-blocks.
+    fn error(
+        &self,
+        h: &impl Fn(usize, usize) -> f32,
+        l: u32,
+        bx: usize,
+        by: usize,
+        was: f32,
+        rescans: &mut usize,
+    ) -> Option<f32> {
+        if l < 3 {
+            return None;
+        }
+        let s = 1usize << l;
+        let (x0, y0) = (bx * s, by * s);
+        // A block past the map's edge reads clamped copies of the edge
+        // samples, which the rectangles below would miss; it is one row or
+        // column, so scan it.
+        if x0 > self.cells.0 || y0 > self.cells.1 {
+            return None;
+        }
+        let (c, area) = block_frame(h, self.cells, l, bx, by);
+        let (c_before, _) = block_frame(&|x, y| self.before(h, x, y), self.cells, l, bx, by);
+        if c.map(f32::to_bits) != c_before.map(f32::to_bits) {
+            return None;
+        }
+        let parts: Vec<Rect> = self.corners.iter().filter_map(|&r| intersect(r, area)).collect();
+        let size = |(x0, y0, x1, y1): Rect| (x1 - x0 + 1) * (y1 - y0 + 1);
+        if 4 * parts.iter().map(|&p| size(p)).sum::<usize>() >= size(area) {
+            return None;
+        }
+        let deviation = |h: &dyn Fn(usize, usize) -> f32| {
+            parts
+                .iter()
+                .map(|&p| scan(&h, c, (x0, y0), s, p)[2])
+                .fold(0.0f32, f32::max)
+        };
+        let after = deviation(h);
+        let before = deviation(&|x, y| self.before(h, x, y));
+        if before < was {
+            Some(was.max(after))
+        } else if after >= was {
+            Some(after)
+        } else {
+            *rescans += 1;
+            None
+        }
+    }
+}
+
+fn intersect(a: Rect, b: Rect) -> Option<Rect> {
+    let r = (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
+    (r.0 <= r.2 && r.1 <= r.3).then_some(r)
+}
+
+/// `(min, max, E_l)` of each of `blocks` (`(by, bx)`, row-major order) at
+/// level `l`, scanned whole. On threads only when there are enough samples,
+/// each with its own contiguous rows of the heightmap: a run of
+/// neighbouring blocks when there are at least as many blocks as threads,
+/// else a band of rows of one block (the bands merge with min and max,
+/// which give the same bits in any order).
+fn full_stats(
+    h: &(impl Fn(usize, usize) -> f32 + Sync),
+    cells: (usize, usize),
+    l: u32,
+    blocks: &[(usize, usize)],
+    threads: usize,
+) -> Vec<[f32; 3]> {
+    let side = (1usize << l) + 1;
+    if threads <= 1 || blocks.len() * side * side < PARALLEL_SAMPLES {
+        return blocks
+            .iter()
+            .map(|&(by, bx)| block_stats(h, cells, l, bx, by))
+            .collect();
+    }
+    if blocks.len() >= threads {
+        let mut out = vec![[0.0f32; 3]; blocks.len()];
+        let per = blocks.len().div_ceil(threads);
+        std::thread::scope(|sc| {
+            for (out, part) in out.chunks_mut(per).zip(blocks.chunks(per)) {
+                sc.spawn(move || {
+                    for (o, &(by, bx)) in out.iter_mut().zip(part) {
+                        *o = block_stats(h, cells, l, bx, by);
+                    }
+                });
+            }
+        });
+        return out;
+    }
+    let bands = threads / blocks.len();
+    let s = 1usize << l;
+    // (block, its corners, its origin, the band's samples)
+    type Band = (usize, [f32; 4], (usize, usize), Rect);
+    let jobs: Vec<Band> = blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &(by, bx))| {
+            let (c, (x0, y0, x1, y1)) = block_frame(h, cells, l, bx, by);
+            let per = (y1 - y0 + 1).div_ceil(bands);
+            (y0..=y1)
+                .step_by(per)
+                .map(move |ya| (i, c, (bx * s, by * s), (x0, ya, x1, (ya + per - 1).min(y1))))
+        })
+        .collect();
+    let mut parts = vec![[0.0f32; 3]; jobs.len()];
+    std::thread::scope(|sc| {
+        for (o, &(_, c, origin, rows)) in parts.iter_mut().zip(&jobs) {
+            sc.spawn(move || *o = scan(h, c, origin, s, rows));
+        }
+    });
+    let mut merged = vec![[f32::MAX, f32::MIN, 0.0f32]; blocks.len()];
+    for (&(i, ..), p) in jobs.iter().zip(&parts) {
+        let m = &mut merged[i];
+        *m = [m[0].min(p[0]), m[1].max(p[1]), m[2].max(p[2])];
+    }
+    merged
+}
+
+/// The corner heights of the level-`l` block `(bx, by)` of a map of
+/// `cells` cells (world heights from `h`, which clamps beyond the map) and
+/// the samples its stats read: up to its far corners, clamped to the map
+/// (nodes beyond it are clamped copies, so they are skipped).
+fn block_frame(
+    h: &impl Fn(usize, usize) -> f32,
+    cells: (usize, usize),
+    l: u32,
+    bx: usize,
+    by: usize,
+) -> ([f32; 4], Rect) {
+    let (cx, cy) = cells;
+    let s = 1usize << l;
+    let (x0, y0) = (bx * s, by * s);
+    let c = [h(x0, y0), h(x0 + s, y0), h(x0, y0 + s), h(x0 + s, y0 + s)];
+    let xe = (x0 + s).min(cx.max(x0));
+    let ye = (y0 + s).min(cy.max(y0));
+    (c, (x0, y0, xe, ye))
 }
 
 /// `(min, max, E_l)` of the level-`l` block `(bx, by)` (2^l cells a side)
@@ -449,17 +671,18 @@ impl Pyramid {
 /// beyond the map). The one definition both the full build and the
 /// incremental update use, so they agree bit for bit.
 fn block_stats(h: &impl Fn(usize, usize) -> f32, cells: (usize, usize), l: u32, bx: usize, by: usize) -> [f32; 3] {
-    let (cx, cy) = cells;
-    let s = 1usize << l;
-    let (x0, y0) = (bx * s, by * s);
-    let c = [h(x0, y0), h(x0 + s, y0), h(x0, y0 + s), h(x0 + s, y0 + s)];
+    let (c, area) = block_frame(h, cells, l, bx, by);
+    scan(h, c, (bx << l, by << l), 1 << l, area)
+}
+
+/// `(min, max, largest deviation)` of the samples `rows` (inclusive) of
+/// the block at `origin`, `s` cells a side, with corner heights `c`.
+fn scan(h: &impl Fn(usize, usize) -> f32, c: [f32; 4], origin: (usize, usize), s: usize, rows: Rect) -> [f32; 3] {
+    let (x0, y0) = origin;
     let (mut lo, mut hi, mut err) = (f32::MAX, f32::MIN, 0.0f32);
-    // nodes beyond the map are clamped copies: skip them
-    let xe = (x0 + s).min(cx.max(x0));
-    let ye = (y0 + s).min(cy.max(y0));
-    for y in y0..=ye {
+    for y in rows.1..=rows.3 {
         let ty = (y - y0) as f32 / s as f32;
-        for x in x0..=xe {
+        for x in rows.0..=rows.2 {
             let tx = (x - x0) as f32 / s as f32;
             let v = h(x, y);
             // The mesh is triangles, not bilinear patches: measure against
@@ -562,6 +785,81 @@ mod tests {
         )
     }
 
+    /// The samples of each of `rects`, row-major.
+    fn samples(hm: &Heightmap, rects: &[Rect]) -> Vec<Vec<f32>> {
+        rects
+            .iter()
+            .map(|&(x0, y0, x1, y1)| {
+                (y0..=y1)
+                    .flat_map(|y| hm.data[y * hm.width + x0..=y * hm.width + x1].iter().copied())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The error of a block follows from the changed samples unless the
+    /// change lowers its worst sample: raising a spike above everything,
+    /// or editing away from it, scans no large block; flattening it again
+    /// rescans the blocks it was the worst of. Every step equals a rebuild.
+    #[test]
+    fn errors_follow_from_the_changed_samples_unless_the_worst_sample_drops() {
+        let mut hm = generate(129, 129, 5);
+        let (scale, offset) = (300.0, 10.0);
+        let mut pyramid = build_pyramid(&hm, scale, offset);
+        let spike = (41, 70);
+        let flat = hm.data[spike.1 * hm.width + spike.0];
+        let set = |hm: &mut Heightmap, pyramid: &mut Pyramid, (x, y): (usize, usize), v: f32| {
+            let rect = [(x, y, x, y)];
+            let was = samples(hm, &rect);
+            hm.data[y * hm.width + x] = v;
+            let change = pyramid.update(hm, scale, offset, &rect, &was);
+            let rebuilt = build_pyramid(hm, scale, offset);
+            assert_eq!(bits(pyramid), bits(&rebuilt), "setting {x}, {y} to {v}");
+            change.rescans
+        };
+        assert_eq!(set(&mut hm, &mut pyramid, spike, 5.0), 0, "raising the spike");
+        assert_eq!(set(&mut hm, &mut pyramid, (90, 20), 2.0), 0, "an edit away from it");
+        let rescans = set(&mut hm, &mut pyramid, spike, flat);
+        // Levels 3 to 7 (the top): the spike was the worst sample of each
+        // block holding it.
+        assert_eq!(rescans, 5, "flattening it");
+    }
+
+    /// The full scans on threads (runs of blocks, and bands of rows of one
+    /// block) give the same bits as the scan on one thread: a 512-cell map
+    /// rewritten whole, then a spike raised and flattened (which rescans the
+    /// top block, 513² samples).
+    #[test]
+    fn threaded_scans_equal_a_rebuild() {
+        let mut hm = generate(513, 513, 9);
+        let (scale, offset) = (250.0, -4.0);
+        let mut pyramid = build_pyramid(&hm, scale, offset);
+        let whole = [(0, 0, 512, 512)];
+        let was = samples(&hm, &whole);
+        for (i, v) in hm.data.iter_mut().enumerate() {
+            *v = 0.5 * *v + 0.0001 * (i % 97) as f32;
+        }
+        pyramid.update(&hm, scale, offset, &whole, &was);
+        assert_eq!(
+            bits(&pyramid),
+            bits(&build_pyramid(&hm, scale, offset)),
+            "the whole map"
+        );
+        let spike = [(301, 222, 301, 222)];
+        let flat = samples(&hm, &spike);
+        hm.data[222 * 513 + 301] = 9.0;
+        pyramid.update(&hm, scale, offset, &spike, &flat);
+        let raised = samples(&hm, &spike);
+        hm.data[222 * 513 + 301] = flat[0][0];
+        let change = pyramid.update(&hm, scale, offset, &spike, &raised);
+        assert_eq!(change.rescans, 7, "levels 3 to 9 rescan");
+        assert_eq!(
+            bits(&pyramid),
+            bits(&build_pyramid(&hm, scale, offset)),
+            "the spike flattened"
+        );
+    }
+
     fn inside(rects: &[Rect], n: usize, i: usize) -> bool {
         rects
             .iter()
@@ -595,6 +893,8 @@ mod tests {
             ],
         ];
         for (n, edit) in edits.into_iter().enumerate() {
+            let rects: Vec<Rect> = edit.iter().map(|e| e.0).collect();
+            let was = samples(&hm, &rects);
             for &((x0, y0, x1, y1), value) in edit {
                 for y in y0..=y1 {
                     for x in x0..=x1 {
@@ -602,12 +902,16 @@ mod tests {
                     }
                 }
             }
-            let rects: Vec<Rect> = edit.iter().map(|e| e.0).collect();
             let before = bits(&pyramid);
-            let change = pyramid.update(&hm, scale, offset, &rects);
+            let change = pyramid.update(&hm, scale, offset, &rects, &was);
             let after = bits(&pyramid);
             let rebuilt = build_pyramid(&hm, scale, offset);
             assert_eq!(after, bits(&rebuilt), "edit {n}: the update equals the rebuild");
+            assert_eq!(
+                pyramid.world_range(),
+                hm.world_range(scale, offset),
+                "edit {n}: the height range"
+            );
             let mut changed = 0;
             for (l, (old, new)) in before.0.iter().zip(&after.0).enumerate() {
                 let side = (old.len() as f64).sqrt() as usize;
