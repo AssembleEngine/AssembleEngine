@@ -1,18 +1,19 @@
-//! Terrain edits from the sim to the renderer: the nav service publishes
-//! the terrain after each landed ground change ([`GroundFeed`]) with one
-//! rectangle around everything that changed, which for edits scattered
-//! over the map is most of it. A thread here compares the new terrain with
-//! the previous one inside that rectangle, tile by tile, and turns the
-//! changed tiles into texture regions with a [`TerrainEditor`] (off the
-//! render and sim threads: an edit that lowers a large pyramid block's
-//! worst sample rescans that block), then hands them to the render thread
-//! (the scene's `Ground::edits`, `ae_render::scene::ground`).
+//! Terrain edits from the sim to the renderer: the nav service hands every
+//! terrain patch to a [`GroundFeed`] the tick it commits it (its nav repair
+//! lands later, with the edits of up to `REPAIR_EVERY_MS` together). A
+//! thread here applies them to its own copy of the terrain ([`Ground`]),
+//! groups the cells whose ground changed by tile and turns those into
+//! texture regions with a [`TerrainEditor`] (off the render and sim
+//! threads: an edit that lowers a large pyramid block's worst sample
+//! rescans that block), then hands them to the render thread (the scene's
+//! `Ground::edits`, `ae_render::scene::ground`).
 
-use ae_nav::terrain::{SharedTerrain, Terrain};
+use ae_nav::terrain::{Terrain, TerrainPatch};
 use ae_render::terrain::edit::TerrainEditor;
 use ae_render::terrain::info::TerrainUpdate;
 use ae_render::terrain::view::{TerrainEdits, TerrainSource};
-use ae_services::nav::{GroundFeed, GroundUpdate};
+use ae_services::nav::{Ground, GroundFeed};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -25,56 +26,40 @@ pub fn cell_ground(terrain: &Terrain, relief: f32) -> impl Fn(usize, usize) -> f
     move |x, y| terrain.ground_height(y * cx + x) as f32 * 0.1 * relief
 }
 
-/// Side of the tiles changes are found in (cells).
+/// Side of the tiles changes are grouped in (cells).
 pub const TILE: i32 = 32;
 
-/// The cells of `cells` (inclusive) whose ground height or material
-/// differs between `old` and `new`: per `TILE`-square tile with any, the
-/// rectangle around its changed cells, in row-major tile order.
-pub fn changed_rects(old: &Terrain, new: &Terrain, cells: (i32, i32, i32, i32)) -> Vec<(i32, i32, i32, i32)> {
-    let (cx, cy) = (new.geom.cells_x, new.geom.cells_y);
-    let (x0, y0) = (cells.0.max(0), cells.1.max(0));
-    let (x1, y1) = (cells.2.min(cx - 1), cells.3.min(cy - 1));
-    let mut rects = Vec::new();
-    if x1 < x0 || y1 < y0 {
-        return rects;
+/// The rectangle around `cells` in each `TILE`-square tile that has any, in
+/// row-major tile order.
+pub fn tile_rects(cells: &[(i32, i32)]) -> Vec<(i32, i32, i32, i32)> {
+    let mut tiles: BTreeMap<(i32, i32), (i32, i32, i32, i32)> = BTreeMap::new();
+    for &(x, y) in cells {
+        let r = tiles.entry((y / TILE, x / TILE)).or_insert((x, y, x, y));
+        *r = (r.0.min(x), r.1.min(y), r.2.max(x), r.3.max(y));
     }
-    for ty in (y0 / TILE)..=(y1 / TILE) {
-        for tx in (x0 / TILE)..=(x1 / TILE) {
-            let mut r = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-            for y in (ty * TILE).max(y0)..=((ty + 1) * TILE - 1).min(y1) {
-                for x in (tx * TILE).max(x0)..=((tx + 1) * TILE - 1).min(x1) {
-                    let i = (y * cx + x) as usize;
-                    if old.ground_height(i) != new.ground_height(i) || old.material[i] != new.material[i] {
-                        r = (r.0.min(x), r.1.min(y), r.2.max(x), r.3.max(y));
-                    }
-                }
-            }
-            if r.0 <= r.2 {
-                rects.push(r);
-            }
-        }
-    }
-    rects
+    tiles.into_values().collect()
 }
 
-/// The texture regions for `update`, against the terrain the textures
-/// show (`shown`, then replaced by the update's).
+/// The texture regions for `patches`, applied to `ground` (the terrain the
+/// textures show), and how many tiles changed.
 pub fn edit(
     editor: &mut TerrainEditor,
-    shown: &mut SharedTerrain,
-    update: &GroundUpdate,
+    ground: &mut Ground,
+    patches: Vec<TerrainPatch>,
     relief: f32,
 ) -> Option<(TerrainUpdate, usize)> {
-    let t = &update.terrain;
-    let rects = changed_rects(shown, t, update.cells);
+    let rects = tile_rects(&ground.apply(patches));
+    if rects.is_empty() {
+        return None;
+    }
+    let t = &ground.terrain;
     let cx = t.geom.cells_x as usize;
-    let result = editor.edit(update.version, &rects, cell_ground(t, relief), |x, y| {
-        t.material[y * cx + x]
-    });
-    *shown = t.clone();
+    let result = editor.edit(t.version, &rects, cell_ground(t, relief), |x, y| t.material[y * cx + x]);
     result.map(|u| (u, rects.len()))
 }
+
+/// An update made slower than this (ms) is reported.
+const SLOW_MS: f32 = 10.0;
 
 pub struct GroundThread {
     stop: Arc<AtomicBool>,
@@ -86,25 +71,36 @@ impl GroundThread {
     pub fn start(
         feed: Arc<GroundFeed>,
         source: Arc<TerrainSource>,
-        mut shown: SharedTerrain,
+        shown: &Terrain,
         relief: f32,
         edits: Arc<Mutex<TerrainEdits>>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        let mut ground = Ground::new(shown.clone());
         let handle = std::thread::Builder::new()
             .name("terrain edits".into())
             .spawn(move || {
                 let mut editor = TerrainEditor::new(&source);
                 drop(source);
                 while !stop2.load(Ordering::Relaxed) {
-                    let Some(update) = feed.take() else {
+                    // Every patch since the last turn, as one update.
+                    let patches = feed.take();
+                    if patches.is_empty() {
                         std::thread::sleep(Duration::from_millis(15));
                         continue;
-                    };
+                    }
                     let started = Instant::now();
-                    if let Some((u, tiles)) = edit(&mut editor, &mut shown, &update, relief) {
-                        eprintln!("terrain version {}: {tiles} changed tiles in cells {:?}, {} bytes to upload, made in {:.1} ms", u.version, update.cells, u.bytes(), started.elapsed().as_secs_f32() * 1e3);
+                    if let Some((u, tiles)) = edit(&mut editor, &mut ground, patches, relief) {
+                        let ms = started.elapsed().as_secs_f32() * 1e3;
+                        // Updates come each tick in a battle: only the slow.
+                        if ms > SLOW_MS {
+                            eprintln!(
+                                "terrain version {}: {tiles} changed tiles, {} bytes to upload, made in {ms:.1} ms",
+                                u.version,
+                                u.bytes()
+                            );
+                        }
                         edits.lock().unwrap_or_else(|p| p.into_inner()).pending.push(u);
                     }
                 }
@@ -129,31 +125,55 @@ impl Drop for GroundThread {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ae_nav::terrain::CellEdit;
 
-    /// Changed cells come back as one tight rectangle per tile, and only
-    /// inside the rectangle asked about; cost-only changes do not count.
+    fn edit(x: i32, y: i32) -> CellEdit {
+        CellEdit {
+            x,
+            y,
+            blocked: None,
+            height: None,
+            lower: Some(30),
+            cost: None,
+            material: None,
+        }
+    }
+
+    /// Changed cells come back as one tight rectangle per tile; cost-only
+    /// changes and lowerings of ground already at 0 do not count.
     #[test]
-    fn changed_cells_are_found_tile_by_tile() {
-        let old = ae_nav::scenario::water_crossing_terrain(256);
-        let mut new = old.clone();
+    fn changed_cells_are_grouped_tile_by_tile() {
+        let mut ground = Ground::new(ae_nav::scenario::land_crossing_terrain(256));
+        assert!(!ground.terrain.has_water());
         let cx = 256usize;
-        let set_ground = |t: &mut Terrain, x: usize, y: usize| {
-            let i = y * cx + x;
-            t.height[i] += 30;
-        };
+        ground.terrain.height[60 * cx + 60] = 0;
+        let version = ground.terrain.version;
+        let mut a = TerrainPatch::new();
         // Two cells in one tile, one across the tile boundary from them,
-        // a material change, a cost change (ignored) and a change outside
-        // the asked rectangle.
-        set_ground(&mut new, 40, 40);
-        set_ground(&mut new, 45, 50);
-        set_ground(&mut new, 64, 50);
-        new.material[70 * cx + 100] ^= 1;
-        new.move_cost[10 * cx + 10] = 99;
-        set_ground(&mut new, 200, 200);
-        let rects = changed_rects(&old, &new, (0, 0, 150, 150));
-        assert_eq!(rects, [(40, 40, 45, 50), (64, 50, 64, 50), (100, 70, 100, 70)]);
-        assert_eq!(changed_rects(&old, &new, (0, 0, 255, 255)).len(), 4);
-        assert!(changed_rects(&old, &old, (0, 0, 255, 255)).is_empty());
-        assert!(changed_rects(&old, &new, (300, 300, 400, 400)).is_empty());
+        // and one already at the bottom.
+        for (x, y) in [(40, 40), (45, 50), (64, 50), (60, 60)] {
+            a.push(edit(x, y));
+        }
+        a.finish();
+        let mut b = TerrainPatch::new();
+        b.push(CellEdit {
+            material: Some(ground.terrain.material[70 * cx + 100] ^ 1),
+            lower: None,
+            ..edit(100, 70)
+        });
+        b.push(CellEdit {
+            cost: Some(99),
+            lower: None,
+            ..edit(10, 10)
+        });
+        b.finish();
+        let cells = ground.apply(vec![a, b]);
+        assert_eq!(cells, [(40, 40), (45, 50), (64, 50), (100, 70)]);
+        assert_eq!(
+            tile_rects(&cells),
+            [(40, 40, 45, 50), (64, 50, 64, 50), (100, 70, 100, 70)]
+        );
+        assert_eq!(ground.terrain.version, version + 2, "a version a patch");
+        assert!(ground.apply(Vec::new()).is_empty());
     }
 }

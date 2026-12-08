@@ -73,9 +73,9 @@
 //!   despawned; a killed fox digs a crater in its cell (the ground lowered
 //!   by [`CRATER_DM_PER_M`] a metre of its radius, times the second
 //!   parameter's crater scale, from where it is: craters in one cell add
-//!   up), through
-//!   nav's terrain edits), landed in batches every [`CRATER_EVERY`] ticks
-//!   (`craters`). Each step is a stream the next reads, in event order, so
+//!   up) through nav's terrain edits, the tick after the kill (`craters`;
+//!   the ground a player sees follows at once, movement when nav's next
+//!   repair lands them, at most every 2 s). Each step is a stream the next reads, in event order, so
 //!   the result never depends on how many workers emitted.
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
@@ -269,11 +269,6 @@ pub fn crater_percent(param2: u64) -> u32 {
         n => n as u32,
     }
 }
-/// Ticks between crater batches: each batch is one nav repair (a repair
-/// drops nav's destination contexts), not one a death. Shorter than a
-/// fallen unit lies, so every one is still there for its batch.
-pub const CRATER_EVERY: u64 = 60;
-const _: () = assert!(CRATER_EVERY * 1000 < LIE_MS as u64 * 30);
 /// A fallen unit's smoke (`content/data/effects.json`), at the scale of
 /// its radius.
 pub const WRECK_SMOKE: &str = "wreck_smoke";
@@ -1367,20 +1362,16 @@ fn react(run: &Run) {
     }
 }
 
-/// Every [`CRATER_EVERY`] ticks, the [`crater`]s of the units killed in the
-/// ticks since the last batch (a kill's `Dying` is there from the next
-/// tick, so each kill is in exactly one batch).
+/// The [`crater`]s of the units killed in the previous tick (a kill's
+/// `Dying` is there from the next tick, so each kill digs once). Nav
+/// gathers them into its repairs (`ae_services::nav::REPAIR_EVERY_MS`).
 #[system(serial, read(Dying, Position, Body), emits(TerrainEdit))]
 fn craters(run: &Run) {
     let tick = run.tick();
-    if !tick.is_multiple_of(CRATER_EVERY) {
-        return;
-    }
     let (dying, positions, bodies) = (run.read::<Dying>(), run.read::<Position>(), run.read::<Body>());
     let percent = crater_percent(run.param2());
     for i in run.rows() {
-        let at = dying[i].killed_at;
-        if at < tick && at + CRATER_EVERY >= tick {
+        if dying[i].killed_at + 1 == tick {
             emit(&crater(positions[i], bodies[i], percent));
         }
     }

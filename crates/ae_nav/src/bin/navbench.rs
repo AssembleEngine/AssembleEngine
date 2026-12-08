@@ -1483,7 +1483,7 @@ fn build_scaling(opts: &Opts) {
             let built = NavHierarchy::build_parallel(terrain.clone(), &profiles, threads);
             best_build = best_build.min(t.elapsed().as_secs_f64() * 1000.0);
             let t = Instant::now();
-            let repaired = built.rebuild_local(edited.clone(), rect, threads);
+            let repaired = built.rebuild_local(edited.clone(), &[rect], threads);
             best_repair = best_repair.min(t.elapsed().as_secs_f64() * 1000.0);
             h = Some(built);
             r = Some(repaired);

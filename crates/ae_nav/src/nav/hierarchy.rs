@@ -720,13 +720,13 @@ impl NavHierarchy {
     }
 
     /// Local repair after a terrain edit whose changed cells lie inside the
-    /// inclusive rect. Passability is recomputed only within the clearance
-    /// influence margin; regions and intra-sector edges only for sectors that
-    /// margin touches (plus sectors whose boundary nodes changed).
-    pub fn rebuild_local(&self, terrain: Arc<Terrain>, rect: (i32, i32, i32, i32), threads: usize) -> Self {
+    /// inclusive rects. Passability is recomputed only within the clearance
+    /// influence margin of each; regions and intra-sector edges only for
+    /// sectors those margins touch (plus sectors whose boundary nodes
+    /// changed).
+    pub fn rebuild_local(&self, terrain: Arc<Terrain>, rects: &[(i32, i32, i32, i32)], threads: usize) -> Self {
         let start = std::time::Instant::now();
         let g = terrain.geom.clone();
-        let (x0, y0, x1, y1) = rect;
         let sector_count = (g.sectors_x() * g.sectors_y()) as usize;
         // Profiles are independent: repair them at the same time.
         let profiles: Vec<usize> = (0..self.grids.len()).collect();
@@ -734,24 +734,28 @@ impl NavHierarchy {
             let (grid, prev) = (&self.grids[k], &self.hierarchies[k]);
             let mut grid = grid.clone();
             let m = grid.influence_margin();
-            let (ax0, ay0, ax1, ay1) = (
-                (x0 - m).max(0),
-                (y0 - m).max(0),
-                (x1 + m).min(g.cells_x - 1),
-                (y1 + m).min(g.cells_y - 1),
-            );
-            grid.recompute_rect(&terrain, ax0, ay0, ax1, ay1);
             let mut dirty = vec![false; sector_count];
-            // Field costs read the cell across a portal too, so widen by one.
-            let (dx0, dy0, dx1, dy1) = (
-                (ax0 - 1).max(0),
-                (ay0 - 1).max(0),
-                (ax1 + 1).min(g.cells_x - 1),
-                (ay1 + 1).min(g.cells_y - 1),
-            );
-            for sy in dy0 / g.sector_cells..=dy1 / g.sector_cells {
-                for sx in dx0 / g.sector_cells..=dx1 / g.sector_cells {
-                    dirty[g.sector_index(SectorPos::new(sx, sy))] = true;
+            for &(x0, y0, x1, y1) in rects {
+                let (ax0, ay0, ax1, ay1) = (
+                    (x0 - m).max(0),
+                    (y0 - m).max(0),
+                    (x1 + m).min(g.cells_x - 1),
+                    (y1 + m).min(g.cells_y - 1),
+                );
+                // Recomputing a cell twice (overlapping margins) leaves it
+                // as the first time did.
+                grid.recompute_rect(&terrain, ax0, ay0, ax1, ay1);
+                // Field costs read the cell across a portal too, so widen by one.
+                let (dx0, dy0, dx1, dy1) = (
+                    (ax0 - 1).max(0),
+                    (ay0 - 1).max(0),
+                    (ax1 + 1).min(g.cells_x - 1),
+                    (ay1 + 1).min(g.cells_y - 1),
+                );
+                for sy in dy0 / g.sector_cells..=dy1 / g.sector_cells {
+                    for sx in dx0 / g.sector_cells..=dx1 / g.sector_cells {
+                        dirty[g.sector_index(SectorPos::new(sx, sy))] = true;
+                    }
                 }
             }
             let (h, n) = ProfileHierarchy::build(&terrain, &grid, Some(prev), &dirty, threads);
@@ -907,7 +911,7 @@ mod tests {
         let (t2, applied) = base.with_patch(patch);
         let t2 = Arc::new(t2);
         let rect = applied.dirty_cells().unwrap();
-        let local = h0.rebuild_local(t2.clone(), rect, 2);
+        let local = h0.rebuild_local(t2.clone(), &[rect], 2);
         let full = NavHierarchy::build(t2.clone(), &profiles);
         assert!(local.sectors_recomputed < full.sectors_recomputed);
         for (a, b) in local.hierarchies.iter().zip(&full.hierarchies) {
@@ -989,11 +993,54 @@ mod tests {
             let (t2, applied) = t.with_patch(patch);
             t = Arc::new(t2);
             let Some(rect) = applied.dirty_cells() else { continue };
-            h = h.rebuild_local(t.clone(), rect, 3);
+            h = h.rebuild_local(t.clone(), &[rect], 3);
             assert_same(&h, &NavHierarchy::build(t.clone(), &profiles));
             repairs += 1;
         }
         assert!(repairs >= 20, "only {repairs} edits changed the terrain");
+    }
+
+    /// A repair over several rectangles far apart (one per sector a batch
+    /// of craters touches) builds what a full build does.
+    #[test]
+    fn local_repairs_over_several_rects_match_full_builds() {
+        let mut tt = TestTerrain::new(99, 83);
+        tt.wall(30, 0, 31, 50);
+        let profiles = default_profiles(1.0);
+        let mut t = Arc::new(tt.into_terrain(1));
+        let mut h = NavHierarchy::build(t.clone(), &profiles);
+        let mut rng = crate::rng::Rng::new(11);
+        for _ in 0..12 {
+            let mut patch = crate::terrain::TerrainPatch::new();
+            let mut rects = Vec::new();
+            for _ in 0..4 {
+                let (x, y) = (rng.range_i32(0, 95), rng.range_i32(0, 79));
+                let (blocked, height) = match rng.range_i32(0, 3) {
+                    0 => (Some(true), None),
+                    1 => (Some(false), None),
+                    _ => (None, Some(rng.range_i32(0, 400) as i16)),
+                };
+                for yy in y..y + 3 {
+                    for xx in x..x + 3 {
+                        patch.push(crate::terrain::CellEdit {
+                            x: xx,
+                            y: yy,
+                            blocked,
+                            height,
+                            lower: None,
+                            cost: None,
+                            material: None,
+                        });
+                    }
+                }
+                rects.push((x, y, x + 2, y + 2));
+            }
+            patch.finish();
+            let (t2, _) = t.with_patch(patch);
+            t = Arc::new(t2);
+            h = h.rebuild_local(t.clone(), &rects, 3);
+            assert_same(&h, &NavHierarchy::build(t.clone(), &profiles));
+        }
     }
 
     #[test]

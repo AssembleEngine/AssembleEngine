@@ -1691,13 +1691,15 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
             sim.tick()?;
         }
         let ticked = started.elapsed() - built;
-        if let (Some(update), Some(mut shown)) = (ground.take(), nav) {
+        if let (patches, Some(shown)) = (ground.take(), nav)
+            && !patches.is_empty()
+        {
             let mut editor = TerrainEditor::new(&source);
-            if let Some((u, tiles)) = ground::edit(&mut editor, &mut shown, &update, o.relief) {
+            let mut copy = ae_services::nav::Ground::new((*shown).clone());
+            if let Some((u, tiles)) = ground::edit(&mut editor, &mut copy, patches, o.relief) {
                 eprintln!(
-                    "terrain version {}: {tiles} changed tiles in cells {:?}, {} bytes to upload",
+                    "terrain version {}: {tiles} changed tiles, {} bytes to upload",
                     u.version,
-                    update.cells,
                     u.bytes()
                 );
                 inputs.ground.edits.lock().unwrap().pending.push(u);
@@ -1998,7 +2000,7 @@ fn run(o: Options) -> Result<ExitCode> {
             ground_thread = Some(ground::GroundThread::start(
                 ground.clone(),
                 source.clone(),
-                shown,
+                &shown,
                 o.relief,
                 inputs.ground.edits.clone(),
             ));

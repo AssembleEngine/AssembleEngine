@@ -2314,7 +2314,7 @@ impl Simulation {
         let job = WorkerJob::RepairHierarchy {
             previous: Arc::clone(&self.hierarchy),
             patches,
-            rect,
+            rects: vec![rect],
             threads: self.cfg.worker_count,
         };
         let due = tick_at_or_after_us(sim_time_us(self.tick) + REPAIR_DELAY_MS * 1000).max(self.tick + 1);

@@ -25,9 +25,12 @@
 //!    velocities and radii from the rows) on the service's own thread pool,
 //!    then writes positions, velocities and each agent's mode back;
 //! 6. emits a `TerrainChanged` for every terrain repair that landed in the
-//!    step (a patch lands with its navigation repair a fixed sim-time delay
-//!    after it was queued; patches queued while a repair runs land with the
-//!    next one, under one event).
+//!    step (a patch lands with its navigation repair, which starts at most
+//!    every [`REPAIR_EVERY_MS`] of sim time and lands a fixed delay later;
+//!    the patches waiting for a repair land with it, under one event);
+//! 7. with a [`GroundFeed`], hands it the patches committed in the step:
+//!    the ground a player sees follows the edits each tick, not the
+//!    repairs.
 //!
 //! The service's own state (cohorts, slots, fields, jobs) is the system's
 //! digest part. Driven by the same plan, it reaches the same state hash as
@@ -43,7 +46,7 @@ use ae_nav::nav::{MovementProfile, min_clearance_cells, profiles_for, water_prof
 use ae_nav::scenario::{self, Plan};
 use ae_nav::service::{BodyColumns, CommandKind, CommandPayload, NavConfig, NavService, UnitSpec};
 use ae_nav::terrain::Medium;
-use ae_nav::terrain::{CellEdit, SharedTerrain, TerrainPatch};
+use ae_nav::terrain::{CellEdit, TerrainPatch};
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Goal, MapStart, MoveOrder,
     NavAgent, NavMode, OrderPoint, Position, Sensor, Team, TerrainChanged, TerrainEdit, changed, order, overlay,
@@ -105,53 +108,72 @@ pub const CLASS_LOS: [f32; 5] = [650.0, 300.0, 500.0, 450.0, 350.0];
 pub const RADAR_EVERY: usize = 25;
 pub const RADAR_RANGE: f32 = 2200.0;
 
-/// The terrain as of the latest landed ground change, and the cells that
-/// changed since the reader last took it.
-#[derive(Clone, Debug)]
-pub struct GroundUpdate {
-    /// Terrain version (versions count patches, so they skip).
-    pub version: u32,
-    /// Inclusive cell rectangle `(x0, y0, x1, y1)` covering every cell
-    /// whose ground (height, water depth, blocked, material) changed since
-    /// the previous [`GroundFeed::take`].
-    pub cells: (i32, i32, i32, i32),
-    /// The whole authoritative terrain after the change (shared, immutable).
-    pub terrain: SharedTerrain,
-}
+/// Least sim time between two of nav's terrain repairs
+/// (`NavConfig::repair_every_ms`). A repair drops nav's destination
+/// contexts, so the edits of this long land together: the ground a player
+/// sees follows them each tick ([`GroundFeed`]), movement once they land.
+pub const REPAIR_EVERY_MS: u64 = 2000;
 
-/// Landed ground changes, newest wins: the nav system publishes after each
-/// step that landed one; a reader takes the latest terrain with the union
-/// of the rectangles it has not seen, so a reader that falls behind still
-/// refreshes everything that changed. Cost-only changes (cost edits,
-/// overlays) are not published: they do not change how the ground looks.
+/// Terrain patches as nav commits them, each in the step that committed it,
+/// before its repair lands: every patch nav applies (cost edits and
+/// overlays too, so a copy stays bit-equal), in nav's order. A reader takes
+/// them all and applies them to its [`Ground`].
 #[derive(Debug, Default)]
 pub struct GroundFeed {
-    pending: Mutex<Option<GroundUpdate>>,
+    pending: Mutex<Vec<TerrainPatch>>,
 }
 
 impl GroundFeed {
-    pub fn publish(&self, version: u32, cells: (i32, i32, i32, i32), terrain: SharedTerrain) {
-        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-        let cells = match pending.as_ref() {
-            Some(old) => (
-                old.cells.0.min(cells.0),
-                old.cells.1.min(cells.1),
-                old.cells.2.max(cells.2),
-                old.cells.3.max(cells.3),
-            ),
-            None => cells,
-        };
-        *pending = Some(GroundUpdate {
-            version,
-            cells,
-            terrain,
-        });
+    pub fn push(&self, patches: Vec<TerrainPatch>) {
+        self.pending.lock().unwrap_or_else(|p| p.into_inner()).extend(patches);
     }
 
-    /// The latest change and everything that changed before it since the
-    /// last call, or `None` if nothing did.
-    pub fn take(&self) -> Option<GroundUpdate> {
-        self.pending.lock().unwrap_or_else(|p| p.into_inner()).take()
+    /// The patches since the last call, oldest first (empty if none).
+    pub fn take(&self) -> Vec<TerrainPatch> {
+        std::mem::take(&mut *self.pending.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+}
+
+/// A reader's copy of nav's terrain: the map it started as, with the
+/// [`GroundFeed`]'s patches applied in order. After the patches of a
+/// repair it equals the terrain that repair lands, bit for bit (the same
+/// [`Terrain::apply_patch`](ae_nav::terrain::Terrain::apply_patch) on the
+/// same patches).
+#[derive(Clone, Debug)]
+pub struct Ground {
+    pub terrain: ae_nav::terrain::Terrain,
+}
+
+impl Ground {
+    pub fn new(terrain: ae_nav::terrain::Terrain) -> Self {
+        Self { terrain }
+    }
+
+    /// Apply `patches` in order; the cells `(x, y)` whose ground height
+    /// (the bed under water) or material changed, in row-major order.
+    pub fn apply(&mut self, patches: Vec<TerrainPatch>) -> Vec<(i32, i32)> {
+        let t = &mut self.terrain;
+        let (w, h) = (t.geom.cells_x, t.geom.cells_y);
+        // Each touched cell's ground before the first patch.
+        let mut before: BTreeMap<(i32, i32), (i16, u8)> = BTreeMap::new();
+        for p in patches {
+            for e in &p.cells {
+                let ground = e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some();
+                if ground && (0..w).contains(&e.x) && (0..h).contains(&e.y) {
+                    let i = (e.y * w + e.x) as usize;
+                    before.entry((e.y, e.x)).or_insert((t.ground_height(i), t.material[i]));
+                }
+            }
+            t.apply_patch(p);
+        }
+        before
+            .into_iter()
+            .filter(|&((y, x), was)| {
+                let i = (y * w + x) as usize;
+                (t.ground_height(i), t.material[i]) != was
+            })
+            .map(|((y, x), _)| (x, y))
+            .collect()
     }
 }
 
@@ -389,10 +411,14 @@ impl HostPlugin for NavPlugin {
                         plan: plan.take().context("nav_spawn listed twice")?,
                         plugin: self.clone(),
                     }),
-                    "nav" => Box::new(Nav::new(
-                        service.take().context("nav listed twice")?,
-                        self.ground.clone(),
-                    )),
+                    "nav" => {
+                        let mut service = service.take().context("nav listed twice")?;
+                        service.cfg.repair_every_ms = REPAIR_EVERY_MS;
+                        if self.ground.is_some() {
+                            service.keep_new_patches();
+                        }
+                        Box::new(Nav::new(service, self.ground.clone()))
+                    }
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
                         extent: self.extent(),
@@ -791,11 +817,12 @@ impl HostSystem for Nav {
                     flags,
                 }),
             )?;
-            if let (true, Some(feed)) = (c.ground, &self.ground) {
-                // The service's terrain is the newest landed version (this
-                // change's, or a later one in the same step: the feed
-                // keeps the union of the rectangles either way).
-                feed.publish(nav.terrain.version, c.cells, Arc::clone(&nav.terrain));
+        }
+        // 7. The step's patches, for the ground a player sees.
+        if let Some(feed) = &self.ground {
+            let patches = nav.take_new_patches();
+            if !patches.is_empty() {
+                feed.push(patches);
             }
         }
         Ok(())

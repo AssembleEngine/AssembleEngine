@@ -154,6 +154,14 @@ pub struct NavConfig {
     pub avoidance_time_horizon: f32,
     /// Nearest neighbours each unit avoids.
     pub avoidance_neighbors: usize,
+    /// Least sim time between the starts of two terrain repairs; 0 (the
+    /// default, pathsim's) starts one as soon as the last has landed. Above
+    /// 0, edits wait for their repair (a leading edge: an edit after a quiet
+    /// spell starts one at once), are not pending until it starts (commands
+    /// and contexts are not held back for them), and a repair covers one
+    /// rectangle per sector its edits touch, not the rectangle around them
+    /// all.
+    pub repair_every_ms: u64,
 }
 
 impl Default for NavConfig {
@@ -182,6 +190,7 @@ impl Default for NavConfig {
             avoidance: true,
             avoidance_time_horizon: 1.0,
             avoidance_neighbors: 10,
+            repair_every_ms: 0,
             yield_after_ticks: 0,
         }
     }
@@ -681,8 +690,18 @@ pub struct NavService {
     /// A latency sample came in since the summary.
     latency_dirty: bool,
     last_terrain_edit_tick: Option<u64>,
-    /// Union of edited cells not yet reflected in `hierarchy`.
+    /// Union of edited cells not yet reflected in `hierarchy` (those of
+    /// the repair in flight and, with `repair_every_ms` 0, of the edits
+    /// waiting for the next).
     pending_rect: Option<(i32, i32, i32, i32)>,
+    /// The same cells as rectangles: one with `repair_every_ms` 0, else one
+    /// per sector the edits touch.
+    pending_rects: Vec<(i32, i32, i32, i32)>,
+    /// Tick the latest repair started.
+    last_repair_start: Option<u64>,
+    /// Edits as they were committed, for [`Self::take_new_patches`]; `None`
+    /// when nobody takes them.
+    new_patches: Option<Vec<TerrainPatch>>,
     last_snapshot: Option<Arc<SimSnapshot>>,
     /// Whether `advance_tick` publishes a snapshot (see `set_publishing`).
     publishing: bool,
@@ -799,6 +818,9 @@ impl NavService {
             latency_dirty: false,
             last_terrain_edit_tick: None,
             pending_rect: None,
+            pending_rects: Vec::new(),
+            last_repair_start: None,
+            new_patches: None,
             last_snapshot: None,
             publishing: false,
             crowd: Arc::new(CrowdMap::default()),
@@ -1079,6 +1101,22 @@ impl NavService {
     /// (`REPAIR_DELAY_MS`), together with their nav repair.
     pub fn take_terrain_changes(&mut self) -> Vec<TerrainChange> {
         std::mem::take(&mut self.terrain_changes)
+    }
+
+    /// Keep the terrain patches committed from now on for
+    /// [`Self::take_new_patches`].
+    pub fn keep_new_patches(&mut self) {
+        self.new_patches.get_or_insert_with(Vec::new);
+    }
+
+    /// The terrain patches committed since the last call (after
+    /// [`Self::keep_new_patches`]), oldest first: every patch the service
+    /// will apply, in its order, each the tick it was committed, before its
+    /// repair lands. Applied with [`Terrain::apply_patch`] in this order to a
+    /// copy of the service's terrain they make the terrain each repair
+    /// lands, bit for bit.
+    pub fn take_new_patches(&mut self) -> Vec<TerrainPatch> {
+        self.new_patches.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Write every unit's [`UnitMode`] (as `u8`, rows in service order).
@@ -2672,13 +2710,26 @@ impl NavService {
             return;
         };
         self.last_terrain_edit_tick = Some(tick);
-        self.pending_rect = Some(union_rect(self.pending_rect, rect));
+        if let Some(new) = &mut self.new_patches {
+            new.push(patch.clone());
+        }
+        if self.cfg.repair_every_ms == 0 {
+            self.pending_rect = Some(union_rect(self.pending_rect, rect));
+            self.pending_rects = vec![self.pending_rect.unwrap()];
+        }
         self.unrepaired_patches.push(patch);
         self.start_repair();
     }
 
+    /// Start a repair of the edits waiting for one, unless one is in flight
+    /// or (`repair_every_ms`) the last started too recently.
     fn start_repair(&mut self) {
         if self.unrepaired_patches.is_empty() || self.repair_rect.is_some() {
+            return;
+        }
+        let every = self.cfg.repair_every_ms;
+        let held = |last: u64| sim_time_us(self.tick) < sim_time_us(last) + every * 1000;
+        if every > 0 && self.last_repair_start.is_some_and(held) {
             return;
         }
         let patches = std::mem::take(&mut self.unrepaired_patches);
@@ -2689,12 +2740,21 @@ impl NavService {
         else {
             return;
         };
+        let rects = match every {
+            0 => vec![rect],
+            _ => sector_rects(&patches, self.terrain.geom.sector_cells),
+        };
+        self.last_repair_start = Some(self.tick);
         self.repair_rect = Some(rect);
         self.repair_ground = patches.iter().any(|p| p.changes_ground());
+        if every > 0 {
+            self.pending_rect = Some(rect);
+            self.pending_rects = rects.clone();
+        }
         let job = WorkerJob::RepairHierarchy {
             previous: Arc::clone(&self.hierarchy),
             patches,
-            rect,
+            rects,
             threads: self.cfg.worker_count,
         };
         let due = tick_at_or_after_us(sim_time_us(self.tick) + REPAIR_DELAY_MS * 1000).max(self.tick + 1);
@@ -2734,9 +2794,6 @@ impl NavService {
     /// lands: the edit rect plus the clearance influence margin.
     fn pending_dirty_sectors(&self) -> BTreeSet<u32> {
         let mut out = BTreeSet::new();
-        let Some((x0, y0, x1, y1)) = self.pending_rect else {
-            return out;
-        };
         let g = &self.hierarchy.terrain.geom;
         let m = self
             .hierarchy
@@ -2746,15 +2803,17 @@ impl NavService {
             .max()
             .unwrap_or(1)
             + 1;
-        let (x0, y0, x1, y1) = (
-            (x0 - m).max(0),
-            (y0 - m).max(0),
-            (x1 + m).min(g.cells_x - 1),
-            (y1 + m).min(g.cells_y - 1),
-        );
-        for sy in y0 / g.sector_cells..=y1 / g.sector_cells {
-            for sx in x0 / g.sector_cells..=x1 / g.sector_cells {
-                out.insert(g.sector_index(SectorPos::new(sx, sy)) as u32);
+        for &(x0, y0, x1, y1) in &self.pending_rects {
+            let (x0, y0, x1, y1) = (
+                (x0 - m).max(0),
+                (y0 - m).max(0),
+                (x1 + m).min(g.cells_x - 1),
+                (y1 + m).min(g.cells_y - 1),
+            );
+            for sy in y0 / g.sector_cells..=y1 / g.sector_cells {
+                for sx in x0 / g.sector_cells..=x1 / g.sector_cells {
+                    out.insert(g.sector_index(SectorPos::new(sx, sy)) as u32);
+                }
             }
         }
         out
@@ -2783,11 +2842,17 @@ impl NavService {
                 ground: self.repair_ground,
             });
         }
-        self.pending_rect = self
-            .unrepaired_patches
-            .iter()
-            .filter_map(|p| p.dirty_cells())
-            .reduce(|a, b| union_rect(Some(a), b));
+        // Edits held for the next repair are pending only without a
+        // `repair_every_ms` (it makes them pending when it starts).
+        self.pending_rect = match self.cfg.repair_every_ms {
+            0 => self
+                .unrepaired_patches
+                .iter()
+                .filter_map(|p| p.dirty_cells())
+                .reduce(|a, b| union_rect(Some(a), b)),
+            _ => None,
+        };
+        self.pending_rects = self.pending_rect.into_iter().collect();
         self.nav.terrain_rebuilds += 1;
         self.nav.last_repair_ms = self.hierarchy.build_ms;
         self.nav.last_repair_sectors = self.hierarchy.sectors_recomputed;
@@ -3179,6 +3244,8 @@ impl NavService {
         while let Some(p) = self.queued_terrain.pop_front() {
             self.handle_terrain_patch(p, tick);
         }
+        // Edits held for `repair_every_ms` start their repair when it is up.
+        self.start_repair();
         self.apply_due_jobs();
         ph.jobs_ms = split();
         // Commands are interpreted against an up-to-date hierarchy only; while
@@ -4794,6 +4861,24 @@ fn union_rect(a: Option<(i32, i32, i32, i32)>, b: (i32, i32, i32, i32)) -> (i32,
         Some(a) => (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
         None => b,
     }
+}
+
+/// One rectangle per sector of `sector_cells` the patches' cells touch:
+/// around those cells, in sector order (row-major).
+fn sector_rects(patches: &[TerrainPatch], sector_cells: i32) -> Vec<(i32, i32, i32, i32)> {
+    let mut rects: BTreeMap<(i32, i32), (i32, i32, i32, i32)> = BTreeMap::new();
+    let cells = patches.iter().flat_map(|p| {
+        p.cells
+            .iter()
+            .map(|c| (c.x, c.y))
+            .chain(p.overlay.iter().map(|o| (o.0, o.1)))
+    });
+    for (x, y) in cells {
+        let key = (y.div_euclid(sector_cells), x.div_euclid(sector_cells));
+        let r = rects.get(&key).copied();
+        rects.insert(key, union_rect(r, (x, y, x, y)));
+    }
+    rects.into_values().collect()
 }
 
 fn sim_time_us(tick: u64) -> u64 {

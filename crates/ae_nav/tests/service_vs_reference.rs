@@ -289,6 +289,50 @@ fn terrain_edits_are_reported_when_they_land() {
     assert!(nav.take_terrain_changes().is_empty());
 }
 
+/// With `repair_every_ms`, an edit after a quiet spell starts its repair at
+/// once and the edits after it wait for the next, which starts when the
+/// time is up and lands them all together. The patches handed out the tick
+/// they are committed, applied in order to a copy of the start terrain,
+/// make each landed terrain bit for bit.
+#[test]
+fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
+    let (mut nav, mut cols) = setup(1);
+    // 15 ticks at 30 Hz.
+    nav.cfg.repair_every_ms = 500;
+    nav.keep_new_patches();
+    let mut copy = (*nav.terrain).clone();
+    let mut changes = Vec::new();
+    let mut handed = Vec::new();
+    nav.in_pool(|nav| {
+        for t in 1..=40u64 {
+            if [2, 5, 9].contains(&t) {
+                let x = 100 + t as i32 * 60;
+                nav.queue_terrain_patch(brush_patch(CellPos::new(x, 100), 2, None, Some(900 + t as i16), None));
+            }
+            cols.step(nav);
+            for p in nav.take_new_patches() {
+                handed.push(t);
+                copy.apply_patch(p);
+            }
+            for c in nav.take_terrain_changes() {
+                assert_eq!(
+                    (copy.version, copy.digest()),
+                    (nav.terrain.version, nav.terrain.digest())
+                );
+                changes.push(c);
+            }
+        }
+    });
+    assert_eq!(handed, [2, 5, 9], "each patch is handed out the tick it is committed");
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    let (a, b) = (changes[0], changes[1]);
+    // The first starts at once and lands two ticks later; the other two
+    // start 15 ticks after it and land together.
+    assert_eq!((a.tick, b.tick), (4, 19));
+    assert_eq!(a.cells, (218, 98, 222, 102));
+    assert_eq!(b.cells, (398, 98, 642, 102));
+}
+
 /// Without published snapshots (the sim's nav plugin publishes none), the
 /// hierarchies terrain repairs replace are still freed: a battle's craters
 /// land a repair every few ticks, each a whole hierarchy and terrain.

@@ -221,7 +221,7 @@ impl Game {
         self.runtime_with_ground(cfg, fx, None)
     }
 
-    /// With nav publishing its landed ground changes to `ground`, and the
+    /// With nav handing its terrain patches to `ground`, and the
     /// `fx` channel `fx` taps.
     fn runtime_with_ground(
         &self,
@@ -262,7 +262,7 @@ struct Watched {
     /// Units seen dying, and of those, seen gone again.
     killed: u64,
     removed: u64,
-    /// Craters landed: cells below the map's starting ground at the end.
+    /// Craters dug: cells below the map's starting ground at the end.
     craters: u64,
     /// Unit-ticks (sampled) idling and running, and flashes of units
     /// already dying.
@@ -426,8 +426,8 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         let mut world = rt.world_for(param, workers)?;
         let bots = SkirmishBot::pair(&rt)?;
         let start = ae_nav::scenario::land_crossing_terrain((EXTENT / 8) as i32);
-        // The latest landed ground (`GroundFeed::take` empties the feed).
-        let mut landed = None;
+        // The ground a player sees: the start with nav's patches applied.
+        let mut landed = ae_services::nav::Ground::new(start.clone());
         // Attack-moves engage: unit-ticks chasing and holding, and returns
         // from either to heading on.
         let (mut engaged, mut states) = ([0u64; 3], BTreeMap::<u64, u32>::new());
@@ -492,14 +492,11 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                     }
                 }
             }
-            if let Some(g) = ground.take() {
-                landed = Some(g.terrain);
-            }
+            landed.apply(ground.take());
             let m: [u32; 4] = decode(&rt.rows(&world, "Match")?[0].1);
             if m[0] != u32::MAX && world.tick > m[2] as u64 + 30 {
-                if let Some(t) = &landed {
-                    seen.craters = t.height.iter().zip(&start.height).filter(|(a, b)| a < b).count() as u64;
-                }
+                let t = &landed.terrain;
+                seen.craters = t.height.iter().zip(&start.height).filter(|(a, b)| a < b).count() as u64;
                 ensure!(
                     engaged.iter().all(|&n| n > 0),
                     "chase, hold and resume unit-ticks: {engaged:?}"
@@ -539,7 +536,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (0, 11047, 0x672b_a172_63de_7888_4a42_81ed_cb3d_b186),
+        (winner, at, d) == (0, 10717, 0x20e5_301c_759d_ea34_a637_77bf_6fbd_c93a),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(

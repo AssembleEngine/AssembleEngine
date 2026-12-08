@@ -17,11 +17,11 @@ pub enum WorkerJob {
     /// Terrain edits and the local hierarchy repair they need: `patches`
     /// are applied in order to a copy of `previous`'s terrain (copying a
     /// large map costs a few ms of memory bandwidth, so it happens here, not
-    /// on the simulation thread); `rect` (inclusive) covers their cells.
+    /// on the simulation thread); `rects` (inclusive) cover their cells.
     RepairHierarchy {
         previous: Arc<NavHierarchy>,
         patches: Vec<TerrainPatch>,
-        rect: (i32, i32, i32, i32),
+        rects: Vec<(i32, i32, i32, i32)>,
         threads: usize,
     },
     BuildField {
@@ -137,7 +137,7 @@ impl ComputePool {
                                 WorkerJob::RepairHierarchy {
                                     previous,
                                     patches,
-                                    rect,
+                                    rects,
                                     threads,
                                 } => {
                                     let mut terrain: Terrain = (*previous.terrain).clone();
@@ -145,7 +145,7 @@ impl ComputePool {
                                         terrain.apply_patch(p);
                                     }
                                     WorkerResult::Hierarchy {
-                                        hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), rect, threads)),
+                                        hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
                                     }
                                 }
                                 WorkerJob::BuildField { hierarchy, key } => {
