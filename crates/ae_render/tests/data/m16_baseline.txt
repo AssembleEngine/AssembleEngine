@@ -63,8 +63,12 @@
 # Against the hashes before: 1,677 (dry) to 4,897 (wet) pixels change, 7 to
 # 278 by more than 8 codes, on the units in and over the river, the
 # causeway's steep edges and the units' outlines.
+# `wet` and `observer` re-pinned 2026-12-08 for the seabed's value noise
+# hashing integer corners (abc89ba): its weed mask changed under the water.
+# With that commit's shader change reverted, all four frames matched the
+# hashes before bit for bit; `dry` and `off` are unchanged.
 # NVIDIA GeForce RTX 3060 Ti | 0x9b154080
 dry 9afce93b24f5bd5a
-wet e8a5cdc2b1bfc89f
-observer 647e6f9a8e682abb
+wet 26f08ec0ae354ac8
+observer d569fe321681b3ec
 off f5ed49cfc22af652

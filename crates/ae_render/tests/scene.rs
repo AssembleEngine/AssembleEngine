@@ -11,7 +11,7 @@ use ae_render::device::{GpuDevice, GpuInstance};
 use ae_render::encode::{DisplayLevels, OutputEncoding};
 use ae_render::executor::ExecutorConfig;
 use ae_render::scene::{EngineSide, NoAssets, NoInputs, Output, OutputSpec, SceneApp, Tail};
-use ae_render::thread::{Headless, TargetInfo};
+use ae_render::thread::{Headless, RenderApp, TargetInfo};
 use ae_render_abi::module::FrameData;
 use anyhow::Result;
 use ash::vk;
@@ -111,6 +111,7 @@ fn a_scene_module_keeps_state_reads_uploads_and_skips_idle_passes() {
     assert_eq!(pixel(&fourth, 10, 10), [255, 255, 0, 255]);
     assert_eq!(pixel(&fourth, 63, 31), [255, 255, 0, 255]);
     drop(h);
+    RenderApp::destroy(&mut app, &gpu);
     let counters = &gpu.instance.counters;
     assert_eq!(
         (counters.errors(), counters.warnings()),
