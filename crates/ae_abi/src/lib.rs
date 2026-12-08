@@ -444,9 +444,10 @@ pub mod engine {
     /// Event `TerrainEdit { x0, y0, x1, y1, set, blocked, height, cost }`: a
     /// game's edit of a cell rectangle.
     pub const TERRAIN_EDIT: u64 = super::name_id("TerrainEdit");
-    /// Event `TerrainChanged { version, x0, y0, x1, y1, flags }`: a terrain
-    /// version became authoritative.
-    pub const TERRAIN_CHANGED: u64 = super::name_id("TerrainChanged");
+    /// Event `NavRepaired { version, x0, y0, x1, y1, flags }`: a
+    /// navigation repair landed; navigation and collision use its terrain
+    /// version.
+    pub const NAV_REPAIRED: u64 = super::name_id("NavRepaired");
     /// Event `OrderPoint { group, index, x, y, reserved }`: a guide point of
     /// a route or formation order.
     pub const ORDER_POINT: u64 = super::name_id("OrderPoint");

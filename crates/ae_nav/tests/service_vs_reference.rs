@@ -272,7 +272,7 @@ fn terrain_edits_are_reported_when_they_land() {
                 nav.queue_terrain_patch(brush_patch(CellPos::new(100, 100), 2, None, Some(900), None));
             }
             cols.step(nav);
-            changes.extend(nav.take_terrain_changes().into_iter().map(|c| (t, c)));
+            changes.extend(nav.take_repairs().into_iter().map(|c| (t, c)));
         }
     });
     // Each edit lands with its repair, a fixed delay after it is queued; the
@@ -286,7 +286,7 @@ fn terrain_edits_are_reported_when_they_land() {
     assert_eq!(a.cells, (244, 554, 256, 566));
     assert_eq!(b.cells, (98, 98, 102, 102));
     assert_eq!(nav.terrain.version, b.version);
-    assert!(nav.take_terrain_changes().is_empty());
+    assert!(nav.take_repairs().is_empty());
 }
 
 /// With `repair_every_ms`, an edit after a quiet spell starts its repair at
@@ -316,7 +316,7 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
                 handed.push(t);
                 copy.apply_patch(p);
             }
-            for c in nav.take_terrain_changes() {
+            for c in nav.take_repairs() {
                 assert_eq!(
                     (copy.version, copy.digest()),
                     (nav.terrain.version, nav.terrain.digest())
@@ -354,7 +354,7 @@ fn replaced_hierarchies_are_freed_without_snapshots() {
                 nav.queue_terrain_patch(brush_patch(at, 2, None, Some(900 + t as i16), None));
             }
             cols.step(nav);
-            landed += nav.take_terrain_changes().len();
+            landed += nav.take_repairs().len();
             most = most.max(nav.retired_hierarchies());
         }
     });

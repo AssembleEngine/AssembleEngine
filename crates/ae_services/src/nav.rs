@@ -24,7 +24,7 @@
 //! 5. steps the service on the bodies in service order (positions,
 //!    velocities and radii from the rows) on the service's own thread pool,
 //!    then writes positions, velocities and each agent's mode back;
-//! 6. emits a `TerrainChanged` for every terrain repair that landed in the
+//! 6. emits a `NavRepaired` for every terrain repair that landed in the
 //!    step (a patch lands with its navigation repair, which starts at most
 //!    every [`REPAIR_EVERY_MS`] of sim time and lands a fixed delay later;
 //!    the patches waiting for a repair land with it, under one event);
@@ -37,8 +37,8 @@
 //! the standalone [`ae_nav::scenario`] run (`tests/crossing.rs`).
 
 use ae_abi::engine::{
-    BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, ORDER_POINT, POSITION, SENSOR, TEAM,
-    TERRAIN_CHANGED, TERRAIN_EDIT,
+    BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, NAV_REPAIRED, ORDER_POINT, POSITION, SENSOR,
+    TEAM, TERRAIN_EDIT,
 };
 use ae_abi::{name_id, query};
 use ae_nav::math::WorldPos;
@@ -49,8 +49,7 @@ use ae_nav::terrain::Medium;
 use ae_nav::terrain::{CellEdit, TerrainPatch};
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Goal, MapStart, MoveOrder,
-    NavAgent, NavMode, OrderPoint, Position, Sensor, Team, TerrainChanged, TerrainEdit, changed, order, overlay,
-    terrain,
+    NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainEdit, order, overlay, repaired, terrain,
 };
 use ae_sdk::{Component, Event};
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, bytes_of, expect_component};
@@ -317,7 +316,7 @@ impl HostPlugin for NavPlugin {
             (ae_abi::engine::DYING, Access::Without),
         ];
         nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, TERRAIN_EDIT, COST_OVERLAY];
-        nav.emits = vec![TERRAIN_CHANGED];
+        nav.emits = vec![NAV_REPAIRED];
         let mut starts = HostDecl::new("map_starts");
         starts.emits = vec![MAP_START];
         starts.cadence = Cadence::Once;
@@ -348,7 +347,7 @@ impl HostPlugin for NavPlugin {
                     <MoveOrder as Event>::SCHEMA,
                     <OrderPoint as Event>::SCHEMA,
                     <TerrainEdit as Event>::SCHEMA,
-                    <TerrainChanged as Event>::SCHEMA,
+                    <NavRepaired as Event>::SCHEMA,
                     <CostOverlay as Event>::SCHEMA,
                 ] {
                     expect_component(schema, record)?;
@@ -803,12 +802,12 @@ impl HostSystem for Nav {
         drop(scatter);
 
         // 6. Terrain versions that took effect.
-        for c in nav.take_terrain_changes() {
+        for c in nav.take_repairs() {
             let (x0, y0, x1, y1) = c.cells;
-            let flags = if c.ground { changed::GROUND } else { 0 };
+            let flags = if c.ground { repaired::GROUND } else { 0 };
             ctx.emit(
-                TERRAIN_CHANGED,
-                bytes_of(&TerrainChanged {
+                NAV_REPAIRED,
+                bytes_of(&NavRepaired {
                     version: c.version,
                     x0,
                     y0,

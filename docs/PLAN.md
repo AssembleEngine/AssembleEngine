@@ -9071,7 +9071,10 @@ on screen every 2 s.
   start, then go in one repair. Edits held this way are not pending: nav holds back new commands
   and context requests only while a repair is in flight, as before (two ticks), not for the 2 s
   (the same test checks the ticks it is pending).
-  `TerrainChanged` is still emitted when the repair lands.
+  The event nav emits when a repair lands, `TerrainChanged` until now, is renamed `NavRepaired`
+  (`engine::NAV_REPAIRED`, flags in `nav::repaired`; on the service, `NavRepair` and
+  `take_repairs`): the ground changes on screen the tick of the edit, and the event marks when
+  navigation and collision take it in, up to 2 s later. Earlier sections keep the old name.
 - **A rectangle per touched sector.** With `repair_every_ms` above 0, a repair covers one
   rectangle per sector its edits touch (`sector_rects`), and `NavHierarchy::rebuild_local` takes
   several rectangles. Before, it covered the rectangle around all its edits: for craters along a

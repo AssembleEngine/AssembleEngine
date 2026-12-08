@@ -212,10 +212,11 @@ pub struct UnitSpec {
     pub profile_id: u8,
 }
 
-/// A terrain version that became authoritative: the tick it did, and the
-/// inclusive cell rectangle `(x0, y0, x1, y1)` covering every edited cell.
+/// A navigation repair that landed, making its terrain version
+/// authoritative: the tick it did, and the inclusive cell rectangle
+/// `(x0, y0, x1, y1)` covering every edited cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TerrainChange {
+pub struct NavRepair {
     pub tick: u64,
     pub version: u32,
     pub cells: (i32, i32, i32, i32),
@@ -647,8 +648,8 @@ pub struct NavService {
     /// Count behind `NavRuntimeStats::fallback_slots` (slot assignment
     /// only borrows the service).
     fallback_slots: std::cell::Cell<u64>,
-    /// Terrain versions installed since the last `take_terrain_changes`.
-    terrain_changes: Vec<TerrainChange>,
+    /// Repairs installed since the last `take_repairs`.
+    repairs: Vec<NavRepair>,
     /// Local id -> index in `units` (`u32::MAX` once removed).
     index_of: Vec<u32>,
     next_unit_id: u32,
@@ -778,7 +779,7 @@ impl NavService {
             hierarchy,
             units: Vec::new(),
             fallback_slots: std::cell::Cell::new(0),
-            terrain_changes: Vec::new(),
+            repairs: Vec::new(),
             index_of: vec![u32::MAX],
             next_unit_id: 1,
             entity_index: BTreeMap::new(),
@@ -1094,13 +1095,13 @@ impl NavService {
         }
     }
 
-    /// Terrain edits that became authoritative (visible to collision and
-    /// navigation) since the last call, oldest first: what the renderer
-    /// re-uploads. Edits queued with
-    /// [`Self::queue_terrain_patch`] land a fixed number of ticks later
-    /// (`REPAIR_DELAY_MS`), together with their nav repair.
-    pub fn take_terrain_changes(&mut self) -> Vec<TerrainChange> {
-        std::mem::take(&mut self.terrain_changes)
+    /// The repairs that landed since the last call, oldest first: their
+    /// edits are now authoritative (visible to collision and navigation).
+    /// Edits queued with [`Self::queue_terrain_patch`] wait for a repair
+    /// (`NavConfig::repair_every_ms`), which lands `REPAIR_DELAY_MS` after
+    /// it starts.
+    pub fn take_repairs(&mut self) -> Vec<NavRepair> {
+        std::mem::take(&mut self.repairs)
     }
 
     /// Keep the terrain patches committed from now on for
@@ -2835,7 +2836,7 @@ impl NavService {
         self.terrain = Arc::clone(&self.hierarchy.terrain);
         if let Some(r) = self.repair_rect.take() {
             self.refresh_terrain_digest(Some((r.1, r.3)));
-            self.terrain_changes.push(TerrainChange {
+            self.repairs.push(NavRepair {
                 tick,
                 version: self.terrain.version,
                 cells: r,

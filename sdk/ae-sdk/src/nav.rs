@@ -29,8 +29,8 @@
 //!   group command (a shared flow field and formation slots); the group id is
 //!   the nav command id, so a game never reuses one. [`OrderPoint`] events
 //!   give a route's or formation's guide points.
-//! * [`TerrainEdit`] / [`TerrainChanged`]: events that edit the terrain, and
-//!   that report when an edit took effect. [`CostOverlay`]: an event that
+//! * [`TerrainEdit`] / [`NavRepaired`]: events that edit the terrain, and
+//!   that report when navigation and collision took the edits in. [`CostOverlay`]: an event that
 //!   adds or removes extra traversal cost on a rectangle.
 
 use crate::{Component, Entity};
@@ -224,11 +224,12 @@ pub const CELL_SIZE: f32 = 8.0;
 ///
 /// The nav service takes every edit emitted since its last run as one patch,
 /// in event order (a later edit of a cell wins, except that lowerings add
-/// up). A patch becomes
-/// authoritative together with its navigation repair, a fixed sim-time delay
-/// later; one repair runs at a time, and patches made meanwhile land together
-/// with the next one. When a repair lands, units the edits buried are moved
-/// to the nearest open cell and the service emits one [`TerrainChanged`].
+/// up). The ground a player sees changes that tick (the engine's ground
+/// feed). Navigation and collision take the patch in with a repair: one
+/// starts at most every 2 s of sim time (at once after a quiet spell) and
+/// lands a fixed delay later, with every patch made since the last. When a
+/// repair lands, units the edits buried are moved to the nearest open cell
+/// and the service emits one [`NavRepaired`].
 /// Values out of range or unknown `set` flags stop the tick with an error.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -250,26 +251,27 @@ pub struct TerrainEdit {
     pub cost: u32,
 }
 
-/// An event the nav service emits when a terrain repair lands, making its
-/// patches authoritative (visible to navigation and collision): the inclusive
-/// cell rectangle covering every cell they edited, and the terrain version
-/// after them. Versions count patches, so they skip when one repair carries
-/// several. What render refreshes.
+/// An event the nav service emits when a navigation repair lands: from this
+/// tick navigation and collision use its patches ([`TerrainEdit`]s and
+/// [`CostOverlay`]s, up to 2 s after they were made). The inclusive cell
+/// rectangle covering every cell they edited, and the terrain version after
+/// them. Versions count patches, so they skip when one repair carries
+/// several.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 #[component(event)]
-pub struct TerrainChanged {
+pub struct NavRepaired {
     pub version: u32,
     pub x0: i32,
     pub y0: i32,
     pub x1: i32,
     pub y1: i32,
-    /// [`changed`] flags.
+    /// [`repaired`] flags.
     pub flags: u32,
 }
 
-/// [`TerrainChanged::flags`].
-pub mod changed {
+/// [`NavRepaired::flags`].
+pub mod repaired {
     /// The ground changed (blocked, height or material), so it looks
     /// different; without it only traversal costs did (cost edits,
     /// overlays).
@@ -283,8 +285,8 @@ pub mod changed {
 /// up (an open cell costs at most 254); unlike a [`TerrainEdit`] of the cost,
 /// removing one restores what was under it. Danger zones, slow fields,
 /// player-placed waypoints. An overlay lands like a terrain edit, with its
-/// navigation repair, and is reported by a [`TerrainChanged`] without
-/// [`changed::GROUND`]. It applies to every movement class. Adding an id in
+/// navigation repair, and is reported by a [`NavRepaired`] without
+/// [`repaired::GROUND`]. It applies to every movement class. Adding an id in
 /// use, or removing one not in use, stops the tick with an error.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -511,7 +513,7 @@ const _: () = {
     assert!(<MoveOrder as crate::Event>::ID == crate::abi::engine::MOVE_ORDER);
     assert!(<OrderPoint as crate::Event>::ID == crate::abi::engine::ORDER_POINT);
     assert!(<TerrainEdit as crate::Event>::ID == crate::abi::engine::TERRAIN_EDIT);
-    assert!(<TerrainChanged as crate::Event>::ID == crate::abi::engine::TERRAIN_CHANGED);
+    assert!(<NavRepaired as crate::Event>::ID == crate::abi::engine::NAV_REPAIRED);
     assert!(<CostOverlay as crate::Event>::ID == crate::abi::engine::COST_OVERLAY);
     assert!(<MapStart as crate::Event>::ID == crate::abi::engine::MAP_START);
 };
@@ -533,7 +535,7 @@ macro_rules! use_nav {
             $crate::nav::MoveOrder,
             $crate::nav::OrderPoint,
             $crate::nav::TerrainEdit,
-            $crate::nav::TerrainChanged,
+            $crate::nav::NavRepaired,
             $crate::nav::CostOverlay,
         );
     };

@@ -16,7 +16,7 @@ const MAP_CELLS: i32 = 384;
 fn land(s: &mut Scenario) -> u32 {
     for _ in 0..30 {
         s.step();
-        if let Some(c) = s.nav.take_terrain_changes().pop() {
+        if let Some(c) = s.nav.take_repairs().pop() {
             assert!(!c.ground, "an overlay changes costs only");
             return c.version;
         }

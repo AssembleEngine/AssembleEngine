@@ -424,14 +424,14 @@ into the same command and event streams, and hashed as their own digest part.
  └──────┬─────────────────────────────────────────────────────────────┘
         │ Position / Body / NavAgent / NavMode rows, read and written in place
         ▼
-   Position.x/y · Body.vx/vy · NavMode.mode · TerrainChanged · service digest part
+   Position.x/y · Body.vx/vy · NavMode.mode · NavRepaired · service digest part
 ```
 
 Movement classes (declared by the game with `movement_classes!`) decide passability, speed and
 depth handling: land, ship, hovercraft, amphibious, fording. Terrain edits bump a version. The
 service hands each patch to the renderer's ground feed the tick it commits it. It repairs paths
 for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
-`TerrainChanged` when the repair lands.
+`NavRepaired` when the repair lands.
 
 **Spatial index (`ae_spatial` / `ae_services::spatial`)**
 
@@ -657,7 +657,7 @@ Two rules keep this from tangling:
    GroundFeed         push patches (every patch nav applies, in its order)
    ground thread      apply them to its own copy (Ground); patch height texture + error pyramid
    host(nav)          repair the sectors touched, at most every 2 s; move buried units out
-   TerrainChanged     emitted when the repair lands, consumed by game `landed` next layer
+   NavRepaired        emitted when the repair lands, consumed by game `landed` next layer
    render             terrain leaves, terrain shadows, water depth, decals re-sample
 ```
 
