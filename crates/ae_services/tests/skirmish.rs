@@ -264,6 +264,9 @@ struct Watched {
     removed: u64,
     /// Craters dug: cells below the map's starting ground at the end.
     craters: u64,
+    /// Steps between open 8-neighbours steeper at the end than
+    /// `CRATER_MAX_STEP` and than at the start.
+    steepened: u64,
     /// Unit-ticks (sampled) idling and running, and flashes of units
     /// already dying.
     idle: u64,
@@ -497,6 +500,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             if m[0] != u32::MAX && world.tick > m[2] as u64 + 30 {
                 let t = &landed.terrain;
                 seen.craters = t.height.iter().zip(&start.height).filter(|(a, b)| a < b).count() as u64;
+                seen.steepened = steepened(t, &start, crater_max_step());
                 ensure!(
                     engaged.iter().all(|&n| n > 0),
                     "chase, hold and resume unit-ticks: {engaged:?}"
@@ -526,8 +530,8 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         "every killed fox exploded, and the loser's factory: {seen:?}"
     );
     ensure!(
-        seen.craters > 0 && seen.craters <= seen.killed,
-        "killed foxes left craters (one cell each at most): {seen:?}"
+        seen.craters > 0 && seen.steepened == 0,
+        "killed foxes left craters, none with a step no unit climbs: {seen:?}"
     );
     for workers in [1, 2] {
         ensure!(
@@ -536,7 +540,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         );
     }
     ensure!(
-        (winner, at, d) == (0, 10717, 0x20e5_301c_759d_ea34_a637_77bf_6fbd_c93a),
+        (winner, at, d) == (0, 11657, 0xdce9_cc2a_033d_495e_8d17_fcd9_f4f9_df78),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -545,6 +549,35 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         d2 as u64
     );
     Ok(())
+}
+
+/// Skirmish's `CRATER_MAX_STEP` (the guest crate is not a dependency).
+fn crater_max_step() -> i32 {
+    80
+}
+
+/// Steps between open 8-neighbours of `t` steeper than `limit` and than
+/// the same step in `start`.
+fn steepened(t: &ae_nav::terrain::Terrain, start: &ae_nav::terrain::Terrain, limit: i32) -> u64 {
+    let (w, h) = (t.geom.cells_x, t.geom.cells_y);
+    let mut n = 0;
+    for y in 0..h {
+        for x in 0..w {
+            for (dx, dy) in [(1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (a, b) = (x + dx, y + dy);
+                if !(0..w).contains(&a) || b >= h {
+                    continue;
+                }
+                let (i, j) = ((y * w + x) as usize, (b * w + a) as usize);
+                if t.blocked[i] != 0 || t.blocked[j] != 0 {
+                    continue;
+                }
+                let step = |t: &ae_nav::terrain::Terrain| (t.ground_height(i) as i32 - t.ground_height(j) as i32).abs();
+                n += (step(t) > limit.max(step(start))) as u64;
+            }
+        }
+    }
+    n
 }
 
 /// `UnitCommand`s into a fox's `Queue`: a starting fox holds its place

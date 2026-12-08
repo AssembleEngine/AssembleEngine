@@ -4868,12 +4868,7 @@ fn union_rect(a: Option<(i32, i32, i32, i32)>, b: (i32, i32, i32, i32)) -> (i32,
 /// around those cells, in sector order (row-major).
 fn sector_rects(patches: &[TerrainPatch], sector_cells: i32) -> Vec<(i32, i32, i32, i32)> {
     let mut rects: BTreeMap<(i32, i32), (i32, i32, i32, i32)> = BTreeMap::new();
-    let cells = patches.iter().flat_map(|p| {
-        p.cells
-            .iter()
-            .map(|c| (c.x, c.y))
-            .chain(p.overlay.iter().map(|o| (o.0, o.1)))
-    });
+    let cells = patches.iter().flat_map(|p| p.touched_cells());
     for (x, y) in cells {
         let key = (y.div_euclid(sector_cells), x.div_euclid(sector_cells));
         let r = rects.get(&key).copied();

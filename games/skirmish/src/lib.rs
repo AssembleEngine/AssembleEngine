@@ -11,7 +11,7 @@
 //! 10,000 a side (its `--units`).
 //!
 //! Second game parameter: bits 0..16 = the crater depth in percent of
-//! [`CRATER_DM_PER_M`]'s (0: 100%; [`crater_percent`]); the rest is 0.
+//! [`CRATER_DEPTH`]'s (0: 100%; [`crater_percent`]); the rest is 0.
 //!
 //! The units are four kinds (`content/defs/units.json`) in two factions
 //! ([`FACTIONS`]): allyteam 0 fields mechs, allyteam 1 monsters. Each is
@@ -70,10 +70,12 @@
 //!   request (`Damage`, at least 1); damage lowers health; a hit fox shows
 //!   an impact at its chest and gets `HIT`, and one at 0 health is killed
 //!   into its death script (`life::kill`), while a building at 0 is
-//!   despawned; a killed fox digs a crater in its cell (the ground lowered
-//!   by [`CRATER_DM_PER_M`] a metre of its radius, times the second
-//!   parameter's crater scale, from where it is: craters in one cell add
-//!   up) through nav's terrain edits, the tick after the kill (`craters`;
+//!   despawned; a killed fox blows a crater where it fell (a bowl
+//!   [`CRATER_RADIUS`] times its radius wide, [`CRATER_DEPTH`] of that deep
+//!   times the second parameter's crater scale, a rim and ejecta from what
+//!   it dug; nav evens the ground out so that no step ends steeper than
+//!   [`CRATER_MAX_STEP`], and craters on one spot widen into a basin)
+//!   through nav's `TerrainCrater`, the tick after the kill (`craters`;
 //!   the ground a player sees follows at once, movement when nav's next
 //!   repair lands them, at most every 2 s). Each step is a stream the next reads, in event order, so
 //!   the result never depends on how many workers emitted.
@@ -99,7 +101,7 @@ use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
 use ae_sdk::life::{self, Dying, Fate};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainEdit, mode, terrain,
+    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainCrater, mode,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::{Entity, Run, Spawn, despawn, emit, schedule, system};
@@ -258,9 +260,22 @@ pub const PACE_SLACK: f32 = 0.1;
 pub const CAP_MS: u32 = 8000;
 /// How long a fallen unit lies before it is removed, milliseconds.
 pub const LIE_MS: u32 = 3000;
-/// A killed unit's crater depth, decimetres a metre of its radius (at a
-/// crater scale of 100%).
-pub const CRATER_DM_PER_M: f32 = 2.0;
+/// A killed unit's crater radius, in its body's radii.
+pub const CRATER_RADIUS: f32 = 4.0;
+/// The crater's depth at its centre, in crater radii (at a crater scale of
+/// 100%): a tenth of an impact crater's 0.25, so a battle scars the ground
+/// rather than ploughing it.
+pub const CRATER_DEPTH: f32 = 0.025;
+/// The rim's height at most, in crater radii (a tenth of 0.06).
+pub const CRATER_RIM: f32 = 0.006;
+/// How far the ejecta reach, in crater radii.
+pub const CRATER_EJECTA: f32 = 3.0;
+/// The share of the dug material the rim and ejecta take (the rest is
+/// dust).
+pub const CRATER_RETENTION: f32 = 0.6;
+/// The steepest step (decimetres) between neighbouring cells a crater may
+/// leave: below every land class's `max_slope` (the heavy's 95).
+pub const CRATER_MAX_STEP: u32 = 80;
 
 /// The crater scale in the second game parameter, percent (0 there: 100).
 pub fn crater_percent(param2: u64) -> u32 {
@@ -1285,22 +1300,22 @@ fn explode(unit: Entity, death: Option<u64>, tick: u64, pos: [f32; 3], radius: f
     effect::spawn(tick, effect, at);
 }
 
-/// The crater a killed unit digs: its cell's ground lowered by
-/// [`CRATER_DM_PER_M`] decimetres a metre of its radius times `percent` /
-/// 100, from where it is (each death there digs deeper; the ground stops at
-/// 0).
-fn crater(p: Position, b: Body, percent: u32) -> TerrainEdit {
-    let (x, y) = ((p.x / CELL_SIZE) as i32, (p.y / CELL_SIZE) as i32);
-    let depth = (b.radius * CRATER_DM_PER_M * (percent as f32 / 100.0)) as i32;
-    TerrainEdit {
-        x0: x,
-        y0: y,
-        x1: x,
-        y1: y,
-        set: terrain::LOWER,
-        blocked: 0,
-        height: depth.min(i16::MAX as i32),
-        cost: 0,
+/// The crater a killed unit blows where it fell: [`CRATER_RADIUS`] of its
+/// body's radius wide, [`CRATER_DEPTH`] of that deep times `percent` / 100.
+fn crater(p: Position, b: Body, percent: u32) -> TerrainCrater {
+    let radius = (b.radius * CRATER_RADIUS).min(16.0 * CELL_SIZE);
+    let scale = percent as f32 / 100.0;
+    TerrainCrater {
+        x: p.x,
+        y: p.y,
+        radius,
+        depth: (radius * CRATER_DEPTH * scale).min(240.0),
+        rim: (radius * CRATER_RIM * scale).min(240.0),
+        ejecta: CRATER_EJECTA,
+        retention: CRATER_RETENTION,
+        flags: 0,
+        max_step: CRATER_MAX_STEP,
+        reserved: 0,
     }
 }
 
@@ -1365,7 +1380,7 @@ fn react(run: &Run) {
 /// The [`crater`]s of the units killed in the previous tick (a kill's
 /// `Dying` is there from the next tick, so each kill digs once). Nav
 /// gathers them into its repairs (`ae_services::nav::REPAIR_EVERY_MS`).
-#[system(serial, read(Dying, Position, Body), emits(TerrainEdit))]
+#[system(serial, read(Dying, Position, Body), emits(TerrainCrater))]
 fn craters(run: &Run) {
     let tick = run.tick();
     let (dying, positions, bodies) = (run.read::<Dying>(), run.read::<Position>(), run.read::<Body>());

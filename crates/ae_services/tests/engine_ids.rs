@@ -26,6 +26,7 @@ fn engine_ids_match_the_sdk_types() {
     component::<nav::Sensor>(engine::SENSOR);
     event::<nav::MoveOrder>(engine::MOVE_ORDER);
     event::<nav::TerrainEdit>(engine::TERRAIN_EDIT);
+    event::<nav::TerrainCrater>(engine::TERRAIN_CRATER);
     event::<nav::NavRepaired>(engine::NAV_REPAIRED);
     event::<nav::OrderPoint>(engine::ORDER_POINT);
     event::<nav::CostOverlay>(engine::COST_OVERLAY);

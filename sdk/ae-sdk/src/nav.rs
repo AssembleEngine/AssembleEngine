@@ -29,8 +29,9 @@
 //!   group command (a shared flow field and formation slots); the group id is
 //!   the nav command id, so a game never reuses one. [`OrderPoint`] events
 //!   give a route's or formation's guide points.
-//! * [`TerrainEdit`] / [`NavRepaired`]: events that edit the terrain, and
-//!   that report when navigation and collision took the edits in. [`CostOverlay`]: an event that
+//! * [`TerrainEdit`] / [`TerrainCrater`] / [`NavRepaired`]: events that edit
+//!   the terrain (a cell rectangle; an impact crater), and that report when
+//!   navigation and collision took the edits in. [`CostOverlay`]: an event that
 //!   adds or removes extra traversal cost on a rectangle.
 
 use crate::{Component, Entity};
@@ -249,6 +250,55 @@ pub struct TerrainEdit {
     pub height: i32,
     /// Traversal cost in tenths (10 = ordinary ground, 1..=255).
     pub cost: u32,
+}
+
+/// An event that blows an impact crater into the ground at `(x, y)` (world
+/// units): a bowl `depth` deep (metres) and `radius` wide, a rim and an
+/// ejecta blanket reaching `ejecta` radii, made of the material the bowl
+/// dug out. It lands like a [`TerrainEdit`] (after the tick's terrain
+/// edits, in event order, each on the ground the ones before it left) and
+/// works on the ground as it stands then.
+///
+/// The ground is kept walkable: the engine evens out the ground around the
+/// crater so that no step between neighbouring open cells ends steeper
+/// than `max_step` decimetres, unless it was steeper before. Craters on the
+/// same spot widen into a basin, as deep as the ground around allows at
+/// that slope; a crater that cannot keep the limit even at a quarter of its
+/// depth leaves the ground as it was. Give `max_step` below the movement
+/// classes' `max_slope`. Blocked cells are left as they are. Values out of
+/// range or unknown `flags` stop the tick with an error.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(event)]
+pub struct TerrainCrater {
+    pub x: f32,
+    pub y: f32,
+    /// The bowl's radius, world units (0 < radius <= 16 cells).
+    pub radius: f32,
+    /// The bowl's depth at its centre, metres (0..=240).
+    pub depth: f32,
+    /// The rim's height above the ground, metres (0..=240): at most this
+    /// (the material may not reach), or what [`crater::EXACT`] gives.
+    pub rim: f32,
+    /// How far the ejecta reach, in radii (1..=8).
+    pub ejecta: f32,
+    /// The share of the dug material the rim and ejecta take (0..=1); the
+    /// rest is gone (dust, vapour).
+    pub retention: f32,
+    /// [`crater`] flags.
+    pub flags: u32,
+    /// The steepest step (decimetres) the crater may leave between
+    /// neighbouring open cells (1..=2400).
+    pub max_step: u32,
+    pub reserved: u32,
+}
+
+/// [`TerrainCrater::flags`].
+pub mod crater {
+    /// The rim and ejecta take exactly `retention` of the dug material, the
+    /// rim's height following (without: at most that share, and the rim at
+    /// most `rim` high).
+    pub const EXACT: u32 = 1;
 }
 
 /// An event the nav service emits when a navigation repair lands: from this
@@ -513,6 +563,7 @@ const _: () = {
     assert!(<MoveOrder as crate::Event>::ID == crate::abi::engine::MOVE_ORDER);
     assert!(<OrderPoint as crate::Event>::ID == crate::abi::engine::ORDER_POINT);
     assert!(<TerrainEdit as crate::Event>::ID == crate::abi::engine::TERRAIN_EDIT);
+    assert!(<TerrainCrater as crate::Event>::ID == crate::abi::engine::TERRAIN_CRATER);
     assert!(<NavRepaired as crate::Event>::ID == crate::abi::engine::NAV_REPAIRED);
     assert!(<CostOverlay as crate::Event>::ID == crate::abi::engine::COST_OVERLAY);
     assert!(<MapStart as crate::Event>::ID == crate::abi::engine::MAP_START);
@@ -535,6 +586,7 @@ macro_rules! use_nav {
             $crate::nav::MoveOrder,
             $crate::nav::OrderPoint,
             $crate::nav::TerrainEdit,
+            $crate::nav::TerrainCrater,
             $crate::nav::NavRepaired,
             $crate::nav::CostOverlay,
         );

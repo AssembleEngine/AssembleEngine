@@ -195,6 +195,10 @@ pub struct TerrainPatch {
     /// after `cells`).
     #[serde(default)]
     pub overlay: Vec<(i32, i32, u8)>,
+    /// Craters, in order, after `cells` and before `overlay`; each works on
+    /// the ground as the ones before it left it.
+    #[serde(default)]
+    pub craters: Vec<crate::crater::Crater>,
 }
 
 impl Default for TerrainPatch {
@@ -209,17 +213,47 @@ impl TerrainPatch {
             version: 0,
             cells: Vec::new(),
             overlay: Vec::new(),
+            craters: Vec::new(),
         }
     }
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.overlay.is_empty()
+        self.cells.is_empty() && self.overlay.is_empty() && self.craters.is_empty()
     }
     /// Whether the patch changes the ground (blocked, height or material),
     /// not only traversal costs.
     pub fn changes_ground(&self) -> bool {
-        self.cells
+        !self.craters.is_empty()
+            || self
+                .cells
+                .iter()
+                .any(|e| e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some())
+    }
+
+    /// The cells whose ground (blocked, height or material) the patch may
+    /// change: its ground edits and every cell of its craters' windows.
+    pub fn ground_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let edits = self
+            .cells
             .iter()
-            .any(|e| e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some())
+            .filter(|e| e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some())
+            .map(|e| (e.x, e.y));
+        edits.chain(self.crater_cells())
+    }
+
+    /// Every cell the patch may change: its cell edits, its overlay cells
+    /// and its craters' windows.
+    pub fn touched_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let cells = self.cells.iter().map(|e| (e.x, e.y));
+        cells
+            .chain(self.overlay.iter().map(|o| (o.0, o.1)))
+            .chain(self.crater_cells())
+    }
+
+    fn crater_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.craters.iter().flat_map(|c| {
+            let (x0, y0, x1, y1) = c.window;
+            (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (x, y)))
+        })
     }
     pub fn push(&mut self, e: CellEdit) {
         self.cells.push(e);
@@ -264,12 +298,7 @@ impl TerrainPatch {
         let mut y0 = i32::MAX;
         let mut x1 = i32::MIN;
         let mut y1 = i32::MIN;
-        for (x, y) in self
-            .cells
-            .iter()
-            .map(|c| (c.x, c.y))
-            .chain(self.overlay.iter().map(|o| (o.0, o.1)))
-        {
+        for (x, y) in self.touched_cells() {
             x0 = x0.min(x);
             y0 = y0.min(y);
             x1 = x1.max(x);
@@ -499,6 +528,17 @@ impl Terrain {
         }
     }
 
+    /// Set the ground at cell index `i` to `ground` decimetres; the water
+    /// surface stays where it is.
+    pub fn set_ground(&mut self, i: usize, ground: i16) {
+        if self.water_depth.is_empty() {
+            self.height[i] = ground;
+        } else {
+            self.water_depth[i] = (self.water_level as i32 - ground as i32).max(0) as i16;
+            self.height[i] = ground.max(self.water_level);
+        }
+    }
+
     /// Ground height at cell index `i`, under any water.
     #[inline]
     pub fn ground_height(&self, i: usize) -> i16 {
@@ -550,16 +590,8 @@ impl Terrain {
                 self.blocked[i] = b as u8;
             }
             if e.height.is_some() || e.lower.is_some() {
-                // An edit sets or lowers the ground; the water surface stays
-                // where it is.
                 let set = e.height.map_or(self.ground_height(i), |h| h.clamp(0, 2400));
-                let ground = (set as i32 - e.lower.unwrap_or(0).max(0)).max(0) as i16;
-                if self.water_depth.is_empty() {
-                    self.height[i] = ground;
-                } else {
-                    self.water_depth[i] = (self.water_level as i32 - ground as i32).max(0) as i16;
-                    self.height[i] = ground.max(self.water_level);
-                }
+                self.set_ground(i, (set as i32 - e.lower.unwrap_or(0).max(0)).max(0) as i16);
             }
             // Cost edits set the base cost under any overlays.
             let layered = !self.overlay.is_empty();
@@ -587,6 +619,9 @@ impl Terrain {
             if layered {
                 self.move_cost[i] = effective_cost(self.base_cost[i], self.overlay[i]);
             }
+        }
+        for c in &patch.craters {
+            c.apply(self);
         }
         if !patch.overlay.is_empty() && self.overlay.is_empty() {
             self.base_cost = self.move_cost.clone();

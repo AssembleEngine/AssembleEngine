@@ -7,6 +7,7 @@
 
 pub mod avoidance;
 pub mod collision;
+pub mod crater;
 pub mod math;
 pub mod nav;
 pub mod par;

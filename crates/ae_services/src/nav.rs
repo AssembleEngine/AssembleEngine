@@ -17,9 +17,10 @@
 //!    row;
 //! 3. turns the `MoveOrder` and `OrderPoint` events since its last run into
 //!    group commands ([`group_orders`]);
-//! 4. turns the `TerrainEdit` events since its last run into one terrain
-//!    patch (event order; a later edit of a cell wins), see
-//!    [`terrain_patch`], then adds and removes the `CostOverlay`s in event
+//! 4. turns the `TerrainEdit` and `TerrainCrater` events since its last run
+//!    into one terrain patch (event order; a later edit of a cell wins; the
+//!    craters after the edits), see [`terrain_patch`] and [`crater`], then
+//!    adds and removes the `CostOverlay`s in event
 //!    order (each its own patch);
 //! 5. steps the service on the bodies in service order (positions,
 //!    velocities and radii from the rows) on the service's own thread pool,
@@ -38,7 +39,7 @@
 
 use ae_abi::engine::{
     BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, NAV_REPAIRED, ORDER_POINT, POSITION, SENSOR,
-    TEAM, TERRAIN_EDIT,
+    TEAM, TERRAIN_CRATER, TERRAIN_EDIT,
 };
 use ae_abi::{name_id, query};
 use ae_nav::math::WorldPos;
@@ -49,7 +50,8 @@ use ae_nav::terrain::Medium;
 use ae_nav::terrain::{CellEdit, TerrainPatch};
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Goal, MapStart, MoveOrder,
-    NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainEdit, order, overlay, repaired, terrain,
+    NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainCrater, TerrainEdit, order, overlay,
+    repaired, terrain,
 };
 use ae_sdk::{Component, Event};
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, bytes_of, expect_component};
@@ -156,11 +158,10 @@ impl Ground {
         // Each touched cell's ground before the first patch.
         let mut before: BTreeMap<(i32, i32), (i16, u8)> = BTreeMap::new();
         for p in patches {
-            for e in &p.cells {
-                let ground = e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some();
-                if ground && (0..w).contains(&e.x) && (0..h).contains(&e.y) {
-                    let i = (e.y * w + e.x) as usize;
-                    before.entry((e.y, e.x)).or_insert((t.ground_height(i), t.material[i]));
+            for (x, y) in p.ground_cells() {
+                if (0..w).contains(&x) && (0..h).contains(&y) {
+                    let i = (y * w + x) as usize;
+                    before.entry((y, x)).or_insert((t.ground_height(i), t.material[i]));
                 }
             }
             t.apply_patch(p);
@@ -315,7 +316,7 @@ impl HostPlugin for NavPlugin {
             (NAV_MODE, Access::Write),
             (ae_abi::engine::DYING, Access::Without),
         ];
-        nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, TERRAIN_EDIT, COST_OVERLAY];
+        nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, TERRAIN_EDIT, TERRAIN_CRATER, COST_OVERLAY];
         nav.emits = vec![NAV_REPAIRED];
         let mut starts = HostDecl::new("map_starts");
         starts.emits = vec![MAP_START];
@@ -347,6 +348,7 @@ impl HostPlugin for NavPlugin {
                     <MoveOrder as Event>::SCHEMA,
                     <OrderPoint as Event>::SCHEMA,
                     <TerrainEdit as Event>::SCHEMA,
+                    <TerrainCrater as Event>::SCHEMA,
                     <NavRepaired as Event>::SCHEMA,
                     <CostOverlay as Event>::SCHEMA,
                 ] {
@@ -720,10 +722,16 @@ impl HostSystem for Nav {
         // 4. Terrain edits, as one patch.
         let edits_section = timed("nav.plugin.edits", 0);
         let edits: Vec<TerrainEdit> = ctx.events(TERRAIN_EDIT)?;
-        if !edits.is_empty() {
+        let craters: Vec<TerrainCrater> = ctx.events(TERRAIN_CRATER)?;
+        if !edits.is_empty() || !craters.is_empty() {
             let geom = &nav.terrain.geom;
-            let patch = terrain_patch(&edits, geom.cells_x, geom.cells_y)?;
-            if !patch.cells.is_empty() {
+            let mut patch = terrain_patch(&edits, geom.cells_x, geom.cells_y)?;
+            for c in &craters {
+                patch
+                    .craters
+                    .extend(crater(c, geom.cell_size, geom.cells_x, geom.cells_y)?);
+            }
+            if !patch.is_empty() {
                 nav.queue_terrain_patch(patch);
             }
         }
@@ -889,6 +897,68 @@ pub fn terrain_patch(edits: &[TerrainEdit], cells_x: i32, cells_y: i32) -> Resul
     }
     patch.finish();
     Ok(patch)
+}
+
+/// A [`TerrainCrater`] in cells, on a map of `cells_x` by `cells_y` cells
+/// of `cell_size` world units; `None` when it misses the map. Values out of
+/// range or unknown flags are errors.
+pub fn crater(c: &TerrainCrater, cell_size: f32, cells_x: i32, cells_y: i32) -> Result<Option<ae_nav::crater::Crater>> {
+    use ae_sdk::nav::crater::EXACT;
+    let finite = [c.x, c.y, c.radius, c.depth, c.rim, c.ejecta, c.retention]
+        .iter()
+        .all(|v| v.is_finite());
+    ensure!(finite, "terrain crater: a value is not finite: {c:?}");
+    ensure!(
+        c.radius > 0.0 && c.radius <= 16.0 * cell_size,
+        "terrain crater: radius {} outside (0, 16 cells]",
+        c.radius
+    );
+    ensure!(
+        (0.0..=240.0).contains(&c.depth),
+        "terrain crater: depth {} outside 0..=240 m",
+        c.depth
+    );
+    ensure!(
+        (0.0..=240.0).contains(&c.rim),
+        "terrain crater: rim {} outside 0..=240 m",
+        c.rim
+    );
+    ensure!(
+        (1.0..=8.0).contains(&c.ejecta),
+        "terrain crater: ejecta {} outside 1..=8 radii",
+        c.ejecta
+    );
+    ensure!(
+        (0.0..=1.0).contains(&c.retention),
+        "terrain crater: retention {} outside 0..=1",
+        c.retention
+    );
+    ensure!(
+        c.flags & !EXACT == 0,
+        "terrain crater with unknown flags {:#x}",
+        c.flags
+    );
+    ensure!(
+        (1..=2400).contains(&c.max_step),
+        "terrain crater: max_step {} outside 1..=2400 decimetres",
+        c.max_step
+    );
+    let (cx, cy, radius) = (c.x / cell_size, c.y / cell_size, c.radius / cell_size);
+    let Some(window) = ae_nav::crater::Crater::window_of(cx, cy, radius, c.ejecta, cells_x, cells_y) else {
+        return Ok(None);
+    };
+    Ok(Some(ae_nav::crater::Crater {
+        cx,
+        cy,
+        radius,
+        depth: c.depth * 10.0,
+        rim: c.rim * 10.0,
+        ejecta: c.ejecta,
+        retention: c.retention,
+        exact: c.flags & EXACT != 0,
+        max_step: c.max_step as i32,
+        window,
+    }))
 }
 
 /// The movement classes a module declares (`ae_sdk::movement_classes!`, the

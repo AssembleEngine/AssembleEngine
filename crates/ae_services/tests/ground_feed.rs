@@ -7,7 +7,7 @@
 //!   later generation.
 //! * Nav hands its patches over the tick it commits them, more often than
 //!   its repairs land; applied to the start map they differ from it only
-//!   in the cells they report, and only lower.
+//!   in the cells they report: craters dug down, rims and ejecta raised.
 //! * The second game parameter's crater scale (500%) digs deeper craters.
 //!
 //! The column arena is process-wide, so this file holds one test.
@@ -78,11 +78,23 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     let mut first: Option<Vec<u64>> = None;
     let mut ground = ae_services::nav::Ground::new(ae_nav::scenario::land_crossing_terrain(MAP_CELLS));
     let (mut changed, mut ticks_with_patches) = (std::collections::BTreeSet::new(), 0);
+    let map = ae_nav::scenario::land_crossing_terrain(MAP_CELLS);
+    let deepest = |t: &ae_nav::terrain::Terrain| {
+        (0..t.height.len())
+            .map(|i| map.height[i] - t.height[i])
+            .max()
+            .unwrap_or(0)
+    };
+    // The deepest crater the first patches dug.
+    let mut default = None;
     for _ in 0..TICKS {
         rt.tick(&mut world, 2)?;
         let patches = feed.take();
         ticks_with_patches += !patches.is_empty() as u64;
         changed.extend(ground.apply(patches));
+        if ticks_with_patches == 1 && default.is_none() {
+            default = Some(deepest(&ground.terrain));
+        }
         // The units (a factory has no `NavAgent`) after the first tick.
         if first.is_none() {
             first = Some(rt.rows(&world, "NavAgent")?.into_iter().map(|(e, _)| e).collect());
@@ -96,11 +108,11 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         plain_digest.total
     );
     // New units on the indices of removed ones (a later generation).
-    let start = first.unwrap_or_default();
+    let first = first.unwrap_or_default();
     let recycled = rt
         .rows(&world, "NavAgent")?
         .into_iter()
-        .filter(|(e, _)| (*e >> 32) != 0 && start.iter().any(|s| *s as u32 == *e as u32))
+        .filter(|(e, _)| (*e >> 32) != 0 && first.iter().any(|s| *s as u32 == *e as u32))
         .count();
     ensure!(recycled > 0, "no factory unit took a removed unit's index");
     println!("{recycled} units on recycled indices at tick {TICKS}");
@@ -108,20 +120,20 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
 
     // The ground feed: patches came in the tick nav committed them, far
     // more often than repairs land; the ground they make differs from the
-    // start map only in the cells they reported, and only lower.
-    let start = ae_nav::scenario::land_crossing_terrain(MAP_CELLS);
+    // start map only in the cells they reported, some lower, some higher.
     ensure!(
         ticks_with_patches > repairs_at_most,
         "patches came in {ticks_with_patches} ticks, at most as often as repairs land ({repairs_at_most})"
     );
-    let t = &ground.terrain;
-    let mut differ = 0;
+    let (t, start) = (&ground.terrain, &map);
+    let (mut differ, mut rose, mut sank) = (0, 0, 0);
     for y in 0..MAP_CELLS {
         for x in 0..MAP_CELLS {
             let i = (y * MAP_CELLS + x) as usize;
             let differs = (t.height[i], t.depth(i), t.blocked[i], t.material[i])
                 != (start.height[i], start.depth(i), start.blocked[i], start.material[i]);
-            ensure!(t.height[i] <= start.height[i], "cell ({x}, {y}) rose");
+            rose += (t.height[i] > start.height[i]) as usize;
+            sank += (t.height[i] < start.height[i]) as usize;
             ensure!(
                 !differs || changed.contains(&(x, y)),
                 "cell ({x}, {y}) changed unreported"
@@ -129,25 +141,20 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
             differ += differs as usize;
         }
     }
-    ensure!(differ > 0, "no crater was dug");
+    ensure!(sank > 0, "no crater was dug");
+    ensure!(rose > 0, "no rim or ejecta was raised");
     println!(
-        "ground feed: version {}, {differ} cells changed, patches in {ticks_with_patches} ticks",
+        "ground feed: version {}, {differ} cells changed ({sank} lower, {rose} higher), patches in {ticks_with_patches} ticks",
         t.version
     );
     println!("digest {:016x} with and without", digest.short());
 
-    // The deepest crater at the default scale, and with the scale at 500%
-    // in the first patches.
-    let deepest = |t: &ae_nav::terrain::Terrain| {
-        (0..t.height.len())
-            .map(|i| start.height[i] - t.height[i])
-            .max()
-            .unwrap_or(0)
-    };
-    let default = deepest(t);
+    // The deepest crater in the first patches at the default scale, and
+    // with the scale at 500%.
+    let default = default.unwrap_or(0);
     let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav))?;
     let mut world = rt.world_with([PARAM, DEEP], 2)?;
-    let mut deep = ae_services::nav::Ground::new(start.clone());
+    let mut deep = ae_services::nav::Ground::new(map.clone());
     let deep = loop {
         ensure!(world.tick < TICKS, "no crater dug at 500%");
         rt.tick(&mut world, 2)?;

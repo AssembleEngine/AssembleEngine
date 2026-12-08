@@ -444,6 +444,9 @@ pub mod engine {
     /// Event `TerrainEdit { x0, y0, x1, y1, set, blocked, height, cost }`: a
     /// game's edit of a cell rectangle.
     pub const TERRAIN_EDIT: u64 = super::name_id("TerrainEdit");
+    /// Event `TerrainCrater { x, y, radius, depth, rim, ejecta, retention,
+    /// flags, max_step, reserved }`: a game's impact crater.
+    pub const TERRAIN_CRATER: u64 = super::name_id("TerrainCrater");
     /// Event `NavRepaired { version, x0, y0, x1, y1, flags }`: a
     /// navigation repair landed; navigation and collision use its terrain
     /// version.

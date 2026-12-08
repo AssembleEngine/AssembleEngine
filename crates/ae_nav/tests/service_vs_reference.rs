@@ -293,7 +293,7 @@ fn terrain_edits_are_reported_when_they_land() {
 /// once and the edits after it wait for the next, which starts when the
 /// time is up and lands them all together. The patches handed out the tick
 /// they are committed, applied in order to a copy of the start terrain,
-/// make each landed terrain bit for bit. Held edits are not pending:
+/// make each landed terrain bit for bit (a crater too). Held edits are not pending:
 /// nav holds back commands and contexts only while a repair is in flight.
 #[test]
 fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
@@ -309,7 +309,24 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
         for t in 1..=40u64 {
             if [2, 5, 9].contains(&t) {
                 let x = 100 + t as i32 * 60;
-                nav.queue_terrain_patch(brush_patch(CellPos::new(x, 100), 2, None, Some(900 + t as i16), None));
+                let mut patch = brush_patch(CellPos::new(x, 100), 2, None, Some(900 + t as i16), None);
+                if t == 5 {
+                    // A crater, worked out on each copy from its own ground.
+                    let (cx, cy) = (x as f32 + 0.3, 100.6);
+                    patch.craters.push(ae_nav::crater::Crater {
+                        cx,
+                        cy,
+                        radius: 1.5,
+                        depth: 30.0,
+                        rim: 8.0,
+                        ejecta: 1.6,
+                        retention: 0.6,
+                        exact: false,
+                        max_step: 60,
+                        window: ae_nav::crater::Crater::window_of(cx, cy, 1.5, 1.6, 768, 768).unwrap(),
+                    });
+                }
+                nav.queue_terrain_patch(patch);
             }
             cols.step(nav);
             for p in nav.take_new_patches() {
@@ -336,7 +353,63 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
     // start 15 ticks after it and land together.
     assert_eq!((a.tick, b.tick), (4, 19));
     assert_eq!(a.cells, (218, 98, 222, 102));
-    assert_eq!(b.cells, (398, 98, 642, 102));
+    // The crater's window: its ejecta and the margin it may even out.
+    assert_eq!(b.cells, (394, 95, 642, 106));
+}
+
+/// A battle's craters through held repairs (one rectangle per touched
+/// sector, several patches a repair, lowerings that add up in the same
+/// cells): after every landing, nav's hierarchy is what a full build of the
+/// landed terrain makes.
+#[test]
+fn held_crater_repairs_match_full_builds() {
+    use ae_nav::nav::NavHierarchy;
+    use ae_nav::terrain::{CellEdit, TerrainPatch};
+    let (mut nav, mut cols) = setup(2);
+    nav.cfg.repair_every_ms = 2000;
+    let mut landed = 0;
+    nav.in_pool(|nav| {
+        let mut seed = 7u32;
+        let mut next = move |n: i32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) % n as u32) as i32
+        };
+        for _t in 1..=400u64 {
+            let mut patch = TerrainPatch::new();
+            for _ in 0..12 {
+                // A 100-cell battlefield across sector borders, deaths
+                // clustered on fewer cells.
+                let (x, y) = (300 + next(100), 300 + next(100) / 4 * 4);
+                patch.push(CellEdit {
+                    x,
+                    y,
+                    blocked: None,
+                    height: None,
+                    lower: Some(5 + next(20)),
+                    cost: None,
+                    material: None,
+                });
+            }
+            patch.finish();
+            nav.queue_terrain_patch(patch);
+            cols.step(nav);
+            if nav.take_repairs().is_empty() {
+                continue;
+            }
+            landed += 1;
+            let profiles: Vec<_> = nav.hierarchy.grids.iter().map(|g| g.profile.clone()).collect();
+            let full = NavHierarchy::build(nav.terrain.clone(), &profiles);
+            for (a, b) in nav.hierarchy.grids.iter().zip(&full.grids) {
+                assert!(a.passable == b.passable, "repair {landed}: passability differs");
+            }
+            for (a, b) in nav.hierarchy.hierarchies.iter().zip(&full.hierarchies) {
+                assert!(a.region_of == b.region_of, "repair {landed}: regions differ");
+                assert!(a.out_edges == b.out_edges, "repair {landed}: edges differ");
+                assert!(a.region_comp == b.region_comp, "repair {landed}: components differ");
+            }
+        }
+    });
+    assert!(landed >= 5, "only {landed} repairs landed");
 }
 
 /// Without published snapshots (the sim's nav plugin publishes none), the
