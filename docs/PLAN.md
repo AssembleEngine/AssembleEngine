@@ -1547,11 +1547,22 @@ Terrain edits on screen (`TerrainChanged` reaching the render heightfield):
   render-thread stall. So `ae-client` compares the new terrain with the one on screen inside the box,
   in 32-cell tiles (ground height and material; `ground::changed_rects`, unit-tested), and edits
   only the changed cells of each tile: 44–50 tiles, 0.2–0.3 MB.
-- Render side: `Pyramid::update` recomputes every pyramid block that reads a changed corner (a
-  block's error needs all its samples, so the top levels rescan most of the map; several
-  rectangles share their blocks), bit-identical to `build_pyramid` (unit test over edge, corner,
-  boundary-straddling and out-of-range edits, single and batched; it fails if the boundary block or
-  the uncached E_0 is left out). `terrain::edit::TerrainEditor` keeps CPU copies of heights, pyramid
+- Render side: `Pyramid::update` recomputes every pyramid block that reads a changed corner
+  (several rectangles share their blocks), bit-identical to `build_pyramid` (unit test over edge,
+  corner, boundary-straddling and out-of-range edits, single and batched; it fails if the boundary
+  block or the uncached E_0 is left out). From level 3 on, a block's min and max come from its four
+  sub-blocks, and its error from the changed samples alone when its corners did not move: the
+  editor passes the samples from before the edit, and with the old error `E` and the largest
+  deviation in the changed samples before (`a`) and after (`b`), the new error is `max(E, b)` if
+  `a < E` and `b` if `b >= E`. Only a block whose worst sample the edit lowered (`a == E > b`), or
+  whose corner it moved, is scanned whole (`PyramidChange::rescans` counts the former; unit test:
+  raising a spike and editing elsewhere rescan nothing, flattening it rescans the five blocks it
+  was the worst of). Before this, the blocks over an edit were all scanned, so the top levels
+  read about 4/3 of the map per edit: battle2's edits of 2–3 tiles took 56–59 ms on the ground
+  thread. Full scans of one level with at least 2^18 samples run on threads, each on contiguous
+  heightmap rows: runs of neighbouring blocks, or bands of rows of one block when there are fewer
+  blocks than threads (unit test on a 512-cell map: bit-identical to the rebuild). The update's
+  height range is the top block's min and max, not a scan of the heightmap. `terrain::edit::TerrainEditor` keeps CPU copies of heights, pyramid
   and materials and turns changed cells into `TerrainUpdate` regions (corners average the cells
   around them as at load, `Heightmap::from_cells`, normalised with the load-time scale, so an edit
   may leave [0, 1]; the textures are float). Unit test: after edits the copy equals a map built from
@@ -1561,7 +1572,8 @@ Terrain edits on screen (`TerrainChanged` reaching the render heightfield):
   outside the regions are kept; each region at a 16-byte staging offset). Heights, pyramid, errors
   and materials change in the same frame.
 - `ae-client --quake TICK` sets the crossing game's quake tick; a thread runs the editor (the
-  pyramid update is ~67 ms on the 2560² map, so neither the sim nor the render thread does it).
+  pyramid update was ~67 ms on the 2560² map before the incremental errors, and a rescan of a top
+  block still reads most of the map, so neither the sim nor the render thread does it).
   `--capture` applies the landed edits before rendering. The title shows the terrain version.
 - Checked: GPU test `terrain_edits_reach_the_heightfield` (flat map, a 13-cell square raised by
   40 m and turned to rock while rendering through one executor: the unit standing in it moves
