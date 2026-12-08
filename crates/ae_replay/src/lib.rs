@@ -1,7 +1,7 @@
 //! Replays (`.aerep`): what a game needs to be played again exactly.
 //!
 //! * A [`Header`]: engine version, hashes of the game module and of its
-//!   schema, the game parameter, the host plugins' configuration (map,
+//!   schema, the game parameters, the host plugins' configuration (map,
 //!   size, teams, as `key=value` text), and the checkpoint interval. A
 //!   replay only plays on a world built from the same; [`Header::check`]
 //!   names the first difference.
@@ -38,6 +38,9 @@ pub struct Header {
     /// xxh3-128 of the module's schema section.
     pub schema_hash: u128,
     pub param: u64,
+    /// The second game parameter (after the checkpoint interval in the
+    /// record; a header without it has 0).
+    pub param2: u64,
     /// Host plugins' configuration, e.g. `map=water`, `map_cells=2560`.
     pub config: BTreeMap<String, String>,
     pub checkpoint_every: u64,
@@ -65,6 +68,12 @@ impl Header {
             "game parameter {:#x} in the replay, {:#x} here",
             self.param,
             world.param
+        );
+        ensure!(
+            self.param2 == world.param2,
+            "second game parameter {:#x} in the replay, {:#x} here",
+            self.param2,
+            world.param2
         );
         for (k, v) in &self.config {
             match world.config.get(k) {
@@ -171,11 +180,13 @@ impl Replay {
                         config.insert(p.string()?, p.string()?);
                     }
                     let checkpoint_every = p.u64()?;
+                    let param2 = if p.at < p.bytes.len() { p.u64()? } else { 0 };
                     r.header = Some(Header {
                         engine,
                         module_hash,
                         schema_hash,
                         param,
+                        param2,
                         config,
                         checkpoint_every,
                     });
@@ -273,6 +284,7 @@ impl<W: Write> Recorder<W> {
             string(&mut p, v);
         }
         p.extend_from_slice(&h.checkpoint_every.to_le_bytes());
+        p.extend_from_slice(&h.param2.to_le_bytes());
         let mut r = Self { out };
         r.record(HEADER, &p)?;
         Ok(r)
@@ -330,9 +342,25 @@ mod tests {
             module_hash: 1,
             schema_hash: 2,
             param: 10_000,
+            param2: 0x2A,
             config,
             checkpoint_every: 30,
         }
+    }
+
+    /// A header recorded before the second parameter (its record ends at
+    /// the checkpoint interval) reads with 0.
+    #[test]
+    fn headers_without_the_second_parameter_read_it_as_0() {
+        let bytes = Recorder::new(Vec::new(), &header()).unwrap().finish(0).unwrap();
+        let at = MAGIC.len();
+        let len = u32::from_le_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize;
+        let mut old = bytes[..at + 1].to_vec();
+        old.extend_from_slice(&(len as u32 - 8).to_le_bytes());
+        old.extend_from_slice(&bytes[at + 5..at + 5 + len - 8]);
+        old.extend_from_slice(&bytes[at + 5 + len..]);
+        let r = Replay::decode(&old).unwrap();
+        assert_eq!(r.header, Some(Header { param2: 0, ..header() }));
     }
 
     #[test]
@@ -382,6 +410,15 @@ mod tests {
         other = header();
         other.param = 3;
         assert!(header().check(&other).unwrap_err().to_string().contains("parameter"));
+        other = header();
+        other.param2 = 3;
+        assert!(
+            header()
+                .check(&other)
+                .unwrap_err()
+                .to_string()
+                .contains("second game parameter 0x2a in the replay, 0x3 here")
+        );
         assert!(header().check(&header()).is_ok());
 
         let mut moved = c.clone();

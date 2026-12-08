@@ -159,6 +159,11 @@ impl Run {
         self.desc.param
     }
 
+    /// The host's second game parameter (0 when it sets none).
+    pub fn param2(&self) -> u64 {
+        self.desc.param2
+    }
+
     /// This range's position in the system's range list (archetype
     /// order, then row order; the same at any worker count).
     pub fn range(&self) -> u32 {

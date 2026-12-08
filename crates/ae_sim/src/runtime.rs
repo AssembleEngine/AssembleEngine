@@ -231,6 +231,7 @@ pub struct World {
     events: EventStore,
     pub tick: u64,
     pub param: u64,
+    pub param2: u64,
 }
 
 /// Digest of a world: total and per component (by name), plus held events.
@@ -591,8 +592,14 @@ impl Runtime {
     }
 
     /// A fresh world whose host systems size their thread pools for
-    /// `workers` (results never depend on it).
+    /// `workers` (results never depend on it); no second parameter.
     pub fn world_for(&self, param: u64, workers: usize) -> Result<World> {
+        self.world_with([param, 0], workers)
+    }
+
+    /// [`Self::world_for`] with both game parameters: `param2` reaches
+    /// every system call too (`RunDesc::param2`), and the host plugins.
+    pub fn world_with(&self, [param, param2]: [u64; 2], workers: usize) -> Result<World> {
         let mut world = Box::new(backend::World::new(Box::new(self.pool.clone())));
         let mut ids = SchemaTables::default();
         // Components register under their stable ids, which are their ECS
@@ -693,6 +700,7 @@ impl Runtime {
         }
         let init = HostInit {
             param,
+            param2,
             workers,
             tick_hz: self.cfg.tick_hz,
         };
@@ -739,6 +747,7 @@ impl Runtime {
             events,
             tick: 0,
             param,
+            param2,
         })
     }
 
@@ -1016,7 +1025,7 @@ impl Runtime {
             systems,
             jobs,
             tick,
-            w.param,
+            [w.param, w.param2],
             w.tables.clone(),
             self.memory,
             w.spatial.clone(),
@@ -1104,7 +1113,7 @@ impl Runtime {
                 vec![system],
                 jobs,
                 w.tick,
-                w.param,
+                [w.param, w.param2],
                 w.tables.clone(),
                 self.memory,
                 w.spatial.clone(),

@@ -67,6 +67,8 @@ pub struct SimOptions {
     pub mounts: Vec<std::path::PathBuf>,
     /// The game parameter, if not the game's default.
     pub param: Option<u64>,
+    /// The second game parameter (`--param2`, `--crater-scale`; 0: none).
+    pub param2: u64,
     /// The sim module from a package (else `games/<game>` is built).
     pub wasm: Option<Arc<Vec<u8>>>,
     /// A map package's terrain and start points ([`Map::Loaded`]).
@@ -434,7 +436,7 @@ impl Sim {
         // What the game sends to the client module (its effects), read by
         // its stream systems.
         rt.set_channels(o.channels.clone());
-        let world = rt.world_for(o.param(), o.workers)?;
+        let world = rt.world_with([o.param(), o.param2], o.workers)?;
         let observer = match o.observer {
             Some(ally) => {
                 anyhow::ensure!(ally < o.allies(), "observer {ally} of {} allyteams", o.allies());

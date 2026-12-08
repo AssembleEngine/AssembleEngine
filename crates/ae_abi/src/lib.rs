@@ -259,6 +259,9 @@ pub struct RunDesc {
     pub tick: u64,
     /// Game parameter set by the host (e.g. initial unit count).
     pub param: u64,
+    /// The second game parameter, the game's own (0 when the host sets
+    /// none).
+    pub param2: u64,
     /// Position of the system in the schedule.
     pub system: u32,
     /// Index of this work range in the system's range list.
@@ -284,7 +287,7 @@ pub struct RunDesc {
     pub events: [EventSpan; MAX_EVENT_READS],
 }
 
-pub const RUN_DESC_BYTES: usize = 56 + 4 * MAX_TERMS + 8 * MAX_TERMS + 16 * MAX_EVENT_READS;
+pub const RUN_DESC_BYTES: usize = 64 + 4 * MAX_TERMS + 8 * MAX_TERMS + 16 * MAX_EVENT_READS;
 const _: () = assert!(core::mem::size_of::<RunDesc>() == RUN_DESC_BYTES);
 const _: () = assert!(core::mem::align_of::<RunDesc>() == 8);
 
@@ -293,6 +296,7 @@ impl RunDesc {
         Self {
             tick: 0,
             param: 0,
+            param2: 0,
             system: 0,
             range: 0,
             count: 0,

@@ -127,7 +127,9 @@
 //! The skirmish game (its content from `--content`, default
 //! `games/skirmish/content`; each side starts with `--units` foxes,
 //! factories building more from a minute in; `--param` overrides the game
-//! parameter) is played as allyteam 0 against allyteam 1's bot
+//! parameter, `--param2` sets the second one and `--crater-scale X` its
+//! crater bits: killed units' craters X times as deep, in steps of 0.01)
+//! is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
 //! other; `--battle` lays the bases on a [`BATTLE_SIDE`]-metre square with
 //! the camera on both armies and both bots playing, as `--observer all`
@@ -351,6 +353,9 @@ struct Options {
     game: String,
     content: Option<String>,
     param: Option<u64>,
+    /// The second game parameter: `--param2`, with `--crater-scale`'s
+    /// bits (Skirmish's `crater_percent`).
+    param2: u64,
     /// `--package SPEC|PATH` and `--packages DIR`, and what they gave: the
     /// mounts in order, the game's module and the map (terrain, starts).
     packages: Vec<String>,
@@ -424,6 +429,7 @@ impl Default for Options {
             game: "skirmish".into(),
             content: None,
             param: None,
+            param2: 0,
             packages: Vec::new(),
             package_dirs: Vec::new(),
             mounts: Vec::new(),
@@ -444,7 +450,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -452,6 +458,7 @@ fn parse() -> Result<Options> {
     let mut observer_given = false;
     let mut battle = false;
     let mut battle2 = false;
+    let mut crater_scale: Option<f64> = None;
     // `--ev100` alone is a manual exposure; with `--auto-exposure` (either
     // order) it is the reference the scene is stored at.
     let (mut ev100_given, mut auto_given) = (false, false);
@@ -761,6 +768,14 @@ fn parse() -> Result<Options> {
             "--packages" => o.package_dirs.push(value("--packages", &mut args)?),
             "--content" => o.content = Some(value("--content", &mut args)?),
             "--param" => o.param = Some(value("--param", &mut args)?.parse().context("--param")?),
+            "--param2" => o.param2 = value("--param2", &mut args)?.parse().context("--param2")?,
+            "--crater-scale" => {
+                crater_scale = Some(
+                    value("--crater-scale", &mut args)?
+                        .parse::<f64>()
+                        .context("--crater-scale")?,
+                )
+            }
             "--battle" => battle = true,
             "--battle2" => battle2 = true,
             "--model" => o.models.push(models::parse_arg(&value("--model", &mut args)?)?),
@@ -884,6 +899,15 @@ fn parse() -> Result<Options> {
         o.starts = BRIDGE_BASES.to_vec();
         o.own_bot = true;
         o.camera.get_or_insert(BRIDGE_CAMERA);
+    }
+    if let Some(scale) = crater_scale {
+        anyhow::ensure!(o.game == "skirmish", "--crater-scale is the skirmish game's");
+        let percent = (scale * 100.0).round();
+        anyhow::ensure!(
+            (1.0..=65535.0).contains(&percent),
+            "--crater-scale {scale}: expected 0.01 to 655.35"
+        );
+        o.param2 = o.param2 & !0xFFFF | percent as u64;
     }
     if o.teams > 0 && !observer_given {
         o.observer = Some(0);
@@ -1064,6 +1088,7 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         game: o.game.clone(),
         mounts,
         param: o.param,
+        param2: o.param2,
         wasm: o.wasm.clone(),
         loaded_map: o.loaded_map.clone(),
         starts: o.starts.clone(),
@@ -2588,6 +2613,7 @@ mod tests {
             game: "skirmish".into(),
             mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
             param: Some(8 << 40),
+            param2: 0,
             wasm: None,
             loaded_map: None,
             starts: starts.clone(),
@@ -2672,6 +2698,7 @@ mod tests {
             game: "skirmish".into(),
             mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
             param: None,
+            param2: 0,
             wasm: None,
             loaded_map: None,
             starts: Vec::new(),
@@ -2760,6 +2787,7 @@ mod tests {
             game: "skirmish".into(),
             mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
             param: None,
+            param2: 0,
             wasm: None,
             loaded_map: None,
             starts: Vec::new(),

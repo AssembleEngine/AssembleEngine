@@ -148,7 +148,7 @@ impl Setup {
     }
 
     /// The world's header.
-    pub fn header(&self, param: u64, checkpoint_every: u64) -> Result<Header> {
+    pub fn header(&self, [param, param2]: [u64; 2], checkpoint_every: u64) -> Result<Header> {
         let schema = ae_sim::schema::custom_sections(&self.wasm, ae_abi::SCHEMA_SECTION)?;
         let mut config = BTreeMap::new();
         if let Some(c) = &self.content {
@@ -167,6 +167,7 @@ impl Setup {
             module_hash: ae_replay::hash(&self.wasm),
             schema_hash: ae_replay::hash(&schema),
             param,
+            param2,
             config,
             checkpoint_every,
         })

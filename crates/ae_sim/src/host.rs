@@ -82,6 +82,8 @@ pub trait StreamAnswers: Send + Sync {
 pub struct HostInit {
     /// The world's game parameter.
     pub param: u64,
+    /// The world's second game parameter.
+    pub param2: u64,
     /// Threads the world's ticks will use; host systems with their own
     /// thread pools size them by this. Results must not depend on it.
     pub workers: usize,

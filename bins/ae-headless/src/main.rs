@@ -1,10 +1,11 @@
 //! Headless sim: runs a game module and reports digests and timings.
 //!
 //! ```text
-//! ae-headless --game sandbox --units 50000 --ticks 3000 --workers 1,2,4,8,16 [--digest] [--every N] [--fuel] [--param-hi N]
+//! ae-headless --game sandbox --units 50000 --ticks 3000 --workers 1,2,4,8,16 [--digest] [--every N] [--fuel] [--param-hi N] [--param2 N]
 //! ae-headless --game crossing --nav water [--map-cells 2560] --units 10000 --ticks 1200 --workers 1,8 [--compare]
 //! ```
-//! The game parameter each system sees is `units | param_hi << 32`.
+//! The game parameter each system sees is `units | param_hi << 32`, and the
+//! second one `--param2` (default 0; Skirmish: the crater scale).
 //! `AE_TICK_DUMP=1` adds per-run tick statistics (odd vs even ticks, outliers).
 //! `--par-stats` adds, per worker count, each parallel section's statistics
 //! (`ae_profile::par`: calls, items, wall time, threads kept busy, by item
@@ -63,7 +64,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats]
+const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--param2 N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats]
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
        ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
@@ -77,6 +78,13 @@ pub enum Script {
     Orders,
     /// The skirmish bots ([`ae_bot::SkirmishBot`]).
     Bot,
+}
+
+impl Opts {
+    /// The game parameters: `units | param_hi << 32` and `--param2`.
+    fn params(&self) -> [u64; 2] {
+        [self.units | (self.param_hi as u64) << 32, self.param2]
+    }
 }
 
 struct Opts {
@@ -95,6 +103,8 @@ struct Opts {
     range_rows: usize,
     /// Game-specific bits 32..64 of the game parameter (sandbox: wear percent).
     param_hi: u32,
+    /// The second game parameter, the game's own.
+    param2: u64,
     nav: Option<Map>,
     map_cells: i32,
     compare: bool,
@@ -134,6 +144,7 @@ fn parse() -> Result<Opts> {
         par_stats: false,
         range_rows: 1024,
         param_hi: 0,
+        param2: 0,
         nav: None,
         map_cells: 2560,
         compare: false,
@@ -173,6 +184,7 @@ fn parse() -> Result<Opts> {
             "--every" => o.every = value()?.parse()?,
             "--range-rows" => o.range_rows = value()?.parse()?,
             "--param-hi" => o.param_hi = value()?.parse()?,
+            "--param2" => o.param2 = value()?.parse()?,
             "--nav" => {
                 o.nav = Some(match value()?.as_str() {
                     "water" => Map::WaterCrossing,
@@ -311,7 +323,7 @@ fn run() -> Result<bool> {
     let mut same = true;
     for &w in &o.workers {
         let built = Instant::now();
-        let mut world = rt.world_for(o.units | (o.param_hi as u64) << 32, w)?;
+        let mut world = rt.world_with(o.params(), w)?;
         if setup.nav.is_some() {
             println!(
                 "  {w}w: world with nav service built in {:.2} s",

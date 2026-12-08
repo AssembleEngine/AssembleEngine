@@ -54,6 +54,7 @@ pub struct Batch {
     pub jobs: Vec<Job>,
     pub tick: u64,
     pub param: u64,
+    pub param2: u64,
     pub ids: Arc<SchemaTables>,
     pub memory: GuestMemory,
     pub spatial: Option<Arc<SpatialIndex>>,
@@ -78,7 +79,7 @@ impl Batch {
         systems: Vec<BatchSystem>,
         jobs: Vec<Job>,
         tick: u64,
-        param: u64,
+        [param, param2]: [u64; 2],
         ids: Arc<SchemaTables>,
         memory: GuestMemory,
         spatial: Option<Arc<SpatialIndex>>,
@@ -89,6 +90,7 @@ impl Batch {
             jobs,
             tick,
             param,
+            param2,
             ids,
             memory,
             spatial,
@@ -196,6 +198,7 @@ impl Worker {
                 let mut desc = RunDesc::zeroed();
                 desc.tick = batch.tick;
                 desc.param = batch.param;
+                desc.param2 = batch.param2;
                 desc.system = sys.position;
                 desc.range = range.index;
                 desc.count = range.count;

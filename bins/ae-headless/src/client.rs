@@ -40,11 +40,11 @@ fn schedule(tick: u64, delay: u64, last: Option<u64>) -> u64 {
 pub fn run(o: &Opts, relay: &str, player: u32) -> Result<bool> {
     let relay: SocketAddr = relay.parse().with_context(|| format!("relay address {relay}"))?;
     let setup = Setup::new(o, None)?;
-    let param = o.units | (o.param_hi as u64) << 32;
-    let h = setup.header(param, o.checkpoint_every.max(1))?;
+    let params = o.params();
+    let h = setup.header(params, o.checkpoint_every.max(1))?;
     let workers = o.workers[0];
     let mut rt = setup.runtime(workers, o.range_rows)?;
-    let mut world = rt.world_for(param, workers)?;
+    let mut world = rt.world_with(params, workers)?;
     let bot = if o.script == Script::Bot {
         Some(
             ae_bot::SkirmishBot::pair(&rt)?

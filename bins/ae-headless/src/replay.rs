@@ -74,11 +74,11 @@ pub fn orders(rt: &Runtime, world: &World, players: u32) -> Result<TickBundle> {
 pub fn record(o: &Opts, path: &str) -> Result<bool> {
     ensure!(o.workers.len() == 1, "--record runs one worker count");
     let setup = Setup::new(o, None)?;
-    let param = o.units | (o.param_hi as u64) << 32;
+    let params = o.params();
     let every = o.checkpoint_every.max(1);
-    let header = setup.header(param, every)?;
+    let header = setup.header(params, every)?;
     let mut rt = setup.runtime(o.workers[0], o.range_rows)?;
-    let mut world = rt.world_for(param, o.workers[0])?;
+    let mut world = rt.world_with(params, o.workers[0])?;
     let file = std::fs::File::create(path).with_context(|| format!("create {path}"))?;
     let mut rec = Recorder::new(std::io::BufWriter::new(file), &header)?;
     let (mut commands, mut checkpoints) = (0usize, 0usize);
@@ -120,11 +120,11 @@ pub fn replay(o: &Opts, path: &str, verify: bool) -> Result<bool> {
     let replay = Replay::load(Path::new(path))?;
     let h = replay.header()?.clone();
     let setup = Setup::new(o, Some(&h))?;
-    h.check(&setup.header(h.param, h.checkpoint_every)?)
+    h.check(&setup.header([h.param, h.param2], h.checkpoint_every)?)
         .context("this replay does not match the world (a game with content needs the same --content or packages)")?;
     let workers = o.workers[0];
     let mut rt = setup.runtime(workers, o.range_rows)?;
-    let mut world = rt.world_for(h.param, workers)?;
+    let mut world = rt.world_with([h.param, h.param2], workers)?;
     let mut checkpoints = replay.checkpoints.iter().peekable();
     ae_profile::par::reset();
     ae_profile::par::enable(o.par_stats);
@@ -261,14 +261,14 @@ pub fn bisect(o: &Opts, path: &str, inject: &Inject) -> Result<bool> {
     let replay = Replay::load(Path::new(path))?;
     let h = replay.header()?.clone();
     let setup = Setup::new(o, Some(&h))?;
-    h.check(&setup.header(h.param, h.checkpoint_every)?)
+    h.check(&setup.header([h.param, h.param2], h.checkpoint_every)?)
         .context("this replay does not match the world (a game with content needs the same --content or packages)")?;
     let workers = o.workers[0];
     // Run to `until`, calling `each` after every tick (stop when it says).
     let play =
         |fault: bool, until: u64, each: &mut dyn FnMut(&Runtime, &World) -> Result<bool>| -> Result<Option<u64>> {
             let mut rt = setup.runtime(workers, o.range_rows)?;
-            let mut world = rt.world_for(h.param, workers)?;
+            let mut world = rt.world_with([h.param, h.param2], workers)?;
             let mut hit = None;
             while world.tick < until {
                 if fault && let Some(e) = inject.apply(&rt, &mut world)? {

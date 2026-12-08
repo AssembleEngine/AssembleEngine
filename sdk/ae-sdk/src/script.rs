@@ -296,6 +296,11 @@ impl Unit {
         unsafe { (*cx().run).param() }
     }
 
+    /// The host's second game parameter (0 when it sets none).
+    pub fn param2(&self) -> u64 {
+        unsafe { (*cx().run).param2() }
+    }
+
     fn at<T: Component>(&self, write: bool) -> *mut T {
         let c = cx();
         unsafe { (*c.run).column_ptr::<T>(write).add(c.row) }

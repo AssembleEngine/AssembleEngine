@@ -129,6 +129,7 @@ impl Packet {
                     w.str(v);
                 }
                 w.u64(header.checkpoint_every);
+                w.u64(header.param2);
             }
             Packet::Client {
                 player,
@@ -191,6 +192,7 @@ impl Packet {
                     config.insert(r.str()?, r.str()?);
                 }
                 let checkpoint_every = r.u64()?;
+                let param2 = r.u64()?;
                 Packet::Hello {
                     player,
                     header: Header {
@@ -198,6 +200,7 @@ impl Packet {
                         module_hash,
                         schema_hash,
                         param,
+                        param2,
                         config,
                         checkpoint_every,
                     },
@@ -326,6 +329,7 @@ mod tests {
             module_hash: 5,
             schema_hash: 6,
             param: 7,
+            param2: 8,
             config: [("map".to_string(), "water".to_string())].into(),
             checkpoint_every: 30,
         };
