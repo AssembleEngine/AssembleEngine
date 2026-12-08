@@ -983,32 +983,38 @@ impl NavService {
         id
     }
 
-    /// Remove `entity`'s unit; the others keep their order. Call between
-    /// ticks only. Returns false when it has none.
+    /// Remove `entity`'s unit (see [`Self::remove_units`] for the order).
+    /// Call between ticks only. Returns false when it has none.
     pub fn remove_unit(&mut self, entity: u64) -> bool {
         self.remove_units(&[entity]) > 0
     }
 
-    /// Remove several units at once (one re-index). Returns how many existed.
+    /// Remove several units at once. Each leaves its place to the last
+    /// unit, the highest place first: a fixed order, so the service's order
+    /// after it follows from the order before and the set removed. Returns
+    /// how many existed.
     pub fn remove_units(&mut self, entities: &[u64]) -> usize {
-        let mut gone = BTreeSet::new();
+        let mut places: Vec<usize> = Vec::with_capacity(entities.len());
         for e in entities {
             if let Some(id) = self.entity_index.remove(e) {
-                gone.insert(id);
+                places.push(self.index_of[id as usize] as usize);
+                self.index_of[id as usize] = u32::MAX;
             }
         }
-        if gone.is_empty() {
+        if places.is_empty() {
             return 0;
         }
-        self.units.retain(|u| !gone.contains(&u.id));
-        for &id in &gone {
-            self.index_of[id as usize] = u32::MAX;
-        }
-        for (i, u) in self.units.iter().enumerate() {
-            self.index_of[u.id as usize] = i as u32;
+        // Highest first: the unit moved into a place is never one removed.
+        places.sort_unstable_by(|a, b| b.cmp(a));
+        places.dedup();
+        for &at in &places {
+            self.units.swap_remove(at);
+            if let Some(moved) = self.units.get(at) {
+                self.index_of[moved.id as usize] = at as u32;
+            }
         }
         self.physics_rest = None;
-        gone.len()
+        places.len()
     }
 
     /// Local id of `entity`'s unit (what [`CommandPayload::unit_ids`] holds).
@@ -1020,6 +1026,11 @@ impl NavService {
     /// passed to [`Self::step`] belongs to `entities()[i]`.
     pub fn entities(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
         self.units.iter().map(|u| u.entity)
+    }
+
+    /// The engine entity of the unit at place `i` in service order.
+    pub fn entity_at(&self, i: usize) -> Option<u64> {
+        self.units.get(i).map(|u| u.entity)
     }
 
     pub fn len(&self) -> usize {

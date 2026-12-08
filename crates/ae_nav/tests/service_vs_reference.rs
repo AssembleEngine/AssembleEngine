@@ -43,19 +43,25 @@ impl Columns {
         self.vel_y.push(0.0);
         self.radius.push(spec.radius);
     }
+    /// As `NavService::remove_units`: each row leaves its place to the
+    /// last, the highest place first.
     fn remove(&mut self, gone: &[u64]) {
-        let keep: Vec<bool> = self.entity.iter().map(|e| !gone.contains(e)).collect();
-        let filter = |v: &mut Vec<f32>| {
-            let mut k = keep.iter();
-            v.retain(|_| *k.next().unwrap());
-        };
-        filter(&mut self.pos_x);
-        filter(&mut self.pos_y);
-        filter(&mut self.vel_x);
-        filter(&mut self.vel_y);
-        filter(&mut self.radius);
-        let mut k = keep.iter();
-        self.entity.retain(|_| *k.next().unwrap());
+        let mut places: Vec<usize> = (0..self.entity.len())
+            .filter(|&i| gone.contains(&self.entity[i]))
+            .collect();
+        places.reverse();
+        for at in places {
+            for v in [
+                &mut self.pos_x,
+                &mut self.pos_y,
+                &mut self.vel_x,
+                &mut self.vel_y,
+                &mut self.radius,
+            ] {
+                v.swap_remove(at);
+            }
+            self.entity.swap_remove(at);
+        }
     }
     fn step(&mut self, nav: &mut NavService) {
         assert!(

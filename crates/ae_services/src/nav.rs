@@ -580,7 +580,7 @@ impl HostSystem for Nav {
         let same = s.rows.len() == s.units.len() && s.rows.iter().zip(&s.units).all(|(r, u)| r.entity == u.0);
         if !same {
             let reconcile = timed("nav.plugin.reconcile", s.rows.len().abs_diff(s.units.len()));
-            let (mut gone, mut new) = (Vec::new(), Vec::new());
+            let (mut gone, mut places, mut new) = (Vec::new(), Vec::new(), Vec::new());
             let (mut a, mut b) = (0, 0);
             while a < s.rows.len() || b < s.units.len() {
                 let row = s.rows.get(a).map(|r| r.entity);
@@ -595,6 +595,7 @@ impl HostSystem for Nav {
                     // In the service only: its entity is gone.
                     (_, Some(u)) => {
                         gone.push(u);
+                        places.push(s.units[b].1 as usize);
                         b += 1;
                     }
                     _ => unreachable!("the loop runs while either list has items"),
@@ -603,6 +604,16 @@ impl HostSystem for Nav {
             if !gone.is_empty() {
                 let _remove = timed("nav.plugin.remove_units", gone.len());
                 nav.remove_units(&gone);
+                // The unit list follows: the gone leave it (`gone` is by
+                // entity), and each place still in the service now holds
+                // a unit moved there from the end.
+                s.units.retain(|u| gone.binary_search(&u.0).is_err());
+                for &p in &places {
+                    if let Some(e) = nav.entity_at(p) {
+                        let k = s.units.binary_search_by_key(&e, |u| u.0).expect("a kept unit");
+                        s.units[k].1 = p as u32;
+                    }
+                }
             }
             let add = timed("nav.plugin.add_units", new.len());
             // New units join in ascending entity order.
@@ -644,10 +655,18 @@ impl HostSystem for Nav {
                 );
             }
             drop(add);
-            let _units = timed("nav.plugin.unit_list", s.rows.len());
-            s.units.clear();
-            s.units.extend(nav.entities().enumerate().map(|(i, e)| (e, i as u32)));
-            s.units.sort_unstable_by_key(|u| u.0);
+            // New units joined at the end, in `new`'s (entity) order.
+            let first = nav.len() - new.len();
+            for (j, &k) in new.iter().enumerate() {
+                let e = s.rows[k].entity;
+                let at = s.units.binary_search_by_key(&e, |u| u.0).expect_err("a new unit");
+                s.units.insert(at, (e, (first + j) as u32));
+            }
+            debug_assert!(
+                s.units.windows(2).all(|w| w[0].0 < w[1].0)
+                    && s.units.iter().all(|&(e, i)| nav.entity_at(i as usize) == Some(e)),
+                "the unit list matches the service"
+            );
             drop(reconcile);
         }
         debug_assert_eq!(s.rows.len(), s.units.len());
