@@ -15,11 +15,14 @@
 //!   with as many roughly-halving steps as fit, at most [`MAX_RUNGS`] and no
 //!   step above [`KEEP`]: every model ends near [`T_FLOOR`] triangles.
 //! * Candidates per rung ([`Method`]), in order: meshopt's simplifier
-//!   (`ErrorAbsolute | Permissive`, `LockBorder` with several primitives),
-//!   the same with `Prune` (drops disconnected parts the simplifier cannot
-//!   collapse), and `simplify_sloppy`. The first whose triangles are within
-//!   [`WINDOW`] of the target and at most [`KEEP`] of the level before is
-//!   kept; a rung none passes is skipped. The first, not the closest: on
+//!   (`ErrorAbsolute | Permissive`, `LockBorder` with several primitives)
+//!   with the UV folds protected, the same without them protected, the
+//!   first with `Prune` (drops disconnected parts the simplifier cannot
+//!   collapse), and `simplify_sloppy`. The first whose triangles are
+//!   within [`WINDOW`] of the target and at most [`KEEP`] of the level
+//!   before is kept, unless the candidate across the folds also fits and
+//!   strays less by more than [`FOLD_COST`]; a rung none passes is
+//!   skipped. The first, not the closest: on
 //!   the mechs (2026-12-05) pruned and sloppy levels sometimes measured a
 //!   smaller deviation, but they drop whole parts and most of their corners
 //!   find no wedge (38–70%), so they drew pale, thinned units; the plain
@@ -27,6 +30,17 @@
 //! * `Permissive`: collapses may cross attribute seams. A flat-shaded mesh
 //!   (such as the Khronos Fox: three vertices per triangle) has a seam at
 //!   every edge and would not simplify otherwise.
+//! * UV folds ([`Folds`]): where a texture is mirrored, the two halves meet
+//!   at vertices of equal position and UV, but their faces' UV areas have
+//!   opposite signs. No affine UV map spans such a fold, so a level
+//!   triangle across it draws a smear: George's mirrored panels collapsed to
+//!   one column of texels, dark stripes from level 1 on. The fold's
+//!   vertices are split by side and tagged `Protect`, so the simplifier
+//!   treats the fold as a seam it may collapse along but not across. That
+//!   leaves the simplifier fewer cheap collapses: on George's 818-triangle
+//!   rung it took the antenna (1.17 from the full mesh, 0.23 across the
+//!   folds), so a protected level that strays more than [`FOLD_COST`] times
+//!   as far gives way to the one across the folds.
 //! * Each corner of a level keeps the position and skin of the vertex the
 //!   simplifier kept, and takes the attributes of one of the full mesh's
 //!   own wedges at that position: the one of the face around it nearest a
@@ -46,7 +60,7 @@
 
 use ae_model::{Lod, LodPrimitive, Model, Vertex};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
-use meshopt::{SimplifyOptions, VertexDataAdapter};
+use meshopt::{SimplifyOptions, SimplifyVertex, VertexDataAdapter};
 use std::collections::HashMap;
 
 /// The coarsest level's triangles, whatever the model.
@@ -60,6 +74,9 @@ const KEEP: f32 = 0.75;
 /// target (a sloppy candidate far under it left a near-duplicate rung, or
 /// a floor of 20 triangles).
 const WINDOW: (f64, f64) = (0.8, 1.25);
+/// A level keeps the UV folds unless that strays more than this many times
+/// as far from the full mesh as the simplifier across them.
+const FOLD_COST: f32 = 1.25;
 /// The sampling step is the rest box's diagonal over this.
 const STEP_DIVISOR: f32 = 128.0;
 /// Points sampled per triangle edge, at least and at most (a barycentric
@@ -69,9 +86,11 @@ const SAMPLES: (usize, usize) = (6, 64);
 /// How a level's triangles were chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
-    /// meshopt's simplifier.
+    /// meshopt's simplifier, the UV folds protected ([`Folds`]).
     Simplify,
-    /// The same, with `Prune`.
+    /// The same, the UV folds not protected.
+    AcrossFolds,
+    /// [`Method::Simplify`] with `Prune`.
     Prune,
     /// `simplify_sloppy`.
     Sloppy,
@@ -166,10 +185,13 @@ pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
         .iter()
         .map(|p| {
             let vertices = &model.vertices[p.first_vertex as usize..(p.first_vertex + p.vertex_count) as usize];
+            let positions: Vec<Vec3> = vertices.iter().map(|v| ae_model::pose::skin(v, &palette)).collect();
+            let indices = model.indices[p.first_index as usize..(p.first_index + p.index_count) as usize].to_vec();
             Source {
+                folds: Folds::new(vertices, &positions, &indices),
                 vertices: vertices.to_vec(),
-                positions: vertices.iter().map(|v| ae_model::pose::skin(v, &palette)).collect(),
-                indices: model.indices[p.first_index as usize..(p.first_index + p.index_count) as usize].to_vec(),
+                positions,
+                indices,
             }
         })
         .collect();
@@ -218,9 +240,11 @@ pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
         let mut candidates = Vec::new();
         let mut best: Option<Best> = None;
         let mut tried: Vec<(Method, Vec<Vec<u32>>, Option<f32>)> = Vec::new();
-        for method in [Method::Simplify, Method::Prune, Method::Sloppy] {
-            if best.is_some() {
-                break;
+        for method in [Method::Simplify, Method::AcrossFolds, Method::Prune, Method::Sloppy] {
+            // Once a candidate fits, only the one across the folds is still
+            // measured, against it.
+            if best.is_some() && method != Method::AcrossFolds {
+                continue;
             }
             let lists: Vec<Vec<u32>> = sources
                 .iter()
@@ -239,7 +263,9 @@ pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
                     let refs: Vec<&[u32]> = lists.iter().map(Vec::as_slice).collect();
                     let tris = triangles_of(&refs);
                     let d = distances(&full, &tris, step);
-                    best = Some((d.max, method, lists.clone(), d, tris));
+                    if best.as_ref().is_none_or(|b| b.0 > FOLD_COST * d.max) {
+                        best = Some((d.max, method, lists.clone(), d, tris));
+                    }
                     (Some(d.max), false)
                 }
                 None => (None, false),
@@ -315,6 +341,98 @@ struct Source {
     vertices: Vec<Vertex>,
     positions: Vec<Vec3>,
     indices: Vec<u32>,
+    folds: Folds,
+}
+
+/// A primitive's triangle list for the simplifier with its UV folds split:
+/// at a position and UV (`uv0`) where faces of both UV orientations meet,
+/// the vertices both orientations use give the negative faces a copy, and
+/// every vertex there is tagged `Protect`.
+struct Folds {
+    indices: Vec<u32>,
+    /// Per simplifier vertex: the primitive's vertex it copies.
+    origin: Vec<u32>,
+    positions: Vec<Vec3>,
+    lock: Vec<SimplifyVertex>,
+}
+
+impl Folds {
+    fn new(vertices: &[Vertex], positions: &[Vec3], indices: &[u32]) -> Self {
+        // A face's UV orientation: the sign of its UV area, 0 when the area
+        // is too small to tell.
+        let sign: Vec<i8> = indices
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec2::from(vertices[t[k] as usize].uv0));
+                let area = (b - a).perp_dot(c - a);
+                let scale = (b - a).length_squared().max((c - a).length_squared());
+                if area.abs() <= 1e-6 * scale || !area.is_finite() {
+                    0
+                } else if area > 0.0 {
+                    1
+                } else {
+                    -1
+                }
+            })
+            .collect();
+        // Per (position, UV): the orientations of the faces around it.
+        let key = |v: u32| {
+            let v = v as usize;
+            (
+                positions[v].to_array().map(f32::to_bits),
+                vertices[v].uv0.map(f32::to_bits),
+            )
+        };
+        let mut seen: HashMap<([u32; 3], [u32; 2]), (bool, bool)> = HashMap::new();
+        for (t, &s) in indices.chunks(3).zip(&sign) {
+            for &v in t {
+                let e = seen.entry(key(v)).or_default();
+                e.0 |= s > 0;
+                e.1 |= s < 0;
+            }
+        }
+        let fold = |v: u32| seen.get(&key(v)) == Some(&(true, true));
+        // Per vertex: whether positive faces use it and negative ones do.
+        let mut used = vec![(false, false); vertices.len()];
+        for (t, &s) in indices.chunks(3).zip(&sign) {
+            for &v in t {
+                used[v as usize].0 |= s > 0;
+                used[v as usize].1 |= s < 0;
+            }
+        }
+        let mut origin: Vec<u32> = (0..vertices.len() as u32).collect();
+        let mut lock = vec![SimplifyVertex::empty(); vertices.len()];
+        let mut copy: HashMap<u32, u32> = HashMap::new();
+        let mut split = Vec::with_capacity(indices.len());
+        for (t, &s) in indices.chunks(3).zip(&sign) {
+            for &v in t {
+                if !fold(v) {
+                    split.push(v);
+                    continue;
+                }
+                lock[v as usize] = SimplifyVertex::Protect;
+                // A vertex only one side uses is already that side's own
+                // (copying it would leave the original unused, a third
+                // index at the position, which meshopt locks).
+                if s < 0 && used[v as usize] == (true, true) {
+                    let c = *copy.entry(v).or_insert_with(|| {
+                        origin.push(v);
+                        lock.push(SimplifyVertex::Protect);
+                        origin.len() as u32 - 1
+                    });
+                    split.push(c);
+                } else {
+                    split.push(v);
+                }
+            }
+        }
+        Self {
+            positions: origin.iter().map(|&v| positions[v as usize]).collect(),
+            indices: split,
+            origin,
+            lock,
+        }
+    }
 }
 
 /// A primitive's wedges by position: each vertex's position class (bit-equal
@@ -660,16 +778,27 @@ fn simplify(source: &Source, target: usize, method: Method, locked: bool) -> Vec
     if locked {
         options |= SimplifyOptions::LockBorder;
     }
-    let mut list = match method {
-        Method::Simplify => meshopt::simplify(indices, &adapter, target * 3, f32::MAX, options, None),
-        Method::Prune => meshopt::simplify(
-            indices,
+    let folds = &source.folds;
+    let protected = |options: SimplifyOptions| -> Vec<u32> {
+        let bytes = meshopt::typed_to_bytes(&folds.positions);
+        let adapter = VertexDataAdapter::new(bytes, 12, 0).expect("positions are 12-byte vertices");
+        meshopt::simplify_with_locks(
+            &folds.indices,
             &adapter,
+            &folds.lock,
             target * 3,
             f32::MAX,
-            options | SimplifyOptions::Prune,
+            options,
             None,
-        ),
+        )
+        .into_iter()
+        .map(|v| folds.origin[v as usize])
+        .collect()
+    };
+    let mut list = match method {
+        Method::Simplify => protected(options),
+        Method::Prune => protected(options | SimplifyOptions::Prune),
+        Method::AcrossFolds => meshopt::simplify(indices, &adapter, target * 3, f32::MAX, options, None),
         Method::Sloppy => meshopt::simplify_sloppy(indices, &adapter, target * 3, f32::MAX, None),
     };
     if !list.is_empty() {
@@ -1073,6 +1202,33 @@ mod tests {
                 let u = t.map(|i| m.vertices[(p.first_vertex + i) as usize].uv0[0]);
                 let span = u.iter().fold(f32::MIN, |a, &b| a.max(b)) - u.iter().fold(f32::MAX, |a, &b| a.min(b));
                 assert!(span < 1.0, "level {l}: a triangle's u from {u:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_level_triangle_crosses_a_uv_fold() {
+        // [`smooth_field`] with its texture mirrored about x = side / 2:
+        // the two halves share their UVs and meet at the fold's vertices.
+        // A triangle across the fold would take one u at both ends (a
+        // smear); only the fold's own vertices may lie on it.
+        let side = 16;
+        let mut m = smooth_field(side);
+        let half = side as f32 / 2.0;
+        for v in &mut m.vertices {
+            v.uv0[0] = (v.position[0] - half).abs() / side as f32;
+        }
+        generate_with(&mut m, MAX_RUNGS);
+        m.validate().unwrap();
+        assert!(m.levels() >= 4, "{} levels", m.levels());
+        for l in 1..m.levels() {
+            let p = m.level_primitive(l, 0);
+            for t in m.level_indices(l, 0).as_chunks::<3>().0 {
+                let x = t.map(|i| m.vertices[(p.first_vertex + i) as usize].position[0] - half);
+                assert!(
+                    x.iter().all(|&x| x <= 0.0) || x.iter().all(|&x| x >= 0.0),
+                    "level {l}: a triangle across the fold, x - {half} = {x:?}"
+                );
             }
         }
     }
