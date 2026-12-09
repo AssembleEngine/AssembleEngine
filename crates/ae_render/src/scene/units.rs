@@ -152,7 +152,7 @@ impl Units {
             let _ = writeln!(s, "units.class.{i}={},{},{},{}", c[0], c[1], c[2], c[3]);
         }
         if let Some(m) = &self.set {
-            let (_, _, entries) = m.palette_layout(capacity);
+            let (ranges, entries) = m.palette_layout(capacity);
             let _ = writeln!(s, "models=1");
             let _ = writeln!(s, "models.commands={}", m.commands());
             let _ = writeln!(s, "models.indices={}", (m.geometry.size - m.index_offset) / 4);
@@ -163,9 +163,7 @@ impl Units {
             let _ = writeln!(s, "models.palette={}", entries * models::PALETTE_ENTRY_BYTES);
             let _ = writeln!(s, "models.rest={}", m.rest_palettes().len());
             let _ = writeln!(s, "models.template={}", m.template.len());
-            let (ranges, scratch, _) = m.palette_layout(capacity);
             let _ = writeln!(s, "models.ranges={ranges}");
-            let _ = writeln!(s, "models.scratch={scratch}");
             for (class, lights) in m.class_lights.iter().enumerate().take(MAX_CLASSES) {
                 let _ = writeln!(s, "models.class_lights.{class}={}", lights[1]);
             }

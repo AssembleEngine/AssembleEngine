@@ -50,8 +50,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Mate
 #define materials ae_Materials[AE_BUF(8)].materials
 // Skinning matrices, 3x4: each column holds a row of the affine transform
 // (p' = vec4(p, 1) * m). The models' rest palettes, then a range per posed
-// unit (rows' palette offsets point into either), then the pose pass's
-// scratch (the most bones per queued row).
+// unit (rows' palette offsets point into either).
 #ifdef POSE
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Palette { mat3x4 palette[]; } ae_Palette[];
 #define palette ae_Palette[AE_BUF(9)].palette
@@ -104,7 +103,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Rows
 #define rows ae_Rows[AE_BUF(13)].rows
 #ifdef POSE
 // The engine's bone and joint table (ae_render models.rs, animation()): per
-// model its bones (rest rows 0..2, parent in 3.x) from ModelClass.pose.x,
+// model its bones (rest rows 0..2, parent in 3.x, depth in 3.y) from ModelClass.pose.x,
 // then its joints (inverse bind rows 0..2, bone in 3.x) from .pose.z.
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Anim { vec4 anim[]; } ae_Anim[];
 #define animTable ae_Anim[AE_BUF(14)].anim
@@ -159,7 +158,8 @@ void queuePose(uint row) {
 // it (its mark bit), with a few atomics per subgroup rather than three per
 // row: one atomicOr per mark word the subgroup's rows fall in (adjacent
 // rows: one word or two), one atomicAdd for the slots, and one for the
-// dispatch's groups when the count crosses a multiple of 64. Every
+// dispatch's groups (a workgroup a row, at most u.pose.w: the pose strides
+// over the rest) while they are under that. Every
 // invocation of the dispatch calls it once, after its cull, in uniform
 // control flow. If the implementation splits a branch's invocations, each
 // part runs this on its own and stays correct, as each row has its own bit.
@@ -189,8 +189,8 @@ void flushPose(uint row) {
     uint base = 0u;
     if (subgroupElect()) {
         base = atomicAdd(posing.count, n);
-        // ceil(count / 64) groups in all: this subgroup's share.
-        uint groups = (base + n + 63u) / 64u - (base + 63u) / 64u;
+        // min(count, u.pose.w) groups in all: this subgroup's share.
+        uint groups = min(base + n, u.pose.w) - min(base, u.pose.w);
         if (groups != 0u) {
             atomicAdd(posing.groups, groups);
         }

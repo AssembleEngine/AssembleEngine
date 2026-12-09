@@ -332,6 +332,22 @@ For each bone `b` of a posed unit, the GPU keeps two globals:
 
 Then the palette gets each joint's `G` times its inverse bind.
 
+The pass (`units_pose.comp`) gives each queued row a workgroup of 64 lanes, with the bones in
+shared memory. Every bone's `L_clip` is computed at once, a lane a bone (lane, lane + 64, ...).
+Then `G` is computed a depth of the hierarchy at a time, with a barrier between depths, and each
+`G[b]` is the same single multiplication as above. Then each lane takes a joint.
+
+Where the bone matrices live depends on the most bones of a posed model, a specialization constant
+(`PoseBones` in `src/units.rs`):
+
+- up to 341 bones (48 bytes each), they fit Vulkan's least shared memory (16 KB), and the dispatch
+  has at most 4,096 groups;
+- beyond that (a model may have 65,535), each workgroup keeps them in a range of the palette's
+  scratch, after the engine's entries. The scratch is at most 32 MiB, so the larger the model, the
+  fewer the groups.
+
+Past its most groups, each group strides over the rows.
+
 ### 9.4 Fades and timing
 
 - **Fades are stateless weighted overrides**, as in Unreal's Transform (Modify) Bone and Control

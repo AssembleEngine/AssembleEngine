@@ -269,10 +269,9 @@ pub struct ModelSet {
     pub groups: [u32; 4],
     /// The models' rest palettes: palette entries before the units' ranges.
     pub rest_len: u32,
-    /// The most joints and bones of a model with joints (each posed unit
-    /// needs that many palette entries and as many scratch ones).
+    /// The most joints of a model with joints (each posed unit needs that
+    /// many palette entries).
     pub max_joints: u32,
-    pub max_bones: u32,
     /// The rest palettes, 12 floats per entry.
     rest: Vec<f32>,
     /// The indirect buffer's initial contents: the models' commands
@@ -329,7 +328,8 @@ pub fn rows(m: Mat4) -> [f32; 12] {
 
 /// Append `model`'s bones and joints to the animation table; its
 /// `GpuClass::pose`. The layout (vec4s; `shaders/units_models.glsl`):
-/// * bones: rest matrix rows 0..2, then (parent, 0, 0, 0);
+/// * bones: rest matrix rows 0..2, then (parent, depth below the root, 0,
+///   0), as bits;
 /// * joints: inverse bind rows 0..2, then (bone, 0, 0, 0).
 ///
 /// The clips are not here: the scene module packs them from the model API
@@ -337,13 +337,17 @@ pub fn rows(m: Mat4) -> [f32; 12] {
 pub fn animation(model: &Model, anim: &mut Vec<[f32; 4]>) -> [u32; 4] {
     let word = |u: u32| f32::from_bits(u);
     let bone_base = anim.len() as u32;
+    // Parents come before children (`Model::validate`).
+    let mut depth = Vec::with_capacity(model.bones.len());
     for b in &model.bones {
         let r = rows(Mat4::from_cols_array(&b.rest));
+        let d = b.parent.map_or(0, |p| depth[p as usize] + 1);
+        depth.push(d);
         anim.extend([
             [r[0], r[1], r[2], r[3]],
             [r[4], r[5], r[6], r[7]],
             [r[8], r[9], r[10], r[11]],
-            [word(b.parent.unwrap_or(u32::MAX)), 0.0, 0.0, 0.0],
+            [word(b.parent.unwrap_or(u32::MAX)), word(d), 0.0, 0.0],
         ]);
     }
     let joint_base = anim.len() as u32;
@@ -565,7 +569,7 @@ impl ModelSet {
         let mut posed: Vec<Posed> = Vec::new();
         let mut anim: Vec<[f32; 4]> = Vec::new();
         let mut rest: Vec<f32> = Vec::new();
-        let (mut max_joints, mut max_bones) = (0u32, 0u32);
+        let mut max_joints = 0u32;
         for model in models.iter().take(max_classes) {
             let Some(model) = model else { continue };
             if unique.iter().any(|u| Arc::ptr_eq(u, model)) {
@@ -634,7 +638,6 @@ impl ModelSet {
             }
             if !model.joints.is_empty() {
                 max_joints = max_joints.max(model.joints.len() as u32);
-                max_bones = max_bones.max(model.bones.len() as u32);
             }
             let sphere = sphere.map(|v| v / footprint);
             let lights = model
@@ -907,7 +910,6 @@ impl ModelSet {
             groups,
             rest_len: (rest.len() / 12) as u32,
             max_joints,
-            max_bones,
             rest,
             template,
             class_model,
@@ -926,12 +928,10 @@ impl ModelSet {
     }
 
     /// The palette's layout for `capacity` units: the first entry of the
-    /// units' ranges, of the scratch ranges (the pose pass's bone
-    /// matrices), and the entries in all.
-    pub fn palette_layout(&self, capacity: u32) -> (u64, u64, u64) {
+    /// units' ranges, and the entries in all.
+    pub fn palette_layout(&self, capacity: u32) -> (u64, u64) {
         let ranges = self.rest_len as u64;
-        let scratch = ranges + capacity as u64 * self.max_joints as u64;
-        (ranges, scratch, scratch + capacity as u64 * self.max_bones as u64)
+        (ranges, ranges + capacity as u64 * self.max_joints as u64)
     }
 
     pub fn destroy(&mut self, gpu: &GpuDevice) {

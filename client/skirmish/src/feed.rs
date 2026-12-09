@@ -115,9 +115,8 @@ pub struct Shape {
     pub models: Vec<Option<ClassModel>>,
     /// Model lights per class.
     pub class_lights: Vec<u32>,
-    /// The palette's first unit range and first scratch entry.
+    /// The palette's first unit range.
     pub ranges: u32,
-    pub scratch: u32,
     /// The sim's ticks a second (its frames).
     pub tick_hz: u32,
 }
@@ -814,7 +813,6 @@ mod tests {
             models: vec![Some(model), None, Some(model), None, None],
             class_lights: vec![2, 0, 2, 0, 0],
             ranges: 100,
-            scratch: 200,
             tick_hz: 30,
         }
     }

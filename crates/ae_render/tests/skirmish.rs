@@ -5323,10 +5323,11 @@ fn units_draw_models() {
 /// buffers the frame read: 200 Foxes walking, every other one blending Run
 /// in on layer 1, each with its head turned by a custom bone (anchors and
 /// fades spread, so some are faded in, some half way and mid-turn). Every
-/// joint of each one's palette range matches. The pose queue
-/// (`units.posing`, filled by the culls a subgroup at a time) holds each
-/// row once, and its groups are ceil(count / 64): 200 rows cross
-/// subgroups, mark words and groups.
+/// joint of each one's palette range matches; again with 80 more bones
+/// chained under the head (more bones than a workgroup's lanes, 80 more
+/// depths) and with 400 (more than shared memory holds). The pose queue (`units.posing`, filled by the culls a subgroup
+/// at a time) holds each row once, and its groups are one a row: 200 rows
+/// cross subgroups and mark words.
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn units_pose_matches_the_cpu_reference() {
@@ -5370,218 +5371,246 @@ fn units_pose_matches_the_cpu_reference() {
         .unwrap()
         .model,
     );
-    let id = model_id("fox");
-    let head = fox.bone("b_Head_05").unwrap();
-    let clip = |name: &str| fox.clip(name).unwrap() as u16 + 1;
-    let tick = 100u64;
-    let mut walking = Layers::new(id);
-    walking.layer[0] = Layer {
-        anchor: 40,
-        clip: clip("Walk"),
-        speed: 1.0,
-        w_to: 1.0,
-        ..Layer::default()
-    };
-    let mut blending = walking;
-    blending.layer[1] = Layer {
-        anchor: 90,
-        w_anchor: 95,
-        clip: clip("Run"),
-        speed: 1.0,
-        w_to: 1.0,
-        w_seconds: 0.5,
-        ..Layer::default()
-    };
-    let turn = |anchor: u64, fade_anchor: u64| BoneAnim {
-        rotation: Segment {
-            anchor,
-            start: fox.bones[head].rotation,
-            dir: [0.0, 1.0, 0.0],
-            length: 1.2,
-            top: 2.0,
-            accel: 4.0,
-            decel: 4.0,
-            kind: segment_kind::TURN,
-            ..Segment::default()
-        },
-        fade_anchor,
-        w_to: 1.0,
-        fade: 0.5,
-        ..BoneAnim::default()
-    };
-    let units: Vec<_> = (0..200u64)
-        .map(|k| {
-            let (x, y) = (400.0 + (k % 20) as f32 * 12.0, 470.0 + (k / 20) as f32 * 10.0);
-            let layers = if k % 2 == 0 { walking } else { blending };
-            (x, y, layers, turn(60 + k % 37, 50 + k % 45))
-        })
-        .collect();
-    let bone_id = |unit: u64| unit + 10_000;
-    let c = |name: &str, size: usize, align: u32| ae_store::render::RenderComponent {
-        name: name.into(),
-        id: ae_abi::name_id(name),
-        size: size as u32,
-        align,
-    };
-    let mut components = unit_components();
-    components.extend([
-        c("Layers", size_of::<Layers>(), 8),
-        c("BoneId", size_of::<BoneId>(), 4),
-        c("BoneAnim", size_of::<BoneAnim>(), 8),
-    ]);
-    let cid = |name: &str| ComponentId(ae_abi::name_id(name));
-    let pushed = units.clone();
-    let world = ae_render::units::RenderLink::new(components)
-        .with_models([(id, fox.clone())].into_iter().collect())
-        .with_frame(move |w| {
-            let mut frame = w.begin();
-            let mut links = Vec::new();
-            for (k, (x, y, layers, anim)) in pushed.iter().enumerate() {
-                let f = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
-                let (pos, rot) = (f(&[*x, *y]), f(&yaw(1.0, 0.0)));
-                let (body, layers) = (f(&[0.0, 0.0, 40.0]), bytes(layers));
-                let (team, look) = (0u32.to_le_bytes(), 0u32.to_le_bytes());
-                let unit = k as u64 + 1;
-                frame
-                    .push(
-                        unit,
-                        &[
-                            (cid("Position"), &pos[..]),
-                            (cid("Position.prev"), &pos[..]),
-                            (cid("Team"), &team[..]),
-                            (cid("Look"), &look[..]),
-                            (cid("Body"), &body[..]),
-                            (cid("Orientation"), &rot[..]),
-                            (cid("Orientation.prev"), &rot[..]),
-                            (cid("Layers"), &layers[..]),
-                        ],
-                    )
-                    .unwrap();
-                let bone = bytes(&BoneId {
-                    bone: head as u16,
-                    reserved: 0,
-                });
-                let anim = bytes(anim);
-                frame
-                    .push(
-                        bone_id(unit),
-                        &[(cid("BoneId"), &bone[..]), (cid("BoneAnim"), &anim[..])],
-                    )
-                    .unwrap();
-                links.push((bone_id(unit), unit));
-            }
-            frame.link(&links);
-            frame.publish_stamp(ae_store::render::Stamp {
-                tick,
-                published: Instant::now(),
-                period: Duration::ZERO,
-                observer: 0,
+    // The Fox, and the Fox with a chain of bones under its head, each with
+    // a joint: 80 (104 bones, in shared memory: a lane takes two, the
+    // depths run past 80 below the custom head) and 400 (424 bones, too
+    // many for shared memory: the palette's scratch).
+    let chained = |links: u32| {
+        let mut m = (*fox).clone();
+        let head = m.bone("b_Head_05").unwrap() as u32;
+        let step = glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.05, 0.02));
+        for i in 0..links {
+            let parent = if i == 0 { head } else { m.bones.len() as u32 - 1 };
+            m.bones.push(ae_model::Bone {
+                name: format!("chain_{i}"),
+                parent: Some(parent),
+                rest: step.to_cols_array(),
+                translation: [0.0, 0.05, 0.02],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
             });
-        });
-    let capacity = 256u32;
-    let mut app = App::new(source)
-        .with_units(UnitsSetup {
-            world: Arc::new(world),
-            looks: 0,
-            posed: vec![Some(id)],
-            capacity,
-            tick_hz: 30,
-            classes: vec![UnitClass {
-                color: [0.5; 3],
-                gamut: ae_render::colorspace::Gamut::Bt709,
-                floats: false,
-            }],
-            min_pixels: 6.0,
-            models: vec![Some(fox.clone())],
-        })
-        .with_probe("units.palette")
-        .with_probe("units.anim")
-        .with_probe("units.clips")
-        .with_probe("units.rows")
-        .with_probe("units.instances")
-        .with_probe("units.posing");
-    {
-        let view = app.view();
-        let mut view = view.lock().unwrap();
-        view.camera.target = Vec2::new(512.0, 512.0);
-        view.camera.pitch = 1.4;
-        view.camera.distance = 700.0;
-        view.fog = false;
-    }
-    let target = TargetInfo {
-        extent: vk::Extent2D {
-            width: 320,
-            height: 240,
-        },
-        format: vk::Format::R8G8B8A8_SRGB,
-        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
-    };
-    run_headless(&gpu, &mut app, target, 4, config()).unwrap();
-    let palette: Vec<f32> = words(&app.probed_named("units.palette").unwrap())
-        .into_iter()
-        .map(f32::from_bits)
-        .collect();
-    let cells: Vec<[u32; 4]> = words(&app.probed_named("units.anim").unwrap())
-        .as_chunks::<4>()
-        .0
-        .to_vec();
-    let clips = words(&app.probed_named("units.clips").unwrap());
-    let rows = words(&app.probed_named("units.rows").unwrap());
-    let instances = words(&app.probed_named("units.instances").unwrap());
-    let posing = words(&app.probed_named("units.posing").unwrap());
-    ae_render::thread::RenderApp::destroy(&mut app, &gpu);
-    let (groups, count) = (posing[0], posing[3]);
-    let marks = capacity.div_ceil(32) as usize;
-    let mut queued: Vec<u32> = posing[4 + marks..4 + marks + count as usize].to_vec();
-    queued.sort_unstable();
-    assert_eq!(
-        queued,
-        (0..units.len() as u32).collect::<Vec<_>>(),
-        "every Fox (all in view) queued once"
-    );
-    assert_eq!(groups, count.div_ceil(64), "the pose's groups for {count} rows");
-    for row in 0..units.len() {
-        assert_ne!(posing[4 + row / 32] & 1 << (row % 32), 0, "row {row}'s mark bit");
-    }
-    let mut anim = Vec::new();
-    let [first_bone, bones, first_joint, _] = ae_render::models::animation(&fox, &mut anim);
-    let model = pose::ModelPose {
-        first_bone,
-        bones,
-        first_joint,
-        joints: fox.joints.len() as u32,
-    };
-    let frame = pose::Frame {
-        now: tick as u32 - 1,
-        frac: 1.0,
-        frame_seconds: 1.0 / 30.0,
-        pool: capacity * pose::slot_cells(bones) as u32,
-    };
-    let mut heads = Vec::new();
-    for row in 0..units.len() {
-        let p = instances[ATTR_POSE * capacity as usize + row];
-        assert_ne!(p, NO_POSE, "row {row} is posed");
-        let (globals, want) = pose::reference(&clips, &anim, &cells, model, clips[0], p & !POSE_ALWAYS, &frame);
-        let at = rows[row] as usize;
-        let mut worst = 0.0f32;
-        for (j, want) in want.iter().enumerate() {
-            let got = &palette[12 * (at + j)..12 * (at + j + 1)];
-            for (g, w) in got.iter().zip(want) {
-                worst = worst.max((g - w).abs() / (1.0 + w.abs()));
-            }
+            m.joints.push(ae_model::Joint {
+                bone: m.bones.len() as u32 - 1,
+                inverse_bind: glam::Mat4::IDENTITY.to_cols_array(),
+            });
         }
-        assert!(
-            worst < 1e-3,
-            "row {row}: the GPU's palette is the reference's ({worst:e})"
+        m.validate().unwrap();
+        Arc::new(m)
+    };
+    for fox in [fox.clone(), chained(80), chained(400)] {
+        let id = model_id("fox");
+        let head = fox.bone("b_Head_05").unwrap();
+        let clip = |name: &str| fox.clip(name).unwrap() as u16 + 1;
+        let tick = 100u64;
+        let mut walking = Layers::new(id);
+        walking.layer[0] = Layer {
+            anchor: 40,
+            clip: clip("Walk"),
+            speed: 1.0,
+            w_to: 1.0,
+            ..Layer::default()
+        };
+        let mut blending = walking;
+        blending.layer[1] = Layer {
+            anchor: 90,
+            w_anchor: 95,
+            clip: clip("Run"),
+            speed: 1.0,
+            w_to: 1.0,
+            w_seconds: 0.5,
+            ..Layer::default()
+        };
+        let turn = |anchor: u64, fade_anchor: u64| BoneAnim {
+            rotation: Segment {
+                anchor,
+                start: fox.bones[head].rotation,
+                dir: [0.0, 1.0, 0.0],
+                length: 1.2,
+                top: 2.0,
+                accel: 4.0,
+                decel: 4.0,
+                kind: segment_kind::TURN,
+                ..Segment::default()
+            },
+            fade_anchor,
+            w_to: 1.0,
+            fade: 0.5,
+            ..BoneAnim::default()
+        };
+        let units: Vec<_> = (0..200u64)
+            .map(|k| {
+                let (x, y) = (400.0 + (k % 20) as f32 * 12.0, 470.0 + (k / 20) as f32 * 10.0);
+                let layers = if k % 2 == 0 { walking } else { blending };
+                (x, y, layers, turn(60 + k % 37, 50 + k % 45))
+            })
+            .collect();
+        let bone_id = |unit: u64| unit + 10_000;
+        let c = |name: &str, size: usize, align: u32| ae_store::render::RenderComponent {
+            name: name.into(),
+            id: ae_abi::name_id(name),
+            size: size as u32,
+            align,
+        };
+        let mut components = unit_components();
+        components.extend([
+            c("Layers", size_of::<Layers>(), 8),
+            c("BoneId", size_of::<BoneId>(), 4),
+            c("BoneAnim", size_of::<BoneAnim>(), 8),
+        ]);
+        let cid = |name: &str| ComponentId(ae_abi::name_id(name));
+        let pushed = units.clone();
+        let world = ae_render::units::RenderLink::new(components)
+            .with_models([(id, fox.clone())].into_iter().collect())
+            .with_frame(move |w| {
+                let mut frame = w.begin();
+                let mut links = Vec::new();
+                for (k, (x, y, layers, anim)) in pushed.iter().enumerate() {
+                    let f = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+                    let (pos, rot) = (f(&[*x, *y]), f(&yaw(1.0, 0.0)));
+                    let (body, layers) = (f(&[0.0, 0.0, 40.0]), bytes(layers));
+                    let (team, look) = (0u32.to_le_bytes(), 0u32.to_le_bytes());
+                    let unit = k as u64 + 1;
+                    frame
+                        .push(
+                            unit,
+                            &[
+                                (cid("Position"), &pos[..]),
+                                (cid("Position.prev"), &pos[..]),
+                                (cid("Team"), &team[..]),
+                                (cid("Look"), &look[..]),
+                                (cid("Body"), &body[..]),
+                                (cid("Orientation"), &rot[..]),
+                                (cid("Orientation.prev"), &rot[..]),
+                                (cid("Layers"), &layers[..]),
+                            ],
+                        )
+                        .unwrap();
+                    let bone = bytes(&BoneId {
+                        bone: head as u16,
+                        reserved: 0,
+                    });
+                    let anim = bytes(anim);
+                    frame
+                        .push(
+                            bone_id(unit),
+                            &[(cid("BoneId"), &bone[..]), (cid("BoneAnim"), &anim[..])],
+                        )
+                        .unwrap();
+                    links.push((bone_id(unit), unit));
+                }
+                frame.link(&links);
+                frame.publish_stamp(ae_store::render::Stamp {
+                    tick,
+                    published: Instant::now(),
+                    period: Duration::ZERO,
+                    observer: 0,
+                });
+            });
+        let capacity = 256u32;
+        let mut app = App::new(source.clone())
+            .with_units(UnitsSetup {
+                world: Arc::new(world),
+                looks: 0,
+                posed: vec![Some(id)],
+                capacity,
+                tick_hz: 30,
+                classes: vec![UnitClass {
+                    color: [0.5; 3],
+                    gamut: ae_render::colorspace::Gamut::Bt709,
+                    floats: false,
+                }],
+                min_pixels: 6.0,
+                models: vec![Some(fox.clone())],
+            })
+            .with_probe("units.palette")
+            .with_probe("units.anim")
+            .with_probe("units.clips")
+            .with_probe("units.rows")
+            .with_probe("units.instances")
+            .with_probe("units.posing");
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.4;
+            view.camera.distance = 700.0;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent: vk::Extent2D {
+                width: 320,
+                height: 240,
+            },
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        run_headless(&gpu, &mut app, target, 4, config()).unwrap();
+        let palette: Vec<f32> = words(&app.probed_named("units.palette").unwrap())
+            .into_iter()
+            .map(f32::from_bits)
+            .collect();
+        let cells: Vec<[u32; 4]> = words(&app.probed_named("units.anim").unwrap())
+            .as_chunks::<4>()
+            .0
+            .to_vec();
+        let clips = words(&app.probed_named("units.clips").unwrap());
+        let rows = words(&app.probed_named("units.rows").unwrap());
+        let instances = words(&app.probed_named("units.instances").unwrap());
+        let posing = words(&app.probed_named("units.posing").unwrap());
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        let (groups, count) = (posing[0], posing[3]);
+        let marks = capacity.div_ceil(32) as usize;
+        let mut queued: Vec<u32> = posing[4 + marks..4 + marks + count as usize].to_vec();
+        queued.sort_unstable();
+        assert_eq!(
+            queued,
+            (0..units.len() as u32).collect::<Vec<_>>(),
+            "every Fox (all in view) queued once"
         );
-        heads.push(globals[head]);
+        assert_eq!(groups, count, "the pose's groups for {count} rows (a workgroup a row)");
+        for row in 0..units.len() {
+            assert_ne!(posing[4 + row / 32] & 1 << (row % 32), 0, "row {row}'s mark bit");
+        }
+        let mut anim = Vec::new();
+        let [first_bone, bones, first_joint, _] = ae_render::models::animation(&fox, &mut anim);
+        let model = pose::ModelPose {
+            first_bone,
+            bones,
+            first_joint,
+            joints: fox.joints.len() as u32,
+        };
+        let frame = pose::Frame {
+            now: tick as u32 - 1,
+            frac: 1.0,
+            frame_seconds: 1.0 / 30.0,
+            pool: capacity * pose::slot_cells(bones) as u32,
+        };
+        let mut heads = Vec::new();
+        for row in 0..units.len() {
+            let p = instances[ATTR_POSE * capacity as usize + row];
+            assert_ne!(p, NO_POSE, "row {row} is posed");
+            let (globals, want) = pose::reference(&clips, &anim, &cells, model, clips[0], p & !POSE_ALWAYS, &frame);
+            let at = rows[row] as usize;
+            let mut worst = 0.0f32;
+            for (j, want) in want.iter().enumerate() {
+                let got = &palette[12 * (at + j)..12 * (at + j + 1)];
+                for (g, w) in got.iter().zip(want) {
+                    worst = worst.max((g - w).abs() / (1.0 + w.abs()));
+                }
+            }
+            assert!(
+                worst < 1e-3,
+                "row {row}: the GPU's palette is the reference's ({worst:e})"
+            );
+            heads.push(globals[head]);
+        }
+        // Rows 0 and 44 both walk; 44's turn is 6 ticks into its fade (0.4).
+        assert!(
+            heads[0].iter().zip(&heads[44]).any(|(a, b)| (a - b).abs() > 1e-2),
+            "the heads differ (faded in and part way)"
+        );
+        assert_clean(&gpu);
     }
-    // Rows 0 and 44 both walk; 44's turn is 6 ticks into its fade (0.4).
-    assert!(
-        heads[0].iter().zip(&heads[44]).any(|(a, b)| (a - b).abs() > 1e-2),
-        "the heads differ (faded in and part way)"
-    );
-    assert_clean(&gpu);
 }
 
 /// The units' shadow map draws a model unit into the cascades the cull

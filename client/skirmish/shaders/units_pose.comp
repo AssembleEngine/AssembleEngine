@@ -1,8 +1,14 @@
 #version 460
-// The units' poses (units pose, docs/animation.md §9.3): one invocation
-// per row a view's cull queued (the indirect dispatch's), after every cull.
-// src/pose.rs has the layouts and the CPU reference this mirrors
-// (pose::reference). Per bone, parents first:
+// The units' poses (units pose, docs/animation.md §9.3): one workgroup per
+// row a view's cull queued (the indirect dispatch's groups, at most u.pose.w,
+// each taking every that-many-th row), after every cull. src/pose.rs has
+// the layouts and the CPU reference this mirrors (pose::reference). A lane
+// a bone (lane, lane + 64, ...), in shared memory or, for a model whose
+// bones do not fit, a palette scratch range a workgroup (src/units.rs,
+// PoseBones): first every bone's local, all at once; then the globals a
+// depth of the hierarchy at a time (a barrier between), each one
+// multiplication as the reference composes it; then a lane a joint. Per
+// bone:
 // * the clip-driven local: the rest TRS, then each playing layer in order
 //   by its weight (a blend lerps or nlerps each channel its track has; an
 //   additive layer adds the change from the track's first key), each clip
@@ -19,7 +25,43 @@
 #include "units_common.glsl"
 #include "units_models.glsl"
 
+#define LANES 64u
 layout(local_size_x = 64) in;
+
+// The most bones of a posed model, and whether they fit in shared memory
+// (src/units.rs, PoseBones).
+layout(constant_id = 1) const uint POSE_BONES = 1u;
+layout(constant_id = 2) const bool POSE_SHARED = true;
+const uint SHARED_BONES = POSE_SHARED ? POSE_BONES : 1u;
+
+// Per bone: its local, then its global.
+shared mat3x4 sBone[SHARED_BONES];
+shared uint sDeepest;
+
+// The palette's scratch (bones not in shared memory), coherent: a lane
+// reads what another wrote before the barrier.
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) coherent buffer PoseScratch { mat3x4 scratch[]; } ae_PoseScratch[];
+#define poseScratch ae_PoseScratch[AE_BUF(9)].scratch
+
+uint scratchAt(uint b) { return u.pose.z + gl_WorkGroupID.x * POSE_BONES + b; }
+
+mat3x4 boneAt(uint b) { return POSE_SHARED ? sBone[b] : poseScratch[scratchAt(b)]; }
+
+void setBone(uint b, mat3x4 m) {
+    if (POSE_SHARED) {
+        sBone[b] = m;
+    } else {
+        poseScratch[scratchAt(b)] = m;
+    }
+}
+
+// Every lane's bone writes, seen by every lane.
+void bonesBarrier() {
+    if (!POSE_SHARED) {
+        memoryBarrierBuffer();
+    }
+    barrier();
+}
 
 #define LAYERS 4u
 #define LAYER_CELLS 2u
@@ -266,6 +308,9 @@ mat3x4 blendAffine(mat3x4 a, mat3x4 b, float w) {
 
 uint parentOf(ModelClass mc, uint b) { return floatBitsToUint(animTable[mc.pose.x + 4u * b + 3u].x); }
 
+// Bone b's depth below the root (models.rs, animation()).
+uint depthOf(ModelClass mc, uint b) { return floatBitsToUint(animTable[mc.pose.x + 4u * b + 3u].y); }
+
 mat3x4 restRows(ModelClass mc, uint b) {
     uint at = mc.pose.x + 4u * b;
     return mat3x4(animTable[at], animTable[at + 1u], animTable[at + 2u]);
@@ -283,21 +328,17 @@ uint recordOf(uint slot, uint b) {
     return e == NO_RECORD ? NO_RECORD : u.pose.x + RECORD_CELLS * e;
 }
 
-void main() {
-    uint id = gl_GlobalInvocationID.x;
-    if (id >= posing.count) {
-        return;
-    }
+// Row `id` of the queue, by the workgroup (this invocation: `lane`).
+void poseRow(uint id, uint lane) {
     uint row = posing.words[poseMarkWords() + id];
-    uint scratch = u.pose.z + id * u.pose.w;
     uint cls = min(attru(ATTR_CLASS, row), MAX_CLASSES - 1u);
     ModelClass mc = modelClasses[cls];
     uint base = clipWords[cls];
     uint slot = attru(ATTR_POSE, row) & ~POSE_ALWAYS;
-    if (base == 0xffffffffu || mc.pose.y == 0u) {
+    uint bones = base == 0xffffffffu ? 0u : clipWords[base];
+    if (bones == 0u || mc.pose.y == 0u) {
         return;
     }
-    uint bones = clipWords[base];
     uint clips = clipWords[base + 1u];
     uint durations = base + 4u + 12u * bones;
     uint dir = durations + ((clips + 3u) & ~3u);
@@ -325,8 +366,13 @@ void main() {
         lKind[playing] = c1.w >> 24u;
         playing++;
     }
-    uint n = min(mc.pose.y, bones);
-    for (uint b = 0u; b < n; b++) {
+    uint n = min(min(mc.pose.y, bones), POSE_BONES);
+    if (lane == 0u) {
+        sDeepest = 0u;
+    }
+    barrier();
+    // Every bone's local and depth.
+    for (uint b = lane; b < n; b += LANES) {
         Trs p = restTrs(base, b);
         for (uint k = 0u; k < playing; k++) {
             uint e = dir + 2u * (lClip[k] * bones + b);
@@ -365,43 +411,67 @@ void main() {
                 }
             }
         }
-        uint up = parentOf(mc, b);
-        mat3x4 gp = up == ROOT ? IDENTITY : palette[scratch + up];
-        mat3x4 g = mul(gp, trsRows(p));
-        uint rec = recordOf(slot, b);
-        if (rec != NO_RECORD) {
-            Trs own = customLocal(rec, restTrs(base, b));
-            // The synced chain: its custom local under its parents' (custom
-            // when not released, else at rest).
-            mat3x4 s = trsRows(own);
-            uint a = up;
-            while (a != ROOT) {
-                uint ra = recordOf(slot, a);
-                mat3x4 l = (ra != NO_RECORD && (animCells[ra].y & RELEASED) == 0u)
-                    ? trsRows(customLocal(ra, restTrs(base, a)))
-                    : restRows(mc, a);
-                s = mul(l, s);
-                a = parentOf(mc, a);
+        setBone(b, trsRows(p));
+        atomicMax(sDeepest, depthOf(mc, b));
+    }
+    bonesBarrier();
+    // The globals, a depth at a time: a bone's parent (one depth up) is
+    // done, and no bone of this depth is a parent read now.
+    uint deepest = sDeepest;
+    for (uint d = 0u; d <= deepest; d++) {
+        for (uint b = lane; b < n; b += LANES) {
+            if (depthOf(mc, b) != d) {
+                continue;
             }
-            // Its 3x3, the translation under the drawn parent.
-            for (int r = 0; r < 3; r++) {
-                s[r].w = dot(gp[r].xyz, own.t) + gp[r].w;
+            uint up = parentOf(mc, b);
+            mat3x4 gp = up == ROOT ? IDENTITY : boneAt(up);
+            mat3x4 g = mul(gp, boneAt(b));
+            uint rec = recordOf(slot, b);
+            if (rec != NO_RECORD) {
+                Trs own = customLocal(rec, restTrs(base, b));
+                // The synced chain: its custom local under its parents'
+                // (custom when not released, else at rest).
+                mat3x4 s = trsRows(own);
+                uint a = up;
+                while (a != ROOT) {
+                    uint ra = recordOf(slot, a);
+                    mat3x4 l = (ra != NO_RECORD && (animCells[ra].y & RELEASED) == 0u)
+                        ? trsRows(customLocal(ra, restTrs(base, a)))
+                        : restRows(mc, a);
+                    s = mul(l, s);
+                    a = parentOf(mc, a);
+                }
+                // Its 3x3, the translation under the drawn parent.
+                for (int r = 0; r < 3; r++) {
+                    s[r].w = dot(gp[r].xyz, own.t) + gp[r].w;
+                }
+                uvec4 fade = animCells[rec + 3u * CHANNEL_CELLS];
+                float w = rampWeight(bitsF(fade.y), bitsF(fade.z), fade.x, bitsF(fade.w));
+                if (w >= 1.0) {
+                    g = s;
+                } else if (w > 0.0) {
+                    g = blendAffine(g, s, w);
+                }
             }
-            uvec4 fade = animCells[rec + 3u * CHANNEL_CELLS];
-            float w = rampWeight(bitsF(fade.y), bitsF(fade.z), fade.x, bitsF(fade.w));
-            if (w >= 1.0) {
-                g = s;
-            } else if (w > 0.0) {
-                g = blendAffine(g, s, w);
-            }
+            setBone(b, g);
         }
-        palette[scratch + b] = g;
+        bonesBarrier();
     }
     uint dst = poseOffset(row);
-    for (uint k = 0u; k < mc.cmd.w; k++) {
+    for (uint k = lane; k < mc.cmd.w; k += LANES) {
         uint joint = mc.pose.z + 4u * k;
         uint bone = min(floatBitsToUint(animTable[joint + 3u].x), n - 1u);
         mat3x4 inv = mat3x4(animTable[joint], animTable[joint + 1u], animTable[joint + 2u]);
-        palette[dst + k] = mul(palette[scratch + bone], inv);
+        palette[dst + k] = mul(boneAt(bone), inv);
+    }
+    // The next row's locals overwrite these.
+    bonesBarrier();
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    // Uniform over the workgroup: a row, every barrier reached by all.
+    for (uint id = gl_WorkGroupID.x; id < posing.count; id += gl_NumWorkGroups.x) {
+        poseRow(id, lane);
     }
 }

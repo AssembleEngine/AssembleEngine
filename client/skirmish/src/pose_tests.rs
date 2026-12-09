@@ -50,13 +50,16 @@ fn clips(m: &Model) -> Vec<u32> {
 fn engine_table(m: &Model) -> (Vec<[f32; 4]>, ModelPose) {
     let mut t = Vec::new();
     let word = f32::from_bits;
+    let mut depth: Vec<u32> = Vec::new();
     for b in &m.bones {
         let r = ae_model::api::affine_rows(&b.rest);
+        let d = b.parent.map_or(0, |p| depth[p as usize] + 1);
+        depth.push(d);
         t.extend([
             [r[0], r[1], r[2], r[3]],
             [r[4], r[5], r[6], r[7]],
             [r[8], r[9], r[10], r[11]],
-            [word(b.parent.unwrap_or(u32::MAX)), 0.0, 0.0, 0.0],
+            [word(b.parent.unwrap_or(u32::MAX)), word(d), 0.0, 0.0],
         ]);
     }
     let first_joint = t.len() as u32;

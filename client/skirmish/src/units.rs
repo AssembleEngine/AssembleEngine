@@ -21,6 +21,56 @@ use ae_render_sdk::{spirv, vk};
 
 pub const MAX_CLASSES: usize = 32;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
+/// Bytes of a palette entry (a 3x4 matrix).
+const PALETTE_ENTRY_BYTES: u64 = 48;
+/// Shared memory every device has for a compute workgroup (Vulkan's least
+/// `maxComputeSharedMemorySize`).
+const SHARED_BYTES: u64 = 16384;
+/// The pose's most workgroups: enough to fill a GPU; each strides over the
+/// rows past them.
+const POSE_GROUPS: u32 = 4096;
+/// The palette's scratch for bones too many for shared memory: at most
+/// this many bytes, so the larger the model, the fewer workgroups.
+const POSE_SCRATCH_BYTES: u64 = 32 << 20;
+
+/// Where the pose (`units_pose.comp`) keeps a row's bone matrices: in
+/// shared memory when the most bones of a posed model fit (48 bytes a
+/// bone: 341 bones in [`SHARED_BYTES`]), else in a palette scratch range a
+/// workgroup, after the engine's entries. A model has at most 65,535 bones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoseBones {
+    /// The most bones of a posed model (at least 1): its specialization.
+    pub bones: u32,
+    pub shared: bool,
+    /// The dispatch's most workgroups.
+    pub groups: u32,
+    /// The scratch's first palette entry, and its entries (0: shared).
+    pub scratch: u32,
+    pub scratch_entries: u32,
+}
+
+impl PoseBones {
+    /// For posed models of at most `max_bones` bones, after `entries`
+    /// palette entries.
+    pub fn new(max_bones: u32, entries: u32) -> Self {
+        let bones = max_bones.max(1);
+        let matrices = bones as u64 * PALETTE_ENTRY_BYTES;
+        // sBone, then sDeepest.
+        let shared = matrices + 4 <= SHARED_BYTES;
+        let groups = if shared {
+            POSE_GROUPS
+        } else {
+            (POSE_SCRATCH_BYTES / matrices).clamp(1, POSE_GROUPS as u64) as u32
+        };
+        Self {
+            bones,
+            shared,
+            groups,
+            scratch: entries,
+            scratch_entries: if shared { 0 } else { groups * bones },
+        }
+    }
+}
 const PLACEMENT_WORDS: u64 = 8;
 /// After the placement records: each row's level of detail
 /// (`units_common.glsl` `levelAt`).
@@ -148,7 +198,6 @@ pub fn feed_shape(env: &Env) -> crate::feed::Shape {
             .map(|i| env.setting_or(&format!("models.class_lights.{i}"), 0))
             .collect(),
         ranges: env.setting_or("models.ranges", 0),
-        scratch: env.setting_or("models.scratch", 0),
         tick_hz: env.setting_or("units.tick_hz", 30),
     }
 }
@@ -170,7 +219,8 @@ struct FrameUbo {
     photometry: [f32; 4],
     lists: [u32; 4],
     /// The pose's: the custom records' first cell, the frame's seconds
-    /// (bits), the palette's first scratch entry, the most bones.
+    /// (bits), the palette's first scratch entry ([`PoseBones`]), the
+    /// dispatch's most workgroups.
     pose: [u32; 4],
     /// The levels of detail: the most pixels an error may cover, 1 = tint
     /// by level; 0, 0.
@@ -305,6 +355,7 @@ pub struct Units {
     feed: crate::feed::Shape,
     /// The clip table's words (written when the state is fresh).
     clip_words: Vec<u32>,
+    pose_bones: PoseBones,
     rows: u32,
     jobs: u32,
     writes: u32,
@@ -341,6 +392,7 @@ impl Units {
         // The clip table, packed from the engine's models (none without a
         // render world: nothing is posed).
         let classes: Vec<u64> = feed.models.iter().map(|m| m.map_or(0, |m| m.posed)).collect();
+        let pose_bones = PoseBones::new(feed.max_bones(), (shape.models.palette / PALETTE_ENTRY_BYTES) as u32);
         let clip_words = match feed.max_bones() {
             0 => Vec::new(),
             _ => crate::pose::pack_clips(&classes, &mut |op, model, args, cap| {
@@ -371,7 +423,7 @@ impl Units {
         );
         let palette = g.buffer(
             "units.palette",
-            shape.models.palette,
+            shape.models.palette + pose_bones.scratch_entries as u64 * PALETTE_ENTRY_BYTES,
             storage | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
             Class::State,
         );
@@ -465,7 +517,13 @@ impl Units {
                 probed | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
                 Class::State,
             ),
-            pose: compute(g, "units pose", spirv!("units_pose.comp")),
+            pose: g.pipeline(&Pipeline::Compute {
+                name: "units pose",
+                code: spirv!("units_pose.comp"),
+                flags: 0,
+                // Constant 0 is unit_shadows.glsl's (on); 1, 2 the pose's.
+                spec: vec![1, pose_bones.bones, u32::from(pose_bones.shared)],
+            }),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
             append: compute(g, "units lights", spirv!("units_lights.comp")),
         };
@@ -683,6 +741,7 @@ impl Units {
             push: Push::default(),
             feed,
             clip_words,
+            pose_bones,
             rows: 0,
             jobs: 0,
             writes: 0,
@@ -967,8 +1026,8 @@ impl Units {
             pose: [
                 self.feed.pool() as u32,
                 self.feed.frame_seconds().to_bits(),
-                self.feed.scratch,
-                self.feed.max_bones(),
+                self.pose_bones.scratch,
+                self.pose_bones.groups,
             ],
             lod: [
                 self.shape.lod_pixels,
@@ -1226,5 +1285,32 @@ impl Units {
     /// The units' depth (and surfaces) in the depth prepass.
     pub fn record_prepass(&self, r: &mut Recorder<'_>) {
         self.record_draw(r, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pose_bones_fit_shared_memory_or_a_bounded_scratch() {
+        // The creatures' 63 bones, and the most shared memory holds.
+        for bones in [63, 341] {
+            let p = PoseBones::new(bones, 1000);
+            assert!(p.shared, "{bones} bones");
+            assert_eq!((p.groups, p.scratch_entries), (POSE_GROUPS, 0));
+        }
+        // Nothing posed: one bone's specialization.
+        assert_eq!(PoseBones::new(0, 1000).bones, 1);
+        // Past it, and the most a model may have: the scratch within its
+        // bytes, a workgroup's range each.
+        for bones in [342, 65_535] {
+            let p = PoseBones::new(bones, 1000);
+            assert!(!p.shared, "{bones} bones");
+            assert_eq!(p.scratch, 1000);
+            assert_eq!(p.scratch_entries, p.groups * bones);
+            assert!(p.groups >= 1 && p.groups <= POSE_GROUPS);
+            assert!(p.scratch_entries as u64 * PALETTE_ENTRY_BYTES <= POSE_SCRATCH_BYTES);
+        }
     }
 }
