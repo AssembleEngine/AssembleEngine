@@ -2730,6 +2730,39 @@ mod tests {
         );
     }
 
+    /// A spectator has a UI view too, with each new tick: the HUD sends the
+    /// module `View` from it (the match clock moved only with the pointer
+    /// when a spectator had none).
+    #[test]
+    fn a_spectator_has_a_ui_view_of_each_tick() {
+        let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let o = sim::SimOptions {
+            map: Map::LandCrossing,
+            map_cells: 256,
+            units: 2,
+            workers: 1,
+            quake: 0,
+            teams: 2,
+            observer: None,
+            own_bot: false,
+            game: "skirmish".into(),
+            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
+            param: None,
+            param2: 0,
+            wasm: None,
+            loaded_map: None,
+            starts: Vec::new(),
+            models: Vec::new(),
+            channels: Default::default(),
+        };
+        let mut s = sim::Sim::new(&o, None).expect("the sim");
+        s.tick().expect("a tick");
+        let first = s.ui_view().expect("a spectator's view");
+        assert_eq!(first.ally, sim::SPECTATOR);
+        s.tick().expect("a tick");
+        assert_eq!(s.ui_view().expect("a spectator's view").tick, first.tick + 1);
+    }
+
     /// The game UI's screen positions agree with the click path: a ground
     /// point projected through [`hud_camera`] and turned back by
     /// [`ground_at`] lands where it started.

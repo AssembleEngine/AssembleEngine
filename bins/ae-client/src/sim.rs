@@ -492,9 +492,11 @@ impl Sim {
         Some((coverage.los.get(self.observer as usize)?.clone(), coverage.grid))
     }
 
-    /// The observer the UI shows, and its epoch (`None`: a spectator).
+    /// The observer the UI shows ([`SPECTATOR`] for a spectator), its
+    /// epoch and tick. A spectator has a view too: the HUD learns of each
+    /// new tick from it.
     pub fn ui_view(&self) -> Option<UiView> {
-        (self.observer != SPECTATOR).then_some(UiView {
+        Some(UiView {
             ally: self.observer,
             epoch: self.epoch,
             tick: self.world.tick,
@@ -698,9 +700,9 @@ pub struct SimStats {
     pub failed: bool,
 }
 
-/// Who the UI shows the world as: the observer's allyteam, its epoch
-/// (observer changes so far: a selection names its epoch) and the last
-/// streamed tick.
+/// Who the UI shows the world as: the observer's allyteam ([`SPECTATOR`]:
+/// everything), its epoch (observer changes so far: a selection names its
+/// epoch) and the last streamed tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UiView {
     pub ally: u32,
