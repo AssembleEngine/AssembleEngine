@@ -15,10 +15,11 @@
 //!   with as many roughly-halving steps as fit, at most [`MAX_RUNGS`] and no
 //!   step above [`KEEP`]: every model ends near [`T_FLOOR`] triangles.
 //! * Candidates per rung ([`Method`]), in order: meshopt's simplifier
-//!   (`ErrorAbsolute | Permissive`, `LockBorder` with several primitives)
-//!   with the UV folds protected, the same without them protected, the
-//!   first with `Prune` (drops disconnected parts the simplifier cannot
-//!   collapse), and `simplify_sloppy`. The first whose triangles are
+//!   (`ErrorAbsolute | Permissive`) over all the primitives at once, the
+//!   positions two of them share protected as a seam ([`Merged`]), with the
+//!   UV folds protected; the same without them protected; the first with
+//!   `Prune` (drops disconnected parts the simplifier cannot collapse); and
+//!   `simplify_sloppy`, per primitive, the shared positions locked. The first whose triangles are
 //!   within [`WINDOW`] of the target and at most [`KEEP`] of the level
 //!   before is kept, unless the candidate across the folds also fits and
 //!   strays less by more than [`FOLD_COST`]; a rung none passes is
@@ -218,14 +219,14 @@ pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
         let (lo, hi) = bounds(full.iter().flatten());
         (hi - lo).length() / STEP_DIVISOR
     };
-    let locked = sources.len() > 1;
+    let merged = Merged::new(&sources);
     let t0 = full.len();
     let mut rungs = Vec::new();
     let (mut previous, mut last_error) = (t0, 0.0f32);
     let mut previous_triangles = full.clone();
     for target in ladder(t0, max_rungs) {
         // Each primitive's share of the target, in proportion to its
-        // triangles.
+        // triangles (the sloppy candidate's, per primitive).
         let shares: Vec<usize> = sources
             .iter()
             .map(|s| {
@@ -246,11 +247,10 @@ pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
             if best.is_some() && method != Method::AcrossFolds {
                 continue;
             }
-            let lists: Vec<Vec<u32>> = sources
-                .iter()
-                .zip(&shares)
-                .map(|(s, &share)| simplify(s, share, method, locked))
-                .collect();
+            let lists: Vec<Vec<u32>> = match method {
+                Method::Sloppy => merged.sloppy(&sources, &shares),
+                _ => merged.simplify(&sources, target, method),
+            };
             let triangles: usize = lists.iter().map(|l| l.len() / 3).sum();
             let duplicate = tried.iter().find(|(_, l, _)| *l == lists);
             let fits = triangles > 0
@@ -764,47 +764,174 @@ fn bounds<'a>(points: impl Iterator<Item = &'a Vec3>) -> (Vec3, Vec3) {
     })
 }
 
-/// The source's full triangle list simplified by `method` toward `target`
-/// triangles, in vertex cache order. `locked`: keep open edges (the model
-/// has several primitives, which must not crack apart).
-fn simplify(source: &Source, target: usize, method: Method, locked: bool) -> Vec<u32> {
-    let (positions, indices) = (&source.positions, &source.indices);
-    if indices.is_empty() || target == 0 {
-        return Vec::new();
+/// Every primitive's simplifier input in one buffer, so a level spends its
+/// triangles where the whole model affords them and the primitives stay
+/// joined: a position two primitives share (bit-equal at the rest pose, as
+/// [`Wedges`] takes them) is a seam between their vertices there, tagged
+/// `Protect`, so the simplifier moves both sides together, along the seam
+/// but not across it. Locking every open edge instead (`LockBorder`, until
+/// 2026-12-09) held the simplifier at about the open edges' count (alien
+/// 258 triangles, demon 394, frog 444, orc 814); the creatures' coarsest
+/// levels came from the sloppy candidate, which cracked between them.
+struct Merged {
+    /// Per primitive, its first vertex in [`Merged::folded`] and in
+    /// [`Merged::plain`].
+    folded_base: Vec<u32>,
+    plain_base: Vec<u32>,
+    /// The primitives' [`Folds`] buffers, their fold and seam tags.
+    folded: Buffer,
+    /// Their own vertices, only the seams tagged.
+    plain: Buffer,
+}
+
+/// A simplifier input.
+#[derive(Default)]
+struct Buffer {
+    positions: Vec<Vec3>,
+    indices: Vec<u32>,
+    lock: Vec<SimplifyVertex>,
+}
+
+impl Buffer {
+    fn push(&mut self, positions: &[Vec3], indices: &[u32], lock: impl Iterator<Item = SimplifyVertex>) -> u32 {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(positions);
+        self.indices.extend(indices.iter().map(|&i| base + i));
+        self.lock.extend(lock);
+        base
     }
-    let bytes = meshopt::typed_to_bytes(positions);
-    let adapter = VertexDataAdapter::new(bytes, 12, 0).expect("positions are 12-byte vertices");
-    let mut options = SimplifyOptions::ErrorAbsolute | SimplifyOptions::Permissive;
-    if locked {
-        options |= SimplifyOptions::LockBorder;
-    }
-    let folds = &source.folds;
-    let protected = |options: SimplifyOptions| -> Vec<u32> {
-        let bytes = meshopt::typed_to_bytes(&folds.positions);
+
+    /// Simplified toward `target` triangles.
+    fn simplify(&self, target: usize, options: SimplifyOptions, locks: bool) -> Vec<u32> {
+        if self.indices.is_empty() || target == 0 {
+            return Vec::new();
+        }
+        let bytes = meshopt::typed_to_bytes(&self.positions);
         let adapter = VertexDataAdapter::new(bytes, 12, 0).expect("positions are 12-byte vertices");
-        meshopt::simplify_with_locks(
-            &folds.indices,
-            &adapter,
-            &folds.lock,
-            target * 3,
-            f32::MAX,
-            options,
-            None,
-        )
-        .into_iter()
-        .map(|v| folds.origin[v as usize])
-        .collect()
-    };
-    let mut list = match method {
-        Method::Simplify => protected(options),
-        Method::Prune => protected(options | SimplifyOptions::Prune),
-        Method::AcrossFolds => meshopt::simplify(indices, &adapter, target * 3, f32::MAX, options, None),
-        Method::Sloppy => meshopt::simplify_sloppy(indices, &adapter, target * 3, f32::MAX, None),
-    };
-    if !list.is_empty() {
-        meshopt::optimize_vertex_cache_in_place(&mut list, positions.len());
+        if locks {
+            meshopt::simplify_with_locks(&self.indices, &adapter, &self.lock, target * 3, f32::MAX, options, None)
+        } else {
+            meshopt::simplify(&self.indices, &adapter, target * 3, f32::MAX, options, None)
+        }
     }
-    list
+}
+
+impl Merged {
+    fn new(sources: &[Source]) -> Self {
+        // Per position: the one primitive using it, or `u32::MAX` for several.
+        // Keyed as meshopt welds positions: by bits, but -0 as 0.
+        let key = |p: &Vec3| (*p + Vec3::ZERO).to_array().map(f32::to_bits);
+        let mut owner: HashMap<[u32; 3], u32> = HashMap::new();
+        for (i, s) in sources.iter().enumerate() {
+            for &v in &s.indices {
+                let o = owner.entry(key(&s.positions[v as usize])).or_insert(i as u32);
+                if *o != i as u32 {
+                    *o = u32::MAX;
+                }
+            }
+        }
+        let seam = |p: &Vec3| {
+            if owner.get(&key(p)) == Some(&u32::MAX) {
+                SimplifyVertex::Protect
+            } else {
+                SimplifyVertex::empty()
+            }
+        };
+        let (mut folded, mut plain) = (Buffer::default(), Buffer::default());
+        let (mut folded_base, mut plain_base) = (Vec::new(), Vec::new());
+        for s in sources {
+            let f = &s.folds;
+            folded_base.push(folded.push(
+                &f.positions,
+                &f.indices,
+                f.lock.iter().zip(&f.positions).map(|(&l, p)| l | seam(p)),
+            ));
+            plain_base.push(plain.push(&s.positions, &s.indices, s.positions.iter().map(seam)));
+        }
+        Self {
+            folded_base,
+            plain_base,
+            folded,
+            plain,
+        }
+    }
+
+    /// The model's triangles simplified by `method` (not sloppy) toward
+    /// `target`, per primitive over its own vertices, each in vertex cache
+    /// order. Panics if a triangle took vertices of two primitives: meshopt
+    /// moves a seam's two sides each to a target of its own side, and every
+    /// position two primitives share is a protected seam (or locked), never
+    /// a complex vertex whose wedges could all go to one target.
+    fn simplify(&self, sources: &[Source], target: usize, method: Method) -> Vec<Vec<u32>> {
+        let options = SimplifyOptions::ErrorAbsolute | SimplifyOptions::Permissive;
+        let (base, list) = match method {
+            Method::Simplify => (&self.folded_base, self.folded.simplify(target, options, true)),
+            Method::Prune => (
+                &self.folded_base,
+                self.folded.simplify(target, options | SimplifyOptions::Prune, true),
+            ),
+            // With no seam to tag (one primitive), the plain call.
+            Method::AcrossFolds => (
+                &self.plain_base,
+                self.plain
+                    .simplify(target, options, self.plain.lock.iter().any(|l| !l.is_empty())),
+            ),
+            Method::Sloppy => unreachable!("sloppy is per primitive"),
+        };
+        let mut lists = vec![Vec::new(); sources.len()];
+        for t in list.chunks(3) {
+            let p = base.partition_point(|&b| b <= t[0]) - 1;
+            let end = base.get(p + 1).copied().unwrap_or(u32::MAX);
+            assert!(
+                t.iter().all(|&v| v >= base[p] && v < end),
+                "{method:?}: a level triangle {t:?} across primitives (bases {base:?})"
+            );
+            lists[p].extend(t.iter().map(|&v| {
+                let local = v - base[p];
+                match method {
+                    Method::AcrossFolds => local,
+                    _ => sources[p].folds.origin[local as usize],
+                }
+            }));
+        }
+        for (list, s) in lists.iter_mut().zip(sources) {
+            if !list.is_empty() {
+                meshopt::optimize_vertex_cache_in_place(list, s.positions.len());
+            }
+        }
+        lists
+    }
+
+    /// Each primitive's triangles simplified by `simplify_sloppy` toward its
+    /// share, in vertex cache order. Per primitive (its triangles would not
+    /// say whose they are), so the positions it shares with another are
+    /// locked: each call grids its own extent, and two sides snapped apart
+    /// would crack.
+    fn sloppy(&self, sources: &[Source], shares: &[usize]) -> Vec<Vec<u32>> {
+        sources
+            .iter()
+            .zip(shares)
+            .zip(&self.plain_base)
+            .map(|((s, &target), &base)| {
+                if s.indices.is_empty() || target == 0 {
+                    return Vec::new();
+                }
+                let bytes = meshopt::typed_to_bytes(&s.positions);
+                let adapter = VertexDataAdapter::new(bytes, 12, 0).expect("positions are 12-byte vertices");
+                let seams = &self.plain.lock[base as usize..base as usize + s.positions.len()];
+                let mut list = if seams.iter().any(|l| !l.is_empty()) {
+                    let lock: Vec<bool> = seams.iter().map(|l| !l.is_empty()).collect();
+                    meshopt::simplify_sloppy_with_locks(&s.indices, &adapter, &lock, target * 3, f32::MAX, None)
+                } else {
+                    meshopt::simplify_sloppy(&s.indices, &adapter, target * 3, f32::MAX, None)
+                };
+                if !list.is_empty() {
+                    meshopt::optimize_vertex_cache_in_place(&mut list, s.positions.len());
+                }
+                list
+            })
+            .collect()
+    }
 }
 
 /// The two-sided distance between surfaces `a` and `b`: the farthest a
@@ -1230,6 +1357,101 @@ mod tests {
                     "level {l}: a triangle across the fold, x - {half} = {x:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn several_primitives_reach_the_floor_without_cracking() {
+        // [`smooth_field`] in two primitives: the left half's triangles and
+        // the right half's, which take copies of their vertices (a seam at
+        // x = side / 2, as between two materials). Every open edge locked,
+        // the ladder stopped near the field's 64 border edges.
+        let side = 16;
+        let m0 = smooth_field(side);
+        let half = side as f32 / 2.0;
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for t in m0.indices.chunks(3) {
+            let east = t.iter().any(|&v| m0.vertices[v as usize].position[0] > half);
+            if east { &mut right } else { &mut left }.extend_from_slice(t);
+        }
+        let mut copy: HashMap<u32, u32> = HashMap::new();
+        let mut vertices = m0.vertices.clone();
+        let base = vertices.len() as u32;
+        let right: Vec<u32> = right
+            .iter()
+            .map(|&v| {
+                *copy.entry(v).or_insert_with(|| {
+                    vertices.push(m0.vertices[v as usize]);
+                    vertices.len() as u32 - 1 - base
+                })
+            })
+            .collect();
+        let mut m = m0.clone();
+        m.materials.push(Material::default());
+        m.primitives = vec![
+            Primitive {
+                vertex_count: base,
+                index_count: left.len() as u32,
+                ..m0.primitives[0]
+            },
+            Primitive {
+                material: 1,
+                first_vertex: base,
+                vertex_count: vertices.len() as u32 - base,
+                first_index: left.len() as u32,
+                index_count: right.len() as u32,
+                ..m0.primitives[0]
+            },
+        ];
+        m.indices = left.into_iter().chain(right).collect();
+        m.vertices = vertices;
+        m.validate().unwrap();
+        let rungs = generate_with(&mut m, MAX_RUNGS);
+        m.validate().unwrap();
+        let triangles = |l: usize| (0..2).map(|p| m.level_indices(l, p).len() / 3).sum::<usize>();
+        let last = triangles(m.levels() - 1) as f64;
+        assert!(
+            last <= WINDOW.1 * T_FLOOR,
+            "{} levels, {last} triangles at the last; {rungs:#?}",
+            m.levels()
+        );
+        // No crack: over both primitives' triangles, joined by position,
+        // every open edge lies on the field's outer square.
+        let outer = |q: [f32; 3]| q[0] == 0.0 || q[2] == 0.0 || q[0] == side as f32 || q[2] == side as f32;
+        for l in 1..m.levels() {
+            let mut edges: HashMap<([u32; 3], [u32; 3]), i32> = HashMap::new();
+            for p in 0..2 {
+                let r = m.level_primitive(l, p);
+                for t in m.level_indices(l, p).as_chunks::<3>().0 {
+                    let q = t.map(|i| m.vertices[(r.first_vertex + i) as usize].position);
+                    for k in 0..3 {
+                        let (a, b) = (q[k].map(f32::to_bits), q[(k + 1) % 3].map(f32::to_bits));
+                        *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+                    }
+                }
+            }
+            for ((a, b), n) in edges {
+                let (a, b) = (a.map(f32::from_bits), b.map(f32::from_bits));
+                assert!(
+                    n != 1 || (outer(a) && outer(b)),
+                    "level {l}: an open edge {a:?}-{b:?} inside the field"
+                );
+            }
+        }
+        // Both sides keep the same seam: the positions on x = side / 2 that
+        // one primitive's level draws, the other's draws too.
+        for l in 1..m.levels() {
+            let seam = |p: usize| -> std::collections::BTreeSet<[u32; 3]> {
+                let r = m.level_primitive(l, p);
+                m.level_indices(l, p)
+                    .iter()
+                    .map(|&i| m.vertices[(r.first_vertex + i) as usize].position)
+                    .filter(|q| q[0] == half)
+                    .map(|q| q.map(f32::to_bits))
+                    .collect()
+            };
+            assert_eq!(seam(0), seam(1), "level {l}: the halves crack apart");
+            assert!(!seam(0).is_empty(), "level {l}");
         }
     }
 
