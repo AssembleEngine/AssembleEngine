@@ -50,24 +50,28 @@ of another version is refused ("convert it again").
 
   | stream | bytes a vertex |
   |---|---|
-  | position: x, y, z as f16; 16 bits of flags (bit 0: the bitangent's sign) | 8 |
-  | frame: normal and tangent, each two f16 on the octahedral map | 8 |
+  | position: x, y, z as f16 (16 bits of 0) | 8 |
+  | frame: zeux's `oct11x2+d9` and the bitangent's sign (`gpu::encode_frame`) | 4 |
   | uv0, uv1: unorm16 x, y over the primitive's range (in its draw record) | 4 each |
   | colour: linear RGBA8 | 4 |
   | joints: skinned four u16; rigid one u16 | 8; 2 |
   | weights: four unorm8 summing to 255 (skinned only) | 4 |
 
   Every stream starts on 16 bytes (`gpu::ALIGN_WORDS`; a block ends on them too), so the shader
-  reads the 8-byte streams (positions, the frame, skinned joints) with one `uvec2` load a vertex,
+  reads the 8-byte streams (positions, skinned joints) with one `uvec2` load a vertex,
   through a second view of the same buffer. A uv or colour stream whose vertices all hold one value
-  is left out, its value in the draw record. A skinned vertex with every stream is 40 bytes (80 interleaved before), a rigid one 30
+  is left out, its value in the draw record. A skinned vertex with every stream is 36 bytes (80 interleaved before), a rigid one 26
   (68). The game's models have no vertex colours and one uv set: the skinned ones (Mike, George,
-  Stan, the Fox) take 32 bytes a vertex, Leela (rigid) 22; with every level, Mike's vertices are
-  1.05 MB as f32 and 0.42 MB packed (`ae-tool model info`). `Streams::vertex` is
+  Stan, the Fox) take 28 bytes a vertex, Leela (rigid) 18. With every level, Mike's vertices are
+  1.05 MB as f32 and were 0.42 MB packed with the earlier 8-byte frame (`ae-tool model info`; not
+  re-measured since the frame became one word). `Streams::vertex` is
   the shader's decode on the CPU; `tests/content.rs` measures it on the game's models: positions
   within 1e-3 of the footprint (f16 keeps 11 bits; a mech's mesh reaches about 2.5 times its
   footprint radius in its T-pose), 3 to 8% of level 1's error, and within 1.2e-3 in the frames of
-  every clip (8-bit weights); normals within 0.04°; uvs within 0.016 texels.
+  every clip (8-bit weights); uvs within 0.016 texels. Normals were within 0.04° with the earlier
+  f16 frame. The one-word frame's bounds are 0.1° for the normal and 0.5° for the tangent (made
+  normal to the normal first); zeux measured 0.08° and 0.45° at worst. Not yet measured on the
+  game's models.
 - **Materials**: glTF's metallic-roughness: base colour, metallic-roughness, normal (with scale),
   occlusion (with strength), emissive (`KHR_materials_emissive_strength` multiplied in); alpha
   opaque, mask (cutoff) or blend; double-sided. Each texture reference carries its UV set, its
