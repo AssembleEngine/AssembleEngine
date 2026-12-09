@@ -9193,14 +9193,22 @@ The design agreed on 2026-12-09, built in the order below, and its progress.
 Progress:
 
 1. **The crater code moved to `ae_ground`** (`ae_ground::crater`, re-exported as
-   `ae_nav::crater`). `Crater::apply` works on any `GroundCells` (cells a row, open, ground height,
-   set ground); `ae_nav`'s `Terrain` implements it with its own `ground_height` and `set_ground`.
-   The crater unit tests run on a small dry grid in `ae_ground`. No behaviour change:
-   `held_crater_repairs_match_full_builds` and `ground_feed` pass.
+   `ae_nav::crater`). `Crater::apply` works on any `GroundCells`; `ae_nav`'s `Terrain` implements
+   it with its own `ground_height` and `set_ground`. The crater unit tests run on a small dry grid
+   in `ae_ground`. No behaviour change: `held_crater_repairs_match_full_builds` and `ground_feed`
+   pass.
+2. **Step 2 started: `GroundCells` addresses cells by `(x, y)`** (`is_open`, `ground_height`,
+   `set_ground`; no `cells_x` and no row-major index), so a paged store needs no division.
+   `Crater::apply` walks its window by `(x, y)`; `Terrain` indexes its flat arrays as before. No
+   value changes: the `ae_ground` crater tests, `held_crater_repairs_match_full_builds` and
+   `ground_feed` pass.
 
-Not built yet: steps 2 to 7 (the ground service on pages and nav on it; the client's feed and
-`--relief`; `Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
-picking on volumes).
+Not built yet:
+- the rest of step 2: the material rule on unblocking, paged fields, versions and the store,
+  `Terrain` on a ground version, the page-at-a-time loops, the service's commit at once with
+  repairs on the pinned version, the plugin's store and `host(ground)`'s digest;
+- steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
+  ground; unit-relative effects; picking on volumes).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
