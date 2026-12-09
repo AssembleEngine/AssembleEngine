@@ -199,7 +199,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `games/alloc` | Guest heap allocation probe for `tests/guest_alloc.rs` | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |
-| `crates/ae_ground` | The map's ground and its edits: the crater code (`crater::Crater`, over any grid through `GroundCells`); `ae_nav` re-exports it | new (carved from `ae_nav`) |
+| `crates/ae_ground` | The map's ground and its edits: fields on copy-on-write 64 × 64 pages (`page::Paged`), ground versions and the store that commits edits and digests them by pages (`version::{GroundVersion, GroundStore}`, not yet used by nav), the cell edits (`edit::{CellEdit, Material, apply_ground}`) and the crater code (`crater::Crater`, over any grid through `GroundCells`); `ae_nav` re-exports the edits and craters | new (carved from `ae_nav`) |
 | `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim | pathsim (`reference` unchanged; service carved from it) |
 | `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams | new |
 | `crates/ae_framegraph` | Frame graph declare/bake/barriers (colour, depth, several writers per resource), plus the declaration decoder | ecs_sim `frame_graph` |

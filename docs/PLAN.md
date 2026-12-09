@@ -9209,10 +9209,31 @@ Progress:
    sets a cost of 255 to 10). Material is not hashed, so no digest moves:
    `material_tests::unblocking_regrasses_by_the_cells_blocked_state` pins the rule, and `ae_nav`'s
    `golden`, `reference_sim` and `service_vs_reference` pass.
+4. **Paged fields, versions and the store** (`ae_ground::{page, version, edit}`), not yet used by
+   any caller:
+   - `Paged<T>` holds a field on 64 × 64 pages behind `Arc`s (edge pages padded, writes
+     bounds-checked); cloning copies the page table, and a write copies a page only while another
+     field still holds it.
+   - `GroundVersion` is the ground at one commit: bed, blocked and material on pages, the water
+     level and the wet flag, and its own commit count `seq`. The surface is `bed.max(level)` and
+     the depth `max(level - bed, 0)`. `tile` and `row` read a page or a row's page spans.
+   - `GroundStore::commit(cells, craters)` applies a patch's ground part with `apply_ground`
+     (today's per-cell order and D1(a)'s material rule, then the craters), bumps `seq` unless the
+     patch only sets costs, rehashes only the pages it wrote, and returns the version and the dirty
+     rects (a run of edits along a row, each crater's window whole). Its digest is xxh3-128 over
+     `seq`, the level, the wet flag and the page hashes (each over the in-map cells' values only).
+   - `CellEdit` and `Material` moved into `ae_ground::edit`; `ae_nav::terrain` re-exports them,
+     with the same serde shape.
+
+   The `ae_ground` unit tests prove it: a write copies a page while shared and writes in place
+   when not; `from_flat` round-trips at sizes 1, 64, 65 and non-square ones; pad cells written
+   behind the bounds check leave the digest as it was; the digest is the same whether pages were
+   shared, copied or rebuilt from flat cells, and the per-page hashes equal a full rehash after
+   craters across page seams; `apply_ground` keeps the cell-edit rules, and its page-recording path
+   lands a crater as a plain `Crater::apply` on a version does, noting every page it changed.
 
 Not built yet:
-- the rest of step 2: paged fields, versions and the store,
-  `Terrain` on a ground version, the page-at-a-time loops, the service's commit at once with
+- the rest of step 2: `Terrain` on a ground version, the page-at-a-time loops, the service's commit at once with
   repairs on the pinned version, the plugin's store and `host(ground)`'s digest;
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
   ground; unit-relative effects; picking on volumes).
