@@ -27,7 +27,7 @@ vec4 inUv;
 vec4 inColor;
 uint inMaterial;
 uint inClass;
-// A two-sided command's triangle seen from behind (resolveSetup).
+// A two-sided command's triangle seen from behind (resolveModel).
 bool inBackFace;
 // The UV sets' change one pixel right and one down.
 vec4 uvDx, uvDy;
@@ -103,27 +103,11 @@ vec4 sampleMetallicRoughness(Material m) {
 }
 
 #ifdef RESOLVE
-// The triangles of the workgroup's entries, each set up once (option B of
-// docs/SKIN_PASS_DESIGN.md): the 64 entries of a workgroup are consecutive
-// in the models' run (Morton order, so about an 8x8 tile of a block), and
-// neighbouring pixels mostly share a triangle. Per distinct (row,
-// triangle): its draw record, its three corners skinned and placed, their
-// clip positions and attributes, in shared memory (struct of arrays, slot
-// t); each entry then only takes its barycentrics and interpolates
-// (resolveSurface): the per-pixel arithmetic of before, split.
-const uint SHADE_GROUP = 64u;
-shared vec4 tClip[3][SHADE_GROUP];
-shared vec3 tWorld[3][SHADE_GROUP];
-shared vec3 tNormal[3][SHADE_GROUP];  // model space, oriented per pixel as before
-shared vec3 tTangent[3][SHADE_GROUP];
-shared vec4 tUv[3][SHADE_GROUP];
-shared vec4 tColor[3][SHADE_GROUP];
-shared vec4 tRot[SHADE_GROUP];        // the unit's rotation (orient)
-shared float tSign[SHADE_GROUP];      // the first corner's bitangent sign
-shared uvec4 tWords[SHADE_GROUP];     // material word, class, back face, scene alpha (float bits)
-
-// Set up triangle `triangle` of row `row` into slot t.
-void resolveSetup(uint row, uint triangle, uint t) {
+// The pixel's surface from the visibility buffer.
+void resolveModel() {
+    uvec2 vis = resolveVisAt(shadePixel).xy;
+    uint row = visObject(vis);
+    uint triangle = visTriangle(vis);
     uint first = 3u * triangle;
     Unit unit = placedUnit(row);
     // The draw record: the triangle's slot in its class's commands (the
@@ -136,69 +120,37 @@ void resolveSetup(uint row, uint triangle, uint t) {
     Skinned s1 = skinVertex(d, modelIndices[first + 1u], pose);
     Skinned s2 = skinVertex(d, modelIndices[first + 2u], pose);
     vec3 w0 = place(unit, s0.pos * fit), w1 = place(unit, s1.pos * fit), w2 = place(unit, s2.pos * fit);
+    vec2 size = resolveSize;
     vec4 c0 = u.viewProj * vec4(w0, 1.0), c1 = u.viewProj * vec4(w1, 1.0), c2 = u.viewProj * vec4(w2, 1.0);
-    tClip[0][t] = c0;
-    tClip[1][t] = c1;
-    tClip[2][t] = c2;
-    tWorld[0][t] = w0;
-    tWorld[1][t] = w1;
-    tWorld[2][t] = w2;
-    tNormal[0][t] = s0.normal;
-    tNormal[1][t] = s1.normal;
-    tNormal[2][t] = s2.normal;
-    tTangent[0][t] = s0.tangent.xyz;
-    tTangent[1][t] = s1.tangent.xyz;
-    tTangent[2][t] = s2.tangent.xyz;
-    tUv[0][t] = s0.uv;
-    tUv[1][t] = s1.uv;
-    tUv[2][t] = s2.uv;
-    tColor[0][t] = s0.color;
-    tColor[1][t] = s1.color;
-    tColor[2][t] = s2.color;
-    tRot[t] = unit.rot;
-    tSign[t] = s0.tangent.w;
+    Barycentrics b = barycentrics(c0, c1, c2, pixelNdc(shadeXY, size), size);
     // A back face, as the rasterizer's gl_FrontFacing tells it: the
     // screen's winding (counter-clockwise is front, the viewport keeps
     // NDC's y down), from the clip positions' determinant, whose sign is
     // the projected triangle's times w0 w1 w2 (right also with a corner
     // behind the camera). Only a two-sided command's (the slot's low bit:
     // a double-sided material's open pieces) are drawn.
-    bool back = (slot & 1u) != 0u && determinant(mat3(c0.xyw, c1.xyw, c2.xyw)) > 0.0;
-    float sceneAlpha = 1.0;
-#ifdef SUB
-    sceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
-#endif
-    tWords[t] = uvec4(d.material | (min(d.level, 7u) << 28u) | (selectedRow(row) ? 0x80000000u : 0u), unit.cls,
-                      back ? 1u : 0u, floatBitsToUint(sceneAlpha));
-}
-
-// The pixel's surface from slot t's triangle.
-void resolveSurface(uint t) {
-    vec4 c0 = tClip[0][t], c1 = tClip[1][t], c2 = tClip[2][t];
-    vec2 size = resolveSize;
-    Barycentrics b = barycentrics(c0, c1, c2, pixelNdc(shadeXY, size), size);
-    uvec4 words = tWords[t];
-    inBackFace = words.z != 0u;
+    inBackFace = (slot & 1u) != 0u && determinant(mat3(c0.xyw, c1.xyw, c2.xyw)) > 0.0;
     vec3 l = b.l;
-    inWorld = l.x * tWorld[0][t] + l.y * tWorld[1][t] + l.z * tWorld[2][t];
+    inWorld = l.x * w0 + l.y * w1 + l.z * w2;
     surfaceFragCoord = fragCoordAt(u.viewProj, inWorld, shadeXY);
-    vec4 rot = tRot[t];
-    inNormal = rotate(rot, l.x * tNormal[0][t] + l.y * tNormal[1][t] + l.z * tNormal[2][t]);
-    inTangent = vec4(rotate(rot, l.x * tTangent[0][t] + l.y * tTangent[1][t] + l.z * tTangent[2][t]), tSign[t]);
-    vec4 uv0 = tUv[0][t], uv1 = tUv[1][t], uv2 = tUv[2][t];
-    inUv = l.x * uv0 + l.y * uv1 + l.z * uv2;
-    uvDx = b.ddx.x * uv0 + b.ddx.y * uv1 + b.ddx.z * uv2;
-    uvDy = b.ddy.x * uv0 + b.ddy.y * uv1 + b.ddy.z * uv2;
-    inColor = l.x * tColor[0][t] + l.y * tColor[1][t] + l.z * tColor[2][t];
-    inClass = words.y;
-    inMaterial = words.x;
+    inNormal = orient(unit, l.x * s0.normal + l.y * s1.normal + l.z * s2.normal);
+    inTangent = vec4(orient(unit, l.x * s0.tangent.xyz + l.y * s1.tangent.xyz + l.z * s2.tangent.xyz), s0.tangent.w);
+    inUv = l.x * s0.uv + l.y * s1.uv + l.z * s2.uv;
+    uvDx = b.ddx.x * s0.uv + b.ddx.y * s1.uv + b.ddx.z * s2.uv;
+    uvDy = b.ddy.x * s0.uv + b.ddy.y * s1.uv + b.ddy.z * s2.uv;
+    inColor = l.x * s0.color + l.y * s1.color + l.z * s2.color;
+    inClass = unit.cls;
+    inMaterial = d.material | (min(d.level, 7u) << 28u) | (selectedRow(row) ? 0x80000000u : 0u);
 #ifdef SUB
-    inSceneAlpha = uintBitsToFloat(words.w);
+    inSceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
 #endif
 }
 #endif
 
 void main() {
+#ifdef RESOLVE
+    resolveModel();
+#endif
     bool wide = u.photometry.y > 0.5;
     Material m = materials[inMaterial & 0x0fffffffu];
     vec4 base = m.baseColor * inColor;
@@ -291,52 +243,10 @@ void main() {
 
 #ifdef RESOLVE
 #undef main
-// Each entry's key (row, triangle; none past the run), the slot of a key's
-// first entry (its leader), and the leaders in slot order.
-shared uvec2 entryKey[SHADE_GROUP];
-shared uint leaderSlot[SHADE_GROUP];
-shared uint slotLeader[SHADE_GROUP];
-shared uint slots;
-
 void main() {
-    uint li = gl_LocalInvocationIndex;
-    bool inRun = shadeBegin(VIS_KIND_MODEL);
-    uvec2 key = uvec2(0xffffffffu);
-    if (inRun) {
-        uvec2 vis = resolveVisAt(shadePixel).xy;
-        key = uvec2(visObject(vis), visTriangle(vis));
-    }
-    entryKey[li] = key;
-    if (li == 0u) {
-        slots = 0u;
-    }
-    barrier();
-    // The first entry with this key leads it and takes a slot.
-    uint leader = li;
-    if (inRun) {
-        for (uint j = 0u; j < li; j++) {
-            if (all(equal(entryKey[j], key))) {
-                leader = j;
-                break;
-            }
-        }
-        if (leader == li) {
-            uint t = atomicAdd(slots, 1u);
-            leaderSlot[li] = t;
-            slotLeader[t] = li;
-        }
-    }
-    barrier();
-    // One invocation per distinct triangle sets it up.
-    if (li < slots) {
-        uvec2 k = entryKey[slotLeader[li]];
-        resolveSetup(k.x, k.y, li);
-    }
-    barrier();
-    if (!inRun) {
+    if (!shadeBegin(VIS_KIND_MODEL)) {
         return;
     }
-    resolveSurface(leaderSlot[leader]);
     resolveMain();
     shadeEnd(outColor, outGlow);
 }
