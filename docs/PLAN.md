@@ -9202,9 +9202,16 @@ Progress:
    `Crater::apply` walks its window by `(x, y)`; `Terrain` indexes its flat arrays as before. No
    value changes: the `ae_ground` crater tests, `held_crater_repairs_match_full_builds` and
    `ground_feed` pass.
+3. **Unblocking turns rock into grass by the cell's blocked state** (decision D1(a)), so the ground
+   can decide the material without nav's costs. `Terrain::apply_patch` turns rock into grass when
+   an edit unblocks a cell that was blocked before it, whatever its cost; before, it did so when
+   the cost after the edit was 255. Nav's cost rule is unchanged (blocking sets 255, unblocking
+   sets a cost of 255 to 10). Material is not hashed, so no digest moves:
+   `material_tests::unblocking_regrasses_by_the_cells_blocked_state` pins the rule, and `ae_nav`'s
+   `golden`, `reference_sim` and `service_vs_reference` pass.
 
 Not built yet:
-- the rest of step 2: the material rule on unblocking, paged fields, versions and the store,
+- the rest of step 2: paged fields, versions and the store,
   `Terrain` on a ground version, the page-at-a-time loops, the service's commit at once with
   repairs on the pinned version, the plugin's store and `host(ground)`'s digest;
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
@@ -9213,7 +9220,10 @@ Not built yet:
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
 rest bounds; the HUD markers and `ground_at` use stale heights; the normal is one point, not the
-footprint; the ground may move into the game's WASM later. Not measured (at the end, with
+footprint; the ground may move into the game's WASM later; the material on unblocking follows
+the cell's blocked state, not its cost, so a solid map type below cost 255 now turns to grass when
+unblocked, as does a blocked cell whose cost a `COST` edit lowered, and an open cell at cost 255
+no longer does (Skirmish emits only craters; to be revisited). Not measured (at the end, with
 consent): craters on the sim thread, page indexing on nav's flow-field paths, the tilt and
 picking a row at 10,000 a side.
 
