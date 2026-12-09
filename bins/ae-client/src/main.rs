@@ -112,8 +112,8 @@
 //! has no HDR support until M13 stage 6: with `--client-module` the client
 //! falls back to SDR and says so once.
 //!
-//! `--capture` renders 1280x720 offscreen (no window; 60 frames so the
-//! subdivision settles) and writes a binary PPM; with units it first runs
+//! `--capture` renders 1280x720 offscreen (`--capture-size WxH` sets another
+//! size; no window; 60 frames so the subdivision settles) and writes a binary PPM; with units it first runs
 //! `--ticks` sim ticks (default 300) and shows that tick. It always uses the
 //! SDR readback: a capture shows neither the HDR encoding nor the display's
 //! levels. `--capture-seconds S` then keeps the sim running for S seconds
@@ -312,6 +312,8 @@ struct Options {
     unit_min_pixels: f32,
     /// `--explode`: explosions around the camera target before a capture.
     explode: u32,
+    /// `--capture-size WxH`: the capture's size in pixels (default 1280x720).
+    capture_size: (u32, u32),
     /// `--capture-frames`: frames rendered before the capture is read.
     capture_frames: u32,
     /// `--capture-seconds S`: after the settling frames, keep the sim
@@ -418,6 +420,7 @@ impl Default for Options {
             unit_lod_budget: 0.0,
             unit_min_pixels: UNIT_MIN_PIXELS,
             explode: 0,
+            capture_size: (1280, 720),
             capture_frames: 60,
             capture_seconds: None,
             lights: 0,
@@ -450,7 +453,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -683,6 +686,19 @@ fn parse() -> Result<Options> {
                     .with_context(|| format!("--particle-blend {v}: sorted or packets"))?;
             }
             "--explode" => o.explode = value("--explode", &mut args)?.parse().context("--explode N")?,
+            "--capture-size" => {
+                let text = value("--capture-size", &mut args)?;
+                let (w, h) = text.split_once('x').context("--capture-size WxH")?;
+                let size: (u32, u32) = (
+                    w.parse().context("--capture-size WxH")?,
+                    h.parse().context("--capture-size WxH")?,
+                );
+                anyhow::ensure!(
+                    size.0 > 0 && size.1 > 0,
+                    "--capture-size takes a positive width and height"
+                );
+                o.capture_size = size;
+            }
             "--capture-frames" => {
                 o.capture_frames = value("--capture-frames", &mut args)?
                     .parse::<u32>()
@@ -1731,8 +1747,8 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     )
     .with_content(content_reader(o)?, channels);
     let extent = ash::vk::Extent2D {
-        width: 1280,
-        height: 720,
+        width: o.capture_size.0,
+        height: o.capture_size.1,
     };
     if let Some(source) = o.game_ui.clone() {
         let view = ui_view.clone();
