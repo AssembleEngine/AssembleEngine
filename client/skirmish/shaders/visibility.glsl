@@ -20,7 +20,7 @@
 //            provoking vertex names the triangle; no gl_PrimitiveID, which
 //            needs the geometryShader feature). The triangle gives its slot
 //            in its class's commands (`engine.models.triangles`), and the
-//            slot the draw record (units_models.frag.glsl's resolveModel).
+//            slot the draw record (units_models.frag.glsl's resolveSetup).
 //            The normal is the skinned vertex normal, interpolated (no
 //            normal map), reversed on a back face (a two-sided command's,
 //            by its winding: glTF's rule, as the shading reverses it).
