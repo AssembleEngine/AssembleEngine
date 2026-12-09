@@ -589,7 +589,9 @@ impl Terrain {
     }
 
     /// Apply `patch` in place as the next version; returns it stamped with
-    /// that version.
+    /// that version. Per cell edit: blocking makes the cell rock at cost
+    /// 255; unblocking sets a cost of 255 to 10, and turns rock into grass
+    /// when the cell was blocked before the edit.
     pub fn apply_patch(&mut self, mut patch: TerrainPatch) -> TerrainPatch {
         self.version += 1;
         patch.version = self.version;
@@ -598,6 +600,7 @@ impl Terrain {
                 continue;
             }
             let i = (e.y * self.geom.cells_x + e.x) as usize;
+            let was_blocked = self.blocked[i] != 0;
             if let Some(b) = e.blocked {
                 self.blocked[i] = b as u8;
             }
@@ -622,9 +625,14 @@ impl Terrain {
                 self.material[i] = Material::Rock as u8;
                 *cost = 255;
             }
-            if e.blocked == Some(false) && *cost == 255 {
-                *cost = 10;
-                if self.material[i] == Material::Rock as u8 {
+            if e.blocked == Some(false) {
+                if *cost == 255 {
+                    *cost = 10;
+                }
+                // The material follows the cell's own blocked state, not
+                // the cost: unblocking a cell that was blocked before this
+                // edit turns its rock into grass.
+                if was_blocked && self.material[i] == Material::Rock as u8 {
                     self.material[i] = Material::Grass as u8;
                 }
             }
@@ -1091,5 +1099,76 @@ mod lower_tests {
         assert!(p.changes_ground());
         t.apply_patch(p);
         assert_eq!(t.ground_height(at(dx, dy)), 0, "the ground stops at 0");
+    }
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+
+    fn unblock(x: i32, y: i32) -> CellEdit {
+        CellEdit {
+            x,
+            y,
+            blocked: Some(false),
+            height: None,
+            lower: None,
+            cost: None,
+            material: None,
+        }
+    }
+
+    /// Unblocking turns rock into grass by the cell's blocked state before
+    /// the edit, whatever its cost; the cost rule (255 becomes 10) is the
+    /// cost's own.
+    #[test]
+    fn unblocking_regrasses_by_the_cells_blocked_state() {
+        let mut t = crate::scenario::water_crossing_terrain(64);
+        assert!(t.overlay.is_empty());
+        let cx = t.geom.cells_x;
+        let at = |x: i32| x as usize; // row 0
+        let rock = Material::Rock as u8;
+        let grass = Material::Grass as u8;
+        let sand = Material::Sand as u8;
+        // (blocked before, cost, material) -> (cost, material) after unblocking.
+        let cases = [
+            ((1, 255, rock), (10, grass)), // blocked at 255: as before
+            ((1, 40, rock), (40, grass)),  // a solid type below 255: now regrassed
+            ((0, 255, rock), (10, rock)),  // open at 255: no longer regrassed
+            ((0, 40, rock), (40, rock)),   // open: nothing changes
+            ((1, 255, sand), (10, sand)),  // only rock turns into grass
+        ];
+        let mut p = TerrainPatch::new();
+        for (x, &((b, c, m), _)) in cases.iter().enumerate() {
+            let i = at(x as i32);
+            t.blocked[i] = b;
+            t.move_cost[i] = c;
+            t.material[i] = m;
+            p.push(unblock(x as i32, 0));
+        }
+        p.finish();
+        assert!(cases.len() as i32 <= cx);
+        t.apply_patch(p);
+        for (x, &(before, (c, m))) in cases.iter().enumerate() {
+            let i = at(x as i32);
+            assert_eq!(t.blocked[i], 0, "case {before:?}");
+            assert_eq!((t.move_cost[i], t.material[i]), (c, m), "case {before:?}");
+        }
+
+        // Blocking makes rock at 255; a later patch that unblocks the cell
+        // turns it back into grass at 10.
+        let mut p = TerrainPatch::new();
+        p.push(CellEdit {
+            blocked: Some(true),
+            ..unblock(7, 0)
+        });
+        p.finish();
+        t.apply_patch(p);
+        assert_eq!((t.blocked[7], t.move_cost[7], t.material[7]), (1, 255, rock));
+        let mut p = TerrainPatch::new();
+        p.push(unblock(7, 0));
+        p.finish();
+        t.apply_patch(p);
+        assert_eq!((t.blocked[7], t.move_cost[7], t.material[7]), (0, 10, grass));
     }
 }
