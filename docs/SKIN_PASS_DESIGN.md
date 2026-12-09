@@ -1,7 +1,7 @@
 # Triangle cull pass: design draft
 
-Status: the triangle cull is a proposal, not built. Option B (below) is built on branch
-`skin-pass` and measured slower.
+Status: the triangle cull is a proposal, not built. Option B (below) was built, measured
+slower and reverted.
 
 A compute pass skins each kept row's vertices into shared memory only, tests every triangle
 against every view, and writes per-view triangle lists that the views then draw indirectly.
@@ -184,6 +184,25 @@ the latency-bound lighting loop loses occupancy. Also, 32 lanes in lockstep make
 setup no shorter than 32 lanes' own setups: sharing saves traffic, not time. Before
 option B, per-pixel reconstruction was at most the whole pass, 2–3% of the frame in the unit
 scenes.
+
+**Why, from the driver** (`VK_KHR_pipeline_executable_properties`, the no-MSAA resolve):
+master 96 registers and 1,280 B of shared memory; option B 142 registers and 22,064 B. On
+sm_86 (64K registers, 100 KB of shared memory) that is 20 resident warps against 8: the
+latency-bound shading, its light loop most, ran at 2.5× fewer warps.
+
+**A lean form at master's occupancy** (2026-12-09, not committed). Each slot held only the
+world corners, normals and tangents as f16, the raw uv and colour stream words, the draw
+record and flags: 80 registers and 9,184 B, 20 resident warps. One `--bench <scene>
+--bench-size 2560x1440` run each against master `d90f0bd`, `pass/units`:
+
+| scene | master | lean B |
+|---|---|---|
+| battle | 215.0 µs | 254.0 µs (+18%) |
+| near-fox | 97.3 µs | 124.9 µs (+28%) |
+
+It lost most where triangles are largest. The per-pixel setup is cheap on this GPU:
+neighbouring pixels skin the same corners in parallel from the cache. The dedupe's barriers,
+key scan, shared traffic and idle lanes cost more than they save. Option B is reverted.
 
 ## Benchmarks
 
