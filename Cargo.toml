@@ -25,6 +25,7 @@ ae_bot = { path = "crates/ae_bot" }
 ae_map = { path = "crates/ae_map" }
 ae_render_abi = { path = "crates/ae_render_abi" }
 ae_nav = { path = "crates/ae_nav" }
+ae_ground = { path = "crates/ae_ground" }
 ae_store = { path = "crates/ae_store" }
 # Our archetype ECS: a separate git repository checked out at `ae_ecs/` (see docs/AE_ECS.md).
 ae_ecs = { path = "ae_ecs" }

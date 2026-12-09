@@ -1,8 +1,9 @@
 //! Impact craters on the cell grid: a bowl dug below the ground, a raised
 //! rim and an ejecta blanket thinning outward, the material for both taken
 //! from what the bowl dug out. A crater lands with its terrain patch
-//! ([`crate::terrain::TerrainPatch::craters`]), after the patch's cell
-//! edits, and works on the ground as it stands then.
+//! (`ae_nav::terrain::TerrainPatch::craters`), after the patch's cell
+//! edits, and works on the ground as it stands then, through
+//! [`GroundCells`].
 //!
 //! The shape is fixed by the crater alone (whole decimetres a cell, from
 //! the cell centre's distance to the crater's), so it costs nothing to
@@ -22,8 +23,20 @@
 //! in the evening out.
 //! Ground stays within 0..=2400 decimetres; the water surface stays.
 
-use crate::terrain::Terrain;
 use serde::{Deserialize, Serialize};
+
+/// The ground a crater works on: a row-major grid of cells `cells_x` wide.
+pub trait GroundCells {
+    /// Cells a row.
+    fn cells_x(&self) -> i32;
+    /// Whether cell index `i` is open (not blocked).
+    fn is_open(&self, i: usize) -> bool;
+    /// Ground height (decimetres) at cell index `i`, under any water.
+    fn ground_height(&self, i: usize) -> i16;
+    /// Set the ground at cell index `i` to `ground` decimetres, keeping the
+    /// water surface where there is water.
+    fn set_ground(&mut self, i: usize, ground: i16);
+}
 
 /// Ejecta thickness falls off as the cube of the distance in radii.
 const EJECTA_EXPONENT: i32 = 3;
@@ -142,12 +155,12 @@ impl Crater {
     /// out. If a step is still steeper than the limit and than before, it
     /// is tried again at half and a quarter of its depth and rim, and
     /// otherwise left out: a crater never leaves such a step.
-    pub fn apply(&self, terrain: &mut Terrain) {
+    pub fn apply(&self, terrain: &mut impl GroundCells) {
         let (x0, y0, x1, y1) = self.window;
-        let cells_x = terrain.geom.cells_x;
+        let cells_x = terrain.cells_x();
         let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
         let index = |k: usize| ((y0 + (k / w) as i32) * cells_x + x0 + (k % w) as i32) as usize;
-        let open: Vec<bool> = (0..w * h).map(|k| terrain.blocked[index(k)] == 0).collect();
+        let open: Vec<bool> = (0..w * h).map(|k| terrain.is_open(index(k))).collect();
         let fixed: Vec<bool> = (0..w * h)
             .map(|k| k % w == 0 || k / w == 0 || k % w == w - 1 || k / w == h - 1)
             .collect();
@@ -326,17 +339,36 @@ fn even_out(g: &mut [i32], before: &[i32], open: &[bool], fixed: &[bool], w: usi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::WorldGeometry;
+
+    /// A dry square grid: what the tests need of a terrain.
+    struct Terrain {
+        cells: i32,
+        height: Vec<i16>,
+        blocked: Vec<u8>,
+    }
+
+    impl GroundCells for Terrain {
+        fn cells_x(&self) -> i32 {
+            self.cells
+        }
+        fn is_open(&self, i: usize) -> bool {
+            self.blocked[i] == 0
+        }
+        fn ground_height(&self, i: usize) -> i16 {
+            self.height[i]
+        }
+        fn set_ground(&mut self, i: usize, ground: i16) {
+            self.height[i] = ground;
+        }
+    }
 
     fn flat(cells: i32, height: i16) -> Terrain {
-        let mut t = Terrain::generate(&crate::terrain::TerrainConfig {
-            seed: 1,
-            geom: WorldGeometry::new(cells, cells, 8.0, 16),
-            water: Default::default(),
-        });
-        t.height.iter_mut().for_each(|h| *h = height);
-        t.blocked.iter_mut().for_each(|b| *b = 0);
-        t
+        let n = (cells * cells) as usize;
+        Terrain {
+            cells,
+            height: vec![height; n],
+            blocked: vec![0; n],
+        }
     }
 
     fn crater(t: &Terrain, cx: f32, cy: f32) -> Crater {
@@ -351,13 +383,13 @@ mod tests {
             retention: 0.6,
             exact: false,
             max_step: 60,
-            window: Crater::window_of(cx, cy, radius, ejecta, t.geom.cells_x, t.geom.cells_y).unwrap(),
+            window: Crater::window_of(cx, cy, radius, ejecta, t.cells, t.cells).unwrap(),
         }
     }
 
     /// Steps between open 8-neighbours steeper than `limit`.
     fn steep(t: &Terrain, limit: i32) -> usize {
-        let n = t.geom.cells_x;
+        let n = t.cells;
         let mut count = 0;
         for y in 0..n {
             for x in 0..n {

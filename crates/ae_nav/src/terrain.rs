@@ -146,6 +146,21 @@ pub struct Terrain {
     pub base_cost: Vec<u8>,
 }
 
+impl crate::crater::GroundCells for Terrain {
+    fn cells_x(&self) -> i32 {
+        self.geom.cells_x
+    }
+    fn is_open(&self, i: usize) -> bool {
+        self.blocked[i] == 0
+    }
+    fn ground_height(&self, i: usize) -> i16 {
+        Terrain::ground_height(self, i)
+    }
+    fn set_ground(&mut self, i: usize, ground: i16) {
+        Terrain::set_ground(self, i, ground)
+    }
+}
+
 /// `move_cost` of a cell under overlays: blocked stays 255, open cells cost
 /// the base plus the overlay, at most 254.
 pub fn effective_cost(base: u8, overlay: u8) -> u8 {

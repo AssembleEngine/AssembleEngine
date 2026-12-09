@@ -236,6 +236,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ae_ground"
+version = "0.0.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "ae_map"
 version = "0.0.1"
 dependencies = [
@@ -264,6 +271,7 @@ dependencies = [
 name = "ae_nav"
 version = "0.0.1"
 dependencies = [
+ "ae_ground",
  "ae_profile",
  "criterion",
  "rayon",

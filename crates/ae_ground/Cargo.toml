@@ -1,0 +1,9 @@
+[package]
+name = "ae_ground"
+description = "The ground: heights, water and materials of the map's cells, and the edits that change them (craters)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
