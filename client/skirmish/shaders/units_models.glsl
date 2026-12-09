@@ -6,14 +6,13 @@
 
 // Vertex words of every model: per primitive and level one stream per
 // attribute (ae_model::gpu, which the DrawRecord points into), so a pass
-// reads only what it uses: positions (x, y as f16; z as f16 and flags in
-// the high half: bit 0 the bitangent's sign), the frame (normal, then
-// tangent, each two f16 on the octahedral map), uv0 and uv1 (unorm16 over
-// the record's range), colours (RGBA8), joints (skinned four u16; rigid
-// one u16, two vertices a word) and weights (four unorm8 summing to 255;
-// none: rigid). Every stream starts on 16 bytes, so the 8-byte ones
-// (positions, the frame, skinned joints) are read a vertex a load through
-// the uvec2 view. The indices follow (bound as the index buffer).
+// reads only what it uses: positions (x, y as f16; z as f16, the high half
+// 0), the frame (one word: decodeFrame), uv0 and uv1 (unorm16 over the
+// record's range), colours (RGBA8), joints (skinned four u16; rigid one
+// u16, two vertices a word) and weights (four unorm8 summing to 255; none:
+// rigid). Every stream starts on 16 bytes, so the 8-byte ones (positions,
+// skinned joints) are read a vertex a load through the uvec2 view. The
+// indices follow (bound as the index buffer).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geometry { uint vwords[]; } ae_Geometry[];
 #define vwords ae_Geometry[AE_BUF(7)].vwords
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Geometry2 { uvec2 vwords2[]; } ae_Geometry2[];
@@ -223,6 +222,33 @@ vec3 octahedralDirection(vec2 e) {
     return normalize(v);
 }
 
+// A vertex's frame word (ae_model::gpu::encode_frame, zeux's oct11x2+d9 and
+// the sign): bits 0..21 the normal's octahedral codes (11 bits each, code
+// 1023 the coordinate 0, 1023 steps a unit); bits 22..30 the tangent's
+// place round the diamond (Ong 2023) in the decoded normal's basis (Duff et
+// al. 2017; its branch from the codes, never a rounded float: normals along
+// x or y lie on the fold); bit 31 the bitangent's sign negative.
+void decodeFrame(uint w, out vec3 n, out vec4 t) {
+    ivec2 q = ivec2(w & 0x7ffu, (w >> 11u) & 0x7ffu) - 1023;
+    n = octahedralDirection(clamp(vec2(q) * (1.0 / 1023.0), -1.0, 1.0));
+    float s = abs(q.x) + abs(q.y) <= 1023 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float b = n.x * n.y * a;
+    vec3 b1 = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    vec3 b2 = vec3(b, s + n.y * n.y * a, -n.y);
+    float d = float((w >> 22u) & 0x1ffu) * (1.0 / 512.0);
+    vec2 p;
+    if (d >= 0.5) {
+        p.x = 3.0 - 4.0 * d;
+        p.y = 1.0 - abs(p.x);
+    } else {
+        p.x = 4.0 * d - 1.0;
+        p.y = abs(p.x) - 1.0;
+    }
+    p = normalize(p);
+    t = vec4(p.x * b1 + p.y * b2, (w & 0x80000000u) != 0u ? -1.0 : 1.0);
+}
+
 // Vertex v's skinning matrix from the palette from `paletteBase`.
 mat3x4 skinMatrix(DrawRecord d, uint v, uint paletteBase) {
     if (d.weights == STREAM_NONE) {
@@ -239,11 +265,9 @@ mat3x4 skinMatrix(DrawRecord d, uint v, uint paletteBase) {
          + palette[paletteBase + (j23 >> 16u)] * w.w;
 }
 
-// Vertex v's model-space position (the position word 1's high half: its
-// flags).
-vec3 vertexPosition(DrawRecord d, uint v, out uint flags) {
+// Vertex v's model-space position.
+vec3 vertexPosition(DrawRecord d, uint v) {
     uvec2 w = vwords2[(d.position >> 1u) + v];
-    flags = w.y >> 16u;
     return vec3(unpackHalf2x16(w.x), unpackHalf2x16(w.y).x);
 }
 
@@ -275,19 +299,17 @@ vec4 vertexColor(DrawRecord d, uint v) {
 // `paletteBase`, in model space: the shadow casters read only the
 // position and skin streams.
 vec3 skinPosition(DrawRecord d, uint v, uint paletteBase) {
-    uint flags;
-    vec3 p = vertexPosition(d, v, flags);
+    vec3 p = vertexPosition(d, v);
     return vec4(p, 1.0) * skinMatrix(d, v, paletteBase);
 }
 
 // Vertex v of draw d skinned by the palette from `paletteBase`, in model
 // space.
 Skinned skinVertex(DrawRecord d, uint v, uint paletteBase) {
-    uint flags;
-    vec3 p = vertexPosition(d, v, flags);
-    uvec2 f = vwords2[(d.frame >> 1u) + v];
-    vec3 n = octahedralDirection(unpackHalf2x16(f.x));
-    vec4 t = vec4(octahedralDirection(unpackHalf2x16(f.y)), (flags & 1u) != 0u ? -1.0 : 1.0);
+    vec3 p = vertexPosition(d, v);
+    vec3 n;
+    vec4 t;
+    decodeFrame(vwords[d.frame + v], n, t);
     mat3x4 m = skinMatrix(d, v, paletteBase);
     Skinned s;
     s.pos = vec4(p, 1.0) * m;

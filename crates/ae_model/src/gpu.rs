@@ -7,8 +7,8 @@
 //!
 //! | stream | words | per vertex |
 //! |---|---|---|
-//! | position | `2n` | x, y as f16 (word 0); z as f16, then [`flags`] in the high half (word 1) |
-//! | frame | `2n` | the normal, then the tangent, each two f16 of an octahedral map ([`octahedral`]) |
+//! | position | `2n` | x, y as f16 (word 0); z as f16 (word 1's low half; the high half 0) |
+//! | frame | `n` | the normal, the tangent and the bitangent's sign in one word ([`encode_frame`]) |
 //! | uv0, uv1 | `n` each | unorm16 x, y over the stream's [`UvRange`] |
 //! | colour | `n` | linear RGBA8 (unorm) |
 //! | joints | skinned `2n`; rigid `ceil(n / 2)` | skinned: four u16; rigid: one u16, two vertices a word |
@@ -24,8 +24,11 @@
 //! tools.
 //!
 //! Precision: positions keep 11 significant bits (relative to their
-//! distance from the model's origin), the octahedral f16 directions about
-//! 0.05°, uvs 1/65535 of their range, colours 1/255, weights 1/255.
+//! distance from the model's origin); the frame is zeux's `oct11x2+d9`
+//! (<https://zeux.io/2026/04/30/quantizing-tangent-frames>, which measures
+//! about 0.08° at worst for the normal with the rounding searched, 0.45°
+//! for the tangent); uvs 1/65535 of their range, colours 1/255, weights
+//! 1/255.
 
 use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3};
@@ -37,14 +40,25 @@ pub const NONE: u32 = u32::MAX;
 
 /// Every stream starts, and every block ends, on a multiple of this many
 /// words (16 bytes): placed at such a word, a block's 8-byte streams
-/// (positions, the frame, skinned joints) can be read a vertex a load.
+/// (positions, skinned joints) can be read a vertex a load.
 pub const ALIGN_WORDS: usize = 4;
 
-/// Bits of the position stream's high half (word 1, bits 16..31).
-pub mod flags {
+/// The frame word ([`encode_frame`]): the normal's two octahedral codes,
+/// the tangent's diamond code, the bitangent's sign.
+pub mod frame {
+    /// Bits of each of the normal's octahedral codes (bits 0..10, 11..21).
+    pub const NORMAL_BITS: u32 = 11;
+    /// The code of octahedral coordinate 0: codes `0..=2 * NORMAL_ZERO`
+    /// hold -1..=1 in even steps, so 0 and the folds are exact (2047 is
+    /// not written).
+    pub const NORMAL_ZERO: u32 = 1023;
+    /// Bits of the tangent's diamond code (bits 22..30): its direction in
+    /// the normal's basis, round the circle (the codes wrap).
+    pub const TANGENT_BITS: u32 = 9;
+    pub const TANGENT_SHIFT: u32 = 2 * NORMAL_BITS;
     /// The bitangent's sign is negative (the tangent's w, glTF's
     /// convention).
-    pub const BITANGENT_NEGATIVE: u16 = 1;
+    pub const BITANGENT_NEGATIVE: u32 = 1 << 31;
 }
 
 /// How a uv stream maps unorm16 back to uvs: `min + q / 65535 * extent`.
@@ -173,28 +187,130 @@ fn unhalf2(w: u32) -> [f32; 2] {
     [f16_value(w as u16), f16_value((w >> 16) as u16)]
 }
 
-/// An octahedral point as two f16, of the f16 neighbours of each
-/// coordinate the pair whose direction strays least from `d`.
-fn octahedral_half2(d: [f32; 3]) -> u32 {
-    let e = octahedral(d);
-    let want = Vec3::from(d).normalize_or(Vec3::Z);
+/// An octahedral code's coordinate.
+fn oct_value(q: u32) -> f32 {
+    ((q as f32 - frame::NORMAL_ZERO as f32) * (1.0 / frame::NORMAL_ZERO as f32)).clamp(-1.0, 1.0)
+}
+
+/// Whether codes (qx, qy) lie on the octahedron's upper half (z >= 0), from
+/// the integers: the basis's branch must not hang on a float that the GPU
+/// may round otherwise (normals along x or y sit on the fold, z = 0).
+fn oct_upper(qx: u32, qy: u32) -> bool {
+    let z = frame::NORMAL_ZERO as i32;
+    (qx as i32 - z).abs() + (qy as i32 - z).abs() <= z
+}
+
+/// An orthonormal basis of the plane normal to unit `n` (Duff et al.,
+/// "Building an Orthonormal Basis, Revisited", JCGT 2017, listing 3), its
+/// branch `upper` (n.z >= 0) given.
+pub fn frame_basis(n: Vec3, upper: bool) -> (Vec3, Vec3) {
+    let sign = if upper { 1.0 } else { -1.0 };
+    let a = -1.0 / (sign + n.z);
+    let b = n.x * n.y * a;
+    (
+        Vec3::new(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x),
+        Vec3::new(b, sign + n.y * n.y * a, -n.y),
+    )
+}
+
+/// A 2D direction as its place round the unit diamond, in [0, 1) (Ong,
+/// "Tangent Spaces and Diamond Encoding", 2023): [0, 0.5) below the x axis,
+/// [0.5, 1) above; 0 and 1 are both (-1, 0).
+fn diamond(p: Vec2) -> f32 {
+    let l1 = p.x.abs() + p.y.abs();
+    if l1.is_nan() || l1 <= 0.0 {
+        return 0.5;
+    }
+    let x = p.x / l1;
+    if p.y >= 0.0 { 0.75 - 0.25 * x } else { 0.25 + 0.25 * x }
+}
+
+/// The unit 2D direction at place `d` round the diamond.
+fn diamond_direction(d: f32) -> Vec2 {
+    let p = if d >= 0.5 {
+        let x = 3.0 - 4.0 * d;
+        Vec2::new(x, 1.0 - x.abs())
+    } else {
+        let x = 4.0 * d - 1.0;
+        Vec2::new(x, x.abs() - 1.0)
+    };
+    p.normalize()
+}
+
+const TANGENT_CODES: u32 = 1 << frame::TANGENT_BITS;
+
+/// A frame word's normal, and the basis its tangent is coded in.
+fn decode_normal(w: u32) -> (Vec3, Vec3, Vec3) {
+    let mask = (1 << frame::NORMAL_BITS) - 1;
+    let (qx, qy) = (w & mask, (w >> frame::NORMAL_BITS) & mask);
+    let n = Vec3::from(octahedral_direction([oct_value(qx), oct_value(qy)]));
+    let (b1, b2) = frame_basis(n, oct_upper(qx, qy));
+    (n, b1, b2)
+}
+
+/// A frame word's tangent direction in the basis.
+fn decode_tangent(code: u32, b1: Vec3, b2: Vec3) -> Vec3 {
+    let p = diamond_direction(code as f32 * (1.0 / TANGENT_CODES as f32));
+    p.x * b1 + p.y * b2
+}
+
+/// A vertex's frame in one word, zeux's `oct11x2+d9` plus the sign:
+/// * bits 0..21: the normal on the octahedral map, 11 bits a coordinate
+///   ([`frame::NORMAL_ZERO`]), each coordinate rounded down or up,
+///   whichever of the four pairs strays least;
+/// * bits 22..30: the tangent, made normal to the decoded normal, as its
+///   place round the diamond in the decoded normal's basis
+///   ([`frame_basis`]), rounded down or up, whichever strays less (a
+///   tangent that vanishes takes the basis's first axis);
+/// * bit 31: the bitangent's sign (`tangent[3] < 0`).
+///
+/// [`decode_frame`] and `units_models.glsl`'s `decodeFrame` read it.
+pub fn encode_frame(normal: [f32; 3], tangent: [f32; 4]) -> u32 {
+    let want = Vec3::from(normal).normalize_or(Vec3::Z);
+    let e = octahedral(want.into());
+    let zero = frame::NORMAL_ZERO as f32;
     let near = |v: f32| {
-        // The nearest f16 and one step either way in magnitude (|v| <= 1).
-        let h = f16_bits(v).unwrap_or(0);
-        let (sign, m) = (h & 0x8000, h & 0x7fff);
-        [m, m + 1, m.saturating_sub(1)].map(|m| if f16_value(m) <= 1.0 { sign | m } else { h })
+        let x = (v * zero + zero).clamp(0.0, 2.0 * zero);
+        [x.floor() as u32, x.ceil() as u32]
     };
     let mut best = (f32::INFINITY, 0u32);
-    for x in near(e[0]) {
-        for y in near(e[1]) {
-            let got = Vec3::from(octahedral_direction([f16_value(x), f16_value(y)]));
-            let err = (got - want).length_squared();
+    for qx in near(e[0]) {
+        for qy in near(e[1]) {
+            let w = qx | qy << frame::NORMAL_BITS;
+            let err = (decode_normal(w).0 - want).length_squared();
             if err < best.0 {
-                best = (err, x as u32 | (y as u32) << 16);
+                best = (err, w);
             }
         }
     }
-    best.1
+    let mut w = best.1;
+    let (n, b1, b2) = decode_normal(w);
+    let t = Vec3::new(tangent[0], tangent[1], tangent[2]);
+    let t = (t - n * n.dot(t)).try_normalize().unwrap_or(b1);
+    let d = diamond(Vec2::new(t.dot(b1), t.dot(b2))) * TANGENT_CODES as f32;
+    let lo = (d.floor() as u32) % TANGENT_CODES;
+    let hi = (lo + 1) % TANGENT_CODES;
+    let code = [lo, hi]
+        .into_iter()
+        .min_by(|&a, &b| {
+            let ea = (decode_tangent(a, b1, b2) - t).length_squared();
+            let eb = (decode_tangent(b, b1, b2) - t).length_squared();
+            ea.total_cmp(&eb)
+        })
+        .unwrap_or(lo);
+    w |= code << frame::TANGENT_SHIFT;
+    if tangent[3] < 0.0 {
+        w |= frame::BITANGENT_NEGATIVE;
+    }
+    w
+}
+
+/// A frame word's unit normal and tangent (w: the bitangent's sign, ±1).
+pub fn decode_frame(w: u32) -> ([f32; 3], [f32; 4]) {
+    let (n, b1, b2) = decode_normal(w);
+    let t = decode_tangent((w >> frame::TANGENT_SHIFT) & (TANGENT_CODES - 1), b1, b2);
+    let sign = if w & frame::BITANGENT_NEGATIVE != 0 { -1.0 } else { 1.0 };
+    (n.into(), [t.x, t.y, t.z, sign])
 }
 
 fn unorm16(v: f32) -> u32 {
@@ -243,20 +359,11 @@ impl Model {
         let position = take(&mut words);
         for v in vs {
             let [x, y, z] = v.position;
-            let flags = if v.tangent[3] < 0.0 {
-                flags::BITANGENT_NEGATIVE
-            } else {
-                0
-            };
             words.push(half2(x, y)?);
-            let zw = half2(z, 0.0)?;
-            words.push((zw & 0xffff) | (flags as u32) << 16);
+            words.push(half2(z, 0.0)?);
         }
         let frame = take(&mut words);
-        for v in vs {
-            words.push(octahedral_half2(v.normal));
-            words.push(octahedral_half2([v.tangent[0], v.tangent[1], v.tangent[2]]));
-        }
+        words.extend(vs.iter().map(|v| encode_frame(v.normal, v.tangent)));
 
         let mut uv = [NONE; 2];
         let mut uv_range = [UvRange::default(); 2];
@@ -342,14 +449,7 @@ impl Streams {
         let at = |stream: u32, k: usize| words[stream as usize + k];
         let p0 = unhalf2(at(self.position, 2 * v));
         let p1 = at(self.position, 2 * v + 1);
-        let flags = (p1 >> 16) as u16;
-        let normal = octahedral_direction(unhalf2(at(self.frame, 2 * v)));
-        let t = octahedral_direction(unhalf2(at(self.frame, 2 * v + 1)));
-        let sign = if flags & flags::BITANGENT_NEGATIVE != 0 {
-            -1.0
-        } else {
-            1.0
-        };
+        let (normal, tangent) = decode_frame(at(self.frame, v));
         let uv = [0, 1].map(|s| {
             let r = self.uv_range[s];
             if self.uv[s] == NONE {
@@ -379,7 +479,7 @@ impl Streams {
         Vertex {
             position: [p0[0], p0[1], f16_value(p1 as u16)],
             normal,
-            tangent: [t[0], t[1], t[2], sign],
+            tangent,
             uv0: uv[0],
             uv1: uv[1],
             color,
@@ -413,27 +513,64 @@ mod tests {
         assert_eq!(f16_bits(2f32.powi(-25)), Some(0));
     }
 
-    #[test]
-    fn octahedral_f16_directions_stay_within_a_tenth_of_a_degree() {
-        let mut worst = 0.0f32;
-        let n = 200;
-        for i in 0..n {
-            for j in 0..2 * n {
-                // Points over the sphere, the poles and the octahedron's
-                // folds (z = 0, x = 0) included.
+    /// Unit vectors over the sphere: the poles and the octahedron's folds
+    /// (z = 0, x = 0, y = 0) included.
+    fn sphere(n: usize) -> impl Iterator<Item = Vec3> {
+        (0..n).flat_map(move |i| {
+            (0..2 * n).map(move |j| {
                 let theta = std::f32::consts::PI * i as f32 / (n - 1) as f32;
                 let phi = std::f32::consts::PI * j as f32 / n as f32;
-                let d = [theta.sin() * phi.cos(), theta.sin() * phi.sin(), theta.cos()];
-                let w = octahedral_half2(d);
-                let got = Vec3::from(octahedral_direction(unhalf2(w)));
-                worst = worst.max(got.angle_between(Vec3::from(d)).to_degrees());
+                Vec3::new(theta.sin() * phi.cos(), theta.sin() * phi.sin(), theta.cos())
+            })
+        })
+    }
+
+    #[test]
+    fn frames_round_trip_within_zeuxs_bounds() {
+        let (mut normal, mut tangent) = (0.0f32, 0.0f32);
+        for n in sphere(120) {
+            // Tangents round the normal, from its basis's first axis.
+            let (b1, b2) = frame_basis(n, n.z >= 0.0);
+            for k in 0..24 {
+                let a = std::f32::consts::TAU * k as f32 / 24.0;
+                let t = a.cos() * b1 + a.sin() * b2;
+                for sign in [1.0, -1.0] {
+                    let (gn, gt) = decode_frame(encode_frame(n.into(), [t.x, t.y, t.z, sign]));
+                    let (gn, t3) = (Vec3::from(gn), Vec3::new(gt[0], gt[1], gt[2]));
+                    normal = normal.max(gn.angle_between(n).to_degrees());
+                    tangent = tangent.max(t3.angle_between(t).to_degrees());
+                    assert_eq!(gt[3], sign);
+                    assert!((t3.length() - 1.0).abs() < 1e-5 && t3.dot(gn).abs() < 1e-5);
+                }
             }
         }
-        assert!(worst < 0.1, "worst {worst}°");
-        assert_eq!(
-            octahedral_direction(unhalf2(octahedral_half2([0.0; 3]))),
-            [0.0, 0.0, 1.0]
-        );
+        // zeux measured 0.0816° and 0.4485° at worst (random frames).
+        assert!(normal < 0.1, "normal {normal}°");
+        assert!(tangent < 0.5, "tangent {tangent}°");
+        // Axis normals are exact, and the zero normal is up.
+        for a in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z] {
+            let (gn, _) = decode_frame(encode_frame(a.into(), [0.0, 0.0, 0.0, 1.0]));
+            assert!(Vec3::from(gn).angle_between(a) < 1e-6, "{a}");
+        }
+        assert_eq!(decode_frame(encode_frame([0.0; 3], [0.0; 4])).0, [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn the_basis_branch_follows_the_codes() {
+        // A normal on the fold (z = 0) decodes on the upper branch, whatever
+        // the float rounding of its z.
+        let z = frame::NORMAL_ZERO;
+        for (qx, qy) in [
+            (0, z),
+            (2 * z, z),
+            (z, 0),
+            (z, 2 * z),
+            (z / 2, z / 2),
+            (z + z / 2, z / 2),
+        ] {
+            assert!(oct_upper(qx, qy), "{qx}, {qy}");
+        }
+        assert!(!oct_upper(0, 0));
     }
 
     #[test]
@@ -486,10 +623,10 @@ mod tests {
         let s = b.streams;
         assert_eq!((s.uv[1], s.color), (NONE, NONE), "constant streams are left out");
         assert_eq!(s.uv_range[0].extent, [4.0, 0.0]);
-        // position 10, frame 10, uv0 5, joints 10, weights 5, each from a
+        // position 10, frame 5, uv0 5, joints 10, weights 5, each from a
         // multiple of 4 words.
-        assert_eq!([s.position, s.frame, s.uv[0], s.joints, s.weights], [0, 12, 24, 32, 44]);
-        assert_eq!(b.words.len(), 52);
+        assert_eq!([s.position, s.frame, s.uv[0], s.joints, s.weights], [0, 12, 20, 28, 40]);
+        assert_eq!(b.words.len(), 48);
         for (i, want) in vertices.iter().enumerate() {
             let got = s.vertex(&b.words, i as u32);
             for k in 0..3 {

@@ -77,8 +77,12 @@ fn measure(m: &Model) -> Worst {
                     }
                 };
                 w.normal_deg = w.normal_deg.max(angle(got.normal, want.normal));
-                let t = |v: [f32; 4]| [v[0], v[1], v[2]];
-                w.tangent_deg = w.tangent_deg.max(angle(t(got.tangent), t(want.tangent)));
+                // The packing makes the tangent normal to the normal (the
+                // shading does the same): measured against that.
+                let t = |v: [f32; 4]| Vec3::new(v[0], v[1], v[2]);
+                let n = Vec3::from(want.normal).normalize_or(Vec3::Z);
+                let ortho = t(want.tangent) - n * n.dot(t(want.tangent));
+                w.tangent_deg = w.tangent_deg.max(angle(t(got.tangent).into(), ortho.into()));
                 assert_eq!(
                     got.tangent[3].signum(),
                     want.tangent[3].signum(),
@@ -149,7 +153,9 @@ fn the_games_models_pack_within_their_bounds() {
             w.position_lod < 0.1,
             "{name}: the packing within a tenth of level 1's error"
         );
-        assert!(w.normal_deg < 0.1 && w.tangent_deg < 0.1, "{name}");
+        // The frame's oct11x2+d9 (gpu::encode_frame; zeux measured 0.08°
+        // and 0.45° at worst).
+        assert!(w.normal_deg < 0.1 && w.tangent_deg < 0.5, "{name}");
         assert!(w.uv_texels < 0.05, "{name}");
         assert!(
             w.color <= 0.5 / 255.0 + 1e-6 && w.weight <= 1.0 / 255.0 + 1e-6,
