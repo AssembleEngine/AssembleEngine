@@ -8,14 +8,26 @@
 //
 // * The mirror draw clips at the water level (units*.vert,
 //   gl_ClipDistance), so a sphere wholly below it draws nothing.
-// * The water reads the reflection at its own screen position moved by at
-//   most REFLECT_SHIFT (water.frag). So the part of the sphere above the
-//   water, mirrored and projected, widened by that shift, is the only
-//   screen box where water may show it. The water surface lies within
-//   WAVE_BOUND of the level, and is drawn over the map only (water mesh
-//   leaves, terrain_common.glsl nodeBounds) where the ground is below it:
-//   the box's rays through that slab meet the map over a rectangle where
-//   some ground (the terrain's min pyramid) must be under the slab's top.
+// * The mirrored terrain hides it wherever the ground is above the water:
+//   the terrain's mirror draw (terrain_mirror.vert) keeps every leaf above
+//   the level in the mirror's frustum, clipped at the level, two-sided, so
+//   a ray through the reflection's pixel P that meets the water plane over
+//   dry ground starts inside the mirrored ground and meets it before any
+//   mirrored unit. So the part of the sphere above the water, mirrored and
+//   projected, is drawn only where its own rays meet the level over ground
+//   below it (MIRROR_GROUND_MARGIN for the terrain's mesh): the map's
+//   height corners under a small footprint, the min pyramid under a wide
+//   one. Water under those rays is not enough: the mirrored ground between
+//   the plane and the image hides it too (a unit on a causeway's edge, 50 m
+//   up, whose rays meet the river past it: its image lies under the
+//   mirrored causeway). mirrorWallHides marches the reflected rays from
+//   the unit toward the mirrored eye and drops it where the ground covers
+//   all of them before any reaches the water. The water reads the reflection at its own
+//   position moved by up to REFLECT_SHIFT (water.frag), but that needs no
+//   widening: what it reads at P is the unit only if P passes this test,
+//   and where P does the water is drawn too. (Widened by the shift, 0.17
+//   NDC, the box kept every unit of a river battle seen from afar: 3.7M
+//   triangles drawn for some 700 reflected pixels.)
 // * That test also runs per screen tile (units_mirror_water.comp, before
 //   the cull): a tile is wet when its own small footprint passes it. A unit
 //   is kept only when some tile under its widened box is wet (a
@@ -68,6 +80,16 @@ bool waterTilesAny(vec2 lo, vec2 hi) {
 // quarter of the box's longer side: at most 6 x 6 blocks, so a long thin
 // footprint (a far, grazing view) is not rounded up to blocks that reach
 // the shore past it.
+// Metres the terrain's mesh (its level of detail, a few pixels off) may
+// sag under the map's samples between its vertices and open a hole in the
+// mirrored ground: ground up to this above the level counts as below it,
+// and a wall must stand this much over the rays it hides.
+const float MIRROR_GROUND_MARGIN = 1.0;
+
+// The widest footprint (cells) tested against the height corners (at most
+// 8 x 8 reads); a wider one reads the pyramid.
+const float MIRROR_CORNER_SPAN = 6.0;
+
 bool mirrorGroundBelow(vec2 a, vec2 b, float top) {
     int root = textureSize(mirrorPyramid, 0).x << MIRROR_PYRAMID_BASE;
     int coarsest = findMSB(root);
@@ -108,9 +130,29 @@ bool slabFootprintWet(vec3 eye, vec2 lo, vec2 hi, float low, float high) {
             b = max(b, hit);
         }
     }
+    // A small footprint (a unit's own box): the height corners under it,
+    // the map's own samples (8 m cells), not the pyramid's blocks of four
+    // cells, which kept every unit within some 40 m of a river. A point of
+    // a cell lies on its bilinear surface between the cell's corners.
+    vec2 cells = 1.0 / u.map.yz - 1.0;
+    vec2 ca = a / u.map.x, cb = b / u.map.x;
+    if (all(lessThanEqual(cb - ca, vec2(MIRROR_CORNER_SPAN)))) {
+        ivec2 c0 = ivec2(clamp(floor(ca), vec2(0.0), cells));
+        ivec2 c1 = ivec2(clamp(ceil(cb), vec2(0.0), cells));
+        if (any(lessThan(cb, vec2(0.0))) || any(greaterThan(ca, cells))) {
+            return false;
+        }
+        for (int y = c0.y; y <= c1.y; y++) {
+            for (int x = c0.x; x <= c1.x; x++) {
+                if (texelFetch(heightTex, ivec2(x, y), 0).r * u.height.x + u.height.y < high) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     // To cells (a cell's bilinear surface spans its corner samples: one
     // more on each side), then the map (the water is drawn over it only).
-    vec2 cells = 1.0 / u.map.yz - 1.0;
     a = max(a / u.map.x - 1.0, vec2(0.0));
     b = min(b / u.map.x + 1.0, cells);
     if (any(greaterThan(a, b))) {
@@ -119,10 +161,58 @@ bool slabFootprintWet(vec3 eye, vec2 lo, vec2 hi, float low, float high) {
     return mirrorGroundBelow(a, b, high);
 }
 
+// Whether the ground hides the sphere (centre, r) from every water point
+// that reflects it. The rays a water point P reflects toward the unit run
+// from the mirrored eye E' through P to the sphere: between P and the
+// unit, the real-world half of the mirrored ray that meets the image
+// (terrain_mirror draws the ground above the level two-sided). Marched
+// from the unit toward E' while the lowest ray is still above the water:
+// the rays at fraction f lie within r (horizontally and vertically) of the
+// central one, so where the lowest ground of the cells under that disc
+// stands MIRROR_GROUND_MARGIN over the highest ray, every ray is under the
+// ground before it reaches any water, and the image is hidden. Sparse
+// samples only miss walls: conservative.
+const int MIRROR_WALL_STEPS = 16;
+
+bool mirrorWallHides(vec3 eye, vec3 centre, float r, float level) {
+    vec3 d = vec3(eye.x, 2.0 * level - eye.y, eye.z) - centre;
+    // The lowest ray meets the level at f_low.
+    float lowest = centre.y - r - level;
+    if (d.y >= -1e-3 || lowest <= 0.0) {
+        return false;
+    }
+    float fLow = lowest / -d.y;
+    float run = fLow * length(d.xz);
+    int steps = clamp(int(ceil(run / u.map.x)), 1, MIRROR_WALL_STEPS);
+    vec2 cells = 1.0 / u.map.yz - 1.0;
+    for (int s = 1; s <= steps; s++) {
+        vec3 p = centre + d * (fLow * float(s) / float(steps));
+        vec2 ca = (p.xz - r) / u.map.x, cb = (p.xz + r) / u.map.x;
+        if (any(lessThan(ca, vec2(0.0))) || any(greaterThan(cb, cells))) {
+            return false;
+        }
+        ivec2 c0 = ivec2(floor(ca)), c1 = ivec2(ceil(cb));
+        float ground = 1e30;
+        for (int y = c0.y; y <= c1.y; y++) {
+            for (int x = c0.x; x <= c1.x; x++) {
+                ground = min(ground, texelFetch(heightTex, ivec2(x, y), 0).r * u.height.x + u.height.y);
+            }
+        }
+        if (ground > p.y + r + MIRROR_GROUND_MARGIN) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool mirrorReachesWater(vec3 centre, float r) {
     float level = u.height.z;
     if (centre.y + r < level) {
         return false;
+    }
+    // units.mirror_cull=0 (ae.words2.z 1): no test past the clip.
+    if (ae.words2.z != 0u) {
+        return true;
     }
     vec3 eye = u.camPos.xyz;
     float low = level - WAVE_BOUND, high = level + WAVE_BOUND;
@@ -143,12 +233,13 @@ bool mirrorReachesWater(vec3 centre, float r) {
         lo = min(lo, clip.xy / clip.w);
         hi = max(hi, clip.xy / clip.w);
     }
-    // The water's sample shift (UV, so twice that in NDC), a texel of the
-    // half-resolution target's bilinear tap, and the screen's edge (the
-    // water clamps its samples to it).
-    float shift = 2.0 * REFLECT_SHIFT + 0.01;
-    lo = max(lo - shift, vec2(-1.0));
-    hi = min(hi + shift, vec2(1.0));
+    // The pixels the unit is drawn over (where the mirrored ground must
+    // leave it a hole: the water's bilinear tap reads it only there) and a
+    // little for the box's projection, clamped to the screen (the
+    // reflection covers it only).
+    float margin = 0.002;
+    lo = max(lo - margin, vec2(-1.0));
+    hi = min(hi + margin, vec2(1.0));
     if (any(greaterThan(lo, hi))) {
         return false;
     }
@@ -159,6 +250,14 @@ bool mirrorReachesWater(vec3 centre, float r) {
     if (waterTilesBound() && !waterTilesAny(lo, hi)) {
         return false;
     }
-    return slabFootprintWet(eye, lo, hi, low, high);
+    // The reflection is drawn against the flat level and the mirrored
+    // ground is clipped there (the waves' slab, WAVE_BOUND, bounds where
+    // the water is drawn, not what hides a reflection): the box's rays meet
+    // ground below the level (plus MIRROR_GROUND_MARGIN), and no wall
+    // stands between the unit and that water.
+    if (!slabFootprintWet(eye, lo, hi, level, level + MIRROR_GROUND_MARGIN)) {
+        return false;
+    }
+    return !mirrorWallHides(eye, centre, r, level);
 }
 #endif

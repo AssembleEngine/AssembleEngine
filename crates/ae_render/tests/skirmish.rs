@@ -12155,16 +12155,17 @@ const SCENE_EXTENT: vk::Extent2D = vk::Extent2D {
     height: 200,
 };
 
-/// The mirror cull's water tiles (`units_mirror_water.comp`) keep every unit
-/// whose reflection the water can show and drop units far from any water
-/// on the screen. An 8 km map, sea along its west edge and land 30 m high
-/// elsewhere; a row of units on the shore and a block of 400 about 3.5 km
-/// inland, from 3 km over the shore and from 20 km: the reflection target is
-/// identical with the tiles and with each unit's widened box tested alone
-/// (`units.mirror_tiles=0`, the conservative test before the tiles), the
-/// shore's units stay, the tiles never keep more units, and from afar they
-/// drop the inland block, which the box alone keeps (it rounds a far view's
-/// footprint out to kilometre-wide pyramid blocks).
+/// The mirror cull (`units_mirror_cull.glsl`, with its water tiles,
+/// `units_mirror_water.comp`) keeps every unit whose reflection the water
+/// shows and drops the units the mirrored ground hides. An 8 km map, sea
+/// along its west edge and land 30 m high elsewhere; a row of units
+/// standing in the sea, a row on the shore 20 m above the water and a block
+/// of 400 about 3.5 km inland, from 3 km over the shore and from 20 km: the
+/// frame is identical with the tiles, with each unit's box tested alone
+/// (`units.mirror_tiles=0`) and with no cull (`units.mirror_cull=0`, the
+/// reference); the units in the sea stay, the tiles never keep more units
+/// than the box alone, nor the box more than no cull, and the cull drops
+/// the inland block (behind its own ground from either distance).
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn mirror_tiles_keep_the_reflections_the_water_shows() {
@@ -12199,6 +12200,7 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
     });
     let side = (corners - 1) as f32 * cell;
     let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    let wet = (0..10).map(|k| Vec2::new(sea as f32 * cell - 60.0, side * 0.5 - 150.0 + 30.0 * k as f32));
     let shore = (0..20).map(|k| Vec2::new(sea as f32 * cell + 40.0, side * 0.5 - 300.0 + 30.0 * k as f32));
     let inland = (0..400).map(|k| {
         Vec2::new(
@@ -12206,8 +12208,8 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
             side * 0.5 - 300.0 + 30.0 * (k / 20) as f32,
         )
     });
-    let spots: Vec<Vec2> = shore.chain(inland).collect();
-    let (shore, placed) = (20u32, spots.len());
+    let spots: Vec<Vec2> = wet.chain(shore).chain(inland).collect();
+    let (wet, shore, placed) = (10u32, 20u32, spots.len());
     for p in &spots {
         let (x, z) = (p.x, p.y);
         let words = [
@@ -12292,21 +12294,29 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
     };
     let near = Vec2::new(sea as f32 * cell + 300.0, side * 0.5);
     let far = Vec2::new(2400.0, side * 0.5);
-    for (target, distance, far_view) in [(near, 3000.0, false), (far, 20000.0, true)] {
+    for (target, distance) in [(near, 3000.0), (far, 20000.0)] {
         let (tiled, kept) = render("", target, distance);
         let (whole, kept_whole) = render("units.mirror_tiles=0\n", target, distance);
-        eprintln!("{distance} m, {placed} units: the tiles keep {kept}, the box alone {kept_whole}");
-        assert!(
-            kept >= shore.min(kept_whole),
-            "the shore's units stay ({kept}, {distance} m)"
+        let (reference, kept_all) = render("units.mirror_cull=0\n", target, distance);
+        eprintln!(
+            "{distance} m, {placed} units: the tiles keep {kept}, the box alone {kept_whole}, no cull {kept_all}"
         );
+        assert!(kept >= wet, "the units in the sea stay ({kept}, {distance} m)");
         assert!(kept <= kept_whole, "{kept} against {kept_whole} ({distance} m)");
-        if far_view {
-            assert_eq!(kept, shore, "the inland block is dropped from afar");
-            assert!(kept_whole > shore, "the box alone keeps inland units ({kept_whole})");
+        assert!(kept_whole <= kept_all, "{kept_whole} against {kept_all} ({distance} m)");
+        assert!(
+            kept <= wet + shore,
+            "the inland block is dropped ({kept}, {distance} m)"
+        );
+        if distance > 10000.0 {
+            // The inland block is in the mirror's view from afar only.
+            assert!(
+                kept_all > wet + shore,
+                "with no cull the inland block is drawn ({kept_all})"
+            );
         }
         assert!(
-            tiled == whole,
+            tiled == reference && whole == reference,
             "the frame (the reflection the water samples) is unchanged ({distance} m)"
         );
     }

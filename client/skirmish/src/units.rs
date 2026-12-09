@@ -60,6 +60,10 @@ pub struct Shape {
     /// The mirror cull reads the water tiles (`units.mirror_tiles`, default
     /// 1; 0: each unit's widened box is tested whole, as before the tiles).
     pub mirror_tiles: bool,
+    /// The mirror cull tests each unit's reflection against the water
+    /// (`units.mirror_cull`, default 1; 0: every unit in the mirror's
+    /// frustum is drawn, the reference the cull must match).
+    pub mirror_cull: bool,
     pub classes: [[f32; 4]; MAX_CLASSES],
     /// The model set (before the engine has made it, as when a graph is
     /// declared with no device: no commands).
@@ -115,6 +119,7 @@ impl Shape {
             lod_pixels: env.setting_or("units.lod_pixels", 2.0f32).max(0.0),
             lod_budget: env.setting_or("units.lod_budget", 0.0f32).max(0.0),
             mirror_tiles: env.setting_or("units.mirror_tiles", 1u8) != 0,
+            mirror_cull: env.setting_or("units.mirror_cull", 1u8) != 0,
             classes,
             models,
         }
@@ -1083,6 +1088,7 @@ impl Units {
             None => [0; 4],
         };
         let mut push = self.with_words(words);
+        push.words2[2] = u32::from(!self.shape.mirror_cull);
         // The water tiles the mirror test reads: marked, then summed.
         if let (Some(m), Some(tiles)) = (mirror, self.water_tiles) {
             push.words2[..2].copy_from_slice(&[r.storage_buffer(m.water), 1]);
