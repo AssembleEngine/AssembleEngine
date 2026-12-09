@@ -600,6 +600,7 @@ rows below.
    ae_sensors           per-allyteam coverage grids
 
  NATIVE SERVICES
+   ae_ground            the ground's edits (craters)
    ae_nav               terrain, sectors/portals, flow fields, ORCA, collision
    ae_spatial           per-tick uniform grid, batch queries as hit streams
 

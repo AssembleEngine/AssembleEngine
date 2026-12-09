@@ -9167,6 +9167,48 @@ was this is not established (see below).
 - Not measured: a crater touches about 9 × 9 cells, against one, so patches and repairs cover
   more sectors (TODO, craters and the renderer).
 
+## Ground service, uprightness and unit volumes (2026-12-09, branch `ground-uprightness`)
+
+The design agreed on 2026-12-09, built in the order below, and its progress.
+
+- **Uprightness**: a unit def's 0..1 (1 stays upright, 0 lies on the ground; the abstract `unit`
+  def 0.7). The tilt takes `normalize(lerp(up, n, 1 − u))` of the ground normal `n` at the unit's
+  centre, the CPU form of the slope bake (Sobel over corner heights, bilinear between corners), as
+  a shortest arc applied before the heading each tick in `face`; it also scales the wave tilt. The
+  sim's `Orientation` carries it, so aiming (unit space) needs no change.
+- **Volumes**: sphere, box (unit frame), cylinder, ellipsoid, in the def; by default a box from the
+  model's rest bounds scaled by `radius / footprint`, an upright cylinder from `Body.radius` for a
+  structure with no model. Picking: a camera ray against own units' oriented volumes, nearest hit,
+  the 24 px point test as the fallback; box select by the volume's projected centre.
+- **Ground**: a native `ae_ground` service as a host system in the tick owns height, water,
+  blocked and material on copy-on-write 64 × 64 pages, with the edits (craters); nav keeps costs,
+  overlays, classes and paths and takes versions with dirty rectangles (`queue_update`); the
+  client's ground feed reads the same versions; the service hashes its state
+  (`HostSystem::digest`). A per-unit `Ground { y, nx, nz }` (interpolated, view `los`), written
+  after nav and before `face`, feeds the tilt, `bone_world`, effects and picking. `--relief` goes.
+- **Effects**: an `FxRecord` may be attached to its unit with an offset in the unit's frame,
+  placed on the GPU from the unit's tilted placement (the burst's height no longer comes from the
+  terrain under the burst, and `follow` keeps the offset).
+
+Progress:
+
+1. **The crater code moved to `ae_ground`** (`ae_ground::crater`, re-exported as
+   `ae_nav::crater`). `Crater::apply` works on any `GroundCells` (cells a row, open, ground height,
+   set ground); `ae_nav`'s `Terrain` implements it with its own `ground_height` and `set_ground`.
+   The crater unit tests run on a small dry grid in `ae_ground`. No behaviour change:
+   `held_crater_repairs_match_full_builds` and `ground_feed` pass.
+
+Not built yet: steps 2 to 7 (the ground service on pages and nav on it; the client's feed and
+`--relief`; `Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
+picking on volumes).
+
+Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
+them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
+rest bounds; the HUD markers and `ground_at` use stale heights; the normal is one point, not the
+footprint; the ground may move into the game's WASM later. Not measured (at the end, with
+consent): craters on the sim thread, page indexing on nav's flow-field paths, the tilt and
+picking a row at 10,000 a side.
+
 ## TODO (open, not a priority now)
 
 - **MSAA left** (§ MSAA on the visibility buffer):
