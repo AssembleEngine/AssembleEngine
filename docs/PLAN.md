@@ -9231,6 +9231,29 @@ Progress:
    shared, copied or rebuilt from flat cells, and the per-page hashes equal a full rehash after
    craters across page seams; `apply_ground` keeps the cell-edit rules, and its page-recording path
    lands a crater as a plain `Crater::apply` on a version does, noting every page it changed.
+5. **Nav reads terrain cells through accessors; maps build `TerrainCells`.** `Terrain`'s cell
+   arrays (blocked, height, material, the water level and depths) are private, still flat.
+   - Every reader goes through `(x, y)` accessors: `surface` (what a unit stands on),
+     `ground_height` (the bed), `depth`, `blocked_xy`, `material`, `open_for` and
+     `standing_height` with a `Medium`, `water_level()`, `has_water`, and `materials()` (a
+     row-major copy for the render source). `is_blocked`, `height_at`, `material_at` and
+     `cost_at` keep their `CellPos` forms. `move_cost` and the overlay arrays stay nav's public
+     flat arrays.
+   - Maps are written as a flat `TerrainCells` (the same arrays, public): `TerrainCells::generate`
+     and its stamps, `flood`, `coast_terrain`, `TestTerrain::into_cells` and `GameMap::to_terrain`.
+     `finish()` makes the `Terrain` at version 1 and asserts that a water level comes only with
+     depths and that every cell's surface is `bed.max(level)` and its depth `max(level - bed, 0)`.
+   - Switched callers: nav's `base_ok`, `traversal_cost_units`, collision and the buried check;
+     `ae_map`'s `from_terrain`; `ae_services`' `Ground::apply` and the `nav:ground`/`nav:water`
+     queries; ae-client's ground thread, terrain source and play rig; ae-tool's `render-graph`;
+     and the tests that read cells (`ae_nav`'s `water` and `coast`, `ae_services`' `skirmish`,
+     `coast` and `ground_feed`, `ae_render`'s `skirmish`). Two tests that wrote cells now set them
+     with patches.
+
+   No value changes and the frozen reference's text is unchanged: all of `ae_nav` (`golden`,
+   `reference_sim`, `service_vs_reference`, `water`, `coast`, `overlay`, `formation`, the unit
+   tests) and `ae_map` pass, as do `ae_services`' `skirmish` golden, `coast` and `ground_feed`, and
+   ae-client's `changed_cells_are_grouped_tile_by_tile` and `nav_terrain_becomes_a_corner_heightmap`.
 
 Not built yet:
 - the rest of step 2: `Terrain` on a ground version, the page-at-a-time loops, the service's commit at once with
