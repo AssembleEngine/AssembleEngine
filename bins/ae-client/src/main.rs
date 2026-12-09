@@ -1178,7 +1178,7 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
 fn nav_heightmap(terrain: &Terrain, relief: f32) -> (Heightmap, f32, f32, Option<f32>) {
     let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
     let (heightmap, scale, offset) = Heightmap::from_cells(cells, ground::cell_ground(terrain, relief), None);
-    let water = (terrain.water_level != NO_WATER).then_some(terrain.water_level as f32 * 0.1 * relief);
+    let water = (terrain.water_level() != NO_WATER).then_some(terrain.water_level() as f32 * 0.1 * relief);
     (heightmap, scale, offset, water)
 }
 
@@ -1197,7 +1197,7 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
                 _ => ae_nav::scenario::land_crossing_terrain(o.map_cells),
             };
             let cell = terrain.geom.cell_size;
-            materials = Some(terrain.material.clone());
+            materials = Some(terrain.materials());
             let (heightmap, scale, offset, water) = nav_heightmap(&terrain, o.relief);
             nav = Some(Arc::new(terrain));
             (heightmap, scale, offset, water, cell)
@@ -2450,8 +2450,8 @@ mod tests {
         let (hm, scale, offset, water) = nav_heightmap(&terrain, 2.0);
         assert_eq!((hm.width, hm.height), (cx + 1, cy + 1));
         let ground = |x: usize, y: usize| {
-            let i = y * cx + x;
-            (terrain.height[i] - terrain.water_depth.get(i).copied().unwrap_or(0)) as f32 * 0.2
+            let (x, y) = (x as i32, y as i32);
+            (terrain.surface(x, y) - terrain.depth(x, y)) as f32 * 0.2
         };
         let world = |x: usize, y: usize| hm.data[y * hm.width + x] * scale + offset;
         for (x, y) in [(1, 1), (100, 57), (cx - 1, cy - 1)] {
@@ -2462,9 +2462,9 @@ mod tests {
             (world(0, 0) - ground(0, 0)).abs() < 1e-3 * scale.max(1.0),
             "a map corner has one cell"
         );
-        assert_eq!(water, Some(terrain.water_level as f32 * 0.2));
+        assert_eq!(water, Some(terrain.water_level() as f32 * 0.2));
         assert!(
-            terrain.water_depth.iter().any(|&d| d > 0),
+            (0..cy as i32).any(|y| (0..cx as i32).any(|x| terrain.depth(x, y) > 0)),
             "the map has water to subtract"
         );
     }
@@ -2793,7 +2793,7 @@ mod tests {
             heightmap,
             pyramid,
             info,
-            materials: Some(terrain.material.clone()),
+            materials: Some(terrain.materials()),
         });
         let mut view = TerrainView::new(&source);
         let (w, h) = source.info.extent();
@@ -2877,7 +2877,7 @@ mod tests {
             heightmap,
             pyramid,
             info,
-            materials: Some(terrain.material.clone()),
+            materials: Some(terrain.materials()),
         });
         let view = Arc::new(Mutex::new(TerrainView::new(&source)));
         let ground = ae_render::scene::ground::Ground::new(source, None, false);

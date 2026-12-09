@@ -22,9 +22,8 @@ fn the_coast_plugin_publishes_starts_on_dry_land() {
         for (k, start) in plugin.starts.iter().enumerate() {
             assert!(start[0] >= 0.0 && start[1] >= 0.0 && start[0] < side && start[1] < side);
             let c = terrain.geom.world_to_cell(WorldPos::new(start[0], start[1]));
-            let i = terrain.geom.cell_index(c);
-            assert_eq!(terrain.depth(i), 0, "start {k} at {start:?} is under water");
-            assert_eq!(terrain.blocked[i], 0, "start {k} at {start:?} is blocked");
+            assert_eq!(terrain.depth(c.x, c.y), 0, "start {k} at {start:?} is under water");
+            assert!(!terrain.blocked_xy(c.x, c.y), "start {k} at {start:?} is blocked");
         }
     }
 }

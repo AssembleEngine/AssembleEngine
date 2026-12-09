@@ -361,23 +361,10 @@ pub const COAST_SEED: u64 = 0xC0A5_7E4A_1D00_5EED;
 /// layout built from this terrain (the client's `--map coast`).
 pub fn coast_terrain(map_cells: i32) -> Terrain {
     use crate::rng::fbm;
-    use crate::terrain::{Material, NO_WATER, TERRAIN_VERSION_INITIAL};
+    use crate::terrain::{Material, TerrainCells};
 
     let geom = WorldGeometry::new(map_cells, map_cells, 8.0, 64);
-    let n = (map_cells as usize) * (map_cells as usize);
-    let mut t = Terrain {
-        geom,
-        seed: COAST_SEED,
-        version: TERRAIN_VERSION_INITIAL,
-        blocked: vec![0; n],
-        height: vec![0; n],
-        move_cost: vec![10; n],
-        material: vec![Material::Grass as u8; n],
-        water_level: NO_WATER,
-        water_depth: Vec::new(),
-        overlay: Vec::new(),
-        base_cost: Vec::new(),
-    };
+    let mut t = TerrainCells::new(geom, COAST_SEED);
     let land_noise = COAST_SEED ^ 0x11;
     let shelf_noise = COAST_SEED ^ 0x22;
     let patch_noise = COAST_SEED ^ 0x33;
@@ -472,7 +459,7 @@ pub fn coast_terrain(map_cells: i32) -> Terrain {
         }
     }
     t.flood(COAST_WATER_LEVEL);
-    t
+    t.finish()
 }
 
 /// The coast map's start points (world units), both on land.

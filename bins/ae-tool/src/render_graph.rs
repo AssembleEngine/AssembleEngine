@@ -95,16 +95,19 @@ pub fn render_graph(args: &[String]) -> Result<()> {
 
     // The client's terrain source (`terrain_source`, relief 1).
     let size = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) =
-        Heightmap::from_cells(size, |x, y| terrain.ground_height(y * size.0 + x) as f32 * 0.1, None);
-    let level = (terrain.water_level != ae_nav::terrain::NO_WATER).then_some(terrain.water_level as f32 * 0.1);
+    let (heightmap, scale, offset) = Heightmap::from_cells(
+        size,
+        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
+        None,
+    );
+    let level = (terrain.water_level() != ae_nav::terrain::NO_WATER).then_some(terrain.water_level() as f32 * 0.1);
     let pyramid = build_pyramid(&heightmap, scale, offset);
     let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, level);
     let source = Arc::new(TerrainSource {
         heightmap,
         pyramid,
         info,
-        materials: Some(terrain.material.clone()),
+        materials: Some(terrain.materials()),
     });
     let view = Arc::new(Mutex::new(TerrainView::new(&source)));
     let tileset = Arc::new(ae_render::terrain::tileset::temperate(32));

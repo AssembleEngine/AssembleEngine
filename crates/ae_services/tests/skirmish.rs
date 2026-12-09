@@ -499,7 +499,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             let m: [u32; 4] = decode(&rt.rows(&world, "Match")?[0].1);
             if m[0] != u32::MAX && world.tick > m[2] as u64 + 30 {
                 let t = &landed.terrain;
-                seen.craters = t.height.iter().zip(&start.height).filter(|(a, b)| a < b).count() as u64;
+                seen.craters = (0..t.geom.cells_y)
+                    .flat_map(|y| (0..t.geom.cells_x).map(move |x| (x, y)))
+                    .filter(|&(x, y)| t.surface(x, y) < start.surface(x, y))
+                    .count() as u64;
                 seen.steepened = steepened(t, &start, crater_max_step());
                 ensure!(
                     engaged.iter().all(|&n| n > 0),
@@ -568,11 +571,11 @@ fn steepened(t: &ae_nav::terrain::Terrain, start: &ae_nav::terrain::Terrain, lim
                 if !(0..w).contains(&a) || b >= h {
                     continue;
                 }
-                let (i, j) = ((y * w + x) as usize, (b * w + a) as usize);
-                if t.blocked[i] != 0 || t.blocked[j] != 0 {
+                if t.blocked_xy(x, y) || t.blocked_xy(a, b) {
                     continue;
                 }
-                let step = |t: &ae_nav::terrain::Terrain| (t.ground_height(i) as i32 - t.ground_height(j) as i32).abs();
+                let step =
+                    |t: &ae_nav::terrain::Terrain| (t.ground_height(x, y) as i32 - t.ground_height(a, b) as i32).abs();
                 n += (step(t) > limit.max(step(start))) as u64;
             }
         }

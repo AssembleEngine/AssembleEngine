@@ -16,13 +16,14 @@ const COAST_TERRAIN_HASH: u64 = 0x7c54_f08f_c077_ebad;
 const COAST_PLAN_HASH: u64 = 0xeffd_cac6_f659_0b8b;
 
 fn depth_at(t: &Terrain, x: i32, y: i32) -> i16 {
-    t.depth(t.geom.cell_index_xy(x, y).expect("in bounds"))
+    assert!(t.geom.in_bounds(ae_nav::math::CellPos::new(x, y)), "in bounds");
+    t.depth(x, y)
 }
 
 #[test]
 fn coast_has_a_shelf_deep_water_a_mouth_and_land_starts() {
     let t = coast_terrain(CELLS);
-    assert_eq!(t.water_level, COAST_WATER_LEVEL, "the coast map is wet");
+    assert_eq!(t.water_level(), COAST_WATER_LEVEL, "the coast map is wet");
 
     // The shelf (0.1-4 m) and the basin (at least 30 m) both span the map,
     // and the deepest water is about 30 m.
@@ -30,11 +31,12 @@ fn coast_has_a_shelf_deep_water_a_mouth_and_land_starts() {
     let mut deep = 0;
     let mut deepest = 0;
     let mut materials = [0usize; 7];
-    for i in 0..t.len() {
-        let d = t.depth(i);
+    for i in 0..t.len() as i32 {
+        let (x, y) = (i % t.geom.cells_x, i / t.geom.cells_x);
+        let d = t.depth(x, y);
         if (1..=40).contains(&d) {
             shelf += 1;
-            materials[t.material[i] as usize] += 1;
+            materials[t.material(x, y) as usize] += 1;
         }
         if d >= 300 {
             deep += 1;
@@ -93,9 +95,8 @@ fn coast_has_a_shelf_deep_water_a_mouth_and_land_starts() {
     // Start points are on dry, open land.
     for start in coast_starts(CELLS) {
         let c = t.geom.world_to_cell(ae_nav::math::WorldPos::new(start[0], start[1]));
-        let i = t.geom.cell_index(c);
-        assert_eq!(t.depth(i), 0, "start {start:?} is under water");
-        assert_eq!(t.blocked[i], 0, "start {start:?} is blocked");
+        assert_eq!(t.depth(c.x, c.y), 0, "start {start:?} is under water");
+        assert!(!t.blocked_xy(c.x, c.y), "start {start:?} is blocked");
     }
 
     assert_eq!(

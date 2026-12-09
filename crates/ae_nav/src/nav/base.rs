@@ -218,19 +218,19 @@ impl ProfileGrid {
     /// measure slope on the water surface; ground movers on the ground.
     fn base_ok(&self, terrain: &Terrain, x: i32, y: i32) -> bool {
         let g = &terrain.geom;
-        let i = (y * g.cells_x + x) as usize;
         if !terrain.has_water() {
             // Dry map: pathsim's test, without the per-neighbour depth work.
-            if terrain.blocked[i] != 0 {
+            if terrain.blocked_xy(x, y) {
                 return false;
             }
-            let h = terrain.height[i];
+            let h = terrain.surface(x, y);
             for &(dx, dy) in &NEIGHBORS8 {
-                if let Some(j) = g.cell_index_xy(x + dx, y + dy) {
-                    if terrain.blocked[j] != 0 {
+                let (nx, ny) = (x + dx, y + dy);
+                if g.in_bounds(CellPos::new(nx, ny)) {
+                    if terrain.blocked_xy(nx, ny) {
                         continue;
                     }
-                    if (terrain.height[j] - h).abs() > self.profile.max_slope {
+                    if (terrain.surface(nx, ny) - h).abs() > self.profile.max_slope {
                         return false;
                     }
                 }
@@ -238,16 +238,17 @@ impl ProfileGrid {
             return true;
         }
         let m = &self.profile.medium;
-        if !terrain.open_for(i, m) {
+        if !terrain.open_for(x, y, m) {
             return false;
         }
-        let h = terrain.standing_height(i, m);
+        let h = terrain.standing_height(x, y, m);
         for &(dx, dy) in &NEIGHBORS8 {
-            if let Some(j) = g.cell_index_xy(x + dx, y + dy) {
-                if !terrain.open_for(j, m) {
+            let (nx, ny) = (x + dx, y + dy);
+            if g.in_bounds(CellPos::new(nx, ny)) {
+                if !terrain.open_for(nx, ny, m) {
                     continue;
                 }
-                if (terrain.standing_height(j, m) - h).abs() > self.profile.max_slope {
+                if (terrain.standing_height(nx, ny, m) - h).abs() > self.profile.max_slope {
                     return false;
                 }
             }
@@ -283,7 +284,7 @@ pub fn traversal_cost_units(terrain: &Terrain, from: CellPos, dx: i32, dy: i32) 
     // `height` is the water surface over water, so climbs there are
     // measured on the surface (the same for every profile, so fields stay
     // shareable); on dry ground this is pathsim's climb, unchanged.
-    let dh = terrain.height[ti] as i64 - terrain.height[fi] as i64;
+    let dh = terrain.surface(to.x, to.y) as i64 - terrain.surface(from.x, from.y) as i64;
     if dh > 0 {
         // Uphill has a deterministic surcharge. Downhill is not made cheaper so
         // that the octile heuristic remains admissible for all directed edges.

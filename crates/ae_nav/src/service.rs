@@ -2781,7 +2781,7 @@ impl NavService {
         }
         self.terrain_digest = (
             t.version,
-            Terrain::digest_of_bands_with_water(t.version, t.water_level, &self.terrain_bands),
+            Terrain::digest_of_bands_with_water(t.version, t.water_level(), &self.terrain_bands),
         );
     }
 
@@ -2885,7 +2885,7 @@ impl NavService {
             // obstacle on a dry map, also the wrong depth on a wet one).
             if !geom.in_bounds(c)
                 || h.terrain
-                    .open_for(geom.cell_index(c), &self.profiles[u.profile_id as usize].medium)
+                    .open_for(c.x, c.y, &self.profiles[u.profile_id as usize].medium)
             {
                 continue;
             }

@@ -113,29 +113,134 @@ impl Default for Medium {
     }
 }
 
+/// A map's cells while it is built: the generators, the stamps, `flood`,
+/// the test builder and package maps write these flat arrays, then
+/// [`TerrainCells::finish`] turns them into a [`Terrain`], which is read
+/// only through its accessors.
+#[derive(Clone, Debug)]
+pub struct TerrainCells {
+    pub geom: WorldGeometry,
+    pub seed: u64,
+    /// 0 = open, 1 = solid rock/water obstacle.
+    pub blocked: Vec<u8>,
+    /// What a unit stands on, in decimetres above an arbitrary datum: the
+    /// ground (0..=2400), or the water surface where the ground is under
+    /// water (after [`TerrainCells::flood`]). Ground height is
+    /// `height - depth`.
+    pub height: Vec<i16>,
+    /// Integer traversal cost in tenths (10 = ordinary ground).
+    pub move_cost: Vec<u8>,
+    /// Palette / material id for display only.
+    pub material: Vec<u8>,
+    /// Water surface height in decimetres; `NO_WATER` for a dry map.
+    pub water_level: i16,
+    /// Water depth per cell (decimetres); empty on a dry map.
+    pub water_depth: Vec<i16>,
+}
+
+impl TerrainCells {
+    /// Bare, dry, open grass at height 0 and cost 10.
+    pub fn new(geom: WorldGeometry, seed: u64) -> Self {
+        let n = (geom.cells_x * geom.cells_y) as usize;
+        Self {
+            geom,
+            seed,
+            blocked: vec![0; n],
+            height: vec![0; n],
+            move_cost: vec![10; n],
+            material: vec![Material::Grass as u8; n],
+            water_level: NO_WATER,
+            water_depth: Vec::new(),
+        }
+    }
+
+    /// Put water up to `level` over a map whose `height` is still bare
+    /// ground: cells below it get a depth, and `height` becomes the water
+    /// surface there. Once per map.
+    pub fn flood(&mut self, level: i16) {
+        assert!(self.water_depth.is_empty(), "map already has water");
+        self.water_level = level;
+        self.water_depth = self
+            .height
+            .iter()
+            .map(|&g| (level as i32 - g as i32).max(0) as i16)
+            .collect();
+        for h in &mut self.height {
+            *h = (*h).max(level);
+        }
+    }
+
+    /// The terrain of these cells, at version `TERRAIN_VERSION_INITIAL`,
+    /// with no cost overlays.
+    pub fn finish(self) -> Terrain {
+        let n = (self.geom.cells_x * self.geom.cells_y) as usize;
+        assert!(
+            self.blocked.len() == n && self.height.len() == n && self.move_cost.len() == n && self.material.len() == n,
+            "terrain cells: arrays of {n} cells"
+        );
+        // A water level comes only with `flood`'s depths, and every cell's
+        // surface and depth follow from its ground (`height - depth`) and
+        // the level, as `flood` and `set_ground` keep them.
+        let wet = !self.water_depth.is_empty();
+        assert_eq!(
+            self.water_level != NO_WATER,
+            wet,
+            "terrain cells: a water level without depths, or depths without a level"
+        );
+        if wet {
+            assert_eq!(self.water_depth.len(), n, "terrain cells: depths of {n} cells");
+            let level = self.water_level as i32;
+            for (i, (&h, &d)) in self.height.iter().zip(&self.water_depth).enumerate() {
+                let bed = h as i32 - d as i32;
+                assert!(
+                    h as i32 == bed.max(level) && d as i32 == (level - bed).max(0),
+                    "terrain cells: cell {i} has surface {h} and depth {d} at level {level}"
+                );
+            }
+        }
+        Terrain {
+            geom: self.geom,
+            seed: self.seed,
+            version: TERRAIN_VERSION_INITIAL,
+            blocked: self.blocked,
+            height: self.height,
+            move_cost: self.move_cost,
+            material: self.material,
+            water_level: self.water_level,
+            water_depth: self.water_depth,
+            overlay: Vec::new(),
+            base_cost: Vec::new(),
+        }
+    }
+}
+
+/// A versioned map: its cells are read through accessors by (x, y); only
+/// the traversal costs (`move_cost`, and the overlay arrays) are nav's own
+/// flat arrays. Built by [`TerrainCells::finish`] and edited only by
+/// [`Terrain::apply_patch`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Terrain {
     pub geom: WorldGeometry,
     pub seed: u64,
     pub version: u32,
     /// 0 = open, 1 = solid rock/water obstacle.
-    pub blocked: Vec<u8>,
+    blocked: Vec<u8>,
     /// What a unit stands on, in decimetres above an arbitrary datum: the
     /// ground (0..=2400), or the water surface where the ground is under
     /// water. Ground height is `height - depth`.
-    pub height: Vec<i16>,
+    height: Vec<i16>,
     /// Integer traversal cost in tenths (10 = ordinary ground).
     pub move_cost: Vec<u8>,
     /// Palette / material id for display only.
-    pub material: Vec<u8>,
+    material: Vec<u8>,
     /// Water surface height in decimetres; `NO_WATER` for a dry map. Cells
     /// whose ground is below it are under water.
     #[serde(default = "no_water")]
-    pub water_level: i16,
+    water_level: i16,
     /// Water depth per cell (decimetres); empty on a dry map. Kept apart
     /// from `height` so dry maps run pathsim's code with no water work.
     #[serde(default)]
-    pub water_depth: Vec<i16>,
+    water_depth: Vec<i16>,
     /// Cost overlays: extra traversal cost per cell (tenths) on top of
     /// `base_cost`; `move_cost` is their sum (`effective_cost`). Both are
     /// empty until the first overlay edit, so maps without overlays run
@@ -148,13 +253,13 @@ pub struct Terrain {
 
 impl crate::crater::GroundCells for Terrain {
     fn is_open(&self, x: i32, y: i32) -> bool {
-        self.blocked[self.geom.cell_index(CellPos { x, y })] == 0
+        !self.blocked_xy(x, y)
     }
     fn ground_height(&self, x: i32, y: i32) -> i16 {
-        Terrain::ground_height(self, self.geom.cell_index(CellPos { x, y }))
+        Terrain::ground_height(self, x, y)
     }
     fn set_ground(&mut self, x: i32, y: i32, ground: i16) {
-        Terrain::set_ground(self, self.geom.cell_index(CellPos { x, y }), ground)
+        Terrain::set_ground(self, self.index(x, y), ground)
     }
 }
 
@@ -305,23 +410,11 @@ impl TerrainPatch {
     }
 }
 
-impl Terrain {
+impl TerrainCells {
+    /// The generated map's cells, before [`TerrainCells::finish`].
     pub fn generate(cfg: &TerrainConfig) -> Self {
         let g = &cfg.geom;
-        let n = (g.cells_x * g.cells_y) as usize;
-        let mut t = Self {
-            geom: g.clone(),
-            seed: cfg.seed,
-            version: TERRAIN_VERSION_INITIAL,
-            blocked: vec![0; n],
-            height: vec![0; n],
-            move_cost: vec![10; n],
-            material: vec![Material::Grass as u8; n],
-            water_level: NO_WATER,
-            water_depth: Vec::new(),
-            overlay: Vec::new(),
-            base_cost: Vec::new(),
-        };
+        let mut t = Self::new(g.clone(), cfg.seed);
         let surface = cfg.water == WaterMode::Surface;
         if surface {
             t.water_level = SURFACE_WATER_LEVEL;
@@ -463,43 +556,56 @@ impl Terrain {
         }
         t
     }
+}
 
-    /// Put water up to `level` over a map whose `height` is still bare
-    /// ground: cells below it get a depth, and `height` becomes the water
-    /// surface there. Once per map.
-    pub fn flood(&mut self, level: i16) {
-        assert!(self.water_depth.is_empty(), "map already has water");
-        self.water_level = level;
-        self.water_depth = self
-            .height
-            .iter()
-            .map(|&g| (level as i32 - g as i32).max(0) as i16)
-            .collect();
-        for h in &mut self.height {
-            *h = (*h).max(level);
-        }
+impl Terrain {
+    pub fn generate(cfg: &TerrainConfig) -> Self {
+        TerrainCells::generate(cfg).finish()
     }
 
+    /// Cells on the map.
     pub fn len(&self) -> usize {
-        self.blocked.len()
+        self.move_cost.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.blocked.is_empty()
+        self.move_cost.is_empty()
     }
+
+    /// Row-major index of the in-bounds cell (x, y).
+    #[inline]
+    fn index(&self, x: i32, y: i32) -> usize {
+        debug_assert!(self.geom.in_bounds(CellPos::new(x, y)));
+        (y * self.geom.cells_x + x) as usize
+    }
+
     pub fn is_blocked(&self, c: CellPos) -> bool {
-        self.geom.in_bounds(c) && self.blocked[self.geom.cell_index(c)] != 0
+        self.geom.in_bounds(c) && self.blocked_xy(c.x, c.y)
     }
     pub fn in_bounds_blocked_or_out(&self, c: CellPos) -> bool {
         !self.geom.in_bounds(c) || self.is_blocked(c)
     }
+    /// Whether the in-bounds cell (x, y) is an obstacle.
+    #[inline]
+    pub fn blocked_xy(&self, x: i32, y: i32) -> bool {
+        self.blocked[self.index(x, y)] != 0
+    }
     pub fn height_at(&self, c: CellPos) -> i16 {
-        self.height[self.geom.cell_index(c)]
+        self.surface(c.x, c.y)
     }
     pub fn cost_at(&self, c: CellPos) -> u8 {
         self.move_cost[self.geom.cell_index(c)]
     }
     pub fn material_at(&self, c: CellPos) -> u8 {
-        self.material[self.geom.cell_index(c)]
+        self.material(c.x, c.y)
+    }
+    /// Every cell's material id, row by row (a copy, for display).
+    pub fn materials(&self) -> Vec<u8> {
+        self.material.clone()
+    }
+    /// The material id (display only) of the in-bounds cell (x, y).
+    #[inline]
+    pub fn material(&self, x: i32, y: i32) -> u8 {
+        self.material[self.index(x, y)]
     }
 
     #[inline]
@@ -507,9 +613,27 @@ impl Terrain {
         !self.water_depth.is_empty()
     }
 
-    /// Water depth (decimetres) over cell index `i`; 0 when dry.
+    /// The water surface in decimetres; `NO_WATER` on a dry map.
     #[inline]
-    pub fn depth(&self, i: usize) -> i16 {
+    pub fn water_level(&self) -> i16 {
+        self.water_level
+    }
+
+    /// What a unit stands on at (x, y), in decimetres: the ground, or the
+    /// water surface where the ground is under water.
+    #[inline]
+    pub fn surface(&self, x: i32, y: i32) -> i16 {
+        self.height[self.index(x, y)]
+    }
+
+    /// Water depth (decimetres) over the cell (x, y); 0 when dry.
+    #[inline]
+    pub fn depth(&self, x: i32, y: i32) -> i16 {
+        self.depth_of(self.index(x, y))
+    }
+
+    #[inline]
+    fn depth_of(&self, i: usize) -> i16 {
         if self.water_depth.is_empty() {
             0
         } else {
@@ -519,7 +643,7 @@ impl Terrain {
 
     /// Set the ground at cell index `i` to `ground` decimetres; the water
     /// surface stays where it is.
-    pub fn set_ground(&mut self, i: usize, ground: i16) {
+    fn set_ground(&mut self, i: usize, ground: i16) {
         if self.water_depth.is_empty() {
             self.height[i] = ground;
         } else {
@@ -528,28 +652,34 @@ impl Terrain {
         }
     }
 
-    /// Ground height at cell index `i`, under any water.
+    /// Ground height at the cell (x, y), under any water.
     #[inline]
-    pub fn ground_height(&self, i: usize) -> i16 {
-        self.height[i] - self.depth(i)
+    pub fn ground_height(&self, x: i32, y: i32) -> i16 {
+        self.ground_of(self.index(x, y))
     }
 
-    /// Height of what a unit in `medium` stands on at cell index `i`: the
-    /// water surface for surface movers, the ground (river bed) otherwise.
     #[inline]
-    pub fn standing_height(&self, i: usize, medium: &Medium) -> i16 {
+    fn ground_of(&self, i: usize) -> i16 {
+        self.height[i] - self.depth_of(i)
+    }
+
+    /// Height of what a unit in `medium` stands on at (x, y): the water
+    /// surface for surface movers, the ground (river bed) otherwise.
+    #[inline]
+    pub fn standing_height(&self, x: i32, y: i32, medium: &Medium) -> i16 {
         if medium.on_surface() {
-            self.height[i]
+            self.surface(x, y)
         } else {
-            self.ground_height(i)
+            self.ground_height(x, y)
         }
     }
 
-    /// Whether a unit in `medium` may occupy cell index `i` (ignoring slope
-    /// and clearance): not an obstacle and a depth the medium allows.
+    /// Whether a unit in `medium` may occupy the cell (x, y) (ignoring
+    /// slope and clearance): not an obstacle and a depth the medium allows.
     #[inline]
-    pub fn open_for(&self, i: usize, medium: &Medium) -> bool {
-        self.blocked[i] == 0 && medium.allows(self.depth(i))
+    pub fn open_for(&self, x: i32, y: i32, medium: &Medium) -> bool {
+        let i = self.index(x, y);
+        self.blocked[i] == 0 && medium.allows(self.depth_of(i))
     }
     pub fn world_of_cell(&self, c: CellPos) -> WorldPos {
         self.geom.cell_center(c)
@@ -582,7 +712,7 @@ impl Terrain {
                 self.blocked[i] = b as u8;
             }
             if e.height.is_some() || e.lower.is_some() {
-                let set = e.height.map_or(self.ground_height(i), |h| h.clamp(0, 2400));
+                let set = e.height.map_or(self.ground_of(i), |h| h.clamp(0, 2400));
                 self.set_ground(i, (set as i32 - e.lower.unwrap_or(0).max(0)).max(0) as i16);
             }
             // Cost edits set the base cost under any overlays.
@@ -720,7 +850,7 @@ fn idx(g: &WorldGeometry, x: i32, y: i32) -> Option<usize> {
 /// Rows per terrain digest band.
 pub const DIGEST_BAND_ROWS: usize = 16;
 
-fn paint_block(t: &mut Terrain, x: i32, y: i32, blocked: bool) {
+fn paint_block(t: &mut TerrainCells, x: i32, y: i32, blocked: bool) {
     if let Some(i) = idx(&t.geom, x, y) {
         // Walls and rocks stop at open water: they never dam a river.
         if blocked && t.water_level != NO_WATER && t.blocked[i] == 0 && t.material[i] == Material::Water as u8 {
@@ -740,7 +870,7 @@ fn paint_block(t: &mut Terrain, x: i32, y: i32, blocked: bool) {
     }
 }
 
-fn stamp_ellipse(t: &mut Terrain, cx: i32, cy: i32, rx: i32, ry: i32, rough: i32, seed: u64) {
+fn stamp_ellipse(t: &mut TerrainCells, cx: i32, cy: i32, rx: i32, ry: i32, rough: i32, seed: u64) {
     for y in cy - ry - rough..=cy + ry + rough {
         for x in cx - rx - rough..=cx + rx + rough {
             if idx(&t.geom, x, y).is_none() {
@@ -767,7 +897,7 @@ fn stamp_ellipse(t: &mut Terrain, cx: i32, cy: i32, rx: i32, ry: i32, rough: i32
 const BANK_RAMP: f32 = 50.0;
 
 /// Widest bank needed to climb from the water to the highest ground.
-fn bank_cells(t: &Terrain) -> i32 {
+fn bank_cells(t: &TerrainCells) -> i32 {
     ((2400.0 - t.water_level as f32) / BANK_RAMP).ceil() as i32 + 1
 }
 
@@ -775,7 +905,7 @@ fn bank_cells(t: &Terrain) -> i32 {
 /// carved down to between 4 and 16 m deep (deepest in the middle) instead of
 /// raised into an obstacle, inside banks that ramp up from the water at
 /// `BANK_RAMP` until they meet the natural ground, so the shore is no cliff.
-fn stamp_lake(t: &mut Terrain, cx: i32, cy: i32, rx: i32, ry: i32, rough: i32, seed: u64) {
+fn stamp_lake(t: &mut TerrainCells, cx: i32, cy: i32, rx: i32, ry: i32, rough: i32, seed: u64) {
     let level = t.water_level as f32;
     let bank = bank_cells(t);
     let r_min = rx.min(ry).max(1) as f32;
@@ -828,7 +958,7 @@ fn stamp_lake(t: &mut Terrain, cx: i32, cy: i32, rx: i32, ry: i32, rough: i32, s
 /// across).
 #[allow(clippy::too_many_arguments)]
 fn stamp_river(
-    t: &mut Terrain,
+    t: &mut TerrainCells,
     from: (i32, i32),
     to: (i32, i32),
     half_width: i32,
@@ -871,7 +1001,7 @@ fn stamp_river(
     }
 }
 
-fn stamp_ring(t: &mut Terrain, cx: i32, cy: i32, rx: i32, ry: i32, thickness: i32) {
+fn stamp_ring(t: &mut TerrainCells, cx: i32, cy: i32, rx: i32, ry: i32, thickness: i32) {
     for y in cy - ry - 2..=cy + ry + 2 {
         for x in cx - rx - 2..=cx + rx + 2 {
             let nx = (x - cx) as f32 / rx as f32;
@@ -886,7 +1016,7 @@ fn stamp_ring(t: &mut Terrain, cx: i32, cy: i32, rx: i32, ry: i32, thickness: i3
     // The interior stays open but is sealed by the ring.
 }
 
-fn stamp_vwall(t: &mut Terrain, x0: i32, y0: i32, y1: i32, thickness: i32, gaps: &[(i32, i32)]) {
+fn stamp_vwall(t: &mut TerrainCells, x0: i32, y0: i32, y1: i32, thickness: i32, gaps: &[(i32, i32)]) {
     for y in y0..=y1 {
         if gaps.iter().any(|&(a, b)| y >= a && y <= b) {
             continue;
@@ -898,7 +1028,7 @@ fn stamp_vwall(t: &mut Terrain, x0: i32, y0: i32, y1: i32, thickness: i32, gaps:
     }
 }
 
-fn stamp_hwall(t: &mut Terrain, y0: i32, x0: i32, x1: i32, thickness: i32, gaps: &[(i32, i32)]) {
+fn stamp_hwall(t: &mut TerrainCells, y0: i32, x0: i32, x1: i32, thickness: i32, gaps: &[(i32, i32)]) {
     for x in x0..=x1 {
         if gaps.iter().any(|&(a, b)| x >= a && x <= b) {
             continue;
@@ -910,7 +1040,7 @@ fn stamp_hwall(t: &mut Terrain, y0: i32, x0: i32, x1: i32, thickness: i32, gaps:
     }
 }
 
-fn clear_plaza(t: &mut Terrain, natural_height: &[i16], cx: i32, cy: i32, r: i32) {
+fn clear_plaza(t: &mut TerrainCells, natural_height: &[i16], cx: i32, cy: i32, r: i32) {
     for y in cy - r..=cy + r {
         for x in cx - r..=cx + r {
             if (x - cx).pow(2) + (y - cy).pow(2) <= r * r {
@@ -925,7 +1055,7 @@ fn clear_plaza(t: &mut Terrain, natural_height: &[i16], cx: i32, cy: i32, r: i32
     }
 }
 
-fn stamp_road(t: &mut Terrain, natural_height: &[i16], points: &[(i32, i32)], half_width: i32) {
+fn stamp_road(t: &mut TerrainCells, natural_height: &[i16], points: &[(i32, i32)], half_width: i32) {
     // The road is also the generator's guaranteed-safe trunk corridor. It
     // clears walls/water rather than merely discounting them, so the staging
     // and destination plazas are always connected for the default scenario.
@@ -983,19 +1113,21 @@ impl TestTerrain {
         }
     }
     pub fn into_terrain(self, seed: u64) -> Terrain {
+        self.into_cells(seed).finish()
+    }
+    /// The cells, dry and all grass, to edit further (`flood`) before
+    /// [`TerrainCells::finish`].
+    pub fn into_cells(self, seed: u64) -> TerrainCells {
         let material = self.cost.iter().map(|_| Material::Grass as u8).collect();
-        Terrain {
+        TerrainCells {
             geom: self.geom,
             seed,
-            version: 1,
             blocked: self.blocked,
             height: self.height,
             move_cost: self.cost,
             material,
             water_level: NO_WATER,
             water_depth: Vec::new(),
-            overlay: Vec::new(),
-            base_cost: Vec::new(),
         }
     }
 }
@@ -1032,14 +1164,13 @@ mod lower_tests {
     fn lowerings_dig_from_the_ground_and_add_up() {
         let mut t = crate::scenario::water_crossing_terrain(64);
         let cx = t.geom.cells_x;
-        let at = |x: i32, y: i32| (y * cx + x) as usize;
-        let dry = (0..t.len())
-            .find(|&i| t.depth(i) == 0 && t.ground_height(i) > 300)
-            .unwrap();
-        let wet = (0..t.len()).find(|&i| t.depth(i) > 0).unwrap();
         let cell = |i: usize| (i as i32 % cx, i as i32 / cx);
-        let ((dx, dy), (wx, wy)) = (cell(dry), cell(wet));
-        let (g, bed, surface) = (t.ground_height(dry), t.ground_height(wet), t.height[wet]);
+        let (dx, dy) = (0..t.len())
+            .map(cell)
+            .find(|&(x, y)| t.depth(x, y) == 0 && t.ground_height(x, y) > 300)
+            .unwrap();
+        let (wx, wy) = (0..t.len()).map(cell).find(|&(x, y)| t.depth(x, y) > 0).unwrap();
+        let (g, bed, surface) = (t.ground_height(dx, dy), t.ground_height(wx, wy), t.surface(wx, wy));
 
         let mut p = TerrainPatch::new();
         p.push(lower(dx, dy, 30));
@@ -1047,16 +1178,16 @@ mod lower_tests {
         p.push(lower(dx, dy, 20));
         p.finish();
         t.apply_patch(p);
-        assert_eq!(t.ground_height(at(dx, dy)), g - 50, "two lowerings in one patch add up");
-        assert_eq!(t.ground_height(at(wx, wy)), bed - 25, "the bed goes down");
-        assert_eq!(t.height[at(wx, wy)], surface, "the surface stays");
-        assert_eq!(t.depth(at(wx, wy)), surface - bed + 25);
+        assert_eq!(t.ground_height(dx, dy), g - 50, "two lowerings in one patch add up");
+        assert_eq!(t.ground_height(wx, wy), bed - 25, "the bed goes down");
+        assert_eq!(t.surface(wx, wy), surface, "the surface stays");
+        assert_eq!(t.depth(wx, wy), surface - bed + 25);
 
         let mut p = TerrainPatch::new();
         p.push(lower(dx, dy, 10));
         p.finish();
         t.apply_patch(p);
-        assert_eq!(t.ground_height(at(dx, dy)), g - 60, "a later patch digs further");
+        assert_eq!(t.ground_height(dx, dy), g - 60, "a later patch digs further");
 
         let mut p = TerrainPatch::new();
         p.push(lower(dx, dy, 500));
@@ -1068,14 +1199,14 @@ mod lower_tests {
         p.push(lower(dx, dy, 15));
         p.finish();
         t.apply_patch(p);
-        assert_eq!(t.ground_height(at(dx, dy)), 185, "set, then lowered by what came after");
+        assert_eq!(t.ground_height(dx, dy), 185, "set, then lowered by what came after");
 
         let mut p = TerrainPatch::new();
         p.push(lower(dx, dy, 30_000));
         p.finish();
         assert!(p.changes_ground());
         t.apply_patch(p);
-        assert_eq!(t.ground_height(at(dx, dy)), 0, "the ground stops at 0");
+        assert_eq!(t.ground_height(dx, dy), 0, "the ground stops at 0");
     }
 }
 
@@ -1115,21 +1246,44 @@ mod material_tests {
             ((0, 40, rock), (40, rock)),   // open: nothing changes
             ((1, 255, sand), (10, sand)),  // only rock turns into grass
         ];
+        // Set each case's state by edits that trigger no rule: the blocked
+        // state alone first, then the cost and the material.
+        let mut setup = TerrainPatch::new();
+        let mut state = TerrainPatch::new();
         let mut p = TerrainPatch::new();
         for (x, &((b, c, m), _)) in cases.iter().enumerate() {
-            let i = at(x as i32);
-            t.blocked[i] = b;
-            t.move_cost[i] = c;
-            t.material[i] = m;
-            p.push(unblock(x as i32, 0));
+            let x = x as i32;
+            setup.push(CellEdit {
+                blocked: Some(b != 0),
+                ..unblock(x, 0)
+            });
+            state.push(CellEdit {
+                blocked: None,
+                cost: Some(c),
+                material: Some(m),
+                ..unblock(x, 0)
+            });
+            p.push(unblock(x, 0));
+        }
+        assert!(cases.len() as i32 <= cx);
+        for mut q in [setup, state] {
+            q.finish();
+            t.apply_patch(q);
+        }
+        for (x, &(before, _)) in cases.iter().enumerate() {
+            let (b, c, m) = before;
+            let x = x as i32;
+            assert_eq!(
+                (t.blocked_xy(x, 0), t.move_cost[at(x)], t.material(x, 0)),
+                (b != 0, c, m)
+            );
         }
         p.finish();
-        assert!(cases.len() as i32 <= cx);
         t.apply_patch(p);
         for (x, &(before, (c, m))) in cases.iter().enumerate() {
-            let i = at(x as i32);
-            assert_eq!(t.blocked[i], 0, "case {before:?}");
-            assert_eq!((t.move_cost[i], t.material[i]), (c, m), "case {before:?}");
+            let x = x as i32;
+            assert!(!t.blocked_xy(x, 0), "case {before:?}");
+            assert_eq!((t.move_cost[at(x)], t.material(x, 0)), (c, m), "case {before:?}");
         }
 
         // Blocking makes rock at 255; a later patch that unblocks the cell
@@ -1141,11 +1295,17 @@ mod material_tests {
         });
         p.finish();
         t.apply_patch(p);
-        assert_eq!((t.blocked[7], t.move_cost[7], t.material[7]), (1, 255, rock));
+        assert_eq!(
+            (t.blocked_xy(7, 0), t.move_cost[7], t.material(7, 0)),
+            (true, 255, rock)
+        );
         let mut p = TerrainPatch::new();
         p.push(unblock(7, 0));
         p.finish();
         t.apply_patch(p);
-        assert_eq!((t.blocked[7], t.move_cost[7], t.material[7]), (0, 10, grass));
+        assert_eq!(
+            (t.blocked_xy(7, 0), t.move_cost[7], t.material(7, 0)),
+            (false, 10, grass)
+        );
     }
 }

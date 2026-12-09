@@ -42,13 +42,24 @@ fn lake_map() -> Terrain {
             };
         }
     }
-    let mut t = tt.into_terrain(1);
+    let mut t = tt.into_cells(1);
     t.flood(SURFACE_WATER_LEVEL);
-    t
+    t.finish()
 }
 
 fn depth_at(t: &Terrain, c: CellPos) -> i16 {
-    t.depth(t.geom.cell_index(c))
+    assert!(t.geom.in_bounds(c));
+    t.depth(c.x, c.y)
+}
+
+/// Every cell's (x, y), row by row.
+fn cells(t: &Terrain) -> impl Iterator<Item = (i32, i32)> + '_ {
+    (0..t.geom.cells_y).flat_map(move |y| (0..t.geom.cells_x).map(move |x| (x, y)))
+}
+
+/// Every cell's (surface, depth), row by row.
+fn surfaces(t: &Terrain) -> Vec<(i16, i16)> {
+    cells(t).map(|(x, y)| (t.surface(x, y), t.depth(x, y))).collect()
 }
 
 fn path(t: &Terrain, p: &MovementProfile, from: (i32, i32), to: (i32, i32)) -> Option<Vec<CellPos>> {
@@ -111,11 +122,11 @@ fn surface_generator_makes_water_and_keeps_land_maps() {
     let dry = Terrain::generate(&cfg);
     cfg.water = WaterMode::Surface;
     let wet = Terrain::generate(&cfg);
-    let water_cells = (0..wet.len())
-        .filter(|&i| wet.depth(i) > 0 && wet.blocked[i] == 0)
+    let water_cells = cells(&wet)
+        .filter(|&(x, y)| wet.depth(x, y) > 0 && !wet.blocked_xy(x, y))
         .count();
-    let deep_cells = (0..wet.len())
-        .filter(|&i| wet.depth(i) >= SHIP_DRAFT && wet.blocked[i] == 0)
+    let deep_cells = cells(&wet)
+        .filter(|&(x, y)| wet.depth(x, y) >= SHIP_DRAFT && !wet.blocked_xy(x, y))
         .count();
     // About 1.8% of the map (two lakes and the river; 10,665 cells today).
     assert!(water_cells > 8_000, "expected real water, got {water_cells} cells");
@@ -123,7 +134,7 @@ fn surface_generator_makes_water_and_keeps_land_maps() {
         deep_cells > 6_000,
         "expected water ships can use, got {deep_cells} cells"
     );
-    assert!((0..dry.len()).all(|i| dry.depth(i) == 0));
+    assert!(cells(&dry).all(|(x, y)| dry.depth(x, y) == 0));
     assert_ne!(dry.digest(), wet.digest());
 }
 
@@ -321,11 +332,14 @@ fn generated_water_map_crossing() {
 fn terrain_alone_equals_the_plans_terrain() {
     let (nav, _) = ae_nav::scenario::water_crossing_plan(200, 384, 1);
     let alone = ae_nav::scenario::water_crossing_terrain(384);
-    assert_eq!(alone.height, nav.terrain.height);
-    assert_eq!(alone.water_depth, nav.terrain.water_depth);
-    assert_eq!(alone.water_level, nav.terrain.water_level);
+    assert_eq!(surfaces(&alone), surfaces(&nav.terrain));
+    assert_eq!(alone.has_water(), nav.terrain.has_water());
+    assert_eq!(alone.water_level(), nav.terrain.water_level());
     let (land, _) = ae_nav::scenario::land_crossing_plan(200, 384, 1);
-    assert_eq!(ae_nav::scenario::land_crossing_terrain(384).height, land.terrain.height);
+    assert_eq!(
+        surfaces(&ae_nav::scenario::land_crossing_terrain(384)),
+        surfaces(&land.terrain)
+    );
     let coast = ae_nav::scenario::coast_plan(200, 384, 1);
     assert_eq!(
         ae_nav::scenario::coast_terrain(384).digest(),
@@ -350,12 +364,11 @@ fn lake_banks_are_passable_at_full_size() {
     const RINGS: i32 = 12;
     let t = ae_nav::scenario::water_crossing_terrain(2560);
     let g = &t.geom;
-    let wet = |x: i32, y: i32| g.cell_index_xy(x, y).is_some_and(|i| t.depth(i) > 0);
+    let wet = |x: i32, y: i32| g.in_bounds(CellPos::new(x, y)) && t.depth(x, y) > 0;
     let road = |x: i32, y: i32| {
         (-1..=1).any(|dy| {
             (-1..=1).any(|dx| {
-                g.cell_index_xy(x + dx, y + dy)
-                    .is_some_and(|j| t.material[j] == Material::Road as u8)
+                g.in_bounds(CellPos::new(x + dx, y + dy)) && t.material(x + dx, y + dy) == Material::Road as u8
             })
         })
     };
@@ -367,8 +380,10 @@ fn lake_banks_are_passable_at_full_size() {
         let (ex, ey) = (rx + rough + RINGS, ry + rough + RINGS);
         for y in cy - ey..=cy + ey {
             for x in cx - ex..=cx + ex {
-                let Some(i) = g.cell_index_xy(x, y) else { continue };
-                if t.depth(i) > 0 || t.blocked[i] != 0 || road(x, y) {
+                if !g.in_bounds(CellPos::new(x, y)) {
+                    continue;
+                }
+                if t.depth(x, y) > 0 || t.blocked_xy(x, y) || road(x, y) {
                     continue;
                 }
                 let ring = (1..=RINGS).find(|&r| {

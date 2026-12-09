@@ -160,18 +160,16 @@ impl Ground {
         for p in patches {
             for (x, y) in p.ground_cells() {
                 if (0..w).contains(&x) && (0..h).contains(&y) {
-                    let i = (y * w + x) as usize;
-                    before.entry((y, x)).or_insert((t.ground_height(i), t.material[i]));
+                    before
+                        .entry((y, x))
+                        .or_insert((t.ground_height(x, y), t.material(x, y)));
                 }
             }
             t.apply_patch(p);
         }
         before
             .into_iter()
-            .filter(|&((y, x), was)| {
-                let i = (y * w + x) as usize;
-                (t.ground_height(i), t.material[i]) != was
-            })
+            .filter(|&((y, x), was)| (t.ground_height(x, y), t.material(x, y)) != was)
             .map(|((y, x), _)| (x, y))
             .collect()
     }
@@ -384,10 +382,9 @@ impl HostPlugin for NavPlugin {
             (0..w).contains(&x) && (0..h).contains(&y),
             "{name}: cell ({x}, {y}) off the {w} by {h} map"
         );
-        let i = (y * w + x) as usize;
         let value = match water {
-            true => t.water_depth.get(i).copied().unwrap_or(0),
-            false => t.height[i],
+            true => t.depth(x, y),
+            false => t.surface(x, y),
         };
         out[..4].copy_from_slice(&(value as i32).to_le_bytes());
         Ok(4)

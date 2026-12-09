@@ -22,8 +22,7 @@ use std::time::{Duration, Instant};
 /// World height of a cell's ground (the bed under water): nav stores
 /// decimetres, render takes 1 world unit = 1 m, times `relief`.
 pub fn cell_ground(terrain: &Terrain, relief: f32) -> impl Fn(usize, usize) -> f32 + '_ {
-    let cx = terrain.geom.cells_x as usize;
-    move |x, y| terrain.ground_height(y * cx + x) as f32 * 0.1 * relief
+    move |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1 * relief
 }
 
 /// Side of the tiles changes are grouped in (cells).
@@ -53,8 +52,9 @@ pub fn edit(
         return None;
     }
     let t = &ground.terrain;
-    let cx = t.geom.cells_x as usize;
-    let result = editor.edit(t.version, &rects, cell_ground(t, relief), |x, y| t.material[y * cx + x]);
+    let result = editor.edit(t.version, &rects, cell_ground(t, relief), |x, y| {
+        t.material(x as i32, y as i32)
+    });
     result.map(|u| (u, rects.len()))
 }
 
@@ -145,8 +145,15 @@ mod tests {
     fn changed_cells_are_grouped_tile_by_tile() {
         let mut ground = Ground::new(ae_nav::scenario::land_crossing_terrain(256));
         assert!(!ground.terrain.has_water());
-        let cx = 256usize;
-        ground.terrain.height[60 * cx + 60] = 0;
+        let mut bottom = TerrainPatch::new();
+        bottom.push(CellEdit {
+            height: Some(0),
+            lower: None,
+            ..edit(60, 60)
+        });
+        bottom.finish();
+        ground.terrain.apply_patch(bottom);
+        assert_eq!(ground.terrain.ground_height(60, 60), 0);
         let version = ground.terrain.version;
         let mut a = TerrainPatch::new();
         // Two cells in one tile, one across the tile boundary from them,
@@ -157,7 +164,7 @@ mod tests {
         a.finish();
         let mut b = TerrainPatch::new();
         b.push(CellEdit {
-            material: Some(ground.terrain.material[70 * cx + 100] ^ 1),
+            material: Some(ground.terrain.material(100, 70) ^ 1),
             lower: None,
             ..edit(100, 70)
         });

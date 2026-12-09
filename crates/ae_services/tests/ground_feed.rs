@@ -80,8 +80,9 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     let (mut changed, mut ticks_with_patches) = (std::collections::BTreeSet::new(), 0);
     let map = ae_nav::scenario::land_crossing_terrain(MAP_CELLS);
     let deepest = |t: &ae_nav::terrain::Terrain| {
-        (0..t.height.len())
-            .map(|i| map.height[i] - t.height[i])
+        (0..t.geom.cells_y)
+            .flat_map(|y| (0..t.geom.cells_x).map(move |x| (x, y)))
+            .map(|(x, y)| map.surface(x, y) - t.surface(x, y))
             .max()
             .unwrap_or(0)
     };
@@ -129,11 +130,11 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     let (mut differ, mut rose, mut sank) = (0, 0, 0);
     for y in 0..MAP_CELLS {
         for x in 0..MAP_CELLS {
-            let i = (y * MAP_CELLS + x) as usize;
-            let differs = (t.height[i], t.depth(i), t.blocked[i], t.material[i])
-                != (start.height[i], start.depth(i), start.blocked[i], start.material[i]);
-            rose += (t.height[i] > start.height[i]) as usize;
-            sank += (t.height[i] < start.height[i]) as usize;
+            let cell =
+                |t: &ae_nav::terrain::Terrain| (t.surface(x, y), t.depth(x, y), t.blocked_xy(x, y), t.material(x, y));
+            let differs = cell(t) != cell(start);
+            rose += (t.surface(x, y) > start.surface(x, y)) as usize;
+            sank += (t.surface(x, y) < start.surface(x, y)) as usize;
             ensure!(
                 !differs || changed.contains(&(x, y)),
                 "cell ({x}, {y}) changed unreported"

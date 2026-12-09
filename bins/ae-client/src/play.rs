@@ -296,7 +296,7 @@ mod tests {
             heightmap,
             pyramid,
             info,
-            materials: Some(terrain.material.clone()),
+            materials: Some(terrain.materials()),
         })
     }
 

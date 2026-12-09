@@ -272,7 +272,7 @@ fn resolve_obstacles(b: &mut Body, terrain: &Terrain, medium: &Medium, restituti
                     if !g.in_bounds(crate::math::CellPos::new(cx, cy)) {
                         continue;
                     }
-                    if terrain.open_for((cy * g.cells_x + cx) as usize, medium) {
+                    if terrain.open_for(cx, cy, medium) {
                         continue;
                     }
                     let rect_min_x = cx as f32 * cs;

@@ -4226,16 +4226,19 @@ fn coast_fixture_renders() {
     let gpu = gpu();
     let terrain = ae_nav::scenario::coast_terrain(512);
     let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) =
-        Heightmap::from_cells(cells, |x, y| terrain.ground_height(y * cells.0 + x) as f32 * 0.1, None);
+    let (heightmap, scale, offset) = Heightmap::from_cells(
+        cells,
+        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
+        None,
+    );
     let pyramid = build_pyramid(&heightmap, scale, offset);
-    let water = Some(terrain.water_level as f32 * 0.1);
+    let water = Some(terrain.water_level() as f32 * 0.1);
     let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
     let source = Arc::new(TerrainSource {
         heightmap,
         pyramid,
         info,
-        materials: Some(terrain.material.clone()),
+        materials: Some(terrain.materials()),
     });
     let extent = vk::Extent2D {
         width: 320,
@@ -10758,16 +10761,19 @@ fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> 
         ae_nav::scenario::land_crossing_terrain(512)
     };
     let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) =
-        Heightmap::from_cells(cells, |x, y| terrain.ground_height(y * cells.0 + x) as f32 * 0.1, None);
+    let (heightmap, scale, offset) = Heightmap::from_cells(
+        cells,
+        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
+        None,
+    );
     let pyramid = build_pyramid(&heightmap, scale, offset);
-    let level = terrain.has_water().then_some(terrain.water_level as f32 * 0.1);
+    let level = terrain.has_water().then_some(terrain.water_level() as f32 * 0.1);
     let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, level);
     let source = Arc::new(TerrainSource {
         heightmap,
         pyramid,
         info,
-        materials: Some(terrain.material.clone()),
+        materials: Some(terrain.materials()),
     });
     let side = terrain.geom.world_width();
     // The water crossing's big lake; the land crossing's middle.
@@ -11686,16 +11692,19 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
     let gpu = gpu();
     let terrain = ae_nav::scenario::coast_terrain(512);
     let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) =
-        Heightmap::from_cells(cells, |x, z| terrain.ground_height(z * cells.0 + x) as f32 * 0.1, None);
+    let (heightmap, scale, offset) = Heightmap::from_cells(
+        cells,
+        |x, z| terrain.ground_height(x as i32, z as i32) as f32 * 0.1,
+        None,
+    );
     let pyramid = build_pyramid(&heightmap, scale, offset);
-    let level = terrain.water_level as f32 * 0.1;
+    let level = terrain.water_level() as f32 * 0.1;
     let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, Some(level));
     let source = Arc::new(TerrainSource {
         heightmap,
         pyramid,
         info,
-        materials: Some(terrain.material),
+        materials: Some(terrain.materials()),
     });
     let identity = Mat4::IDENTITY.to_cols_array();
     let mut tower = Model {

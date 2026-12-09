@@ -21,7 +21,7 @@
 //! PNGs with fixed settings.
 
 use ae_nav::service::NavConfig;
-use ae_nav::terrain::{NO_WATER, TERRAIN_VERSION_INITIAL, Terrain};
+use ae_nav::terrain::{NO_WATER, Terrain, TerrainCells};
 use ae_vfs::Vfs;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -301,10 +301,9 @@ impl GameMap {
             .iter()
             .map(|t| MATERIALS.iter().position(|m| *m == t.material).unwrap() as u8)
             .collect();
-        let mut t = Terrain {
+        let mut t = TerrainCells {
             geom: g,
             seed: self.info.seed,
-            version: TERRAIN_VERSION_INITIAL,
             blocked: self
                 .types
                 .iter()
@@ -315,14 +314,12 @@ impl GameMap {
             material: self.types.iter().map(|&k| material[k as usize]).collect(),
             water_level: NO_WATER,
             water_depth: Vec::new(),
-            overlay: Vec::new(),
-            base_cost: Vec::new(),
         };
         debug_assert_eq!(t.blocked.len(), n);
         if let Some(level) = self.info.water_level {
             t.flood(level);
         }
-        t
+        t.finish()
     }
 
     /// The map of a terrain (square, without overlays): one type per
@@ -331,25 +328,26 @@ impl GameMap {
         ensure!(t.geom.cells_x == t.geom.cells_y, "maps are square");
         ensure!(t.overlay.is_empty(), "a terrain with cost overlays");
         let n = t.len();
-        let mut keys: Vec<(u8, u8, u8)> = (0..n).map(|i| (t.move_cost[i], t.blocked[i], t.material[i])).collect();
+        let cell = |i: usize| ((i as i32) % t.geom.cells_x, (i as i32) / t.geom.cells_x);
+        let key = |i: usize| {
+            let (x, y) = cell(i);
+            (t.move_cost[i], t.blocked_xy(x, y) as u8, t.material(x, y))
+        };
+        let mut keys: Vec<(u8, u8, u8)> = (0..n).map(key).collect();
         keys.sort_unstable();
         keys.dedup();
         ensure!(keys.len() <= 256, "{} distinct terrain types (at most 256)", keys.len());
         let mut height = Vec::with_capacity(n);
         for i in 0..n {
-            let g = t.ground_height(i);
+            let (x, y) = cell(i);
+            let g = t.ground_height(x, y);
             ensure!(
                 (0..=MAX_HEIGHT as i16).contains(&g),
                 "cell {i}: ground {g} dm (0..={MAX_HEIGHT})"
             );
             height.push(g as u16);
         }
-        let types = (0..n)
-            .map(|i| {
-                keys.binary_search(&(t.move_cost[i], t.blocked[i], t.material[i]))
-                    .unwrap() as u8
-            })
-            .collect();
+        let types = (0..n).map(|i| keys.binary_search(&key(i)).unwrap() as u8).collect();
         let types_table = keys
             .iter()
             .map(|&(cost, solid, m)| {
@@ -362,7 +360,7 @@ impl GameMap {
                 })
             })
             .collect::<Result<_>>()?;
-        let water_level = (t.water_level != NO_WATER).then_some(t.water_level);
+        let water_level = (t.water_level() != NO_WATER).then_some(t.water_level());
         Ok(Self {
             info: MapInfo {
                 version: 1,
@@ -408,10 +406,15 @@ mod tests {
             (a.geom.cells_x, a.geom.cell_size, a.geom.sector_cells, a.seed, a.version),
             (b.geom.cells_x, b.geom.cell_size, b.geom.sector_cells, b.seed, b.version)
         );
-        assert!(
-            a.height == b.height && a.blocked == b.blocked && a.move_cost == b.move_cost && a.material == b.material
-        );
-        assert!(a.water_level == b.water_level && a.water_depth == b.water_depth);
+        assert_eq!(a.move_cost, b.move_cost);
+        let cells = |t: &Terrain| {
+            (0..t.geom.cells_y)
+                .flat_map(|y| (0..t.geom.cells_x).map(move |x| (x, y)))
+                .map(|(x, y)| (t.surface(x, y), t.blocked_xy(x, y), t.material(x, y), t.depth(x, y)))
+                .collect::<Vec<_>>()
+        };
+        assert!(cells(a) == cells(b));
+        assert!(a.water_level() == b.water_level() && a.has_water() == b.has_water());
         assert_eq!(a.digest(), b.digest());
     }
 
@@ -463,9 +466,8 @@ mod tests {
             if name == "coast" {
                 for start in &back.info.starts {
                     let c = laid.geom.world_to_cell(ae_nav::math::WorldPos::new(start[0], start[1]));
-                    let i = laid.geom.cell_index(c);
-                    assert_eq!(laid.depth(i), 0, "coast start {start:?} is under water");
-                    assert_eq!(laid.blocked[i], 0, "coast start {start:?} is blocked");
+                    assert_eq!(laid.depth(c.x, c.y), 0, "coast start {start:?} is under water");
+                    assert!(!laid.blocked_xy(c.x, c.y), "coast start {start:?} is blocked");
                 }
             }
             std::fs::remove_file(path).ok();
