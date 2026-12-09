@@ -240,6 +240,7 @@ name = "ae_ground"
 version = "0.0.1"
 dependencies = [
  "serde",
+ "xxhash-rust",
 ]
 
 [[package]]

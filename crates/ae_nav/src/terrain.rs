@@ -172,32 +172,9 @@ fn no_water() -> i16 {
     NO_WATER
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Material {
-    Grass = 0,
-    Forest = 1,
-    Sand = 2,
-    Rock = 3,
-    Water = 4,
-    Road = 5,
-    Mud = 6,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CellEdit {
-    pub x: i32,
-    pub y: i32,
-    pub blocked: Option<bool>,
-    /// Set the ground to this height (decimetres).
-    pub height: Option<i16>,
-    /// Then lower the ground by this much (decimetres), from `height` or,
-    /// without it, from the ground as the patch lands; the ground stops at
-    /// 0. Several in one patch add up.
-    #[serde(default)]
-    pub lower: Option<i32>,
-    pub cost: Option<u8>,
-    pub material: Option<u8>,
-}
+/// The cell edits and materials are the ground's (`ae_ground`); a patch's
+/// edits carry nav's traversal cost too.
+pub use ae_ground::edit::{CellEdit, Material};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TerrainPatch {

@@ -1,5 +1,17 @@
-//! The ground of the map's cell grid and the edits that change it. For now
-//! it holds the crater code, which works on any grid through
-//! [`crater::GroundCells`]; `ae_nav`'s terrain is one.
+//! The ground of the map's cell grid and the edits that change it.
+//!
+//! - [`page`]: a field of cells on copy-on-write pages of 64 by 64.
+//! - [`version`]: [`version::GroundVersion`], the whole ground (bed,
+//!   blocked, material, the water level) at one commit, and
+//!   [`version::GroundStore`], which commits edits into new versions and
+//!   keeps the ground's digest by pages.
+//! - [`edit`]: the cell edits and how they change the ground
+//!   ([`edit::apply_ground`]).
+//! - [`crater`]: impact craters, on any grid through
+//!   [`crater::GroundCells`]; a ground version and `ae_nav`'s terrain are
+//!   two.
 
 pub mod crater;
+pub mod edit;
+pub mod page;
+pub mod version;

@@ -1,9 +1,10 @@
 [package]
 name = "ae_ground"
-description = "The ground: heights, water and materials of the map's cells, and the edits that change them (craters)."
+description = "The ground: heights, water and materials of the map's cells on copy-on-write pages, its versions and digest, and the edits that change it (cell edits, craters)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 serde.workspace = true
+xxhash-rust.workspace = true
