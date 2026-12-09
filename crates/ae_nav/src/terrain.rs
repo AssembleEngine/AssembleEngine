@@ -147,17 +147,14 @@ pub struct Terrain {
 }
 
 impl crate::crater::GroundCells for Terrain {
-    fn cells_x(&self) -> i32 {
-        self.geom.cells_x
+    fn is_open(&self, x: i32, y: i32) -> bool {
+        self.blocked[self.geom.cell_index(CellPos { x, y })] == 0
     }
-    fn is_open(&self, i: usize) -> bool {
-        self.blocked[i] == 0
+    fn ground_height(&self, x: i32, y: i32) -> i16 {
+        Terrain::ground_height(self, self.geom.cell_index(CellPos { x, y }))
     }
-    fn ground_height(&self, i: usize) -> i16 {
-        Terrain::ground_height(self, i)
-    }
-    fn set_ground(&mut self, i: usize, ground: i16) {
-        Terrain::set_ground(self, i, ground)
+    fn set_ground(&mut self, x: i32, y: i32, ground: i16) {
+        Terrain::set_ground(self, self.geom.cell_index(CellPos { x, y }), ground)
     }
 }
 

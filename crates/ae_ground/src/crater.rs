@@ -25,17 +25,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The ground a crater works on: a row-major grid of cells `cells_x` wide.
+/// The ground a crater works on: a grid of cells addressed by `(x, y)`.
+/// The crater only touches cells inside its window, which lies on the map.
 pub trait GroundCells {
-    /// Cells a row.
-    fn cells_x(&self) -> i32;
-    /// Whether cell index `i` is open (not blocked).
-    fn is_open(&self, i: usize) -> bool;
-    /// Ground height (decimetres) at cell index `i`, under any water.
-    fn ground_height(&self, i: usize) -> i16;
-    /// Set the ground at cell index `i` to `ground` decimetres, keeping the
+    /// Whether cell `(x, y)` is open (not blocked).
+    fn is_open(&self, x: i32, y: i32) -> bool;
+    /// Ground height (decimetres) at cell `(x, y)`, under any water.
+    fn ground_height(&self, x: i32, y: i32) -> i16;
+    /// Set the ground at cell `(x, y)` to `ground` decimetres, keeping the
     /// water surface where there is water.
-    fn set_ground(&mut self, i: usize, ground: i16);
+    fn set_ground(&mut self, x: i32, y: i32, ground: i16);
 }
 
 /// Ejecta thickness falls off as the cube of the distance in radii.
@@ -157,14 +156,23 @@ impl Crater {
     /// otherwise left out: a crater never leaves such a step.
     pub fn apply(&self, terrain: &mut impl GroundCells) {
         let (x0, y0, x1, y1) = self.window;
-        let cells_x = terrain.cells_x();
         let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
-        let index = |k: usize| ((y0 + (k / w) as i32) * cells_x + x0 + (k % w) as i32) as usize;
-        let open: Vec<bool> = (0..w * h).map(|k| terrain.is_open(index(k))).collect();
+        let cell = |k: usize| (x0 + (k % w) as i32, y0 + (k / w) as i32);
+        let open: Vec<bool> = (0..w * h)
+            .map(|k| {
+                let (x, y) = cell(k);
+                terrain.is_open(x, y)
+            })
+            .collect();
         let fixed: Vec<bool> = (0..w * h)
             .map(|k| k % w == 0 || k / w == 0 || k % w == w - 1 || k / w == h - 1)
             .collect();
-        let before: Vec<i32> = (0..w * h).map(|k| terrain.ground_height(index(k)) as i32).collect();
+        let before: Vec<i32> = (0..w * h)
+            .map(|k| {
+                let (x, y) = cell(k);
+                terrain.ground_height(x, y) as i32
+            })
+            .collect();
         let (low, high) = bounds(&before, &fixed, w, h, self.max_step);
         let shape = self.shape();
         for halving in 0..3 {
@@ -182,7 +190,8 @@ impl Crater {
             }
             for k in 0..w * h {
                 if g[k] != before[k] {
-                    terrain.set_ground(index(k), g[k] as i16);
+                    let (x, y) = cell(k);
+                    terrain.set_ground(x, y, g[k] as i16);
                 }
             }
             return;
@@ -347,17 +356,21 @@ mod tests {
         blocked: Vec<u8>,
     }
 
+    impl Terrain {
+        fn index(&self, x: i32, y: i32) -> usize {
+            (y * self.cells + x) as usize
+        }
+    }
+
     impl GroundCells for Terrain {
-        fn cells_x(&self) -> i32 {
-            self.cells
+        fn is_open(&self, x: i32, y: i32) -> bool {
+            self.blocked[self.index(x, y)] == 0
         }
-        fn is_open(&self, i: usize) -> bool {
-            self.blocked[i] == 0
+        fn ground_height(&self, x: i32, y: i32) -> i16 {
+            self.height[self.index(x, y)]
         }
-        fn ground_height(&self, i: usize) -> i16 {
-            self.height[i]
-        }
-        fn set_ground(&mut self, i: usize, ground: i16) {
+        fn set_ground(&mut self, x: i32, y: i32, ground: i16) {
+            let i = self.index(x, y);
             self.height[i] = ground;
         }
     }
@@ -396,8 +409,7 @@ mod tests {
                 for (dx, dy) in [(1, 0), (-1, 1), (0, 1), (1, 1)] {
                     let (a, b) = (x + dx, y + dy);
                     if (0..n).contains(&a) && (0..n).contains(&b) {
-                        let (i, j) = ((y * n + x) as usize, (b * n + a) as usize);
-                        count += ((t.ground_height(i) - t.ground_height(j)).abs() as i32 > limit) as usize;
+                        count += ((t.ground_height(x, y) - t.ground_height(a, b)).abs() as i32 > limit) as usize;
                     }
                 }
             }
