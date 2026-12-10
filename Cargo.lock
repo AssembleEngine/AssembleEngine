@@ -356,6 +356,7 @@ dependencies = [
  "ae_bot",
  "ae_catalog",
  "ae_gltf",
+ "ae_ground",
  "ae_model",
  "ae_nav",
  "ae_profile",

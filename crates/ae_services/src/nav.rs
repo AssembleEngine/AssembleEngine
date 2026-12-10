@@ -21,7 +21,12 @@
 //!    into one terrain patch (event order; a later edit of a cell wins; the
 //!    craters after the edits), see [`terrain_patch`] and [`crater`], then
 //!    adds and removes the `CostOverlay`s in event
-//!    order (each its own patch);
+//!    order (each its own patch). The patch's ground part (heights,
+//!    blocking, materials, craters) is committed at once to the world's
+//!    [`GroundStore`], which [`NavPlugin`]'s `instantiate` builds from the
+//!    service's start ground (its pages shared, not copied); the service
+//!    queues the patch with the version that made, and its repair applies
+//!    only the costs and overlays, onto that version;
 //! 5. steps the service on the bodies in service order (positions,
 //!    velocities and radii from the rows) on the service's own thread pool,
 //!    then writes positions, velocities and each agent's mode back;
@@ -42,6 +47,7 @@ use ae_abi::engine::{
     TEAM, TERRAIN_CRATER, TERRAIN_EDIT,
 };
 use ae_abi::{name_id, query};
+use ae_ground::version::GroundStore;
 use ae_nav::math::WorldPos;
 use ae_nav::nav::{MovementProfile, min_clearance_cells, profiles_for, water_profiles};
 use ae_nav::scenario::{self, Plan};
@@ -415,7 +421,10 @@ impl HostPlugin for NavPlugin {
                         if self.ground.is_some() {
                             service.keep_new_patches();
                         }
-                        Box::new(Nav::new(service, self.ground.clone()))
+                        // The world's ground: its commits start from the
+                        // service's start ground, sharing its pages.
+                        let store = Arc::new(Mutex::new(GroundStore::new(Arc::clone(&service.terrain.ground))));
+                        Box::new(Nav::new(service, store, self.ground.clone()))
                     }
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
@@ -546,6 +555,9 @@ struct Nav {
     service: NavService,
     used_groups: BTreeSet<u64>,
     scratch: Scratch,
+    /// The world's ground store: each step's terrain patch commits its
+    /// ground part here before the service queues it.
+    store: Arc<Mutex<GroundStore>>,
     ground: Option<Arc<GroundFeed>>,
 }
 
@@ -553,11 +565,12 @@ struct Nav {
 unsafe impl Send for Scratch {}
 
 impl Nav {
-    fn new(service: NavService, ground: Option<Arc<GroundFeed>>) -> Self {
+    fn new(service: NavService, store: Arc<Mutex<GroundStore>>, ground: Option<Arc<GroundFeed>>) -> Self {
         Self {
             service,
             used_groups: BTreeSet::new(),
             scratch: Scratch::default(),
+            store,
             ground,
         }
     }
@@ -729,7 +742,12 @@ impl HostSystem for Nav {
                     .extend(crater(c, geom.cell_size, geom.cells_x, geom.cells_y)?);
             }
             if !patch.is_empty() {
-                nav.queue_terrain_patch(patch);
+                let commit = self
+                    .store
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("the ground store's lock is poisoned"))?
+                    .commit(&patch.cells, &patch.craters);
+                nav.queue_update(patch, commit.version);
             }
         }
         // Cost overlays, in event order (each one patch).

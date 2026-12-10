@@ -9,6 +9,7 @@ license.workspace = true
 ae_abi.workspace = true
 ae_store.workspace = true
 ae_nav.workspace = true
+ae_ground.workspace = true
 ae_profile.workspace = true
 ae_sim.workspace = true
 ae_catalog.workspace = true

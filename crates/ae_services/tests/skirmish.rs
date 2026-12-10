@@ -416,7 +416,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         .collect();
     // Small row ranges, so the parallel systems (`face`, `scripts`) and
     // every serial one run over many ranges, and up to 4 workers share them.
-    let decisive = |workers: usize| -> Result<(u32, u64, u128, Watched)> {
+    let decisive = |workers: usize| -> Result<(u32, u64, u128, Watched, Parts)> {
         let cfg = RuntimeConfig {
             max_workers: 4,
             range_rows: 16,
@@ -512,13 +512,15 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                     "engaged: {} unit-ticks chasing, {} holding, {} resumed; {seen:?}",
                     engaged[0], engaged[1], engaged[2]
                 );
-                return Ok((m[0], m[2] as u64, rt.digest(&world)?.total, seen));
+                let digest = rt.digest(&world)?;
+                return Ok((m[0], m[2] as u64, digest.total, seen, digest.parts));
             }
         }
         println!("no winner; {seen:?}");
-        Ok((u32::MAX, 0, rt.digest(&world)?.total, seen))
+        let digest = rt.digest(&world)?;
+        Ok((u32::MAX, 0, digest.total, seen, digest.parts))
     };
-    let (winner, at, d, seen) = decisive(4)?;
+    let (winner, at, d, seen, parts) = decisive(4)?;
     println!("bot match: winner {winner:#x} at tick {at}, digest {:032x}", d);
     ensure!(
         seen.flashes > 0 && seen.impacts > 0 && seen.idle > 0 && seen.running > 0,
@@ -538,7 +540,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     );
     for workers in [1, 2] {
         ensure!(
-            decisive(workers)? == (winner, at, d, seen),
+            decisive(workers)? == (winner, at, d, seen, parts.clone()),
             "the match differs at {workers} worker(s)"
         );
     }
@@ -546,12 +548,81 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         (winner, at, d) == (0, 11657, 0xdce9_cc2a_033d_495e_8d17_fcd9_f4f9_df78),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
+    // The golden's digest part by part (name, hash, rows or system index),
+    // pinned so a change that adds a part can show every other part equal.
+    let unpinned = parts_differ(&parts, GOLDEN_PARTS);
+    ensure!(
+        unpinned.is_empty(),
+        "the golden bot match's digest parts differ:\n{}\nall parts:\n{}",
+        unpinned.join("\n"),
+        parts_table(&parts)
+    );
     println!(
         "{} spawned per allyteam, own rows in both render worlds; digest {:016x}",
         1 + UNITS,
         d2 as u64
     );
     Ok(())
+}
+
+/// A world digest's parts: (name, hash, rows or a host system's index).
+type Parts = Vec<(String, u128, u64)>;
+
+/// The golden bot match's digest parts, in digest order.
+const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
+    ("Fx", 0xc000009a7b053a7cfb09c10408be18de, 3),
+    ("BoneId", 0x00000000000000000000000000000000, 0),
+    ("NavAgent", 0x4f3d9ef5a5430a415ccb8ea9c8b7fb0d, 81),
+    ("NavMode", 0x0f9ec6a7f17415b10e44739f491ee443, 81),
+    ("Team", 0x6559332f6b8aa18d57e8582e3f5e6565, 82),
+    ("BoneAnim", 0x00000000000000000000000000000000, 0),
+    ("Orientation", 0xab8155633897ce3c9384ffc250096a9c, 81),
+    ("Look", 0xbb4a31bf9fad59224400773c4dfdb27a, 82),
+    ("Weapons", 0xb0b3c5b813c2b9367b1029be223f841e, 81),
+    ("Match", 0x3f3d28189878c26e20f10d8df82ead05, 1),
+    ("WeaponCooldown", 0xcab6267c87142f96eb2c1835ce500f69, 81),
+    ("Weapon", 0x46a30ef9b649c7269a29afd5333b6272, 81),
+    ("Script", 0xae4c94efee44ed296ef33f86f322b802, 81),
+    ("Callins", 0xc2708dbe38e6ca560ad26582df55befb, 81),
+    ("Death", 0x26b3b0627a3469f0fa5fd7d1105823ca, 82),
+    ("Health", 0xdb3e850417b6b811568cf5bed4d4c52a, 82),
+    ("Position", 0x3610b56966596ac71a357abd429afe80, 82),
+    ("Goal", 0x00000000000000000000000000000000, 0),
+    ("Queue", 0xbac4a3e9801c8c4c2898d1c5cd096616, 81),
+    ("Factory", 0x61238dccc7ffe3df9b84c0aab744ec56, 1),
+    ("Sensor", 0xe4ed4c23d1ee0deb4d7d0978bac9e47c, 82),
+    ("Expires", 0x5b0ffe5f599dabd45bddcb1a8e7ae977, 3),
+    ("Layers", 0x9199a2920c69d996b0d256ee9ba4bd6f, 81),
+    ("Def", 0xc8959f3bede16c272709f1cbf531acc3, 82),
+    ("Dying", 0xc105a93499b7059fb5c52b3de970413c, 3),
+    ("Armor", 0x4512b8426646845475d6026087f84724, 82),
+    ("Body", 0xa2d6cbe5d5be9213972e78195cb1439e, 82),
+    ("Aim", 0xe34153220316d8def2662a1d63b39386, 81),
+    ("(events)", 0x4c4304b84a9e72561b8f0ba6c885fc55, 0),
+    ("(host catalog_spawn)", 0xdf17db3cd3454aa7f8fc792cd8b1e2dd, 4),
+    ("(host nav)", 0xda3e5c5f3ffd4dc9e241794ab5569a19, 5),
+];
+
+/// One line for each part of `parts` that differs from `pinned`, by
+/// position, and for each one missing on either side.
+fn parts_differ(parts: &[(String, u128, u64)], pinned: &[(&str, u128, u64)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in 0..parts.len().max(pinned.len()) {
+        match (parts.get(i), pinned.get(i)) {
+            (Some((n, h, r)), Some(&(pn, ph, pr))) if (n.as_str(), *h, *r) == (pn, ph, pr) => {}
+            (got, want) => out.push(format!("part {i}: got {got:?}, pinned {want:?}")),
+        }
+    }
+    out
+}
+
+/// `parts` as the Rust table [`GOLDEN_PARTS`] holds.
+fn parts_table(parts: &[(String, u128, u64)]) -> String {
+    parts
+        .iter()
+        .map(|(n, h, r)| format!("    ({n:?}, 0x{h:032x}, {r}),"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Skirmish's `CRATER_MAX_STEP` (the guest crate is not a dependency).
