@@ -8,8 +8,8 @@
 //! - [`edit`]: the cell edits and how they change the ground
 //!   ([`edit::apply_ground`]).
 //! - [`crater`]: impact craters, on any grid through
-//!   [`crater::GroundCells`]; a ground version and `ae_nav`'s terrain are
-//!   two.
+//!   [`crater::GroundCells`]; a ground version is one (`ae_nav`'s
+//!   terrain holds one).
 
 pub mod crater;
 pub mod edit;

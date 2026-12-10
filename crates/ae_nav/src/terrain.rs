@@ -4,6 +4,9 @@
 //! version; navigation workers never observe a partially mutated terrain.
 use crate::math::{CellPos, Rect, WorldGeometry, WorldPos};
 use crate::rng::{fbm, hash2, Rng};
+use ae_ground::edit::apply_ground;
+use ae_ground::page::PageSet;
+use ae_ground::version::GroundVersion;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -46,7 +49,7 @@ pub enum WaterMode {
 pub const SURFACE_WATER_LEVEL: i16 = 168;
 
 /// `Terrain::water_level` of a map without water.
-pub const NO_WATER: i16 = i16::MIN;
+pub const NO_WATER: i16 = ae_ground::version::NO_WATER;
 
 /// Which water depths a unit may stand in, and whether it moves on the
 /// surface (ships, hover) or on the ground (land, amphibious).
@@ -198,69 +201,58 @@ impl TerrainCells {
                 );
             }
         }
+        let bed: Vec<i16> = if wet {
+            self.height
+                .iter()
+                .zip(&self.water_depth)
+                .map(|(&h, &d)| h - d)
+                .collect()
+        } else {
+            self.height
+        };
+        let ground = GroundVersion::from_flat(
+            self.geom.cells_x,
+            self.geom.cells_y,
+            &bed,
+            &self.blocked,
+            &self.material,
+            self.water_level,
+            wet,
+        );
         Terrain {
             geom: self.geom,
             seed: self.seed,
             version: TERRAIN_VERSION_INITIAL,
-            blocked: self.blocked,
-            height: self.height,
+            ground: Arc::new(ground),
             move_cost: self.move_cost,
-            material: self.material,
-            water_level: self.water_level,
-            water_depth: self.water_depth,
             overlay: Vec::new(),
             base_cost: Vec::new(),
         }
     }
 }
 
-/// A versioned map: its cells are read through accessors by (x, y); only
-/// the traversal costs (`move_cost`, and the overlay arrays) are nav's own
-/// flat arrays. Built by [`TerrainCells::finish`] and edited only by
-/// [`Terrain::apply_patch`].
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A versioned map: its ground (bed, blocked, material and the water
+/// level) is a [`GroundVersion`] on copy-on-write pages, read through
+/// accessors by (x, y); only the traversal costs (`move_cost`, and the
+/// overlay arrays) are nav's own flat arrays. Built by
+/// [`TerrainCells::finish`] and edited only by [`Terrain::apply_patch`].
+#[derive(Clone, Debug)]
 pub struct Terrain {
     pub geom: WorldGeometry,
     pub seed: u64,
+    /// Nav's patch counter: every patch bumps it, cost-only ones too.
     pub version: u32,
-    /// 0 = open, 1 = solid rock/water obstacle.
-    blocked: Vec<u8>,
-    /// What a unit stands on, in decimetres above an arbitrary datum: the
-    /// ground (0..=2400), or the water surface where the ground is under
-    /// water. Ground height is `height - depth`.
-    height: Vec<i16>,
+    /// The ground. Clones of the terrain share its pages; an edit copies
+    /// only the pages it writes while another version still holds them.
+    pub ground: Arc<GroundVersion>,
     /// Integer traversal cost in tenths (10 = ordinary ground).
     pub move_cost: Vec<u8>,
-    /// Palette / material id for display only.
-    material: Vec<u8>,
-    /// Water surface height in decimetres; `NO_WATER` for a dry map. Cells
-    /// whose ground is below it are under water.
-    #[serde(default = "no_water")]
-    water_level: i16,
-    /// Water depth per cell (decimetres); empty on a dry map. Kept apart
-    /// from `height` so dry maps run pathsim's code with no water work.
-    #[serde(default)]
-    water_depth: Vec<i16>,
     /// Cost overlays: extra traversal cost per cell (tenths) on top of
     /// `base_cost`; `move_cost` is their sum (`effective_cost`). Both are
     /// empty until the first overlay edit, so maps without overlays run
     /// with no overlay work and keep their digests.
-    #[serde(default)]
     pub overlay: Vec<u8>,
-    #[serde(default)]
     pub base_cost: Vec<u8>,
-}
-
-impl crate::crater::GroundCells for Terrain {
-    fn is_open(&self, x: i32, y: i32) -> bool {
-        !self.blocked_xy(x, y)
-    }
-    fn ground_height(&self, x: i32, y: i32) -> i16 {
-        Terrain::ground_height(self, x, y)
-    }
-    fn set_ground(&mut self, x: i32, y: i32, ground: i16) {
-        Terrain::set_ground(self, self.index(x, y), ground)
-    }
 }
 
 /// `move_cost` of a cell under overlays: blocked stays 255, open cells cost
@@ -271,10 +263,6 @@ pub fn effective_cost(base: u8, overlay: u8) -> u8 {
     } else {
         (base as u16 + overlay as u16).min(254) as u8
     }
-}
-
-fn no_water() -> i16 {
-    NO_WATER
 }
 
 /// The cell edits and materials are the ground's (`ae_ground`); a patch's
@@ -571,13 +559,6 @@ impl Terrain {
         self.move_cost.is_empty()
     }
 
-    /// Row-major index of the in-bounds cell (x, y).
-    #[inline]
-    fn index(&self, x: i32, y: i32) -> usize {
-        debug_assert!(self.geom.in_bounds(CellPos::new(x, y)));
-        (y * self.geom.cells_x + x) as usize
-    }
-
     pub fn is_blocked(&self, c: CellPos) -> bool {
         self.geom.in_bounds(c) && self.blocked_xy(c.x, c.y)
     }
@@ -587,7 +568,8 @@ impl Terrain {
     /// Whether the in-bounds cell (x, y) is an obstacle.
     #[inline]
     pub fn blocked_xy(&self, x: i32, y: i32) -> bool {
-        self.blocked[self.index(x, y)] != 0
+        debug_assert!(self.geom.in_bounds(CellPos::new(x, y)));
+        self.ground.blocked(x, y)
     }
     pub fn height_at(&self, c: CellPos) -> i16 {
         self.surface(c.x, c.y)
@@ -600,67 +582,55 @@ impl Terrain {
     }
     /// Every cell's material id, row by row (a copy, for display).
     pub fn materials(&self) -> Vec<u8> {
-        self.material.clone()
+        let (w, h) = (self.geom.cells_x, self.geom.cells_y);
+        let mut out = Vec::with_capacity(self.len());
+        for y in 0..h {
+            for x in 0..w {
+                out.push(self.ground.material(x, y));
+            }
+        }
+        out
     }
     /// The material id (display only) of the in-bounds cell (x, y).
     #[inline]
     pub fn material(&self, x: i32, y: i32) -> u8 {
-        self.material[self.index(x, y)]
+        debug_assert!(self.geom.in_bounds(CellPos::new(x, y)));
+        self.ground.material(x, y)
     }
 
+    /// Whether the map was flooded: it has a water level (and its cells a
+    /// depth), even where no cell lies under it.
     #[inline]
     pub fn has_water(&self) -> bool {
-        !self.water_depth.is_empty()
+        self.ground.wet
     }
 
     /// The water surface in decimetres; `NO_WATER` on a dry map.
     #[inline]
     pub fn water_level(&self) -> i16 {
-        self.water_level
+        self.ground.water_level
     }
 
     /// What a unit stands on at (x, y), in decimetres: the ground, or the
     /// water surface where the ground is under water.
     #[inline]
     pub fn surface(&self, x: i32, y: i32) -> i16 {
-        self.height[self.index(x, y)]
+        debug_assert!(self.geom.in_bounds(CellPos::new(x, y)));
+        self.ground.surface(x, y)
     }
 
     /// Water depth (decimetres) over the cell (x, y); 0 when dry.
     #[inline]
     pub fn depth(&self, x: i32, y: i32) -> i16 {
-        self.depth_of(self.index(x, y))
-    }
-
-    #[inline]
-    fn depth_of(&self, i: usize) -> i16 {
-        if self.water_depth.is_empty() {
-            0
-        } else {
-            self.water_depth[i]
-        }
-    }
-
-    /// Set the ground at cell index `i` to `ground` decimetres; the water
-    /// surface stays where it is.
-    fn set_ground(&mut self, i: usize, ground: i16) {
-        if self.water_depth.is_empty() {
-            self.height[i] = ground;
-        } else {
-            self.water_depth[i] = (self.water_level as i32 - ground as i32).max(0) as i16;
-            self.height[i] = ground.max(self.water_level);
-        }
+        debug_assert!(self.geom.in_bounds(CellPos::new(x, y)));
+        self.ground.depth(x, y)
     }
 
     /// Ground height at the cell (x, y), under any water.
     #[inline]
     pub fn ground_height(&self, x: i32, y: i32) -> i16 {
-        self.ground_of(self.index(x, y))
-    }
-
-    #[inline]
-    fn ground_of(&self, i: usize) -> i16 {
-        self.height[i] - self.depth_of(i)
+        debug_assert!(self.geom.in_bounds(CellPos::new(x, y)));
+        self.ground.bed(x, y)
     }
 
     /// Height of what a unit in `medium` stands on at (x, y): the water
@@ -678,8 +648,7 @@ impl Terrain {
     /// slope and clearance): not an obstacle and a depth the medium allows.
     #[inline]
     pub fn open_for(&self, x: i32, y: i32, medium: &Medium) -> bool {
-        let i = self.index(x, y);
-        self.blocked[i] == 0 && medium.allows(self.depth_of(i))
+        !self.blocked_xy(x, y) && medium.allows(self.depth(x, y))
     }
     pub fn world_of_cell(&self, c: CellPos) -> WorldPos {
         self.geom.cell_center(c)
@@ -696,10 +665,25 @@ impl Terrain {
     }
 
     /// Apply `patch` in place as the next version; returns it stamped with
-    /// that version. Per cell edit: blocking makes the cell rock at cost
-    /// 255; unblocking sets a cost of 255 to 10, and turns rock into grass
-    /// when the cell was blocked before the edit.
-    pub fn apply_patch(&mut self, mut patch: TerrainPatch) -> TerrainPatch {
+    /// that version: its ground part ([`apply_ground`]: blocking makes the
+    /// cell rock; unblocking turns rock into grass when the cell was
+    /// blocked before the edit), then its costs ([`Terrain::apply_costs`]).
+    /// The ground copies only the pages it writes that another version
+    /// still holds.
+    pub fn apply_patch(&mut self, patch: TerrainPatch) -> TerrainPatch {
+        if patch.changes_ground() {
+            let ground = Arc::make_mut(&mut self.ground);
+            let mut written = PageSet::new(ground.page_count());
+            apply_ground(ground, &patch.cells, &patch.craters, &mut written);
+        }
+        self.apply_costs(patch)
+    }
+
+    /// The cost part of `patch`, as the next version; returns it stamped
+    /// with that version. Per cell edit: a cost sets the base cost under
+    /// any overlays; blocking sets 255; unblocking sets a cost of 255 to
+    /// 10. Then the overlays. Reads nothing of the ground.
+    pub fn apply_costs(&mut self, mut patch: TerrainPatch) -> TerrainPatch {
         self.version += 1;
         patch.version = self.version;
         for e in &patch.cells {
@@ -707,14 +691,6 @@ impl Terrain {
                 continue;
             }
             let i = (e.y * self.geom.cells_x + e.x) as usize;
-            let was_blocked = self.blocked[i] != 0;
-            if let Some(b) = e.blocked {
-                self.blocked[i] = b as u8;
-            }
-            if e.height.is_some() || e.lower.is_some() {
-                let set = e.height.map_or(self.ground_of(i), |h| h.clamp(0, 2400));
-                self.set_ground(i, (set as i32 - e.lower.unwrap_or(0).max(0)).max(0) as i16);
-            }
             // Cost edits set the base cost under any overlays.
             let layered = !self.overlay.is_empty();
             let cost = if layered {
@@ -725,30 +701,15 @@ impl Terrain {
             if let Some(c) = e.cost {
                 *cost = c;
             }
-            if let Some(m) = e.material {
-                self.material[i] = m;
-            }
             if e.blocked == Some(true) {
-                self.material[i] = Material::Rock as u8;
                 *cost = 255;
             }
-            if e.blocked == Some(false) {
-                if *cost == 255 {
-                    *cost = 10;
-                }
-                // The material follows the cell's own blocked state, not
-                // the cost: unblocking a cell that was blocked before this
-                // edit turns its rock into grass.
-                if was_blocked && self.material[i] == Material::Rock as u8 {
-                    self.material[i] = Material::Grass as u8;
-                }
+            if e.blocked == Some(false) && *cost == 255 {
+                *cost = 10;
             }
             if layered {
                 self.move_cost[i] = effective_cost(self.base_cost[i], self.overlay[i]);
             }
-        }
-        for c in &patch.craters {
-            c.apply(self);
         }
         if !patch.overlay.is_empty() && self.overlay.is_empty() {
             self.base_cost = self.move_cost.clone();
@@ -770,7 +731,7 @@ impl Terrain {
     /// Callers cache band digests so an edit rehashes only its own bands.
     pub fn digest(&self) -> u64 {
         let bands: Vec<u64> = (0..self.digest_bands()).map(|b| self.band_digest(b)).collect();
-        Self::digest_of_bands_with_water(self.version, self.water_level, &bands)
+        Self::digest_of_bands_with_water(self.version, self.water_level(), &bands)
     }
 
     pub fn digest_bands(&self) -> usize {
@@ -782,22 +743,34 @@ impl Terrain {
         (y.clamp(0, self.geom.cells_y - 1) as usize) / DIGEST_BAND_ROWS
     }
 
+    /// Per cell of the band's rows, row-major: the blocked byte, the cost
+    /// and the surface in one word; the depth on a flooded map; the
+    /// overlay and base cost once overlays exist.
     pub fn band_digest(&self, band: usize) -> u64 {
-        let w = self.geom.cells_x.max(0) as usize;
-        let lo = band * DIGEST_BAND_ROWS * w;
-        let hi = (lo + DIGEST_BAND_ROWS * w).min(self.blocked.len());
+        let w = self.geom.cells_x.max(0);
+        let rows = self.geom.cells_y.max(0) as usize;
+        let y0 = (band * DIGEST_BAND_ROWS).min(rows);
+        let y1 = (y0 + DIGEST_BAND_ROWS).min(rows);
         let mut h = crate::rng::StateHasher::new();
-        let wet = !self.water_depth.is_empty();
+        let g = &self.ground;
+        let (wet, level) = (g.wet, g.water_level);
         let layered = !self.overlay.is_empty();
-        for i in lo..hi {
-            h.u64(
-                ((self.blocked[i] as u64) << 40) | ((self.move_cost[i] as u64) << 16) | (self.height[i] as u16 as u64),
-            );
-            if wet {
-                h.u32(self.water_depth[i] as u16 as u32);
-            }
-            if layered {
-                h.u32((self.overlay[i] as u32) << 8 | self.base_cost[i] as u32);
+        for y in y0 as i32..y1 as i32 {
+            let row = y as usize * w as usize;
+            for span in g.row(y, 0, w) {
+                let at = row + span.x0 as usize;
+                let cost = &self.move_cost[at..at + span.bed.len()];
+                for (k, (&bed, &blocked)) in span.bed.iter().zip(span.blocked).enumerate() {
+                    let surface = bed.max(level);
+                    h.u64(((blocked as u64) << 40) | ((cost[k] as u64) << 16) | (surface as u16 as u64));
+                    if wet {
+                        let depth = (level as i32 - bed as i32).max(0) as i16;
+                        h.u32(depth as u16 as u32);
+                    }
+                    if layered {
+                        h.u32((self.overlay[at + k] as u32) << 8 | self.base_cost[at + k] as u32);
+                    }
+                }
             }
         }
         h.finish()

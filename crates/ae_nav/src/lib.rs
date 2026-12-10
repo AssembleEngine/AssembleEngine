@@ -7,8 +7,9 @@
 
 pub mod avoidance;
 pub mod collision;
-/// The crater code lives in `ae_ground`; [`terrain::Terrain`] is one of
-/// its [`crater::GroundCells`].
+/// The crater code lives in `ae_ground`; [`terrain::Terrain`]'s ground
+/// is a [`ae_ground::version::GroundVersion`], one of its
+/// [`crater::GroundCells`].
 pub use ae_ground::crater;
 pub mod math;
 pub mod nav;
