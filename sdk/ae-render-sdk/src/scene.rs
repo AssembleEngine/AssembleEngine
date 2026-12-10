@@ -304,6 +304,10 @@ pub struct Graph<M> {
     table: TableBuilder,
     names: Vec<String>,
     resource_count: u32,
+    /// Per resource: where its storage handles per mip start in the index
+    /// table's mip part ([`NO_INDEX`]: it has none), and their count.
+    mip_starts: Vec<u32>,
+    mip_words: usize,
     passes: Vec<Exec<M>>,
     pass_names: Vec<String>,
 }
@@ -315,6 +319,8 @@ impl<M> Default for Graph<M> {
             table: TableBuilder::new(),
             names: Vec::new(),
             resource_count: 0,
+            mip_starts: Vec::new(),
+            mip_words: 0,
             passes: Vec::new(),
             pass_names: Vec::new(),
         }
@@ -331,13 +337,20 @@ impl<M> Graph<M> {
         self.resource_count += 1;
     }
 
+    /// An image. One with storage usage and more than one mip also gets a
+    /// storage handle per mip ([`Indices::storage_image_mip`]).
     pub fn image(&mut self, name: &str, spec: ImageSpec, class: Class) -> ImageId {
         self.named(name);
+        let mips = abi::table::storage_mips(spec.usage, spec.mip_levels);
+        self.mip_starts
+            .push(if mips > 0 { self.mip_words as u32 } else { NO_INDEX });
+        self.mip_words += mips;
         ImageId(self.builder.image(name, spec, class).0)
     }
 
     pub fn buffer(&mut self, name: &str, size: u64, usage: u32, class: Class) -> BufferId {
         self.named(name);
+        self.mip_starts.push(NO_INDEX);
         BufferId(self.builder.buffer(name, size, usage, class).0)
     }
 
@@ -417,6 +430,8 @@ impl<M> Graph<M> {
 pub struct Indices<'a> {
     indices: &'a [u32],
     layout: IndexTable,
+    /// Per resource: where its storage handles per mip start.
+    mip_starts: &'a [u32],
 }
 
 impl Indices<'_> {
@@ -432,8 +447,30 @@ impl Indices<'_> {
         self.resource_index(image.0, 0)
     }
 
+    /// The global storage-image index of an image: a view of all its
+    /// mips, which a shader writes at mip 0.
     pub fn storage_image(&self, image: ImageId) -> u32 {
         self.resource_index(image.0, 1)
+    }
+
+    /// The global storage-image index of a view of mip `mip` alone, for an
+    /// image with storage usage and more than one mip ([`NO_INDEX`] for
+    /// any other, or a mip past its last).
+    pub fn storage_image_mip(&self, image: ImageId, mip: u32) -> u32 {
+        let Some(&start) = self.mip_starts.get(image.0 as usize) else {
+            return NO_INDEX;
+        };
+        let next = self.mip_starts[image.0 as usize + 1..]
+            .iter()
+            .find(|&&s| s != NO_INDEX)
+            .map_or(self.layout.mips, |&s| s as usize);
+        if start == NO_INDEX || start as usize + mip as usize >= next {
+            return NO_INDEX;
+        }
+        self.indices
+            .get(self.layout.mip(start as usize + mip as usize))
+            .copied()
+            .unwrap_or(NO_INDEX)
     }
 
     pub fn storage_buffer(&self, buffer: BufferId) -> u32 {
@@ -670,6 +707,7 @@ pub mod rt {
         declared: (Vec<u8>, Vec<u8>),
         indices: Vec<u32>,
         layout: IndexTable,
+        mip_starts: Vec<u32>,
         area: Vec<u8>,
         output: [u32; 8],
         input: [u8; FRAME_DATA_BYTES],
@@ -689,7 +727,9 @@ pub mod rt {
                     resources: 0,
                     samplers: 0,
                     assets: 0,
+                    mips: 0,
                 },
+                mip_starts: Vec::new(),
                 area: vec![0; DECLARE_AREA_BYTES],
                 output: [0; 8],
                 input: [0; FRAME_DATA_BYTES],
@@ -739,7 +779,9 @@ pub mod rt {
                 resources: graph.resource_count as usize,
                 samplers: graph.table.sampler_count(),
                 assets: graph.table.asset_count(),
+                mips: graph.mip_words,
             };
+            self.mip_starts = std::mem::take(&mut graph.mip_starts);
             self.indices = vec![NO_INDEX; self.layout.words()];
             self.declared = (graph.builder.finish(), graph.table.finish());
             self.passes = graph.passes;
@@ -769,6 +811,7 @@ pub mod rt {
                 let ix = Indices {
                     indices: &self.indices,
                     layout: self.layout,
+                    mip_starts: &self.mip_starts,
                 };
                 module.update(&frame, &ix, &mut self.uploads);
                 for (pass, exec) in self.passes.iter_mut().enumerate() {

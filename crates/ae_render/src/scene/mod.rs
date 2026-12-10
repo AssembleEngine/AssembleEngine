@@ -149,6 +149,9 @@ struct Handles {
     storage_image: Option<StorageImageHandle>,
     buffer: Option<BufferHandle>,
     uniform: Option<UniformBufferHandle>,
+    /// A storage image with mips: one per mip, of a view of that mip alone
+    /// (the index table's mip part).
+    mips: Vec<StorageImageHandle>,
 }
 
 impl Handles {
@@ -174,6 +177,19 @@ impl Handles {
         if let Some(h) = self.uniform.take() {
             bindless.retire_uniform_buffer(h);
         }
+        for h in self.mips.drain(..) {
+            bindless.retire_storage_image(h);
+        }
+    }
+}
+
+/// The storage handles per mip a resource of the module's declaration has
+/// in the index table ([`t::storage_mips`]; none for the engine's inputs,
+/// whose description is the engine's).
+fn storage_mips(kind: &Kind, desc: &ResourceDesc) -> usize {
+    match (kind, desc) {
+        (Kind::Engine(_), _) | (_, ResourceDesc::Buffer(_)) => 0,
+        (_, ResourceDesc::Image(i)) => t::storage_mips(i.usage.as_raw(), i.mip_levels),
     }
 }
 
@@ -182,6 +198,8 @@ struct HostResource {
     desc: ResourceDesc,
     images: Vec<OwnedImage>,
     buffers: Vec<OwnedBuffer>,
+    /// The views of single mips behind `handles.mips`.
+    mip_views: Vec<vk::ImageView>,
     handles: Handles,
     identity: u64,
     /// Used by the current declaration.
@@ -191,6 +209,9 @@ struct HostResource {
 impl HostResource {
     fn destroy(&mut self, gpu: &GpuDevice, bindless: &mut Bindless) {
         self.handles.retire(bindless);
+        for v in self.mip_views.drain(..) {
+            unsafe { gpu.device.destroy_image_view(v, None) };
+        }
         for mut i in self.images.drain(..) {
             i.destroy(gpu);
         }
@@ -251,6 +272,8 @@ pub struct Declaration {
 /// One declaration's decoded table and what was built from it.
 struct Declared {
     classes: Vec<Kind>,
+    /// Per resource: its storage handles per mip in the index table.
+    mips: Vec<usize>,
     names: Vec<String>,
     infos: Vec<replay::PassInfo>,
     clears: BTreeMap<(u32, u32), [f32; 4]>,
@@ -655,6 +678,11 @@ impl ModuleScene {
             resources: kinds.len(),
             samplers: samplers.len(),
             assets: loaded.len(),
+            mips: kinds
+                .iter()
+                .zip(&graph.resources)
+                .map(|(k, r)| storage_mips(k, &r.desc))
+                .sum(),
         };
         ensure!(
             layout.words() == index_words as usize,
@@ -663,7 +691,13 @@ impl ModuleScene {
             layout.words()
         );
         let names = graph.resources[..kinds.len()].iter().map(|r| r.name.clone()).collect();
+        let mips = kinds
+            .iter()
+            .zip(&graph.resources)
+            .map(|(k, r)| storage_mips(k, &r.desc))
+            .collect();
         self.declared = Some(Declared {
+            mips,
             classes: kinds,
             names,
             infos,
@@ -705,6 +739,17 @@ impl ModuleScene {
                 Kind::Engine(n) => engine.indices(n),
             };
             words[at..at + 4].copy_from_slice(&v);
+        }
+        let mut at = d.layout.mip(0);
+        for (kind, &n) in d.classes.iter().zip(&d.mips) {
+            let handles = match kind {
+                Kind::State(name) | Kind::Upload(name) => self.host.get(name).map(|r| &r.handles.mips),
+                _ => None,
+            };
+            for m in 0..n {
+                words[at + m] = handles.and_then(|h| h.get(m)).map_or(NO_INDEX, |h| h.index);
+            }
+            at += n;
         }
         for (i, s) in d.samplers.iter().enumerate() {
             words[d.layout.sampler(i)] = s.index;
@@ -862,6 +907,9 @@ impl ModuleScene {
     pub fn destroy_gpu(&mut self, gpu: &GpuDevice) {
         self.destroy_pipelines(gpu);
         for (_, mut r) in std::mem::take(&mut self.host) {
+            for v in r.mip_views.drain(..) {
+                unsafe { gpu.device.destroy_image_view(v, None) };
+            }
             for mut i in r.images.drain(..) {
                 i.destroy(gpu);
             }
@@ -953,6 +1001,7 @@ fn make_host_resource(
         desc,
         images: Vec::new(),
         buffers: Vec::new(),
+        mip_views: Vec::new(),
         handles: Handles::default(),
         identity,
         live: true,
@@ -1061,6 +1110,25 @@ fn make_host_resource(
             }
             if i.usage.contains(vk::ImageUsageFlags::STORAGE) {
                 r.handles.storage_image = Some(bindless.storage_image(image.view, vk::ImageLayout::GENERAL)?);
+            }
+            // A storage image with mips: a view and a storage handle per
+            // mip, so a pass can write each.
+            for mip in 0..t::storage_mips(i.usage.as_raw(), i.mip_levels) as u32 {
+                let info = vk::ImageViewCreateInfo::default()
+                    .image(image.image)
+                    .view_type(view)
+                    .format(i.format)
+                    .subresource_range(vk::ImageSubresourceRange {
+                        base_mip_level: mip,
+                        level_count: 1,
+                        ..range
+                    });
+                let v = unsafe { gpu.device.create_image_view(&info, None) }?;
+                gpu.set_name(v, &format!("{name} mip {mip}"));
+                r.mip_views.push(v);
+                r.handles
+                    .mips
+                    .push(bindless.storage_image(v, vk::ImageLayout::GENERAL)?);
             }
             r.images.push(image);
         }

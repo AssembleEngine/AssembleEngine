@@ -19,8 +19,14 @@
 //! After every bake the host writes the global bindless indices into the
 //! index table the module handed it with `declare` ([`IndexTable`]):
 //! [`RESOURCE_INDEX_WORDS`] per graph resource, one per sampler,
-//! [`ASSET_INDEX_WORDS`] per asset. [`NO_INDEX`] marks an index the
-//! resource does not have (a buffer has no sampled image).
+//! [`ASSET_INDEX_WORDS`] per asset, then the storage handles per mip: one
+//! word per level of each image with storage usage and more than one mip
+//! ([`storage_mips`]), in resource order, each the storage index of a view
+//! of that level alone (a resource's storage image word is a view of all
+//! its levels, which a shader writes at level 0). [`NO_INDEX`] marks an
+//! index the resource does not have (a buffer has no sampled image; the
+//! host makes per-mip handles for the module's own `State` and `Upload`
+//! images only).
 
 pub const TABLE_MAGIC: u32 = u32::from_le_bytes(*b"AEMT");
 pub const TABLE_VERSION: u32 = 1;
@@ -709,6 +715,18 @@ impl<'a> Table<'a> {
     }
 }
 
+/// The storage handles per mip an image has in the index table: one per
+/// level when its usage (`VkImageUsageFlags`) has storage and it has more
+/// than one level, else none.
+pub fn storage_mips(usage: u32, mip_levels: u32) -> usize {
+    const USAGE_STORAGE: u32 = 0x8;
+    if usage & USAGE_STORAGE != 0 && mip_levels > 1 {
+        mip_levels as usize
+    } else {
+        0
+    }
+}
+
 /// The index table's layout for a declaration: where each part starts, in
 /// words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -716,11 +734,19 @@ pub struct IndexTable {
     pub resources: usize,
     pub samplers: usize,
     pub assets: usize,
+    /// The storage handles per mip, all images together ([`storage_mips`]).
+    pub mips: usize,
 }
 
 impl IndexTable {
     pub fn words(&self) -> usize {
-        self.resources * RESOURCE_INDEX_WORDS + self.samplers + self.assets * ASSET_INDEX_WORDS
+        self.mip(0) + self.mips
+    }
+
+    /// Word `at` of the storage handles per mip (an image's run starts at
+    /// the sum of [`storage_mips`] of the images declared before it).
+    pub fn mip(&self, at: usize) -> usize {
+        self.resources * RESOURCE_INDEX_WORDS + self.samplers + self.assets * ASSET_INDEX_WORDS + at
     }
 
     pub fn resource(&self, index: usize) -> usize {
@@ -864,12 +890,20 @@ mod tests {
     }
 
     #[test]
-    fn the_index_table_puts_samplers_after_resources_and_assets_last() {
+    fn the_index_table_puts_samplers_after_resources_then_assets_then_mips() {
         let t = IndexTable {
             resources: 3,
             samplers: 2,
             assets: 2,
+            mips: 5,
         };
-        assert_eq!((t.resource(2), t.sampler(1), t.asset(1), t.words()), (8, 13, 18, 22));
+        assert_eq!(
+            (t.resource(2), t.sampler(1), t.asset(1), t.mip(1), t.words()),
+            (8, 13, 18, 23, 27)
+        );
+        assert_eq!(
+            (storage_mips(0x8 | 0x4, 4), storage_mips(0x8, 1), storage_mips(0x4, 4)),
+            (4, 0, 0)
+        );
     }
 }
