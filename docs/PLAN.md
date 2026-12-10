@@ -9304,12 +9304,43 @@ Progress:
    `a_tile_reads_what_the_cells_read` (four media). `ae_nav`'s `golden`, `reference_sim`,
    `service_vs_reference`, `water` and `coast` pass unchanged; the frozen reference's text is
    unchanged.
+8. **The service commits the ground at once; a repair takes the pinned version**
+   (`ae_nav::service`, `workers`):
+   - `queue_update(patch, ground)` queues a patch with the ground right after it, and sets the
+     service's latest ground to it. `queue_terrain_patch` (standalone use: the tests, the
+     scenarios, navbench and, until the plugin has its store, `ae_services`' nav) commits the
+     patch's ground part to the service's own `GroundStore`, made at its first call from the
+     latest ground, then calls `queue_update` with the version that made. An overlay patch has no
+     ground part and is queued with the latest ground.
+   - When a queued patch is handled, its ground becomes the committed ground. `start_repair`
+     takes every handled patch not yet repaired, so it submits `WorkerJob::RepairOnto` with the
+     committed ground, never the store's current one. The worker copies the previous terrain,
+     takes that ground whole and applies only the patches' costs and overlays (`apply_costs`).
+   - The frozen reference still applies whole patches at repair (`RepairHierarchy`, unchanged),
+     so `service_vs_reference`'s per-repair `(version, digest)` compares ground committed at once
+     with ground applied at repair.
+
+   `ae_nav`'s `golden`, `reference_sim` (with `sim_golden_body`), `service_vs_reference` and
+   `overlay` pass, with every digest unchanged; the frozen reference's text is unchanged. The new
+   `overlay::an_overlay_after_a_ground_edit_lands_on_its_ground` queues a brush and an overlay
+   before one tick (two repairs) and checks that the result equals both patches applied in order
+   with the brush still standing; it fails if `queue_update` does not advance the latest ground.
+   `overlay::a_repair_lands_its_own_patches_ground` queues two brushes before one tick: the first
+   repair lands the first brush only (equal to the start plus it, the second's cells still open),
+   the second both, and the cached terrain digest equals a full one after each; it fails if
+   `start_repair` takes the latest ground instead of the committed one.
+   Found on the way, older than this change: the first overlay changes every band's hash (the
+   overlay words start), but the install rehashes only the repair's rows, so from then on the
+   service's cached terrain digest differs from a full `Terrain::digest`. It is deterministic and
+   pinned by the digests, so it stays as it is for now.
 
 Not built yet:
-- the rest of step 2: the service's commit at once with repairs on the pinned version, the
-  plugin's store and `host(ground)`'s digest;
+- the rest of step 2: the plugin's ground store (nav commits into it with `queue_update`) and
+  `host(ground)`'s digest;
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
   ground; unit-relative effects; picking on volumes).
+- the cached terrain digest after the first overlay (item 8): fixing it changes the digest of any
+  run with overlays.
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
