@@ -439,7 +439,9 @@ world's `GroundStore`, which the nav plugin builds from the start ground and who
 plugin's `ground` host system carries as the world's `(host ground)` part; standalone, the service
 commits into its own), and the repair
 takes the ground pinned for its last patch, applying only the costs on the worker. The
-service hands each patch to the renderer's ground feed the tick it commits it. It repairs paths
+service hands each patch to the renderer's ground feed the tick it commits it; with a `GroundOut`
+(`NavPlugin::ground_out`, not yet read by the client) the `nav` host system also publishes each
+commit that changed the ground: the version, shared, and its dirty rects. It repairs paths
 for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
 `NavRepaired` when the repair lands.
 
@@ -610,7 +612,7 @@ rows below.
    ae_sensors           per-allyteam coverage grids
 
  NATIVE SERVICES
-   ae_ground            the ground on CoW pages: versions, store, digest; edits, craters
+   ae_ground            the ground on CoW pages: versions, store, digest, GroundOut; edits, craters
    ae_nav               terrain, sectors/portals, flow fields, ORCA, collision
    ae_spatial           per-tick uniform grid, batch queries as hit streams
 

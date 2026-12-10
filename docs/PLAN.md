@@ -9379,9 +9379,25 @@ Progress:
    change their digest: no pinned digest has one (Skirmish emits none). `overlay`'s
    `an_overlay_after_a_ground_edit_lands_on_its_ground` now checks the cached digest against a
    full one after the overlay too, and fails without the fix.
+12. **Step 3 started: `GroundOut` publishes ground versions** (`ae_ground::out`), beside the
+    `GroundFeed`, which the client still reads. `GroundOut` holds the latest committed version and
+    the rects changed since a reader last took it: `publish` swaps the `Arc` and extends the rects
+    under a lock, `take` empties the slot (`None` when nothing came). `NavPlugin::ground_out`
+    (default `None`) gives it to `nav`, which publishes each commit that changed the ground (the
+    store's version, shared; a cost-only patch publishes nothing).
+
+    `ae_ground`'s `take_returns_the_latest_version_and_every_rect_since` checks the slot.
+    `ground_feed` now runs its fed world with both outputs: the digest equals the plain run's, and
+    after every one of the 2,000 ticks the version taken (the start map's until the first) equals
+    the feed's patches applied to the start map, nav's committed ground, cell for cell (bed,
+    blocked, material, level, wet), so after a repair it is the ground that repair landed; every
+    cell a taken version changed lies in its rects. At 200 foxes a side on the 256-cell land map,
+    73 versions came in 73 ticks with 76 rects.
 Not built yet:
-- steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
-  ground; unit-relative effects; picking on volumes).
+- step 3's rest (the terrain editor samples a ground version; the client's ground thread reads
+  versions and `GroundFeed` goes; `--relief` goes; the error pyramid on the GPU);
+- steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
+  picking on volumes).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
