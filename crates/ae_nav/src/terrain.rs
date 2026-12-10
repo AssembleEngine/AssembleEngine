@@ -311,17 +311,6 @@ impl TerrainPatch {
                 .any(|e| e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some())
     }
 
-    /// The cells whose ground (blocked, height or material) the patch may
-    /// change: its ground edits and every cell of its craters' windows.
-    pub fn ground_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        let edits = self
-            .cells
-            .iter()
-            .filter(|e| e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some())
-            .map(|e| (e.x, e.y));
-        edits.chain(self.crater_cells())
-    }
-
     /// Every cell the patch may change: its cell edits, its overlay cells
     /// and its craters' windows.
     pub fn touched_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {

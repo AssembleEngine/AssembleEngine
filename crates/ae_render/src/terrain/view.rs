@@ -79,6 +79,20 @@ impl TerrainSource {
         }
     }
 
+    /// Show `ground` from now on: [`Self::height_at`] (the camera, the
+    /// HUD's picks) reads it. The caller hands the renderer the texture
+    /// regions that take the textures to it ([`TerrainEdits`]). A map of
+    /// corners has no ground to replace: nothing changes.
+    pub fn show(&self, ground: Arc<dyn CellGround>) {
+        if let SourceGround::Cells(slot) = &self.ground {
+            debug_assert_eq!(ground.cells(), {
+                let (cx, cy) = self.info.cells;
+                (cx as usize, cy as usize)
+            });
+            *slot.lock().unwrap_or_else(|p| p.into_inner()) = ground;
+        }
+    }
+
     /// The map has a material per cell (it has cells).
     pub fn has_materials(&self) -> bool {
         matches!(self.ground, SourceGround::Cells(_))

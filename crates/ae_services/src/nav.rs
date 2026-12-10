@@ -34,10 +34,11 @@
 //!    step (a patch lands with its navigation repair, which starts at most
 //!    every [`REPAIR_EVERY_MS`] of sim time and lands a fixed delay later;
 //!    the patches waiting for a repair land with it, under one event);
-//! 7. with a [`GroundFeed`], hands it the patches committed in the step:
-//!    the ground a player sees follows the edits each tick, not the
-//!    repairs. With a [`GroundOut`], step 4 publishes there each commit
-//!    that changed the ground: its version (shared, not copied) and rects.
+//!
+//! With a [`GroundOut`] ([`NavPlugin::ground`]), step 4 publishes there
+//! each commit that changed the ground: its version (shared, not copied)
+//! and rects. The ground a player sees follows the edits each tick, not
+//! the repairs.
 //!
 //! * `ground` (optional, every tick): reads nothing and does nothing; its
 //!   digest part is the world's [`GroundStore`]'s ([`crate::ground`]). It
@@ -95,20 +96,20 @@ pub struct NavPlugin {
     pub map: Map,
     /// Map side in cells (8 world units each); 2560 is pathsim's full map.
     pub map_cells: i32,
-    /// Where nav's terrain patches go, each the tick nav commits it
-    /// (render, tools); `None` keeps none. A one-way copy out, so it never
-    /// affects the sim.
-    pub ground: Option<Arc<GroundFeed>>,
-    /// Where nav's ground commits go, each the tick nav commits it: the
-    /// latest ground version and the rects changed since a reader took it
-    /// ([`GroundOut`]); `None` publishes none. One-way, like
-    /// [`NavPlugin::ground`]: the sim never waits on a reader.
-    pub ground_out: Option<Arc<GroundOut>>,
+    /// Where nav's ground commits go, each the tick nav commits it
+    /// (render, tools): the latest ground version and the rects changed
+    /// since a reader took it ([`GroundOut`]); `None` publishes none.
+    /// One-way: the sim never waits on a reader, and nothing a reader does
+    /// reaches the sim.
+    pub ground: Option<Arc<GroundOut>>,
     /// Allyteams the map's units are split into (0: none, and no `Team` or
     /// `Sensor` components): see [`NavPlugin::allies`] and
     /// [`NavPlugin::sensor_of`].
     pub teams: u32,
-    /// The terrain of [`Map::Loaded`].
+    /// The map's start terrain, made beforehand: [`Map::Loaded`]'s
+    /// terrain, or the map kind's own (`scenario::*_terrain` of
+    /// `map_cells`) shared with a renderer that shows it, so the map is
+    /// generated once. `None` (not for `Loaded`): the plugin generates it.
     pub terrain: Option<Arc<ae_nav::terrain::Terrain>>,
     /// The map's start points (world units), emitted by `map_starts`.
     pub starts: Vec<[f32; 2]>,
@@ -129,68 +130,8 @@ pub const RADAR_RANGE: f32 = 2200.0;
 /// Least sim time between two of nav's terrain repairs
 /// (`NavConfig::repair_every_ms`). A repair drops nav's destination
 /// contexts, so the edits of this long land together: the ground a player
-/// sees follows them each tick ([`GroundFeed`]), movement once they land.
+/// sees follows them each tick ([`GroundOut`]), movement once they land.
 pub const REPAIR_EVERY_MS: u64 = 2000;
-
-/// Terrain patches as nav commits them, each in the step that committed it,
-/// before its repair lands: every patch nav applies (cost edits and
-/// overlays too, so a copy stays bit-equal), in nav's order. A reader takes
-/// them all and applies them to its [`Ground`].
-#[derive(Debug, Default)]
-pub struct GroundFeed {
-    pending: Mutex<Vec<TerrainPatch>>,
-}
-
-impl GroundFeed {
-    pub fn push(&self, patches: Vec<TerrainPatch>) {
-        self.pending.lock().unwrap_or_else(|p| p.into_inner()).extend(patches);
-    }
-
-    /// The patches since the last call, oldest first (empty if none).
-    pub fn take(&self) -> Vec<TerrainPatch> {
-        std::mem::take(&mut *self.pending.lock().unwrap_or_else(|p| p.into_inner()))
-    }
-}
-
-/// A reader's copy of nav's terrain: the map it started as, with the
-/// [`GroundFeed`]'s patches applied in order. After the patches of a
-/// repair it equals the terrain that repair lands, bit for bit (the same
-/// [`Terrain::apply_patch`](ae_nav::terrain::Terrain::apply_patch) on the
-/// same patches).
-#[derive(Clone, Debug)]
-pub struct Ground {
-    pub terrain: ae_nav::terrain::Terrain,
-}
-
-impl Ground {
-    pub fn new(terrain: ae_nav::terrain::Terrain) -> Self {
-        Self { terrain }
-    }
-
-    /// Apply `patches` in order; the cells `(x, y)` whose ground height
-    /// (the bed under water) or material changed, in row-major order.
-    pub fn apply(&mut self, patches: Vec<TerrainPatch>) -> Vec<(i32, i32)> {
-        let t = &mut self.terrain;
-        let (w, h) = (t.geom.cells_x, t.geom.cells_y);
-        // Each touched cell's ground before the first patch.
-        let mut before: BTreeMap<(i32, i32), (i16, u8)> = BTreeMap::new();
-        for p in patches {
-            for (x, y) in p.ground_cells() {
-                if (0..w).contains(&x) && (0..h).contains(&y) {
-                    before
-                        .entry((y, x))
-                        .or_insert((t.ground_height(x, y), t.material(x, y)));
-                }
-            }
-            t.apply_patch(p);
-        }
-        before
-            .into_iter()
-            .filter(|&((y, x), was)| (t.ground_height(x, y), t.material(x, y)) != was)
-            .map(|((y, x), _)| (x, y))
-            .collect()
-    }
-}
 
 impl NavPlugin {
     pub fn new(map: Map, map_cells: i32) -> Self {
@@ -198,7 +139,6 @@ impl NavPlugin {
             map,
             map_cells,
             ground: None,
-            ground_out: None,
             teams: 0,
             terrain: None,
             // The coast fixture's own start points (M16.2): on dry land, so
@@ -218,7 +158,6 @@ impl NavPlugin {
             map: Map::Loaded,
             map_cells: terrain.geom.cells_x,
             ground: None,
-            ground_out: None,
             teams: 0,
             terrain: Some(terrain),
             starts,
@@ -227,13 +166,14 @@ impl NavPlugin {
     }
 
     /// The map's terrain as it starts: content (the map kind and size, or
-    /// the loaded terrain), so `nav:ground` is a pure function of it.
+    /// the terrain given), so `nav:ground` is a pure function of it.
     pub fn start_terrain(&self) -> &ae_nav::terrain::Terrain {
-        self.start.get_or_init(|| match self.map {
-            Map::WaterCrossing => Arc::new(scenario::water_crossing_terrain(self.map_cells)),
-            Map::LandCrossing => Arc::new(scenario::land_crossing_terrain(self.map_cells)),
-            Map::Coast => Arc::new(scenario::coast_terrain(self.map_cells)),
-            Map::Loaded => self.terrain.clone().expect("Map::Loaded without a terrain"),
+        self.start.get_or_init(|| match (&self.terrain, self.map) {
+            (Some(t), _) => Arc::clone(t),
+            (None, Map::WaterCrossing) => Arc::new(scenario::water_crossing_terrain(self.map_cells)),
+            (None, Map::LandCrossing) => Arc::new(scenario::land_crossing_terrain(self.map_cells)),
+            (None, Map::Coast) => Arc::new(scenario::coast_terrain(self.map_cells)),
+            (None, Map::Loaded) => panic!("Map::Loaded without a terrain"),
         })
     }
 
@@ -273,16 +213,22 @@ impl NavPlugin {
     /// The service (without units) and the plan for `units` units, with
     /// these movement classes (see [`Self::profiles`]).
     pub fn plan(&self, units: u32, workers: usize, profiles: Vec<MovementProfile>) -> (NavService, Plan) {
+        // A terrain given is the start (its ground's pages shared, not
+        // copied); else the map kind's own is generated.
+        let Some(terrain) = &self.terrain else {
+            return match self.map {
+                Map::WaterCrossing => scenario::water_crossing_plan_with(units, self.map_cells, workers, profiles),
+                Map::LandCrossing => scenario::land_crossing_plan_with(units, self.map_cells, workers, profiles),
+                Map::Coast => scenario::coast_plan_with(units, self.map_cells, workers, profiles),
+                Map::Loaded => panic!("Map::Loaded without a terrain"),
+            };
+        };
+        let terrain = (**terrain).clone();
         match self.map {
-            Map::WaterCrossing => scenario::water_crossing_plan_with(units, self.map_cells, workers, profiles),
-            Map::LandCrossing => scenario::land_crossing_plan_with(units, self.map_cells, workers, profiles),
-            Map::Coast => scenario::coast_plan_with(units, self.map_cells, workers, profiles),
-            Map::Loaded => scenario::terrain_plan_with(
-                units,
-                (**self.terrain.as_ref().expect("Map::Loaded without a terrain")).clone(),
-                workers,
-                profiles,
-            ),
+            Map::WaterCrossing => scenario::water_crossing_plan_on(units, terrain, workers, profiles),
+            Map::LandCrossing => scenario::land_crossing_plan_on(units, terrain, workers, profiles),
+            Map::Coast => scenario::coast_plan_on(units, terrain, workers, profiles),
+            Map::Loaded => scenario::terrain_plan_with(units, terrain, workers, profiles),
         }
     }
 
@@ -421,7 +367,7 @@ impl HostPlugin for NavPlugin {
         // The service's terrain before any edit is the map's start: share it
         // rather than generate it again on the first `nav:ground` query.
         // Edits replace the service's terrain, never change this one.
-        if !matches!(self.map, Map::Loaded) {
+        if self.terrain.is_none() {
             self.start.get_or_init(|| Arc::clone(&service.terrain));
         }
         // The world's ground: its commits start from the service's start
@@ -441,15 +387,7 @@ impl HostPlugin for NavPlugin {
                     "nav" => {
                         let mut service = service.take().context("nav listed twice")?;
                         service.cfg.repair_every_ms = REPAIR_EVERY_MS;
-                        if self.ground.is_some() {
-                            service.keep_new_patches();
-                        }
-                        Box::new(Nav::new(
-                            service,
-                            Arc::clone(&store),
-                            self.ground.clone(),
-                            self.ground_out.clone(),
-                        ))
+                        Box::new(Nav::new(service, Arc::clone(&store), self.ground.clone()))
                     }
                     crate::ground::NAME => Box::new(crate::ground::Ground::new(Arc::clone(&store))),
                     "map_starts" => Box::new(Starts {
@@ -584,27 +522,20 @@ struct Nav {
     /// The world's ground store: each step's terrain patch commits its
     /// ground part here before the service queues it.
     store: Arc<Mutex<GroundStore>>,
-    ground: Option<Arc<GroundFeed>>,
-    ground_out: Option<Arc<GroundOut>>,
+    ground: Option<Arc<GroundOut>>,
 }
 
 // Raw row pointers live only inside one `run`.
 unsafe impl Send for Scratch {}
 
 impl Nav {
-    fn new(
-        service: NavService,
-        store: Arc<Mutex<GroundStore>>,
-        ground: Option<Arc<GroundFeed>>,
-        ground_out: Option<Arc<GroundOut>>,
-    ) -> Self {
+    fn new(service: NavService, store: Arc<Mutex<GroundStore>>, ground: Option<Arc<GroundOut>>) -> Self {
         Self {
             service,
             used_groups: BTreeSet::new(),
             scratch: Scratch::default(),
             store,
             ground,
-            ground_out,
         }
     }
 }
@@ -788,7 +719,7 @@ impl HostSystem for Nav {
                 nav.queue_update(patch, Arc::clone(&commit.version));
                 // A cost-only patch leaves the ground's version as it was:
                 // nothing to publish.
-                if let Some(out) = self.ground_out.as_ref().filter(|_| changed) {
+                if let Some(out) = self.ground.as_ref().filter(|_| changed) {
                     out.publish(commit);
                 }
             }
@@ -882,13 +813,6 @@ impl HostSystem for Nav {
                     flags,
                 }),
             )?;
-        }
-        // 7. The step's patches, for the ground a player sees.
-        if let Some(feed) = &self.ground {
-            let patches = nav.take_new_patches();
-            if !patches.is_empty() {
-                feed.push(patches);
-            }
         }
         Ok(())
     }
@@ -1282,6 +1206,37 @@ mod tests {
             Err(e) => format!("{e:#}"),
         };
         assert!(err.contains("`ground`") && err.contains("`nav`"), "{err}");
+    }
+
+    /// A crossing or coast map given its start terrain (generated once and
+    /// shared with a renderer) plans the same service, units and orders as
+    /// the plugin that generates it, starts `nav:ground` from that terrain,
+    /// and shares its ground's pages.
+    #[test]
+    fn a_shared_start_terrain_plans_the_same_service() {
+        for (map, terrain) in [
+            (Map::LandCrossing, scenario::land_crossing_terrain(256)),
+            (Map::WaterCrossing, scenario::water_crossing_terrain(256)),
+            (Map::Coast, scenario::coast_terrain(256)),
+        ] {
+            let own = NavPlugin::new(map, 256);
+            let terrain = Arc::new(terrain);
+            let shared = NavPlugin {
+                terrain: Some(Arc::clone(&terrain)),
+                ..NavPlugin::new(map, 256)
+            };
+            let (a, pa) = own.plan(300, 1, own.map_profiles());
+            let (b, pb) = shared.plan(300, 1, shared.map_profiles());
+            assert_eq!(a.state_hash(), b.state_hash(), "{map:?}");
+            assert_eq!(a.terrain.digest(), b.terrain.digest(), "{map:?}");
+            assert_eq!(format!("{pa:?}"), format!("{pb:?}"), "{map:?}");
+            assert!(
+                Arc::ptr_eq(&b.terrain.ground, &terrain.ground),
+                "{map:?}: the ground is shared"
+            );
+            assert!(std::ptr::eq(shared.start_terrain(), &*terrain), "{map:?}");
+            assert_eq!(own.start_terrain().digest(), terrain.digest(), "{map:?}");
+        }
     }
 
     fn point(group: u64, index: u32, x: f32) -> OrderPoint {

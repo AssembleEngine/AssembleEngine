@@ -34,12 +34,14 @@
 
 use ae_bot::SkirmishBot;
 use ae_catalog::{Catalog, def_id};
+use ae_ground::out::GroundOut;
+use ae_ground::version::GroundVersion;
 use ae_model::Model;
 use ae_sdk::abi::name_id;
 use ae_sdk::anim::{BoneAnim, BoneId, Layers, Rest, math};
 use ae_services::catalog::CatalogPlugin;
 use ae_services::model::{ModelPlugin, affine_rows};
-use ae_services::nav::{GroundFeed, Map, NavPlugin};
+use ae_services::nav::{Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
@@ -221,13 +223,13 @@ impl Game {
         self.runtime_with_ground(cfg, fx, None)
     }
 
-    /// With nav handing its terrain patches to `ground`, and the
-    /// `fx` channel `fx` taps.
+    /// With nav publishing its ground versions to `ground`, and the `fx`
+    /// channel `fx` taps.
     fn runtime_with_ground(
         &self,
         cfg: RuntimeConfig,
         fx: Option<&FxTap>,
-        ground: Option<Arc<GroundFeed>>,
+        ground: Option<Arc<GroundOut>>,
     ) -> Result<Runtime> {
         let mut rt = Runtime::with_hosts(
             &self.wasm,
@@ -424,13 +426,13 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             ..RuntimeConfig::default()
         };
         let fx = FxTap::new(&game.vfs)?;
-        let ground = Arc::new(GroundFeed::default());
+        let ground = Arc::new(GroundOut::default());
         let mut rt = game.runtime_with_ground(cfg, Some(&fx), Some(ground.clone()))?;
         let mut world = rt.world_for(param, workers)?;
         let bots = SkirmishBot::pair(&rt)?;
         let start = ae_nav::scenario::land_crossing_terrain((EXTENT / 8) as i32);
-        // The ground a player sees: the start with nav's patches applied.
-        let mut landed = ae_services::nav::Ground::new(start.clone());
+        // The ground a player sees: the last version nav published.
+        let mut landed = Arc::clone(&start.ground);
         // Attack-moves engage: unit-ticks chasing and holding, and returns
         // from either to heading on.
         let (mut engaged, mut states) = ([0u64; 3], BTreeMap::<u64, u32>::new());
@@ -495,15 +497,17 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                     }
                 }
             }
-            landed.apply(ground.take());
+            if let Some((version, _)) = ground.take() {
+                landed = version;
+            }
             let m: [u32; 4] = decode(&rt.rows(&world, "Match")?[0].1);
             if m[0] != u32::MAX && world.tick > m[2] as u64 + 30 {
-                let t = &landed.terrain;
-                seen.craters = (0..t.geom.cells_y)
-                    .flat_map(|y| (0..t.geom.cells_x).map(move |x| (x, y)))
+                let t = &*landed;
+                seen.craters = (0..t.cells_y)
+                    .flat_map(|y| (0..t.cells_x).map(move |x| (x, y)))
                     .filter(|&(x, y)| t.surface(x, y) < start.surface(x, y))
                     .count() as u64;
-                seen.steepened = steepened(t, &start, crater_max_step());
+                seen.steepened = steepened(t, &start.ground, crater_max_step());
                 ensure!(
                     engaged.iter().all(|&n| n > 0),
                     "chase, hold and resume unit-ticks: {engaged:?}"
@@ -634,8 +638,8 @@ fn crater_max_step() -> i32 {
 
 /// Steps between open 8-neighbours of `t` steeper than `limit` and than
 /// the same step in `start`.
-fn steepened(t: &ae_nav::terrain::Terrain, start: &ae_nav::terrain::Terrain, limit: i32) -> u64 {
-    let (w, h) = (t.geom.cells_x, t.geom.cells_y);
+fn steepened(t: &GroundVersion, start: &GroundVersion, limit: i32) -> u64 {
+    let (w, h) = (t.cells_x, t.cells_y);
     let mut n = 0;
     for y in 0..h {
         for x in 0..w {
@@ -644,11 +648,10 @@ fn steepened(t: &ae_nav::terrain::Terrain, start: &ae_nav::terrain::Terrain, lim
                 if !(0..w).contains(&a) || b >= h {
                     continue;
                 }
-                if t.blocked_xy(x, y) || t.blocked_xy(a, b) {
+                if t.blocked(x, y) || t.blocked(a, b) {
                     continue;
                 }
-                let step =
-                    |t: &ae_nav::terrain::Terrain| (t.ground_height(x, y) as i32 - t.ground_height(a, b) as i32).abs();
+                let step = |t: &GroundVersion| (t.bed(x, y) as i32 - t.bed(a, b) as i32).abs();
                 n += (step(t) > limit.max(step(start))) as u64;
             }
         }

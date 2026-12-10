@@ -291,19 +291,17 @@ fn terrain_edits_are_reported_when_they_land() {
 
 /// With `repair_every_ms`, an edit after a quiet spell starts its repair at
 /// once and the edits after it wait for the next, which starts when the
-/// time is up and lands them all together. The patches handed out the tick
-/// they are committed, applied in order to a copy of the start terrain,
-/// make each landed terrain bit for bit (a crater too). Held edits are not pending:
+/// time is up and lands them all together. The patches, applied in the
+/// order they were queued to a copy of the start terrain, make each landed
+/// terrain bit for bit (a crater too). Held edits are not pending:
 /// nav holds back commands and contexts only while a repair is in flight.
 #[test]
 fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
     let (mut nav, mut cols) = setup(1);
     // 15 ticks at 30 Hz.
     nav.cfg.repair_every_ms = 500;
-    nav.keep_new_patches();
     let mut copy = (*nav.terrain).clone();
     let mut changes = Vec::new();
-    let mut handed = Vec::new();
     let mut awaiting = Vec::new();
     nav.in_pool(|nav| {
         for t in 1..=40u64 {
@@ -326,13 +324,10 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
                         window: ae_nav::crater::Crater::window_of(cx, cy, 1.5, 1.6, 768, 768).unwrap(),
                     });
                 }
+                copy.apply_patch(patch.clone());
                 nav.queue_terrain_patch(patch);
             }
             cols.step(nav);
-            for p in nav.take_new_patches() {
-                handed.push(t);
-                copy.apply_patch(p);
-            }
             for c in nav.take_repairs() {
                 assert_eq!(
                     (copy.version, copy.digest()),
@@ -345,7 +340,6 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
             }
         }
     });
-    assert_eq!(handed, [2, 5, 9], "each patch is handed out the tick it is committed");
     assert_eq!(awaiting, [2, 3, 17, 18], "pending only while a repair is in flight");
     assert_eq!(changes.len(), 2, "{changes:?}");
     let (a, b) = (changes[0], changes[1]);

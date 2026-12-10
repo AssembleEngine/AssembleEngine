@@ -182,9 +182,26 @@ pub fn land_crossing_plan_with(
     workers: usize,
     profiles: Vec<MovementProfile>,
 ) -> (NavService, Plan) {
+    let terrain = Terrain::generate(&config(units, map_cells, workers).terrain_config());
+    land_crossing_plan_on(units, terrain, workers, profiles)
+}
+
+/// [`land_crossing_plan_with`] on `terrain`, the land map's terrain made
+/// beforehand ([`land_crossing_terrain`]; a caller that shares it with a
+/// renderer generates it once).
+pub fn land_crossing_plan_on(
+    units: u32,
+    terrain: Terrain,
+    workers: usize,
+    profiles: Vec<MovementProfile>,
+) -> (NavService, Plan) {
     assert!(profiles.len() >= 2, "the land map's units use classes 0 and 1");
-    let cfg = config(units, map_cells, workers);
-    let terrain = Terrain::generate(&cfg.terrain_config());
+    let cfg = config(units, terrain.geom.cells_x, workers);
+    assert_eq!(
+        (terrain.geom.cells_x, terrain.geom.cells_y),
+        (cfg.map_cells, cfg.map_cells),
+        "the land map is square"
+    );
     let mut nav = NavService::with_terrain(cfg, terrain, profiles);
     let specs = nav.spawn_plan();
     let goal = cell_point(&nav, reference_cell(&nav.terrain.geom, 1020, 1900));
@@ -262,16 +279,31 @@ pub fn water_crossing_plan_with(
     workers: usize,
     profiles: Vec<MovementProfile>,
 ) -> (NavService, Plan) {
+    let mut tc: TerrainConfig = config(units, map_cells, workers).terrain_config();
+    tc.water = WaterMode::Surface;
+    water_crossing_plan_on(units, Terrain::generate(&tc), workers, profiles)
+}
+
+/// [`water_crossing_plan_with`] on `terrain`, the water map's terrain made
+/// beforehand ([`water_crossing_terrain`]).
+pub fn water_crossing_plan_on(
+    units: u32,
+    terrain: Terrain,
+    workers: usize,
+    profiles: Vec<MovementProfile>,
+) -> (NavService, Plan) {
     use class::*;
     assert!(
         profiles.len() > AMPHIBIOUS as usize,
         "the water map's units use classes 0..=4"
     );
     let ships = units / 20;
-    let cfg = config(units - ships, map_cells, workers);
-    let mut tc: TerrainConfig = cfg.terrain_config();
-    tc.water = WaterMode::Surface;
-    let terrain = Terrain::generate(&tc);
+    let cfg = config(units - ships, terrain.geom.cells_x, workers);
+    assert_eq!(
+        (terrain.geom.cells_x, terrain.geom.cells_y),
+        (cfg.map_cells, cfg.map_cells),
+        "the water map is square"
+    );
     let mut nav = NavService::with_terrain(cfg, terrain, profiles.clone());
     let scout_radius = profiles[SCOUT as usize].unit_radius;
     let scout_speed = profiles[SCOUT as usize].base_speed;
@@ -512,14 +544,29 @@ pub fn coast_plan_with(
     workers: usize,
     profiles: Vec<MovementProfile>,
 ) -> (NavService, Plan) {
+    coast_plan_on(units, coast_terrain(map_cells), workers, profiles)
+}
+
+/// [`coast_plan_with`] on `terrain`, the coast's terrain made beforehand
+/// ([`coast_terrain`]).
+pub fn coast_plan_on(
+    units: u32,
+    terrain: Terrain,
+    workers: usize,
+    profiles: Vec<MovementProfile>,
+) -> (NavService, Plan) {
     use class::*;
     assert!(
         profiles.len() > AMPHIBIOUS as usize,
         "the coast map's units use classes 0..=4"
     );
     let ships = units / 10;
-    let cfg = coast_config(units - ships, map_cells, workers);
-    let terrain = coast_terrain(map_cells);
+    let cfg = coast_config(units - ships, terrain.geom.cells_x, workers);
+    assert_eq!(
+        (terrain.geom.cells_x, terrain.geom.cells_y),
+        (cfg.map_cells, cfg.map_cells),
+        "the coast map is square"
+    );
     let mut nav = NavService::with_terrain(cfg, terrain, profiles.clone());
     let scout_radius = profiles[SCOUT as usize].unit_radius;
     let scout_speed = profiles[SCOUT as usize].base_speed;

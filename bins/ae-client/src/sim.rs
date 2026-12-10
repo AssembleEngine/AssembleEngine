@@ -10,6 +10,7 @@
 //! The player's orders name sim entities (the module's selection): an
 //! order moves only the observer's own units.
 
+use ae_ground::out::GroundOut;
 use ae_nav::math::TICK_SECONDS;
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
@@ -17,7 +18,7 @@ use ae_render::units::{RenderLink, UnitClass};
 use ae_sdk::Entity;
 use ae_sdk::nav::MoveOrder;
 use ae_sensors::{Bits, SensorGrid};
-use ae_services::nav::{GroundFeed, Map, NavPlugin};
+use ae_services::nav::{Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::{Command, TickBundle};
@@ -73,6 +74,9 @@ pub struct SimOptions {
     pub wasm: Option<Arc<Vec<u8>>>,
     /// A map package's terrain and start points ([`Map::Loaded`]).
     pub loaded_map: Option<(Arc<ae_nav::terrain::Terrain>, Vec<[f32; 2]>)>,
+    /// The map's start terrain, made once and shared with the renderer's
+    /// source (`NavPlugin::terrain`); `None`: nav generates its own.
+    pub terrain: Option<Arc<ae_nav::terrain::Terrain>>,
     /// Start points (world units) in place of the map's own (`--battle2`'s
     /// two sides of the bridge); empty: the map's.
     pub starts: Vec<[f32; 2]>,
@@ -255,6 +259,9 @@ impl SimOptions {
         if !self.starts.is_empty() {
             base.starts = self.starts.clone();
         }
+        if let Some(terrain) = &self.terrain {
+            base.terrain = Some(Arc::clone(terrain));
+        }
         NavPlugin {
             teams: if self.skirmish() { 0 } else { self.teams },
             ..base
@@ -405,8 +412,8 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// The world; nav's terrain patches go to `ground`, if given.
-    pub fn new(o: &SimOptions, ground: Option<Arc<GroundFeed>>) -> Result<Self> {
+    /// The world; nav's ground versions go to `ground`, if given.
+    pub fn new(o: &SimOptions, ground: Option<Arc<GroundOut>>) -> Result<Self> {
         let wasm = match &o.wasm {
             Some(w) => w.to_vec(),
             None => ae_sim::build::game(&o.game).with_context(|| format!("building games/{}", o.game))?,
@@ -721,12 +728,12 @@ pub struct SimThread {
 
 impl SimThread {
     /// Build the world and tick it at the nav rate times `speed`, streaming
-    /// into `link` and handing nav's terrain patches to `ground`.
+    /// into `link` and publishing nav's ground versions to `ground`.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
         o: SimOptions,
         link: Arc<RenderLink>,
-        ground: Arc<GroundFeed>,
+        ground: Arc<GroundOut>,
         vision: Option<Arc<VisionFeed>>,
         ui: UiQueue,
         speed: SimSpeed,
@@ -775,7 +782,7 @@ impl SimThread {
 fn run(
     o: SimOptions,
     link: &RenderLink,
-    ground: Arc<GroundFeed>,
+    ground: Arc<GroundOut>,
     vision: Option<Arc<VisionFeed>>,
     ui: UiQueue,
     speed: SimSpeed,

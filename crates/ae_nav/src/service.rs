@@ -712,9 +712,6 @@ pub struct NavService {
     pending_rects: Vec<(i32, i32, i32, i32)>,
     /// Tick the latest repair started.
     last_repair_start: Option<u64>,
-    /// Edits as they were committed, for [`Self::take_new_patches`]; `None`
-    /// when nobody takes them.
-    new_patches: Option<Vec<TerrainPatch>>,
     last_snapshot: Option<Arc<SimSnapshot>>,
     /// Whether `advance_tick` publishes a snapshot (see `set_publishing`).
     publishing: bool,
@@ -840,7 +837,6 @@ impl NavService {
             pending_rect: None,
             pending_rects: Vec::new(),
             last_repair_start: None,
-            new_patches: None,
             last_snapshot: None,
             publishing: false,
             crowd: Arc::new(CrowdMap::default()),
@@ -1122,22 +1118,6 @@ impl NavService {
     /// it starts.
     pub fn take_repairs(&mut self) -> Vec<NavRepair> {
         std::mem::take(&mut self.repairs)
-    }
-
-    /// Keep the terrain patches committed from now on for
-    /// [`Self::take_new_patches`].
-    pub fn keep_new_patches(&mut self) {
-        self.new_patches.get_or_insert_with(Vec::new);
-    }
-
-    /// The terrain patches committed since the last call (after
-    /// [`Self::keep_new_patches`]), oldest first: every patch the service
-    /// will apply, in its order, each the tick it was committed, before its
-    /// repair lands. Applied with [`Terrain::apply_patch`] in this order to a
-    /// copy of the service's terrain they make the terrain each repair
-    /// lands, bit for bit.
-    pub fn take_new_patches(&mut self) -> Vec<TerrainPatch> {
-        self.new_patches.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Write every unit's [`UnitMode`] (as `u8`, rows in service order).
@@ -2755,9 +2735,6 @@ impl NavService {
         // lands this ground, never the store's latest.
         self.committed_ground = ground;
         self.last_terrain_edit_tick = Some(tick);
-        if let Some(new) = &mut self.new_patches {
-            new.push(patch.clone());
-        }
         if self.cfg.repair_every_ms == 0 {
             self.pending_rect = Some(union_rect(self.pending_rect, rect));
             self.pending_rects = vec![self.pending_rect.unwrap()];

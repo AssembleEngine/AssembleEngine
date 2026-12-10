@@ -176,11 +176,11 @@ mod play;
 mod sim;
 mod watch;
 
+use ae_ground::out::GroundOut;
 use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, DecalReliefSettings};
 use ae_render::encode::HdrSettings;
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
-use ae_render::terrain::edit::TerrainEditor;
 use ae_render::terrain::heightmap::{build_pyramid, generate};
 use ae_render::terrain::info::{TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
@@ -188,7 +188,7 @@ use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
 use ae_render::units::{RenderLink, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, keys};
-use ae_services::nav::{GroundFeed, Map};
+use ae_services::nav::Map;
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
 use std::process::ExitCode;
@@ -1107,6 +1107,7 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         param2: o.param2,
         wasm: o.wasm.clone(),
         loaded_map: o.loaded_map.clone(),
+        terrain: None,
         starts: o.starts.clone(),
         models: o.models.clone(),
         channels: Default::default(),
@@ -1177,25 +1178,29 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
 /// world heights in metres × `relief`, and its water surface.
 fn nav_source(terrain: &Terrain, relief: f32) -> TerrainSource {
     let water = (terrain.water_level() != NO_WATER).then_some(terrain.water_level() as f32 * 0.1 * relief);
-    let ground = Arc::new(ground::nav_ground(terrain, relief));
+    let ground = Arc::new(ground::VersionGround {
+        ground: Arc::clone(&terrain.ground),
+        relief,
+    });
     TerrainSource::cells(ground, terrain.geom.cell_size, None, water)
 }
 
 /// The map's terrain for render, and the nav terrain it shows (the
-/// crossing maps).
+/// crossing maps): made once, the sim's start terrain too
+/// ([`sim::SimOptions::terrain`]).
 fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> {
     let started = Instant::now();
     let mut nav = None;
     let mut source = match o.map {
         MapKind::Water | MapKind::Land | MapKind::Coast | MapKind::Package => {
             let terrain = match (o.map, &o.loaded_map) {
-                (MapKind::Package, Some((t, _))) => (**t).clone(),
-                (MapKind::Water, _) => ae_nav::scenario::water_crossing_terrain(o.map_cells),
-                (MapKind::Coast, _) => ae_nav::scenario::coast_terrain(o.map_cells),
-                _ => ae_nav::scenario::land_crossing_terrain(o.map_cells),
+                (MapKind::Package, Some((t, _))) => Arc::clone(t),
+                (MapKind::Water, _) => Arc::new(ae_nav::scenario::water_crossing_terrain(o.map_cells)),
+                (MapKind::Coast, _) => Arc::new(ae_nav::scenario::coast_terrain(o.map_cells)),
+                _ => Arc::new(ae_nav::scenario::land_crossing_terrain(o.map_cells)),
             };
             let source = nav_source(&terrain, o.relief);
-            nav = Some(Arc::new(terrain));
+            nav = Some(terrain);
             source
         }
         MapKind::Generated => {
@@ -1683,8 +1688,9 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     let channels = ae_store::channel::Channels::new();
     if let Some(mut s) = sim_options(o) {
         s.channels = channels.clone();
+        s.terrain = nav.clone();
         let started = Instant::now();
-        let ground = Arc::new(GroundFeed::default());
+        let ground = Arc::new(GroundOut::default());
         let link = s.render_link()?;
         let mut sim = sim::Sim::new(&s, Some(ground.clone()))?;
         if let Some(vision) = observer_vision(&s) {
@@ -1696,12 +1702,11 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
             sim.tick()?;
         }
         let ticked = started.elapsed() - built;
-        if let (patches, Some(shown)) = (ground.take(), nav)
-            && !patches.is_empty()
-        {
-            let mut editor = TerrainEditor::new(&source);
-            let mut copy = ae_services::nav::Ground::new((*shown).clone());
-            if let Some((u, tiles)) = ground::edit(&mut editor, &mut copy, patches, o.relief) {
+        // The ground version the ticks left, shown at once (the camera
+        // reads it too), its edits as the render thread applies them.
+        if let (Some((version, rects)), Some(start)) = (ground.take(), nav) {
+            let mut shown = ground::Shown::new(source.clone(), Arc::clone(&start.ground), o.relief);
+            if let Some((u, tiles)) = shown.show(version, &rects) {
                 eprintln!(
                     "terrain version {}: {tiles} changed tiles, {} bytes to upload",
                     u.version,
@@ -2000,12 +2005,13 @@ fn run(o: Options) -> Result<ExitCode> {
             if let Some(v) = &vision {
                 inputs = inputs.with_vision(v.clone());
             }
-            let ground = Arc::new(GroundFeed::default());
-            let shown = nav.clone().context("units need a crossing map")?;
+            let start = nav.clone().context("units need a crossing map")?;
+            s.terrain = Some(start.clone());
+            let ground = Arc::new(GroundOut::default());
             ground_thread = Some(ground::GroundThread::start(
                 ground.clone(),
                 source.clone(),
-                &shown,
+                Arc::clone(&start.ground),
                 o.relief,
                 inputs.ground.edits.clone(),
             ));
@@ -2629,6 +2635,7 @@ mod tests {
             param2: 0,
             wasm: None,
             loaded_map: None,
+            terrain: None,
             starts: starts.clone(),
             models: Vec::new(),
             channels: Default::default(),
@@ -2714,6 +2721,7 @@ mod tests {
             param2: 0,
             wasm: None,
             loaded_map: None,
+            terrain: None,
             starts: Vec::new(),
             models: Vec::new(),
             channels: Default::default(),
@@ -2762,6 +2770,7 @@ mod tests {
             param2: 0,
             wasm: None,
             loaded_map: None,
+            terrain: None,
             starts: Vec::new(),
             models: Vec::new(),
             channels: Default::default(),
@@ -2828,6 +2837,7 @@ mod tests {
             param2: 0,
             wasm: None,
             loaded_map: None,
+            terrain: None,
             starts: Vec::new(),
             models: Vec::new(),
             channels: Default::default(),
