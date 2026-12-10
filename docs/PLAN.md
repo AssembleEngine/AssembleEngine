@@ -9441,15 +9441,53 @@ Progress:
     after 2026-12-08 without a re-pin. ae-client's `changed_cells_are_grouped_tile_by_tile`,
     `nav_terrain_becomes_a_corner_heightmap`, `the_hud_camera_projects_what_a_click_picks`,
     `the_observer_vision_hand_off_publishes_frames` and the play rig's tests pass.
+14. **The client's ground thread reads ground versions; one start terrain** (`bins/ae-client/src/
+    ground.rs`, `ae_services::nav`, `ae_nav::scenario`).
+    - `NavPlugin::ground` is now the `GroundOut` (`ground_out` is gone with the old field). The
+      `GroundFeed`, `nav::Ground`, `NavService::{keep_new_patches, take_new_patches}` and
+      `TerrainPatch::ground_cells` are removed: no patch leaves nav for the client any more.
+    - ae-client's ground thread holds `Shown`: the version shown, the `TerrainEditor` and the
+      source. Each turn it takes the latest version and every rect since. `changed_cells` narrows
+      the rects to the cells whose bed or material differ from the version shown, skipping pages
+      both versions share (`same_page`) and comparing a copied page cell by cell, so blocking-only
+      changes and rewrites with equal values make no update. `tile_rects` groups the cells, and
+      the editor reads the two versions (`VersionGround`, `bed × 0.1 × relief` until `--relief`
+      goes). The update's version is the ground's `seq`. Every version taken becomes the source's
+      ground (`TerrainSource::show`), so `height_at`, and with it the camera, the HUD's picks and
+      markers and `ground_at`, read the version shown. A capture takes one version after its
+      ticks and shows it the same way.
+    - **One start terrain.** `terrain_source` makes the map's terrain once (a package map's `Arc`
+      as loaded) and the capture and the window give the same `Arc` to the sim
+      (`SimOptions::terrain` → `NavPlugin::terrain`). `NavPlugin::terrain` is now used for every
+      map kind when set: `plan` goes through the new `scenario::{land_crossing, water_crossing,
+      coast}_plan_on(units, terrain, ..)` (the `*_plan_with` functions generate and call them),
+      and `start_terrain` (`nav:ground`) returns it. The service's terrain then shares the
+      renderer's ground pages.
+
+    Tests: ae-client's `changed_cells_are_grouped_tile_by_tile` now runs on versions from a
+    `GroundStore` (shared pages skipped, a copied page with only a blocking change and an equal
+    rewrite give no cells, a cost-only commit gives no version), and
+    `a_shown_version_is_the_ground_the_camera_reads` checks that after a version is shown the
+    source's `height_at` has the bits of a source made from that version with the same scale and
+    offset, and that a blocking-only version makes no update but is shown. The other ae-client
+    unit tests pass. `ae_services`' `a_shared_start_terrain_plans_the_same_service` checks, for
+    the land, water and coast maps, the same `state_hash`, terrain digest and plan with and without
+    a given terrain, and that the service shares its ground. `ground_feed` now checks, after every
+    one of the 2,000 ticks, that the version taken rehashed as a `GroundStore` gives the world's
+    `(host ground)` digest part, and that every cell a version changed lies in its rects (73
+    versions, 76 rects, 271 cells changed: 237 lower, 34 higher); the digest still equals the plain
+    run's. `skirmish`'s golden match counts craters and steep steps on the versions taken; its
+    winner, tick and total are unchanged. `held_edits_land_together_and_their_patches_make_the_landed_terrain`
+    applies each patch to its copy as it queues it. `held_crater_repairs_match_full_builds` and
+    `ae_render --test golden` pass (`.dot` files unchanged).
 Not built yet:
-- step 3's rest (the client's ground thread reads versions and `GroundFeed` goes, and the camera,
-  `ground_at` and the HUD read the shown version; `--relief` goes; the error pyramid on the GPU);
+- step 3's rest (`--relief` goes; the error pyramid on the GPU);
 - steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
   picking on volumes).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
-rest bounds; the HUD markers and `ground_at` use stale heights; the normal is one point, not the
+rest bounds; the normal is one point, not the
 footprint; the ground may move into the game's WASM later; the material on unblocking follows
 the cell's blocked state, not its cost, so a solid map type below cost 255 now turns to grass when
 unblocked, as does a blocked cell whose cost a `COST` edit lowered, and an open cell at cost 255

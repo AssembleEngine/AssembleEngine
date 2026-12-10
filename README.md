@@ -376,7 +376,7 @@ cargo run --release -p ae-client -- --probe-display                      # the d
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
 cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
 cargo run --release -p ae-client -- --hdr hdr10 --paper-white 203 --peak 361   # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)
-cargo test --release -p ae_services --test ground_feed                   # the craters' ground feed and ground versions leave the digest unchanged; the versions equal nav's ground
+cargo test --release -p ae_services --test ground_feed                   # publishing the craters' ground versions leaves the digest unchanged; each version taken is the world's ground
 AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   # resize/minimize cycle
 ```
 

@@ -71,7 +71,7 @@ Three rules explain most of the code:
 | host service pools | nav field jobs, steering, avoidance, physics (behind `ae_nav`) | change results by thread count |
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
 | sim thread (client) | `Runtime::tick_with` at game rate | block the window |
-| ground feed | nav's terrain patches, each tick → renderer patches | affect the digest |
+| ground thread (client) | the ground version shown: takes nav's latest version and its rects (`GroundOut`), each tick one comes → texture regions, and makes it the source's ground (camera, picks) | affect the digest, wait on the sim |
 | net IO | packets, resend, digest reports | pace the sim itself (the relay does) |
 | watch (dev) | rebuild render module/shader on file change | swap a broken one in |
 
@@ -326,7 +326,7 @@ instance rows on a new tick only, then culls and draws on the GPU. Transforms ar
 ```
 engine (ae_render)
   terrain: heightmap, error pyramid (patched in place on GroundUpdate),
-           material tilesets (loaded and mipped), edits from the ground feed
+           material tilesets (loaded and mipped), edits from the client's ground thread
   units:   the render world's link (RenderLink), the model sets
   decals:  the atlas (Recoil's scars or the generated scorch mark), its relief cones
   water:   the caustic web, detail textures, the map's water look as settings
@@ -438,11 +438,12 @@ Terrain edits bump a version. The service commits a patch's ground when it is qu
 world's `GroundStore`, which the nav plugin builds from the start ground and whose digest the
 plugin's `ground` host system carries as the world's `(host ground)` part; standalone, the service
 commits into its own), and the repair
-takes the ground pinned for its last patch, applying only the costs on the worker. The
-service hands each patch to the renderer's ground feed the tick it commits it; with a `GroundOut`
-(`NavPlugin::ground_out`, not yet read by the client) the `nav` host system also publishes each
-commit that changed the ground: the version, shared, and its dirty rects. It repairs paths
-for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
+takes the ground pinned for its last patch, applying only the costs on the worker. With a
+`GroundOut` (`NavPlugin::ground`) the `nav` host system publishes each commit that changed the
+ground the tick it commits it: the version, shared, and its dirty rects; the client's ground
+thread takes the latest. The client makes the map's start terrain once and gives the same
+`Arc` to the sim (`NavPlugin::terrain`, any map kind) and to its render source. The service
+repairs paths for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
 `NavRepaired` when the repair lands.
 
 **Spatial index (`ae_spatial` / `ae_services::spatial`)**
@@ -589,7 +590,7 @@ rows below.
 
 ```
  BINARIES
-   ae-client            window + sim thread + render thread + ground feed
+   ae-client            window + sim thread + render thread + ground thread
    ae-headless          sim only: digests, timings, replay verify, bots
    ae-relay             lockstep pacing and digest comparison, no world
    ae-tool              bench, bench-diff, navbench, pack, catalog-fmt, map-export
@@ -666,11 +667,12 @@ Two rules keep this from tangling:
 
 ```
  game `quake` emits TerrainEdit (guest); Skirmish's `craters` emits TerrainCrater
-   host(nav)          queue edit; hand its patch to the GroundFeed the same tick (a crater is
-                      worked out where the patch is applied, on that copy's ground)
-   GroundFeed         push patches (every patch nav applies, in its order)
-   ground thread      apply them to its own copy (Ground); patch height texture + error pyramid
-                      from its ground versions before and after (no heightmap copy)
+   host(nav)          commit the patch's ground to the world's GroundStore (a crater is worked
+                      out there) and publish the version and its rects to the GroundOut
+   ground thread      take the latest version and the rects since; the cells whose bed or
+                      material differ from the version shown (shared pages skipped), by tile;
+                      patch height texture + error pyramid from the two versions (no heightmap
+                      copy); the version becomes the source's ground (camera, picks)
    host(nav)          repair the sectors touched, at most every 2 s; move buried units out
    NavRepaired        emitted when the repair lands, consumed by game `landed` next layer
    render             terrain leaves, terrain shadows, water depth, decals re-sample
