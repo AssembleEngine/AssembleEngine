@@ -9331,8 +9331,7 @@ Progress:
    `start_repair` takes the latest ground instead of the committed one.
    Found on the way, older than this change: the first overlay changes every band's hash (the
    overlay words start), but the install rehashes only the repair's rows, so from then on the
-   service's cached terrain digest differs from a full `Terrain::digest`. It is deterministic and
-   pinned by the digests, so it stays as it is for now.
+   service's cached terrain digest differed from a full `Terrain::digest` (fixed in item 11).
 9. **Nav commits into the plugin's ground store** (`ae_services::nav`). `NavPlugin`'s
    `instantiate` builds each world's `GroundStore` from the nav service's start ground (its pages
    shared, not copied), an `Arc<Mutex<GroundStore>>` the `nav` system holds (built per world, not
@@ -9371,11 +9370,18 @@ Progress:
     pin no digest, were not run). The schema changed, so replays recorded before
     this change no longer verify.
 
+11. **The cached terrain digest after the first overlay** (`NavService::refresh_terrain_digest`).
+   A band's words include each cell's overlay word once any overlay exists, so the first overlay
+   changes every band's hash. Since cost overlays (M2) the install rehashed only the repair's rows,
+   and from the first overlay on the service's cached terrain digest, part of `state_hash`, no
+   longer equalled a full `Terrain::digest`. The cache now remembers whether its bands were hashed
+   with overlay words and rehashes every band when that changes. Only runs with cost overlays
+   change their digest: no pinned digest has one (Skirmish emits none). `overlay`'s
+   `an_overlay_after_a_ground_edit_lands_on_its_ground` now checks the cached digest against a
+   full one after the overlay too, and fails without the fix.
 Not built yet:
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
   ground; unit-relative effects; picking on volumes).
-- the cached terrain digest after the first overlay (item 8): fixing it changes the digest of any
-  run with overlays.
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
