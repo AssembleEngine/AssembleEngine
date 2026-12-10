@@ -150,15 +150,12 @@ fn an_overlay_after_a_ground_edit_lands_on_its_ground() {
             continue;
         }
         landed += repairs.len();
-        if landed == 1 {
-            // Only before the overlay: the first overlay changes every
-            // band's hash, and the cache rehashes only the repair's rows.
-            assert_eq!(
-                s.nav.state_hash_parts().terrain,
-                s.nav.terrain.digest(),
-                "the cached terrain digest equals a full one"
-            );
-        }
+        // Also after the overlay, whose first words change every band.
+        assert_eq!(
+            s.nav.state_hash_parts().terrain,
+            s.nav.terrain.digest(),
+            "the cached terrain digest equals a full one"
+        );
         if landed == 2 {
             break;
         }

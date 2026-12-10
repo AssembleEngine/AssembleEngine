@@ -739,6 +739,9 @@ pub struct NavService {
     terrain_digest: (u32, u64),
     /// Digest of each terrain band (see `Terrain::digest`).
     terrain_bands: Vec<u64>,
+    /// Whether `terrain_bands` were hashed with overlay words: the first
+    /// overlay changes every band's words, so the cache is rebuilt whole.
+    terrain_bands_layered: bool,
     /// Committed edits not yet in a repair job.
     unrepaired_patches: Vec<TerrainPatch>,
     /// Cells covered by the repair job in flight.
@@ -851,6 +854,7 @@ impl NavService {
             phases: TickPhases::default(),
             terrain_digest: (0, 0),
             terrain_bands: Vec::new(),
+            terrain_bands_layered: false,
             unrepaired_patches: Vec::new(),
             repair_rect: None,
             repair_ground: false,
@@ -2807,11 +2811,13 @@ impl NavService {
     /// (`None`: anything may have changed). Bands are hashed in parallel.
     fn refresh_terrain_digest(&mut self, rows: Option<(i32, i32)>) {
         let t = &self.terrain;
+        let layered = !t.overlay.is_empty();
         let bands: Vec<usize> = match rows {
-            Some((y0, y1)) if self.terrain_bands.len() == t.digest_bands() => {
+            Some((y0, y1)) if self.terrain_bands.len() == t.digest_bands() && self.terrain_bands_layered == layered => {
                 (t.digest_band_of(y0)..=t.digest_band_of(y1)).collect()
             }
             _ => {
+                self.terrain_bands_layered = layered;
                 self.terrain_bands = vec![0; t.digest_bands()];
                 (0..t.digest_bands()).collect()
             }
