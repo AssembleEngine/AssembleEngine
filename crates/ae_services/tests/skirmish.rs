@@ -544,18 +544,19 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             "the match differs at {workers} worker(s)"
         );
     }
-    ensure!(
-        (winner, at, d) == (0, 11657, 0xdce9_cc2a_033d_495e_8d17_fcd9_f4f9_df78),
-        "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
-    );
     // The golden's digest part by part (name, hash, rows or system index),
     // pinned so a change that adds a part can show every other part equal.
+    // Checked before the total, so one run shows both.
     let unpinned = parts_differ(&parts, GOLDEN_PARTS);
     ensure!(
         unpinned.is_empty(),
-        "the golden bot match's digest parts differ:\n{}\nall parts:\n{}",
+        "the golden bot match's digest parts differ (winner {winner:#x} at tick {at}, digest {d:032x}):\n{}\nall parts:\n{}",
         unpinned.join("\n"),
         parts_table(&parts)
+    );
+    ensure!(
+        (winner, at, d) == (0, 11657, 0x95a5_417a_5a6d_f722_4d84_1535_e030_94fc),
+        "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
         "{} spawned per allyteam, own rows in both render worlds; digest {:016x}",
@@ -601,6 +602,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("(events)", 0x4c4304b84a9e72561b8f0ba6c885fc55, 0),
     ("(host catalog_spawn)", 0xdf17db3cd3454aa7f8fc792cd8b1e2dd, 4),
     ("(host nav)", 0xda3e5c5f3ffd4dc9e241794ab5569a19, 5),
+    ("(host ground)", 0xb8bb75505730adc3c06c185beb36b584, 28),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by

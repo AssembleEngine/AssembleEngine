@@ -87,6 +87,9 @@
 //!   `view_fx_lasting`: outside the tick, when a player's frame is
 //!   streamed: what each player sees ([`view`]), effects included (on the
 //!   `fx` channel).
+//! * `host(ground)` (last, so no other system's index moves): reads
+//!   nothing; its digest part is the ground nav commits the edits and
+//!   craters to.
 //!
 //! Effects ([`effect`]): a weapon (`content/data/weapons.json`, [`data`])
 //! names its muzzle effect (`fire`) and its impact (`hit`); a unit's
@@ -1746,5 +1749,6 @@ schedule!(
     view_rows,
     view_bones,
     view_fx,
-    view_fx_lasting
+    view_fx_lasting,
+    host(ground)
 );

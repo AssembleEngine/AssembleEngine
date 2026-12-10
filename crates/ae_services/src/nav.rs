@@ -38,6 +38,10 @@
 //!    the ground a player sees follows the edits each tick, not the
 //!    repairs.
 //!
+//! * `ground` (optional, every tick): reads nothing and does nothing; its
+//!   digest part is the world's [`GroundStore`]'s ([`crate::ground`]). It
+//!   needs `nav` scheduled too.
+//!
 //! The service's own state (cohorts, slots, fields, jobs) is the system's
 //! digest part. Driven by the same plan, it reaches the same state hash as
 //! the standalone [`ae_nav::scenario`] run (`tests/crossing.rs`).
@@ -325,7 +329,7 @@ impl HostPlugin for NavPlugin {
         let mut starts = HostDecl::new("map_starts");
         starts.emits = vec![MAP_START];
         starts.cadence = Cadence::Once;
-        vec![spawn, nav, starts]
+        vec![spawn, nav, starts, crate::ground::decl()]
     }
 
     fn check(&self, name: &str, schema: &Schema) -> Result<()> {
@@ -335,6 +339,7 @@ impl HostPlugin for NavPlugin {
         expect_component(schema, NavMode::SCHEMA)?;
         match name {
             "map_starts" => expect_component(schema, <MapStart as Event>::SCHEMA).map(drop),
+            crate::ground::NAME => Ok(()),
             "nav_spawn" => {
                 expect_component(schema, Goal::SCHEMA)?;
                 if self.teams > 0 {
@@ -397,6 +402,12 @@ impl HostPlugin for NavPlugin {
     }
 
     fn instantiate(&self, init: &HostInit, schema: &Schema, names: &[&str]) -> Result<Vec<Box<dyn HostSystem>>> {
+        // `ground` carries the digest of the store `nav` commits to; alone,
+        // nothing would commit to it.
+        ensure!(
+            !names.contains(&crate::ground::NAME) || names.contains(&"nav"),
+            "host system `ground` is scheduled without `nav`, which commits to its store: schedule `host(nav)` too"
+        );
         let (service, plan) = self.plan(Self::units(init.param), init.workers, self.profiles(schema)?);
         // The service's terrain before any edit is the map's start: share it
         // rather than generate it again on the first `nav:ground` query.
@@ -404,6 +415,9 @@ impl HostPlugin for NavPlugin {
         if !matches!(self.map, Map::Loaded) {
             self.start.get_or_init(|| Arc::clone(&service.terrain));
         }
+        // The world's ground: its commits start from the service's start
+        // ground, sharing its pages. `nav` and `ground` hold the one store.
+        let store = Arc::new(Mutex::new(GroundStore::new(Arc::clone(&service.terrain.ground))));
         // The spawner and the stepper are separate systems over one plan.
         let mut service = Some(service);
         let mut plan = Some(plan);
@@ -421,11 +435,9 @@ impl HostPlugin for NavPlugin {
                         if self.ground.is_some() {
                             service.keep_new_patches();
                         }
-                        // The world's ground: its commits start from the
-                        // service's start ground, sharing its pages.
-                        let store = Arc::new(Mutex::new(GroundStore::new(Arc::clone(&service.terrain.ground))));
-                        Box::new(Nav::new(service, store, self.ground.clone()))
+                        Box::new(Nav::new(service, Arc::clone(&store), self.ground.clone()))
                     }
+                    crate::ground::NAME => Box::new(crate::ground::Ground::new(Arc::clone(&store))),
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
                         extent: self.extent(),
@@ -1221,6 +1233,24 @@ mod tests {
         assert_eq!((p.cells[0].height, p.cells[0].lower), (None, Some(42)));
         assert!(terrain_patch(&[edit(terrain::LOWER | terrain::HEIGHT, 4)], 8, 8).is_err());
         assert!(terrain_patch(&[edit(terrain::LOWER, -1)], 8, 8).is_err());
+    }
+
+    /// `ground` scheduled without `nav` is an error naming both: nothing
+    /// would commit to its store.
+    #[test]
+    fn ground_needs_nav() {
+        let init = HostInit {
+            param: 0,
+            param2: 0,
+            workers: 1,
+            tick_hz: 30,
+        };
+        let plugin = NavPlugin::new(Map::LandCrossing, 64);
+        let err = match plugin.instantiate(&init, &Schema::default(), &["ground"]) {
+            Ok(_) => panic!("`ground` without `nav` was accepted"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(err.contains("`ground`") && err.contains("`nav`"), "{err}");
     }
 
     fn point(group: u64, index: u32, x: f32) -> OrderPoint {

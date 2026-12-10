@@ -5,7 +5,8 @@
 //!
 //! * [`nav::NavPlugin`]: `nav_spawn` spawns a map's units once; `nav` runs
 //!   the navigation service over every entity with a `Body` and a
-//!   `NavAgent`, taking `MoveOrder` events as group commands.
+//!   `NavAgent`, taking `MoveOrder` events as group commands; `ground`
+//!   ([`ground`]) carries the digest of the ground store `nav` commits to.
 //! * [`spatial::SpatialPlugin`]: `spatial` rebuilds the spatial index from
 //!   every `Body`, for module systems' `ae_sdk::spatial_radius` queries.
 //! * [`catalog::CatalogPlugin`]: `catalog_spawn` spawns catalogue defs
@@ -19,6 +20,7 @@
 //!   streamed, for stream systems' `ae_sdk::nav::cover` queries.
 
 pub mod catalog;
+pub mod ground;
 pub mod model;
 pub mod nav;
 pub mod sensors;
