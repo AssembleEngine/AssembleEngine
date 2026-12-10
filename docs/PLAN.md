@@ -9521,8 +9521,10 @@ Progress:
       (`heightmap::root_cells`). `build_pyramid` is now only the GPU tests' reference
       (`crates/ae_render/tests/support/pyramid.rs`).
     - The scene's `Ground::create` takes the height range from the heights it uploads (the
-      ground shown at that moment), no longer the source's start range; when the inputs are made
-      again the module's images are fresh too, so it rebuilds the pyramid from those heights.
+      ground shown at that moment, `TerrainSource::range_of_samples`), no longer the source's
+      start range; when the inputs are made again the module's images are fresh too, so it
+      rebuilds the pyramid from those heights. `samples_made_after_a_show_give_the_shown_range`
+      tests the range.
     - The tests' image readback (`TailPass::Readback`) copies every mip.
 
     Tests: the module's host tests `fresh_images_build_everything`,
@@ -9532,8 +9534,8 @@ Progress:
     `overlapping_rectangles_merge_until_none_overlap`. The GPU test
     `ground_pyramid_is_built_on_the_gpu` (150 × 90 cells, steps, spikes and slopes) reads both
     images back: fresh and after an update of five rectangles (one at the map's corner, one that
-    lowers the highest cell) they equal `build_pyramid` within 1e-4 of the height span; on this
-    GPU (NVIDIA) every value has the reference's bits (0 values differ). The edited pyramid has
+    lowers the highest cell) they equal `build_pyramid` within 1e-4 of the height span; on an
+    NVIDIA GeForce RTX 3060 Ti every value has the reference's bits (0 values differ). The edited pyramid has
     the bits of one built whole from the edited cells, and of one an app made over the source
     already showing them builds. Validation reports nothing. `ae_render --lib terrain::`,
     ae-client's ground tests, and the GPU tests `terrain_*`, `hill*`, `ground_slope_*`, `coast_*`,
@@ -9555,7 +9557,8 @@ the cell's blocked state, not its cost, so a solid map type below cost 255 now t
 unblocked, as does a blocked cell whose cost a `COST` edit lowered, and an open cell at cost 255
 no longer does (Skirmish emits only craters; to be revisited). Not measured (at the end, with
 consent): craters on the sim thread, page indexing on nav's flow-field paths, the tilt and
-picking a row at 10,000 a side.
+picking a row at 10,000 a side, the GPU pyramid's cost (a whole build at load; after an edit the
+blocks that read it, whose top levels span about the whole map each edit frame).
 
 ## TODO (open, not a priority now)
 
