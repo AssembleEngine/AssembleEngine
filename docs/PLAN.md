@@ -9545,6 +9545,25 @@ Progress:
     observer `1bdb52b9…`, off `93064d94…`; the pins are older, item 13). The `.dot` goldens were
     regenerated: they gain the `ground pyramid` pass and its edges to every pass that samples
     the images; the passes after it renumber and the water goldens' transient slots reorder.
+18. **Step 4 started: `host(ground)` commits the edits, before `nav`** (decision D2(A);
+    `ae_services::ground`). `ground` now reads the `TerrainEdit` and `TerrainCrater` events, makes
+    the patch (`nav::terrain_patch`, `nav::crater`), commits its ground part to the world's store,
+    publishes the commit to the `GroundOut` when it changed the ground, and hands `nav` the patch
+    with its version through a one-slot hand-off; `nav` reads only `MoveOrder`, `OrderPoint` and
+    `CostOverlay`, runs after `ground` (an `after` edge, as the hand-off is outside the schema)
+    and queues the patch. A module schedules both or neither: either alone is an error naming
+    both (`ground_and_nav_go_together`); `nav_dying_guest` now schedules `host(ground)` too.
+    Skirmish lists `host(ground)` right before `host(nav)`; it stays in the first layer.
+
+    The golden bot match: every component part and the `(host ground)` and `(host nav)` hashes
+    are unchanged; `(host ground)` moved to index 5 and `(host nav)` to 6, and `(events)` changed
+    (its cursor rows follow the system indices). Winner and tick unchanged (allyteam 0 at tick
+    11,657) at every worker count the test runs; the total re-pinned to `2f710dd7…` (was
+    `95a5417a…`). The archive game's total re-pinned to `e9bb637f…` (was `a4ff4834…`).
+    `ground_feed`, `nav_dying`, `input`, `coast`, `skirmish_stream`'s
+    `streaming_leaves_the_match_alone` and ae_services' unit tests pass. The schema changed, so
+    replays recorded before this change no longer verify.
+
 Not built yet:
 - steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
   picking on volumes).

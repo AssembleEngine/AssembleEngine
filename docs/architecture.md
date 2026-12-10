@@ -136,16 +136,16 @@ that is what keys the commands and events; the parallel speedup never changes th
 A real schedule, from `games/skirmish`:
 
 ```
-schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(nav),
-          host(spatial), scan, sort_seen, orders, face, acquire, scripts, animate, bones, fire,
-          armor, apply, react, craters, census, judge, expire, host(sensors), view_rows,
-          view_bones, view_fx, view_fx_lasting, host(ground))
+schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(ground),
+          host(nav), host(spatial), scan, sort_seen, orders, face, acquire, scripts, animate,
+          bones, fire, armor, apply, react, craters, census, judge, expire, host(sensors),
+          view_rows, view_bones, view_fx, view_fx_lasting)
 ```
 
 `ae-headless` prints the 14 layers it packs into:
 
 ```
-map_starts publish_bases bones expire ground | start | produce | catalog_spawn | nav census
+map_starts publish_bases ground bones expire | start | produce | catalog_spawn | nav census
   | spatial scan face craters judge | sort_seen | orders acquire | scripts | animate | fire
   | armor | apply | react
 ```
@@ -153,9 +153,9 @@ map_starts publish_bases bones expire ground | start | produce | catalog_spawn |
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
 neither and shares the first, as do `bones` (it reads only `BoneAnim`, and despawns the released
 custom bones whose fade has ended) and `expire` (it reads only `Expires`, and despawns the lasting
-effects whose time is up), and `host(ground)`, which reads nothing (it carries the digest of the
-world's ground store as its part; it is last in the list so that adding it moved no other system's
-index). `orders` and `acquire` read what `scan` and `sort_seen` make,
+effects whose time is up), and `host(ground)`, which reads only the terrain edit and crater events
+(it commits them to the world's ground store and carries the store's digest as its part); `nav`
+runs after it by an explicit `after` edge, since it queues the patch `ground` hands it. `orders` and `acquire` read what `scan` and `sort_seen` make,
 and `acquire` writes `Weapons` and `Callins` as `face` does, so both come later. `animate` folds the
 `AnimCmd` events that `face` and the scripts emit into `Layers` and the bone entities
 (docs/animation.md), so it follows `scripts`. `fire`, `armor`, `apply` and `react` each read the
@@ -439,12 +439,13 @@ depth handling: land, ship, hovercraft, amphibious, fording. Nav's terrain holds
 blocked, material, the water level) as an `ae_ground` version on copy-on-write 64 × 64 pages and
 its traversal costs as flat arrays, so a copy of the terrain shares every page no edit wrote.
 Terrain edits bump a version. The service commits a patch's ground when it is queued
-(`queue_update` with the ground after it: in the sim, the `nav` host system commits it to the
-world's `GroundStore`, which the nav plugin builds from the start ground and whose digest the
-plugin's `ground` host system carries as the world's `(host ground)` part; standalone, the service
-commits into its own), and the repair
+(`queue_update` with the ground after it: in the sim, the nav plugin's `ground` host system, which
+runs before `nav`, turns the tick's `TerrainEdit` and `TerrainCrater` events into the patch,
+commits it to the world's `GroundStore`, which the plugin builds from the start ground and whose
+digest is the world's `(host ground)` part, and hands `nav` the patch with that version;
+standalone, the service commits into its own), and the repair
 takes the ground pinned for its last patch, applying only the costs on the worker. With a
-`GroundOut` (`NavPlugin::ground`) the `nav` host system publishes each commit that changed the
+`GroundOut` (`NavPlugin::ground`) the `ground` host system publishes each commit that changed the
 ground the tick it commits it: the version, shared, and its dirty rects; the client's ground
 thread takes the latest. The client makes the map's start terrain once and gives the same
 `Arc` to the sim (`NavPlugin::terrain`, any map kind) and to its render source. The service
