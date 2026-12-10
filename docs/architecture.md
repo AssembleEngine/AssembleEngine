@@ -137,17 +137,17 @@ A real schedule, from `games/skirmish`:
 
 ```
 schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(ground),
-          host(nav), host(spatial), scan, sort_seen, orders, face, acquire, scripts, animate,
-          bones, fire, armor, apply, react, craters, census, judge, expire, host(sensors),
-          view_rows, view_bones, view_fx, view_fx_lasting)
+          host(nav), host(ground_units), host(ground_fixed), host(spatial), scan, sort_seen,
+          orders, face, acquire, scripts, animate, bones, fire, armor, apply, react, craters,
+          census, judge, expire, host(sensors), view_rows, view_bones, view_fx, view_fx_lasting)
 ```
 
 `ae-headless` prints the 14 layers it packs into:
 
 ```
 map_starts publish_bases ground bones expire | start | produce | catalog_spawn | nav census
-  | spatial scan face craters judge | sort_seen | orders acquire | scripts | animate | fire
-  | armor | apply | react
+  | ground_units spatial scan face craters judge | ground_fixed sort_seen | orders acquire
+  | scripts | animate | fire | armor | apply | react
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
@@ -155,7 +155,10 @@ neither and shares the first, as do `bones` (it reads only `BoneAnim`, and despa
 custom bones whose fade has ended) and `expire` (it reads only `Expires`, and despawns the lasting
 effects whose time is up), and `host(ground)`, which reads only the terrain edit and crater events
 (it commits them to the world's ground store and carries the store's digest as its part); `nav`
-runs after it by an explicit `after` edge, since it queues the patch `ground` hands it. `orders` and `acquire` read what `scan` and `sort_seen` make,
+runs after it by an explicit `after` edge, since it queues the patch `ground` hands it.
+`ground_units` writes each unit's `Ground` (the height and normal under it) after `nav` moves the
+units (an `after` edge; it reads the positions nav writes), and `ground_fixed` the buildings'
+(rows without a `NavAgent`), after `ground_units` since both write `Ground`. `orders` and `acquire` read what `scan` and `sort_seen` make,
 and `acquire` writes `Weapons` and `Callins` as `face` does, so both come later. `animate` folds the
 `AnimCmd` events that `face` and the scripts emit into `Layers` and the bone entities
 (docs/animation.md), so it follows `scripts`. `fire`, `armor`, `apply` and `react` each read the
@@ -451,6 +454,13 @@ thread takes the latest. The client makes the map's start terrain once and gives
 `Arc` to the sim (`NavPlugin::terrain`, any map kind) and to its render source. The service
 repairs paths for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
 `NavRepaired` when the repair lands.
+
+After `nav`, the plugin's `ground_units` and `ground_fixed` give every body its `Ground`: the
+height and normal of what it stands on, sampled on the store's current version as the client
+module draws the terrain (`ae_ground::sample`: corner heights, each the mean of the cells around
+it, filtered bilinearly; the corners' Sobel slopes filtered the same way), in the sim's float
+rules. A surface mover's (by its movement class) is the water level, flat, where the water covers
+the bed. Units tilt and aim on this committed ground while nav moves them on its repaired one.
 
 **Spatial index (`ae_spatial` / `ae_services::spatial`)**
 

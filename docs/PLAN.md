@@ -9564,8 +9564,38 @@ Progress:
     `streaming_leaves_the_match_alone` and ae_services' unit tests pass. The schema changed, so
     replays recorded before this change no longer verify.
 
+19. **Step 4: each unit and building gets the ground under it** (`ae_ground::sample`,
+    `ae_services::ground`, `ae_sdk::nav::Ground`). Decisions: `Ground { y, nx, nz }` is an engine
+    component (`ae_abi::engine::GROUND`), interpolated, view `los`, hashed in the digest; it is
+    what the body stands on by its movement class (the bed for land units, submarines and rows
+    without a `NavAgent`; for a surface mover, the water level with the normal straight up where
+    the water covers the bed, as `loadUnit` raises floating classes; the wave tilt stays the
+    renderer's). `sample::bed` follows the client module's terrain: each corner the mean of the
+    cells around it, the point's height the four corners around it bilinearly, each corner's
+    slope a 3×3 Sobel over the corners (edge corners repeated), filtered the same way, and the
+    normal `normalize(-sx, 1, -sz)`; only `+ - * /` and `sqrt`. It reads 16 corners (64 cells) a
+    row. A host query has no optional term, so two host systems write it: `ground_units` (rows
+    with a `NavAgent`, dying ones too, after `nav`) and `ground_fixed` (rows without, after
+    `ground`); both read the store's current version, one thread each. Skirmish schedules them
+    right after `host(nav)` and gives `Ground` to its `unit` and `structure` defs; they pack into
+    the layers after `nav` (`ground_units` beside `face`, which reads nothing of it yet).
+
+    Tests: `ae_ground`'s `sample` tests (flat ground, a plane's height and normal and the gentler
+    edge, continuity across cells, surface movers on the water and the bank); ae-client's
+    `the_sims_ground_height_is_the_drawn_one` (the land crossing map at 4,000 points, edges
+    included: the sample's height is `TerrainSource::height_at`'s within 1e-4 of the height span);
+    `ground_feed` now checks that after 2,000 ticks of fighting every row's `Ground` is the last
+    committed version sampled at its `Position`, bit for bit (331 rows, all tilted, 25 on
+    craters). The golden bot match: every other part unchanged, a new `Ground` part (82 rows),
+    `(events)` moved with the system indices; winner and tick unchanged, total re-pinned to
+    `57ad91a1…` (was `2f710dd7…`), the archive game's to `d7d115d8…` (was `e9bb637f…`).
+    `engine_ids`, `skirmish_stream`, `nav_dying`, `input`, `coast`, `skirmish`'s other quick
+    tests, the `ae_services` and `ae_ground` unit tests, ae-client's tests and ae-headless's
+    `lockstep`, `replay` and `packages` pass. The normal is not compared with the GPU's slope
+    texture.
+
 Not built yet:
-- steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
+- steps 5 to 7 (the tilt and `bone_world`'s ground; unit-relative effects;
   picking on volumes).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
@@ -9575,8 +9605,8 @@ footprint; the ground may move into the game's WASM later; the material on unblo
 the cell's blocked state, not its cost, so a solid map type below cost 255 now turns to grass when
 unblocked, as does a blocked cell whose cost a `COST` edit lowered, and an open cell at cost 255
 no longer does (Skirmish emits only craters; to be revisited). Not measured (at the end, with
-consent): craters on the sim thread, page indexing on nav's flow-field paths, the tilt and
-picking a row at 10,000 a side, the GPU pyramid's cost (a whole build at load; after an edit the
+consent): craters on the sim thread, page indexing on nav's flow-field paths, the ground sample
+(one thread, 64 cell reads a row), the tilt and picking a row at 10,000 a side, the GPU pyramid's cost (a whole build at load; after an edit the
 blocks that read it, whose top levels span about the whole map each edit frame).
 
 ## TODO (open, not a priority now)
