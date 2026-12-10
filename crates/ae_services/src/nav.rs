@@ -36,7 +36,8 @@
 //!    the patches waiting for a repair land with it, under one event);
 //! 7. with a [`GroundFeed`], hands it the patches committed in the step:
 //!    the ground a player sees follows the edits each tick, not the
-//!    repairs.
+//!    repairs. With a [`GroundOut`], step 4 publishes there each commit
+//!    that changed the ground: its version (shared, not copied) and rects.
 //!
 //! * `ground` (optional, every tick): reads nothing and does nothing; its
 //!   digest part is the world's [`GroundStore`]'s ([`crate::ground`]). It
@@ -51,6 +52,7 @@ use ae_abi::engine::{
     TEAM, TERRAIN_CRATER, TERRAIN_EDIT,
 };
 use ae_abi::{name_id, query};
+use ae_ground::out::GroundOut;
 use ae_ground::version::GroundStore;
 use ae_nav::math::WorldPos;
 use ae_nav::nav::{MovementProfile, min_clearance_cells, profiles_for, water_profiles};
@@ -97,6 +99,11 @@ pub struct NavPlugin {
     /// (render, tools); `None` keeps none. A one-way copy out, so it never
     /// affects the sim.
     pub ground: Option<Arc<GroundFeed>>,
+    /// Where nav's ground commits go, each the tick nav commits it: the
+    /// latest ground version and the rects changed since a reader took it
+    /// ([`GroundOut`]); `None` publishes none. One-way, like
+    /// [`NavPlugin::ground`]: the sim never waits on a reader.
+    pub ground_out: Option<Arc<GroundOut>>,
     /// Allyteams the map's units are split into (0: none, and no `Team` or
     /// `Sensor` components): see [`NavPlugin::allies`] and
     /// [`NavPlugin::sensor_of`].
@@ -191,6 +198,7 @@ impl NavPlugin {
             map,
             map_cells,
             ground: None,
+            ground_out: None,
             teams: 0,
             terrain: None,
             // The coast fixture's own start points (M16.2): on dry land, so
@@ -210,6 +218,7 @@ impl NavPlugin {
             map: Map::Loaded,
             map_cells: terrain.geom.cells_x,
             ground: None,
+            ground_out: None,
             teams: 0,
             terrain: Some(terrain),
             starts,
@@ -435,7 +444,12 @@ impl HostPlugin for NavPlugin {
                         if self.ground.is_some() {
                             service.keep_new_patches();
                         }
-                        Box::new(Nav::new(service, Arc::clone(&store), self.ground.clone()))
+                        Box::new(Nav::new(
+                            service,
+                            Arc::clone(&store),
+                            self.ground.clone(),
+                            self.ground_out.clone(),
+                        ))
                     }
                     crate::ground::NAME => Box::new(crate::ground::Ground::new(Arc::clone(&store))),
                     "map_starts" => Box::new(Starts {
@@ -571,19 +585,26 @@ struct Nav {
     /// ground part here before the service queues it.
     store: Arc<Mutex<GroundStore>>,
     ground: Option<Arc<GroundFeed>>,
+    ground_out: Option<Arc<GroundOut>>,
 }
 
 // Raw row pointers live only inside one `run`.
 unsafe impl Send for Scratch {}
 
 impl Nav {
-    fn new(service: NavService, store: Arc<Mutex<GroundStore>>, ground: Option<Arc<GroundFeed>>) -> Self {
+    fn new(
+        service: NavService,
+        store: Arc<Mutex<GroundStore>>,
+        ground: Option<Arc<GroundFeed>>,
+        ground_out: Option<Arc<GroundOut>>,
+    ) -> Self {
         Self {
             service,
             used_groups: BTreeSet::new(),
             scratch: Scratch::default(),
             store,
             ground,
+            ground_out,
         }
     }
 }
@@ -754,12 +775,22 @@ impl HostSystem for Nav {
                     .extend(crater(c, geom.cell_size, geom.cells_x, geom.cells_y)?);
             }
             if !patch.is_empty() {
-                let commit = self
-                    .store
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("the ground store's lock is poisoned"))?
-                    .commit(&patch.cells, &patch.craters);
-                nav.queue_update(patch, commit.version);
+                let (commit, changed) = {
+                    let mut store = self
+                        .store
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("the ground store's lock is poisoned"))?;
+                    let before = store.current().seq;
+                    let commit = store.commit(&patch.cells, &patch.craters);
+                    let changed = commit.version.seq != before;
+                    (commit, changed)
+                };
+                nav.queue_update(patch, Arc::clone(&commit.version));
+                // A cost-only patch leaves the ground's version as it was:
+                // nothing to publish.
+                if let Some(out) = self.ground_out.as_ref().filter(|_| changed) {
+                    out.publish(commit);
+                }
             }
         }
         // Cost overlays, in event order (each one patch).

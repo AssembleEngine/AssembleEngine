@@ -8,10 +8,18 @@
 //! * Nav hands its patches over the tick it commits them, more often than
 //!   its repairs land; applied to the start map they differ from it only
 //!   in the cells they report: craters dug down, rims and ejecta raised.
+//! * Ground versions (`NavPlugin::ground_out`) leave the world as
+//!   unchanged as the feed: that run publishes both. After every tick, the
+//!   version taken equals nav's committed ground (the feed's patches
+//!   applied to the start map), cell for cell, so after a repair it is the
+//!   ground that repair landed; the cells it changed lie in the rects taken
+//!   with it.
 //! * The second game parameter's crater scale (500%) digs deeper craters.
 //!
 //! The column arena is process-wide, so this file holds one test.
 
+use ae_ground::out::GroundOut;
+use ae_ground::version::GroundVersion;
 use ae_services::catalog::CatalogPlugin;
 use ae_services::model::ModelPlugin;
 use ae_services::nav::{GroundFeed, Map, NavPlugin};
@@ -57,7 +65,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         parallel_min_rows: 256,
         ..RuntimeConfig::default()
     };
-    // The plain run: no ground feed.
+    // The plain run: no ground feed, no ground versions.
     let plain_digest = {
         let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav.clone()))?;
         let mut plain = rt.world_for(PARAM, 2)?;
@@ -68,8 +76,10 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     };
 
     let feed = Arc::new(GroundFeed::default());
+    let out = Arc::new(GroundOut::default());
     let nav = NavPlugin {
         ground: Some(feed.clone()),
+        ground_out: Some(out.clone()),
         ..nav
     };
     let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav.clone()))?;
@@ -86,13 +96,67 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
             .max()
             .unwrap_or(0)
     };
+    // The ground version shown: the start map's until one is taken.
+    let mut shown: Arc<GroundVersion> = Arc::clone(&map.ground);
+    let (mut versions_taken, mut rects_taken) = (0u64, 0usize);
     // The deepest crater the first patches dug.
     let mut default = None;
     for _ in 0..TICKS {
         rt.tick(&mut world, 2)?;
         let patches = feed.take();
         ticks_with_patches += !patches.is_empty() as u64;
+        if let Some((version, rects)) = out.take() {
+            ensure!(
+                version.seq > shown.seq,
+                "version {} taken after {}",
+                version.seq,
+                shown.seq
+            );
+            ensure!(!rects.is_empty(), "version {} taken with no rects", version.seq);
+            // Every cell that changed lies in a rect taken with it.
+            for y in 0..MAP_CELLS {
+                for x in 0..MAP_CELLS {
+                    let cell = |v: &GroundVersion| (v.bed(x, y), v.blocked(x, y), v.material(x, y));
+                    ensure!(
+                        cell(&version) == cell(&shown)
+                            || rects
+                                .iter()
+                                .any(|&(x0, y0, x1, y1)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y)),
+                        "cell ({x}, {y}) changed outside the rects of version {}",
+                        version.seq
+                    );
+                }
+            }
+            versions_taken += 1;
+            rects_taken += rects.len();
+            shown = version;
+        }
         changed.extend(ground.apply(patches));
+        // The version shown is nav's committed ground: the feed's patches
+        // applied to the start map.
+        let committed = &ground.terrain.ground;
+        ensure!(
+            (shown.cells_x, shown.cells_y, shown.water_level, shown.wet)
+                == (
+                    committed.cells_x,
+                    committed.cells_y,
+                    committed.water_level,
+                    committed.wet
+                ),
+            "the version shown differs from nav's ground in shape or water at tick {}",
+            world.tick
+        );
+        for y in 0..MAP_CELLS {
+            for x in 0..MAP_CELLS {
+                let cell = |v: &GroundVersion| (v.bed(x, y), v.blocked(x, y), v.material(x, y));
+                ensure!(
+                    cell(&shown) == cell(committed),
+                    "cell ({x}, {y}) of version {} differs from nav's ground at tick {}",
+                    shown.seq,
+                    world.tick
+                );
+            }
+        }
         if ticks_with_patches == 1 && default.is_none() {
             default = Some(deepest(&ground.terrain));
         }
@@ -147,6 +211,14 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     println!(
         "ground feed: version {}, {differ} cells changed ({sank} lower, {rose} higher), patches in {ticks_with_patches} ticks",
         t.version
+    );
+    ensure!(
+        versions_taken > repairs_at_most,
+        "versions came in {versions_taken} ticks"
+    );
+    println!(
+        "ground out: {versions_taken} versions taken (seq {}), {rects_taken} rects",
+        shown.seq
     );
     println!("digest {:016x} with and without", digest.short());
 

@@ -7,11 +7,14 @@
 //!   keeps the ground's digest by pages.
 //! - [`edit`]: the cell edits and how they change the ground
 //!   ([`edit::apply_ground`]).
+//! - [`out`]: [`out::GroundOut`], the committed versions handed to
+//!   readers outside the sim (one-way, the sim never waits).
 //! - [`crater`]: impact craters, on any grid through
 //!   [`crater::GroundCells`]; a ground version is one (`ae_nav`'s
 //!   terrain holds one).
 
 pub mod crater;
 pub mod edit;
+pub mod out;
 pub mod page;
 pub mod version;
