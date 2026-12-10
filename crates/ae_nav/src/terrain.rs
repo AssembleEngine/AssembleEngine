@@ -183,7 +183,7 @@ impl TerrainCells {
         );
         // A water level comes only with `flood`'s depths, and every cell's
         // surface and depth follow from its ground (`height - depth`) and
-        // the level, as `flood` and `set_ground` keep them.
+        // the level, as `flood` keeps them.
         let wet = !self.water_depth.is_empty();
         assert_eq!(
             self.water_level != NO_WATER,
