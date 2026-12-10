@@ -432,7 +432,9 @@ depth handling: land, ship, hovercraft, amphibious, fording. Nav's terrain holds
 blocked, material, the water level) as an `ae_ground` version on copy-on-write 64 × 64 pages and
 its traversal costs as flat arrays, so a copy of the terrain shares every page no edit wrote.
 Terrain edits bump a version. The service commits a patch's ground when it is queued
-(`queue_update` with the ground after it; standalone, into its own `GroundStore`), and the repair
+(`queue_update` with the ground after it: in the sim, the `nav` host system commits it to the
+world's `GroundStore`, which the nav plugin builds from the start ground; standalone, the service
+commits into its own), and the repair
 takes the ground pinned for its last patch, applying only the costs on the worker. The
 service hands each patch to the renderer's ground feed the tick it commits it. It repairs paths
 for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits

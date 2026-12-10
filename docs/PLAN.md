@@ -9308,7 +9308,7 @@ Progress:
    (`ae_nav::service`, `workers`):
    - `queue_update(patch, ground)` queues a patch with the ground right after it, and sets the
      service's latest ground to it. `queue_terrain_patch` (standalone use: the tests, the
-     scenarios, navbench and, until the plugin has its store, `ae_services`' nav) commits the
+     scenarios and navbench) commits the
      patch's ground part to the service's own `GroundStore`, made at its first call from the
      latest ground, then calls `queue_update` with the version that made. An overlay patch has no
      ground part and is queued with the latest ground.
@@ -9333,10 +9333,25 @@ Progress:
    overlay words start), but the install rehashes only the repair's rows, so from then on the
    service's cached terrain digest differs from a full `Terrain::digest`. It is deterministic and
    pinned by the digests, so it stays as it is for now.
+9. **Nav commits into the plugin's ground store** (`ae_services::nav`). `NavPlugin`'s
+   `instantiate` builds each world's `GroundStore` from the nav service's start ground (its pages
+   shared, not copied), an `Arc<Mutex<GroundStore>>` the `nav` system holds (built per world, not
+   kept in the plugin, which serves several worlds). Each step's terrain patch commits its ground
+   part there at once, and the service queues the patch with the version that made
+   (`queue_update`); overlays are queued with the latest ground as before. The `GroundFeed` push
+   (the step's patches, for the client) is unchanged.
+
+   The skirmish golden bot match (`skirmish::defs_spawn_with_their_values_and_team`) keeps its
+   winner, tick and total, and now also pins its digest parts one by one (`GOLDEN_PARTS`: each
+   component, `(events)`, `(host catalog_spawn)` and `(host nav)`), so the next change can show
+   every part but a new one equal. `ground_feed` and `nav_dying` pass; `ae-headless --game skirmish
+   --content games/skirmish/content --nav land --map-cells 256 --units 200 --param-hi 0 --ticks 300
+   --workers 1,2 --digest --compare` prints the same
+   world digest and `(host nav)` part as before the change (its standalone comparison differs
+   before and after alike: Skirmish's units do not follow the map's plan).
 
 Not built yet:
-- the rest of step 2: the plugin's ground store (nav commits into it with `queue_update`) and
-  `host(ground)`'s digest;
+- the rest of step 2: `host(ground)`, which carries the store's digest;
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
   ground; unit-relative effects; picking on volumes).
 - the cached terrain digest after the first overlay (item 8): fixing it changes the digest of any
