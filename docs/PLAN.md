@@ -9280,10 +9280,34 @@ Progress:
    the unit tests), `ae_map` and `ae_ground` pass, as do `ae_services`' `skirmish` golden, `coast`
    and `ground_feed`, and ae-client's `changed_cells_are_grouped_tile_by_tile` and
    `nav_terrain_becomes_a_corner_heightmap`.
+7. **Field, repair and collision loops read a page at a time** (`ae_nav::nav::base`, `fields`,
+   `collision`):
+   - `traversal_cost_in` takes the climb from a `Heights` (`surface(x, y)`), which `Terrain`
+     implements cell by cell and `SectorView` from one page. When the map's sectors are pages
+     (`sector_cells == 64`), `sector_dijkstra_crowd` (one generic copy per kind) and the flow
+     field's `best_step_spread` and `best_step_toward` resolve the sector's page once; their edges
+     keep both ends in the sector. Other sector sizes and the cross-sector edges (the hierarchy's
+     portals, the planner) read through the terrain (`traversal_cost_units`, unchanged).
+   - `recompute_rect` runs `base_ok` on three row cursors (rows y-1, y and y+1), each holding the
+     bed and blocked pages of the last page it read and moving at page seams; the surface, depth
+     and open test are computed from the bed and the level as the accessors do. There is no
+     scratch copy of the window.
+   - `resolve_obstacles` reads one tile when the body's cell box lies on one page on the map, and
+     cell by cell across a seam or the map's edge. On a dry map a tile's open test reads only the
+     blocked byte (`medium.allows(0)`).
+
+   Every fast path returns the same values, and none is measured yet. Unit tests compare each
+   with the per-cell reads on a 130 × 70 map (pages cut at both edges), dry and flooded:
+   `row_cursors_read_what_the_cells_read` (against the per-cell `base_ok_cell`) and
+   `a_repaired_rect_matches_a_full_build` (rects across seams and edges), each for five media at
+   two clearances; `a_sector_view_reads_the_terrain_surface` (every in-sector edge cost); and
+   `a_tile_reads_what_the_cells_read` (four media). `ae_nav`'s `golden`, `reference_sim`,
+   `service_vs_reference`, `water` and `coast` pass unchanged; the frozen reference's text is
+   unchanged.
 
 Not built yet:
-- the rest of step 2: the page-at-a-time loops, the service's commit at once with
-  repairs on the pinned version, the plugin's store and `host(ground)`'s digest;
+- the rest of step 2: the service's commit at once with repairs on the pinned version, the
+  plugin's store and `host(ground)`'s digest;
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
   ground; unit-relative effects; picking on volumes).
 
