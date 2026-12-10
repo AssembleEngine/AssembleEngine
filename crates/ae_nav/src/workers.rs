@@ -5,6 +5,7 @@
 use crate::nav::fields::{build_flow_field, FieldKey, FlowField};
 use crate::nav::hierarchy::NavHierarchy;
 use crate::terrain::{Terrain, TerrainPatch};
+use ae_ground::version::GroundVersion;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,12 +15,24 @@ use std::thread::JoinHandle;
 /// so the result does not depend on which worker runs it or when.
 #[derive(Clone)]
 pub enum WorkerJob {
-    /// Terrain edits and the local hierarchy repair they need: `patches`
+    /// Terrain edits and the local hierarchy repair they need (the frozen
+    /// reference's; the service uses `RepairOnto`): `patches`
     /// are applied in order to a copy of `previous`'s terrain (copying a
     /// large map costs a few ms of memory bandwidth, so it happens here, not
     /// on the simulation thread); `rects` (inclusive) cover their cells.
     RepairHierarchy {
         previous: Arc<NavHierarchy>,
+        patches: Vec<TerrainPatch>,
+        rects: Vec<(i32, i32, i32, i32)>,
+        threads: usize,
+    },
+    /// The same repair onto a ground already committed: `ground` is the
+    /// ground right after the last of `patches` (pinned when that patch was
+    /// handled), so the worker takes it whole and applies only the patches'
+    /// costs and overlays to a copy of `previous`'s terrain.
+    RepairOnto {
+        previous: Arc<NavHierarchy>,
+        ground: Arc<GroundVersion>,
         patches: Vec<TerrainPatch>,
         rects: Vec<(i32, i32, i32, i32)>,
         threads: usize,
@@ -34,7 +47,7 @@ impl WorkerJob {
     /// A repair holds back every terrain edit queued after it, so it skips
     /// ahead of field builds.
     fn urgent(&self) -> bool {
-        matches!(self, WorkerJob::RepairHierarchy { .. })
+        matches!(self, WorkerJob::RepairHierarchy { .. } | WorkerJob::RepairOnto { .. })
     }
 }
 
@@ -128,7 +141,7 @@ impl ComputePool {
                             // how long each takes (the wait for them is
                             // `TickPhases::jobs_ms`).
                             let name = match job {
-                                WorkerJob::RepairHierarchy { .. } => "nav.jobs.repair",
+                                WorkerJob::RepairHierarchy { .. } | WorkerJob::RepairOnto { .. } => "nav.jobs.repair",
                                 WorkerJob::BuildField { .. } => "nav.jobs.field",
                             };
                             let section = ae_profile::par::section(name, 1, n, true);
@@ -143,6 +156,22 @@ impl ComputePool {
                                     let mut terrain: Terrain = (*previous.terrain).clone();
                                     for p in patches {
                                         terrain.apply_patch(p);
+                                    }
+                                    WorkerResult::Hierarchy {
+                                        hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
+                                    }
+                                }
+                                WorkerJob::RepairOnto {
+                                    previous,
+                                    ground,
+                                    patches,
+                                    rects,
+                                    threads,
+                                } => {
+                                    let mut terrain: Terrain = (*previous.terrain).clone();
+                                    terrain.ground = ground;
+                                    for p in patches {
+                                        terrain.apply_costs(p);
                                     }
                                     WorkerResult::Hierarchy {
                                         hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),

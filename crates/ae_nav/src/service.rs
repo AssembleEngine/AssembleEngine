@@ -56,6 +56,7 @@ use crate::nav::{profiles_for, MovementProfile, RADIUS_JITTER_MAX};
 use crate::rng::{Rng, StateHasher};
 use crate::terrain::{CellEdit, SharedTerrain, Terrain, TerrainConfig, TerrainPatch};
 use crate::workers::{ComputePool, WorkerJob, WorkerResult};
+use ae_ground::version::{GroundStore, GroundVersion};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -677,7 +678,18 @@ pub struct NavService {
     contacts: Vec<ContactView>,
     tick: u64,
     queued_commands: VecDeque<QueuedCommand>,
-    queued_terrain: VecDeque<TerrainPatch>,
+    /// Patches waiting for the next tick, each with the ground right after
+    /// it (already committed).
+    queued_terrain: VecDeque<(TerrainPatch, Arc<GroundVersion>)>,
+    /// The ground after the last queued patch: the version a patch with no
+    /// ground part (an overlay) is queued with.
+    latest_ground: Arc<GroundVersion>,
+    /// The ground after the last handled patch: what the next repair takes,
+    /// as it takes every handled patch not yet repaired.
+    committed_ground: Arc<GroundVersion>,
+    /// The service's own ground store, for [`Self::queue_terrain_patch`]
+    /// (standalone use); created at its first call from `latest_ground`.
+    own_ground: Option<GroundStore>,
     command_received_at: BTreeMap<u64, Instant>,
     collision_cfg: CollisionConfig,
     collider: Collider,
@@ -756,6 +768,7 @@ impl NavService {
             "profile ids must equal their index"
         );
         let terrain = Arc::new(terrain);
+        let ground = Arc::clone(&terrain.ground);
         // Parallel build; the result is identical for any thread count.
         let hierarchy = Arc::new(NavHierarchy::build_parallel(
             Arc::clone(&terrain),
@@ -800,6 +813,9 @@ impl NavService {
             tick: 0,
             queued_commands: VecDeque::new(),
             queued_terrain: VecDeque::new(),
+            latest_ground: Arc::clone(&ground),
+            committed_ground: ground,
+            own_ground: None,
             command_received_at: BTreeMap::new(),
             collider: Collider::new(),
             par: Par::shared(cfg.worker_count),
@@ -1202,8 +1218,25 @@ impl NavService {
             facing: Some(toward),
         });
     }
+    /// Queue `patch` for the next tick, its ground part already committed:
+    /// `ground` is the ground right after it (for a patch with no ground
+    /// part, the ground after the patch before it). Its repair applies only
+    /// the patch's costs and overlays, onto that ground.
+    pub fn queue_update(&mut self, patch: TerrainPatch, ground: Arc<GroundVersion>) {
+        self.latest_ground = Arc::clone(&ground);
+        self.queued_terrain.push_back((patch, ground));
+    }
+
+    /// Standalone use: commit `patch`'s ground part to the service's own
+    /// ground store now, then [`Self::queue_update`] it with the version
+    /// that made. Do not mix with `queue_update` from another store.
     pub fn queue_terrain_patch(&mut self, patch: TerrainPatch) {
-        self.queued_terrain.push_back(patch);
+        let latest = &self.latest_ground;
+        let store = self
+            .own_ground
+            .get_or_insert_with(|| GroundStore::new(Arc::clone(latest)));
+        let version = store.commit(&patch.cells, &patch.craters).version;
+        self.queue_update(patch, version);
     }
 
     /// Add cost overlay `id`: `cost` tenths of extra traversal cost on every
@@ -1264,7 +1297,9 @@ impl NavService {
                 patch.overlay.push((x, y, sum));
             }
         }
-        self.queue_terrain_patch(patch);
+        // No ground part: it lands on the ground of the patch before it.
+        let ground = Arc::clone(&self.latest_ground);
+        self.queue_update(patch, ground);
     }
     fn command_goal(&self, profile_id: u8, requested: WorldPos) -> Option<CellPos> {
         let geom = &self.hierarchy.terrain.geom;
@@ -2700,16 +2735,21 @@ impl NavService {
     // ----- terrain ----------------------------------------------------------
 
     /// A terrain edit takes effect together with its navigation repair:
-    /// both are built on a worker and installed when the job is due
-    /// (`REPAIR_DELAY_MS`). One repair runs at a time; edits made meanwhile
-    /// queue for the next, which starts as soon as the current one lands.
-    fn handle_terrain_patch(&mut self, patch: TerrainPatch, tick: u64) {
+    /// its ground is committed when it is queued; the worker applies its
+    /// costs onto that ground and repairs the hierarchy, installed when the
+    /// job is due (`REPAIR_DELAY_MS`). One repair runs at a time; edits made
+    /// meanwhile queue for the next, which starts as soon as the current one
+    /// lands.
+    fn handle_terrain_patch(&mut self, patch: TerrainPatch, ground: Arc<GroundVersion>, tick: u64) {
         if patch.is_empty() {
             return;
         }
         let Some(rect) = patch.dirty_cells() else {
             return;
         };
+        // Pinned per patch: the next repair takes every handled patch, so it
+        // lands this ground, never the store's latest.
+        self.committed_ground = ground;
         self.last_terrain_edit_tick = Some(tick);
         if let Some(new) = &mut self.new_patches {
             new.push(patch.clone());
@@ -2752,8 +2792,9 @@ impl NavService {
             self.pending_rect = Some(rect);
             self.pending_rects = rects.clone();
         }
-        let job = WorkerJob::RepairHierarchy {
+        let job = WorkerJob::RepairOnto {
             previous: Arc::clone(&self.hierarchy),
+            ground: Arc::clone(&self.committed_ground),
             patches,
             rects,
             threads: self.cfg.worker_count,
@@ -3242,8 +3283,8 @@ impl NavService {
         let mut ph = TickPhases::default();
         self.tick += 1;
         let tick = self.tick;
-        while let Some(p) = self.queued_terrain.pop_front() {
-            self.handle_terrain_patch(p, tick);
+        while let Some((p, ground)) = self.queued_terrain.pop_front() {
+            self.handle_terrain_patch(p, ground, tick);
         }
         // Edits held for `repair_every_ms` start their repair when it is up.
         self.start_repair();

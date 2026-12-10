@@ -6,8 +6,16 @@
 //! * Units route around an expensive overlay: on the land map, an overlay
 //!   across the middle of the straight line from the spawn plaza to the
 //!   goal is entered far less than the same rectangle without it.
+//! * An overlay queued after a ground edit in the same tick lands on that
+//!   edit's ground: each repair takes the ground pinned for its patches,
+//!   so the brush still stands once the overlay has landed. Two ground
+//!   edits in one tick land as two repairs, the first on its own ground,
+//!   not the second's.
 
+use ae_nav::math::CellPos;
+use ae_nav::reference::sim::brush_patch;
 use ae_nav::scenario::{land_crossing_plan, Scenario};
+use ae_nav::terrain::TerrainPatch;
 
 const UNITS: u32 = 300;
 const MAP_CELLS: i32 = 384;
@@ -117,4 +125,103 @@ fn units_route_around_an_expensive_overlay() {
         overlaid * 4 < control,
         "units should avoid the overlay: {overlaid} vs {control}"
     );
+}
+
+#[test]
+fn an_overlay_after_a_ground_edit_lands_on_its_ground() {
+    let (nav, plan) = land_crossing_plan(UNITS, MAP_CELLS, 1);
+    let mut s = Scenario::from_plan(nav, &plan);
+    let start = (*s.nav.terrain).clone();
+    let brush = brush_patch(CellPos::new(250, 300), 4, Some(true), Some(900), None);
+    let brushed: Vec<(i32, i32)> = brush.cells.iter().map(|e| (e.x, e.y)).collect();
+    assert!(
+        brushed.iter().any(|&(x, y)| !start.blocked_xy(x, y)),
+        "the brush blocks open cells"
+    );
+    // Both before one tick: the overlay is queued with the brush's ground.
+    s.nav.queue_terrain_patch(brush.clone());
+    let rect = (100, 100, 140, 120);
+    assert!(s.nav.add_cost_overlay(3, rect, 40));
+    let mut landed = 0;
+    for _ in 0..60 {
+        s.step();
+        let repairs = s.nav.take_repairs();
+        if repairs.is_empty() {
+            continue;
+        }
+        landed += repairs.len();
+        if landed == 1 {
+            // Only before the overlay: the first overlay changes every
+            // band's hash, and the cache rehashes only the repair's rows.
+            assert_eq!(
+                s.nav.state_hash_parts().terrain,
+                s.nav.terrain.digest(),
+                "the cached terrain digest equals a full one"
+            );
+        }
+        if landed == 2 {
+            break;
+        }
+    }
+    assert_eq!(landed, 2, "the brush and the overlay land as two repairs");
+    let mut overlay = TerrainPatch::new();
+    for y in rect.1..=rect.3 {
+        for x in rect.0..=rect.2 {
+            overlay.overlay.push((x, y, 40));
+        }
+    }
+    let mut want = start;
+    want.apply_patch(brush);
+    want.apply_patch(overlay);
+    let t = &s.nav.terrain;
+    assert_eq!(t.version, want.version);
+    assert_eq!(t.digest(), want.digest(), "the patches applied in order");
+    assert!(
+        brushed.iter().all(|&(x, y)| t.blocked_xy(x, y)),
+        "the brush still stands"
+    );
+}
+
+#[test]
+fn a_repair_lands_its_own_patches_ground() {
+    let (nav, plan) = land_crossing_plan(UNITS, MAP_CELLS, 1);
+    let mut s = Scenario::from_plan(nav, &plan);
+    let start = (*s.nav.terrain).clone();
+    let a = brush_patch(CellPos::new(250, 300), 4, Some(true), Some(900), None);
+    let b = brush_patch(CellPos::new(120, 60), 4, Some(true), Some(700), None);
+    let b_cells: Vec<(i32, i32)> = b.cells.iter().map(|e| (e.x, e.y)).collect();
+    assert!(b_cells.iter().any(|&(x, y)| !start.blocked_xy(x, y)));
+    // Both before one tick: one repair at a time, so A lands first.
+    s.nav.queue_terrain_patch(a.clone());
+    s.nav.queue_terrain_patch(b.clone());
+    let mut want = start;
+    want.apply_patch(a);
+    let mut landed = 0;
+    for _ in 0..60 {
+        s.step();
+        let repairs = s.nav.take_repairs();
+        if repairs.is_empty() {
+            continue;
+        }
+        landed += repairs.len();
+        let t = &s.nav.terrain;
+        if landed == 1 {
+            assert!(
+                b_cells.iter().any(|&(x, y)| !t.blocked_xy(x, y)),
+                "the first repair lands A's ground, not B's"
+            );
+            assert_eq!(t.digest(), want.digest(), "start plus A");
+            want.apply_patch(b.clone());
+        }
+        assert_eq!(
+            s.nav.state_hash_parts().terrain,
+            t.digest(),
+            "the cached terrain digest equals a full one"
+        );
+        if landed == 2 {
+            break;
+        }
+    }
+    assert_eq!(landed, 2, "A and B land as two repairs");
+    assert_eq!(s.nav.terrain.digest(), want.digest(), "start plus A plus B");
 }
