@@ -1358,9 +1358,10 @@ the frame graph:
   `tests/water.rs`): ground = surface − water depth, corners averaged from the cells around them
   (unit test in `ae-client`); materials from `Terrain::material`. Heights: nav stores decimetres and
   never relates them to world units (its slope limits are raw decimetres per 8-unit cell: scout 135,
-  heavy 95, ship 60), so render assumes 1 world unit = 1 m (factor 0.1, `--relief` on top). Under that
+  heavy 95, ship 60), so render assumes 1 world unit = 1 m (factor 0.1; the `--relief` factor that went on top was
+  removed on 2026-12-10). Under that
   assumption a scout's limit is a 59° step, a heavy's 50°. To settle when units get real scale.
-- `ae-client` shows it: `--map water|land|generated|demo`, `--map-cells`, `--relief`, `--camera`,
+- `ae-client` shows it: `--map water|land|generated|demo`, `--map-cells`, `--camera`,
   RTS controls (WASD/arrows, wheel, right-drag, Q/E, R/F, `+`/`-` sim speed, doubling with no
   upper limit (compute-bound), Pause pauses the sim and every animation clock, `[`/`]` detail,
   T wireframe, L LOD colours, G fog, C freeze LOD, P print camera, V v-sync, N render module
@@ -9451,8 +9452,8 @@ Progress:
       the rects to the cells whose bed or material differ from the version shown, skipping pages
       both versions share (`same_page`) and comparing a copied page cell by cell, so blocking-only
       changes and rewrites with equal values make no update. `tile_rects` groups the cells, and
-      the editor reads the two versions (`VersionGround`, `bed × 0.1 × relief` until `--relief`
-      goes). The update's version is the ground's `seq`. Every version taken becomes the source's
+      the editor reads the two versions (`VersionGround`, `bed × 0.1 × relief`; the relief went
+      in item 15). The update's version is the ground's `seq`. Every version taken becomes the source's
       ground (`TerrainSource::show`), so `height_at`, and with it the camera, the HUD's picks and
       markers and `ground_at`, read the version shown. A capture takes one version after its
       ticks and shows it the same way.
@@ -9480,8 +9481,16 @@ Progress:
     winner, tick and total are unchanged. `held_edits_land_together_and_their_patches_make_the_landed_terrain`
     applies each patch to its copy as it queues it. `held_crater_repairs_match_full_builds` and
     `ae_render --test golden` pass (`.dot` files unchanged).
+15. **`--relief` goes** (`bins/ae-client`). The option and `Options::relief` are removed, and so
+    is the relief factor of `nav_source`, `Shown::new` and `GroundThread::start`.
+    `VersionGround` is now a newtype over the version, with heights `bed × 0.1`. The generated
+    map's scale is a plain 3000. The old default was relief 1, and multiplying by 1.0 changes no
+    bits, so rendering is unchanged. `decal_relief` and `--decal-relief*` are a different
+    feature and stay. Tests: the ae-client unit tests pass (27, 6 ignored).
+    `nav_terrain_becomes_a_corner_heightmap` now checks relief 1, with heights and the water
+    level × 0.1.
 Not built yet:
-- step 3's rest (`--relief` goes; the error pyramid on the GPU);
+- step 3's rest (the error pyramid on the GPU);
 - steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
   picking on volumes).
 
