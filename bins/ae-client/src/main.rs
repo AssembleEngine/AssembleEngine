@@ -1,7 +1,7 @@
 //! Windowed client.
 //!
 //! ```text
-//! ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X]
+//! ae-client [--map water|land|coast|generated] [--map-cells N]
 //!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
@@ -21,7 +21,7 @@
 //! Shows the terrain of the M2 crossing maps (`water`, the default, or
 //! `land`; `--map-cells` as in `ae-headless`, default 2560 = pathsim's full
 //! map), or map-rendering's generated test map (`generated`). The nav heightfield is taken as is: decimetres to
-//! world units (1 unit = 1 m) times `--relief` (default 1). On a map with
+//! world units (1 unit = 1 m). On a map with
 //! water, a water surface (waves, sky reflection, sun glints, shore foam)
 //! is drawn over the ground under it, which is tinted by its depth and lit
 //! by caustics; `--no-water` leaves only the tint. The hills cast the
@@ -241,7 +241,6 @@ struct Options {
     sim_speed: f32,
     map: MapKind,
     map_cells: i32,
-    relief: f32,
     camera: Option<[f32; 5]>,
     camera_focus: Option<f32>,
     seconds: Option<f32>,
@@ -378,7 +377,6 @@ impl Default for Options {
             sim_speed: 1.0,
             map: MapKind::Water,
             map_cells: 2560,
-            relief: 1.0,
             camera: None,
             camera_focus: None,
             seconds: None,
@@ -453,7 +451,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--relief X] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
 
 fn parse() -> Result<Options> {
@@ -481,7 +479,6 @@ fn parse() -> Result<Options> {
                 }
             }
             "--map-cells" => o.map_cells = value("--map-cells", &mut args)?.parse().context("--map-cells")?,
-            "--relief" => o.relief = value("--relief", &mut args)?.parse().context("--relief")?,
             "--camera" => {
                 let text = value("--camera", &mut args)?;
                 let parts: Vec<f32> = text
@@ -1175,13 +1172,10 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
 }
 
 /// The render source of the nav terrain's ground (bed under water), with
-/// world heights in metres × `relief`, and its water surface.
-fn nav_source(terrain: &Terrain, relief: f32) -> TerrainSource {
-    let water = (terrain.water_level() != NO_WATER).then_some(terrain.water_level() as f32 * 0.1 * relief);
-    let ground = Arc::new(ground::VersionGround {
-        ground: Arc::clone(&terrain.ground),
-        relief,
-    });
+/// world heights in metres, and its water surface.
+fn nav_source(terrain: &Terrain) -> TerrainSource {
+    let water = (terrain.water_level() != NO_WATER).then_some(terrain.water_level() as f32 * 0.1);
+    let ground = Arc::new(ground::VersionGround(Arc::clone(&terrain.ground)));
     TerrainSource::cells(ground, terrain.geom.cell_size, None, water)
 }
 
@@ -1199,14 +1193,14 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
                 (MapKind::Coast, _) => Arc::new(ae_nav::scenario::coast_terrain(o.map_cells)),
                 _ => Arc::new(ae_nav::scenario::land_crossing_terrain(o.map_cells)),
             };
-            let source = nav_source(&terrain, o.relief);
+            let source = nav_source(&terrain);
             nav = Some(terrain);
             source
         }
         MapKind::Generated => {
             let side = (o.map_cells.max(2) as usize) | 1;
             let heightmap = generate(side, side, 1);
-            let (scale, offset) = (3000.0 * o.relief, 0.0);
+            let (scale, offset) = (3000.0, 0.0);
             let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
             let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
             TerrainSource::corners(heightmap, pyramid, info)
@@ -1705,7 +1699,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         // The ground version the ticks left, shown at once (the camera
         // reads it too), its edits as the render thread applies them.
         if let (Some((version, rects)), Some(start)) = (ground.take(), nav) {
-            let mut shown = ground::Shown::new(source.clone(), Arc::clone(&start.ground), o.relief);
+            let mut shown = ground::Shown::new(source.clone(), Arc::clone(&start.ground));
             if let Some((u, tiles)) = shown.show(version, &rects) {
                 eprintln!(
                     "terrain version {}: {tiles} changed tiles, {} bytes to upload",
@@ -2012,7 +2006,6 @@ fn run(o: Options) -> Result<ExitCode> {
                 ground.clone(),
                 source.clone(),
                 Arc::clone(&start.ground),
-                o.relief,
                 inputs.ground.edits.clone(),
             ));
             edits = Some(inputs.ground.edits.clone());
@@ -2442,7 +2435,7 @@ mod tests {
     fn nav_terrain_becomes_a_corner_heightmap() {
         let terrain = ae_nav::scenario::water_crossing_terrain(256);
         let (cx, cy) = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-        let source = nav_source(&terrain, 2.0);
+        let source = nav_source(&terrain);
         let (scale, offset, water) = (
             source.info.height_scale,
             source.info.height_offset,
@@ -2452,7 +2445,7 @@ mod tests {
         let samples = source.corner_samples();
         let ground = |x: usize, y: usize| {
             let (x, y) = (x as i32, y as i32);
-            (terrain.surface(x, y) - terrain.depth(x, y)) as f32 * 0.2
+            (terrain.surface(x, y) - terrain.depth(x, y)) as f32 * 0.1
         };
         let world = |x: usize, y: usize| samples[y * (cx + 1) + x] * scale + offset;
         for (x, y) in [(1, 1), (100, 57), (cx - 1, cy - 1)] {
@@ -2463,7 +2456,7 @@ mod tests {
             (world(0, 0) - ground(0, 0)).abs() < 1e-3 * scale.max(1.0),
             "a map corner has one cell"
         );
-        assert_eq!(water, Some(terrain.water_level() as f32 * 0.2));
+        assert_eq!(water, Some(terrain.water_level() as f32 * 0.1));
         assert!(
             (0..cy as i32).any(|y| (0..cx as i32).any(|x| terrain.depth(x, y) > 0)),
             "the map has water to subtract"
@@ -2790,7 +2783,7 @@ mod tests {
     fn the_hud_camera_projects_what_a_click_picks() {
         let terrain = ae_nav::scenario::coast_terrain(256);
         let cell = terrain.geom.cell_size;
-        let source = Arc::new(nav_source(&terrain, 1.0));
+        let source = Arc::new(nav_source(&terrain));
         let mut view = TerrainView::new(&source);
         let (w, h) = source.info.extent();
         view.camera.target = Vec2::new(w * 0.5, h * 0.5);
@@ -2867,7 +2860,7 @@ mod tests {
 
         // The renderer's half: the same feed turns vision shading on.
         let terrain = ae_nav::scenario::coast_terrain(256);
-        let source = Arc::new(nav_source(&terrain, 1.0));
+        let source = Arc::new(nav_source(&terrain));
         let view = Arc::new(Mutex::new(TerrainView::new(&source)));
         let ground = ae_render::scene::ground::Ground::new(source, None, false);
         let inputs = ae_render::scene::game::GameInputs::new(ground, view.clone(), true).with_vision(vision);

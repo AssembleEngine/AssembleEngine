@@ -92,7 +92,7 @@ pub fn render_graph(args: &[String]) -> Result<()> {
     };
     let wasm = build(&module).with_context(|| format!("render module {module}"))?;
 
-    // The client's terrain source (`terrain_source`, relief 1).
+    // The client's terrain source (`terrain_source`).
     let size = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
     let level = (terrain.water_level() != ae_nav::terrain::NO_WATER).then_some(terrain.water_level() as f32 * 0.1);
     let cells = CellArray::new(

@@ -28,23 +28,20 @@ use std::time::{Duration, Instant};
 
 /// A ground version as the renderer's cells: each cell's ground (the bed
 /// under water; the version stores decimetres, render takes 1 world unit =
-/// 1 m) times `relief`, and its material.
-pub struct VersionGround {
-    pub ground: Arc<GroundVersion>,
-    pub relief: f32,
-}
+/// 1 m), and its material.
+pub struct VersionGround(pub Arc<GroundVersion>);
 
 impl CellGround for VersionGround {
     fn cells(&self) -> (usize, usize) {
-        (self.ground.cells_x as usize, self.ground.cells_y as usize)
+        (self.0.cells_x as usize, self.0.cells_y as usize)
     }
 
     fn height(&self, x: usize, y: usize) -> f32 {
-        self.ground.bed(x as i32, y as i32) as f32 * 0.1 * self.relief
+        self.0.bed(x as i32, y as i32) as f32 * 0.1
     }
 
     fn material(&self, x: usize, y: usize) -> u8 {
-        self.ground.material(x as i32, y as i32)
+        self.0.material(x as i32, y as i32)
     }
 }
 
@@ -104,17 +101,15 @@ pub struct Shown {
     pub version: Arc<GroundVersion>,
     editor: TerrainEditor,
     source: Arc<TerrainSource>,
-    relief: f32,
 }
 
 impl Shown {
     /// `start`: the version `source` was made from.
-    pub fn new(source: Arc<TerrainSource>, start: Arc<GroundVersion>, relief: f32) -> Self {
+    pub fn new(source: Arc<TerrainSource>, start: Arc<GroundVersion>) -> Self {
         Self {
             version: start,
             editor: TerrainEditor::new(&source),
             source,
-            relief,
         }
     }
 
@@ -124,19 +119,13 @@ impl Shown {
     /// did). The source's ground is `now` from here on either way.
     pub fn show(&mut self, now: Arc<GroundVersion>, rects: &[Rect]) -> Option<(TerrainUpdate, usize)> {
         let tiles = tile_rects(&changed_cells(&self.version, &now, rects));
-        let before = VersionGround {
-            ground: std::mem::replace(&mut self.version, Arc::clone(&now)),
-            relief: self.relief,
-        };
-        let after = Arc::new(VersionGround {
-            ground: now,
-            relief: self.relief,
-        });
+        let before = VersionGround(std::mem::replace(&mut self.version, Arc::clone(&now)));
+        let after = Arc::new(VersionGround(now));
         let update = match tiles.is_empty() {
             true => None,
             false => self
                 .editor
-                .edit(after.ground.seq, &tiles, &before, &*after)
+                .edit(after.0.seq, &tiles, &before, &*after)
                 .map(|u| (u, tiles.len())),
         };
         self.source.show(after);
@@ -158,7 +147,6 @@ impl GroundThread {
         out: Arc<GroundOut>,
         source: Arc<TerrainSource>,
         start: Arc<GroundVersion>,
-        relief: f32,
         edits: Arc<Mutex<TerrainEdits>>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -166,7 +154,7 @@ impl GroundThread {
         let handle = std::thread::Builder::new()
             .name("terrain edits".into())
             .spawn(move || {
-                let mut shown = Shown::new(source, start, relief);
+                let mut shown = Shown::new(source, start);
                 while !stop2.load(Ordering::Relaxed) {
                     // The latest version and every rect since the last
                     // turn, as one update.
@@ -316,10 +304,7 @@ mod tests {
     /// The source a version shows, as the client makes it at load
     /// (`nav_source`).
     fn source_of(version: &Arc<GroundVersion>, scale_offset: Option<(f32, f32)>) -> Arc<TerrainSource> {
-        let ground = Arc::new(VersionGround {
-            ground: Arc::clone(version),
-            relief: 1.0,
-        });
+        let ground = Arc::new(VersionGround(Arc::clone(version)));
         Arc::new(TerrainSource::cells(ground, 8.0, scale_offset, None))
     }
 
@@ -332,7 +317,7 @@ mod tests {
         let terrain = ae_nav::scenario::land_crossing_terrain(256);
         let start = Arc::clone(&terrain.ground);
         let source = source_of(&start, None);
-        let mut shown = Shown::new(Arc::clone(&source), Arc::clone(&start), 1.0);
+        let mut shown = Shown::new(Arc::clone(&source), Arc::clone(&start));
         let mut store = GroundStore::new(Arc::clone(&start));
         // Open rock, so blocking it later changes only its blocking.
         assert!(!start.blocked(100, 100));

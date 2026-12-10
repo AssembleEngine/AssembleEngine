@@ -286,7 +286,7 @@ mod tests {
     use std::sync::mpsc::channel;
 
     fn source() -> Arc<TerrainSource> {
-        Arc::new(crate::nav_source(&ae_nav::scenario::coast_terrain(256), 1.0))
+        Arc::new(crate::nav_source(&ae_nav::scenario::coast_terrain(256)))
     }
 
     struct Rig {
