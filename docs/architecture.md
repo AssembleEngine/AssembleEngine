@@ -289,7 +289,7 @@ the tail; the module redeclares for the new display spec.
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
 (`ae_render_abi::table`) and the index table's size; the host fills the index table with the
-global bindless indices of the graph's resources after each bake. A `State` image with storage
+global bindless indices of the graph's resources after each bake. A `State` or `Upload` image with storage
 usage and more than one mip also gets a storage index per mip, a view of that mip alone
 (`ae_render_abi::table::storage_mips`, the SDK's `Indices::storage_image_mip`), so a pass can
 write each mip. `frame` reads `FrameData` and
