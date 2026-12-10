@@ -253,4 +253,19 @@ mod tests {
             (148, 0, 3, 3)
         );
     }
+
+    /// The textures made over a source that shows a ground other than the
+    /// one it was made from (the scene's inputs made again after edits)
+    /// take that ground's range, not the source's start range.
+    #[test]
+    fn samples_made_after_a_show_give_the_shown_range() {
+        let cells = (150, 90);
+        let start = TerrainSource::cells(Arc::new(cells_of(cells, &[], 0)), 8.0, None, None);
+        let (scale, offset) = (start.info.height_scale, start.info.height_offset);
+        let bumps = [((10, 10, 14, 12), 190.0), ((0, 0, 2, 2), -40.0)];
+        start.show(Arc::new(cells_of(cells, &bumps, 0)));
+        let shown = reference(cells, &bumps, (scale, offset)).world_range(scale, offset);
+        assert_ne!(shown, start.range.range(), "the edits move the range");
+        assert_eq!(start.range_of_samples(&start.corner_samples()), shown);
+    }
 }

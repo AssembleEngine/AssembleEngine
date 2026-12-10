@@ -114,6 +114,17 @@ impl TerrainSource {
         }
     }
 
+    /// The lowest and highest world height of `samples`, the height
+    /// texture's samples of the ground shown when they were made
+    /// ([`Self::corner_samples`]): the range the textures made from them
+    /// show, whatever ground the source was made from ([`Self::range`]).
+    pub fn range_of_samples(&self, samples: &[f32]) -> [f32; 2] {
+        let (w, h) = self.corners_size();
+        assert_eq!(samples.len(), w * h, "one sample per corner");
+        let (scale, offset) = (self.info.height_scale, self.info.height_offset);
+        GroundRange::new((w, h), |x, y| samples[y * w + x] * scale + offset).range()
+    }
+
     /// The material per cell (row-major), if the map has cells.
     pub fn materials(&self) -> Option<Vec<u8>> {
         let ground = self.cell_ground()?;

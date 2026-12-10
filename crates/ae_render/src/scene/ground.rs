@@ -28,7 +28,6 @@ use super::inputs::{InputSet, Sampled};
 use crate::bindless::Bindless;
 use crate::device::GpuDevice;
 use crate::memory::{OwnedBuffer, OwnedImage};
-use crate::terrain::cells::GroundRange;
 use crate::terrain::info::TerrainUpdate;
 use crate::terrain::tileset::{TILESET_UBO_BYTES, Tileset, TilesetUbo};
 use crate::terrain::view::{TerrainEdits, TerrainSource};
@@ -134,8 +133,7 @@ impl Ground {
         // carry their own), whatever the source was made from.
         let (w, h) = s.corners_size();
         let samples = s.corner_samples();
-        let (scale, offset) = (s.info.height_scale, s.info.height_offset);
-        self.range = GroundRange::new((w, h), |x, y| samples[y * w + x] * scale + offset).range();
+        self.range = s.range_of_samples(&samples);
         let heights = upload::image(
             gpu,
             vk::Format::R32_SFLOAT,
