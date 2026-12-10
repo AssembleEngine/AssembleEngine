@@ -9489,6 +9489,16 @@ Progress:
     feature and stay. Tests: the ae-client unit tests pass (27, 6 ignored).
     `nav_terrain_becomes_a_corner_heightmap` now checks relief 1, with heights and the water
     level × 0.1.
+16. **Module storage handles per mip** (`ae_render_abi::table`, `ae_render_sdk::scene`,
+    `ae_render::scene`). A module image with storage usage and more than one mip gets a storage
+    handle per mip besides the one on all its mips (which a shader writes at mip 0): a view of
+    that mip alone, made with the image and retired and destroyed with it. The index table gains
+    a part after the assets, one word per such mip in resource order (`storage_mips`, which the
+    SDK and the host both count by; `NO_INDEX` for transient images). `Indices::storage_image_mip`
+    reads it. Modules that declare no such image keep their table, so the contract version stays
+    8. Tests: `ae_render_abi`'s `the_index_table_puts_samplers_after_resources_then_assets_then_mips`;
+    the GPU pyramid of item 17 writes every mip through these handles with zero validation
+    messages.
 Not built yet:
 - step 3's rest (the error pyramid on the GPU);
 - steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
