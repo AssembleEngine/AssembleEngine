@@ -139,13 +139,13 @@ A real schedule, from `games/skirmish`:
 schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(nav),
           host(spatial), scan, sort_seen, orders, face, acquire, scripts, animate, bones, fire,
           armor, apply, react, craters, census, judge, expire, host(sensors), view_rows,
-          view_bones, view_fx, view_fx_lasting)
+          view_bones, view_fx, view_fx_lasting, host(ground))
 ```
 
 `ae-headless` prints the 14 layers it packs into:
 
 ```
-map_starts publish_bases bones expire | start | produce | catalog_spawn | nav census
+map_starts publish_bases bones expire ground | start | produce | catalog_spawn | nav census
   | spatial scan face craters judge | sort_seen | orders acquire | scripts | animate | fire
   | armor | apply | react
 ```
@@ -153,7 +153,9 @@ map_starts publish_bases bones expire | start | produce | catalog_spawn | nav ce
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
 neither and shares the first, as do `bones` (it reads only `BoneAnim`, and despawns the released
 custom bones whose fade has ended) and `expire` (it reads only `Expires`, and despawns the lasting
-effects whose time is up). `orders` and `acquire` read what `scan` and `sort_seen` make,
+effects whose time is up), and `host(ground)`, which reads nothing (it carries the digest of the
+world's ground store as its part; it is last in the list so that adding it moved no other system's
+index). `orders` and `acquire` read what `scan` and `sort_seen` make,
 and `acquire` writes `Weapons` and `Callins` as `face` does, so both come later. `animate` folds the
 `AnimCmd` events that `face` and the scripts emit into `Layers` and the bone entities
 (docs/animation.md), so it follows `scripts`. `fire`, `armor`, `apply` and `react` each read the
@@ -433,7 +435,8 @@ blocked, material, the water level) as an `ae_ground` version on copy-on-write 6
 its traversal costs as flat arrays, so a copy of the terrain shares every page no edit wrote.
 Terrain edits bump a version. The service commits a patch's ground when it is queued
 (`queue_update` with the ground after it: in the sim, the `nav` host system commits it to the
-world's `GroundStore`, which the nav plugin builds from the start ground; standalone, the service
+world's `GroundStore`, which the nav plugin builds from the start ground and whose digest the
+plugin's `ground` host system carries as the world's `(host ground)` part; standalone, the service
 commits into its own), and the repair
 takes the ground pinned for its last patch, applying only the costs on the worker. The
 service hands each patch to the renderer's ground feed the tick it commits it. It repairs paths

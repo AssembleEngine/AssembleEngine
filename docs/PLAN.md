@@ -9350,8 +9350,28 @@ Progress:
    world digest and `(host nav)` part as before the change (its standalone comparison differs
    before and after alike: Skirmish's units do not follow the map's plan).
 
+10. **`host(ground)` carries the ground's digest** (decision D2(B); `ae_services::ground`).
+    `NavPlugin` also provides `ground`: no query, no events, a run that does nothing, and as its
+    digest the world's `GroundStore` digest. `instantiate` builds the one store before its systems,
+    so `nav` commits to it and `ground` hashes it; `ground` scheduled without `nav` is an error
+    naming both (`nav::tests::ground_needs_nav`). Skirmish's `schedule!` appends `host(ground)`
+    last, so no system's index moves and no event reader is added; it lands in the first layer.
+    The commit still runs inside `nav`; step 4 moves it into `ground`, before `nav`, reading the
+    edit events itself (D2(A)), which shifts the indices.
+
+    The skirmish golden bot match keeps every part pinned at item 9 and gains one row,
+    `("(host ground)", 0xb8bb75505730adc3c06c185beb36b584, 28)`; the winner and tick are unchanged
+    (allyteam 0 at tick 11,657), the same at 1, 2 and 4 workers, and the total was re-pinned to
+    `95a5417a…` (was `dce9cc2a…`). The parts are now checked before the total, so one run shows
+    both. `ae-headless --test packages` pins the archive game's total, which gains the same row:
+    re-pinned to `a4ff4834…` (was `932ec1d4…`); with `host(ground)` taken out of the schedule it
+    passes at the old pin. `ground_feed`, `nav_dying`, `input`, `skirmish`'s
+    `unit_commands_queue_and_advance` and `the_content_fox_is_the_converted_khronos_fox`, and
+    ae-headless's `replay` and `lockstep` pass (`skirmish_stream` and the 10,000-fox test, which
+    pin no digest, were not run). The schema changed, so replays recorded before
+    this change no longer verify.
+
 Not built yet:
-- the rest of step 2: `host(ground)`, which carries the store's digest;
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
   ground; unit-relative effects; picking on volumes).
 - the cached terrain digest after the first overlay (item 8): fixing it changes the digest of any
