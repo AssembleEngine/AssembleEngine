@@ -3,26 +3,136 @@
 //! and the fog of war's feed.
 
 use super::camera::Camera;
-use super::heightmap::{Heightmap, Pyramid};
+use super::cells::{CellGround, GroundRange, corner_sample};
+use super::heightmap::{Heightmap, Pyramid, bilinear, build_pyramid};
 use super::info::{LodView, TerrainInfo, TerrainUpdate, VisionGrid, Wireframe};
 use glam::{Vec2, Vec3};
 use std::sync::{Arc, Mutex};
 
-/// The map: heights, error pyramid and how they map to the world. Built
-/// once on the CPU, shared by the main thread (camera ground height) and the
-/// render thread (uploads).
+/// Where a map's heights come from.
+pub enum SourceGround {
+    /// The map's cells: the corners (and the textures) derive from them
+    /// on the fly, and the map has a material per cell. The slot holds the
+    /// ground the renderer shows.
+    Cells(Arc<Mutex<Arc<dyn CellGround>>>),
+    /// A corner heightmap (normalised samples), with no cells and no
+    /// materials (generated maps and tests).
+    Corners(Heightmap),
+}
+
+/// The map: its ground, error pyramid and how they map to the world.
+/// Shared by the main thread (camera ground height) and the render thread
+/// (uploads).
 pub struct TerrainSource {
-    pub heightmap: Heightmap,
+    pub ground: SourceGround,
     pub pyramid: Pyramid,
     pub info: TerrainInfo,
-    /// Material id per cell (see [`TerrainInfo::has_materials`]).
-    pub materials: Option<Vec<u8>>,
+    /// The height range of the ground the source was made from, by tiles
+    /// (the terrain editor carries it on).
+    pub range: GroundRange,
 }
 
 impl TerrainSource {
+    /// A map from a corner heightmap, its pyramid and its info.
+    pub fn corners(heightmap: Heightmap, pyramid: Pyramid, info: TerrainInfo) -> Self {
+        let range = GroundRange::new(
+            (heightmap.width, heightmap.height),
+            heightmap.sampler(info.height_scale, info.height_offset),
+        );
+        Self {
+            ground: SourceGround::Corners(heightmap),
+            pyramid,
+            info,
+            range,
+        }
+    }
+
+    /// A map of `ground`'s cells, `cell_size` world units each, its
+    /// corners normalised with `scale_offset` or with their own range when
+    /// `None` ([`Heightmap::from_cells`]), and a water surface at `water`.
+    /// The corner heightmap is made for the pyramid and the range, then
+    /// dropped.
+    pub fn cells(
+        ground: Arc<dyn CellGround>,
+        cell_size: f32,
+        scale_offset: Option<(f32, f32)>,
+        water: Option<f32>,
+    ) -> Self {
+        let (heightmap, scale, offset) =
+            Heightmap::from_cells(ground.cells(), |x, y| ground.height(x, y), scale_offset);
+        let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
+        let info = TerrainInfo::new(&heightmap, &pyramid, cell_size, scale, offset, water);
+        let range = GroundRange::new((heightmap.width, heightmap.height), heightmap.sampler(scale, offset));
+        Self {
+            ground: SourceGround::Cells(Arc::new(Mutex::new(ground))),
+            pyramid,
+            info,
+            range,
+        }
+    }
+
+    /// The ground shown, if the map has cells.
+    pub fn cell_ground(&self) -> Option<Arc<dyn CellGround>> {
+        match &self.ground {
+            SourceGround::Cells(slot) => Some(slot.lock().unwrap_or_else(|p| p.into_inner()).clone()),
+            SourceGround::Corners(_) => None,
+        }
+    }
+
+    /// The map has a material per cell (it has cells).
+    pub fn has_materials(&self) -> bool {
+        matches!(self.ground, SourceGround::Cells(_))
+    }
+
+    /// Corners across and down.
+    pub fn corners_size(&self) -> (usize, usize) {
+        let (cx, cy) = self.info.cells;
+        (cx as usize + 1, cy as usize + 1)
+    }
+
+    /// The height texture's samples (normalised corners, row-major).
+    pub fn corner_samples(&self) -> Vec<f32> {
+        match &self.ground {
+            SourceGround::Corners(hm) => hm.data.clone(),
+            SourceGround::Cells(_) => {
+                let ground = self.cell_ground().expect("cells");
+                let (w, h) = self.corners_size();
+                let (scale, offset) = (self.info.height_scale, self.info.height_offset);
+                (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (x, y)))
+                    .map(|(x, y)| corner_sample(&*ground, scale, offset, x, y))
+                    .collect()
+            }
+        }
+    }
+
+    /// The material per cell (row-major), if the map has cells.
+    pub fn materials(&self) -> Option<Vec<u8>> {
+        let ground = self.cell_ground()?;
+        let (cx, cy) = ground.cells();
+        Some(
+            (0..cy)
+                .flat_map(|y| (0..cx).map(move |x| (x, y)))
+                .map(|(x, y)| ground.material(x, y))
+                .collect(),
+        )
+    }
+
     /// World height of the terrain under world point (x, z).
     pub fn height_at(&self, world: Vec2) -> f32 {
-        self.heightmap.sample(world / self.info.cell_size) * self.info.height_scale + self.info.height_offset
+        let p = world / self.info.cell_size;
+        let sample = match &self.ground {
+            SourceGround::Corners(hm) => hm.sample(p),
+            SourceGround::Cells(slot) => {
+                let ground = slot.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                let (scale, offset) = (self.info.height_scale, self.info.height_offset);
+                bilinear(
+                    |x, y| corner_sample(&*ground, scale, offset, x.max(0) as usize, y.max(0) as usize),
+                    p,
+                )
+            }
+        };
+        sample * self.info.height_scale + self.info.height_offset
     }
 
     /// A camera looking at the middle of the map from the south.

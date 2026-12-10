@@ -84,9 +84,7 @@ impl Ground {
             edits: Arc::new(Mutex::new(TerrainEdits::default())),
             images: None,
             revision: 0,
-            range: source
-                .heightmap
-                .world_range(source.info.height_scale, source.info.height_offset),
+            range: source.range.range(),
             changed: Vec::new(),
             source,
         }
@@ -118,7 +116,7 @@ impl Ground {
             Some(level) => _ = writeln!(s, "ground.water={level}"),
             None => _ = writeln!(s, "ground.water=none"),
         }
-        let _ = writeln!(s, "ground.materials={}", u8::from(self.source.materials.is_some()));
+        let _ = writeln!(s, "ground.materials={}", u8::from(self.source.has_materials()));
         let _ = writeln!(s, "ground.shadows={}", u8::from(self.shadows));
         let _ = writeln!(s, "sun.angle={}", self.source.info.sun_angle.to_degrees());
         let _ = writeln!(s, "tileset={}", u8::from(self.tileset.is_some()));
@@ -134,13 +132,14 @@ impl Ground {
             destroy(gpu, &mut old);
         }
         let s = &self.source;
-        let hm = &s.heightmap;
+        // The corners, made for the upload and dropped after it.
+        let (w, h) = s.corners_size();
         let heights = upload::image(
             gpu,
             vk::Format::R32_SFLOAT,
-            hm.width as u32,
-            hm.height as u32,
-            &[slice_bytes(&hm.data)],
+            w as u32,
+            h as u32,
+            &[slice_bytes(&s.corner_samples())],
             "ground heights",
         )?;
         let mips: Vec<&[u8]> = s.pyramid.levels.iter().map(|l| slice_bytes(l.as_slice())).collect();
@@ -156,7 +155,7 @@ impl Ground {
         let error_mips: Vec<&[u8]> = s.pyramid.errors.iter().map(|l| slice_bytes(l.as_slice())).collect();
         let half = (s.pyramid.root_cells >> 1) as u32;
         let errors = upload::image(gpu, vk::Format::R32_SFLOAT, half, half, &error_mips, "ground errors")?;
-        let materials = match &s.materials {
+        let materials = match &s.materials() {
             Some(m) => {
                 anyhow::ensure!(
                     m.len() == (s.info.cells.0 * s.info.cells.1) as usize,
@@ -343,7 +342,7 @@ impl Ground {
         unsafe { gpu.device.device_wait_idle() }.context("wait for the device before a terrain edit")?;
         let images = self.images.as_ref().context("ground images not created")?;
         for update in &pending {
-            let materials: &[upload::Region] = if self.source.materials.is_some() {
+            let materials: &[upload::Region] = if self.source.has_materials() {
                 &update.materials
             } else {
                 &[]

@@ -53,14 +53,9 @@ fn source(wet: bool) -> Arc<TerrainSource> {
         },
         None,
     );
-    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, offset, wet.then_some(17.0));
-    Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    })
+    Arc::new(TerrainSource::corners(heightmap, pyramid, info))
 }
 
 /// One golden case: the map, the scene's parts and the output.

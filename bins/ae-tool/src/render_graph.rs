@@ -13,8 +13,7 @@ use ae_render::scene::decals::Decals;
 use ae_render::scene::describe::{Describe, dot};
 use ae_render::scene::game::{GameInputs, WaterTiers};
 use ae_render::scene::ground::Ground;
-use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
-use ae_render::terrain::info::TerrainInfo;
+use ae_render::terrain::cells::CellArray;
 use ae_render::terrain::view::{TerrainSource, TerrainView};
 use ae_render::units::{RenderLink, UnitClass, UnitsSetup};
 use anyhow::{Context, Result, bail};
@@ -95,20 +94,18 @@ pub fn render_graph(args: &[String]) -> Result<()> {
 
     // The client's terrain source (`terrain_source`, relief 1).
     let size = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) = Heightmap::from_cells(
+    let level = (terrain.water_level() != ae_nav::terrain::NO_WATER).then_some(terrain.water_level() as f32 * 0.1);
+    let cells = CellArray::new(
         size,
         |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
-        None,
+        |x, y| terrain.material(x as i32, y as i32),
     );
-    let level = (terrain.water_level() != ae_nav::terrain::NO_WATER).then_some(terrain.water_level() as f32 * 0.1);
-    let pyramid = build_pyramid(&heightmap, scale, offset);
-    let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, level);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: Some(terrain.materials()),
-    });
+    let source = Arc::new(TerrainSource::cells(
+        Arc::new(cells),
+        terrain.geom.cell_size,
+        None,
+        level,
+    ));
     let view = Arc::new(Mutex::new(TerrainView::new(&source)));
     let tileset = Arc::new(ae_render::terrain::tileset::temperate(32));
     let ground = Ground::new(source, Some(tileset), shadows);

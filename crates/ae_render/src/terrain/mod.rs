@@ -6,6 +6,8 @@
 //!   `shaders/terrain_common.glsl`), unit-tested;
 //! - `heightmap`: corner heightmaps, PGM files, the test-terrain generator,
 //!   and the error pyramid behind the LOD metric;
+//! - `cells`: the ground as cells (the trait a client's ground
+//!   implements), the corners derived from them, the tiled height range;
 //! - `camera`: the RTS orbit camera (reverse-Z infinite projection);
 //! - `edit`: terrain edits after load (texture regions, incremental pyramid);
 //! - `sun`: the sun's direction and angular size;
@@ -18,6 +20,7 @@
 //! - `app`: the terrain as a frame graph [`RenderApp`](crate::thread::RenderApp).
 
 pub mod camera;
+pub mod cells;
 pub mod edit;
 pub mod heightmap;
 pub mod info;

@@ -3,12 +3,15 @@
 //! lands later, with the edits of up to `REPAIR_EVERY_MS` together). A
 //! thread here applies them to its own copy of the terrain ([`Ground`]),
 //! groups the cells whose ground changed by tile and turns those into
-//! texture regions with a [`TerrainEditor`] (off the render and sim
-//! threads: an edit that lowers a large pyramid block's worst sample
-//! rescans that block), then hands them to the render thread (the scene's
-//! `Ground::edits`, `ae_render::scene::ground`).
+//! texture regions with a [`TerrainEditor`], which reads the ground
+//! version before and after the patches ([`NavGround`]; off the render
+//! and sim threads: an edit that lowers a large pyramid block's worst
+//! sample rescans that block), then hands them to the render thread (the
+//! scene's `Ground::edits`, `ae_render::scene::ground`).
 
+use ae_ground::version::GroundVersion;
 use ae_nav::terrain::{Terrain, TerrainPatch};
+use ae_render::terrain::cells::CellGround;
 use ae_render::terrain::edit::TerrainEditor;
 use ae_render::terrain::info::TerrainUpdate;
 use ae_render::terrain::view::{TerrainEdits, TerrainSource};
@@ -19,10 +22,34 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// World height of a cell's ground (the bed under water): nav stores
-/// decimetres, render takes 1 world unit = 1 m, times `relief`.
-pub fn cell_ground(terrain: &Terrain, relief: f32) -> impl Fn(usize, usize) -> f32 + '_ {
-    move |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1 * relief
+/// A ground version as the renderer's cells: each cell's ground (the bed
+/// under water; the version stores decimetres, render takes 1 world unit =
+/// 1 m) times `relief`, and its material.
+pub struct NavGround {
+    pub ground: Arc<GroundVersion>,
+    pub relief: f32,
+}
+
+impl CellGround for NavGround {
+    fn cells(&self) -> (usize, usize) {
+        (self.ground.cells_x as usize, self.ground.cells_y as usize)
+    }
+
+    fn height(&self, x: usize, y: usize) -> f32 {
+        self.ground.bed(x as i32, y as i32) as f32 * 0.1 * self.relief
+    }
+
+    fn material(&self, x: usize, y: usize) -> u8 {
+        self.ground.material(x as i32, y as i32)
+    }
+}
+
+/// `terrain`'s ground as the renderer's cells.
+pub fn nav_ground(terrain: &Terrain, relief: f32) -> NavGround {
+    NavGround {
+        ground: terrain.ground.clone(),
+        relief,
+    }
 }
 
 /// Side of the tiles changes are grouped in (cells).
@@ -47,14 +74,13 @@ pub fn edit(
     patches: Vec<TerrainPatch>,
     relief: f32,
 ) -> Option<(TerrainUpdate, usize)> {
+    let before = nav_ground(&ground.terrain, relief);
     let rects = tile_rects(&ground.apply(patches));
     if rects.is_empty() {
         return None;
     }
     let t = &ground.terrain;
-    let result = editor.edit(t.version, &rects, cell_ground(t, relief), |x, y| {
-        t.material(x as i32, y as i32)
-    });
+    let result = editor.edit(t.version, &rects, &before, &nav_ground(t, relief));
     result.map(|u| (u, rects.len()))
 }
 

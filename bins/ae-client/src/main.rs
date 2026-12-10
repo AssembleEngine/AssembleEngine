@@ -181,7 +181,7 @@ use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, D
 use ae_render::encode::HdrSettings;
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
 use ae_render::terrain::edit::TerrainEditor;
-use ae_render::terrain::heightmap::{Heightmap, build_pyramid, generate};
+use ae_render::terrain::heightmap::{build_pyramid, generate};
 use ae_render::terrain::info::{TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
@@ -1173,22 +1173,20 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
     })
 }
 
-/// Corner heightmap of the nav terrain's ground (bed under water), with
-/// world heights in metres × `relief`; and the water surface height.
-fn nav_heightmap(terrain: &Terrain, relief: f32) -> (Heightmap, f32, f32, Option<f32>) {
-    let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) = Heightmap::from_cells(cells, ground::cell_ground(terrain, relief), None);
+/// The render source of the nav terrain's ground (bed under water), with
+/// world heights in metres × `relief`, and its water surface.
+fn nav_source(terrain: &Terrain, relief: f32) -> TerrainSource {
     let water = (terrain.water_level() != NO_WATER).then_some(terrain.water_level() as f32 * 0.1 * relief);
-    (heightmap, scale, offset, water)
+    let ground = Arc::new(ground::nav_ground(terrain, relief));
+    TerrainSource::cells(ground, terrain.geom.cell_size, None, water)
 }
 
 /// The map's terrain for render, and the nav terrain it shows (the
 /// crossing maps).
 fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> {
     let started = Instant::now();
-    let mut materials = None;
     let mut nav = None;
-    let (heightmap, scale, offset, water, cell_size) = match o.map {
+    let mut source = match o.map {
         MapKind::Water | MapKind::Land | MapKind::Coast | MapKind::Package => {
             let terrain = match (o.map, &o.loaded_map) {
                 (MapKind::Package, Some((t, _))) => (**t).clone(),
@@ -1196,42 +1194,33 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
                 (MapKind::Coast, _) => ae_nav::scenario::coast_terrain(o.map_cells),
                 _ => ae_nav::scenario::land_crossing_terrain(o.map_cells),
             };
-            let cell = terrain.geom.cell_size;
-            materials = Some(terrain.materials());
-            let (heightmap, scale, offset, water) = nav_heightmap(&terrain, o.relief);
+            let source = nav_source(&terrain, o.relief);
             nav = Some(Arc::new(terrain));
-            (heightmap, scale, offset, water, cell)
+            source
         }
         MapKind::Generated => {
             let side = (o.map_cells.max(2) as usize) | 1;
-            (generate(side, side, 1), 3000.0 * o.relief, 0.0, None, 8.0)
+            let heightmap = generate(side, side, 1);
+            let (scale, offset) = (3000.0 * o.relief, 0.0);
+            let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
+            let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
+            TerrainSource::corners(heightmap, pyramid, info)
         }
     };
-    let generated = started.elapsed();
-    let pyramid = build_pyramid(&heightmap, scale, offset);
-    let info = TerrainInfo {
-        sun_angle: o.sun_angle.to_radians(),
-        ..TerrainInfo::new(&heightmap, &pyramid, cell_size, scale, offset, water)
-    };
+    source.info.sun_angle = o.sun_angle.to_radians();
+    let info = &source.info;
     eprintln!(
-        "terrain {}x{} cells ({:.2} s), heights {:.0}..{:.0} m{}, error pyramid {:.2} s",
+        "terrain {}x{} cells, heights {:.0}..{:.0} m{}, with its error pyramid in {:.2} s",
         info.cells.0,
         info.cells.1,
-        generated.as_secs_f32(),
-        offset,
-        offset + scale,
-        water.map(|w| format!(", water at {w:.0} m")).unwrap_or_default(),
-        (started.elapsed() - generated).as_secs_f32()
+        info.height_offset,
+        info.height_offset + info.height_scale,
+        info.water_level
+            .map(|w| format!(", water at {w:.0} m"))
+            .unwrap_or_default(),
+        started.elapsed().as_secs_f32()
     );
-    Ok((
-        TerrainSource {
-            heightmap,
-            pyramid,
-            info,
-            materials,
-        },
-        nav,
-    ))
+    Ok((source, nav))
 }
 
 /// The material tileset of `--tileset`, generated (procedural layers).
@@ -2447,13 +2436,19 @@ mod tests {
     fn nav_terrain_becomes_a_corner_heightmap() {
         let terrain = ae_nav::scenario::water_crossing_terrain(256);
         let (cx, cy) = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-        let (hm, scale, offset, water) = nav_heightmap(&terrain, 2.0);
-        assert_eq!((hm.width, hm.height), (cx + 1, cy + 1));
+        let source = nav_source(&terrain, 2.0);
+        let (scale, offset, water) = (
+            source.info.height_scale,
+            source.info.height_offset,
+            source.info.water_level,
+        );
+        assert_eq!(source.corners_size(), (cx + 1, cy + 1));
+        let samples = source.corner_samples();
         let ground = |x: usize, y: usize| {
             let (x, y) = (x as i32, y as i32);
             (terrain.surface(x, y) - terrain.depth(x, y)) as f32 * 0.2
         };
-        let world = |x: usize, y: usize| hm.data[y * hm.width + x] * scale + offset;
+        let world = |x: usize, y: usize| samples[y * (cx + 1) + x] * scale + offset;
         for (x, y) in [(1, 1), (100, 57), (cx - 1, cy - 1)] {
             let want = (ground(x - 1, y - 1) + ground(x, y - 1) + ground(x - 1, y) + ground(x, y)) / 4.0;
             assert!((world(x, y) - want).abs() < 1e-3 * scale.max(1.0), "corner ({x}, {y})");
@@ -2785,16 +2780,8 @@ mod tests {
     #[test]
     fn the_hud_camera_projects_what_a_click_picks() {
         let terrain = ae_nav::scenario::coast_terrain(256);
-        let (heightmap, scale, offset, water) = nav_heightmap(&terrain, 1.0);
-        let pyramid = build_pyramid(&heightmap, scale, offset);
-        let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
         let cell = terrain.geom.cell_size;
-        let source = Arc::new(TerrainSource {
-            heightmap,
-            pyramid,
-            info,
-            materials: Some(terrain.materials()),
-        });
+        let source = Arc::new(nav_source(&terrain, 1.0));
         let mut view = TerrainView::new(&source);
         let (w, h) = source.info.extent();
         view.camera.target = Vec2::new(w * 0.5, h * 0.5);
@@ -2870,15 +2857,7 @@ mod tests {
 
         // The renderer's half: the same feed turns vision shading on.
         let terrain = ae_nav::scenario::coast_terrain(256);
-        let (heightmap, scale, offset, water) = nav_heightmap(&terrain, 1.0);
-        let pyramid = build_pyramid(&heightmap, scale, offset);
-        let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
-        let source = Arc::new(TerrainSource {
-            heightmap,
-            pyramid,
-            info,
-            materials: Some(terrain.materials()),
-        });
+        let source = Arc::new(nav_source(&terrain, 1.0));
         let view = Arc::new(Mutex::new(TerrainView::new(&source)));
         let ground = ae_render::scene::ground::Ground::new(source, None, false);
         let inputs = ae_render::scene::game::GameInputs::new(ground, view.clone(), true).with_vision(vision);

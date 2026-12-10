@@ -7,6 +7,7 @@ use std::path::Path;
 
 /// Corner heightmap: `width x height` samples (both odd: 2N+1 x 2M+1), row-major,
 /// normalised to [0, 1].
+#[derive(Clone)]
 pub struct Heightmap {
     pub width: usize,
     pub height: usize,
@@ -37,12 +38,14 @@ impl Heightmap {
 
     /// Bilinear sample at a (fractional) sample coordinate.
     pub fn sample(&self, p: Vec2) -> f32 {
-        let f = p.floor();
-        let t = p - f;
-        let (x, y) = (f.x as isize, f.y as isize);
-        let a = self.at(x, y) + (self.at(x + 1, y) - self.at(x, y)) * t.x;
-        let b = self.at(x, y + 1) + (self.at(x + 1, y + 1) - self.at(x, y + 1)) * t.x;
-        a + (b - a) * t.y
+        bilinear(|x, y| self.at(x, y), p)
+    }
+
+    /// World height of sample `(x, y)`, clamped to the map (sample ×
+    /// `scale` + `offset`): the sampler [`build_pyramid`] and
+    /// [`Pyramid::update`] take.
+    pub fn sampler(&self, scale: f32, offset: f32) -> impl Fn(usize, usize) -> f32 + Sync + '_ {
+        move |x, y| self.at(x as isize, y as isize) * scale + offset
     }
 
     /// Loads a binary PGM (P5, 8 or 16 bit) and normalises it with its own min/max
@@ -112,23 +115,42 @@ impl Heightmap {
         ground: impl Fn(usize, usize) -> f32,
         scale_offset: Option<(f32, f32)>,
     ) -> (Self, f32, f32) {
+        let (scale, offset) = scale_offset.unwrap_or_else(|| Self::range_of_cells(cells, &ground));
         let (width, height) = (cells.0 + 1, cells.1 + 1);
         let mut data = Vec::with_capacity(width * height);
         for y in 0..height {
             for x in 0..width {
-                data.push(Self::corner(cells, &ground, x, y));
+                data.push(Self::corner_normalised(cells, &ground, x, y, scale, offset));
             }
         }
-        let (scale, offset) = scale_offset.unwrap_or_else(|| {
-            let (lo, hi) = data
-                .iter()
-                .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-            ((hi - lo).max(1e-3), lo)
-        });
-        for v in &mut data {
-            *v = (*v - offset) / scale;
-        }
         (Self { width, height, data }, scale, offset)
+    }
+
+    /// The scale and offset that normalise the corners of a map of `cells`
+    /// cells whose cell heights `ground` gives to [0, 1] (scale at least
+    /// 1 mm).
+    pub fn range_of_cells(cells: (usize, usize), ground: impl Fn(usize, usize) -> f32) -> (f32, f32) {
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for y in 0..=cells.1 {
+            for x in 0..=cells.0 {
+                let v = Self::corner(cells, &ground, x, y);
+                (lo, hi) = (lo.min(v), hi.max(v));
+            }
+        }
+        ((hi - lo).max(1e-3), lo)
+    }
+
+    /// Corner `(x, y)` ([`Self::corner`]) normalised with `scale` and
+    /// `offset`: the sample the height texture holds.
+    pub fn corner_normalised(
+        cells: (usize, usize),
+        ground: impl Fn(usize, usize) -> f32,
+        x: usize,
+        y: usize,
+        scale: f32,
+        offset: f32,
+    ) -> f32 {
+        (Self::corner(cells, ground, x, y) - offset) / scale
     }
 
     /// Height of corner `(x, y)` of a map of `cells` cells whose cell
@@ -155,6 +177,17 @@ impl Heightmap {
         }
         w.flush()
     }
+}
+
+/// Bilinear interpolation at a (fractional) sample coordinate of the
+/// samples `at` gives (it clamps beyond the map).
+pub fn bilinear(at: impl Fn(isize, isize) -> f32, p: Vec2) -> f32 {
+    let f = p.floor();
+    let t = p - f;
+    let (x, y) = (f.x as isize, f.y as isize);
+    let a = at(x, y) + (at(x + 1, y) - at(x, y)) * t.x;
+    let b = at(x, y + 1) + (at(x + 1, y + 1) - at(x, y + 1)) * t.x;
+    a + (b - a) * t.y
 }
 
 // ---------------------------------------------------------------------------------------
@@ -342,6 +375,7 @@ pub const PYRAMID_BASE_LEVEL: u32 = 2;
 /// the max deviation of the true heights from either triangulation of the block
 /// corners, i.e. the geometric error of a mesh with vertex spacing 2^L.
 /// `levels[i]` is level `PYRAMID_BASE_LEVEL + i`, `(root_cells >> L)^2` texels.
+#[derive(Clone)]
 pub struct Pyramid {
     pub root_cells: usize,
     pub levels: Vec<Vec<[f32; 4]>>,
@@ -383,10 +417,11 @@ const PARALLEL_SAMPLES: usize = 1 << 18;
 
 impl Pyramid {
     /// Recompute every block that reads a corner in any of `corners`
-    /// (inclusive rectangles, in samples) after the heightmap changed
-    /// there; `old[i]` holds the samples of `corners[i]` from before the
-    /// change (row-major). The result equals [`build_pyramid`] of the new
-    /// heightmap.
+    /// (inclusive rectangles, in samples) after the map of `cells` cells
+    /// changed there: `h` gives the world height of any sample after the
+    /// change and `before` the height of a sample in `corners` before it
+    /// (both clamp beyond the map, as [`Heightmap::sampler`]). The result
+    /// equals [`build_pyramid`] of the new heights.
     ///
     /// A block's min and max come from its four sub-blocks (from level 3
     /// on; below it the blocks are scanned). Its error is the largest
@@ -400,16 +435,12 @@ impl Pyramid {
     /// So an edit costs about its own samples per level, not the map.
     pub fn update(
         &mut self,
-        hm: &Heightmap,
-        height_scale: f32,
-        height_offset: f32,
+        cells: (usize, usize),
+        h: impl Fn(usize, usize) -> f32 + Sync,
+        before: impl Fn(usize, usize) -> f32,
         corners: &[Rect],
-        old: &[Vec<f32>],
     ) -> PyramidChange {
-        assert_eq!(corners.len(), old.len(), "one sample copy per rectangle");
-        let cells = hm.cells();
         let k = self.root_cells.trailing_zeros();
-        let h = |x: usize, y: usize| hm.at(x as isize, y as isize) * height_scale + height_offset;
         let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
         let mut change = PyramidChange {
             levels: vec![Vec::new(); self.levels.len()],
@@ -418,10 +449,8 @@ impl Pyramid {
         };
         let edit = Edit {
             corners,
-            old,
+            before: &before,
             cells,
-            scale: height_scale,
-            offset: height_offset,
         };
         for l in 1..=k {
             let (n, s) = (self.root_cells >> l, 1usize << l);
@@ -505,10 +534,8 @@ impl Pyramid {
 /// The changed samples of a [`Pyramid::update`], with their old values.
 struct Edit<'a> {
     corners: &'a [Rect],
-    old: &'a [Vec<f32>],
+    before: &'a dyn Fn(usize, usize) -> f32,
     cells: (usize, usize),
-    scale: f32,
-    offset: f32,
 }
 
 impl Edit<'_> {
@@ -516,10 +543,12 @@ impl Edit<'_> {
     /// change; `h` gives it after.
     fn before(&self, h: &impl Fn(usize, usize) -> f32, x: usize, y: usize) -> f32 {
         let (x, y) = (x.min(self.cells.0), y.min(self.cells.1));
-        for (&(x0, y0, x1, y1), old) in self.corners.iter().zip(self.old) {
-            if (x0..=x1).contains(&x) && (y0..=y1).contains(&y) {
-                return old[(y - y0) * (x1 - x0 + 1) + x - x0] * self.scale + self.offset;
-            }
+        if self
+            .corners
+            .iter()
+            .any(|&(x0, y0, x1, y1)| (x0..=x1).contains(&x) && (y0..=y1).contains(&y))
+        {
+            return (self.before)(x, y);
         }
         h(x, y)
     }
@@ -721,15 +750,16 @@ fn level_entry(stats: [f32; 3], fine_error: impl Fn(usize, usize) -> f32, n: usi
     [lo, hi, e, e2]
 }
 
-pub fn build_pyramid(hm: &Heightmap, height_scale: f32, height_offset: f32) -> Pyramid {
-    let cells = hm.cells();
+/// The pyramid of a map of `cells` cells whose sample `(x, y)` has the
+/// world height `h(x, y)` (clamped beyond the map, as
+/// [`Heightmap::sampler`]).
+pub fn build_pyramid(cells: (usize, usize), h: impl Fn(usize, usize) -> f32 + Sync) -> Pyramid {
     let root_cells = cells
         .0
         .max(cells.1)
         .next_power_of_two()
         .max(1 << (PYRAMID_BASE_LEVEL + 2));
     let k = root_cells.trailing_zeros();
-    let h = |x: usize, y: usize| hm.at(x as isize, y as isize) * height_scale + height_offset;
     let threads = std::thread::available_parallelism().map_or(8, |n| n.get());
 
     // stats[L] for L in 0..=k as (min, max, E_L)
@@ -785,16 +815,20 @@ mod tests {
         )
     }
 
-    /// The samples of each of `rects`, row-major.
-    fn samples(hm: &Heightmap, rects: &[Rect]) -> Vec<Vec<f32>> {
-        rects
-            .iter()
-            .map(|&(x0, y0, x1, y1)| {
-                (y0..=y1)
-                    .flat_map(|y| hm.data[y * hm.width + x0..=y * hm.width + x1].iter().copied())
-                    .collect()
-            })
-            .collect()
+    fn build(hm: &Heightmap, scale: f32, offset: f32) -> Pyramid {
+        build_pyramid(hm.cells(), hm.sampler(scale, offset))
+    }
+
+    /// `pyramid` after `hm` changed in `rects` from `old`.
+    fn update(
+        pyramid: &mut Pyramid,
+        hm: &Heightmap,
+        old: &Heightmap,
+        scale: f32,
+        offset: f32,
+        rects: &[Rect],
+    ) -> PyramidChange {
+        pyramid.update(hm.cells(), hm.sampler(scale, offset), old.sampler(scale, offset), rects)
     }
 
     /// The error of a block follows from the changed samples unless the
@@ -805,15 +839,15 @@ mod tests {
     fn errors_follow_from_the_changed_samples_unless_the_worst_sample_drops() {
         let mut hm = generate(129, 129, 5);
         let (scale, offset) = (300.0, 10.0);
-        let mut pyramid = build_pyramid(&hm, scale, offset);
+        let mut pyramid = build(&hm, scale, offset);
         let spike = (41, 70);
         let flat = hm.data[spike.1 * hm.width + spike.0];
         let set = |hm: &mut Heightmap, pyramid: &mut Pyramid, (x, y): (usize, usize), v: f32| {
             let rect = [(x, y, x, y)];
-            let was = samples(hm, &rect);
+            let old = hm.clone();
             hm.data[y * hm.width + x] = v;
-            let change = pyramid.update(hm, scale, offset, &rect, &was);
-            let rebuilt = build_pyramid(hm, scale, offset);
+            let change = update(pyramid, hm, &old, scale, offset, &rect);
+            let rebuilt = build(hm, scale, offset);
             assert_eq!(bits(pyramid), bits(&rebuilt), "setting {x}, {y} to {v}");
             change.rescans
         };
@@ -833,31 +867,23 @@ mod tests {
     fn threaded_scans_equal_a_rebuild() {
         let mut hm = generate(513, 513, 9);
         let (scale, offset) = (250.0, -4.0);
-        let mut pyramid = build_pyramid(&hm, scale, offset);
+        let mut pyramid = build(&hm, scale, offset);
         let whole = [(0, 0, 512, 512)];
-        let was = samples(&hm, &whole);
+        let old = hm.clone();
         for (i, v) in hm.data.iter_mut().enumerate() {
             *v = 0.5 * *v + 0.0001 * (i % 97) as f32;
         }
-        pyramid.update(&hm, scale, offset, &whole, &was);
-        assert_eq!(
-            bits(&pyramid),
-            bits(&build_pyramid(&hm, scale, offset)),
-            "the whole map"
-        );
+        update(&mut pyramid, &hm, &old, scale, offset, &whole);
+        assert_eq!(bits(&pyramid), bits(&build(&hm, scale, offset)), "the whole map");
         let spike = [(301, 222, 301, 222)];
-        let flat = samples(&hm, &spike);
+        let flat = hm.clone();
         hm.data[222 * 513 + 301] = 9.0;
-        pyramid.update(&hm, scale, offset, &spike, &flat);
-        let raised = samples(&hm, &spike);
-        hm.data[222 * 513 + 301] = flat[0][0];
-        let change = pyramid.update(&hm, scale, offset, &spike, &raised);
+        update(&mut pyramid, &hm, &flat, scale, offset, &spike);
+        let raised = hm.clone();
+        hm.data[222 * 513 + 301] = flat.data[222 * 513 + 301];
+        let change = update(&mut pyramid, &hm, &raised, scale, offset, &spike);
         assert_eq!(change.rescans, 7, "levels 3 to 9 rescan");
-        assert_eq!(
-            bits(&pyramid),
-            bits(&build_pyramid(&hm, scale, offset)),
-            "the spike flattened"
-        );
+        assert_eq!(bits(&pyramid), bits(&build(&hm, scale, offset)), "the spike flattened");
     }
 
     fn inside(rects: &[Rect], n: usize, i: usize) -> bool {
@@ -876,7 +902,7 @@ mod tests {
         // to 128 and clamps beyond the map).
         let mut hm = generate(101, 71, 3);
         let (scale, offset) = (420.0, -35.0);
-        let mut pyramid = build_pyramid(&hm, scale, offset);
+        let mut pyramid = build(&hm, scale, offset);
         // Each update takes one or more rectangles (several at once share
         // the blocks they both reach).
         let edits: [&[(Rect, f32)]; 6] = [
@@ -894,7 +920,7 @@ mod tests {
         ];
         for (n, edit) in edits.into_iter().enumerate() {
             let rects: Vec<Rect> = edit.iter().map(|e| e.0).collect();
-            let was = samples(&hm, &rects);
+            let old = hm.clone();
             for &((x0, y0, x1, y1), value) in edit {
                 for y in y0..=y1 {
                     for x in x0..=x1 {
@@ -903,9 +929,9 @@ mod tests {
                 }
             }
             let before = bits(&pyramid);
-            let change = pyramid.update(&hm, scale, offset, &rects, &was);
+            let change = update(&mut pyramid, &hm, &old, scale, offset, &rects);
             let after = bits(&pyramid);
-            let rebuilt = build_pyramid(&hm, scale, offset);
+            let rebuilt = build(&hm, scale, offset);
             assert_eq!(after, bits(&rebuilt), "edit {n}: the update equals the rebuild");
             assert_eq!(
                 pyramid.world_range(),

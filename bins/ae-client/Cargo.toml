@@ -9,6 +9,7 @@ license.workspace = true
 ae_bench.workspace = true
 ae_profile.workspace = true
 ae_nav.workspace = true
+ae_ground.workspace = true
 ae_sensors.workspace = true
 ae_ui.workspace = true
 ae-ui-sdk.workspace = true

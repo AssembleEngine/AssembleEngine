@@ -20,9 +20,10 @@ use ae_render::memory::{OwnedBuffer, OwnedImage};
 use ae_render::scene::game::{GameInputs, ToneParams, WaterTiers};
 use ae_render::scene::ground::Ground;
 use ae_render::scene::{GamePass, NoAssets, Output, OutputSpec, SceneApp, Tail};
+use ae_render::terrain::cells::{CellArray, CellGround};
 use ae_render::terrain::info::TerrainInfo;
 use ae_render::terrain::tileset::Tileset;
-use ae_render::terrain::view::{TerrainEdits, TerrainSource, TerrainView, VisionFeed};
+use ae_render::terrain::view::{SourceGround, TerrainEdits, TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{RenderApp, TargetInfo};
 use ae_render::units::{ATTR_POSE, ATTR_VIEW, ATTR_WATER, ATTRIBUTE_COUNT, UnitsSetup};
 use anyhow::Result;
@@ -843,6 +844,17 @@ fn target(width: u32, height: u32) -> TargetInfo {
     }
 }
 
+/// A nav terrain's cells as the client hands them to the renderer: the
+/// ground (the bed under water) in metres and the materials.
+fn nav_cells(terrain: &ae_nav::terrain::Terrain) -> Arc<dyn CellGround> {
+    let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
+    Arc::new(CellArray::new(
+        cells,
+        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
+        |x, y| terrain.material(x as i32, y as i32),
+    ))
+}
+
 /// Write `pixels` (RGBA) as a binary PPM under `AE_TEST_CAPTURE_DIR`.
 fn capture(name: &str, pixels: &[u8], width: u32, height: u32) {
     if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
@@ -868,14 +880,9 @@ fn source(
     scale: f32,
     water: Option<f32>,
 ) -> Arc<TerrainSource> {
-    let pyramid = ae_render::terrain::heightmap::build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = ae_render::terrain::heightmap::build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, water);
-    Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    })
+    Arc::new(TerrainSource::corners(heightmap, pyramid, info))
 }
 
 /// The terrain and the sky both show, the sky above, at the sky's
@@ -1378,14 +1385,9 @@ fn water_covers_the_low_ground_only() {
             })
             .collect(),
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, Some(60.0));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -1667,14 +1669,9 @@ fn pause_holds_the_water_clock() {
         height: n,
         data: vec![0.4; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, Some(water));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -1745,25 +1742,12 @@ fn tileset_scene(
     distance: f32,
     vision: Option<Arc<ae_render::terrain::view::VisionFeed>>,
 ) -> (Vec<u8>, impl Fn(f32, f32, f32) -> (f32, f32)) {
-    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
-    use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{TargetInfo, run_headless};
     use glam::{Vec2, Vec4};
     let cells = (64usize, 64usize);
-    let (heightmap, scale, offset) = Heightmap::from_cells(cells, &ground, None);
-    let pyramid = build_pyramid(&heightmap, scale, offset);
-    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
-    let materials = (0..cells.1)
-        .flat_map(|y| (0..cells.0).map(move |x| (x, y)))
-        .map(|(x, y)| material(x, y))
-        .collect();
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: Some(materials),
-    });
+    let cells = Arc::new(CellArray::new(cells, &ground, material));
+    let source = Arc::new(TerrainSource::cells(cells, 8.0, None, None));
     let mut app = App::new(source.clone());
     if let Some(t) = tileset {
         app = app.with_tileset(t);
@@ -1904,14 +1888,9 @@ fn the_module_draws_the_units_its_hud_selected() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let red = UnitClass {
         color: [1.0, 0.02, 0.02],
         gamut: ae_render::colorspace::Gamut::Bt709,
@@ -2061,14 +2040,9 @@ fn units_render_over_terrain() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, Some(60.0));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     let red = [1.0, 0.02, 0.02];
     let blue = [0.02, 0.02, 1.0];
@@ -2270,8 +2244,6 @@ fn units_render_over_terrain() {
 #[ignore = "needs a Vulkan GPU"]
 fn terrain_edits_reach_the_heightfield() {
     use ae_render::terrain::edit::TerrainEditor;
-    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
-    use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
     use ae_render::units::{UnitClass, UnitsSetup};
@@ -2280,15 +2252,8 @@ fn terrain_edits_reach_the_heightfield() {
     let gpu = gpu();
     // 128 x 128 cells of flat grass at 50.
     let cells = (128usize, 128usize);
-    let (heightmap, scale, offset) = Heightmap::from_cells(cells, |_, _| 50.0, Some((100.0, 0.0)));
-    let pyramid = build_pyramid(&heightmap, scale, offset);
-    let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: Some(vec![0; cells.0 * cells.1]),
-    });
+    let flat = CellArray::new(cells, |_, _| 50.0, |_, _| 0);
+    let source = Arc::new(TerrainSource::cells(Arc::new(flat), 8.0, Some((100.0, 0.0)), None));
 
     // A red unit in the middle of the square to raise, a blue one outside.
     let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
@@ -2374,13 +2339,13 @@ fn terrain_edits_reach_the_heightfield() {
     let raised = (58usize, 58usize, 70usize, 70usize);
     let inside = |x: usize, y: usize| (raised.0..=raised.2).contains(&x) && (raised.1..=raised.3).contains(&y);
     let mut editor = TerrainEditor::new(&source);
+    let raised_ground = CellArray::new(
+        cells,
+        |x, y| if inside(x, y) { 90.0 } else { 50.0 },
+        |x, y| if inside(x, y) { 3 } else { 0 },
+    );
     let update = editor
-        .edit(
-            3,
-            &[(58, 58, 70, 70)],
-            |x, y| if inside(x, y) { 90.0 } else { 50.0 },
-            |_, _| 3,
-        )
+        .edit(3, &[(58, 58, 70, 70)], &*source.cell_ground().unwrap(), &raised_ground)
         .unwrap();
     eprintln!(
         "terrain update: {} bytes in {} pyramid and {} error regions",
@@ -2490,12 +2455,17 @@ fn terrain_edits_reach_the_heightfield() {
     // Several small rectangles in one update, of sizes that leave the
     // regions after them unaligned unless the upload aligns them (a 2 x 1
     // cell rectangle is 3 x 2 corners, 24 bytes of heights).
+    let striped = CellArray::new(
+        cells,
+        |x, y| if inside(x, y) { 90.0 } else { 50.0 + (x % 3) as f32 },
+        |_, _| 2,
+    );
     let update = editor
         .edit(
             4,
             &[(20, 20, 21, 20), (100, 7, 100, 7), (3, 90, 5, 90)],
-            |x, y| if inside(x, y) { 90.0 } else { 50.0 + (x % 3) as f32 },
-            |_, _| 2,
+            &raised_ground,
+            &striped,
         )
         .unwrap();
     assert_eq!(update.heights[0].bytes.len(), 24);
@@ -2530,14 +2500,9 @@ fn photometric_sun_exposure_and_inverse_square() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -2680,14 +2645,9 @@ fn auto_exposure_holds_the_key_across_sunlight() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -2832,15 +2792,10 @@ fn hills_shade_away_from_the_sun() {
         height: n,
         data: (0..n * n).map(|i| if tall(i % n, i / n) { 1.0 } else { 0.1 }).collect(),
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
     assert!(info.sun_angle > 0.0, "the default sun is a disc");
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -2927,19 +2882,22 @@ fn hills_shade_away_from_the_sun() {
         if r.level_a {
             // Cells 60..=66 hold tower A's corners (60..=67) only.
             let mut editor = TerrainEditor::new(&source);
+            let SourceGround::Corners(heightmap) = &source.ground else {
+                unreachable!("a corner map")
+            };
+            let levelled = CellArray::new(
+                (n - 1, n - 1),
+                |x, y| {
+                    if (TOWER_B.0..TOWER_B.2).contains(&x) && (TOWER_B.1..TOWER_B.3).contains(&y) {
+                        100.0
+                    } else {
+                        10.0
+                    }
+                },
+                |_, _| 0,
+            );
             let update = editor
-                .edit(
-                    2,
-                    &[(59, 59, 67, 67)],
-                    |x, y| {
-                        if (TOWER_B.0..TOWER_B.2).contains(&x) && (TOWER_B.1..TOWER_B.3).contains(&y) {
-                            100.0
-                        } else {
-                            10.0
-                        }
-                    },
-                    |_, _| 0,
-                )
+                .edit_from(2, &[(59, 59, 67, 67)], heightmap.sampler(scale, 0.0), &levelled)
                 .unwrap();
             app.terrain_edits().lock().unwrap().pending.push(update);
             run.frames(&mut app, 12).unwrap();
@@ -3215,14 +3173,9 @@ fn hill_shadow_edits_match_a_fresh_bake() {
     };
     let source = |towers: &[(Rect, f32)]| {
         let (heightmap, _, _) = Heightmap::from_cells((cells, cells), ground(towers), Some((scale, 0.0)));
-        let pyramid = build_pyramid(&heightmap, scale, 0.0);
+        let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
         let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-        Arc::new(TerrainSource {
-            heightmap,
-            pyramid,
-            info,
-            materials: None,
-        })
+        Arc::new(TerrainSource::corners(heightmap, pyramid, info))
     };
     let start = vec![(tower_a, 100.0), (tower_b, 100.0)];
     // Each edit: the towers after it and the cells it changed.
@@ -3262,15 +3215,18 @@ fn hill_shadow_edits_match_a_fresh_bake() {
         let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
         run.frames(&mut app, 12).unwrap();
         let mut editor = TerrainEditor::new(&source);
+        let mut shown = CellArray::new((cells, cells), ground(&start), |_, _| 0);
         for (version, (towers, (x0, y0, x1, y1))) in edits.iter().enumerate() {
+            let after = CellArray::new((cells, cells), ground(towers), |_, _| 0);
             let update = editor
                 .edit(
                     version as u32 + 1,
                     &[(*x0 as i32, *y0 as i32, *x1 as i32, *y1 as i32)],
-                    ground(towers),
-                    |_, _| 0,
+                    &shown,
+                    &after,
                 )
                 .unwrap();
+            shown = after;
             app.terrain_edits().lock().unwrap().pending.push(update);
             run.frames(&mut app, 4).unwrap();
         }
@@ -3325,14 +3281,9 @@ fn ground_slope_edits_match_a_fresh_bake() {
     };
     let source = |towers: &[(Rect, f32)]| {
         let (heightmap, _, _) = Heightmap::from_cells((cells, cells), ground(towers), Some((scale, 0.0)));
-        let pyramid = build_pyramid(&heightmap, scale, 0.0);
+        let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
         let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-        Arc::new(TerrainSource {
-            heightmap,
-            pyramid,
-            info,
-            materials: None,
-        })
+        Arc::new(TerrainSource::corners(heightmap, pyramid, info))
     };
     let start = vec![(a, 30.0)];
     // Each edit: the towers after it and the cells it changed.
@@ -3373,15 +3324,18 @@ fn ground_slope_edits_match_a_fresh_bake() {
         let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
         run.frames(&mut app, 12).unwrap();
         let mut editor = TerrainEditor::new(&source);
+        let mut shown = CellArray::new((cells, cells), ground(&start), |_, _| 0);
         for (version, (towers, (x0, y0, x1, y1))) in edits.iter().enumerate() {
+            let after = CellArray::new((cells, cells), ground(towers), |_, _| 0);
             let update = editor
                 .edit(
                     version as u32 + 1,
                     &[(*x0 as i32, *y0 as i32, *x1 as i32, *y1 as i32)],
-                    ground(towers),
-                    |_, _| 0,
+                    &shown,
+                    &after,
                 )
                 .unwrap();
+            shown = after;
             app.terrain_edits().lock().unwrap().pending.push(update);
             run.frames(&mut app, 4).unwrap();
         }
@@ -3437,26 +3391,16 @@ fn units_cast_shadows() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
     assert!(info.sun_angle > 0.0, "the default sun is a disc");
     // The same map under a point sun: hard shadows, for the penumbrae.
-    let hard = Arc::new(TerrainSource {
-        heightmap: Heightmap {
-            width: n,
-            height: n,
-            data: heightmap.data.clone(),
-        },
-        pyramid: build_pyramid(&heightmap, scale, 0.0),
-        info: TerrainInfo { sun_angle: 0.0, ..info },
-        materials: None,
-    });
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let hard = Arc::new(TerrainSource::corners(
+        heightmap.clone(),
+        build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0)),
+        TerrainInfo { sun_angle: 0.0, ..info },
+    ));
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -3793,15 +3737,10 @@ fn soft_shadow_noise_holds_as_the_cascades_snap() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
     assert!(info.sun_angle > 0.0, "the default sun is a disc");
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -4217,29 +4156,19 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn coast_fixture_renders() {
-    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
-    use ae_render::terrain::info::TerrainInfo;
     use ae_render::terrain::view::TerrainSource;
     use ae_render::thread::{TargetInfo, run_headless};
     use glam::Vec2;
 
     let gpu = gpu();
     let terrain = ae_nav::scenario::coast_terrain(512);
-    let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) = Heightmap::from_cells(
-        cells,
-        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
-        None,
-    );
-    let pyramid = build_pyramid(&heightmap, scale, offset);
     let water = Some(terrain.water_level() as f32 * 0.1);
-    let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: Some(terrain.materials()),
-    });
+    let source = Arc::new(TerrainSource::cells(
+        nav_cells(&terrain),
+        terrain.geom.cell_size,
+        None,
+        water,
+    ));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -4324,14 +4253,9 @@ fn bt2020_unlit_content_reaches_sdr_within_one_code() {
         height: 65,
         data: vec![0.5; 65 * 65],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 160,
         height: 120,
@@ -4408,14 +4332,9 @@ fn bt2020_lit_content_differs_from_bt709_by_measured_numbers() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -4498,14 +4417,9 @@ fn auto_exposure_meters_bt2020_in_its_own_space() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 160,
         height: 120,
@@ -4596,14 +4510,9 @@ fn hdr10_readback_matches_the_sdr_frame_at_paper_white_peak() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -4693,14 +4602,9 @@ fn hdr10_bt2020_working_space_maps_to_the_output_once() {
         height: 65,
         data: vec![0.5; 65 * 65],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 160,
         height: 120,
@@ -4785,14 +4689,9 @@ fn scrgb_readback_scales_the_display_by_paper_white() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 160,
         height: 120,
@@ -4987,14 +4886,9 @@ fn units_draw_models() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     let identity = Mat4::IDENTITY.to_cols_array();
     let mut blocks = Model {
@@ -5359,14 +5253,9 @@ fn units_pose_matches_the_cpu_reference() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let fox = Arc::new(
         ae_gltf::convert_file(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb"),
@@ -5638,14 +5527,9 @@ fn units_model_shadows_culled() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     // A pillar eight times as tall as its footprint (0.2), which is drawn
     // at the unit's radius: radius 50 makes it 400 m tall.
@@ -5874,14 +5758,9 @@ fn units_pick_levels_by_screen_error() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let fox = Arc::new(
         ae_gltf::convert_file(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb"),
@@ -6061,14 +5940,9 @@ fn speculars_follow_material_and_lights() {
         height: n,
         data: vec![0.5; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     let identity = Mat4::IDENTITY.to_cols_array();
     let model = |metallic: f32, roughness: f32| -> Arc<Model> {
@@ -6300,14 +6174,9 @@ fn model_lights_light_the_ground() {
         height: 129,
         data: vec![0.5; 129 * 129],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     let identity = Mat4::IDENTITY.to_cols_array();
     let bone = |name: &str, parent: Option<u32>, y: f32| Bone {
@@ -6527,14 +6396,9 @@ fn lights_glint_on_water() {
         height: n,
         data: vec![0.2; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, Some(60.0));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     let extent = vk::Extent2D {
         width: 320,
@@ -6651,14 +6515,9 @@ fn lights_specular_on_the_ground() {
         height: n,
         data: vec![0.8; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     let extent = vk::Extent2D {
         width: 320,
@@ -6806,14 +6665,9 @@ fn ui_clips_rounded_boxes_and_draws_images_and_text() {
     let gpu = gpu();
     let cells = (16usize, 16usize);
     let (heightmap, scale, offset) = Heightmap::from_cells(cells, |_, _| 0.0, None);
-    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let mut app = App::new(source).with_ui(feed.clone());
     let target = TargetInfo {
         extent,
@@ -7008,14 +6862,9 @@ fn particles_sort_blend_and_soften() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -7188,14 +7037,9 @@ fn particles_sort_blend_and_soften() {
         height: n,
         data,
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let cliff = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let cliff = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let rim = (camera.target + toward_eye * 10.0).extend(plateau);
     let rim = Vec3::new(rim.x, plateau, rim.y);
     let behind = rim + (rim - eye).normalize() * 40.0;
@@ -7265,14 +7109,9 @@ fn particles_packets_both_resolutions() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -7484,14 +7323,9 @@ fn particles_packets_checkerboard() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -7723,14 +7557,9 @@ fn particles_light_by_illuminance() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -7830,14 +7659,9 @@ fn half_resolution_fire_in_front_of_smoke_blooms() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -7976,14 +7800,9 @@ fn explosion_fire_covers_the_ground() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -8106,14 +7925,9 @@ fn particles_cast_coloured_shadows() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -8411,14 +8225,9 @@ fn particle_shadows_ramp_across_texels_and_keep_small_puffs() {
         height: n,
         data: vec![ground / scale; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 640,
         height: 480,
@@ -8664,14 +8473,9 @@ fn hdr_emitters_reach_above_paper_white_and_stop_at_peak() {
         height: n,
         data: vec![0.1; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -9031,14 +8835,9 @@ fn decals_wrap_over_cliffs() {
         let (i, f) = (c.floor() as usize, c.fract());
         column(i) + (column((i + 1).min(n - 1)) - column(i)) * f
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 480,
         height: 360,
@@ -9494,14 +9293,9 @@ fn decals_relit_modulated_and_glowing() {
         height: n,
         data: (0..n * n).map(|i| column(i % n) / scale).collect(),
     };
-    let pyramid = build_pyramid(&heightmap, scale, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 2.0, scale, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 480,
         height: 360,
@@ -9773,14 +9567,9 @@ fn decals_carry_their_roughness_and_metallic() {
         height: n,
         data: vec![0.5; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     // Smooth and rough dielectrics, then matching metals authored through
     // the legacy factor and through the material texture.
@@ -9952,14 +9741,9 @@ fn bloom_spreads_a_glow_but_not_lit_ground() {
         height: n,
         data: vec![0.1; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -10088,14 +9872,9 @@ fn auto_exposure_meters_the_glow_and_the_centre() {
         height: n,
         data: vec![0.1; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let extent = vk::Extent2D {
         width: 320,
         height: 240,
@@ -10247,14 +10026,9 @@ fn scar_height_relief_relights_the_ground() {
         height: n,
         data: vec![0.5; n * n],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
 
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/decals/scars");
     let read = |name: &str| read_tga(&std::fs::read(dir.join(name)).unwrap()).unwrap();
@@ -10431,14 +10205,9 @@ fn scar_height_relief_relights_the_ground() {
             })
             .collect(),
     };
-    let pyramid = build_pyramid(&crater, 100.0, 0.0);
+    let pyramid = build_pyramid(crater.cells(), crater.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&crater, &pyramid, 2.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap: crater,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(crater, pyramid, info));
     let feed = Arc::new(DecalFeed::default());
     feed.place(Decal::permanent([64.0, 64.0], [10.0, 8.0], 0.6, layer));
     let mut app = App::new(source).with_decals(DecalsSetup {
@@ -10500,14 +10269,9 @@ fn decal_normals_follow_the_footprint_and_compose() {
         height: 65,
         data: vec![0.5; 65 * 65],
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, 100.0, 0.0, None);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let mut atlas = DecalAtlas {
         size: 16,
         colour: vec![],
@@ -10749,8 +10513,7 @@ fn m16_pinned() -> &'static BTreeMap<String, BTreeMap<String, u64>> {
 /// looks (own, enemy, blip and selection/ghost) so a blip's shadow is in
 /// frame.
 fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> Vec<u8> {
-    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
-    use ae_render::terrain::info::{TerrainInfo, VisionGrid};
+    use ae_render::terrain::info::VisionGrid;
     use ae_render::terrain::view::{TerrainSource, VisionFeed, VisionFrame};
     use ae_render::thread::{TargetInfo, run_headless};
     use ae_render::units::{UnitClass, UnitsSetup};
@@ -10760,21 +10523,13 @@ fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> 
     } else {
         ae_nav::scenario::land_crossing_terrain(512)
     };
-    let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) = Heightmap::from_cells(
-        cells,
-        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
-        None,
-    );
-    let pyramid = build_pyramid(&heightmap, scale, offset);
     let level = terrain.has_water().then_some(terrain.water_level() as f32 * 0.1);
-    let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, level);
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: Some(terrain.materials()),
-    });
+    let source = Arc::new(TerrainSource::cells(
+        nav_cells(&terrain),
+        terrain.geom.cell_size,
+        None,
+        level,
+    ));
     let side = terrain.geom.world_width();
     // The water crossing's big lake; the land crossing's middle.
     let target = if wet {
@@ -11291,14 +11046,9 @@ fn volume_test_source() -> Arc<TerrainSource> {
     use ae_render::terrain::info::TerrainInfo;
 
     let (heightmap, scale, offset) = Heightmap::from_cells((64, 64), |_, _| -24.0, None);
-    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, Some(0.0));
-    Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    })
+    Arc::new(TerrainSource::corners(heightmap, pyramid, info))
 }
 
 struct RefractionProbe {
@@ -11360,14 +11110,9 @@ fn refraction_probe(
     use ae_render::units::UnitClass;
 
     let (heightmap, scale, offset) = Heightmap::from_cells((32, 32), |_, _| -depth, None);
-    let pyramid = build_pyramid(&heightmap, scale, offset);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
     let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, offset, Some(0.0));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let mut app = App::new(source)
         .with_water()
         .with_water_tiers(WaterTiers {
@@ -11684,28 +11429,19 @@ fn submerged_dart_keeps_paint_and_gets_only_the_requested_outline() {
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn coast_planar_reflection_is_clipped_and_observer_safe() {
     use ae_model::{Bone, Bounds, Joint, Material, Model};
-    use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
     use ae_render::terrain::view::lod_view;
     use ae_render::units::{UnitClass, UnitsSetup};
     use glam::{Mat4, Vec2, Vec3};
 
     let gpu = gpu();
     let terrain = ae_nav::scenario::coast_terrain(512);
-    let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    let (heightmap, scale, offset) = Heightmap::from_cells(
-        cells,
-        |x, z| terrain.ground_height(x as i32, z as i32) as f32 * 0.1,
-        None,
-    );
-    let pyramid = build_pyramid(&heightmap, scale, offset);
     let level = terrain.water_level() as f32 * 0.1;
-    let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, Some(level));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: Some(terrain.materials()),
-    });
+    let source = Arc::new(TerrainSource::cells(
+        nav_cells(&terrain),
+        terrain.geom.cell_size,
+        None,
+        Some(level),
+    ));
     let identity = Mat4::IDENTITY.to_cols_array();
     let mut tower = Model {
         bones: vec![Bone {
@@ -12117,14 +11853,9 @@ fn scene_app(gpu: &Arc<GpuDevice>) -> App {
     use ae_render::units::UnitClass;
 
     let heightmap = generate(257, 257, 3);
-    let pyramid = build_pyramid(&heightmap, 300.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(300.0, 0.0));
     let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, 300.0, 0.0, Some(40.0));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
     for i in 0..400u32 {
         let (x, y) = (300.0 + (i % 20) as f32 * 70.0, 300.0 + (i / 20) as f32 * 70.0);
@@ -12227,15 +11958,10 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
         height: corners,
         data,
     };
-    let pyramid = build_pyramid(&heightmap, 100.0, 0.0);
+    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(100.0, 0.0));
     let level = 10.0;
     let info = TerrainInfo::new(&heightmap, &pyramid, cell, 100.0, 0.0, Some(level));
-    let source = Arc::new(TerrainSource {
-        heightmap,
-        pyramid,
-        info,
-        materials: None,
-    });
+    let source = Arc::new(TerrainSource::corners(heightmap, pyramid, info));
     let side = (corners - 1) as f32 * cell;
     let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
     let wet = (0..10).map(|k| Vec2::new(sea as f32 * cell - 60.0, side * 0.5 - 150.0 + 30.0 * k as f32));

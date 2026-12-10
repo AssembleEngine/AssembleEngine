@@ -281,23 +281,12 @@ mod tests {
     use super::*;
     use crate::sim::UiView;
     use ae_render::module::SceneWasm;
-    use ae_render::terrain::heightmap::build_pyramid;
-    use ae_render::terrain::info::TerrainInfo;
     use ae_render::window::{Input, ui_keys};
     use std::collections::BTreeSet;
     use std::sync::mpsc::channel;
 
     fn source() -> Arc<TerrainSource> {
-        let terrain = ae_nav::scenario::coast_terrain(256);
-        let (heightmap, scale, offset, water) = crate::nav_heightmap(&terrain, 1.0);
-        let pyramid = build_pyramid(&heightmap, scale, offset);
-        let info = TerrainInfo::new(&heightmap, &pyramid, terrain.geom.cell_size, scale, offset, water);
-        Arc::new(TerrainSource {
-            heightmap,
-            pyramid,
-            info,
-            materials: Some(terrain.materials()),
-        })
+        Arc::new(crate::nav_source(&ae_nav::scenario::coast_terrain(256), 1.0))
     }
 
     struct Rig {

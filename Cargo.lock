@@ -27,6 +27,7 @@ dependencies = [
  "ae_bench",
  "ae_bot",
  "ae_catalog",
+ "ae_ground",
  "ae_map",
  "ae_model",
  "ae_nav",

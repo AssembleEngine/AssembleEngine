@@ -105,7 +105,7 @@ pub struct TerrainUpdate {
     pub errors: Vec<upload::Region>,
     pub materials: Vec<upload::Region>,
     /// The map's lowest and highest world height after it
-    /// ([`super::heightmap::Heightmap::world_range`]).
+    /// ([`super::cells::GroundRange`]).
     pub range: [f32; 2],
 }
 
