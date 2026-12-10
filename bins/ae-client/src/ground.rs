@@ -5,9 +5,8 @@
 //! since ([`Shown`]): it narrows the rects to the cells whose ground (the
 //! bed under water) or material differ from the version shown, skipping
 //! the pages both versions share, groups those by tile and turns them
-//! into texture regions with a [`TerrainEditor`], which reads both
-//! versions ([`VersionGround`]; off the render and sim threads: an edit
-//! that lowers a large pyramid block's worst sample rescans that block).
+//! into texture regions with a [`TerrainEditor`], which reads the new
+//! version ([`VersionGround`]; off the render and sim threads).
 //! It hands the regions to the render thread (the scene's `Ground::edits`,
 //! `ae_render::scene::ground`) and makes the new version the source's
 //! ground, which the camera and the HUD's picks read
@@ -119,14 +118,11 @@ impl Shown {
     /// did). The source's ground is `now` from here on either way.
     pub fn show(&mut self, now: Arc<GroundVersion>, rects: &[Rect]) -> Option<(TerrainUpdate, usize)> {
         let tiles = tile_rects(&changed_cells(&self.version, &now, rects));
-        let before = VersionGround(std::mem::replace(&mut self.version, Arc::clone(&now)));
+        self.version = Arc::clone(&now);
         let after = Arc::new(VersionGround(now));
         let update = match tiles.is_empty() {
             true => None,
-            false => self
-                .editor
-                .edit(after.0.seq, &tiles, &before, &*after)
-                .map(|u| (u, tiles.len())),
+            false => self.editor.edit(after.0.seq, &tiles, &*after).map(|u| (u, tiles.len())),
         };
         self.source.show(after);
         update

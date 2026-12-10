@@ -1,0 +1,216 @@
+#version 460
+// The terrain LOD's error pyramid (src/pyramid.rs), from the ground's
+// heights: per block of 2^l x 2^l cells of the map padded to a square of
+// `root` cells, its lowest and highest world height and E_l, the largest
+// deviation of its samples from either diagonal split of its corners
+// (`scan` in the GPU tests' CPU reference,
+// crates/ae_render/tests/support/pyramid.rs). Block b at level l reads the corners b*2^l ..= b*2^l + 2^l,
+// fetched clamped to the map, and scans its samples up to its far corners
+// clipped to the map (a block past the map's edge scans the edge's copies).
+// The pyramid holds (min, max, E_l, max E_{l-2} of its 4x4 sub-blocks) of
+// level l at mip l-2; the errors hold E_l at mip l-1.
+//
+// Every block a dispatch covers is recomputed whole from the heights, so a
+// rebuild and an edit's update give the same bits. Arithmetic is `precise`
+// (no fused multiply-add), in the reference's order.
+//
+// Modes (push words2.x):
+//   0 base:    a thread per level-2 block of the rectangle: its stats,
+//              E_0 of its 16 cells, E_1 of its four level-1 blocks;
+//   1 scan:    level l >= 3, a thread per 8x8 samples of a block of the
+//              rectangle: the samples' largest deviation, an atomic max
+//              into the scratch word of the block (non-negative float
+//              bits order as uints);
+//   2 resolve: level l >= 3, a thread per block: min and max from its 2x2
+//              level l-1 blocks, E_l from the scratch word (which it
+//              zeroes again), max E_{l-2} from its 4x4 level l-2 blocks.
+//
+// Push words: the rectangle of blocks (x0, y0, x1, y1, inclusive), then
+// the mode, the level, the scratch buffer, the level's first scratch word.
+// Image slots: 0 the heights (engine.ground.heights, normalised), sampled;
+// then global storage indices: 1 the pyramid mip written, 2 the errors mip
+// written, 3 the pyramid mip read (level l-1), 4 the errors mip read
+// (level l-2), 5 the errors' mip 1 (base: E_2); then words: 6 the height
+// scale, 7 the offset (float bits), 8 the root's cells.
+#include "bindless.glsl"
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rgba32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_pyramid_images[];
+layout(r32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_error_images[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Scratch {
+    uint words[];
+} ae_scratch[];
+
+#define HEIGHTS AE_S2D(0, 0)
+#define PYRAMID_OUT ae_pyramid_images[AE_IMAGE(1)]
+#define ERRORS_OUT ae_error_images[AE_IMAGE(2)]
+#define PYRAMID_IN ae_pyramid_images[AE_IMAGE(3)]
+#define ERRORS_IN ae_error_images[AE_IMAGE(4)]
+#define ERRORS_2 ae_error_images[AE_IMAGE(5)]
+#define SCRATCH ae_scratch[ae.words2.z].words
+
+const uint MODE_BASE = 0u;
+const uint MODE_SCAN = 1u;
+const uint MODE_RESOLVE = 2u;
+const uint TILE = 8u;
+const float FLT_MAX = 3.402823466e38;
+
+ivec2 cells() {
+    return textureSize(HEIGHTS, 0) - 1;
+}
+
+// World height of corner p, clamped to the map.
+float height(ivec2 p) {
+    precise float h = texelFetch(HEIGHTS, min(p, cells()), 0).r * uintBitsToFloat(AE_IMAGE(6))
+        + uintBitsToFloat(AE_IMAGE(7));
+    return h;
+}
+
+struct Frame {
+    float c00, c10, c01, c11;
+    ivec2 origin;
+    ivec2 last; // the far corner scanned (inclusive)
+    int s;
+    float inv;
+};
+
+// Block b of level l: its corners and the samples it scans.
+Frame blockFrame(int l, ivec2 b) {
+    Frame f;
+    f.s = 1 << l;
+    f.inv = ldexp(1.0, -l);
+    f.origin = b * f.s;
+    f.c00 = height(f.origin);
+    f.c10 = height(f.origin + ivec2(f.s, 0));
+    f.c01 = height(f.origin + ivec2(0, f.s));
+    f.c11 = height(f.origin + ivec2(f.s, f.s));
+    f.last = min(f.origin + f.s, max(cells(), f.origin));
+    return f;
+}
+
+// The deviation of sample p (height v) from both diagonal splits of the
+// block's corners.
+float deviation(Frame f, ivec2 p, float v) {
+    precise float tx = float(p.x - f.origin.x) * f.inv;
+    precise float ty = float(p.y - f.origin.y) * f.inv;
+    precise float a;
+    if (tx >= ty) {
+        a = f.c00 + (f.c10 - f.c00) * tx + (f.c11 - f.c10) * ty;
+    } else {
+        a = f.c00 + (f.c11 - f.c01) * tx + (f.c01 - f.c00) * ty;
+    }
+    precise float b;
+    if (tx + ty <= 1.0) {
+        b = f.c00 + (f.c10 - f.c00) * tx + (f.c01 - f.c00) * ty;
+    } else {
+        b = f.c11 + (f.c11 - f.c01) * (tx - 1.0) + (f.c11 - f.c10) * (ty - 1.0);
+    }
+    precise float da = abs(v - a);
+    precise float db = abs(v - b);
+    return max(da, db);
+}
+
+// (min, max, E_l) of block b of level l, scanned whole.
+vec3 blockStats(int l, ivec2 b) {
+    Frame f = blockFrame(l, b);
+    float lo = FLT_MAX, hi = -FLT_MAX, err = 0.0;
+    for (int y = f.origin.y; y <= f.last.y; y++) {
+        for (int x = f.origin.x; x <= f.last.x; x++) {
+            float v = height(ivec2(x, y));
+            err = max(err, deviation(f, ivec2(x, y), v));
+            lo = min(lo, v);
+            hi = max(hi, v);
+        }
+    }
+    return vec3(lo, hi, err);
+}
+
+void base(ivec2 b) {
+    vec3 st = blockStats(2, b);
+    float e0 = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            e0 = max(e0, blockStats(0, b * 4 + ivec2(x, y)).z);
+        }
+    }
+    for (int y = 0; y < 2; y++) {
+        for (int x = 0; x < 2; x++) {
+            ivec2 c = b * 2 + ivec2(x, y);
+            imageStore(ERRORS_OUT, c, vec4(blockStats(1, c).z));
+        }
+    }
+    imageStore(PYRAMID_OUT, b, vec4(st, e0));
+    imageStore(ERRORS_2, b, vec4(st.z));
+}
+
+void main() {
+    uint mode = ae.words2.x;
+    int l = int(ae.words2.y);
+    ivec2 lo = ivec2(ae.words.xy);
+    ivec2 hi = ivec2(ae.words.zw);
+    int n = int(AE_IMAGE(8)) >> l;
+    if (mode == MODE_SCAN) {
+        // Threads per block a side: 8x8 samples each.
+        int per = (1 << l) / int(TILE) + 1;
+        ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+        ivec2 b = lo + g / per;
+        ivec2 t = g % per;
+        bool live = all(lessThanEqual(b, hi));
+        float err = 0.0;
+        uint key = 0xffffffffu;
+        if (live) {
+            Frame f = blockFrame(l, b);
+            ivec2 from = f.origin + t * int(TILE);
+            ivec2 to = min(from + int(TILE) - 1, f.last);
+            for (int y = from.y; y <= to.y; y++) {
+                for (int x = from.x; x <= to.x; x++) {
+                    err = max(err, deviation(f, ivec2(x, y), height(ivec2(x, y))));
+                }
+            }
+            key = uint(b.y * n + b.x);
+        }
+        // One atomic per subgroup when its threads share a block.
+        uint bits = floatBitsToUint(err);
+        if (subgroupAllEqual(key)) {
+            uint top = subgroupMax(bits);
+            if (subgroupElect() && key != 0xffffffffu) {
+                atomicMax(SCRATCH[ae.words2.w + key], top);
+            }
+        } else if (live) {
+            atomicMax(SCRATCH[ae.words2.w + key], bits);
+        }
+        return;
+    }
+    ivec2 b = lo + ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThan(b, hi))) {
+        return;
+    }
+    if (mode == MODE_BASE) {
+        base(b);
+        return;
+    }
+    // Resolve.
+    float mn = FLT_MAX, mx = -FLT_MAX;
+    for (int y = 0; y < 2; y++) {
+        for (int x = 0; x < 2; x++) {
+            vec2 s = imageLoad(PYRAMID_IN, b * 2 + ivec2(x, y)).xy;
+            mn = min(mn, s.x);
+            mx = max(mx, s.y);
+        }
+    }
+    float e2 = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            e2 = max(e2, imageLoad(ERRORS_IN, b * 4 + ivec2(x, y)).x);
+        }
+    }
+    uint at = ae.words2.w + uint(b.y * n + b.x);
+    float e = uintBitsToFloat(SCRATCH[at]);
+    SCRATCH[at] = 0u;
+    imageStore(PYRAMID_OUT, b, vec4(mn, mx, e, e2));
+    imageStore(ERRORS_OUT, b, vec4(e));
+}

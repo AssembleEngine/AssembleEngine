@@ -5,8 +5,9 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-// Image slot 5 is the terrain's min/max pyramid (src/terrain/heightmap.rs,
-// world heights; level GROUND_PYRAMID_BASE at mip 0). Terrain edits update it.
+// Image slot 5 is the terrain's min/max pyramid (src/pyramid.rs,
+// world heights; level GROUND_PYRAMID_BASE at mip 0), rebuilt where terrain
+// edits change the heights.
 #define groundPyramid AE_S2D(5, 1)
 const int GROUND_PYRAMID_BASE = 2;
 const float NO_GROUND_FLOOR = -1.0e30;

@@ -12,7 +12,7 @@
 //! - `module`, `scene`: the scene's render module (WASM) on the host, its engine
 //!   inputs and the engine's tail (UI, encode, present or readback);
 //! - `upload`: one-shot uploads of static buffers and images;
-//! - `terrain`: the map's heights, error pyramid, hill shadows, tilesets and
+//! - `terrain`: the map's heights, height range, tilesets and
 //!   edits (the CPU side; the module draws the terrain).
 //!
 //! Shaders in `shaders/` are compiled to SPIR-V by `build.rs` with `glslc`.

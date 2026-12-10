@@ -1,17 +1,17 @@
 //! The ground as engine inputs: what the engine computes from the map on
-//! the CPU (heights, the LOD's bound pyramid and errors, materials) and
-//! the tileset it generated, as images a scene module samples. Terrain
-//! edits land here (with the GPU idle), and the module hears of them
-//! through [`ae_render_abi::module::FRAME_GROUND_CHANGED`], with the
-//! corners they changed and the map's height range in its frame block
-//! ([`Ground::frame_edits`]): bakes over the ground (the hills' shadows)
-//! rerun where they can differ.
+//! the CPU (heights, materials) and the tileset it generated, as images a
+//! scene module samples. Terrain edits land here (with the GPU idle), and
+//! the module hears of them through
+//! [`ae_render_abi::module::FRAME_GROUND_CHANGED`], with the corners they
+//! changed and the map's height range in its frame block
+//! ([`Ground::frame_edits`]): what the module builds from the heights (the
+//! LOD's error pyramid, the hills' shadows, the slopes) reruns where it can
+//! differ. When the inputs are made again the module's state is fresh
+//! ([`ae_render_abi::module::FRAME_STATE_FRESH`]): it rebuilds all of it.
 //!
 //! | Input | Image |
 //! |---|---|
 //! | `engine.ground.heights` | R32F, one texel per corner: the normalised height |
-//! | `engine.ground.pyramid` | RGBA32F with mips: the LOD's min/max bounds |
-//! | `engine.ground.errors` | R32F with mips: the LOD's errors |
 //! | `engine.ground.materials` | R8_UINT, one per cell (1×1 without) |
 //! | `engine.tileset.albedo`, `engine.tileset.normals` | sRGB and RG8 arrays with mips (1×1 without) |
 //! | `engine.tileset.noise` | R8 with mips: the anti-tiling noise (1×1 without) |
@@ -28,6 +28,7 @@ use super::inputs::{InputSet, Sampled};
 use crate::bindless::Bindless;
 use crate::device::GpuDevice;
 use crate::memory::{OwnedBuffer, OwnedImage};
+use crate::terrain::cells::GroundRange;
 use crate::terrain::info::TerrainUpdate;
 use crate::terrain::tileset::{TILESET_UBO_BYTES, Tileset, TilesetUbo};
 use crate::terrain::view::{TerrainEdits, TerrainSource};
@@ -38,9 +39,6 @@ use ash::vk;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
-/// The pyramid's base level (`terrain_common.glsl`'s `PYRAMID_BASE_LEVEL`).
-const PYRAMID_BASE_LEVEL: u32 = 2;
-
 fn slice_bytes<T: Copy>(values: &[T]) -> &[u8] {
     // Safety: plain-old-data (integers and floats) only.
     unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values)) }
@@ -48,8 +46,6 @@ fn slice_bytes<T: Copy>(values: &[T]) -> &[u8] {
 
 struct Images {
     heights: OwnedImage,
-    pyramid: OwnedImage,
-    errors: OwnedImage,
     materials: OwnedImage,
     albedo: OwnedImage,
     normals: OwnedImage,
@@ -69,7 +65,8 @@ pub struct Ground {
     images: Option<Images>,
     /// Bumped by every applied edit.
     pub revision: u32,
-    /// The map's lowest and highest world height now (the last edit's).
+    /// The map's lowest and highest world height now: the heights'
+    /// uploaded by the last [`Self::create`], then the last edit's.
     range: [f32; 2],
     /// The corners the edits applied since the last frame block changed
     /// (inclusive rectangles).
@@ -132,29 +129,22 @@ impl Ground {
             destroy(gpu, &mut old);
         }
         let s = &self.source;
-        // The corners, made for the upload and dropped after it.
+        // The corners of the ground shown now, made for the upload and
+        // dropped after it; the height range is theirs (the edits pending
+        // carry their own), whatever the source was made from.
         let (w, h) = s.corners_size();
+        let samples = s.corner_samples();
+        let (scale, offset) = (s.info.height_scale, s.info.height_offset);
+        self.range = GroundRange::new((w, h), |x, y| samples[y * w + x] * scale + offset).range();
         let heights = upload::image(
             gpu,
             vk::Format::R32_SFLOAT,
             w as u32,
             h as u32,
-            &[slice_bytes(&s.corner_samples())],
+            &[slice_bytes(&samples)],
             "ground heights",
         )?;
-        let mips: Vec<&[u8]> = s.pyramid.levels.iter().map(|l| slice_bytes(l.as_slice())).collect();
-        let base = (s.pyramid.root_cells >> PYRAMID_BASE_LEVEL) as u32;
-        let pyramid = upload::image(
-            gpu,
-            vk::Format::R32G32B32A32_SFLOAT,
-            base,
-            base,
-            &mips,
-            "ground pyramid",
-        )?;
-        let error_mips: Vec<&[u8]> = s.pyramid.errors.iter().map(|l| slice_bytes(l.as_slice())).collect();
-        let half = (s.pyramid.root_cells >> 1) as u32;
-        let errors = upload::image(gpu, vk::Format::R32_SFLOAT, half, half, &error_mips, "ground errors")?;
+        drop(samples);
         let materials = match &s.materials() {
             Some(m) => {
                 anyhow::ensure!(
@@ -249,8 +239,6 @@ impl Ground {
             "tileset table",
         )?;
         set.image(bindless, "engine.ground.heights", &heights, Sampled::Float)?;
-        set.image(bindless, "engine.ground.pyramid", &pyramid, Sampled::Float)?;
-        set.image(bindless, "engine.ground.errors", &errors, Sampled::Float)?;
         set.image(bindless, "engine.ground.materials", &materials, Sampled::Uint)?;
         set.image(bindless, "engine.tileset.albedo", &albedo, Sampled::Array)?;
         set.image(bindless, "engine.tileset.normals", &normals, Sampled::Array)?;
@@ -319,8 +307,6 @@ impl Ground {
         )?;
         self.images = Some(Images {
             heights,
-            pyramid,
-            errors,
             materials,
             albedo,
             normals,
@@ -349,12 +335,7 @@ impl Ground {
             };
             upload::update_images(
                 gpu,
-                &[
-                    (&images.heights, &update.heights),
-                    (&images.pyramid, &update.pyramid),
-                    (&images.errors, &update.errors),
-                    (&images.materials, materials),
-                ],
+                &[(&images.heights, &update.heights), (&images.materials, materials)],
             )
             .context("terrain edit upload")?;
             self.changed.extend(
@@ -384,8 +365,6 @@ impl Ground {
 fn destroy(gpu: &GpuDevice, i: &mut Images) {
     for image in [
         &mut i.heights,
-        &mut i.pyramid,
-        &mut i.errors,
         &mut i.materials,
         &mut i.albedo,
         &mut i.normals,

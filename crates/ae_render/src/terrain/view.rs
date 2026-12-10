@@ -4,7 +4,7 @@
 
 use super::camera::Camera;
 use super::cells::{CellGround, GroundRange, corner_sample};
-use super::heightmap::{Heightmap, Pyramid, bilinear, build_pyramid};
+use super::heightmap::{Heightmap, bilinear};
 use super::info::{LodView, TerrainInfo, TerrainUpdate, VisionGrid, Wireframe};
 use glam::{Vec2, Vec3};
 use std::sync::{Arc, Mutex};
@@ -20,12 +20,10 @@ pub enum SourceGround {
     Corners(Heightmap),
 }
 
-/// The map: its ground, error pyramid and how they map to the world.
-/// Shared by the main thread (camera ground height) and the render thread
-/// (uploads).
+/// The map: its ground and how it maps to the world. Shared by the main
+/// thread (camera ground height) and the render thread (uploads).
 pub struct TerrainSource {
     pub ground: SourceGround,
-    pub pyramid: Pyramid,
     pub info: TerrainInfo,
     /// The height range of the ground the source was made from, by tiles
     /// (the terrain editor carries it on).
@@ -33,15 +31,14 @@ pub struct TerrainSource {
 }
 
 impl TerrainSource {
-    /// A map from a corner heightmap, its pyramid and its info.
-    pub fn corners(heightmap: Heightmap, pyramid: Pyramid, info: TerrainInfo) -> Self {
+    /// A map from a corner heightmap and its info.
+    pub fn corners(heightmap: Heightmap, info: TerrainInfo) -> Self {
         let range = GroundRange::new(
             (heightmap.width, heightmap.height),
             heightmap.sampler(info.height_scale, info.height_offset),
         );
         Self {
             ground: SourceGround::Corners(heightmap),
-            pyramid,
             info,
             range,
         }
@@ -50,8 +47,7 @@ impl TerrainSource {
     /// A map of `ground`'s cells, `cell_size` world units each, its
     /// corners normalised with `scale_offset` or with their own range when
     /// `None` ([`Heightmap::from_cells`]), and a water surface at `water`.
-    /// The corner heightmap is made for the pyramid and the range, then
-    /// dropped.
+    /// The corner heightmap is made for the range, then dropped.
     pub fn cells(
         ground: Arc<dyn CellGround>,
         cell_size: f32,
@@ -60,12 +56,10 @@ impl TerrainSource {
     ) -> Self {
         let (heightmap, scale, offset) =
             Heightmap::from_cells(ground.cells(), |x, y| ground.height(x, y), scale_offset);
-        let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
-        let info = TerrainInfo::new(&heightmap, &pyramid, cell_size, scale, offset, water);
+        let info = TerrainInfo::new(&heightmap, cell_size, scale, offset, water);
         let range = GroundRange::new((heightmap.width, heightmap.height), heightmap.sampler(scale, offset));
         Self {
             ground: SourceGround::Cells(Arc::new(Mutex::new(ground))),
-            pyramid,
             info,
             range,
         }

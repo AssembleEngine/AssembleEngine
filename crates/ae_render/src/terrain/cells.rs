@@ -1,6 +1,6 @@
 //! The map as cells: [`CellGround`], the ground a client hands the
 //! renderer (cell heights in metres and materials), the corner heights the
-//! textures and the error pyramid derive from it on the fly, and
+//! textures derive from it on the fly, and
 //! [`GroundRange`], the height range kept by tiles of corners so an edit
 //! rescans only the tiles it touches.
 
@@ -75,9 +75,9 @@ pub const RANGE_TILE: usize = 64;
 /// The lowest and highest world height of a map's corners, kept per tile
 /// of [`RANGE_TILE`]² corners (each corner in one tile): an edit rescans
 /// the tiles its corners fall in, and the range folds the tiles. The
-/// result has the same bits as the error pyramid's top block
-/// ([`super::heightmap::Pyramid::world_range`]) and
-/// [`Heightmap::world_range`] of the same samples.
+/// result has the same bits as [`Heightmap::world_range`] of the same
+/// samples (and the top block of the LOD's error pyramid, which the client
+/// module builds on the GPU).
 #[derive(Clone, Debug)]
 pub struct GroundRange {
     /// Corners across and down.
@@ -153,13 +153,11 @@ impl GroundRange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terrain::heightmap::build_pyramid;
 
-    /// The tiled range equals the pyramid's top block and the heightmap's
-    /// range, fresh and after edits that lower the highest corner and
+    /// The tiled range equals the heightmap's range, fresh and after edits that lower the highest corner and
     /// straddle tile boundaries.
     #[test]
-    fn the_tiled_range_equals_the_pyramid_s() {
+    fn the_tiled_range_equals_the_heightmap_s() {
         let cells = (150usize, 90usize);
         let base = |x: usize, y: usize| ((x * 37 + y * 11) % 23) as f32 * 1.5 + y as f32 * 0.25;
         let mut ground = CellArray::new(cells, base, |_, _| 0);
@@ -167,10 +165,6 @@ mod tests {
         let corners = (cells.0 + 1, cells.1 + 1);
         let mut range = GroundRange::new(corners, |x, y| corner_world(&ground, scale, offset, x, y));
         assert_eq!(range.range(), hm.world_range(scale, offset));
-        assert_eq!(
-            range.range(),
-            build_pyramid(hm.cells(), hm.sampler(scale, offset)).world_range()
-        );
         let top = (0..cells.1)
             .flat_map(|y| (0..cells.0).map(move |x| (x, y)))
             .max_by(|a, b| ground.height(a.0, a.1).total_cmp(&ground.height(b.0, b.1)))
@@ -195,11 +189,6 @@ mod tests {
             });
             let (hm, _, _) = Heightmap::from_cells(cells, |x, y| ground.height(x, y), Some((scale, offset)));
             assert_eq!(range.range(), hm.world_range(scale, offset), "after {x0},{y0}");
-            assert_eq!(
-                range.range(),
-                build_pyramid(hm.cells(), hm.sampler(scale, offset)).world_range(),
-                "after {x0},{y0}"
-            );
         }
     }
 }

@@ -7,7 +7,7 @@
 //!
 //! One file per feature, each declaring its resources and passes over the
 //! graph and recording them in its callbacks. The frame, in order: the
-//! hills' shadows and the ground's slopes (when the ground changed), the waves, the terrain's LOD, the units' poses, the lights' clusters, the
+//! hills' shadows, the ground's slopes and the LOD's error pyramid (when the ground changed), the waves, the terrain's LOD, the units' poses, the lights' clusters, the
 //! shadows, the depth prepass (the units' and the terrain's depth and
 //! visibility buffer), the visibility buffer's pixels grouped by kind, the
 //! terrain's shading (compute), the reflection, the units' shading
@@ -34,6 +34,7 @@ mod pose;
 mod pose_tests;
 mod post;
 mod program;
+mod pyramid;
 mod reflect;
 mod settings;
 mod shadows;
@@ -134,6 +135,7 @@ struct Scene {
     shadows: Option<shadows::Shadows>,
     hills: hills::Hills,
     slopes: slopes::Slopes,
+    pyramid: pyramid::Pyramid,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     waves: Option<waves::Waves>,
@@ -170,6 +172,10 @@ fn hills_of(s: &mut Scene) -> &mut hills::Hills {
 
 fn slopes_of(s: &mut Scene) -> &mut slopes::Slopes {
     &mut s.slopes
+}
+
+fn pyramid_of(s: &mut Scene) -> &mut pyramid::Pyramid {
+    &mut s.pyramid
 }
 
 fn units_of(s: &mut Scene) -> &mut units::Units {
@@ -234,7 +240,9 @@ impl SceneModule for Scene {
         let hills = hills::Hills::declare(g, &c, heights, samplers, hills_of);
         // The ground's slopes too (its normal).
         let slopes = slopes::Slopes::declare(g, &c, heights, samplers, slopes_of);
-        let ground = terrain::GroundInputs::declare(g, heights, hills.image, slopes.image);
+        // And the LOD's error pyramid.
+        let pyramid = pyramid::Pyramid::declare(g, &c, heights, samplers, pyramid_of);
+        let ground = terrain::GroundInputs::declare(g, heights, hills.image, slopes.image, &pyramid);
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
         let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
@@ -453,6 +461,7 @@ impl SceneModule for Scene {
             shadows,
             hills,
             slopes,
+            pyramid,
             lights,
             terrain,
             waves,
@@ -480,6 +489,7 @@ impl SceneModule for Scene {
             }
             scene.hills.baked = old.hills.baked;
             scene.slopes.baked = old.slopes.baked;
+            scene.pyramid.baked = old.pyramid.baked;
             scene.explode = old.explode;
             scene.emitted = old.emitted;
             scene.fx = old.fx;
@@ -587,6 +597,7 @@ impl SceneModule for Scene {
         }
         self.hills.update(f, up);
         self.slopes.update(f);
+        self.pyramid.update(f);
         let c = &self.config;
         let casting = self.shadows.is_some() && f.flags & debug::SHADOWS != 0;
         // The cascades carry the particles' coloured shadows when those

@@ -5,11 +5,12 @@
 //! - `leb`: CPU reference of the CBT and LEB (mirrored by
 //!   `shaders/terrain_common.glsl`), unit-tested;
 //! - `heightmap`: corner heightmaps, PGM files, the test-terrain generator,
-//!   and the error pyramid behind the LOD metric;
+//!   the square the LOD pads a map to (the client module builds the error
+//!   pyramid behind the LOD metric on the GPU);
 //! - `cells`: the ground as cells (the trait a client's ground
 //!   implements), the corners derived from them, the tiled height range;
 //! - `camera`: the RTS orbit camera (reverse-Z infinite projection);
-//! - `edit`: terrain edits after load (texture regions, incremental pyramid);
+//! - `edit`: terrain edits after load (texture regions, the height range);
 //! - `sun`: the sun's direction and angular size;
 //! - `tileset`: material tilesets (reusable surface layers, procedural for now);
 //! - `info`: the map as the renderer sees it, the LOD's view, the vision

@@ -40,7 +40,7 @@
 //
 // Needs water_patch.glsl (WAVE_BOUND) and the mirror frame's inverse
 // view-projection (units_common.glsl). Image slot 5 is the terrain's
-// min/max pyramid (src/terrain/heightmap.rs, world heights; level
+// min/max pyramid (src/pyramid.rs, world heights; level
 // PYRAMID_BASE_LEVEL at mip 0).
 #include "water_reflect.glsl"
 

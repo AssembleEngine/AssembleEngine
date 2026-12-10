@@ -181,7 +181,7 @@ use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, DecalReliefSettings};
 use ae_render::encode::HdrSettings;
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
-use ae_render::terrain::heightmap::{build_pyramid, generate};
+use ae_render::terrain::heightmap::generate;
 use ae_render::terrain::info::{TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
@@ -1201,15 +1201,14 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
             let side = (o.map_cells.max(2) as usize) | 1;
             let heightmap = generate(side, side, 1);
             let (scale, offset) = (3000.0, 0.0);
-            let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
-            let info = TerrainInfo::new(&heightmap, &pyramid, 8.0, scale, offset, None);
-            TerrainSource::corners(heightmap, pyramid, info)
+            let info = TerrainInfo::new(&heightmap, 8.0, scale, offset, None);
+            TerrainSource::corners(heightmap, info)
         }
     };
     source.info.sun_angle = o.sun_angle.to_radians();
     let info = &source.info;
     eprintln!(
-        "terrain {}x{} cells, heights {:.0}..{:.0} m{}, with its error pyramid in {:.2} s",
+        "terrain {}x{} cells, heights {:.0}..{:.0} m{}, in {:.2} s",
         info.cells.0,
         info.cells.1,
         info.height_offset,

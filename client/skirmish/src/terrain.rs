@@ -1,5 +1,5 @@
 //! The terrain (master's `terrain/renderer.rs`): a CBT level of detail over
-//! the engine's heights and error pyramid, and the draw of its leaves (one
+//! the engine's heights and the module's error pyramid (`pyramid.rs`), and the draw of its leaves (one
 //! 16-triangle sub-mesh instance per leaf, one indexed indirect draw).
 //!
 //! The tree, bits, snapshot, leaves, indirect arguments and the sub-mesh
@@ -147,10 +147,12 @@ impl Received {
     }
 }
 
-/// The engine's ground inputs.
+/// The ground's images: the engine's inputs, and the module's own from
+/// its heights.
 #[derive(Clone, Copy)]
 pub struct GroundInputs {
     pub heights: ImageId,
+    /// The LOD's error pyramid and errors (`pyramid.rs`).
     pub pyramid: ImageId,
     pub errors: ImageId,
     pub materials: ImageId,
@@ -174,13 +176,19 @@ impl GroundInputs {
     }
 
     /// The engine's ground images, with `heights` declared already and the
-    /// hills' shadows and the slopes the module's (`hills.rs`,
-    /// `slopes.rs`).
-    pub fn declare<M>(g: &mut Graph<M>, heights: ImageId, shadows: ImageId, slopes: ImageId) -> Self {
+    /// hills' shadows, the slopes and the error pyramid the module's
+    /// (`hills.rs`, `slopes.rs`, `pyramid.rs`).
+    pub fn declare<M>(
+        g: &mut Graph<M>,
+        heights: ImageId,
+        shadows: ImageId,
+        slopes: ImageId,
+        pyramid: &crate::pyramid::Pyramid,
+    ) -> Self {
         Self {
             heights,
-            pyramid: g.engine_image("engine.ground.pyramid"),
-            errors: g.engine_image("engine.ground.errors"),
+            pyramid: pyramid.pyramid,
+            errors: pyramid.errors,
             materials: g.engine_image("engine.ground.materials"),
             shadows,
             slopes,

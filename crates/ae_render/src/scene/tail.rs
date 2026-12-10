@@ -30,6 +30,8 @@ pub enum TailPass {
     Encode {
         display: ResourceId,
     },
+    /// A copy of an image into a buffer, its mips one after another
+    /// (the frame's target; a test's probe of one of the module's).
     Readback {
         image: ResourceId,
         buffer: ResourceId,
@@ -347,26 +349,40 @@ impl Tail {
             }
             TailPass::Readback { image, buffer } => {
                 let (image, buffer) = (ctx.image(image)?, ctx.buffer(buffer)?);
-                let region = vk::BufferImageCopy::default()
-                    .buffer_offset(buffer.offset)
-                    .image_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::COLOR,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
+                // Every mip, one after another, tightly packed (a test's
+                // probe of a mipped image; the frame's target has one).
+                let extent = |m: u32| ((image.extent.width >> m).max(1), (image.extent.height >> m).max(1));
+                let levels = image.range.level_count;
+                let texels: u64 = (0..levels).map(extent).map(|(w, h)| u64::from(w * h)).sum();
+                let texel = buffer.size / texels.max(1);
+                let mut offset = buffer.offset;
+                let regions: Vec<vk::BufferImageCopy> = (0..levels)
+                    .map(|m| {
+                        let (width, height) = extent(m);
+                        let region = vk::BufferImageCopy::default()
+                            .buffer_offset(offset)
+                            .image_subresource(vk::ImageSubresourceLayers {
+                                aspect_mask: vk::ImageAspectFlags::COLOR,
+                                mip_level: image.range.base_mip_level + m,
+                                base_array_layer: 0,
+                                layer_count: 1,
+                            })
+                            .image_extent(vk::Extent3D {
+                                width,
+                                height,
+                                depth: 1,
+                            });
+                        offset += u64::from(width * height) * texel;
+                        region
                     })
-                    .image_extent(vk::Extent3D {
-                        width: image.extent.width,
-                        height: image.extent.height,
-                        depth: 1,
-                    });
+                    .collect();
                 unsafe {
                     ctx.device.cmd_copy_image_to_buffer(
                         ctx.cmd,
                         image.image,
                         vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                         buffer.buffer,
-                        &[region],
+                        &regions,
                     )
                 };
             }

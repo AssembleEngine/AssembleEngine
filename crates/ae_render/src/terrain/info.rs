@@ -2,7 +2,7 @@
 //! layout and the terrain's edits as texels: the types the engine's inputs,
 //! the client and the scene host share.
 
-use super::heightmap::{Heightmap, Pyramid};
+use super::heightmap::{Heightmap, root_cells};
 use crate::upload;
 use glam::{Mat4, Vec3};
 
@@ -47,6 +47,7 @@ pub enum Wireframe {
 #[derive(Clone, Copy, Debug)]
 pub struct TerrainInfo {
     pub cells: (u32, u32),
+    /// The square the LOD pads the map to ([`root_cells`]).
     pub root_cells: u32,
     pub cell_size: f32,
     /// World height = normalised sample × scale + offset.
@@ -65,7 +66,6 @@ pub struct TerrainInfo {
 impl TerrainInfo {
     pub fn new(
         heightmap: &Heightmap,
-        pyramid: &Pyramid,
         cell_size: f32,
         height_scale: f32,
         height_offset: f32,
@@ -74,7 +74,7 @@ impl TerrainInfo {
         let (cx, cy) = heightmap.cells();
         Self {
             cells: (cx as u32, cy as u32),
-            root_cells: pyramid.root_cells as u32,
+            root_cells: root_cells((cx, cy)) as u32,
             cell_size,
             height_scale,
             height_offset,
@@ -93,16 +93,15 @@ impl TerrainInfo {
 }
 
 /// Texels to rewrite after the terrain changed (see
-/// [`super::edit::TerrainEditor`]): regions of the height texture, the
-/// pyramid and error mips, and the material texture. Applied all at once,
-/// so a frame never sees new heights with old pyramid bounds.
+/// [`super::edit::TerrainEditor`]): regions of the height texture and the
+/// material texture, applied all at once. The client module rebuilds what
+/// it derives from them (the LOD's error pyramid, the hills' shadows, the
+/// slopes) where they changed, the frame they land.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerrainUpdate {
     /// Terrain version this brings the textures to (for reports).
     pub version: u32,
     pub heights: Vec<upload::Region>,
-    pub pyramid: Vec<upload::Region>,
-    pub errors: Vec<upload::Region>,
     pub materials: Vec<upload::Region>,
     /// The map's lowest and highest world height after it
     /// ([`super::cells::GroundRange`]).
@@ -111,7 +110,7 @@ pub struct TerrainUpdate {
 
 impl TerrainUpdate {
     pub fn bytes(&self) -> usize {
-        [&self.heights, &self.pyramid, &self.errors, &self.materials]
+        [&self.heights, &self.materials]
             .iter()
             .flat_map(|r| r.iter())
             .map(|r| r.bytes.len())

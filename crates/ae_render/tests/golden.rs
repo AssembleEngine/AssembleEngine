@@ -15,7 +15,7 @@ use ae_render::scene::describe::{Describe, dot};
 use ae_render::scene::game::{GameInputs, WaterTiers};
 use ae_render::scene::ground::Ground;
 use ae_render::scene::{Output, decals::Decals};
-use ae_render::terrain::heightmap::{Heightmap, build_pyramid};
+use ae_render::terrain::heightmap::Heightmap;
 use ae_render::terrain::info::TerrainInfo;
 use ae_render::terrain::view::{TerrainSource, TerrainView};
 use ae_render::units::{RenderLink, UnitClass, UnitsSetup};
@@ -53,9 +53,8 @@ fn source(wet: bool) -> Arc<TerrainSource> {
         },
         None,
     );
-    let pyramid = build_pyramid(heightmap.cells(), heightmap.sampler(scale, offset));
-    let info = TerrainInfo::new(&heightmap, &pyramid, 4.0, scale, offset, wet.then_some(17.0));
-    Arc::new(TerrainSource::corners(heightmap, pyramid, info))
+    let info = TerrainInfo::new(&heightmap, 4.0, scale, offset, wet.then_some(17.0));
+    Arc::new(TerrainSource::corners(heightmap, info))
 }
 
 /// One golden case: the map, the scene's parts and the output.
