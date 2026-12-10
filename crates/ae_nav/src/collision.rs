@@ -3,7 +3,9 @@
 //! and bounce, but makes no claim to solve congestion or deadlock globally.
 use crate::math::WorldPos;
 use crate::par::Par;
-use crate::terrain::{Medium, Terrain};
+use crate::terrain::{Medium, Terrain, NO_WATER};
+use ae_ground::page::{in_page, PAGE_SHIFT};
+use ae_ground::version::Tile;
 use serde::{Deserialize, Serialize};
 use std::ops::Add;
 
@@ -232,6 +234,20 @@ impl BodyMedia<'_> {
     }
 }
 
+/// `Terrain::open_for` on the on-map cell (x, y) of tile `t`. A dry map's
+/// cells all have depth 0, so there it reads only the blocked flag.
+#[inline(always)]
+fn open_in_tile(t: &Tile<'_>, x: i32, y: i32, medium: &Medium) -> bool {
+    let k = in_page(x, y);
+    if t.blocked[k] != 0 {
+        return false;
+    }
+    if t.water_level == NO_WATER {
+        return medium.allows(0);
+    }
+    medium.allows((t.water_level as i32 - t.bed[k] as i32).max(0) as i16)
+}
+
 fn resolve_obstacles(b: &mut Body, terrain: &Terrain, medium: &Medium, restitution: f32) -> u32 {
     let mut contacts = 0;
     let g = &terrain.geom;
@@ -267,12 +283,26 @@ fn resolve_obstacles(b: &mut Body, terrain: &Terrain, medium: &Medium, restituti
             let max_x = ((b.pos.x + b.radius) / cs).floor() as i32;
             let min_y = ((b.pos.y - b.radius) / cs).floor() as i32;
             let max_y = ((b.pos.y + b.radius) / cs).floor() as i32;
+            // A box on one page reads that page's cells (`Terrain::open_for`
+            // on a tile); a box across a seam or the map's edge reads cell
+            // by cell.
+            let tile = (min_x >> PAGE_SHIFT == max_x >> PAGE_SHIFT
+                && min_y >> PAGE_SHIFT == max_y >> PAGE_SHIFT
+                && min_x >= 0
+                && min_y >= 0
+                && min_x < g.cells_x
+                && min_y < g.cells_y)
+                .then(|| terrain.ground.tile(min_x >> PAGE_SHIFT, min_y >> PAGE_SHIFT));
             for cy in min_y..=max_y {
                 for cx in min_x..=max_x {
                     if !g.in_bounds(crate::math::CellPos::new(cx, cy)) {
                         continue;
                     }
-                    if terrain.open_for(cx, cy, medium) {
+                    let open = match &tile {
+                        Some(t) => open_in_tile(t, cx, cy, medium),
+                        None => terrain.open_for(cx, cy, medium),
+                    };
+                    if open {
                         continue;
                     }
                     let rect_min_x = cx as f32 * cs;
@@ -556,6 +586,26 @@ fn solve_pairs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tile_reads_what_the_cells_read() {
+        for level in [None, Some(80)] {
+            let t = crate::nav::base::tests::rough(8, level);
+            let g = &t.geom;
+            for m in [Medium::ANY, Medium::land(30), Medium::ship(20), Medium::HOVER] {
+                for y in 0..g.cells_y {
+                    for x in 0..g.cells_x {
+                        let tile = t.ground.tile(x >> PAGE_SHIFT, y >> PAGE_SHIFT);
+                        assert_eq!(
+                            open_in_tile(&tile, x, y, &m),
+                            t.open_for(x, y, &m),
+                            "{level:?} {m:?} ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
     use crate::rng::Rng;
 
     /// The sorted-grid search finds exactly the overlapping pairs, in ID

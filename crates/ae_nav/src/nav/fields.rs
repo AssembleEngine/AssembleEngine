@@ -13,7 +13,7 @@
 //! their minimum (`u32`, saturating) so fields that differ only by a constant
 //! offset share one cache entry.
 use crate::math::{CellPos, SectorPos, NEIGHBORS4, NEIGHBORS8};
-use crate::nav::base::{diagonal_corner_ok, traversal_cost_units, ProfileGrid};
+use crate::nav::base::{diagonal_corner_ok, traversal_cost_in, Heights, ProfileGrid, SectorView};
 use crate::nav::crowd::{BLOCK_CELLS, LEVELS};
 use crate::terrain::Terrain;
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,24 @@ pub fn sector_dijkstra_crowd(
     reverse: bool,
     crowd: &[u8],
 ) -> (Vec<u64>, u32) {
+    let (x0, y0, x1, y1) = terrain.geom.sector_bounds(sector);
+    // Every edge keeps both ends in the sector (`passable`), so a sector
+    // that is one page reads its climbs from that page.
+    match SectorView::of(terrain, x0, y0, x1, y1) {
+        Some(view) => dijkstra_in(terrain, &view, grid, sector, sources, reverse, crowd),
+        None => dijkstra_in(terrain, terrain, grid, sector, sources, reverse, crowd),
+    }
+}
+
+fn dijkstra_in<H: Heights + ?Sized>(
+    terrain: &Terrain,
+    heights: &H,
+    grid: &ProfileGrid,
+    sector: SectorPos,
+    sources: &[(CellPos, u64)],
+    reverse: bool,
+    crowd: &[u8],
+) -> (Vec<u64>, u32) {
     let g = &terrain.geom;
     let (x0, y0, x1, y1) = g.sector_bounds(sector);
     let w = x1 - x0;
@@ -162,12 +180,20 @@ pub fn sector_dijkstra_crowd(
                 if !diagonal_corner_ok(passable, ox, oy, -dx, -dy) {
                     continue;
                 }
-                crowd_cost(ox, oy, traversal_cost_units(terrain, CellPos::new(ox, oy), -dx, -dy))
+                crowd_cost(
+                    ox,
+                    oy,
+                    traversal_cost_in(terrain, heights, CellPos::new(ox, oy), -dx, -dy),
+                )
             } else {
                 if !diagonal_corner_ok(passable, cx, cy, dx, dy) {
                     continue;
                 }
-                crowd_cost(cx, cy, traversal_cost_units(terrain, CellPos::new(cx, cy), dx, dy))
+                crowd_cost(
+                    cx,
+                    cy,
+                    traversal_cost_in(terrain, heights, CellPos::new(cx, cy), dx, dy),
+                )
             };
             let cand = node.cost.saturating_add(step);
             let oi = off(ox, oy);
@@ -283,6 +309,7 @@ impl FlowField {
             return Some((out, 0, self.cost_at(at)));
         }
         let current_down = self.cost_at(at);
+        let view = SectorView::of(terrain, self.x0, self.y0, self.x0 + self.w, self.y0 + self.h);
         let passable = |x: i32, y: i32| -> bool {
             x >= self.x0
                 && y >= self.y0
@@ -302,7 +329,7 @@ impl FlowField {
             if down >= current_down {
                 continue;
             }
-            let edge = traversal_cost_units(terrain, at, dx, dy);
+            let edge = self.edge_cost(terrain, view.as_ref(), at, dx, dy);
             let total = down.saturating_add(edge);
             best_total = best_total.min(total);
             candidates[n] = (nc, edge, down, total);
@@ -347,6 +374,7 @@ impl FlowField {
             return Some(out);
         }
         let current_down = self.cost_at(at);
+        let view = SectorView::of(terrain, self.x0, self.y0, self.x0 + self.w, self.y0 + self.h);
         let passable = |x: i32, y: i32| -> bool {
             x >= self.x0
                 && y >= self.y0
@@ -368,7 +396,7 @@ impl FlowField {
             if down >= current_down {
                 continue;
             }
-            let total = down.saturating_add(traversal_cost_units(terrain, at, dx, dy));
+            let total = down.saturating_add(self.edge_cost(terrain, view.as_ref(), at, dx, dy));
             best_total = best_total.min(total);
             let (rx, ry) = ((nc.x - from.x) as i64, (nc.y - from.y) as i64);
             candidates[n] = (nc, total, (rx * ly - ry * lx).abs(), -(rx * lx + ry * ly));
@@ -380,6 +408,17 @@ impl FlowField {
             .filter(|c| c.1 <= band)
             .min_by_key(|c| (c.2, c.3, c.0.y, c.0.x))
             .map(|c| c.0)
+    }
+
+    /// The edge's terrain cost; both ends are in the field's sector (its
+    /// `passable`), so `view`, the sector's page when there is one, holds
+    /// them.
+    #[inline]
+    fn edge_cost(&self, terrain: &Terrain, view: Option<&SectorView<'_>>, at: CellPos, dx: i32, dy: i32) -> u64 {
+        match view {
+            Some(v) => traversal_cost_in(terrain, v, at, dx, dy),
+            None => traversal_cost_in(terrain, terrain, at, dx, dy),
+        }
     }
 
     pub fn reachable_count(&self) -> usize {

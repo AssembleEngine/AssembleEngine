@@ -2,6 +2,8 @@
 //! deterministic single-level A*/Dijkstra reference solver.
 use crate::math::{CellPos, NEIGHBORS8};
 use crate::terrain::{Medium, Terrain};
+use ae_ground::page::{in_page, Page, PAGE, PAGE_SHIFT};
+use ae_ground::version::GroundVersion;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -177,10 +179,11 @@ impl ProfileGrid {
         let mut integral = vec![0u32; (ww + 1) * (wh + 1)];
         for yy in 0..wh {
             let y = wy0 + yy as i32;
+            let mut rows = [-1, 0, 1].map(|dy| RowCursor::new(&terrain.ground, y + dy));
             let mut row = 0u32;
             for xx in 0..ww {
                 let x = wx0 + xx as i32;
-                let ok = self.base_ok(terrain, x, y);
+                let ok = self.base_ok(terrain, &mut rows, x, y);
                 if ok {
                     self.min_cost = self
                         .min_cost
@@ -216,7 +219,66 @@ impl ProfileGrid {
     /// Terrain open to the profile's medium whose height step to every such
     /// open 8-neighbour is within the profile's slope limit. Surface movers
     /// measure slope on the water surface; ground movers on the ground.
-    fn base_ok(&self, terrain: &Terrain, x: i32, y: i32) -> bool {
+    /// `rows` are the cursors on rows y-1, y and y+1.
+    #[inline]
+    fn base_ok(&self, terrain: &Terrain, rows: &mut [RowCursor<'_>; 3], x: i32, y: i32) -> bool {
+        let g = &terrain.geom;
+        let level = terrain.water_level();
+        if !terrain.has_water() {
+            // Dry map: pathsim's test, without the per-neighbour depth work.
+            let (bed, blocked) = rows[1].at(x);
+            if blocked {
+                return false;
+            }
+            let h = bed.max(level);
+            for &(dx, dy) in &NEIGHBORS8 {
+                let (nx, ny) = (x + dx, y + dy);
+                if g.in_bounds(CellPos::new(nx, ny)) {
+                    let (nbed, nblocked) = rows[(dy + 1) as usize].at(nx);
+                    if nblocked {
+                        continue;
+                    }
+                    if (nbed.max(level) - h).abs() > self.profile.max_slope {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        let m = &self.profile.medium;
+        let on_surface = m.on_surface();
+        // `Terrain::open_for` and `standing_height` on a cell's bed and
+        // blocked flag.
+        let open = |bed: i16, blocked: bool| !blocked && m.allows((level as i32 - bed as i32).max(0) as i16);
+        let stand = |bed: i16| if on_surface { bed.max(level) } else { bed };
+        let (bed, blocked) = rows[1].at(x);
+        if !open(bed, blocked) {
+            return false;
+        }
+        let h = stand(bed);
+        for &(dx, dy) in &NEIGHBORS8 {
+            let (nx, ny) = (x + dx, y + dy);
+            if g.in_bounds(CellPos::new(nx, ny)) {
+                let (nbed, nblocked) = rows[(dy + 1) as usize].at(nx);
+                if !open(nbed, nblocked) {
+                    continue;
+                }
+                if (stand(nbed) - h).abs() > self.profile.max_slope {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[cfg(test)]
+    /// [`Self::base_ok`] read cell by cell: the oracle the row cursors'
+    /// tests compare against.
+    ///
+    /// Terrain open to the profile's medium whose height step to every such
+    /// open 8-neighbour is within the profile's slope limit. Surface movers
+    /// measure slope on the water surface; ground movers on the ground.
+    fn base_ok_cell(&self, terrain: &Terrain, x: i32, y: i32) -> bool {
         let g = &terrain.geom;
         if !terrain.has_water() {
             // Dry map: pathsim's test, without the per-neighbour depth work.
@@ -274,8 +336,106 @@ pub fn step_base(dx: i32, dy: i32) -> u64 {
     }
 }
 
+/// One row of a ground version, read a page at a time: the cursor keeps
+/// the bed and blocked pages of the last page it read and moves to the
+/// next only when a read crosses a page seam. A row off the map is never
+/// read (its readers check bounds first).
+pub(crate) struct RowCursor<'a> {
+    ground: &'a GroundVersion,
+    y: i32,
+    px: i32,
+    bed: Option<(&'a Page<i16>, &'a Page<u8>)>,
+}
+
+impl<'a> RowCursor<'a> {
+    pub(crate) fn new(ground: &'a GroundVersion, y: i32) -> Self {
+        Self {
+            ground,
+            y,
+            px: i32::MIN,
+            bed: None,
+        }
+    }
+
+    /// The bed and blocked flag of the on-map cell (x, y).
+    #[inline(always)]
+    pub(crate) fn at(&mut self, x: i32) -> (i16, bool) {
+        let px = x >> PAGE_SHIFT;
+        let (bed, blocked) = match self.bed {
+            Some(pages) if px == self.px => pages,
+            _ => {
+                let t = self.ground.tile(px, self.y >> PAGE_SHIFT);
+                self.px = px;
+                self.bed = Some((t.bed, t.blocked));
+                (t.bed, t.blocked)
+            }
+        };
+        let k = in_page(x, self.y);
+        (bed[k], blocked[k] != 0)
+    }
+}
+
+/// What an edge's climb is measured on: the surface (`Terrain::surface`)
+/// of an on-map cell.
+pub trait Heights {
+    fn surface(&self, x: i32, y: i32) -> i16;
+}
+
+impl Heights for Terrain {
+    #[inline(always)]
+    fn surface(&self, x: i32, y: i32) -> i16 {
+        Terrain::surface(self, x, y)
+    }
+}
+
+/// The surface inside one sector that is exactly one page of the ground
+/// (`sector_cells == PAGE`): one page resolved once, so an edge with both
+/// ends in the sector reads its cells without finding their page.
+#[derive(Clone, Copy)]
+pub struct SectorView<'a> {
+    bed: &'a Page<i16>,
+    level: i16,
+    x0: i32,
+    y0: i32,
+}
+
+impl<'a> SectorView<'a> {
+    /// The view of the sector whose cells are `x0..x1` by `y0..y1`, when
+    /// the map's sectors are pages and the sector is on the map; `None`
+    /// otherwise (the caller reads through the terrain).
+    pub fn of(terrain: &'a Terrain, x0: i32, y0: i32, x1: i32, y1: i32) -> Option<Self> {
+        let g = &terrain.geom;
+        if g.sector_cells != PAGE || x0 >= x1 || y0 >= y1 || x0 < 0 || y0 < 0 || x0 >= g.cells_x || y0 >= g.cells_y {
+            return None;
+        }
+        debug_assert!(x0 % PAGE == 0 && y0 % PAGE == 0 && x1 - x0 <= PAGE && y1 - y0 <= PAGE);
+        let t = terrain.ground.tile(x0 >> PAGE_SHIFT, y0 >> PAGE_SHIFT);
+        Some(Self {
+            bed: t.bed,
+            level: t.water_level,
+            x0,
+            y0,
+        })
+    }
+}
+
+impl Heights for SectorView<'_> {
+    #[inline(always)]
+    fn surface(&self, x: i32, y: i32) -> i16 {
+        debug_assert!(x >= self.x0 && y >= self.y0 && x < self.x0 + PAGE && y < self.y0 + PAGE);
+        self.bed[in_page(x, y)].max(self.level)
+    }
+}
+
 #[inline]
 pub fn traversal_cost_units(terrain: &Terrain, from: CellPos, dx: i32, dy: i32) -> u64 {
+    traversal_cost_in(terrain, terrain, from, dx, dy)
+}
+
+/// [`traversal_cost_units`] with the climb read from `heights`, which must
+/// hold both ends of the edge.
+#[inline]
+pub fn traversal_cost_in<H: Heights + ?Sized>(terrain: &Terrain, heights: &H, from: CellPos, dx: i32, dy: i32) -> u64 {
     let to = CellPos::new(from.x + dx, from.y + dy);
     let fi = terrain.geom.cell_index(from);
     let ti = terrain.geom.cell_index(to);
@@ -284,7 +444,7 @@ pub fn traversal_cost_units(terrain: &Terrain, from: CellPos, dx: i32, dy: i32) 
     // `height` is the water surface over water, so climbs there are
     // measured on the surface (the same for every profile, so fields stay
     // shareable); on dry ground this is pathsim's climb, unchanged.
-    let dh = terrain.surface(to.x, to.y) as i64 - terrain.surface(from.x, from.y) as i64;
+    let dh = heights.surface(to.x, to.y) as i64 - heights.surface(from.x, from.y) as i64;
     if dh > 0 {
         // Uphill has a deterministic surcharge. Downhill is not made cheaper so
         // that the octile heuristic remains admissible for all directed edges.
@@ -471,7 +631,7 @@ pub fn astar_bounded(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::terrain::TestTerrain;
 
@@ -538,5 +698,134 @@ mod tests {
         let down = astar(&t, &grid, CellPos::new(8, 1), CellPos::new(1, 1), false).unwrap();
         assert!(up.cost > down.cost, "{} vs {}", up.cost, down.cost);
         assert_eq!(up.cells.len(), down.cells.len());
+    }
+
+    /// A 130 by 70 map (pages cut at both edges, seams at 64 and 128) of
+    /// rough heights, scattered rocks and costs; flooded at `level` when
+    /// given.
+    pub(crate) fn rough(sector: i32, level: Option<i16>) -> Terrain {
+        use crate::rng::Rng;
+        let (w, h) = (130, 70);
+        let mut tt = TestTerrain::new(w, h);
+        tt.geom = crate::math::WorldGeometry::new(w, h, 1.0, sector);
+        let mut rng = Rng::new(0x5EED);
+        for i in 0..(w * h) as usize {
+            tt.height[i] = rng.range_i32(0, 160) as i16;
+            tt.cost[i] = rng.range_i32(6, 25) as u8;
+            tt.blocked[i] = (rng.range_i32(0, 9) == 0) as u8;
+        }
+        let mut cells = tt.into_cells(5);
+        if let Some(level) = level {
+            cells.flood(level);
+        }
+        cells.finish()
+    }
+
+    fn profiles() -> Vec<MovementProfile> {
+        let media = [
+            Medium::ANY,
+            Medium::land(30),
+            Medium::ship(20),
+            Medium::HOVER,
+            Medium::AMPHIBIOUS,
+        ];
+        let mut out = Vec::new();
+        for (k, m) in media.into_iter().enumerate() {
+            for (clearance, slope) in [(0, 40), (2, 90)] {
+                out.push(MovementProfile {
+                    id: k as u8,
+                    medium: m,
+                    clearance_cells: clearance,
+                    max_slope: slope,
+                    ..profile()
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn row_cursors_read_what_the_cells_read() {
+        for level in [None, Some(80)] {
+            let t = rough(8, level);
+            let g = &t.geom;
+            for p in profiles() {
+                let grid = ProfileGrid::build(&t, &p);
+                for y in 0..g.cells_y {
+                    let mut rows = [-1, 0, 1].map(|dy| RowCursor::new(&t.ground, y + dy));
+                    for x in 0..g.cells_x {
+                        assert_eq!(
+                            grid.base_ok(&t, &mut rows, x, y),
+                            grid.base_ok_cell(&t, x, y),
+                            "{level:?} {:?} ({x}, {y})",
+                            p.medium
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_repaired_rect_matches_a_full_build() {
+        for level in [None, Some(80)] {
+            let t = rough(8, level);
+            for p in profiles() {
+                let full = ProfileGrid::build(&t, &p);
+                // Rects across the page seams, at the map's edges and inside
+                // one page, recomputed over a grid that starts all closed.
+                for (x0, y0, x1, y1) in [
+                    (60, 60, 70, 69),
+                    (120, 0, 129, 5),
+                    (0, 0, 0, 0),
+                    (10, 10, 20, 20),
+                    (63, 0, 64, 69),
+                ] {
+                    let mut part = full.clone();
+                    for y in y0..=y1 {
+                        for x in x0..=x1 {
+                            let i = (y * t.geom.cells_x + x) as usize;
+                            part.passable_count -= part.passable[i] as usize;
+                            part.passable[i] = 0;
+                        }
+                    }
+                    part.recompute_rect(&t, x0, y0, x1, y1);
+                    assert_eq!(part.passable, full.passable, "{level:?} {:?} {x0},{y0}", p.medium);
+                    assert_eq!(part.passable_count, full.passable_count);
+                    assert_eq!(part.min_cost, full.min_cost);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sector_view_reads_the_terrain_surface() {
+        for level in [None, Some(80)] {
+            let t = rough(PAGE, level);
+            let g = &t.geom;
+            assert!(SectorView::of(&rough(32, level), 0, 0, 32, 32).is_none());
+            for sy in 0..g.sectors_y() {
+                for sx in 0..g.sectors_x() {
+                    let (x0, y0, x1, y1) = g.sector_bounds(crate::math::SectorPos::new(sx, sy));
+                    let v = SectorView::of(&t, x0, y0, x1, y1).expect("a sector is a page");
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            assert_eq!(Heights::surface(&v, x, y), t.surface(x, y));
+                            for &(dx, dy) in &NEIGHBORS8 {
+                                let (nx, ny) = (x + dx, y + dy);
+                                if nx < x0 || ny < y0 || nx >= x1 || ny >= y1 {
+                                    continue;
+                                }
+                                let c = CellPos::new(x, y);
+                                assert_eq!(
+                                    traversal_cost_in(&t, &v, c, dx, dy),
+                                    traversal_cost_units(&t, c, dx, dy)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
