@@ -5,8 +5,8 @@
 //!   as without it: the same final digest through a fight (the armies
 //!   start in range), deaths, removals and the factories' first units,
 //!   which take removed units' indices with a later generation.
-//! * Nav publishes a version the tick it commits it, more often than its
-//!   repairs land. After every tick the version taken is the world's
+//! * `ground` publishes a version the tick it commits it, more often than
+//!   nav's repairs land. After every tick the version taken is the world's
 //!   committed ground: rehashed as a ground store, it gives the world's
 //!   `(host ground)` digest part. The cells each version changed lie in
 //!   the rects taken with it, and against the start map the last differs
@@ -182,7 +182,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     println!("{recycled} units on recycled indices at tick {TICKS}");
     let repairs_at_most = TICKS * 1000 / 30 / ae_services::nav::REPAIR_EVERY_MS + 1;
 
-    // Versions came in the tick nav committed them, far more often than
+    // Versions came in the tick `ground` committed them, far more often than
     // repairs land; the last differs from the start map only in the cells
     // the versions changed, some lower, some higher.
     ensure!(

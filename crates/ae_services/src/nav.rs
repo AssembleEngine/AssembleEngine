@@ -17,16 +17,10 @@
 //!    row;
 //! 3. turns the `MoveOrder` and `OrderPoint` events since its last run into
 //!    group commands ([`group_orders`]);
-//! 4. turns the `TerrainEdit` and `TerrainCrater` events since its last run
-//!    into one terrain patch (event order; a later edit of a cell wins; the
-//!    craters after the edits), see [`terrain_patch`] and [`crater`], then
-//!    adds and removes the `CostOverlay`s in event
-//!    order (each its own patch). The patch's ground part (heights,
-//!    blocking, materials, craters) is committed at once to the world's
-//!    [`GroundStore`], which [`NavPlugin`]'s `instantiate` builds from the
-//!    service's start ground (its pages shared, not copied); the service
-//!    queues the patch with the version that made, and its repair applies
-//!    only the costs and overlays, onto that version;
+//! 4. queues the terrain patch `ground` committed this tick, if any, with
+//!    the version that made ([`crate::ground`]): the service's repair
+//!    applies only its costs, onto that version. Then adds and removes the
+//!    `CostOverlay`s in event order (each its own patch);
 //! 5. steps the service on the bodies in service order (positions,
 //!    velocities and radii from the rows) on the service's own thread pool,
 //!    then writes positions, velocities and each agent's mode back;
@@ -35,14 +29,14 @@
 //!    every [`REPAIR_EVERY_MS`] of sim time and lands a fixed delay later;
 //!    the patches waiting for a repair land with it, under one event);
 //!
-//! With a [`GroundOut`] ([`NavPlugin::ground`]), step 4 publishes there
-//! each commit that changed the ground: its version (shared, not copied)
-//! and rects. The ground a player sees follows the edits each tick, not
-//! the repairs.
-//!
-//! * `ground` (optional, every tick): reads nothing and does nothing; its
-//!   digest part is the world's [`GroundStore`]'s ([`crate::ground`]). It
-//!   needs `nav` scheduled too.
+//! * `ground` (every tick, before `nav`; scheduled with it): commits the
+//!   `TerrainEdit` and `TerrainCrater` events since its last run to the
+//!   world's [`GroundStore`], which [`NavPlugin`]'s `instantiate` builds
+//!   from the service's start ground (its pages shared, not copied), and
+//!   hands `nav` the patch ([`crate::ground`]). With a [`GroundOut`]
+//!   ([`NavPlugin::ground`]) it publishes there each commit that changed
+//!   the ground. The ground a player sees follows the edits each tick, not
+//!   the repairs. Its digest part is the store's.
 //!
 //! The service's own state (cohorts, slots, fields, jobs) is the system's
 //! digest part. Driven by the same plan, it reaches the same state hash as
@@ -50,7 +44,7 @@
 
 use ae_abi::engine::{
     BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, NAV_REPAIRED, ORDER_POINT, POSITION, SENSOR,
-    TEAM, TERRAIN_CRATER, TERRAIN_EDIT,
+    TEAM,
 };
 use ae_abi::{name_id, query};
 use ae_ground::out::GroundOut;
@@ -96,8 +90,8 @@ pub struct NavPlugin {
     pub map: Map,
     /// Map side in cells (8 world units each); 2560 is pathsim's full map.
     pub map_cells: i32,
-    /// Where nav's ground commits go, each the tick nav commits it
-    /// (render, tools): the latest ground version and the rects changed
+    /// Where the world's ground commits go, each the tick `ground` commits
+    /// it (render, tools): the latest ground version and the rects changed
     /// since a reader took it ([`GroundOut`]); `None` publishes none.
     /// One-way: the sim never waits on a reader, and nothing a reader does
     /// reaches the sim.
@@ -279,8 +273,10 @@ impl HostPlugin for NavPlugin {
             (NAV_MODE, Access::Write),
             (ae_abi::engine::DYING, Access::Without),
         ];
-        nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, TERRAIN_EDIT, TERRAIN_CRATER, COST_OVERLAY];
+        nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, COST_OVERLAY];
         nav.emits = vec![NAV_REPAIRED];
+        // `ground` commits the tick's terrain edits and hands nav the patch.
+        nav.after = vec![crate::ground::NAME.into()];
         let mut starts = HostDecl::new("map_starts");
         starts.emits = vec![MAP_START];
         starts.cadence = Cadence::Once;
@@ -294,7 +290,10 @@ impl HostPlugin for NavPlugin {
         expect_component(schema, NavMode::SCHEMA)?;
         match name {
             "map_starts" => expect_component(schema, <MapStart as Event>::SCHEMA).map(drop),
-            crate::ground::NAME => Ok(()),
+            crate::ground::NAME => {
+                expect_component(schema, <TerrainEdit as Event>::SCHEMA)?;
+                expect_component(schema, <TerrainCrater as Event>::SCHEMA).map(drop)
+            }
             "nav_spawn" => {
                 expect_component(schema, Goal::SCHEMA)?;
                 if self.teams > 0 {
@@ -311,8 +310,6 @@ impl HostPlugin for NavPlugin {
                 for record in [
                     <MoveOrder as Event>::SCHEMA,
                     <OrderPoint as Event>::SCHEMA,
-                    <TerrainEdit as Event>::SCHEMA,
-                    <TerrainCrater as Event>::SCHEMA,
                     <NavRepaired as Event>::SCHEMA,
                     <CostOverlay as Event>::SCHEMA,
                 ] {
@@ -357,11 +354,11 @@ impl HostPlugin for NavPlugin {
     }
 
     fn instantiate(&self, init: &HostInit, schema: &Schema, names: &[&str]) -> Result<Vec<Box<dyn HostSystem>>> {
-        // `ground` carries the digest of the store `nav` commits to; alone,
-        // nothing would commit to it.
+        // `ground` commits the terrain edits and hands them to `nav`: one
+        // without the other would drop them.
         ensure!(
-            !names.contains(&crate::ground::NAME) || names.contains(&"nav"),
-            "host system `ground` is scheduled without `nav`, which commits to its store: schedule `host(nav)` too"
+            names.contains(&crate::ground::NAME) == names.contains(&"nav"),
+            "host systems `ground` and `nav` are scheduled together: `ground` commits the terrain edits `nav` repairs"
         );
         let (service, plan) = self.plan(Self::units(init.param), init.workers, self.profiles(schema)?);
         // The service's terrain before any edit is the map's start: share it
@@ -373,6 +370,9 @@ impl HostPlugin for NavPlugin {
         // The world's ground: its commits start from the service's start
         // ground, sharing its pages. `nav` and `ground` hold the one store.
         let store = Arc::new(Mutex::new(GroundStore::new(Arc::clone(&service.terrain.ground))));
+        let handoff = crate::ground::Handoff::default();
+        let geom = &service.terrain.geom;
+        let (cell_size, cells) = (geom.cell_size, (geom.cells_x, geom.cells_y));
         // The spawner and the stepper are separate systems over one plan.
         let mut service = Some(service);
         let mut plan = Some(plan);
@@ -387,9 +387,15 @@ impl HostPlugin for NavPlugin {
                     "nav" => {
                         let mut service = service.take().context("nav listed twice")?;
                         service.cfg.repair_every_ms = REPAIR_EVERY_MS;
-                        Box::new(Nav::new(service, Arc::clone(&store), self.ground.clone()))
+                        Box::new(Nav::new(service, Arc::clone(&handoff)))
                     }
-                    crate::ground::NAME => Box::new(crate::ground::Ground::new(Arc::clone(&store))),
+                    crate::ground::NAME => Box::new(crate::ground::Ground::new(
+                        Arc::clone(&store),
+                        cell_size,
+                        cells,
+                        self.ground.clone(),
+                        Arc::clone(&handoff),
+                    )),
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
                         extent: self.extent(),
@@ -519,23 +525,20 @@ struct Nav {
     service: NavService,
     used_groups: BTreeSet<u64>,
     scratch: Scratch,
-    /// The world's ground store: each step's terrain patch commits its
-    /// ground part here before the service queues it.
-    store: Arc<Mutex<GroundStore>>,
-    ground: Option<Arc<GroundOut>>,
+    /// The patch `ground` committed this tick, with its version.
+    handoff: crate::ground::Handoff,
 }
 
 // Raw row pointers live only inside one `run`.
 unsafe impl Send for Scratch {}
 
 impl Nav {
-    fn new(service: NavService, store: Arc<Mutex<GroundStore>>, ground: Option<Arc<GroundOut>>) -> Self {
+    fn new(service: NavService, handoff: crate::ground::Handoff) -> Self {
         Self {
             service,
             used_groups: BTreeSet::new(),
             scratch: Scratch::default(),
-            store,
-            ground,
+            handoff,
         }
     }
 }
@@ -693,36 +696,15 @@ impl HostSystem for Nav {
 
         drop(orders_section);
 
-        // 4. Terrain edits, as one patch.
+        // 4. The patch `ground` committed this tick, then cost overlays.
         let edits_section = timed("nav.plugin.edits", 0);
-        let edits: Vec<TerrainEdit> = ctx.events(TERRAIN_EDIT)?;
-        let craters: Vec<TerrainCrater> = ctx.events(TERRAIN_CRATER)?;
-        if !edits.is_empty() || !craters.is_empty() {
-            let geom = &nav.terrain.geom;
-            let mut patch = terrain_patch(&edits, geom.cells_x, geom.cells_y)?;
-            for c in &craters {
-                patch
-                    .craters
-                    .extend(crater(c, geom.cell_size, geom.cells_x, geom.cells_y)?);
-            }
-            if !patch.is_empty() {
-                let (commit, changed) = {
-                    let mut store = self
-                        .store
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("the ground store's lock is poisoned"))?;
-                    let before = store.current().seq;
-                    let commit = store.commit(&patch.cells, &patch.craters);
-                    let changed = commit.version.seq != before;
-                    (commit, changed)
-                };
-                nav.queue_update(patch, Arc::clone(&commit.version));
-                // A cost-only patch leaves the ground's version as it was:
-                // nothing to publish.
-                if let Some(out) = self.ground.as_ref().filter(|_| changed) {
-                    out.publish(commit);
-                }
-            }
+        let committed = self
+            .handoff
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the ground hand-off's lock is poisoned"))?
+            .take();
+        if let Some((patch, version)) = committed {
+            nav.queue_update(patch, version);
         }
         // Cost overlays, in event order (each one patch).
         for o in ctx.events::<CostOverlay>(COST_OVERLAY)? {
@@ -1190,10 +1172,10 @@ mod tests {
         assert!(terrain_patch(&[edit(terrain::LOWER, -1)], 8, 8).is_err());
     }
 
-    /// `ground` scheduled without `nav` is an error naming both: nothing
-    /// would commit to its store.
+    /// `ground` and `nav` are scheduled together: either alone is an error
+    /// naming both (`ground` commits the edits `nav` repairs).
     #[test]
-    fn ground_needs_nav() {
+    fn ground_and_nav_go_together() {
         let init = HostInit {
             param: 0,
             param2: 0,
@@ -1201,11 +1183,13 @@ mod tests {
             tick_hz: 30,
         };
         let plugin = NavPlugin::new(Map::LandCrossing, 64);
-        let err = match plugin.instantiate(&init, &Schema::default(), &["ground"]) {
-            Ok(_) => panic!("`ground` without `nav` was accepted"),
-            Err(e) => format!("{e:#}"),
-        };
-        assert!(err.contains("`ground`") && err.contains("`nav`"), "{err}");
+        for alone in ["ground", "nav"] {
+            let err = match plugin.instantiate(&init, &Schema::default(), &[alone]) {
+                Ok(_) => panic!("`{alone}` alone was accepted"),
+                Err(e) => format!("{e:#}"),
+            };
+            assert!(err.contains("`ground`") && err.contains("`nav`"), "{err}");
+        }
     }
 
     /// A crossing or coast map given its start terrain (generated once and

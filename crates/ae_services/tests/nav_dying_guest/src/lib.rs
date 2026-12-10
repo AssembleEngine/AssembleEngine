@@ -2,7 +2,7 @@
 //! clear), and two neighbours moving past where it stood.
 //!
 //! Systems: `start` (three units in a column with goals), `orders` (tick 0,
-//! a `MoveOrder` each), `kill` (tick 5, the middle unit), `host(nav)`.
+//! a `MoveOrder` each), `kill` (tick 5, the middle unit), `host(ground)`, `host(nav)`.
 
 use ae_sdk::life::{self, Dying};
 use ae_sdk::nav::{ANY_DEPTH, Body, Goal, MoveOrder, MovementClass, NavAgent, NavMode, Position};
@@ -102,4 +102,4 @@ fn kill(run: &Run) {
     }
 }
 
-schedule!(start, orders, kill, host(nav));
+schedule!(start, orders, kill, host(ground), host(nav));

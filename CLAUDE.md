@@ -141,7 +141,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
 
   The engine hard-codes no component names.
 - **Native services are host systems.** `host(nav)`, `host(spatial)`, `host(nav_spawn)`,
-  `host(ground)` (the ground store's digest; nav commits the edits into it, so it needs `host(nav)`),
+  `host(ground)` (commits the terrain edits to the ground store, carries its digest and hands
+  `host(nav)` the patch; the two are scheduled together, `ground` first),
   `catalog_spawn` and the stream host system `host(sensors)` (coverage for stream systems,
   outside the tick) live in `ae_services`. They sit in the same schedule and follow the same
   read/write rules as WASM systems, and they plug in through `ae_sim::host::HostPlugin`.

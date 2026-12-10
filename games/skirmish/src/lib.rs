@@ -42,6 +42,8 @@
 //!   factory earns `income` metal a tick; when it has `cost`
 //!   it starts a unit and spawns it `build_ticks` later beside itself,
 //!   taking its defs in turn (`builds` to `builds_4`).
+//! * `host(ground)` → `host(nav)`: last tick's craters committed to the
+//!   world's ground (its digest part), then nav steps the units on it.
 //! * `scan`: every damageable unit that is not dying publishes where it is
 //!   (`Presence`).
 //! * `orders`: players' `UnitCommand`s (move, attack-move, stop; replace
@@ -87,9 +89,6 @@
 //!   `view_fx_lasting`: outside the tick, when a player's frame is
 //!   streamed: what each player sees ([`view`]), effects included (on the
 //!   `fx` channel).
-//! * `host(ground)` (last, so no other system's index moves): reads
-//!   nothing; its digest part is the ground nav commits the edits and
-//!   craters to.
 //!
 //! Effects ([`effect`]): a weapon (`content/data/weapons.json`, [`data`])
 //! names its muzzle effect (`fire`) and its impact (`hit`); a unit's
@@ -1727,6 +1726,7 @@ schedule!(
     publish_bases,
     produce,
     host(catalog_spawn),
+    host(ground),
     host(nav),
     host(spatial),
     scan,
@@ -1749,6 +1749,5 @@ schedule!(
     view_rows,
     view_bones,
     view_fx,
-    view_fx_lasting,
-    host(ground)
+    view_fx_lasting
 );

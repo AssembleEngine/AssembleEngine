@@ -223,7 +223,7 @@ impl Game {
         self.runtime_with_ground(cfg, fx, None)
     }
 
-    /// With nav publishing its ground versions to `ground`, and the `fx`
+    /// With the world's ground versions published to `ground`, and the `fx`
     /// channel `fx` taps.
     fn runtime_with_ground(
         &self,
@@ -431,7 +431,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         let mut world = rt.world_for(param, workers)?;
         let bots = SkirmishBot::pair(&rt)?;
         let start = ae_nav::scenario::land_crossing_terrain((EXTENT / 8) as i32);
-        // The ground a player sees: the last version nav published.
+        // The ground a player sees: the last version published.
         let mut landed = Arc::clone(&start.ground);
         // Attack-moves engage: unit-ticks chasing and holding, and returns
         // from either to heading on.
@@ -559,7 +559,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         parts_table(&parts)
     );
     ensure!(
-        (winner, at, d) == (0, 11657, 0x95a5_417a_5a6d_f722_4d84_1535_e030_94fc),
+        (winner, at, d) == (0, 11657, 0x2f71_0dd7_7fea_3526_7b34_f268_26b5_88b1),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -603,10 +603,10 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Armor", 0x4512b8426646845475d6026087f84724, 82),
     ("Body", 0xa2d6cbe5d5be9213972e78195cb1439e, 82),
     ("Aim", 0xe34153220316d8def2662a1d63b39386, 81),
-    ("(events)", 0x4c4304b84a9e72561b8f0ba6c885fc55, 0),
+    ("(events)", 0xe60ed115701ab05a493fe8d90f0af00a, 0),
     ("(host catalog_spawn)", 0xdf17db3cd3454aa7f8fc792cd8b1e2dd, 4),
-    ("(host nav)", 0xda3e5c5f3ffd4dc9e241794ab5569a19, 5),
-    ("(host ground)", 0xb8bb75505730adc3c06c185beb36b584, 28),
+    ("(host ground)", 0xb8bb75505730adc3c06c185beb36b584, 5),
+    ("(host nav)", 0xda3e5c5f3ffd4dc9e241794ab5569a19, 6),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by

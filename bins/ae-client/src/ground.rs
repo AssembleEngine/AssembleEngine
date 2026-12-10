@@ -1,6 +1,6 @@
-//! Terrain edits from the sim to the renderer: nav publishes each ground
-//! version it commits to a [`GroundOut`] the tick it commits it (its nav
-//! repair lands later, with the edits of up to `REPAIR_EVERY_MS`
+//! Terrain edits from the sim to the renderer: the sim's `ground` host
+//! system publishes each ground version it commits to a [`GroundOut`] the
+//! tick it commits it (its nav repair lands later, with the edits of up to `REPAIR_EVERY_MS`
 //! together). A thread here takes the latest version and the rects changed
 //! since ([`Shown`]): it narrows the rects to the cells whose ground (the
 //! bed under water) or material differ from the version shown, skipping
