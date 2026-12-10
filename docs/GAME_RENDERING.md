@@ -47,13 +47,13 @@ Decided with the user (2026-11-30):
 
 | Stays in the engine (`ae_render`) | Moves to the game (`client/skirmish`) |
 | --- | --- |
-| device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, the hills' shadows (baked over the heights, `hills.rs`) and their shading, the ground's slopes (its normal, `slopes.rs`), fog of war shading |
+| device, swapchain, window, render thread, frames in flight | terrain: CBT LOD, cull, shading, tileset blending, the hills' shadows (baked over the heights, `hills.rs`) and their shading, the ground's slopes (its normal, `slopes.rs`), the LOD's error pyramid (built over the heights, `pyramid.rs`), fog of war shading |
 | graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: the render world's rows into instance rows and poses (`feed.rs`), cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
 | uploads and GPU mips (`upload.rs`, `mipgen.comp`), memory | shadows: virtual shadow pages, unit and particle shadows |
 | the module host (`module.rs`) and the command replay | water: every tier, shore and caustics bakes, waves |
 | the tail: UI composite, HDR/SDR encode (`encode.rs`, `colorspace.rs`, `display.rs`, `ui.rs`, `text.rs`), present, readback; later upscaling | particles: effects, spawn, sim, sort, every blend; decals and their relief |
 | loaders: glTF models, textures (handles to the game) | lights: the list and its clusters |
-| heavy CPU work on map data: corner heights from the ground's cells, error pyramid, ground-feed patches (`terrain/cells.rs`, `terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
+| heavy CPU work on map data: corner heights from the ground's cells, the height range, terrain edits as texture regions (`terrain/cells.rs`, `terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
 | the render world's link: the sim thread streams into the module's memory (`units::RenderLink`) | sky, the camera's shading inputs, debug views |
 
 Tonemapping is the game's; the engine's tail starts at `display`.
@@ -135,7 +135,9 @@ last good frame's graph, as a failed declare does today.
 At first exactly what the engine already has on the GPU, so the move does not wait for data:
 `frame` (camera, time, tick, extent, display spec, debug flags), the heightmap and its error
 pyramid, the instance stream (latest and previous rows) and pose palettes, the assets the module
-asked for, vision. The failed branch's `FrameInput` (`TerrainInputs`, `UnitInputs`,
+asked for, vision. The error pyramid has since moved to the module, which builds it on the GPU
+from the heights (`client/skirmish/src/pyramid.rs`): the engine's ground inputs are the heights,
+the materials and the tileset (`scene/ground.rs`'s table). The failed branch's `FrameInput` (`TerrainInputs`, `UnitInputs`,
 `WaterInputs`, `ShoreInputs`, `ExposureInputs`; `git show
 game-rendering:crates/ae_render_abi/src/module.rs`, lines 1083–1420) lists what its ported passes
 read; its `LightInputs`, `ParticleInputs` and `ViewTableInputs` are not carried over.
@@ -267,7 +269,8 @@ Done (`7520209`):
   gets the indices (for handle tables); in a compute or transfer pass, copies, fills and indirect
   dispatches may use buffers the pass declares for storage, ordered by the module's own barriers.
 - Engine inputs: `scene/inputs.rs` (`InputSet`) and `scene/ground.rs` (`Ground`: heights,
-  pyramid, errors, materials, tileset arrays, noise and table, and the edits). The
+  pyramid, errors, materials, tileset arrays, noise and table, and the edits; the pyramid and
+  errors later moved to the module, `pyramid.rs`). The
   map's shape reaches `declare` through settings (`ground.*`, `tileset`).
 - `client/skirmish`: crate, `build.rs` with the engine's variant list, all 120 scene shaders
   (copied; the engine's copies go with the deletion), a stub `lib.rs`.

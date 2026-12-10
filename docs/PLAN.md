@@ -9499,8 +9499,51 @@ Progress:
     8. Tests: `ae_render_abi`'s `the_index_table_puts_samplers_after_resources_then_assets_then_mips`;
     the GPU pyramid of item 17 writes every mip through these handles with zero validation
     messages.
+17. **The error pyramid is built on the GPU by the client module** (`client/skirmish/src/
+    pyramid.rs`, `ground_pyramid.comp`). The module owns `ground pyramid` (RGBA32F, `root/4` a
+    side, level 2 at mip 0: min, max, E_l, max E_{l-2}) and `ground errors` (R32F, `root/2` a
+    side, level 1 at mip 0) and builds them from `engine.ground.heights` with the old CPU block
+    layout: corners clamped to the map, samples scanned up to the far corners clipped to it,
+    E_l against both diagonal splits. One `ground pyramid` pass: level 2 a thread a block (with
+    its four level-1 blocks and E_0 of its 16 cells); then every level from 3 scans its blocks,
+    a thread per 8 × 8 samples, and meets the deviations in a scratch word per block by atomic
+    max of the float bits (one atomic per subgroup when its threads share a block); then level
+    by level, behind a barrier, each block takes min and max from its 2 × 2 sub-blocks, E_l from
+    its scratch word (zeroed again) and max E_{l-2} from its 4 × 4, writing each mip through its
+    own storage handle (item 16). Arithmetic is `precise`, in the CPU's order. It builds every
+    block on the first frame, on a fresh state and on a change with no rectangles; after an edit
+    `jobs` gives, per level, the blocks that read a changed corner (merged until disjoint, as a
+    resolve zeroes its words), each recomputed whole.
+    - The engine drops `engine.ground.pyramid`/`errors`, `Pyramid`, `Pyramid::update`,
+      `TerrainSource::pyramid`, the editor's pyramid and `TerrainUpdate::{pyramid, errors}`.
+      `TerrainEditor::edit(version, rects, after)` reads only the ground after the edit
+      (`edit_from` goes); `TerrainInfo::new` and `TerrainSource::corners` take no pyramid
+      (`heightmap::root_cells`). `build_pyramid` is now only the GPU tests' reference
+      (`crates/ae_render/tests/support/pyramid.rs`).
+    - The scene's `Ground::create` takes the height range from the heights it uploads (the
+      ground shown at that moment), no longer the source's start range; when the inputs are made
+      again the module's images are fresh too, so it rebuilds the pyramid from those heights.
+    - The tests' image readback (`TailPass::Readback`) copies every mip.
+
+    Tests: the module's host tests `fresh_images_build_everything`,
+    `edits_build_the_blocks_that_read_their_corners` (a 150 × 90 map: at every level exactly the
+    blocks that read a changed corner, by brute force, including the padded blocks past the last
+    row and column; several edits give disjoint rectangles covering theirs) and
+    `overlapping_rectangles_merge_until_none_overlap`. The GPU test
+    `ground_pyramid_is_built_on_the_gpu` (150 × 90 cells, steps, spikes and slopes) reads both
+    images back: fresh and after an update of five rectangles (one at the map's corner, one that
+    lowers the highest cell) they equal `build_pyramid` within 1e-4 of the height span; on this
+    GPU (NVIDIA) every value has the reference's bits (0 values differ). The edited pyramid has
+    the bits of one built whole from the edited cells, and of one an app made over the source
+    already showing them builds. Validation reports nothing. `ae_render --lib terrain::`,
+    ae-client's ground tests, and the GPU tests `terrain_*`, `hill*`, `ground_slope_*`, `coast_*`,
+    `water_covers_the_low_ground_only`, `units_render_over_terrain` and
+    `vision_shades_the_terrain` pass with zero validation messages. The four
+    `m16_baseline_*_frame_is_unchanged` frames hash as before (dry `218e0c7b…`, wet `737bbd1b…`,
+    observer `1bdb52b9…`, off `93064d94…`; the pins are older, item 13). The `.dot` goldens were
+    regenerated: they gain the `ground pyramid` pass and its edges to every pass that samples
+    the images; the passes after it renumber and the water goldens' transient slots reorder.
 Not built yet:
-- step 3's rest (the error pyramid on the GPU);
 - steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
   picking on volumes).
 

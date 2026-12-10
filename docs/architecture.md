@@ -328,14 +328,16 @@ instance rows on a new tick only, then culls and draws on the GPU. Transforms ar
 
 ```
 engine (ae_render)
-  terrain: heightmap, error pyramid (patched in place on GroundUpdate),
+  terrain: heights and materials (patched in place by terrain updates), the height range,
            material tilesets (loaded and mipped), edits from the client's ground thread
   units:   the render world's link (RenderLink), the model sets
   decals:  the atlas (Recoil's scars or the generated scorch mark), its relief cones
   water:   the caustic web, detail textures, the map's water look as settings
 
 Skirmish's module (client/skirmish)
-  terrain:   CBT/LEB subdivision ─▸ leaf buffer ─▸ draw, tileset blending, fog of war
+  terrain:   CBT/LEB subdivision ─▸ leaf buffer ─▸ draw, tileset blending, fog of war; the
+             LOD's error pyramid (a compute build over the heights, again on the blocks an edit
+             changes)
   units:     GPU cull, posing, the models (a placeholder for a class without one), the water's reflection and overlay
   shadows:   the hills' heightfield shadow at any distance (a compute bake over the heights,
              again where a terrain edit's shadow reaches); units into a virtual shadow map with
@@ -674,11 +676,13 @@ Two rules keep this from tangling:
                       out there) and publish the version and its rects to the GroundOut
    ground thread      take the latest version and the rects since; the cells whose bed or
                       material differ from the version shown (shared pages skipped), by tile;
-                      patch height texture + error pyramid from the two versions (no heightmap
-                      copy); the version becomes the source's ground (camera, picks)
+                      patch the height and material textures from the new version (no
+                      heightmap copy); the version becomes the source's ground (camera, picks)
    host(nav)          repair the sectors touched, at most every 2 s; move buried units out
    NavRepaired        emitted when the repair lands, consumed by game `landed` next layer
-   render             terrain leaves, terrain shadows, water depth, decals re-sample
+   render             the module rebuilds the error pyramid's blocks, the hills' shadows and the
+                      slopes where the heights changed; terrain leaves, water depth, decals
+                      re-sample
 ```
 
 **A new unit from a definition**
