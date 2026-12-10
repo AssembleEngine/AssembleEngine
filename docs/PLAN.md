@@ -9254,9 +9254,35 @@ Progress:
    `reference_sim`, `service_vs_reference`, `water`, `coast`, `overlay`, `formation`, the unit
    tests) and `ae_map` pass, as do `ae_services`' `skirmish` golden, `coast` and `ground_feed`, and
    ae-client's `changed_cells_are_grouped_tile_by_tile` and `nav_terrain_becomes_a_corner_heightmap`.
+6. **`Terrain` holds a ground version on pages; costs stay flat.** `Terrain` is now `geom`, `seed`,
+   nav's `version`, `ground: Arc<GroundVersion>`, and nav's flat `move_cost`, `overlay` and
+   `base_cost`.
+   - `TerrainCells::finish` builds the version from `bed = height - depth` (the height itself on a
+     dry map), the blocked and material bytes, the level and `wet` (the map was flooded), after
+     its hard asserts that a level comes only with depths and that every cell's surface and depth
+     follow from its bed. `flood` is the only place depths are made, and every builder floods
+     before `finish`.
+   - The accessors read the version per cell (`surface` is `bed.max(level)`, `depth`
+     `max(level - bed, 0)`); `materials()` copies the material cell by cell.
+   - `apply_patch` applies the ground part with `apply_ground` on `Arc::make_mut(&mut ground)`
+     (a page is copied only while another version holds it; `seq` is untouched), then
+     `apply_costs`: `version += 1`, the cost edits under any overlays, blocking → 255, unblocking
+     a cost of 255 → 10, then the lazy overlay setup and the overlays. With D1(a) neither part
+     reads the other's state, so the order equals the old interleaving cell for cell.
+   - `band_digest` walks the band's rows by page spans beside the cost row and hashes per cell the
+     same words in the same order: `blocked << 40 | cost << 16 | surface`, the depth when `wet`,
+     the overlay word once overlays exist.
+   - The serde derive on `Terrain` went (nothing serialised one), as did `Terrain`'s
+     `GroundCells` impl (the craters now land through `apply_ground`).
+
+   Every digest is unchanged and the frozen reference's text is unchanged: all of `ae_nav`
+   (`golden`, `reference_sim`, `service_vs_reference`, `water`, `coast`, `overlay`, `formation`,
+   the unit tests), `ae_map` and `ae_ground` pass, as do `ae_services`' `skirmish` golden, `coast`
+   and `ground_feed`, and ae-client's `changed_cells_are_grouped_tile_by_tile` and
+   `nav_terrain_becomes_a_corner_heightmap`.
 
 Not built yet:
-- the rest of step 2: `Terrain` on a ground version, the page-at-a-time loops, the service's commit at once with
+- the rest of step 2: the page-at-a-time loops, the service's commit at once with
   repairs on the pinned version, the plugin's store and `host(ground)`'s digest;
 - steps 3 to 7 (the client's feed and `--relief`; `Ground` per unit; the tilt and `bone_world`'s
   ground; unit-relative effects; picking on volumes).

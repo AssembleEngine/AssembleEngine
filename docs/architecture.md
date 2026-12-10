@@ -428,7 +428,10 @@ into the same command and event streams, and hashed as their own digest part.
 ```
 
 Movement classes (declared by the game with `movement_classes!`) decide passability, speed and
-depth handling: land, ship, hovercraft, amphibious, fording. Terrain edits bump a version. The
+depth handling: land, ship, hovercraft, amphibious, fording. Nav's terrain holds its ground (bed,
+blocked, material, the water level) as an `ae_ground` version on copy-on-write 64 × 64 pages and
+its traversal costs as flat arrays, so a copy of the terrain shares every page no edit wrote.
+Terrain edits bump a version. The
 service hands each patch to the renderer's ground feed the tick it commits it. It repairs paths
 for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
 `NavRepaired` when the repair lands.
