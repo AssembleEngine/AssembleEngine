@@ -9393,9 +9393,57 @@ Progress:
     blocked, material, level, wet), so after a repair it is the ground that repair landed; every
     cell a taken version changed lies in its rects. At 200 foxes a side on the 256-cell land map,
     73 versions came in 73 ticks with 76 rects.
+13. **The terrain editor samples a ground and keeps no heightmap** (`ae_render::terrain::{cells,
+    edit, view}`). `ae_render` depends on neither `ae_ground` nor `ae_sim`:
+    - `CellGround` is the ground a client hands the renderer: `cells`, `height` (metres) and
+      `material` per cell. `CellArray` holds one in two arrays (tests, ae-tool); ae-client's
+      `NavGround` wraps a `GroundVersion` (`bed × 0.1 × relief`).
+    - `TerrainSource` is `{ ground, pyramid, info, range }`. Its `SourceGround` is either
+      `Cells` (a slot holding the shown `Arc<dyn CellGround>`; the map has materials) or `Corners`
+      (a heightmap, for generated maps and tests, with no materials). `TerrainSource::cells` makes
+      the corner heightmap once, for the pyramid and the range, and drops it. The height texture,
+      the materials and the camera's `height_at` derive each corner from the cells when needed
+      (`corner_sample`: the mean of the cells around it, normalised with the load-time scale and
+      offset). `Heightmap::from_cells` now wraps `range_of_cells` and `corner_normalised`.
+    - `build_pyramid` and `Pyramid::update` take samplers, `Fn(x, y) -> world height`, which clamp
+      beyond the map: the heights after the edit, and for `update` also those before it.
+    - `TerrainEditor` keeps the pyramid, the info and a `GroundRange`. `edit(version, rects,
+      before, after)` reads the corners before the edit from `before` and builds the height and
+      material regions from `after`. `edit_from` takes the earlier corners as a sampler instead,
+      for a corner map. The client's ground thread takes the version before the patches as
+      `before` (an `Arc` clone; the patches then copy the pages they write).
+    - `GroundRange` keeps a (min, max) of world corner heights per 64 × 64-corner tile. An edit
+      rescans the tiles its corners fall in, and the range folds the tiles. It gives the
+      `TerrainUpdate.range` and the scene's start range, so the pyramid's `world_range` has no
+      reader left outside tests.
+    - The scene's `Ground::create` makes the height samples and the materials for the upload and
+      drops them after it. The source keeps no copy.
+
+    Every texel, range and camera height has the same bits as before. `ae_render`'s unit tests:
+    - `edits_equal_a_map_built_from_the_edited_cells` runs on a 150 × 90 map, which spans several
+      range tiles. It checks that a source made from cells has the reference heightmap's height
+      texture, pyramid, range and `height_at`. Then come seven edits, one at a time, then three
+      in one update. They cross tile and block seams, touch the map's edges and lower the highest
+      cell. Each must leave the pyramid, the range and the height regions with the bits of a map
+      built from scratch.
+    - `the_tiled_range_equals_the_pyramid_s` checks the range against `Pyramid::world_range` and
+      `Heightmap::world_range` the same way.
+    - The pyramid tests (`pyramid_updates_equal_a_rebuild`, `threaded_scans_equal_a_rebuild`,
+      `errors_follow_from_the_changed_samples_unless_the_worst_sample_drops`) pass with samplers.
+
+    `ae_render --test golden` passes with the `.dot` files unchanged. These `--test skirmish` GPU
+    tests pass with zero validation messages: `terrain_edits_reach_the_heightfield`, the hill-shadow
+    and slope edit tests, `coast_fixture_renders`, `coast_planar_reflection_is_clipped_and_observer_safe`,
+    and the tileset, water, vision and terrain tests. The four `m16_baseline_*_frame_is_unchanged`
+    tests draw nav maps from cells. They give the same frame hashes before and after the change
+    (dry `218e0c7b…`, wet `737bbd1b…`, observer `1bdb52b9…`, off `93064d94…`). Their pins in
+    `tests/data/m16_baseline.txt` are older and fail at the parent commit too: frames changed
+    after 2026-12-08 without a re-pin. ae-client's `changed_cells_are_grouped_tile_by_tile`,
+    `nav_terrain_becomes_a_corner_heightmap`, `the_hud_camera_projects_what_a_click_picks`,
+    `the_observer_vision_hand_off_publishes_frames` and the play rig's tests pass.
 Not built yet:
-- step 3's rest (the terrain editor samples a ground version; the client's ground thread reads
-  versions and `GroundFeed` goes; `--relief` goes; the error pyramid on the GPU);
+- step 3's rest (the client's ground thread reads versions and `GroundFeed` goes, and the camera,
+  `ground_at` and the HUD read the shown version; `--relief` goes; the error pyramid on the GPU);
 - steps 4 to 7 (`Ground` per unit; the tilt and `bone_world`'s ground; unit-relative effects;
   picking on volumes).
 

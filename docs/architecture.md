@@ -670,6 +670,7 @@ Two rules keep this from tangling:
                       worked out where the patch is applied, on that copy's ground)
    GroundFeed         push patches (every patch nav applies, in its order)
    ground thread      apply them to its own copy (Ground); patch height texture + error pyramid
+                      from its ground versions before and after (no heightmap copy)
    host(nav)          repair the sectors touched, at most every 2 s; move buried units out
    NavRepaired        emitted when the repair lands, consumed by game `landed` next layer
    render             terrain leaves, terrain shadows, water depth, decals re-sample

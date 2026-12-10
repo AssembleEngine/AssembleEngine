@@ -53,7 +53,7 @@ Decided with the user (2026-11-30):
 | the module host (`module.rs`) and the command replay | water: every tier, shore and caustics bakes, waves |
 | the tail: UI composite, HDR/SDR encode (`encode.rs`, `colorspace.rs`, `display.rs`, `ui.rs`, `text.rs`), present, readback; later upscaling | particles: effects, spawn, sim, sort, every blend; decals and their relief |
 | loaders: glTF models, textures (handles to the game) | lights: the list and its clusters |
-| heavy CPU work on map data: heightmap, error pyramid, ground-feed patches (`terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
+| heavy CPU work on map data: corner heights from the ground's cells, error pyramid, ground-feed patches (`terrain/cells.rs`, `terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
 | the render world's link: the sim thread streams into the module's memory (`units::RenderLink`) | sky, the camera's shading inputs, debug views |
 
 Tonemapping is the game's; the engine's tail starts at `display`.
