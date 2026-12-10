@@ -18,19 +18,33 @@
 //! after it (an `after` edge), so the hand-off is within one tick, and a
 //! module that schedules either must schedule both: `nav` takes its
 //! terrain edits only from here.
+//!
+//! `ground_units` and `ground_fixed` (every tick, after `nav`) write each
+//! row's [`Ground`](ae_sdk::nav::Ground): the ground under its `Position`
+//! on the store's current version ([`ae_ground::sample`]). `ground_units`
+//! takes the rows with a `NavAgent` (dying ones too) and samples what the
+//! agent's movement class stands on: the water for a surface mover
+//! ([`ae_ground::sample::surface`]), else the bed; `ground_fixed` the rows
+//! without one (buildings), on the bed. A host query has no optional
+//! terms, hence two systems; each runs on one thread, in row order.
 
 use crate::nav::{crater, terrain_patch};
-use ae_abi::engine::{TERRAIN_CRATER, TERRAIN_EDIT};
+use ae_abi::engine::{GROUND, NAV_AGENT, POSITION, TERRAIN_CRATER, TERRAIN_EDIT};
 use ae_ground::out::GroundOut;
 use ae_ground::version::{GroundStore, GroundVersion};
 use ae_nav::terrain::TerrainPatch;
-use ae_sdk::nav::{TerrainCrater, TerrainEdit};
+use ae_sdk::nav::{Ground as GroundRow, NavAgent, Position, TerrainCrater, TerrainEdit};
 use ae_sim::host::{HostCtx, HostDecl, HostSystem};
+use ae_store::Access;
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
 
 /// The system's name in `schedule!` (`host(ground)`).
 pub const NAME: &str = "ground";
+/// The sampler of rows with a `NavAgent` (`host(ground_units)`).
+pub const UNITS: &str = "ground_units";
+/// The sampler of rows without one (`host(ground_fixed)`).
+pub const FIXED: &str = "ground_fixed";
 
 /// A patch `ground` committed this tick and the version that made, for
 /// `nav` to queue. `ground` fills it, `nav` empties it, in that order.
@@ -41,6 +55,91 @@ pub fn decl() -> HostDecl {
     let mut d = HostDecl::new(NAME);
     d.reads_events = vec![TERRAIN_EDIT, TERRAIN_CRATER];
     d
+}
+
+/// `ground_units`' declaration: every row with a `Position`, a `NavAgent`
+/// and a `Ground`, after `nav` (which moves them).
+pub fn units_decl() -> HostDecl {
+    let mut d = HostDecl::new(UNITS);
+    d.query = vec![
+        (POSITION, Access::Read),
+        (NAV_AGENT, Access::Read),
+        (GROUND, Access::Write),
+    ];
+    d.after = vec!["nav".into()];
+    d
+}
+
+/// `ground_fixed`'s declaration: every row with a `Position` and a
+/// `Ground` but no `NavAgent`, after `ground` (which commits the ground it
+/// reads; nothing else orders the two).
+pub fn fixed_decl() -> HostDecl {
+    let mut d = HostDecl::new(FIXED);
+    d.query = vec![
+        (POSITION, Access::Read),
+        (GROUND, Access::Write),
+        (NAV_AGENT, Access::Without),
+    ];
+    d.after = vec![NAME.into()];
+    d
+}
+
+/// `ground_units` (`surface` per movement class: whether its units stand
+/// on the water) or `ground_fixed` (`None`: every row on the bed).
+pub struct Sampler {
+    store: Arc<Mutex<GroundStore>>,
+    cell_size: f32,
+    surface: Option<Vec<bool>>,
+}
+
+impl Sampler {
+    pub fn new(store: Arc<Mutex<GroundStore>>, cell_size: f32, surface: Option<Vec<bool>>) -> Self {
+        Self {
+            store,
+            cell_size,
+            surface,
+        }
+    }
+}
+
+impl HostSystem for Sampler {
+    fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
+        let _section = ae_profile::par::section("ground.sample", ctx.rows(), 1, true);
+        let version = Arc::clone(
+            self.store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the ground store's lock is poisoned"))?
+                .current(),
+        );
+        let cell_size = self.cell_size;
+        let to_row = |s: ae_ground::sample::Sample| GroundRow {
+            y: s.y,
+            nx: s.nx,
+            nz: s.nz,
+        };
+        for chunk in ctx.chunks() {
+            let positions = unsafe { chunk.column::<Position>(0) };
+            match &self.surface {
+                Some(surface) => {
+                    let (agents, ground) = unsafe { (chunk.column::<NavAgent>(1), chunk.column::<GroundRow>(2)) };
+                    for ((p, a), g) in positions.iter().zip(agents.iter()).zip(ground.iter_mut()) {
+                        let on_water = surface.get(a.profile as usize).copied().unwrap_or(false);
+                        *g = to_row(match on_water {
+                            true => ae_ground::sample::surface(&version, cell_size, p.x, p.y),
+                            false => ae_ground::sample::bed(&version, cell_size, p.x, p.y),
+                        });
+                    }
+                }
+                None => {
+                    let ground = unsafe { chunk.column::<GroundRow>(1) };
+                    for (p, g) in positions.iter().zip(ground.iter_mut()) {
+                        *g = to_row(ae_ground::sample::bed(&version, cell_size, p.x, p.y));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `ground`: commits the tick's terrain edits to the world's store.

@@ -357,4 +357,37 @@ mod tests {
         assert!(block.version.bed(100, 100) < start.bed(100, 100));
         assert_eq!(ground.height(100, 100), block.version.bed(100, 100) as f32 * 0.1);
     }
+
+    /// The sim's `Ground` height (`ae_ground::sample::bed`) is the
+    /// height the renderer draws the terrain at and the camera reads
+    /// (`TerrainSource::height_at`, corners bilinearly), to the
+    /// normalised samples' precision, all over the land crossing map, its
+    /// edges included.
+    #[test]
+    fn the_sims_ground_height_is_the_drawn_one() {
+        let terrain = ae_nav::scenario::land_crossing_terrain(256);
+        let ground = Arc::clone(&terrain.ground);
+        let source = source_of(&ground, None);
+        let cell = terrain.geom.cell_size;
+        let extent = 256.0 * cell;
+        let mut worst = 0.0f32;
+        for k in 0..4000u32 {
+            // A fixed scatter over the map, then its edges and corners.
+            let (x, y) = match k {
+                0..3000 => (
+                    (k.wrapping_mul(2_654_435_761) % 1_000_000) as f32 / 1e6 * extent,
+                    (k.wrapping_mul(40_503) % 1_000_000) as f32 / 1e6 * extent,
+                ),
+                _ => {
+                    let t = (k - 3000) as f32 / 1000.0 * extent;
+                    [(t, 0.0), (0.0, t), (t, extent), (extent, t)][(k % 4) as usize]
+                }
+            };
+            let sim = ae_ground::sample::bed(&ground, cell, x, y).y;
+            let drawn = source.height_at(Vec2::new(x, y));
+            worst = worst.max((sim - drawn).abs());
+        }
+        let span = source.info.height_scale;
+        assert!(worst <= 1e-4 * span.max(1.0), "worst {worst} m over a span of {span} m");
+    }
 }

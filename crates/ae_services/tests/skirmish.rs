@@ -559,7 +559,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         parts_table(&parts)
     );
     ensure!(
-        (winner, at, d) == (0, 11657, 0x2f71_0dd7_7fea_3526_7b34_f268_26b5_88b1),
+        (winner, at, d) == (0, 11657, 0x57ad_91a1_1c51_d683_ac9c_811e_bd42_4df6),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -588,6 +588,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("WeaponCooldown", 0xcab6267c87142f96eb2c1835ce500f69, 81),
     ("Weapon", 0x46a30ef9b649c7269a29afd5333b6272, 81),
     ("Script", 0xae4c94efee44ed296ef33f86f322b802, 81),
+    ("Ground", 0x9f923b7c5c23240d7507647908cdfde3, 82),
     ("Callins", 0xc2708dbe38e6ca560ad26582df55befb, 81),
     ("Death", 0x26b3b0627a3469f0fa5fd7d1105823ca, 82),
     ("Health", 0xdb3e850417b6b811568cf5bed4d4c52a, 82),
@@ -603,7 +604,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Armor", 0x4512b8426646845475d6026087f84724, 82),
     ("Body", 0xa2d6cbe5d5be9213972e78195cb1439e, 82),
     ("Aim", 0xe34153220316d8def2662a1d63b39386, 81),
-    ("(events)", 0xe60ed115701ab05a493fe8d90f0af00a, 0),
+    ("(events)", 0x6eb91962b05f2daa05a013169cc9b76c, 0),
     ("(host catalog_spawn)", 0xdf17db3cd3454aa7f8fc792cd8b1e2dd, 4),
     ("(host ground)", 0xb8bb75505730adc3c06c185beb36b584, 5),
     ("(host nav)", 0xda3e5c5f3ffd4dc9e241794ab5569a19, 6),

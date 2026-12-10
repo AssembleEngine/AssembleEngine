@@ -435,6 +435,9 @@ pub mod engine {
     pub const NAV_AGENT: u64 = super::name_id("NavAgent");
     /// `Position { x, y: f32 }`: where a body is.
     pub const POSITION: u64 = super::name_id("Position");
+    /// `Ground { y, nx, nz: f32 }`: the height and normal of the ground
+    /// under a body.
+    pub const GROUND: u64 = super::name_id("Ground");
     /// `NavMode { mode: u32 }`: a nav agent's mode after the last nav tick.
     pub const NAV_MODE: u64 = super::name_id("NavMode");
     /// `Goal { x, y: f32, group: u64 }`: a destination the map gave the unit.

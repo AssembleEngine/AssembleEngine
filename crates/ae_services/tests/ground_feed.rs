@@ -11,6 +11,8 @@
 //!   `(host ground)` digest part. The cells each version changed lie in
 //!   the rects taken with it, and against the start map the last differs
 //!   only there: craters dug down, rims and ejecta raised.
+//! * Every unit's and building's `Ground` at the end is the last version
+//!   sampled at its `Position`.
 //! * The second game parameter's crater scale (500%) digs deeper craters.
 //!
 //! The column arena is process-wide, so this file holds one test.
@@ -171,6 +173,44 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         digest.total,
         plain_digest.total
     );
+    // Every unit and building stands on the ground committed last: its
+    // `Ground` is that version sampled at its `Position`, bit for bit (the
+    // map is dry, so the bed), some of it tilted, some on a crater.
+    let f32s = |b: &[u8]| -> Vec<f32> { b.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect() };
+    let positions: std::collections::BTreeMap<u64, Vec<f32>> = rt
+        .rows(&world, "Position")?
+        .into_iter()
+        .map(|(e, b)| (e, f32s(&b)))
+        .collect();
+    let grounds = rt.rows(&world, "Ground")?;
+    ensure!(
+        grounds.len() == positions.len(),
+        "{} grounds for {} positions",
+        grounds.len(),
+        positions.len()
+    );
+    let (mut tilted, mut on_craters) = (0, 0);
+    for (e, bytes) in &grounds {
+        let (g, p) = (f32s(bytes), &positions[e]);
+        let want = ae_ground::sample::bed(&shown, 8.0, p[0], p[1]);
+        ensure!(
+            g.iter()
+                .map(|v| v.to_bits())
+                .eq([want.y, want.nx, want.nz].iter().map(|v| v.to_bits())),
+            "entity {e:#x} at ({}, {}): ground {g:?}, the committed ground gives {want:?}",
+            p[0],
+            p[1]
+        );
+        tilted += (want.nx != 0.0 || want.nz != 0.0) as usize;
+        on_craters += changed.contains(&((p[0] / 8.0) as i32, (p[1] / 8.0) as i32)) as usize;
+    }
+    ensure!(
+        tilted > 0 && on_craters > 0,
+        "{tilted} tilted, {on_craters} on craters of {}",
+        grounds.len()
+    );
+    println!("{} grounds: {tilted} tilted, {on_craters} on craters", grounds.len());
+
     // New units on the indices of removed ones (a later generation).
     let first = first.unwrap_or_default();
     let recycled = rt

@@ -8,6 +8,9 @@
 //!   radius. The nav service writes position and velocity of every unit
 //!   with a [`NavAgent`] each tick; the spatial index is built from every
 //!   position.
+//! * [`Ground`]: the height and normal of the ground under a body, sampled
+//!   by the engine each tick after nav (`host(ground_units)`,
+//!   `host(ground_fixed)`).
 //! * [`NavAgent`]: a unit the nav service moves. [`NavMode`] is written
 //!   back each tick ([`mode`] values); every nav agent needs one.
 //! * [`Team`] and [`Sensor`]: who owns a unit and what it sees (line of
@@ -53,6 +56,30 @@ pub struct Body {
     pub vx: f32,
     pub vy: f32,
     pub radius: f32,
+}
+
+/// The ground under a body, written each tick by the engine's
+/// `host(ground_units)` (rows with a [`NavAgent`]) and `host(ground_fixed)`
+/// (rows without one) after nav moves the units: the height `y` (world
+/// units) of what the body stands on at its [`Position`], and the
+/// horizontal parts of that surface's unit normal along world x (`nx`)
+/// and along the position's `y` (`nz`, world z); the normal's up part is
+/// `sqrt(1 - nx² - nz²)`.
+///
+/// The ground is the bed, sampled as the renderer draws it: the corners'
+/// heights (each the mean of the cells around it) filtered bilinearly,
+/// and the normal of the corners' Sobel slopes (the edge corners repeated
+/// past the map) filtered the same way. A surface mover (a ship, a
+/// hovercraft; its movement class's medium) over water stands on the water
+/// level instead, with the normal straight up: waves are the renderer's.
+/// All zero until the first sample.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[component(view = "los", interpolated)]
+pub struct Ground {
+    pub y: f32,
+    pub nx: f32,
+    pub nz: f32,
 }
 
 #[repr(C)]

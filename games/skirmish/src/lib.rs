@@ -42,8 +42,11 @@
 //!   factory earns `income` metal a tick; when it has `cost`
 //!   it starts a unit and spawns it `build_ticks` later beside itself,
 //!   taking its defs in turn (`builds` to `builds_4`).
-//! * `host(ground)` → `host(nav)`: last tick's craters committed to the
-//!   world's ground (its digest part), then nav steps the units on it.
+//! * `host(ground)` → `host(nav)` → `host(ground_units)`,
+//!   `host(ground_fixed)`: last tick's craters committed to the world's
+//!   ground (its digest part), nav steps the units on it, then every unit
+//!   and building gets the ground under it (`Ground`: height and normal;
+//!   ships on the water).
 //! * `scan`: every damageable unit that is not dying publishes where it is
 //!   (`Presence`).
 //! * `orders`: players' `UnitCommand`s (move, attack-move, stop; replace
@@ -1728,6 +1731,8 @@ schedule!(
     host(catalog_spawn),
     host(ground),
     host(nav),
+    host(ground_units),
+    host(ground_fixed),
     host(spatial),
     scan,
     sort_seen,

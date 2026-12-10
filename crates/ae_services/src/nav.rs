@@ -37,6 +37,10 @@
 //!   ([`NavPlugin::ground`]) it publishes there each commit that changed
 //!   the ground. The ground a player sees follows the edits each tick, not
 //!   the repairs. Its digest part is the store's.
+//! * `ground_units`, `ground_fixed` (every tick, after `nav`; need
+//!   `ground`): each row's `Ground`, the ground under its `Position` on the
+//!   store's current version, for rows with a `NavAgent` (by its movement
+//!   class: a surface mover on the water) and without one (on the bed).
 //!
 //! The service's own state (cohorts, slots, fields, jobs) is the system's
 //! digest part. Driven by the same plan, it reaches the same state hash as
@@ -56,9 +60,9 @@ use ae_nav::service::{BodyColumns, CommandKind, CommandPayload, NavConfig, NavSe
 use ae_nav::terrain::Medium;
 use ae_nav::terrain::{CellEdit, TerrainPatch};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Goal, MapStart, MoveOrder,
-    NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainCrater, TerrainEdit, order, overlay,
-    repaired, terrain,
+    ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Goal, Ground, MapStart,
+    MoveOrder, NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainCrater, TerrainEdit, order,
+    overlay, repaired, terrain,
 };
 use ae_sdk::{Component, Event};
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, bytes_of, expect_component};
@@ -280,7 +284,14 @@ impl HostPlugin for NavPlugin {
         let mut starts = HostDecl::new("map_starts");
         starts.emits = vec![MAP_START];
         starts.cadence = Cadence::Once;
-        vec![spawn, nav, starts, crate::ground::decl()]
+        vec![
+            spawn,
+            nav,
+            starts,
+            crate::ground::decl(),
+            crate::ground::units_decl(),
+            crate::ground::fixed_decl(),
+        ]
     }
 
     fn check(&self, name: &str, schema: &Schema) -> Result<()> {
@@ -294,6 +305,7 @@ impl HostPlugin for NavPlugin {
                 expect_component(schema, <TerrainEdit as Event>::SCHEMA)?;
                 expect_component(schema, <TerrainCrater as Event>::SCHEMA).map(drop)
             }
+            crate::ground::UNITS | crate::ground::FIXED => expect_component(schema, Ground::SCHEMA).map(drop),
             "nav_spawn" => {
                 expect_component(schema, Goal::SCHEMA)?;
                 if self.teams > 0 {
@@ -360,7 +372,16 @@ impl HostPlugin for NavPlugin {
             names.contains(&crate::ground::NAME) == names.contains(&"nav"),
             "host systems `ground` and `nav` are scheduled together: `ground` commits the terrain edits `nav` repairs"
         );
-        let (service, plan) = self.plan(Self::units(init.param), init.workers, self.profiles(schema)?);
+        ensure!(
+            names.contains(&crate::ground::NAME)
+                || !names
+                    .iter()
+                    .any(|&n| n == crate::ground::UNITS || n == crate::ground::FIXED),
+            "host systems `ground_units` and `ground_fixed` sample the ground `ground` commits: schedule `host(ground)` too"
+        );
+        let profiles = self.profiles(schema)?;
+        let surface: Vec<bool> = profiles.iter().map(|p| p.medium.on_surface()).collect();
+        let (service, plan) = self.plan(Self::units(init.param), init.workers, profiles);
         // The service's terrain before any edit is the map's start: share it
         // rather than generate it again on the first `nav:ground` query.
         // Edits replace the service's terrain, never change this one.
@@ -396,6 +417,12 @@ impl HostPlugin for NavPlugin {
                         self.ground.clone(),
                         Arc::clone(&handoff),
                     )),
+                    crate::ground::UNITS => Box::new(crate::ground::Sampler::new(
+                        Arc::clone(&store),
+                        cell_size,
+                        Some(surface.clone()),
+                    )),
+                    crate::ground::FIXED => Box::new(crate::ground::Sampler::new(Arc::clone(&store), cell_size, None)),
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
                         extent: self.extent(),

@@ -19,6 +19,7 @@ fn event<T: Event>(id: u64) {
 fn engine_ids_match_the_sdk_types() {
     component::<nav::Position>(engine::POSITION);
     component::<nav::Body>(engine::BODY);
+    component::<nav::Ground>(engine::GROUND);
     component::<nav::NavAgent>(engine::NAV_AGENT);
     component::<nav::NavMode>(engine::NAV_MODE);
     component::<nav::Goal>(engine::GOAL);

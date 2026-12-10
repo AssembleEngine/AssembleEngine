@@ -12,9 +12,12 @@
 //! - [`crater`]: impact craters, on any grid through
 //!   [`crater::GroundCells`]; a ground version is one (`ae_nav`'s
 //!   terrain holds one).
+//! - [`sample`]: the ground under a point (height and normal) as the
+//!   renderer draws it, under the sim's float rules.
 
 pub mod crater;
 pub mod edit;
 pub mod out;
 pub mod page;
+pub mod sample;
 pub mod version;
