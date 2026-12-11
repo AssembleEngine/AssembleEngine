@@ -7,7 +7,7 @@
 // Vertex words of every model: per primitive and level one stream per
 // attribute (ae_model::gpu, which the DrawRecord points into), so a pass
 // reads only what it uses: positions (x, y as f16; z as f16, the high half
-// 0), the frame (one word: decodeFrame), uv0 and uv1 (unorm16 over the
+// the tangent's second octahedral code), the frame (decodeFrame), uv0 and uv1 (unorm16 over the
 // record's range), colours (RGBA8), joints (skinned four u16; rigid one
 // u16, two vertices a word) and weights (four unorm8 summing to 255; none:
 // rigid). Every stream starts on 16 bytes, so the 8-byte ones (positions,
@@ -222,31 +222,19 @@ vec3 octahedralDirection(vec2 e) {
     return normalize(v);
 }
 
-// A vertex's frame word (ae_model::gpu::encode_frame, zeux's oct11x2+d9 and
-// the sign): bits 0..21 the normal's octahedral codes (11 bits each, code
-// 1023 the coordinate 0, 1023 steps a unit); bits 22..30 the tangent's
-// place round the diamond (Ong 2023) in the decoded normal's basis (Duff et
-// al. 2017; its branch from the codes, never a rounded float: normals along
-// x or y lie on the fold); bit 31 the bitangent's sign negative.
-void decodeFrame(uint w, out vec3 n, out vec4 t) {
-    ivec2 q = ivec2(w & 0x7ffu, (w >> 11u) & 0x7ffu) - 1023;
-    n = octahedralDirection(clamp(vec2(q) * (1.0 / 1023.0), -1.0, 1.0));
-    float s = abs(q.x) + abs(q.y) <= 1023 ? 1.0 : -1.0;
-    float a = -1.0 / (s + n.z);
-    float b = n.x * n.y * a;
-    vec3 b1 = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
-    vec3 b2 = vec3(b, s + n.y * n.y * a, -n.y);
-    float d = float((w >> 22u) & 0x1ffu) * (1.0 / 512.0);
-    vec2 p;
-    if (d >= 0.5) {
-        p.x = 3.0 - 4.0 * d;
-        p.y = 1.0 - abs(p.x);
-    } else {
-        p.x = 4.0 * d - 1.0;
-        p.y = abs(p.x) - 1.0;
-    }
-    p = normalize(p);
-    t = vec4(p.x * b1 + p.y * b2, (w & 0x80000000u) != 0u ? -1.0 : 1.0);
+// A vertex's frame (ae_model::gpu::encode_frame): the normal and the
+// tangent each on the octahedral map, 10 bits a coordinate (code 511 the
+// coordinate 0, 511 steps a unit). Frame word `w`: bits 0..9 and 10..19 the
+// normal's codes, bits 20..29 the tangent's first one, bit 31 the
+// bitangent's sign negative; position word `p1` (the stream's second
+// word): bits 16..25 the tangent's second code. The tangent is as given,
+// not made normal to the normal (the fragment shader does that).
+void decodeFrame(uint w, uint p1, out vec3 n, out vec4 t) {
+    ivec2 qn = ivec2(w & 0x3ffu, (w >> 10u) & 0x3ffu) - 511;
+    ivec2 qt = ivec2((w >> 20u) & 0x3ffu, (p1 >> 16u) & 0x3ffu) - 511;
+    n = octahedralDirection(clamp(vec2(qn) * (1.0 / 511.0), -1.0, 1.0));
+    t = vec4(octahedralDirection(clamp(vec2(qt) * (1.0 / 511.0), -1.0, 1.0)),
+             (w & 0x80000000u) != 0u ? -1.0 : 1.0);
 }
 
 // Vertex v's skinning matrix from the palette from `paletteBase`.
@@ -306,10 +294,11 @@ vec3 skinPosition(DrawRecord d, uint v, uint paletteBase) {
 // Vertex v of draw d skinned by the palette from `paletteBase`, in model
 // space.
 Skinned skinVertex(DrawRecord d, uint v, uint paletteBase) {
-    vec3 p = vertexPosition(d, v);
+    uvec2 pw = vwords2[(d.position >> 1u) + v];
+    vec3 p = vec3(unpackHalf2x16(pw.x), unpackHalf2x16(pw.y).x);
     vec3 n;
     vec4 t;
-    decodeFrame(vwords[d.frame + v], n, t);
+    decodeFrame(vwords[d.frame + v], pw.y, n, t);
     mat3x4 m = skinMatrix(d, v, paletteBase);
     Skinned s;
     s.pos = vec4(p, 1.0) * m;

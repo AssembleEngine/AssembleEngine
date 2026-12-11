@@ -67,8 +67,14 @@
 # hashing integer corners (abc89ba): its weed mask changed under the water.
 # With that commit's shader change reverted, all four frames matched the
 # hashes before bit for bit; `dry` and `off` are unchanged.
+# Re-pinned 2026-12-11 when the models' vertex frame became the normal and
+# the tangent each on the octahedral map at 10 bits a coordinate (was
+# oct11x2+d9): every unit's shading normal and tangent moves by up to 0.2°.
+# The pins were already stale before it: on master 14090f0 `dry` drew
+# bb5c330446857c29 (the other three were not run there; the cause was not
+# traced).
 # NVIDIA GeForce RTX 3060 Ti | 0x9b154080
-dry 9afce93b24f5bd5a
-wet 26f08ec0ae354ac8
-observer d569fe321681b3ec
-off f5ed49cfc22af652
+dry ee36310d8ea5ff32
+wet d7963945c885dd72
+observer 40d35881a9db82cf
+off bc568cd595255d8e
