@@ -78,6 +78,11 @@ pub const FX_CHANNEL: u64 = ae_sdk::abi::name_id("fx");
 /// [`FxRecord::flags`]: the effect is over water (the map's water at its
 /// cell as the map starts).
 pub const FX_WATER: u32 = 1;
+/// [`FxRecord::flags`]: the effect is on its `from` unit, at `local` in
+/// the unit's frame (x forward, y up, z right) from its ground point: the
+/// client places it from the unit as drawn (tilted and interpolated), and
+/// at `pos` when the unit is not drawn.
+pub const FX_ATTACHED: u32 = 2;
 
 /// An effect as the sim and the client module pass it on the
 /// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made
@@ -109,9 +114,11 @@ pub struct FxRecord {
     /// The effect's index in `content/data/effects.json`.
     pub effect: u32,
     pub seed: u32,
-    /// [`FX_WATER`].
+    /// [`FX_WATER`], [`FX_ATTACHED`].
     pub flags: u32,
-    pub reserved: u32,
+    /// With [`FX_ATTACHED`]: where on the `from` unit, in its frame from
+    /// its ground point.
+    pub local: [f32; 3],
 }
 
 /// The head of the [`FX_CHANNEL`]'s shared buffer: whom its records are
@@ -155,7 +162,7 @@ pub fn fx_write(header: &FxHeader, records: &[FxRecord]) -> Vec<u8> {
     out
 }
 
-const _: () = assert!(size_of::<FxRecord>() == 96 && size_of::<FxHeader>() == 8);
+const _: () = assert!(size_of::<FxRecord>() == 104 && size_of::<FxHeader>() == 8);
 
 /// A lasting effect (an `effects.json` `life` above 0): an entity of its
 /// own with this and an `Expires`, no `Position` or `Body`, so nothing
@@ -173,6 +180,9 @@ pub struct Fx {
     pub to: Entity,
     pub effect: u32,
     pub seed: u32,
+    /// [`FX_ATTACHED`] (or 0), and its `local`, as [`FxRecord`]'s.
+    pub flags: u32,
+    pub local: [f32; 3],
 }
 
 /// Ticks until the unit's [`Weapon`] may fire again (0: ready). Every unit

@@ -5,7 +5,7 @@
 //! as long as it lasts.
 
 use crate::data;
-use crate::{FX_CHANNEL, Fx, FxRecord};
+use crate::{FX_ATTACHED, FX_CHANNEL, Fx, FxRecord};
 use ae_sdk::expire::Expires;
 use ae_sdk::{Entity, Spawn};
 
@@ -22,6 +22,10 @@ pub struct At {
     /// An entity a layer follows, and one a layer spans to.
     pub from: Entity,
     pub to: Entity,
+    /// On `from`: where on it, in its frame from its ground point
+    /// ([`crate::FX_ATTACHED`]); the client places it from the unit as
+    /// drawn, and at `pos` when the unit is not drawn.
+    pub local: Option<[f32; 3]>,
 }
 
 impl At {
@@ -33,7 +37,21 @@ impl At {
             seed,
             from: Entity(0),
             to: Entity(0),
+            local: None,
         }
+    }
+
+    /// On unit `unit` at `local` (its frame, from its ground point).
+    pub fn on(self, unit: Entity, local: [f32; 3]) -> Self {
+        Self {
+            from: unit,
+            local: Some(local),
+            ..self
+        }
+    }
+
+    fn flags(&self) -> u32 {
+        if self.local.is_some() { FX_ATTACHED } else { 0 }
     }
 }
 
@@ -57,8 +75,8 @@ pub fn spawn(tick: u64, effect: u32, at: At) {
                 to: at.to.0,
                 effect,
                 seed: at.seed,
-                flags: 0,
-                reserved: 0,
+                flags: at.flags(),
+                local: at.local.unwrap_or_default(),
             },
         );
         return;
@@ -74,6 +92,8 @@ pub fn spawn(tick: u64, effect: u32, at: At) {
             to: at.to,
             effect,
             seed: at.seed,
+            flags: at.flags(),
+            local: at.local.unwrap_or_default(),
         })
         .with(&Expires { at: tick + life })
         .submit();

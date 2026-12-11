@@ -1261,15 +1261,15 @@ fn fire(run: &Run) {
             );
             let o = at.point(pointing.v.map(|v| v * FLASH_OFFSET * r));
             let pos = [at.pos[0] + o[0], at.pos[1] + o[1], at.pos[2] + o[2]];
+            let local = fx::local(&positions[i], &orientations[i], pos);
             let seed = fx::seed(ids[i], tick, effect as u64, bone);
             effect::spawn(
                 tick,
                 effect,
                 effect::At {
                     dir: at.dir(pointing),
-                    from: ids[i],
                     to: target,
-                    ..effect::At::new(pos, r, seed)
+                    ..effect::At::new(pos, r, seed).on(ids[i], local)
                 },
             );
         }
@@ -1438,10 +1438,7 @@ fn react(run: &Run) {
                 &orientations[i],
             );
             let seed = fx::seed(ids[i], tick, effect as u64, n.spine2);
-            let at = effect::At {
-                from: ids[i],
-                ..effect::At::new(at.pos, r, seed)
-            };
+            let at = effect::At::new(at.pos, r, seed).on(ids[i], at.local);
             effect::spawn(tick, effect, at);
         }
         posts[i].post(callin::HIT);
@@ -1748,10 +1745,7 @@ async fn death(u: Unit) -> Fate {
         let at = u.at_bone(0, [0.0, 0.2 * r, 0.0]);
         let smoke = data::effect_id(WRECK_SMOKE);
         let seed = fx::seed(u.entity(), u.tick(), smoke as u64, 0);
-        let at = effect::At {
-            from: u.entity(),
-            ..effect::At::new(at.pos, r, seed)
-        };
+        let at = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
         effect::spawn(u.tick(), smoke, at);
         u.sleep(LIE_MS).await;
         return Fate::Remove;
@@ -1766,10 +1760,7 @@ async fn death(u: Unit) -> Fate {
     let at = u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]);
     let smoke = data::effect_id(WRECK_SMOKE);
     let seed = fx::seed(u.entity(), u.tick(), smoke as u64, n.spine);
-    let at = effect::At {
-        from: u.entity(),
-        ..effect::At::new(at.pos, r, seed)
-    };
+    let at = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
     effect::spawn(u.tick(), smoke, at);
     u.sleep(LIE_MS).await;
     Fate::Remove

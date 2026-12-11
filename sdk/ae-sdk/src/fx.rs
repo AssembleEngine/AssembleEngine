@@ -19,6 +19,10 @@ use crate::nav::{Body, Ground, Position};
 pub struct BonePoint {
     pub pos: [f32; 3],
     pub dir: [f32; 3],
+    /// The point in the unit's frame (x forward, y up, z right) from its
+    /// ground point: where on the unit it is, for an effect that moves
+    /// with the unit as drawn.
+    pub local: [f32; 3],
 }
 
 /// The seed of an effect: a deterministic hash of `(entity, tick, effect,
@@ -53,10 +57,19 @@ pub fn at_bone(
 ) -> BonePoint {
     let at = bone_world(unit, model, bone, tick, pos, body, orientation, &Ground::default());
     let o = at.point(offset);
+    let p = [at.pos[0] + o[0], at.pos[1] + o[1], at.pos[2] + o[2]];
     BonePoint {
-        pos: [at.pos[0] + o[0], at.pos[1] + o[1], at.pos[2] + o[2]],
+        pos: p,
         dir: at.dir(Axis::FORWARD),
+        local: local(pos, orientation, p),
     }
+}
+
+/// `point` (nav x, the height above the unit's ground point, nav y) in
+/// the frame of the unit at `pos` with `orientation`, from its ground
+/// point.
+pub fn local(pos: &Position, orientation: &Orientation, point: [f32; 3]) -> [f32; 3] {
+    orientation.to_unit([point[0] - pos.x, point[1], point[2] - pos.y])
 }
 
 #[cfg(feature = "script")]

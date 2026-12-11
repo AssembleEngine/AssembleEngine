@@ -267,8 +267,8 @@ pub fn view_fx_lasting(run: &Run) {
             to: e.to.0,
             effect: e.effect,
             seed: e.seed,
-            flags: water_flag(e.pos),
-            reserved: 0,
+            flags: e.flags | water_flag(e.pos),
+            local: e.local,
         });
     }
     if records.len() != before {

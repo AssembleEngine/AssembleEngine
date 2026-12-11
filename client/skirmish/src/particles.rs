@@ -87,6 +87,10 @@ impl Blend {
 pub struct Burst {
     pub pos: [f32; 3],
     pub ground: bool,
+    /// On the ground: where (x, z) the ground `pos.y` is above is taken
+    /// (an effect on a unit: the unit's ground point); `None`: under
+    /// `pos`.
+    pub ground_at: Option<[f32; 2]>,
     pub effect: u32,
     pub count: u32,
     pub scale: f32,
@@ -129,6 +133,7 @@ fn parse_bursts(text: &str) -> Vec<Burst> {
             Some(Burst {
                 pos: [f(0)?, f(1)?, f(2)?],
                 ground: u(3)? != 0,
+                ground_at: None,
                 effect: u(4)?,
                 count: u(5)?,
                 scale: f(6)?,
@@ -288,7 +293,8 @@ struct FrameUbo {
 struct SpawnRecord {
     pos: [f32; 4],
     info: [u32; 4],
-    /// The burst's age (seconds), then padding.
+    /// The burst's age (seconds), then where its ground is taken (x, z;
+    /// with info bit 17), then padding.
     age: [f32; 4],
 }
 
@@ -1064,8 +1070,16 @@ impl Particles {
             }
             records.push(SpawnRecord {
                 pos: [b.pos[0], b.pos[1], b.pos[2], b.scale],
-                info: [b.effect | (b.ground as u32) << 16, count, total, b.seed],
-                age: [b.age, 0.0, 0.0, 0.0],
+                info: [
+                    b.effect | (b.ground as u32) << 16 | (b.ground_at.is_some() as u32) << 17,
+                    count,
+                    total,
+                    b.seed,
+                ],
+                age: match b.ground_at {
+                    Some([x, z]) => [b.age, x, z, 0.0],
+                    None => [b.age, 0.0, 0.0, 0.0],
+                },
             });
             total += count;
             self.alive_until = self.alive_until.max(self.sim_time + def.max_life() - b.age);

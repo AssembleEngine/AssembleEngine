@@ -47,10 +47,13 @@ void main() {
     bool surfaceSpawn = false;
 #endif
     if ((s.info.x & 0x10000u) != 0u) {
-        float h = textureLod(heightTex, (origin.xz / u.map.x + 0.5) * u.map.yz, 0.0).r * u.height.x + u.height.y;
+        // On a unit: its ground point's height (as loadUnit places it), not
+        // the ground under the burst.
+        vec2 under = (s.info.x & 0x20000u) != 0u ? s.age.yz : origin.xz;
+        float h = textureLod(heightTex, (under / u.map.x + 0.5) * u.map.yz, 0.0).r * u.height.x + u.height.y;
         if (u.height.w > 0.5) {
 #ifdef WATER_SPLIT
-            float surface = waterSurfaceAt(origin.xz);
+            float surface = waterSurfaceAt(under);
             surfaceSpawn = h < surface;
             h = max(h, surface);
 #else

@@ -21,11 +21,12 @@
 
 use crate::effects::{Catalogue, FILE, Layer, LayerKind, surface};
 use crate::feed::{
-    ATTR_CLASS, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_VIEW, ATTR_WATER, ATTR_X, ATTR_Y, Feed, VIEW_SEEN,
+    ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X, ATTR_VIEW, ATTR_WATER, ATTR_X,
+    ATTR_Y, Feed, VIEW_SEEN,
 };
 use crate::particles::Burst;
-use ae_skirmish_components::{FX_CHANNEL, FX_WATER, FxRecord, fx_read, fx_write};
-use glam::Vec2;
+use ae_skirmish_components::{FX_ATTACHED, FX_CHANNEL, FX_WATER, FxRecord, fx_read, fx_write};
+use glam::{Quat, Vec2, Vec3};
 
 /// The client's shells: on land, on the water.
 pub const EXPLOSION: &str = "explosion";
@@ -84,6 +85,14 @@ pub struct Placed {
     /// The entities a `follow` or `along` layer uses (0: none).
     pub from: u64,
     pub to: u64,
+    /// On `from` ([`FX_ATTACHED`]): where on it, in its frame from its
+    /// ground point. Each layer is placed from the unit as drawn then
+    /// (`pos` keeps the height base: 0 above the ground, or the world
+    /// height of a diver's ground point), and at `pos` as sent when the
+    /// unit is not in the feed.
+    pub local: Option<[f32; 3]>,
+    /// The record's `pos` (where it is when its unit is not drawn).
+    pub sent: [f32; 3],
 }
 
 impl Placed {
@@ -98,14 +107,24 @@ impl Placed {
         } else {
             (r.pos, true, surface::GROUND)
         };
+        let attached = r.flags & FX_ATTACHED != 0;
+        // On a unit, the height base: over the ground, or a diver's ground
+        // point under the water.
+        let base = if r.depth > 0.0 {
+            water.unwrap_or(0.0) - r.depth
+        } else {
+            0.0
+        };
         Self {
-            pos,
+            pos: if attached { [pos[0], base, pos[2]] } else { pos },
             ground,
             surface,
             scale: r.scale,
             seed: r.seed,
             from: r.from,
             to: r.to,
+            local: attached.then_some(r.local),
+            sent: pos,
         }
     }
 
@@ -119,6 +138,8 @@ impl Placed {
             seed,
             from: 0,
             to: 0,
+            local: None,
+            sent: [x, y, z],
         }
     }
 }
@@ -365,6 +386,7 @@ impl Fx {
             out.bursts.push(Burst {
                 pos: [at.x, y, at.y],
                 ground,
+                ground_at: None,
                 effect: kind,
                 count: 3,
                 scale: (radius / 3.0).clamp(0.7, 1.8),
@@ -377,12 +399,43 @@ impl Fx {
 
 /// Where entity `e` is in `feed` at `alpha` (x, z), if it is there.
 fn entity_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<Vec2> {
+    unit_at(feed, e, alpha).map(|(p, _)| p)
+}
+
+/// Where entity `e` is in `feed` at `alpha` (x, z) and how it is turned,
+/// as `loadUnit` draws it (its position lerped, its rotation slerped; a
+/// zero quaternion is the identity), if it is there.
+fn unit_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<(Vec2, Quat)> {
     let feed = feed?;
     let row = feed.entities.iter().position(|&x| x == e)?;
     let c = &feed.columns;
     let f = |attr: usize| f32::from_bits(c[attr][row]);
     let prev = Vec2::new(f(ATTR_PREV_X), f(ATTR_PREV_Y));
-    Some(prev.lerp(Vec2::new(f(ATTR_X), f(ATTR_Y)), alpha))
+    let quat = |a: usize| {
+        let q = Quat::from_xyzw(f(a), f(a + 1), f(a + 2), f(a + 3));
+        if q.length_squared() > 1e-12 {
+            q.normalize()
+        } else {
+            Quat::IDENTITY
+        }
+    };
+    let rot = quat(ATTR_PREV_ROT_X).slerp(quat(ATTR_ROT_X), alpha.clamp(0.0, 1.0));
+    Some((prev.lerp(Vec2::new(f(ATTR_X), f(ATTR_Y)), alpha), rot))
+}
+
+/// Where `at` is this frame: x, the height (as [`Placed::pos`]), z, and
+/// where its ground is taken. An effect on a unit is placed from the unit
+/// as drawn, its height over the unit's ground point; else (and when the
+/// unit is not drawn) where it was sent.
+fn place(at: &Placed, feed: Option<&Feed>, alpha: f32) -> ([f32; 3], Option<[f32; 2]>) {
+    if let Some(local) = at.local
+        && let Some((p, rot)) = unit_at(feed, at.from, alpha)
+    {
+        let w = rot * Vec3::from(local);
+        let ground = at.ground.then_some([p.x, p.y]);
+        return ([p.x + w.x, at.pos[1] + w.y, p.y + w.z], ground);
+    }
+    (at.sent, None)
 }
 
 /// Layer `l` of an effect at `at`, `age` seconds after it was due: `n`
@@ -391,8 +444,12 @@ fn entity_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<Vec2> {
 #[allow(clippy::too_many_arguments)]
 fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<&Feed>, alpha: f32, out: &mut Started) {
     let seed = at.seed ^ l.seed;
-    let (mut x, mut z) = (at.pos[0], at.pos[2]);
+    // An effect on a unit follows it with its offset; a `follow` layer
+    // of one that is not takes the unit's centre.
+    let (pos, ground_at) = place(at, feed, alpha);
+    let (mut x, mut z) = (pos[0], pos[2]);
     if l.follow
+        && at.local.is_none()
         && let Some(p) = entity_at(feed, at.from, alpha)
     {
         (x, z) = (p.x, p.y);
@@ -407,13 +464,14 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
             if n == 0 || age >= def.max_life() {
                 return;
             }
-            let (y, ground) = match l.y {
-                Some(y) => (y, true),
-                None => (at.pos[1], at.ground),
+            let (y, ground, ground_at) = match l.y {
+                Some(y) => (y, true, None),
+                None => (pos[1], at.ground, ground_at),
             };
             let burst = |pos: Vec2, count: u32, k: u32| Burst {
                 pos: [pos.x, y, pos.y],
                 ground,
+                ground_at,
                 effect: kind,
                 count,
                 scale: at.scale * l.scale,
@@ -465,6 +523,58 @@ mod tests {
             depth,
             ..FxRecord::default()
         }
+    }
+
+    /// An effect on a unit is placed from the unit as drawn: its offset
+    /// turned by the unit's slerped rotation from its lerped position, its
+    /// ground taken at the unit's ground point; where it was sent when the
+    /// unit is not in the feed.
+    #[test]
+    fn an_effect_on_a_unit_moves_and_turns_with_it() {
+        let mut feed = Feed::default();
+        // Unit 7 from (0, 0) to (10, 20), turned from none to a quarter
+        // turn about up (+x forward to -z).
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let mut words = [0u32; crate::feed::ATTRIBUTE_COUNT];
+        words[ATTR_X] = 10f32.to_bits();
+        words[ATTR_Y] = 20f32.to_bits();
+        for (k, v) in [0.0, half, 0.0, half].into_iter().enumerate() {
+            words[ATTR_ROT_X + k] = f32::to_bits(v);
+        }
+        words[ATTR_PREV_ROT_X + 3] = 1f32.to_bits();
+        for (c, w) in feed.columns.iter_mut().zip(words) {
+            c.push(w);
+        }
+        feed.entities.push(7);
+        feed.shown.push(crate::feed::Shown::Own);
+        let mut r = record(1, "muzzle_flash", FX_ATTACHED, 0.0);
+        (r.from, r.local) = (7, [2.0, 1.0, 0.0]);
+        let at = Placed::of(&r, None);
+        // At the end of the step: 2 m forward is 2 m along -z.
+        let (pos, ground) = place(&at, Some(&feed), 1.0);
+        let want = [10.0, 1.0, 18.0];
+        assert!(pos.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{pos:?}");
+        assert_eq!(ground, Some([10.0, 20.0]));
+        // Half way: half the turn, half the way.
+        let (pos, _) = place(&at, Some(&feed), 0.5);
+        let a = std::f32::consts::FRAC_PI_4;
+        let want = [5.0 + 2.0 * a.cos(), 1.0, 10.0 - 2.0 * a.sin()];
+        assert!(pos.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{pos:?}");
+        // Not drawn: where it was sent, over the ground under it.
+        r.from = 8;
+        assert_eq!(place(&Placed::of(&r, None), Some(&feed), 1.0), (r.pos, None));
+        // A burst layer takes the placement.
+        let mut out = Started::default();
+        let mut fx = Fx::with(cat());
+        r.from = 7;
+        fx.start(r.effect, Placed::of(&r, None), 0.0);
+        fx.advance(0.0, Some(&feed), 1.0, &mut out);
+        let b = out.bursts.first().expect("a burst");
+        assert!(
+            (b.pos[0] - 10.0).abs() < 1e-5 && (b.pos[2] - 18.0).abs() < 1e-5,
+            "{b:?}"
+        );
+        assert_eq!(b.ground_at, Some([10.0, 20.0]));
     }
 
     fn kinds(out: &Started) -> Vec<u32> {

@@ -136,18 +136,36 @@ impl FxTap {
     /// and `from` entity (Skirmish's `FxRecord`: `from` at byte 64, the
     /// effect's index at 80).
     fn take(&self) -> Vec<(&str, u64)> {
+        self.take_placed()
+            .into_iter()
+            .map(|(name, from, _)| (name, from))
+            .collect()
+    }
+
+    /// [`Self::take`] with each record's `pos` (byte 32) and, when it is
+    /// on its unit (`FX_ATTACHED` in `flags`, byte 88), its `local` (byte
+    /// 92).
+    fn take_placed(&self) -> Vec<(&str, u64, Sent)> {
+        let f3 = |r: &[u8], at: usize| -> [f32; 3] {
+            std::array::from_fn(|k| f32::from_le_bytes(r[at + 4 * k..at + 4 * k + 4].try_into().unwrap()))
+        };
         self.channel
             .take_sent()
             .iter()
             .map(|r| {
-                assert_eq!(r.len(), 96, "an FxRecord");
+                assert_eq!(r.len(), 104, "an FxRecord");
                 let from = u64::from_le_bytes(r[64..72].try_into().unwrap());
                 let effect = u32::from_le_bytes(r[80..84].try_into().unwrap());
-                (self.names[effect as usize].as_str(), from)
+                let flags = u32::from_le_bytes(r[88..92].try_into().unwrap());
+                let local = (flags & 2 != 0).then(|| f3(r, 92));
+                (self.names[effect as usize].as_str(), from, (f3(r, 32), local))
             })
             .collect()
     }
 }
+
+/// A sent effect record's `pos`, and its `local` when it is on its unit.
+type Sent = ([f32; 3], Option<[f32; 3]>);
 
 /// The game, its content's catalogue and models.
 struct Game {
@@ -260,6 +278,8 @@ struct Watched {
     flashes: u64,
     impacts: u64,
     smokes: u64,
+    /// Effects sent on their unit, each checked against its unit.
+    attached: u64,
     explosions: u64,
     /// Units seen dying, and of those, seen gone again.
     killed: u64,
@@ -457,7 +477,47 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                 }
                 states.insert(e, state);
             }
-            let effects = fx.take();
+            let placed = fx.take_placed();
+            // An effect on a unit: its offset, turned by the unit's
+            // orientation from its ground point, is where it was sent.
+            if placed.iter().any(|p| p.2.1.is_some()) {
+                let rows = |name: &str| -> Result<BTreeMap<u64, Vec<f32>>> {
+                    Ok(rt
+                        .rows(&world, name)?
+                        .into_iter()
+                        .map(|(e, b)| {
+                            (
+                                e,
+                                b.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect(),
+                            )
+                        })
+                        .collect())
+                };
+                let (positions, orientations) = (rows("Position")?, rows("Orientation")?);
+                for (name, from, (pos, local)) in &placed {
+                    let Some(l) = local else { continue };
+                    let (p, q) = (&positions[from], &orientations[from]);
+                    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+                    // `l` turned by (x, y, z, w).
+                    let t = [
+                        2.0 * (y * l[2] - z * l[1]),
+                        2.0 * (z * l[0] - x * l[2]),
+                        2.0 * (x * l[1] - y * l[0]),
+                    ];
+                    let v = [
+                        l[0] + w * t[0] + (y * t[2] - z * t[1]),
+                        l[1] + w * t[1] + (z * t[0] - x * t[2]),
+                        l[2] + w * t[2] + (x * t[1] - y * t[0]),
+                    ];
+                    let want = [p[0] + v[0], v[1], p[1] + v[2]];
+                    ensure!(
+                        (0..3).all(|k| (pos[k] - want[k]).abs() < 1e-3),
+                        "{name} on {from:#x}: sent at {pos:?}, its offset {l:?} gives {want:?}"
+                    );
+                    seen.attached += 1;
+                }
+            }
+            let effects: Vec<(&str, u64)> = placed.iter().map(|p| (p.0, p.1)).collect();
             let shooters: BTreeSet<u64> = effects.iter().filter(|f| f.0 == "muzzle_flash").map(|f| f.1).collect();
             for f in &effects {
                 match f.0 {
@@ -527,7 +587,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     let (winner, at, d, seen, parts) = decisive(4)?;
     println!("bot match: winner {winner:#x} at tick {at}, digest {:032x}", d);
     ensure!(
-        seen.flashes > 0 && seen.impacts > 0 && seen.idle > 0 && seen.running > 0,
+        seen.flashes > 0 && seen.impacts > 0 && seen.idle > 0 && seen.running > 0 && seen.attached > 0,
         "the foxes shot, were hit, idled and ran: {seen:?}"
     );
     ensure!(
@@ -559,7 +619,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         parts_table(&parts)
     );
     ensure!(
-        (winner, at, d) == (0, 11280, 0xbbef_a46b_273e_0246_6379_1fcc_4078_e1d9),
+        (winner, at, d) == (0, 11280, 0xb872_1eb8_1f39_1f19_3c10_dc02_435a_1f84),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -575,7 +635,7 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Fx", 0xeefa4e5c7aad2f8afe47f01dcdee46ca, 2),
+    ("Fx", 0xeb7cc8a972a84c5dd6dfac53d0cf8475, 2),
     ("BoneId", 0xaaff0612c204f42c299ffdff6a2b740f, 36),
     ("NavAgent", 0xd847fd878d82732063e8c9a0abdb4804, 80),
     ("NavMode", 0x7ad5f08f291b0a3e7dcecfd804bfd44d, 80),

@@ -49,7 +49,7 @@ const TICKS: u64 = 120;
 /// `games/skirmish/src/view.rs`'s.
 const WOBBLE: f32 = 96.0;
 
-/// Skirmish's `FxRecord` (96 bytes) as this test reads it.
+/// Skirmish's `FxRecord` (104 bytes) as this test reads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Rec {
     id: u64,
@@ -58,7 +58,7 @@ struct Rec {
     ack: u64,
     pos: [f32; 3],
     flags: u32,
-    bytes: [u8; 96],
+    bytes: [u8; 104],
 }
 
 fn rec(b: &[u8]) -> Rec {
@@ -84,7 +84,7 @@ fn shared(bytes: &[u8]) -> (u32, Vec<Rec>) {
     let observer = u32::from_le_bytes(bytes[..4].try_into().unwrap());
     (
         observer,
-        bytes[8..].as_chunks::<96>().0.iter().map(|r| rec(r)).collect(),
+        bytes[8..].as_chunks::<104>().0.iter().map(|r| rec(r)).collect(),
     )
 }
 
@@ -477,7 +477,7 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
             }
             // The client's turn: it acknowledges what it has not drawn.
             let mut turn = fx[o].begin(Side::Render);
-            for r in turn.shared[8..].as_chunks_mut::<96>().0 {
+            for r in turn.shared[8..].as_chunks_mut::<104>().0 {
                 if r[24..32] == [0; 8] {
                     r[24..32].copy_from_slice(&t.to_le_bytes());
                     let id = u64::from_le_bytes(r[..8].try_into().unwrap());
@@ -548,7 +548,7 @@ fn a_new_observer_starts_the_fx_buffer_over() -> Result<()> {
         rt.tick(&mut world, 2)?;
         stream(&mut rt, &mut world, 0)?;
         let mut turn = fx.begin(Side::Render);
-        for r in turn.shared[8..].as_chunks_mut::<96>().0 {
+        for r in turn.shared[8..].as_chunks_mut::<104>().0 {
             r[24..32].copy_from_slice(&world.tick.to_le_bytes());
         }
         fx.commit(Side::Render, turn.shared);
