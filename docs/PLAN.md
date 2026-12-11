@@ -9576,7 +9576,7 @@ Progress:
     normal `normalize(-sx, 1, -sz)`; only `+ - * /` and `sqrt`. It reads 16 corners (64 cells) a
     row. A host query has no optional term, so two host systems write it: `ground_units` (rows
     with a `NavAgent`, dying ones too, after `nav`) and `ground_fixed` (rows without, after
-    `ground`); both read the store's current version, one thread each. Skirmish schedules them
+    `ground`); both read the store's current version, in slices of 512 rows on the nav service's pool (item 26). Skirmish schedules them
     right after `host(nav)` and gives `Ground` to its `unit` and `structure` defs; they pack into
     the layers after `nav` (`ground_units` beside `face`, which reads nothing of it yet).
 
@@ -9719,7 +9719,7 @@ Progress:
     systems' +0.7 ms is `face`'s tilt, `acquire`'s ground reads and `fit_volumes`. The two runs
     differ slightly in play (949,150 commands against 949,682). Picking: a click's ray against
     10,000 tilted boxes takes 0.19 to 0.21 ms natively (a throwaway host test, not kept; the
-    module runs it in WASM). Next: sample over row ranges on the workers, as `spatial` does.
+    module runs it in WASM). Item 26 moved the sample onto the workers.
 
     The full suites: the workspace (`--no-fail-fast`) fails three tests this branch does not
     touch: `ae_model`'s `the_basis_branch_follows_the_codes` and
@@ -9728,6 +9728,27 @@ Progress:
     alone. `ae_render --test gpu` passes, 19 of 19 (its validation messages are the three tests
     that provoke them); `--test skirmish` 64 of 68, and the four `m16_baseline_*` fail on master
     with the same hashes (`218e0c7b…`, `1bdb52b9…`, `93064d94…`, `737bbd1b…`).
+
+26. **The samplers on the workers.** `ground_units` and `ground_fixed` cut every table of their
+    query into slices of 512 rows and sample them with one `Par::map` on the nav service's
+    shared pool, then copy the results into the `Ground` column in row order. A row's sample
+    depends on its own position and class alone, so no digest moves (`8276001f…` in the run
+    below, the same on both builds; `skirmish` and `ground_feed` pass unchanged). One
+    dispatch a tick, not one per table: the units come in about 19 tables a tick, most under
+    the pool's 1,024-row floor, and a per-table first version reached only 2.7× (0.82 ms).
+    Measured 2026-12-11, machine idle, with consent, the command of item 25 (16,009 units, 4
+    workers, release), the previous commit and this one alternated:
+
+    | | before | after |
+    |---|---|---|
+    | tick median | 9.43, 9.32 ms | 8.53, 8.00 ms |
+    | host systems | 5.04, 5.05 ms/tick | 4.05, 3.84 ms/tick |
+    | `host ground_units` | 1.76, 1.76 ms/tick | 0.62, 0.60 ms/tick |
+    | layer 5 (`ground_units spatial scan craters judge`) | 1.97, 1.98 ms | 0.88, 0.84 ms |
+
+    The units' map runs at 3.6× on 4 threads; `ground_fixed`'s few rows make one slice and stay
+    on the caller. The before runs' medians sit above item 25's (8.87, 8.90 ms) on the same
+    binary: compare within one session only.
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt, the

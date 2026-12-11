@@ -462,7 +462,8 @@ After `nav`, the plugin's `ground_units` and `ground_fixed` give every body its 
 height and normal of what it stands on, sampled on the store's current version as the client
 module draws the terrain (`ae_ground::sample`: corner heights, each the mean of the cells around
 it, filtered bilinearly; the corners' Sobel slopes filtered the same way), in the sim's float
-rules. A surface mover's (by its movement class) is the water level, flat, where the water covers
+rules, in slices of 512 rows on the nav service's pool (a row's sample is its own, so the split
+changes no bit). A surface mover's (by its movement class) is the water level, flat, where the water covers
 the bed. Skirmish's `face` tilts each unit on it by the unit's `Upright` (0 to 1: up becomes
 `normalize(lerp(up, normal, 1 − u))`), and `bone_world` measures bone heights from its `y`, so
 aims cross real height differences. Units tilt and aim on this committed ground while nav moves
