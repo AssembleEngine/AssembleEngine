@@ -9634,8 +9634,34 @@ Progress:
     checked against master. No Skirmish unit floats with an `Upright`, so no test draws the
     scaled tilt.
 
+22. **Step 6: effects on a unit move and turn with it as drawn** (`games/skirmish`'s `effect`,
+    `view`; `ae_sdk::fx`; `client/skirmish`'s `fx`, `particles`, `particles_spawn.comp`).
+    `FxRecord` gains `FX_ATTACHED` and `local` (the point in the `from` unit's frame from its
+    ground point; 104 bytes, was 96), and the lasting `Fx` the same two fields. `pos` stays the
+    world point (the stream's visibility and water flag, and the client's fallback when the unit
+    is not in its feed). `fx::at_bone` gives `BonePoint::local`, and `fx::local` turns a point
+    into it; Skirmish puts muzzle flashes, impacts and wreck smoke on their units, and leaves the
+    death explosion where it went off. The module places each layer of an effect on a unit from
+    the unit as drawn (`fx::place`: position lerped, rotation slerped, the offset turned by it),
+    its height over the unit's ground point: a `Burst` names where its ground is taken
+    (`ground_at`; spawn info bit 17, the point in `age.yz`), which fixes a flash on a slope
+    taking the ground under itself (slope × offset off). A `follow` layer of an effect on a unit
+    keeps its offset; one of an effect that is not still takes the unit's centre.
+
+    Tests: the golden bot match now checks every record on a unit against the unit's position
+    and orientation at the end of its tick (3,622 records, within 1e-3); only the `Fx` part moved
+    (its layout), winner and tick unchanged, total re-pinned to `b8721eb8…` (was `bbefa46b…`).
+    The archive game ends with no `Fx` rows, so its total is unchanged. The module's
+    `an_effect_on_a_unit_moves_and_turns_with_it` places one on a unit turning a quarter about up
+    at two alphas, without its unit, and through a burst layer. `skirmish_stream` (records read
+    at 104 bytes), `fx`, `anim`, `ground_feed`, ae-headless's `packages`, `lockstep` and `replay`
+    pass; 64 of the 68 scene GPU tests pass with no validation messages, the four
+    `m16_baseline_*` failing with the same hashes as before. Burst lights are still lifted by the
+    ground under the light, and the drawn size's enlargement at a distance (`sizeUnit`) and the
+    wave tilt do not move an effect's offset.
+
 Not built yet:
-- steps 6 and 7 (unit-relative effects; picking on volumes).
+- step 7 (picking on volumes).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the

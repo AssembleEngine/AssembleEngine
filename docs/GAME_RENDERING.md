@@ -617,7 +617,10 @@ decides what goes on it, as it does for rows.
   (`ae_sdk::channel::send`). The runtime merges the workers' sends in key order into the channel's
   outbox. A lasting one (the explosion, 1.5 s) is an entity of its own: `Fx` and an `Expires`, no
   `Position` or `Body`, so nothing targets, senses or streams it as a unit. `expire` despawns it.
-  Sends never change the sim: with no channel (headless, replays) they are dropped.
+  Sends never change the sim: with no channel (headless, replays) they are dropped. An effect may
+  be on its `from` unit (`FX_ATTACHED`; Skirmish's flashes, impacts and smoke): `local` is where on
+  the unit, in its frame from its ground point (`fx::at_bone`'s `BonePoint::local`), and `pos`
+  stays the world point the stream's visibility and water flag use.
 - **The stream** (`view.rs`). `view_fx` takes the sim's turn on the channel (`begin`, `commit`).
   It appends the outbox's records whose point the observer has in line of sight (all for the
   spectator), flagging one over water (`nav:water`). It drops what has expired, and empties the
@@ -625,7 +628,11 @@ decides what goes on it, as it does for rows.
   buffer lacks, with its start. Each record is sent once and kept until it expires.
 - **The module** (`client/skirmish/src/fx.rs`). Each frame it takes its turn. It acknowledges each
   record not drawn yet once the frame shows its tick (`ack`, that tick), and starts it as far into
-  its life as the frame is past its start. A lasting effect seen late starts part way: its bursts
+  its life as the frame is past its start. Each layer of an effect on a unit is placed from the
+  unit as `loadUnit` draws it (its position lerped and its rotation slerped by the frame's alpha,
+  the offset turned by it), its height over the unit's ground point (a burst names where its
+  ground is taken: spawn info bit 17, the point in `age.yz`), and at `pos` when the unit is not in
+  the feed. A lasting effect seen late starts part way: its bursts
   spawn aged, and the spawn shader moves each particle where the simulation's step would have it by
   then (gravity, then exponential drag, in closed form). An emitter skips what it would have
   emitted. A new observer drops what runs and wipes the particles, so what it sees starts again
