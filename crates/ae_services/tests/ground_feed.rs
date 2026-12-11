@@ -12,7 +12,9 @@
 //!   the rects taken with it, and against the start map the last differs
 //!   only there: craters dug down, rims and ejecta raised.
 //! * Every unit's and building's `Ground` at the end is the last version
-//!   sampled at its `Position`.
+//!   sampled at its `Position`, and every live unit stands on it by its
+//!   `Upright`: its `Orientation` carries up to `lerp(up, normal, 1 - u)`,
+//!   normalised.
 //! * The second game parameter's crater scale (500%) digs deeper craters.
 //!
 //! The column arena is process-wide, so this file holds one test.
@@ -210,6 +212,44 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         grounds.len()
     );
     println!("{} grounds: {tilted} tilted, {on_craters} on craters", grounds.len());
+
+    // Every live unit stands on its ground by its uprightness: its
+    // orientation carries up to the normal blended toward up by `u`.
+    let grounds: std::collections::BTreeMap<u64, Vec<f32>> = grounds.into_iter().map(|(e, b)| (e, f32s(&b))).collect();
+    let dying: std::collections::BTreeSet<u64> = rt.rows(&world, "Dying")?.into_iter().map(|(e, _)| e).collect();
+    let orientations: std::collections::BTreeMap<u64, Vec<f32>> = rt
+        .rows(&world, "Orientation")?
+        .into_iter()
+        .map(|(e, b)| (e, f32s(&b)))
+        .collect();
+    let (mut stood, mut leaning) = (0, 0);
+    for (e, bytes) in rt.rows(&world, "Upright")? {
+        if dying.contains(&e) {
+            continue;
+        }
+        let (u, g, q) = (f32s(&bytes)[0], &grounds[&e], &orientations[&e]);
+        let t = 1.0 - u;
+        let ny = (1.0 - g[1] * g[1] - g[2] * g[2]).max(0.0).sqrt();
+        let n = [g[1] * t, 1.0 + (ny - 1.0) * t, g[2] * t];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let want = n.map(|v| v / len);
+        // Up turned by the quaternion (x, y, z, w).
+        let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+        let up = [
+            2.0 * (x * y - w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z + w * x),
+        ];
+        let off = (0..3).map(|k| (up[k] - want[k]).abs()).fold(0.0f32, f32::max);
+        ensure!(
+            off < 1e-5,
+            "entity {e:#x}: upright {u}, ground {g:?}: up {up:?}, want {want:?}"
+        );
+        stood += 1;
+        leaning += (want[1] < 1.0 - 1e-6) as usize;
+    }
+    ensure!(leaning > 0, "{stood} units stood, none leaning");
+    println!("{stood} units stood on their ground, {leaning} leaning");
 
     // New units on the indices of removed ones (a later generation).
     let first = first.unwrap_or_default();

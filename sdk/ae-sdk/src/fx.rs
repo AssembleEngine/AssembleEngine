@@ -9,10 +9,11 @@
 use crate::Entity;
 use crate::aim::{Orientation, bone_world};
 use crate::anim::Axis;
-use crate::nav::{Body, Position};
+use crate::nav::{Body, Ground, Position};
 
 /// A point at a bone, in the world: world nav x, the height above the
-/// unit's ground point, nav y (`aim::bone_world`'s frame), and the bone's
+/// unit's ground point, nav y (`aim::bone_world` with `Ground::default()`:
+/// the client lifts an effect by the terrain under it), and the bone's
 /// world forward (a unit vector).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BonePoint {
@@ -50,7 +51,7 @@ pub fn at_bone(
     body: &Body,
     orientation: &Orientation,
 ) -> BonePoint {
-    let at = bone_world(unit, model, bone, tick, pos, body, orientation);
+    let at = bone_world(unit, model, bone, tick, pos, body, orientation, &Ground::default());
     let o = at.point(offset);
     BonePoint {
         pos: [at.pos[0] + o[0], at.pos[1] + o[1], at.pos[2] + o[2]],

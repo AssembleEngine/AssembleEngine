@@ -106,7 +106,8 @@ use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
 use ae_sdk::life::{self, Dying, Fate};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainCrater, mode,
+    ANY_DEPTH, Body, CELL_SIZE, Ground, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainCrater,
+    mode,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::{Entity, Run, Spawn, despawn, emit, schedule, system};
@@ -950,6 +951,45 @@ fn wrap(a: f32) -> f32 {
     }
 }
 
+/// `o` with its tilt taken off: the shortest arc from where `o` carries up
+/// back to up, applied after `o`, keeping only the turn about up (so the
+/// result is exactly a turn about up). An orientation that is already a
+/// turn about up is returned as it is.
+fn untilted(o: Orientation) -> Orientation {
+    use ae_sdk::anim::math::{qmul, qnorm};
+    if o.rot[0] == 0.0 && o.rot[2] == 0.0 {
+        return o;
+    }
+    let m = o.to_world([0.0, 1.0, 0.0]);
+    // The arc from m to up: axis m × up, half-way by 1 + m·up.
+    let back = qnorm([-m[2], 0.0, m[0], 1.0 + m[1]]);
+    let h = qmul(back, o.rot);
+    Orientation {
+        rot: qnorm([0.0, h[1], 0.0, h[3]]),
+    }
+}
+
+/// `heading` (a turn about up) stood on `ground` by `upright`: tilted by
+/// the shortest arc from up to `normalize(lerp(up, n, 1 - upright))` of
+/// the ground's normal `n`, applied after the heading. Upright 1 or level
+/// ground leaves it as it is.
+fn stood(heading: Orientation, ground: &Ground, upright: f32) -> Orientation {
+    use ae_sdk::anim::math::{qmul, qnorm};
+    let t = 1.0 - upright.clamp(0.0, 1.0);
+    if t == 0.0 || (ground.nx == 0.0 && ground.nz == 0.0) {
+        return heading;
+    }
+    let ny = libm::sqrtf((1.0 - ground.nx * ground.nx - ground.nz * ground.nz).max(0.0));
+    let (x, y, z) = (ground.nx * t, 1.0 + (ny - 1.0) * t, ground.nz * t);
+    let len = libm::sqrtf(x * x + y * y + z * z);
+    let (x, y, z) = (x / len, y / len, z / len);
+    // The arc from up to (x, y, z): axis up × n, half-way by 1 + up·n.
+    let tilt = qnorm([z, 0.0, -x, 1.0 + y]);
+    Orientation {
+        rot: qnorm(qmul(tilt, heading.rot)),
+    }
+}
+
 /// `o` turned about up toward ground direction `(dx, dy)`, by at most
 /// `step` radians, and how far it turned.
 fn turn_toward(o: Orientation, dx: f32, dy: f32, step: f32) -> (Orientation, f32) {
@@ -992,23 +1032,27 @@ fn crossfade(anim: &Animator, l: &Layers, clip: u16, ms: u32) -> anim::Cmd {
 }
 
 /// Facing and gait: a moving unit turns toward its velocity, a standing
-/// one toward its target; it runs while it moves, at a pace that follows
-/// its ground speed, and idles while it stands. A body turning faster than
+/// one toward its target, and every unit stands on the ground under it by
+/// its [`Upright`] (its turn about up taken from its orientation, turned,
+/// then tilted again: [`untilted`], [`stood`]); it runs while it moves, at
+/// a pace that follows its ground speed, and idles while it stands. A body turning faster than
 /// [`RESOLVE_TURN`] carries the aim chain off its solve, so then a unit
 /// that has a target is asked to aim again: it answers (and fires) once
 /// its body has settled.
 #[system(
-    read(Position, Body, Aim, Layers),
+    read(Position, Body, Aim, Layers, Ground, Upright),
     write(Orientation, Weapons, Callins),
     emits(AnimCmd),
     without(Dying)
 )]
 fn face(run: &Run) {
-    let (positions, bodies, aims, layers, orientations, weapons, posts, ids) = (
+    let (positions, bodies, aims, layers, grounds, upright, orientations, weapons, posts, ids) = (
         run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Aim>(),
         run.read::<Layers>(),
+        run.read::<Ground>(),
+        run.read::<Upright>(),
         run.write::<Orientation>(),
         run.write::<Weapons>(),
         run.write::<Callins>(),
@@ -1023,11 +1067,13 @@ fn face(run: &Run) {
         }
         let speed2 = b.vx * b.vx + b.vy * b.vy;
         let mut turned = 0.0;
+        let mut heading = untilted(*o);
         if speed2 > STAND_BELOW * STAND_BELOW {
-            (*o, turned) = turn_toward(*o, b.vx, b.vy, TURN_RATE * DT);
+            (heading, turned) = turn_toward(heading, b.vx, b.vy, TURN_RATE * DT);
         } else if aim.target != Entity(0) {
-            (*o, turned) = turn_toward(*o, aim.x - p.x, aim.y - p.y, TURN_RATE * DT);
+            (heading, turned) = turn_toward(heading, aim.x - p.x, aim.y - p.y, TURN_RATE * DT);
         }
+        *o = stood(heading, &grounds[i], upright[i].u);
         let l = &layers[i];
         let Some(n) = cache.of(l.model) else { continue };
         let anim = Animator::new(ids[i], run.tick());
@@ -1055,20 +1101,21 @@ fn face(run: &Run) {
 /// `b_Spine02_03` if it has a model, else half its radius up) and `AIM`
 /// is posted; a target lost posts [`LOST`].
 #[system(
-    read(Team, Position, Body, Weapon, Layers, Orientation),
+    read(Team, Position, Body, Weapon, Layers, Orientation, Ground),
     write(Aim, Weapons, Callins),
-    get(Position, Body, Layers, Orientation, BoneId, BoneAnim),
+    get(Position, Body, Layers, Orientation, Ground, BoneId, BoneAnim),
     reads_events(Seen),
     without(Dying)
 )]
 fn acquire(run: &Run) {
-    let (teams, positions, bodies, weapon, layers, orientations, aims, weapons, posts, ids) = (
+    let (teams, positions, bodies, weapon, layers, orientations, grounds, aims, weapons, posts, ids) = (
         run.read::<Team>(),
         run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Weapon>(),
         run.read::<Layers>(),
         run.read::<Orientation>(),
+        run.read::<Ground>(),
         run.write::<Aim>(),
         run.write::<Weapons>(),
         run.write::<Callins>(),
@@ -1107,6 +1154,7 @@ fn acquire(run: &Run) {
         if !new && !(ids[i].0 + tick).is_multiple_of(AIM_EVERY) {
             continue;
         }
+        let tg = run.get_of::<Ground>(p.entity).unwrap_or_default();
         let chest = match (
             run.get_of::<Layers>(p.entity),
             run.get_of::<Position>(p.entity),
@@ -1114,13 +1162,23 @@ fn acquire(run: &Run) {
             run.get_of::<Orientation>(p.entity),
         ) {
             (Some(l), Some(tp), Some(tb), Some(to)) => match cache.of(l.model) {
-                Some(n) => bone_world(p.entity, l.model, n.spine2, tick, &tp, &tb, &to).pos,
-                None => [p.x, p.radius * 0.5, p.y],
+                Some(n) => bone_world(p.entity, l.model, n.spine2, tick, &tp, &tb, &to, &tg).pos,
+                None => [p.x, tg.y + p.radius * 0.5, p.y],
             },
-            _ => [p.x, p.radius * 0.5, p.y],
+            _ => [p.x, tg.y + p.radius * 0.5, p.y],
         };
         let w = &mut weapons[i];
-        let from = bone_world(ids[i], layers[i].model, w.aim_from[0], tick, &at, &b, &orientations[i]).pos;
+        let from = bone_world(
+            ids[i],
+            layers[i].model,
+            w.aim_from[0],
+            tick,
+            &at,
+            &b,
+            &orientations[i],
+            &grounds[i],
+        )
+        .pos;
         w.ask(0, [chest[0] - from[0], chest[1] - from[1], chest[2] - from[2]]);
         posts[i].post(callin::AIM);
     }
@@ -1189,7 +1247,18 @@ fn fire(run: &Run) {
             // Ahead of the muzzle along where it points: forward for a
             // head, along the arm (as it is at rest) for a gun arm.
             let pointing = cache.of(model).map_or(Axis::FORWARD, |n| n.muzzle().1);
-            let at = bone_world(ids[i], model, bone, tick, &positions[i], &bodies[i], &orientations[i]);
+            // Above the unit's ground point: the client lifts an effect by
+            // the terrain under it.
+            let at = bone_world(
+                ids[i],
+                model,
+                bone,
+                tick,
+                &positions[i],
+                &bodies[i],
+                &orientations[i],
+                &Ground::default(),
+            );
             let o = at.point(pointing.v.map(|v| v * FLASH_OFFSET * r));
             let pos = [at.pos[0] + o[0], at.pos[1] + o[1], at.pos[2] + o[2]];
             let seed = fx::seed(ids[i], tick, effect as u64, bone);
@@ -1528,6 +1597,8 @@ fn on_target(u: Unit, n: Names) -> bool {
         &u.get::<Position>(),
         &u.get::<Body>(),
         &u.get::<Orientation>(),
+        // Only the direction is used: no height needed.
+        &Ground::default(),
     )
     .dir(pointing);
     let d = u.get::<Weapons>().dir(0);

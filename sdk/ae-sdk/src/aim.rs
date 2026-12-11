@@ -6,7 +6,7 @@
 
 use crate::anim::math::{self, Mat3, norm, qconj, qmul, qnorm, qrot};
 use crate::anim::{Axis, Bones, model_info, synced};
-use crate::nav::{Body, Position};
+use crate::nav::{Body, Ground, Position};
 use crate::{Component, Entity, abi};
 
 /// A unit's orientation: the rotation from its frame (x forward, y up, z
@@ -143,7 +143,9 @@ impl Weapons {
 /// Where a bone is in the world ([`bone_world`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoneWorld {
-    /// Its origin: nav x, height above the unit's ground point, nav y.
+    /// Its origin: nav x, height (the ground's `y` given to
+    /// [`bone_world`] plus the bone's height above the unit's ground
+    /// point), nav y.
     pub pos: [f32; 3],
     /// From the unit's frame at rest to the world, as the bone carries it
     /// (the unit's facing, and the bone's motion from its rest; scale and
@@ -169,10 +171,12 @@ impl BoneWorld {
 /// `now`, for a unit at `pos`, of `body`'s radius, with `orientation`: the
 /// sim's view of the pose ([`crate::anim::synced`]: custom bones and rest
 /// locals; a clip-driven bone counts as at rest), the model fitted to the
-/// unit's radius as the renderer draws it, from the unit's ground point
-/// (the sim has no terrain height: heights are above that point). Where aim
-/// directions are measured from, and shots leave from. The calling system
-/// declares `get(BoneId, BoneAnim)`.
+/// unit's radius as the renderer draws it, from the unit's ground point at
+/// `ground`'s height (the unit's [`Ground`]; `Ground::default()` gives
+/// heights above the ground point). Where aim directions are measured
+/// from, and shots leave from. The calling system declares `get(BoneId,
+/// BoneAnim)`.
+#[allow(clippy::too_many_arguments)]
 pub fn bone_world(
     unit: Entity,
     model: u64,
@@ -181,11 +185,13 @@ pub fn bone_world(
     pos: &Position,
     body: &Body,
     orientation: &Orientation,
+    ground: &Ground,
 ) -> BoneWorld {
-    bone_world_of(model, &Bones::of(unit), bone, now, pos, body, orientation)
+    bone_world_of(model, &Bones::of(unit), bone, now, pos, body, orientation, ground)
 }
 
 /// [`bone_world`] with the unit's custom bones read already.
+#[allow(clippy::too_many_arguments)]
 pub fn bone_world_of(
     model: u64,
     bones: &Bones,
@@ -194,11 +200,12 @@ pub fn bone_world_of(
     pos: &Position,
     body: &Body,
     orientation: &Orientation,
+    ground: &Ground,
 ) -> BoneWorld {
     let facing = math::quat_mat3(orientation.rot);
     let (Some(info), Some(s)) = (model_info(model), synced(model, bones, bone, now, false)) else {
         return BoneWorld {
-            pos: [pos.x, 0.0, pos.y],
+            pos: [pos.x, ground.y, pos.y],
             basis: facing,
         };
     };
@@ -211,7 +218,7 @@ pub fn bone_world_of(
     let v = qrot(orientation.rot, p);
     let carried = math::mat3_mul(&math::mat3(&s.global), &math::mat3_inverse(&math::mat3(&s.rest_global)));
     BoneWorld {
-        pos: [pos.x + v[0], v[1], pos.y + v[2]],
+        pos: [pos.x + v[0], ground.y + v[1], pos.y + v[2]],
         basis: math::mat3_mul(&facing, &carried),
     }
 }

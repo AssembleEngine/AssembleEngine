@@ -27,6 +27,16 @@ pub struct Look {
     pub class: u32,
 }
 
+/// How far a unit stays upright on a slope (content data, 0 to 1): 1
+/// stands straight up, 0 leans to the ground's normal under it, between
+/// them its up is `normalize(lerp(up, normal, 1 - u))`. `face` tilts the
+/// unit's `Orientation` by it each tick.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Upright {
+    pub u: f32,
+}
+
 /// A ghost: a row of a player's render world showing where that player
 /// last saw an enemy building, not where it is (`tick`: when). Only the
 /// stream systems make them; no sim entity has one.
