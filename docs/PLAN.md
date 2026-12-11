@@ -108,6 +108,76 @@ Binaries: `ae-client`, `ae-headless` (sim only: CI, replay verify, AI host), `ae
 - Replay = header (engine, schema, content hashes, start script) + per-tick commands + periodic digests.
   Save = schema-driven columnar dump + service blobs (not a raw memory image).
 
+### Floats across platforms
+
+Peers on different CPUs and OSes (x86-64 and arm64; Linux, Windows, macOS) must compute the same
+bits, or a lockstep match desyncs. Content the engine produces (`ae-tool model convert`) must too, so
+that a model converted on any machine is the same file.
+
+- **The fingerprint** (`ae_sim --test float_fingerprint`, dev and release): one kernel (`tests/float_guest/src/kernel.rs`)
+  runs 71 float functions (arithmetic, rounding, `min`/`max`, casts, comparisons, `libm`'s f32 and
+  f64 functions: `sqrt`, `sin`, `cos`, `tan`, `acos`, `atan2`, `exp`, `log`, `pow`, `cbrt`, `hypot`, …)
+  over 262,144 inputs each: 32 edge values (±0,
+  subnormals, infinities, NaNs with payloads, cast boundaries, 1e10 and 1e30 as trig arguments), then
+  seeded random bit patterns and values in [-1, 1], [-8, 8] and [-1e4, 1e4]. Each function's results
+  hash to a digest. The test runs the kernel natively and as a guest under `ae_wasm::sim_config`, and
+  checks both against pinned digests. CI's test job runs it on each platform.
+- **What it showed** (2026-12-11, x86-64 natively and aarch64 under `qemu-aarch64`, 1.6 s native and
+  20 s emulated): with every NaN as the canonical NaN, all 71 digests match on both, natively and in
+  WASM, including `min`/`max` on ±0. WASM's raw bits match too: Cranelift canonicalises every NaN it
+  makes. Native raw bits differ wherever an operation makes a NaN (21 of the first 63 functions): the
+  NaN is the CPU's (x86's default NaN has the sign bit set, ARM's does not). Native raw bits are not
+  pinned.
+- **The lint:** the sim-side native crates and the converter (`ae_sim`, `ae_services`, `ae_nav`,
+  `ae_spatial`, `ae_ground`, `ae_sensors`, `ae_gltf`) each have a `clippy.toml` that disallows std's
+  transcendentals (`sin`, `acos`, `powf`, `hypot`, …, f32 and f64), which call the OS's libm, and
+  `powi` (precision unspecified) and `mul_add`. Use the `libm` crate, or `x * x`.
+- **The converter:** `ae_gltf` takes glam with `scalar-math` (glam's SSE2 and NEON paths sum a 4-lane
+  dot product in different orders, `(x+z)+(y+w)` against `(x+y)+(z+w)`) and `libm`. Before, the clip
+  cook's resampled rotations (`Quat::slerp`, `Vec4::normalize`) differed by an ulp or two on arm64 in
+  1,757 of the fox's 2,520 keys. The features unify into every crate built with the converter
+  (`ae-tool`, `ae_render`'s build script and tests); the client's own build and the client module keep
+  SIMD glam. Its transcendentals are `libm`'s (`acosf`, `log2`, `pow`, `cbrtf`). Converting with it
+  moved some stance bounds of Stan, Mike, the Alien, the Demon and the Frog by an ulp against the files
+  converted before on Linux x86-64, which held that platform's answer (built with SSE2 glam and
+  glibc's `sinf`; which of the two moved each value was not measured). The content now holds the
+  portable answer; the pinned sim digests did not change. `ae_gltf`'s
+  `the_converters_math_is_the_same_on_every_platform` hashes 65,536 seeded inputs through each of six
+  groups (the cook's rotation and translation blends and angle, `Mat4::from_scale_rotation_translation`,
+  matrix chains and skinning with `transform_point3`, `Quat::slerp` and `Vec3::lerp`) against pinned
+  digests: the same on x86-64 and under `qemu-aarch64`, dev and release. `ae_gltf --test content` checks that each of Skirmish's
+  nine models (one test each) is its source converted now, and names the part that differs.
+- **C and C++ dependencies** compile with strict IEEE flags, the set RecoilEngine syncs with
+  (`.cargo/config.toml`, per target, read by the `cc` crate; Linux, macOS and windows-gnu, x86-64 and
+  arm64): `-ffp-contract=off` (GCC and Clang fuse `a * b + c` into an FMA on targets that have one),
+  `-fno-fast-math`, `-frounding-math`, and on x86-64 `-mfpmath=sse -mno-fma -mno-fma4`. The build
+  output shows meshopt compiled with them on x86-64 and aarch64. MSVC is not
+  a target. Recoil's `-fsingle-precision-constant` and `-mieee-fp` are left out: the first changes the
+  dependencies' own semantics, the second is about x87, which x86-64 does not use. The meshopt
+  code the converter calls (the simplifier, the cache and fetch optimisers) uses `+ - * /`, `sqrtf`
+  and `fabsf` only, exact in IEEE 754, and no SIMD; without fast-math flags the compilers do not
+  reorder float operations.
+- **Native sources of differences fixed:** `ae_nav`'s terrain generator (river wobble, coast shore)
+  used std `sin`; the `powi(2)` calls in nav are `x * x` (same bits). Skirmish's test orders and
+  measures use `libm`.
+
+Not built yet:
+
+- NaNs. A NaN is a bug in the code, native or WASM, and should stop the sim with an error. Native:
+  a NaN a host system makes has the CPU's bits, so written to a column it would digest differently
+  on x86-64 and arm64. WASM: wasmtime (45.0.3, cranelift 0.132.3) has no option to trap on a NaN;
+  `cranelift_nan_canonicalization` only replaces a NaN result with the canonical one. The ways
+  open: the runtime checks the float fields (`FIELD_F32`, `FIELD_F64` in the schema) of the
+  components each system writes, WASM or native, and of incoming commands, and errors naming the
+  system, component, field and entity; for dev builds, the guest rewritten before compiling so
+  each float operation traps on a NaN result (where it was made); or a patched cranelift pass that
+  traps instead of canonicalising.
+- Images the sim reads (a ground map, softness, resistance) must decode exactly: PNG decodes with
+  integers; the JPEG decoder (zune-jpeg) has separate AVX2, NEON and scalar paths. Textures only drawn
+  may differ.
+- The C/C++ check is indirect (the content test on CI's arm64 jobs); the fingerprint covers Rust and
+  WASM only.
+
 ### Native services (batch: columns in, columns out)
 
 | Crate | From | Notes |
@@ -6688,8 +6758,8 @@ on its own movement class and drawn at its own size, since the renderer fits the
   without start points the bases move in from 15% until the discs fit. Starting units hold their
   places until ordered; only the factory's units go to the rally point.
 - The model is content: `content/models/fox.aemodel` and `fox.rig.json`, the Khronos Fox converted
-  by `ae-tool model convert`. `the_content_fox_is_the_converted_khronos_fox` fails when a format or
-  converter change makes it stale. `ae-client --game skirmish` draws it for looks 1 to 3 (own and
+  by `ae-tool model convert`. `ae_gltf --test content` fails when a format or converter change
+  makes it (or any of Skirmish's models) stale. `ae-client --game skirmish` draws it for looks 1 to 3 (own and
   enemy) when no `--model` is given. The factory keeps its box.
 - The defs give every unit `Anim` (model `fox`), `Orientation`, `Weapons`, `Script`, `Callins` and
   `Aim`. A def's `Orientation` is all zeros, and `face` makes it the identity on the first tick.

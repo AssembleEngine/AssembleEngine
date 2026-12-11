@@ -50,8 +50,8 @@ of another version is refused ("convert it again").
 
   | stream | bytes a vertex |
   |---|---|
-  | position: x, y, z as f16 (16 bits of 0) | 8 |
-  | frame: zeux's `oct11x2+d9` and the bitangent's sign (`gpu::encode_frame`) | 4 |
+  | position: x, y, z as f16, and the tangent's second octahedral code (10 bits) | 8 |
+  | frame: the normal's two octahedral codes, the tangent's first, the bitangent's sign (`gpu::encode_frame`) | 4 |
   | uv0, uv1: unorm16 x, y over the primitive's range (in its draw record) | 4 each |
   | colour: linear RGBA8 | 4 |
   | joints: skinned four u16; rigid one u16 | 8; 2 |
@@ -69,9 +69,14 @@ of another version is refused ("convert it again").
   within 1e-3 of the footprint (f16 keeps 11 bits; a mech's mesh reaches about 2.5 times its
   footprint radius in its T-pose), 3 to 8% of level 1's error, and within 1.2e-3 in the frames of
   every clip (8-bit weights); uvs within 0.016 texels. Normals were within 0.04° with the earlier
-  f16 frame. The one-word frame's bounds are 0.1° for the normal and 0.5° for the tangent (made
-  normal to the normal first); zeux measured 0.08° and 0.45° at worst. Not yet measured on the
-  game's models.
+  f16 frame. The frame holds the normal and the tangent each on the octahedral map, 10 bits a
+  coordinate (code 511 the coordinate 0, so 0 and the folds are exact; each rounding searched), 41
+  bits with the sign: 31 in the frame word and 10 in the position word's high half, which the shadow
+  casters' load reads and ignores. The tangent is stored as given: a model's tangents, averaged over
+  the triangles round a vertex, need not be normal to its normals, and the fragment shader makes them
+  so. Measured (2026-12-11): over every direction 0.153° for the normal and 0.141° for the tangent at
+  worst; on the game's models normals 0.140° to 0.159°, tangents at most 0.130°. The tests bound both
+  at 0.2°.
 - **Materials**: glTF's metallic-roughness: base colour, metallic-roughness, normal (with scale),
   occlusion (with strength), emissive (`KHR_materials_emissive_strength` multiplied in); alpha
   opaque, mask (cutoff) or blend; double-sided. Each texture reference carries its UV set, its
