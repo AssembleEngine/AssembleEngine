@@ -128,10 +128,36 @@ that a model converted on any machine is the same file.
   makes. Native raw bits differ wherever an operation makes a NaN (21 of the first 63 functions): the
   NaN is the CPU's (x86's default NaN has the sign bit set, ARM's does not). Native raw bits are not
   pinned.
-- **The lint:** the sim-side native crates and the converter (`ae_sim`, `ae_services`, `ae_nav`,
-  `ae_spatial`, `ae_ground`, `ae_sensors`, `ae_gltf`) each have a `clippy.toml` that disallows std's
-  transcendentals (`sin`, `acos`, `powf`, `hypot`, …, f32 and f64), which call the OS's libm, and
-  `powi` (precision unspecified) and `mul_add`. Use the `libm` crate, or `x * x`.
+- **`ae_math`, the sim's only float functions.** Sim code, native and WASM, calls `ae_math`
+  (`ae_sdk::math` in guests): core's exact operations (`sqrt`, `floor`, `ceil`, `round`, `trunc`,
+  `fract`; IEEE 754 defines their results, and in the sim's WASM they are instructions the NaN trap
+  covers) and the transcendentals of one `libm` pinned with `=0.2.16`, so every lockfile, the
+  workspace's and each guest's, gets the same implementation. Natively, each function checks its
+  result and aborts the process on a NaN with the function, its arguments and a backtrace (an abort,
+  not a panic: a panic in a nav worker thread would leave the tick waiting for its result); plain
+  `+ - * /` is not checked. No sim crate depends on `libm` (the fingerprint's kernel keeps it, to
+  test libm itself). The call sites (about 95, most in `ae_nav`) were rewritten from clippy's
+  findings to the same operations: Skirmish's and sandbox's digests and the nav golden and
+  reference tests did not move. `ae_sensors` took a NaN position or radius as 0 or as no sensor; a
+  NaN there now aborts.
+- **The lint:** one `clippy.toml`, in each sim crate (`ae_sim`, `ae_services`, `ae_nav`,
+  `ae_spatial`, `ae_ground`, `ae_sensors`, `ae_catalog`), `sdk/ae-sdk` and `games/` (clippy reads
+  the nearest one up from a crate, so the test guests under `crates/ae_sim/tests/` take `ae_sim`'s),
+  disallows std's float functions (the transcendentals, which call the OS's libm; the exact ones,
+  to keep every call in `ae_math`; `powi`, precision unspecified; `mul_add`, an FMA). `ae_math`'s
+  `sim_crates_lint_the_same_rules` keeps the copies equal. The converter (`ae_gltf`) keeps its own
+  `clippy.toml` and `libm`. The guests are not workspace members: `tools/clippy-guests.sh` lints
+  each one that depends on `ae-sdk` (12) for wasm32-wasip1-threads with only
+  `clippy::disallowed_methods` denied; CI's Clippy job runs it.
+- **`ae-tool check-math`** reads the compiled native sim (dev profile): no sim crate's object code
+  may reference a platform libm transcendental (`sinf`, `pow`, `fma`, …, reached or not), and the
+  `ae-headless` binary may import none unless every crate referencing it is listed in the tool's
+  `ALLOWED` (code that never computes sim state; empty today). Exact libcalls (`floorf`, `ceil`, …)
+  are allowed. The clippy bans see only our source; this also sees generic code expanded from
+  dependencies. A planted std `sin` in `ae_spatial` (unreached) and `cos` in `ae-headless`'s `main`
+  were both reported. CI runs it after each platform's tests. It cannot see reordered SIMD sums (a
+  glam dot product is plain adds): sim crates must not compute with SIMD math crates; `ae_services`
+  takes default glam through `ae_model`, for stored model data only.
 - **The converter:** `ae_gltf` takes glam with `scalar-math` (glam's SSE2 and NEON paths sum a 4-lane
   dot product in different orders, `(x+z)+(y+w)` against `(x+y)+(z+w)`) and `libm`. Before, the clip
   cook's resampled rotations (`Quat::slerp`, `Vec4::normalize`) differed by an ulp or two on arm64 in
@@ -174,7 +200,7 @@ that a model converted on any machine is the same file.
   (4,096 each) under `sim_config` and pins a digest of which inputs trap, the same on x86-64 and under
   `qemu-aarch64`. Every NaN an op makes from non-NaN arguments traps, except libm's `sqrtf` and
   `sqrt`: on wasm32 libm's software square root returns a NaN constant for a negative argument, which
-  no instruction makes. Sim code therefore takes `f32::sqrt` (WASM's `sqrt` instruction), which gives
+  no instruction makes. `ae_math::sqrt` is therefore core's (WASM's `sqrt` instruction), which gives
   libm's bits for every non-NaN input (all f32 patterns from +0 to +inf and 2^26 seeded f64 patterns
   compared in WASM, 2026-12-11) and traps. A NaN no arithmetic makes (a constant, a load, bits
   reinterpreted) traps at its first use in arithmetic, not where it appears; sign operations (`neg`,
@@ -201,12 +227,16 @@ that a model converted on any machine is the same file.
 Not built yet:
 
 - NaNs outside WASM arithmetic. Native host systems: a NaN one makes has the CPU's bits, so written
-  to a column it would digest differently on x86-64 and arm64; planned is a check of the float fields
+  to a column it would digest differently on x86-64 and arm64. `ae_math` aborts on a NaN its
+  functions return; one made by plain `+ - * /` is not caught. Planned is a check of the float fields
   (`FIELD_F32`, `FIELD_F64`) of the components host systems write, erroring with the system,
   component, field and entity. Also to check: float fields of command and event payloads (a network
   command carrying a NaN is dropped and counted, like a malformed one) and catalogue floats at load.
   Fields declared `#[field(bytes)]` (`Layers`, `BoneAnim`'s segments) hide their floats from the
   schema; a `#[derive(Field)]` that flattens nested `#[repr(C)]` structs would expose them.
+- NaN tolerated in sim code: `ae_sdk::anim::frame_after` takes NaN seconds as 0 (`!(seconds >
+  0.0)`); Skirmish's stop orders hash `f32::NAN` as "no position" (`groups.of`, only its bits, the
+  same everywhere).
 - The wasmtime patch lives in a fork until upstream takes it (wasmtime has `enforce_determinism` and
   canonicalization, and a trap mode fits beside them).
   The canonicalization's cost (up to about 45% on a pure float kernel, `spikes/README.md`) against

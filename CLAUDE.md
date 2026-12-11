@@ -47,6 +47,8 @@ cargo test --workspace                                   # everything; builds te
 tools/fmt.sh                                             # format the workspace and the guests
 tools/fmt.sh --check                                     # the same, read-only (the hook runs this)
 cargo clippy --workspace --all-targets -- -D warnings    # the lint gate
+tools/clippy-guests.sh                                   # the sim guests' float rules (not workspace members)
+cargo run -p ae-tool -- check-math                       # no platform libm in the sim's compiled code
 ae-tool hooks install                                    # once per clone: git config core.hooksPath .githooks
 cargo test -p ae_sim --test sandbox                      # one integration test file
 cargo test -p ae_sim --test sandbox -- some_test_name    # one test
@@ -118,8 +120,10 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - Row ranges are fixed and do not depend on the worker count.
   - Commands and events merge in key order `{system, range, seq}`. A duplicate key is a hard error.
   - Systems get no clock, random or thread-count input.
-  - f32 follows strict rules: no FMA, transcendentals via `libm`, `f32::sqrt` (not libm's), and a
-    NaN is a bug: the sim's WASM traps on every NaN a float operation makes. These rules
+  - f32 follows strict rules: no FMA, and every float function (`sqrt`, `floor`, `sin`, …) through
+    `ae_math` (`ae_sdk::math` in guests; sim crates do not depend on `libm`, and their `clippy.toml`
+    bans std's). A NaN is a bug: the sim's WASM traps on every NaN a float operation makes, and
+    `ae_math` aborts natively on a NaN result. These rules
     are the sim's only: client modules (HUD and scene) may use any optimisation (SIMD, LTO; see
     `ae_render::module::MODULE_RUSTFLAGS`).
   - The sim's ECS is `ae_ecs` (pure Rust): entity ids follow only from the commands applied, the

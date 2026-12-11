@@ -175,7 +175,8 @@ layer.
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
 thread-count input to a system; merged command order by key; events in key order; native jobs
 installed at a deterministic due tick in job-id order; f32 under strict rules (no FMA,
-transcendentals via `libm`); a float operation that makes a NaN traps.
+every float function through `ae_math`); a float operation that makes a NaN traps in WASM, and
+`ae_math` aborts on a NaN result natively.
 
 ### Lower: the state a tick touches
 

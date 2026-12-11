@@ -60,7 +60,7 @@ names.
 Each tick, the systems of one schedule layer run on persistent worker threads, each over fixed row
 ranges. What they want to change (spawns, despawns, events) is collected and merged in a fixed key
 order, so the result does not depend on which thread ran first. Floating point follows strict rules
-(no fused multiply-add, `libm` for transcendentals, canonical NaNs), and no result may depend on a
+(no fused multiply-add, every float function through `ae_math`, a NaN stops the sim), and no result may depend on a
 memory address. The sim runs at a fixed 30 Hz on its own thread.
 
 What has been measured:
@@ -187,6 +187,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 |---|---|---|
 | `crates/ae_store` | Storage and query layer over `ae_ecs` (its own repository, checked out at `ae_ecs/`); its worlds take column pages from the runtime's page pool in guest memory | ecs_sim (`flecs.rs`) |
 | `crates/ae_wasm` | wasmtime runtime: deterministic config, shared memory, N instances with private stacks and TLS | new, from the M0 spikes |
+| `crates/ae_math` | The sim's float functions: core's exact ops and one pinned `libm`'s transcendentals; aborts natively on a NaN result (builds for WASM) | new |
 | `crates/ae_abi` | Sim module ABI: run descriptor, schema section records, import names (no deps, builds for WASM) | new |
 | `crates/ae_sim` | Runtime: schema, layered schedule, worker crew, host systems, deferred commands and events keyed `{system, range, seq}`, digest, end-of-tick field captures | new; schedule and digest from ecs_sim |
 | `crates/ae_services` | Engine services as host systems: `nav_spawn` + `nav` (the nav service over `Body`/`NavAgent` rows, `MoveOrder`/`OrderPoint` events as group commands, `TerrainEdit` events as terrain patches), `ground` (no query; its digest part is the world's ground store, which `nav` commits to), `spatial` (index for guest queries) | new |
@@ -242,7 +243,11 @@ it follows the `ae_ecs` path dependency into `ae_ecs/`, which is formatted in it
 Lints are `cargo clippy --workspace --all-targets -- -D warnings`, clippy's defaults only. A fix
 must not change bits: where a suggestion would move float results (`approx_constant`,
 `suboptimal_flops` and friends), the code keeps its value and carries a scoped `#[allow(...)]` with
-the reason.
+the reason. Sim code also lints the float rules: a `clippy.toml` in each sim crate, `sdk/ae-sdk`
+and `games/` bans std's float functions (use `ae_math`). The guests are not workspace members:
+`tools/clippy-guests.sh` lints them for the wasm target with only that lint denied. `ae-tool
+check-math` reads the compiled native sim (`ae-headless` and the sim crates' object code) for calls
+to the platform's libm transcendentals. CI runs both; the pre-commit hook does not.
 
 The hook is tracked (`.githooks/pre-commit`) and installed once per clone:
 
