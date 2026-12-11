@@ -9702,6 +9702,33 @@ Progress:
     `da007558…`). `skirmish`, `ground_feed`, `skirmish_stream` and ae-headless's `packages`,
     `lockstep` and `replay` pass.
 
+25. **Measured at the branch's end (2026-12-11, machine idle, with consent).** `ae-headless
+    --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0
+    --param-hi 2560008 --ticks 900 --workers 4 --par-stats` (16,009 units), release, master and
+    the branch alternated (master, branch, master, branch):
+
+    | | master | branch |
+    |---|---|---|
+    | tick median | 7.06, 6.88 ms | 8.87, 8.90 ms |
+    | WASM systems | 5.28, 5.25 ms/tick | 6.01, 6.01 ms/tick |
+    | host systems | 3.16, 3.02 ms/tick | 4.82, 4.85 ms/tick |
+    | `host ground_units` | — | 1.69, 1.71 ms/tick |
+
+    The sample costs about 1.7 ms a tick on one thread (`ground.sample`: 1.52 s over 900 ticks,
+    both samplers), and holds layer 5 open (1.89 ms against its other systems); the WASM
+    systems' +0.7 ms is `face`'s tilt, `acquire`'s ground reads and `fit_volumes`. The two runs
+    differ slightly in play (949,150 commands against 949,682). Picking: a click's ray against
+    10,000 tilted boxes takes 0.19 to 0.21 ms natively (a throwaway host test, not kept; the
+    module runs it in WASM). Next: sample over row ranges on the workers, as `spatial` does.
+
+    The full suites: the workspace (`--no-fail-fast`) fails three tests this branch does not
+    touch: `ae_model`'s `the_basis_branch_follows_the_codes` and
+    `the_games_models_pack_within_their_bounds` fail on master too, and `ae_store`'s
+    `a_side_waits_for_the_other_and_only_the_holder_commits` (a timing test) passed three times
+    alone. `ae_render --test gpu` passes, 19 of 19 (its validation messages are the three tests
+    that provoke them); `--test skirmish` 64 of 68, and the four `m16_baseline_*` fail on master
+    with the same hashes (`218e0c7b…`, `1bdb52b9…`, `93064d94…`, `737bbd1b…`).
+
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt, the
 interpolation (it places units where the last tick has them) and a diver's depth; volumes use
@@ -9710,8 +9737,7 @@ footprint; the ground may move into the game's WASM later; the material on unblo
 the cell's blocked state, not its cost, so a solid map type below cost 255 now turns to grass when
 unblocked, as does a blocked cell whose cost a `COST` edit lowered, and an open cell at cost 255
 no longer does (Skirmish emits only craters; to be revisited). Not measured (at the end, with
-consent): craters on the sim thread, page indexing on nav's flow-field paths, the ground sample
-(one thread, 64 cell reads a row), the tilt and picking a row at 10,000 a side, the GPU pyramid's cost (a whole build at load; after an edit the
+consent): craters on the sim thread, page indexing on nav's flow-field paths, the GPU pyramid's cost (a whole build at load; after an edit the
 blocks that read it, whose top levels span about the whole map each edit frame).
 
 ## TODO (open, not a priority now)
