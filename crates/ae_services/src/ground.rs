@@ -26,12 +26,15 @@
 //! agent's movement class stands on: the water for a surface mover
 //! ([`ae_ground::sample::surface`]), else the bed; `ground_fixed` the rows
 //! without one (buildings), on the bed. A host query has no optional
-//! terms, hence two systems; each runs on one thread, in row order.
+//! terms, hence two systems. Each cuts its rows into slices of 512 and
+//! samples them on the nav service's pool (`Par::shared`); a row's sample
+//! depends on its own position alone, so the split changes no bit.
 
 use crate::nav::{crater, terrain_patch};
 use ae_abi::engine::{GROUND, NAV_AGENT, POSITION, TERRAIN_CRATER, TERRAIN_EDIT};
 use ae_ground::out::GroundOut;
 use ae_ground::version::{GroundStore, GroundVersion};
+use ae_nav::par::Par;
 use ae_nav::terrain::TerrainPatch;
 use ae_sdk::nav::{Ground as GroundRow, NavAgent, Position, TerrainCrater, TerrainEdit};
 use ae_sim::host::{HostCtx, HostDecl, HostSystem};
@@ -84,20 +87,30 @@ pub fn fixed_decl() -> HostDecl {
     d
 }
 
+/// Rows a slice of the samplers' work takes.
+const SLICE: usize = 512;
+
+/// One table's positions, movement classes (`ground_units` only) and ground.
+type Table<'a> = (&'a [Position], Option<&'a [NavAgent]>, &'a mut [GroundRow]);
+
 /// `ground_units` (`surface` per movement class: whether its units stand
 /// on the water) or `ground_fixed` (`None`: every row on the bed).
 pub struct Sampler {
     store: Arc<Mutex<GroundStore>>,
     cell_size: f32,
     surface: Option<Vec<bool>>,
+    /// The nav service's pool (`Par::shared`), which samples the rows in
+    /// slices.
+    par: Par,
 }
 
 impl Sampler {
-    pub fn new(store: Arc<Mutex<GroundStore>>, cell_size: f32, surface: Option<Vec<bool>>) -> Self {
+    pub fn new(store: Arc<Mutex<GroundStore>>, cell_size: f32, surface: Option<Vec<bool>>, workers: usize) -> Self {
         Self {
             store,
             cell_size,
             surface,
+            par: Par::shared(workers),
         }
     }
 }
@@ -117,26 +130,57 @@ impl HostSystem for Sampler {
             nx: s.nx,
             nz: s.nz,
         };
-        for chunk in ctx.chunks() {
-            let positions = unsafe { chunk.column::<Position>(0) };
-            match &self.surface {
-                Some(surface) => {
-                    let (agents, ground) = unsafe { (chunk.column::<NavAgent>(1), chunk.column::<GroundRow>(2)) };
-                    for ((p, a), g) in positions.iter().zip(agents.iter()).zip(ground.iter_mut()) {
-                        let on_water = surface.get(a.profile as usize).copied().unwrap_or(false);
-                        *g = to_row(match on_water {
+        let surface = self.surface.as_deref();
+        let chunks: Vec<_> = ctx.chunks().collect();
+        let mut tables: Vec<Table> = chunks
+            .iter()
+            .map(|chunk| unsafe {
+                match surface {
+                    Some(_) => (
+                        &*chunk.column::<Position>(0),
+                        Some(&*chunk.column::<NavAgent>(1)),
+                        chunk.column::<GroundRow>(2),
+                    ),
+                    None => (&*chunk.column::<Position>(0), None, chunk.column::<GroundRow>(1)),
+                }
+            })
+            .collect();
+        // Every table cut into slices of at most `SLICE` rows, sampled on the
+        // pool in one go (the rows come in many small tables). Each row's
+        // sample depends on its position and class alone, so the split cannot
+        // change a bit.
+        let slices: Vec<(&[Position], Option<&[NavAgent]>)> = tables
+            .iter()
+            .flat_map(|(positions, agents, _)| {
+                positions
+                    .chunks(SLICE)
+                    .enumerate()
+                    .map(move |(k, p)| (p, agents.map(|a| &a[k * SLICE..k * SLICE + p.len()])))
+            })
+            .collect();
+        let sampled = self.par.install(|| {
+            self.par.map(&slices, |&(positions, agents)| {
+                positions
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| {
+                        let on_water = match (surface, agents) {
+                            (Some(surface), Some(agents)) => {
+                                surface.get(agents[k].profile as usize).copied().unwrap_or(false)
+                            }
+                            _ => false,
+                        };
+                        to_row(match on_water {
                             true => ae_ground::sample::surface(&version, cell_size, p.x, p.y),
                             false => ae_ground::sample::bed(&version, cell_size, p.x, p.y),
-                        });
-                    }
-                }
-                None => {
-                    let ground = unsafe { chunk.column::<GroundRow>(1) };
-                    for (p, g) in positions.iter().zip(ground.iter_mut()) {
-                        *g = to_row(ae_ground::sample::bed(&version, cell_size, p.x, p.y));
-                    }
-                }
-            }
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        let columns = tables.iter_mut().flat_map(|(_, _, ground)| ground.chunks_mut(SLICE));
+        for (column, rows) in columns.zip(sampled) {
+            column.copy_from_slice(&rows);
         }
         Ok(())
     }

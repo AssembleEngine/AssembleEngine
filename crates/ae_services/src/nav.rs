@@ -421,8 +421,14 @@ impl HostPlugin for NavPlugin {
                         Arc::clone(&store),
                         cell_size,
                         Some(surface.clone()),
+                        init.workers,
                     )),
-                    crate::ground::FIXED => Box::new(crate::ground::Sampler::new(Arc::clone(&store), cell_size, None)),
+                    crate::ground::FIXED => Box::new(crate::ground::Sampler::new(
+                        Arc::clone(&store),
+                        cell_size,
+                        None,
+                        init.workers,
+                    )),
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
                         extent: self.extent(),
