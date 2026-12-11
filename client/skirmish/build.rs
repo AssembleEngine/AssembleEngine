@@ -34,6 +34,7 @@ fn main() {
     s = s.variant("water.frag", "water_refract.frag", "REFRACT");
     s = s.variant("water.frag", "water_full.frag", "REFRACT,REFLECT");
     s = s.variant("water.vert", "water_mesh.vert", "WATER_MESH");
+    s = s.variant("sun_mask.comp", "sun_mask_debug.comp", "SHADOW_DEBUG");
     s = s.variant("water_underwater.frag", "water_underwater_waves.frag", "WATER_MESH");
     s = s.variant("particles_sim.comp", "particles_sim_water.comp", "WATER_SPLIT");
     s = s.variant("particles_spawn.comp", "particles_spawn_water.comp", "WATER_SPLIT");

@@ -392,9 +392,17 @@ impl SceneModule for Scene {
         // The units' shadow at every opaque pixel, which the shading reads
         // (`sun_mask.rs`).
         let sun = shadows.as_ref().map(|_| {
-            sun_mask::SunMask::declare(g, &terrain, targets, received, (w, h), |s: &mut Scene| {
-                (&s.terrain, s.shadows.as_ref().expect("shadows"))
-            })
+            let history = shadows.as_ref().expect("shadows").history();
+            sun_mask::SunMask::declare(
+                g,
+                &terrain,
+                targets,
+                received,
+                history,
+                c.shadow_lod.stats,
+                (w, h),
+                |s: &mut Scene| (&s.terrain, s.shadows.as_ref().expect("shadows")),
+            )
         });
         // The visibility buffer's pixels grouped by kind; each kind's
         // shading is a compute dispatch over its run (`visibility.rs`).
@@ -429,7 +437,7 @@ impl SceneModule for Scene {
             p.declare_sim(g, split_waves, particles_of);
         }
         if let Some(rf) = refraction {
-            water::Water::declare_underwater(g, &terrain, targets, rf, received, clear, wave_images, water_of);
+            water::Water::declare_underwater(g, &terrain, targets, rf, received, sun, clear, wave_images, water_of);
             if let (Some(p), Some(waves)) = (&particles, split_waves) {
                 p.declare_underwater(g, rf.color, waves, particles_of);
             }
@@ -623,7 +631,7 @@ impl SceneModule for Scene {
         // are drawn.
         let tinted = self.particles.is_some();
         let unit_shadow = if casting {
-            shadows::frame_cascades(f, tinted, c.sun_angle).uniforms()
+            shadows::frame_cascades(f, tinted, c.sun_angle, &c.shadow_lod, c.height).uniforms()
         } else {
             frame::CascadeUniforms::default()
         };

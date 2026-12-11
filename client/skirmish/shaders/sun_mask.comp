@@ -1,4 +1,6 @@
 #version 460
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 // The sun mask: the units' shadow at every opaque pixel of the main view,
 // once a pixel, from the depth prepass (screen-space percentage-closer
 // soft shadows, after MohammadBagher, Kautz, Holzschuch and Soler,
@@ -19,6 +21,12 @@
 // shadow map 7 and the coloured shadows 8), with words.x, words.y the mask's
 // (sun_mask.glsl's texel) and the tint's storage images, words2.x, words2.y the depth's and the
 // visibility buffer's sampled images.
+//
+// Two builds: this one, and sun_mask_debug.comp (SHADOW_DEBUG) with the
+// stats' counts and marks and each pixel's level shares (words.w's storage
+// image, `sun mask.levels`: level 0 in red, 1 in green, 2 in blue; white
+// past the coarsest level's reach), which sun_mask.rs picks only with
+// `shadows.stats`: the lookup alone keeps fewer registers live.
 #define GRAPHICS
 // The frame block's inverse view-projection.
 #define RESOLVE
@@ -28,6 +36,53 @@
 #include "sun_mask.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;
+
+// The shadows' history (shadow_cache.glsl) as words, at words.z: the
+// mask counts its receivers' fallbacks and misses into the stats
+// (SHADOW_STATS_WORD) and marks the backed pages its lookups read
+// (SHADOW_PAGES_WORD, SHADOW_TOUCHED_WORD).
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ShadowWords {
+    uint words[];
+} ae_ShadowWords[];
+#define shadowWords ae_ShadowWords[ae.words.z].words
+
+// Marks the backed pages of `level` that the lookup at receiver `p`
+// (normal `n`) can read, each counted once a frame into `count` (+ level;
+// the dirty into `dirty` + level, when not ~0): the pages under its
+// footprint, unitShadowAt's place (shadowLevelPlace) widened by
+// shadowPenumbra's reach (its search, taps and filter; the bilinear
+// lookup's 2x2 texels when the sun is a point), in the bits from word
+// `bitsWord`. None when the place is outside the level.
+void markRead(vec3 p, vec3 n, int level, uint bitsWord, uint count, uint dirty) {
+    vec4 axes[3] = u.unitShadowAxes;
+    vec3 push = 1.5 * n + normalize(u.sun.xyz);
+    vec3 lp = vec3(dot(axes[0].xyz, p), dot(axes[1].xyz, p), dot(axes[2].xyz, p));
+    vec3 ld = vec3(dot(axes[0].xyz, push), dot(axes[1].xyz, push), dot(axes[2].xyz, push));
+    vec4 origin = u.unitShadowOrigin[level];
+    vec3 c = shadowLevelPlace(lp, ld, origin, u.unitShadowScale[level]);
+    vec2 at = (c.xy * 0.5 + 0.5) * float(SHADOW_LEVEL_SIZE) - 0.5;
+    if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(SHADOW_LEVEL_SIZE)))) return;
+    float reach = shadowSoftReach(axes[2].w, origin.w);
+    if (reach < 1.0) reach = 0.0;
+    ivec2 low = ivec2(floor(floor(at - reach) / float(SHADOW_PAGE_SIZE)));
+    ivec2 high = ivec2(floor((floor(at + reach) + 1.0) / float(SHADOW_PAGE_SIZE)));
+    low = clamp(low, ivec2(0), ivec2(SHADOW_LEVEL_PAGES - 1));
+    high = clamp(high, ivec2(0), ivec2(SHADOW_LEVEL_PAGES - 1));
+    for (int y = low.y; y <= high.y; ++y) {
+        for (int x = low.x; x <= high.x; ++x) {
+            uint entry = shadowEntry(AE_IMAGE(7), AE_SAMPLER(4), ivec2(x, y), level);
+            if (entry == SHADOW_PAGE_EMPTY || entry == SHADOW_PAGE_UNBACKED) continue;
+            uint word = bitsWord + uint(shadowTableAddress(ivec2(x, y), level).y - SHADOW_LEVEL_SIZE);
+            uint bit = 1u << uint(x);
+            if ((shadowWords[word] & bit) != 0u) continue;
+            if ((atomicOr(shadowWords[word], bit) & bit) != 0u) continue;
+            atomicAdd(shadowWords[count + uint(level)], 1u);
+            if (dirty != ~0u && (entry & SHADOW_PAGE_DIRTY) != 0u) {
+                atomicAdd(shadowWords[dirty + uint(level)], 1u);
+            }
+        }
+    }
+}
 
 layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly uimage2D ae_SunMask[];
 layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_SunTint[];
@@ -55,10 +110,40 @@ void main() {
         vec3 n = visNormal(vis);
         vec3 receiver = kind == VIS_KIND_TERRAIN ? unitShadowReceiver(p) : p;
         float radius;
+        uint status;
+        vec3 weights;
         float lit = unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes,
-                                 u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), receiver, n, true,
-                                 tint, radius);
+                                 u.unitShadowOrigin, u.unitShadowScale, u.unitShadowLod, normalize(u.sun.xyz),
+                                 receiver, (u.viewProj * vec4(receiver, 1.0)).w, n, true, tint, radius, status,
+                                 weights);
         mask = sunMaskPack(lit, radius, n);
+#ifdef SHADOW_DEBUG
+        // Fallbacks (a picked level without backing, another answering)
+        // and misses (none answering), a few atomics a subgroup, and the
+        // pages read; only when asked (`shadows.stats`: the counts cost
+        // the pass about 5%, the pages' marks not measured).
+        if ((shadowLodMode(u.unitShadowLod) & SHADOW_LOD_STATS) != 0u) {
+            uint fallbacks = subgroupAdd(uint(status == SHADOW_SAMPLE_FALLBACK));
+            uint misses = subgroupAdd(uint((status & SHADOW_SAMPLE_MISS) != 0u));
+            if (subgroupElect() && u.unitShadowScale[0].w > 0.5) {
+                if (fallbacks != 0u) atomicAdd(shadowWords[SHADOW_STATS_WORD], fallbacks);
+                if (misses != 0u) atomicAdd(shadowWords[SHADOW_STATS_WORD + 1u], misses);
+            }
+            // The pages the levels that answered read, and those under the
+            // receiver at every level.
+            if (u.unitShadowScale[0].w > 0.5) {
+                for (int level = 0; level < UNIT_CASCADES; ++level) {
+                    if (weights[level] > 0.0) {
+                        markRead(receiver, n, level, SHADOW_TOUCHED_WORD, SHADOW_PAGES_WORD + 8u,
+                                 SHADOW_PAGES_WORD + 12u);
+                    }
+                    markRead(receiver, n, level, SHADOW_COVERED_WORD, SHADOW_PAGES_WORD + 16u, ~0u);
+                }
+            }
+        }
+        // The levels' shares (the tests' probe; nothing shades with them).
+        imageStore(ae_SunTint[ae.words.w], q, vec4(dot(weights, vec3(1.0)) > 0.0 ? weights : vec3(1.0), 1.0));
+#endif
     }
     imageStore(ae_SunMask[ae.words.x], q, uvec4(mask, 0u, 0u));
     // The tint only when the particles' coloured shadows are drawn (the

@@ -19,6 +19,21 @@ vec3 worldAt(ivec2 pixel, ivec2 size, float depth) {
     return world.xyz / world.w;
 }
 
+// Sunlight reaching the opaque pixel past the units, `tint` past the
+// particles: the sun mask's (sun_mask.comp, its blur), images 7 and 8 in
+// place of the shadow map and the coloured shadows, as the terrain's
+// shading reads it (terrain.frag). The mask was looked up at this depth
+// pixel's receiver, the ground the caustic lights.
+float unitSunMaskAt(ivec2 pixel, out vec3 tint) {
+    tint = vec3(1.0);
+    if (!UNIT_SHADOWS || u.unitShadowScale[0].w < 0.5) return 1.0;
+    if (u.unitShadowAxes[0].w > 0.5) {
+        tint = texelFetch(sampler2D(ae_images[AE_IMAGE(8)], ae_samplers[AE_SAMPLER(0)]), pixel, 0).rgb;
+    }
+    return uintBitsToFloat(texelFetch(usampler2D(ae_images_uint[AE_IMAGE(7)], ae_samplers[AE_SAMPLER(0)]), pixel,
+                                      0).x);
+}
+
 vec4 transmissionAt(float depth) {
     float metres = clamp(depth, 0.0, 128.0);
     int lo = min(int(metres), 127);
@@ -84,7 +99,7 @@ void main() {
         // the web is finer than a pixel over the whole view.
         if (resolved != 0.0 && settle != 0.0 && absorb != 0.0) {
             vec3 shadowTint;
-            float shadow = min(sunAt(world.xz, world.y), unitSunAt(world, vec3(0, 1, 0), shadowTint));
+            float shadow = min(sunAt(world.xz, world.y), unitSunMaskAt(pixel, shadowTint));
             float time = u.water.w;
             vec2 surface = world.xz + depth * u.sun.xz / max(u.sun.y, 0.08);
             vec2 q = fract(surface * u.shallowWater.w + time * vec2(0.031, -0.023));

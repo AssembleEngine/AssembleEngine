@@ -9761,7 +9761,383 @@ no longer does (Skirmish emits only craters; to be revisited). Not measured (at 
 consent): craters on the sim thread, page indexing on nav's flow-field paths, the GPU pyramid's cost (a whole build at load; after an edit the
 blocks that read it, whose top levels span about the whole map each edit frame).
 
+## Shadow levels follow the receiver (2026-12-09)
+
+The units' virtual shadow map has three nested clipmap levels centred on the camera's focus
+(`client/skirmish/src/shadows.rs`'s `cascades`), each covering the inner half of the next, texels
+doubling a level (2,048 texels across, pages of 64, a pool of 2,048 pages). Pages are addressed in
+each level's own light space from its snapped origin (no toroidal wrap). When the focus distance
+crosses an octave, every level doubles; `finest_weight` fades level 0 out over the last tenth of an
+octave before.
+
+What changed:
+
+- **The level comes from the receiver.** `shadow_pages.glsl`'s `shadowLodAt`: the pixel's footprint
+  at the receiver's view depth (its clip w; 2 tan(fovY / 2) / the render height a metre) against the
+  finest texel, log2, plus `shadows.lod_bias`; clamped to [1 - finest_weight, 1 + coarsest_weight].
+  The floor fades as the legacy selector's level 0 does (a tenth of an octave). `coarsest_weight` is
+  new: the ceiling rises from level 1 to 2 linearly over the first half of each octave after the
+  jump (a receiver at the ceiling meanwhile reads a finer level than it needs: pages, not detail).
+  With both clamps the picked texel is continuous across the jump; the module's host tests sweep it
+  (240 to 2160 px high, receivers 0.25 to 8 times the focus distance: under 0.03 octaves a 0.1% zoom
+  step; a fixed ceiling jumps over 0.2).
+- **Coverage before blending.** `shadowPick` takes floor(lod) and the next level; a level whose
+  coverage (`shadowCoverage`: the receiver's place in the level's own light space, padded by the soft
+  filter's reach and a bilinear texel) is 0 passes its share up, and near its edge the fine level's
+  share fades to the coarse one while both cover. `unitShadowAt` looks each picked level up in its
+  own light space with its own texel and bias and blends the lit fractions (tint and penumbra radius
+  likewise), never depths, never one level twice. A level that cannot answer passes its share to
+  the other, else to the next coarser one.
+- **Requests.** `shadow_reset.comp` bounds each page column's view depths (the corners of the box the
+  frustum leaves, with the terrain's margin) and requests a level only where a receiver there can
+  pick it; a coarse page only the finer level's edge needs is optional (pruned when the pool fits, as
+  before). The request key, the allocator, the cache and the pool are unchanged.
+- **No silent lit.** A page with casters but no request used to read as empty (lit); it now has no
+  backing, so a lookup there falls back to another level and is counted. This holds for the legacy
+  selector too.
+- **Stats** in `shadows.history` (`shadow_cache.glsl`'s `stats`, cleared each frame): fallbacks and
+  misses (the sun mask's lookups, a subgroup add each; both selectors), pages with view requests,
+  pages requested, backed, unbacked. The forward lookups (the water, the units over it) are not
+  counted.
+- **Switches** (module settings; `ae-client` flags): `shadows.selector=legacy` (the old selector,
+  kept whole, and its requests), `shadows.lod_bias`, `shadows.level=N` (forced),
+  `shadows.lod_view=1` (the sun tinted by the levels' shares: red, green, blue).
+
+Measured (`ae_render --test skirmish shadow_levels_follow_the_receiver`, 640x480, a flat 1,024 m
+map seen at pitch 0.55 from 160 m, 358 darts, the default 10 degree sun; ground points on a 1 m
+grid 200 m around the target, those within 70% of the coarsest level's reach, on the ground in both
+frames of a step). No fallbacks, misses or unbacked pages in any sweep or selector; the GPU's level
+is within 0.005 of the formula wherever the picked level covers, the shares summing to 1 within
+0.0005. "Jumps": point steps whose picked texel moved over a quarter octave; "lit": point steps
+whose lit fraction moved over 0.25, and the worst.
+
+| sweep | bias | selector | view-requested pages | requested pages | jumps | lit (worst) |
+|---|---|---|---|---|---|---|
+| zoom 220 → 85 m, 4% steps (908,677 point steps) | 0 | legacy | 1,049 | 592 | 40,040 | 48 (0.98) |
+| | 0 | receiver | 836 | 542 | 371 | 4 (0.52) |
+| | -1.2 | receiver | 1,049 | 646 | 27,080 | 48 (0.78) |
+| | -2 | receiver | 1,049 | 594 | 39,817 | 48 (0.98) |
+| field of view 0.6 → 1.0 rad (890,441) | 0 | legacy | 1,146 | 682 | 65,104 | 24 (1.00) |
+| | 0 | receiver | 888 | 589 | 0 | 0 (0.21) |
+| pan 30 m along the light's x, 0.5 m steps (2,839,590) | 0 | legacy | 1,215 | 730 | 8,890 | 141 (1.00) |
+| | 0 | receiver | 937 | 635 | 0 | 4 (0.32) |
+| | -1.2 | receiver | 1,215 | 833 | 3,014 | 126 (0.98) |
+| | -2 | receiver | 1,215 | 738 | 8,833 | 141 (1.00) |
+
+Page counts are means over the sweep's frames. A bias of -1.2 levels is what 1920x1080 picks, -2
+what a view four times as tall picks. The lit steps include ones where the level holds: a far
+pixel's ground point crossing a shadow's edge as the view moves, and the sun mask's screen-space
+blur.
+
+- At 640x480 the receiver's levels cut the jumps to under 1% of the legacy selector's and request
+  8–14% fewer pages.
+- At the 1080p bias the jumps fall by a third (zoom) and two thirds (pan), and 9–14% more pages are
+  requested: where the level is fractional both levels' pages are needed, and the column's view
+  depths are a loose bound.
+- At -2 most receivers in level 0's reach want finer than it and sit at the floor, which fades as
+  the legacy selector does; the requests are within 1% of its.
+- A coarse page is requested only for a receiver whose LOD lies more than `SHADOW_LEVEL_SLACK`
+  above the level below it, and `shadowPick` drops coarse shares of twice that. The first version
+  requested it for any LOD above that level less the slack: the LOD's floor (level 0) and ceiling
+  (level 1) pass that test with no share, so no coarse page under the finer level was ever
+  optional. That cost 4–16% more pages than the table's above and twice the casters' draw at
+  1080p (below).
+- A tall dart near the camera against the far ground: its pixels read level 0.56 on average, the
+  ground behind it level 2, no fallbacks.
+
+The counters were checked against two deliberate faults, then reverted (before the coarse pages'
+fix above):
+
+- With level 0's requests dropped, the receiver counted 3.5 million fallbacks and 611,735 misses.
+  The misses were a bug, since fixed: a fallback skipped the coarse level when that level had no
+  share. With the fix the same fault counts 4.1 million fallbacks and no misses.
+- With the pool cut to 300 pages, the legacy selector counted 4.6 million fallbacks and the receiver
+  2.7 million, with no misses.
+
+At 320x240 a pixel at the focus is 4.5 finest texels (level 2.2): `units_cast_shadows` now sets
+`shadows.lod_bias=-2`; with it, and with the legacy selector, its numbers are as before (89 penumbra
+points against 61).
+
+GPU time (`ae-client --bench orbit,army,army-fox,live-fox,overview --bench-size 1920x1080 --frames
+600`, RTX 3060 Ti, 2026-12-09; master at the fork point 7643113, then the branch with the receiver
+selector, then with `shadows.selector=legacy`, twice in that order; medians from the second round,
+the first within 5% of it; in an earlier round master against itself changed 0 of 536 metrics in
+`ae-tool bench-diff`, and `scar-orbit` and `close`, which draw no unit shadows, did not change).
+"casters' vertices": the `shadows` pass's pipeline statistics, the casters drawn into each level
+they reach:
+
+| scene | pass | master | receiver | legacy |
+|---|---|---|---|---|
+| orbit | `sun mask` | 163 µs | 271 µs | 189 µs |
+| | `water` | 91 µs | 160 µs | 97 µs |
+| | total | 1.98 ms | 2.16 ms | 2.02 ms |
+| overview | `sun mask` | 157 µs | 262 µs | 185 µs |
+| | `water` | 38 µs | 61 µs | 40 µs |
+| | total | 1.84 ms | 1.97 ms | 1.87 ms |
+| army | `sun mask` | 233 µs | 310 µs | 261 µs |
+| | total | 1.91 ms | 1.99 ms | 1.93 ms |
+| army-fox | `shadow pages` | 48 µs | 49 µs | 49 µs |
+| | `shadows` | 96 µs | 100 µs | 96 µs |
+| | casters' vertices | 1,200,012 | 1,223,532 | 1,200,012 |
+| | `sun mask` | 233 µs | 309 µs | 260 µs |
+| | total | 2.37 ms | 2.46 ms | 2.40 ms |
+| live-fox | `shadow pages` | 72 µs | 76 µs | 72 µs |
+| | `shadows` | 151 µs | 233 µs | 154 µs |
+| | casters' vertices | 1,451,772 | 2,229,624 | 1,451,772 |
+| | `sun mask` | 247 µs | 329 µs | 282 µs |
+| | total | 2.97 ms | 3.18 ms | 3.05 ms |
+
+- The receiver selector costs 0.08–0.21 ms a frame at 1080p: the sun mask's two lookups (+76–108
+  µs), the water's forward lookups (+23–69 µs), and in live-fox the casters' draw (+82 µs): 54% of
+  its casters' vertices are drawn twice, into both levels of a fractional LOD (army-fox: 2%).
+- Before the coarse pages' fix every caster under level 0 was drawn into level 1 too: twice
+  master's vertices in both fox scenes, `shadows` 183 µs in army-fox and 282 µs in live-fox.
+- `shadow pages` (the marking) grows 1–4 µs in the fox scenes and not at all elsewhere.
+- The legacy selector on the branch costs the sun mask 27–35 µs over master (+11–14%); its
+  requests and its casters' draw match master, its water within 6 µs. The counters (a subgroup add
+  and an atomic per pixel) and the lookup's extra outputs are the change there; which of them costs
+  it was not measured.
+
+The table above predates the lookup's one call site and the narrower blend (below).
+
+### The lookup's one call site, the counters on request, a narrower blend (2026-12-09)
+
+- **One call site.** The sun mask's extra time did not depend on the lookups made: with
+  `shadows.level=0` (one level, one lookup a pixel) it cost what the blend did (orbit 272 µs against
+  the legacy selector's 189 µs). `unitShadowAt` had the soft filter inlined four times (the two
+  picked levels, the fallbacks). It now walks the levels from the first picked one up through one
+  call: the picked levels blended by their shares, one that cannot answer passing its share to the
+  other, then the first coarser level that answers. Same results (the guard test's counts; a fault
+  with level 0's requests dropped counts 4,121,272 fallbacks and 3 misses with either version). The
+  sun mask fell from 272 to 219 µs in orbit and 262 to 191 µs in overview, the water from 159 to
+  105 µs and 61 to 43 µs. Compiling the legacy selector's path out saves 3 µs.
+- **Counters on request.** The sun mask counts its fallbacks and misses only with `shadows.stats=1`
+  (`SHADOW_LOD_STATS`; the guard test sets it): they cost it 9–12 µs with the receiver's levels.
+- **`shadows.blend`** (`--shadow-blend X`, 0.01 to 1, default 0.5): the coarse level's share rises
+  over that part of each level's step, around its middle (`shadowBlendShare`), one level alone on
+  either side. The requests follow it (`receiverLevels`: a level as the fine one below L + 1/2 +
+  band/2, as the coarse one above L - 1/2 - band/2); the share starts twice `SHADOW_LEVEL_SLACK` past
+  the band's start and ends at its end, continuous at any band (host test
+  `the_blend_band_keeps_the_level_continuous`).
+
+The guard test at three bands (640x480; no fallbacks, misses or unbacked pages in any; pages
+requested, jumps of the picked texel over a quarter octave):
+
+| sweep | legacy | band 1 | 0.5 | 0.25 |
+|---|---|---|---|---|
+| zoom, bias 0 | 592, 40,040 | 542, 371 | 420, 663 | 378, 52,508 |
+| field of view, bias 0 | 682, 65,104 | 589, 0 | 470, 250 | 411, 65 |
+| pan, bias 0 | 730, 8,890 | 635, 0 | 508, 0 | 453, 0 |
+| zoom, bias -1.2 | 592, 40,040 | 646, 27,381 | 568, 29,186 | 554, 26,656 |
+| pan, bias -1.2 | 730, 8,890 | 833, 3,021 | 795, 2,576 | 770, 2,412 |
+
+At 0.25 a 4% zoom step crosses most of a band (a quarter of a level, 19% of zoom): the zoom's jumps
+exceed the legacy selector's.
+
+GPU time (as above: 1920x1080, 600 frames, RTX 3060 Ti; master, the legacy selector, the receiver at
+bands 1, 0.5, 0.25, twice in that order, the rounds within 2% of each other but live-fox, a live
+battle, whose passes moved up to 30% between rounds; its casters' vertices are counts and repeat;
+load average about 5 during the runs):
+
+| scene | pass | master | legacy | band 1 | 0.5 | 0.25 |
+|---|---|---|---|---|---|---|
+| orbit | `sun mask` | 163 µs | 179 µs | 208 µs | 207 µs | 205 µs |
+| | `water` | 91 µs | 94 µs | 105 µs | 106 µs | 104 µs |
+| | total | 1.98 ms | 2.01 ms | 2.05 ms | 2.07 ms | 2.04 ms |
+| overview | `sun mask` | 157 µs | 181 µs | 179 µs | 179 µs | 179 µs |
+| | total | 1.84 ms | 1.86 ms | 1.87 ms | 1.87 ms | 1.87 ms |
+| army-fox | `shadows` | 96 µs | 96 µs | 100 µs | 97 µs | 96 µs |
+| | `sun mask` | 233 µs | 250 µs | 279 µs | 275 µs | 276 µs |
+| | total | 2.37 ms | 2.39 ms | 2.43 ms | 2.42 ms | 2.42 ms |
+| live-fox | casters' vertices | 1,451,772 | 1,451,772 | 2,229,624 | 1,501,092 | 1,451,772 |
+
+- The receiver's levels now cost 0.03–0.06 ms a frame over master in orbit, overview and army-fox
+  (0.13–0.18 ms before): the sun mask 22–46 µs, the water 5–14 µs.
+- The band does not change the sun mask's time: the lookups made are not what it costs. It cuts
+  the casters drawn into both levels: live-fox's 54% extra vertices to 3% at 0.5, none at 0.25.
+  live-fox alone, three runs each way (band 1, 0.5 alternating; load average 4–8): `shadows`
+  220–234 µs at band 1, 158–163 µs at 0.5; its total moves more than that between runs.
+- 0.5 is the default: almost no casters drawn twice, at 663 zoom jumps against band 1's 371 (the
+  legacy selector's 40,040). The guard test asserts against the legacy selector at 0.5 and
+  measures 1 and 0.25.
+- The legacy selector's sun mask is still 16–24 µs over master's (the lookup's extra outputs and
+  branches; its counters are off now).
+
+### Which backed pages are read; a ceiling on the requests (2026-12-10)
+
+- **`ae-client --bench <scenes> --bench-shadow-pages`** (`bins/ae-client/src/shadow_pages.rs`): a
+  diagnostic, not a measurement. With `shadows.stats=1` the history (`shadow_cache.glsl`) keeps, per
+  level, the pages backed this frame and the dirty among them (`shadow_allocate.comp`), the backed
+  pages the sun mask's lookups read (each lookup's footprint, the soft search's reach included), and
+  those under a visible receiver at the level whatever level it picked (`sun_mask.comp`; a bit a
+  page each, cleared by `shadow_reset.comp`). The flag copies the history to the host after every
+  measured frame and prints the means and the range of the unread share; it saves no record. The
+  water's own lookups are not counted, so on a view with water the read pages are a lower bound.
+- **What it found** (1280x720, 60 frames, default settings, every count the same in each frame):
+
+  | scene | backed | read | unread: under a receiver that picked another level | under none |
+  |---|---|---|---|---|
+  | near-fox | 748 | 439 | 180 | 129 |
+  | army-fox | 94 | 83 | 11 (all level 1) | 0 |
+  | live-fox | 121 | 112 | 9 (all level 1) | 0 |
+
+  Almost every backed page was dirty in every frame (the units' clips play), so an unread page is
+  a page of casters drawn for nothing. overview and orbit back no pages (the placeholder units cast
+  no page shadows); close and cliffs have no units.
+- **The ceiling.** A page column was clipped by the view and below by its ground floor only, so its
+  air toward the sun crossed the view over ground out of it and widened its view depths (the level
+  of detail asked for finer levels than its receivers pick). `pageGroundRange` (`shadow_reset.comp`)
+  now bounds the receivers above as well, a seventh plane: the highest ground under the column's
+  footprint at the receivers' heights, or the water level with its waves (4 m, `WAVE_BOUND`), plus
+  the tallest unit (`SHADOW_RECEIVER_HEADROOM`, `SHADOW_SOFT_REACH`'s 40 m), the footprint widened
+  by that headroom too (a unit's body stands off its feet's ground); each refinement keeps the
+  tighter bound. near-fox: 624 pages backed, from 748; the 439 read unchanged, no fallbacks or
+  misses; unread 118 under a receiver and 67 under none. army-fox, live-fox and army-model-lights:
+  the same counts as without it (their columns have no air in view to cut).
+- **`battle2-mech`**: a bench scene as `ae-client --battle2` (the bases across the causeway, both
+  bots, the mechs, tick 300, `--battle2`'s camera). The baseline has no record of it yet.
+- **GPU time** of the ceiling: with it and without, alternating twice, the second pair compared;
+  1280x720, 300 frames, RTX 3060 Ti; "battle2-mech close" is `--camera
+  10508,12987,1003,0.780,0.950`:
+
+  | scene | `shadows` | `units pose` | `shadow pages` + `tiles` | total | casters' vertices |
+  |---|---|---|---|---|---|
+  | near-fox | 146 → 132 µs | 188 → 174 µs | 139 → 126 µs | 1.89 → 1.85 ms | −10.2% |
+  | battle2-mech close | 128 → 116 µs | 173 → 138 µs | 82 → 80 µs | 1.63 → 1.58 ms | −10.1% |
+  | battle-mech | 381 → 368 µs | 789 → 755 µs | 100 → 102 µs | 2.58 → 2.54 ms | −2.2% |
+  | battle2-mech | 461 → 452 µs | 788 → 788 µs | 101 → 108 µs | 2.81 → 2.81 ms | 0 |
+  | live-fox | 355 → 361 µs | 544 → 556 µs | 134 → 136 µs | 2.91 → 2.96 ms | 0 |
+
+  `units pose` poses only the rows some view draws, the shadow levels' included, so a unit whose
+  bounds touch only dropped pages is neither posed nor drawn. battle-mech's first pair moved
+  `shadows` 5 µs and `units pose` 15 µs: part of its second pair is noise. live-fox and
+  `battle2-mech` draw the same casters either way; live-fox is CPU-bound and its clocks move its
+  passes. `bench-diff` flagged only `units cull` in `battle2-mech` (34.8 → 39.9 µs; the other three
+  runs read 39.9–41.0 µs).
+
+### The lookup's levels, the blend's default, coarse pages derived (2026-12-11)
+
+- **The levels a pixel is placed in.** `unitShadowAt` places the receiver in the level it wants
+  (`shadowWantLevel`, floor of its level of detail) and walks up only until a level covers its
+  footprint; it used to place it in all three and take each one's coverage. `shadowPick` then pairs
+  that level with the next.
+- **One blocker search a pixel.** In a blend the coarse level takes the hard lookup under the fine
+  level's penumbra radius (`shadowPenumbra`'s lit fraction is the hard lookup already).
+- **The sun mask's debug build.** `shadows.selector=legacy`, `shadows.lod_view` and `shadows.stats`
+  pick `sun_mask_debug.comp`; the default build carries the receiver's lookup only.
+- **The caustics** under the water read the units' shadow from the sun mask instead of looking it up
+  again at the same ground point.
+- **`shadows.blend` defaults to 0.125** (was 0.5): the coarse level's share rises over an eighth of
+  each level's step around its middle, one level alone elsewhere. The receiver test asserts the picked
+  texel's continuity against the legacy selector at 0.5, where it holds (663 point steps over a quarter
+  octave in the zoom against 40,040); at 0.125 the texel jumps more (75,757) but the lit fraction steps
+  over 0.25 at 6 point steps against the legacy selector's 48 (worst 0.56 against 0.98), which it
+  asserts.
+- **Coarse pages derived from the level below** (always, since the options' removal below; then
+  `shadows.derive`, default 1, `--shadow-no-derive`).
+  A level-1 page is exactly the 2x2 level-0 pages under it (each level's centre snaps to its own
+  pages, and all levels share one depth range). `shadow_allocate.comp` decides, level 1 then 2, in
+  shared memory: a backed page whose four pages below are each backed or hold no casters is derived
+  (`SHADOW_PAGE_DERIVED`, a bit of the entry; slots keep 30 bits). It is dirty when a page below is,
+  or when it switches between drawn and derived. The allocation lists the dirty derived pages
+  (`derivePages` in the history) and writes their indirect dispatches into `shadows.derived`;
+  `shadow_derive.comp` runs a group a page in the `shadow tiles` pass, before the tiles' summary, each
+  texel the nearest to the sun of the four below it (an edge can move by half a coarse texel). A pass
+  of its own cost about 5 µs with nothing to derive (orbit, lights-200: 8 µs).
+  The cull and the raster skip derived pages. `--bench-shadow-pages` counts them.
+  - **Why it was needed.** At 1280x720 live-fox's level-1 pages (21, each 256 m across) lie over the
+    army: the receivers' level of detail crosses 0.5 400–700 m past the focus, inside it, and a page
+    is requested from all the view depths its column could hold. Every live unit dirties its pages,
+    so a caster touching one was drawn into level 1 too: 2.61M shadow vertices against level 0
+    alone's 1.42M. With derivation all 21 are derived and it draws 1.44M, master's count.
+  - **Against drawn pages**, the receiver test's zoom (ground pixels reading level 1): 3 of 575,886
+    move over 0.05 at blend 0.125 (worst 0.16), 17 of 690,269 at 0.5 (2 over 0.25). The test
+    asserts under one in 10,000 over 0.05. The units' own pixels are not compared.
+- **Casters' vertices** (`stats/shadows/vertices`, bench scenes):
+
+  | scene | master | blend 0.5 | blend 0.125 | 0.125, derived |
+  |---|---|---|---|---|
+  | live-fox 720p | 1.44M | 2.88M | 2.65M | 1.44M |
+  | battle2-mech 720p | 2.42M | 4.83M | 3.20M | 2.42M |
+  | army-fox 720p | 1.20M | 2.05M | 1.51M | 1.20M |
+  | near-fox 720p | 1.13M | | 1.33M | 0.92M |
+  | near-fox 1080p | 1.34M | | 1.33M | 1.03M |
+
+  The other scenes at 1080p draw master's counts with any of them.
+- **The sun mask's lookup, straight** (`unitShadowAt`, the penumbra path): the full lookup
+  (`shadowPenumbra`) runs once, at the first picked level, outside any loop; the coarse level of a
+  blend and the fallbacks take the hard lookup in a small loop after it. The receivers' own lookup
+  (the water, the units over it) keeps the loop through one call site. Registers (the driver's
+  statistics, `VK_KHR_pipeline_executable_properties`): 57, from 64; master's 60. The `sun mask`
+  pass, the derived pages in, against master (µs, 720p / 1080p): live-fox 167 → 174 / 247 → 252
+  (188 / 300 with the loop), battle2-mech 79 → 83 / 158 → 166 (87 / 173), army-fox 120 → 127 /
+  234 → 247 (131 / 258).
+- **GPU time** against master, RTX 3060 Ti, two runs each alternating, the better of each compared
+  (ms):
+
+  | scene | 720p master | 720p branch | 1080p master | 1080p branch |
+  |---|---|---|---|---|
+  | live-fox | 2.78 | 2.83 (+1.6%) | 2.92 | 2.88 (−1.3%) |
+  | battle2-mech | 2.54 | 2.53 (−0.3%) | 3.33 | 3.35 (+0.4%) |
+  | army-fox | 1.63 | 1.65 (+1.2%) | 2.37 | 2.39 (+0.7%) |
+  | near-fox | 1.76 | 1.72 (−2.1%) | 2.69 | 2.67 (−0.6%) |
+  | orbit | 1.21 | 1.23 (+1.2%) | 1.99 | 2.01 (+1.2%) |
+  | water-overview | 1.76 | 1.77 (+0.7%) | 2.86 | 2.87 (+0.5%) |
+  | water-close | 1.73 | 1.70 (−1.3%) | 2.81 | 2.74 (−2.4%) |
+  | lights-200 | 1.38 | 1.39 (+0.9%) | 2.25 | 2.26 (+0.4%) |
+
+  What is left over master: `shadow pages` 1–16 µs (live-fox's 16 µs at 720p), `sun mask` 2–14 µs,
+  `shadow tiles` 4–10 µs (the derived pages and their tiles). `water` reads 18–43 µs more in the
+  water scenes, inside totals that match master's or beat them (the caustics read the sun mask).
+  Before the straight lookup and the merged pass, live-fox measured +6–8% in three benchmarks, its
+  untouched passes (`units pose`, `terrain`, `depth prepass`) about 7% slower too: its clocks; they
+  now read as master's.
+- **Options removed before the merge** (d463b0a): `shadows.selector` (the legacy selector, its
+  requests in `shadow_reset.comp` and its lookup), `shadows.lod_bias`, `shadows.level`,
+  `shadows.lod_view` and `shadows.derive`, with `--shadow-selector`, `--shadow-lod-bias`,
+  `--shadow-level`, `--shadow-lod-view` and `--shadow-no-derive`. The coarse pages are always
+  derived. `shadows.blend` (`--shadow-blend`) and `shadows.stats` (`--bench-shadow-pages`) stay;
+  with the stats the sun mask's debug build also writes each pixel's level shares into
+  `sun mask.levels` (the receiver test's probe, which the LOD view's tint was; nothing shades with
+  it). `CascadeUniforms::lod`'s z is 0 and `SHADOW_LOD_STATS` is the mode's only bit.
+  - The receiver test asserts against the legacy selector's numbers measured on its scene before
+    the removal (zoom 40,040 texel jumps, 48 lit steps over 0.25, worst 0.981; field of view
+    65,104, 26, 0.996; pan 8,890, 141, 1.0); its own numbers are unchanged. The bias sweeps, the
+    forced level's check and the derived-against-drawn comparison went with their settings; the
+    test now checks that the zoom derives level-1 pages (725 over its frames). `units_cast_shadows`
+    renders at 1280x960 (level 0 at the focus) instead of biasing a 320x240 view two levels finer:
+    93 points deep in A's shadow, all a quarter darker or more.
+  - The eight shadow GPU tests pass; the module's host tests and clippy are clean.
+- **Before the merge** (2026-12-11, at 262b047, the same runs): totals against master −2.0% to +1.0%
+  in every scene but live-fox, +3.6% at 720p and +3.1% at 1080p (+1.6% and −1.3% the run before).
+  `ae-tool bench-diff` (master's run against the branch's, each of the four pairs) exits 1 on
+  `shadow pages` (+10–21%: army-fox, battle2-mech, live-fox, near-fox, lights-200, water-overview)
+  and `shadow tiles` (+18–29%: the derived pages built there) in every pair; `units cull` in
+  battle2-mech (+27%, +33%) and `water` in orbit (+10%, +11%) in one pair of two each.
+- **Full GPU suites** (2026-12-11, at fbe8ff0): `--test gpu` 19 of 19; `--test skirmish` 65 of 69,
+  the four `m16_baseline_*` frame pins failing, as they fail on master (5fcbe89, its own hashes
+  differing from the pins too); no validation messages.
+
 ## TODO (open, not a priority now)
+
+- **Shadow levels** (§ Shadow levels follow the receiver):
+  - The sun mask is 2–14 µs over master's (§ The lookup's levels): the level of detail and the
+    coverage before the lookup.
+  - `shadow pages` is up to 16 µs over master's in live-fox at 720p (the allocation's derivation
+    and lists).
+  - Derived pages are compared with drawn ones on the ground only; the units' own pixels are not.
+  - The requests are analytic (a page column's view depths, between its ground floor and its
+    ceiling), not from the depth buffer: `shadow pages` runs before the depth prepass, which needs
+    the poses the casters' cull queues. Depth-driven requests would need the allocation, the
+    casters' cull and their draw after the prepass. With the ceiling they would drop at most 30%
+    of near-fox's backed pages and 7–12% of the army views' (§ Which backed pages are read),
+    nearly all pages under a receiver that picks another level, not hidden ones.
+  - `SHADOW_RECEIVER_HEADROOM` is 40 m for every unit; the units' tallest class would tighten the
+    ceiling.
+  - `--bench-shadow-pages` keeps its counts in the history in every frame (a few atomics in the
+    allocation, a bitmap cleared in the reset); their cost with the stats off is not measured.
+  - The look depends on the resolution (a 320x240 view reads level 2 at the focus, a 1080p one
+    about level 0); there is no bias setting since the options' removal.
 
 - **MSAA left** (§ MSAA on the visibility buffer):
   - the water, the overlay's units and the particles draw at one sample, so shorelines stay
@@ -11483,6 +11859,8 @@ consent.
     terrain in its footprint, read from the min/max pyramid, which terrain edits keep current.
     Receivers stand on the ground or above it, and the camera's projection has no far plane,
     so without the floor, columns passing under the visible terrain requested pages nothing samples.
+    Above, a ceiling clips it at the highest receiver: the highest ground or water there plus the
+    tallest unit (§ Which backed pages are read; a ceiling on the requests).
     Static pages are reused while their clipmap projection and physical slot remain stable.
     Animated casters and moved, removed or hidden units dirty the pages they affect.
   - The water reflection requests no pages, and units cast no shadows in it. Its upward,

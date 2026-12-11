@@ -306,6 +306,7 @@ cargo build --release -p ae-tool
 cargo bench -p ae_framegraph -p ae_nav     # criterion micro benches
 ./target/release/ae-client --bench all --label mychange          # GPU scenes (needs a GPU), one process each, ~1.5 min: bench/results/mychange/gpu-*.json
 ./target/release/ae-client --bench battle --bench-output hdr10 --bench-size 2560x1440 --label hdr-check   # the readback in HDR10 at 1440p (sdr|hdr10|scrgb)
+./target/release/ae-client --bench near-fox,battle2-mech --bench-shadow-pages   # diagnostic: shadow pages backed and read per level (no record, times not comparable)
 
 # Profiling
 cargo run --release -p ae-tool --features tracy -- bench nav --quick --no-save   # attach Tracy
@@ -354,6 +355,7 @@ cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45 
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --msaa 4                            # 4x MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 1: none)
 cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 10 degrees across; up to 30)
+cargo run --release -p ae-client -- --battle --shadow-blend 0.5          # the units' shadows blend two levels over half of each level's step (0.01 to 1; default 0.125)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
 cargo run --release -p ae-client -- --battle2                            # as --battle on the water map, the bases on either side of the causeway over the river
 cargo run --release -p ae-client -- --battle2 --crater-scale 10          # killed units' craters 10 times as deep (the second game parameter's crater bits; 0.01 to 655.35, default 1)

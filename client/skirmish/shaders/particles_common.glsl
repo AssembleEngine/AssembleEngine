@@ -34,6 +34,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 shadowAxes[3];
     vec4 shadowOrigin[3];
     vec4 shadowScale[3];
+    vec4 shadowLod;
     // Per effect, six vec4s (EffectDef::words): colour at birth, colour at
     // death, (size birth, size death, life min, life max), (speed min,
     // speed max, up, spread), (gravity, drag, emissive, fade in), and

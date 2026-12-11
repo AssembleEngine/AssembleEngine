@@ -16,7 +16,8 @@ bool touchesDirtyPage(vec4 bounds, int level) {
     for (int y = first.y; y <= last.y; ++y) {
         for (int x = first.x; x <= last.x; ++x) {
             uint entry = imageLoad(shadowStorage, shadowTableAddress(ivec2(x, y), level)).r;
-            if ((entry & SHADOW_PAGE_DIRTY) != 0u && entry != SHADOW_PAGE_UNBACKED) return true;
+            // Not a derived page: shadow_derive.comp writes it.
+            if ((entry & (SHADOW_PAGE_DIRTY | SHADOW_PAGE_DERIVED)) == SHADOW_PAGE_DIRTY && entry != SHADOW_PAGE_UNBACKED) return true;
         }
     }
     return false;

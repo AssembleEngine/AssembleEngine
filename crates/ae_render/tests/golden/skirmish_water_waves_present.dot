@@ -138,8 +138,11 @@ digraph frame_graph {
   p15 -> p20 [label="shadows.map"];
   p15 -> p20 [label="units.visible"];
   p15 -> p20 [label="units.indirect"];
+  p15 -> p21 [label="shadows.history"];
+  p15 -> p21 [label="shadows.derived"];
   p15 -> p23 [label="units.visible"];
   p15 -> p23 [label="units.indirect"];
+  p15 -> p24 [label="shadows.history"];
   p15 -> p35 [label="units.visible"];
   p15 -> p40 [label="units.visible"];
   p15 -> p40 [label="units.indirect"];
@@ -166,11 +169,11 @@ digraph frame_graph {
   p19 -> p40 [label="lights.clusters"];
   p20 -> p21 [label="shadows.map"];
   p21 -> p24 [label="shadows.map"];
+  p21 -> p24 [label="shadows.history"];
   p21 -> p31 [label="shadows.map"];
   p21 -> p33 [label="shadows.map"];
   p21 -> p34 [label="shadows.map"];
   p21 -> p35 [label="shadows.map"];
-  p21 -> p37 [label="shadows.map"];
   p21 -> p39 [label="shadows.map"];
   p21 -> p40 [label="shadows.map"];
   p22 -> p24 [label="shadows.color"];
@@ -178,7 +181,6 @@ digraph frame_graph {
   p22 -> p33 [label="shadows.color"];
   p22 -> p34 [label="shadows.color"];
   p22 -> p35 [label="shadows.color"];
-  p22 -> p37 [label="shadows.color"];
   p22 -> p39 [label="shadows.color"];
   p22 -> p40 [label="shadows.color"];
   p23 -> p24 [label="depth"];
@@ -198,12 +200,14 @@ digraph frame_graph {
   p24 -> p26 [label="sun mask"];
   p24 -> p31 [label="sun mask.tint"];
   p24 -> p35 [label="sun mask.tint"];
+  p24 -> p37 [label="sun mask.tint"];
   p24 -> p40 [label="depth"];
   p25 -> p26 [label="sun mask"];
   p25 -> p26 [label="sun mask.lit"];
   p25 -> p40 [label="depth"];
   p26 -> p31 [label="sun mask"];
   p26 -> p35 [label="sun mask"];
+  p26 -> p37 [label="sun mask"];
   p26 -> p40 [label="depth"];
   p27 -> p28 [label="visibility.spans"];
   p27 -> p31 [label="scene"];

@@ -3579,8 +3579,8 @@ fn units_cast_shadows() {
     ));
     let source = Arc::new(TerrainSource::corners(heightmap, info));
     let extent = vk::Extent2D {
-        width: 320,
-        height: 240,
+        width: 1280,
+        height: 960,
     };
     let mut camera = Camera {
         target: Vec2::new(128.0, 128.0),
@@ -3710,6 +3710,10 @@ fn units_cast_shadows() {
             min_pixels: 6.0,
             models: Vec::new(),
         });
+        // The receivers pick their shadow level by their pixel: at 1280x960
+        // a pixel at the focus spans 0.14 m and reads level 0 (at 320x240,
+        // level 2, whose filter reaches past the 2 m the lit points keep
+        // from a shadow).
         if shadows {
             app = app.with_shadows();
         }
@@ -4061,6 +4065,503 @@ fn soft_shadow_noise_holds_as_the_cascades_snap() {
         "the noise re-rolls at the snap: {across} of {} penumbra pixels change across it, {floor} beside it",
         penumbra.len()
     );
+    assert_clean(&gpu);
+}
+
+/// The shadows' levels follow the receiver (`client/skirmish/src/shadows.rs`'s
+/// `ShadowLod`, `shadow_pages.glsl`'s `shadowLodAt` and `shadowPick`): each
+/// receiver blends the two levels around its pixel's footprint. A flat
+/// 1,024 m map seen low across, darts on a 20 m grid, a tall one near the
+/// camera against the distant ground (the silhouette: its fine pages
+/// beside the ground's coarse ones). Each frame reads the sun mask (the lit
+/// fraction), its levels' shares (`sun mask.levels`, with `shadows.stats`)
+/// and the shadows' stats (`shadow_cache.glsl`'s: fallbacks, misses,
+/// pages).
+///  (a) the camera zooms toward the target at a fixed field of view,
+///      across two octaves of the cascades;
+///  (b) the field of view widens with the camera still;
+///  (c) the target pans along the light's x across pages, the sun a disc
+///      (the soft filter).
+/// Checked: no lookup falls back or misses; the levels the GPU picks match
+/// the formula (`expected_lod`) wherever the picked level covers, their
+/// shares summing to 1; against the legacy selector's numbers (the finest
+/// level that covers, measured before it was removed): at blend 0.5 a
+/// twentieth or less of its jumps in the picked texel (over a quarter
+/// octave a step), and at 0.5 and the default 0.125 no more steps of the
+/// lit fraction over 0.25 and no larger worst step; the silhouette reads
+/// fine levels, the ground behind it coarse ones. Printed: the pages
+/// requested and the steps (docs/PLAN.md § Shadow levels follow the
+/// receiver has them).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn shadow_levels_follow_the_receiver() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::sun;
+    use ae_render::terrain::view::lod_view;
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use glam::{Mat4, Vec2, Vec3};
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (257usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let info = TerrainInfo::new(&heightmap, cell, scale, 0.0, None);
+    assert!(info.sun_angle > 0.0, "the default sun is a disc");
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let extent = vk::Extent2D {
+        width: 640,
+        height: 480,
+    };
+    let (w, h) = (extent.width as usize, extent.height as usize);
+    let base = Camera {
+        target: Vec2::new(512.0, 512.0),
+        ground,
+        distance: 160.0,
+        yaw: 0.0,
+        pitch: 0.55,
+        fov_y: 0.8,
+    };
+    let toward_camera = |camera: &Camera| {
+        let eye = camera.eye(|_| ground);
+        (Vec2::new(eye.x, eye.z) - camera.target).normalize()
+    };
+
+    // Darts on a 20 m grid around the target, headings turning; the
+    // silhouette (tall, near the camera) and a dart sunward of it casting
+    // on it.
+    let sun_dir = sun::direction();
+    let toward_sun = Vec2::new(sun_dir.x, sun_dir.z).normalize();
+    let mut units = Vec::new();
+    for iz in -9..=9 {
+        for ix in -9..=9 {
+            let a = (ix * 7 + iz * 3) as f32 * 0.7;
+            units.push((
+                512.0 + ix as f32 * 20.0,
+                512.0 + iz as f32 * 20.0,
+                a.cos(),
+                a.sin(),
+                4.0f32,
+            ));
+        }
+    }
+    let near = base.target + toward_camera(&base) * 60.0;
+    units.retain(|u| Vec2::new(u.0, u.1).distance(near) > 25.0);
+    units.push((near.x, near.y, toward_sun.x, toward_sun.y, 12.0));
+    let shade = near + toward_sun * 9.0;
+    units.push((shade.x, shade.y, 1.0, 0.0, 6.0));
+    let silhouette = units.len() - 2;
+
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    columns[ATTR_VIEW].extend(vec![0; units.len()]);
+    for &(x, z, hx, hz, r) in &units {
+        for (k, word) in [x, z, x, z]
+            .map(f32::to_bits)
+            .into_iter()
+            .chain(yaw(hx, hz).map(f32::to_bits))
+            .chain(yaw(hx, hz).map(f32::to_bits))
+            .chain([r.to_bits(), 0])
+            .enumerate()
+        {
+            columns[k].push(word);
+        }
+    }
+
+    // The finest level's texel and the octave's weights, as
+    // `shadows.rs`'s `cascades` sets them for a camera.
+    let cascades = |camera: &Camera| -> (f32, f32, f32) {
+        let tan = (camera.fov_y * 0.5).tan();
+        let diagonal = (tan * w as f32 / h as f32).hypot(tan);
+        let size_log = (camera.distance * 1.8f32.hypot(2.8 * diagonal) * 1.05).log2();
+        let octave = size_log.ceil();
+        let smooth = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let finest = 2.0 * (octave.exp2() / 4.0) / 2048.0;
+        let coarsest = (2.0 * (size_log - (octave - 1.0))).clamp(0.0, 1.0);
+        (finest, smooth((octave - size_log) / 0.1), coarsest)
+    };
+    // A camera's view-projection, as the renderer builds it.
+    let view_proj = |camera: &Camera| lod_view(&source, camera, extent.width, extent.height).view_proj;
+    // `shadowLodAt` for a ground point.
+    let expected_lod = |camera: &Camera, vp: &Mat4, p: Vec3| -> f32 {
+        let (finest, fw, cw) = cascades(camera);
+        let z = (*vp * p.extend(1.0)).w;
+        let pixel = 2.0 * (camera.fov_y * 0.5).tan() / h as f32 * z;
+        (pixel / finest).log2().clamp(1.0 - fw, 1.0 + cw)
+    };
+
+    // Ground points on a 1 m grid 200 m around the target (past the finest
+    // level's reach, 128 m at 160 m), shadows included, not under a dart (a
+    // pixel where a dart hides the ground is left out by its normal,
+    // `Shot::ground`).
+    let points: Vec<Vec3> = (0..=400)
+        .flat_map(|iz| (0..=400).map(move |ix| Vec3::new(312.0 + ix as f32, ground, 312.0 + iz as f32)))
+        .filter(|p| {
+            units
+                .iter()
+                .all(|u| Vec2::new(u.0, u.1).distance(Vec2::new(p.x, p.z)) > 1.5 * u.4)
+        })
+        .collect();
+    let pixel = |vp: &Mat4, p: Vec3| -> Option<usize> {
+        let clip = *vp * p.extend(1.0);
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * w as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * h as f32,
+        );
+        (u >= 4.0 && v >= 4.0 && u < w as f32 - 4.0 && v < h as f32 - 4.0).then(|| v as usize * w + u as usize)
+    };
+
+    struct Shot {
+        lit: Vec<f32>,
+        weights: Vec<[f32; 3]>,
+        /// The pixel's receiver faces up (the ground: `sun_mask.glsl`'s
+        /// folded normal at the octahedron's centre).
+        ground: Vec<bool>,
+        /// The history's stats and pages' counts (`SHADOW_STATS_WORD` on;
+        /// 11: the pages derived at level 1).
+        stats: [u32; 12],
+    }
+    // A selector's frames: one app, the camera of each step in turn.
+    let run = |settings: &str, cameras: &[Camera]| -> Vec<Shot> {
+        let classes = vec![UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.45, 0.45, 0.45],
+            floats: false,
+        }];
+        let mut app = App::new(source.clone())
+            .with_units(UnitsSetup {
+                world: unit_world(1, columns.clone(), 0),
+                looks: 0,
+                posed: Vec::new(),
+                capacity: 512,
+                tick_hz: 30,
+                classes,
+                min_pixels: 0.0,
+                models: Vec::new(),
+            })
+            .with_shadows()
+            .with_probe("sun mask")
+            .with_probe("sun mask.levels")
+            .with_probe("shadows.history");
+        app.settings = format!("shadows.stats=1\n{settings}");
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = cameras[0];
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        let mut shots = Vec::new();
+        for (i, camera) in cameras.iter().enumerate() {
+            app.view().lock().unwrap().camera = *camera;
+            run.frames(&mut app, if i == 0 { 6 } else { 3 }).unwrap();
+            run.wait().unwrap();
+            let mask = app.probed_named("sun mask").unwrap();
+            let tint = app.probed_named("sun mask.levels").unwrap();
+            let history = app.probed_named("shadows.history").unwrap();
+            let word = |b: &[u8], i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+            let half = |i: usize| f16_to_f32(u16::from_le_bytes([tint[i * 2], tint[i * 2 + 1]]));
+            shots.push(Shot {
+                lit: (0..w * h).map(|k| f32::from_bits(word(&mask, k * 2))).collect(),
+                weights: (0..w * h)
+                    .map(|k| [half(k * 4), half(k * 4 + 1), half(k * 4 + 2)])
+                    .collect(),
+                ground: (0..w * h)
+                    .map(|k| {
+                        let folded = word(&mask, k * 2 + 1) >> 16;
+                        let (x, y) = (folded & 0xff, (folded >> 8) & 0xff);
+                        x.abs_diff(128) <= 2 && y.abs_diff(128) <= 2
+                    })
+                    .collect(),
+                stats: core::array::from_fn(|k| word(&history, 28 + k)),
+            });
+            if let (Ok(dir), true) = (std::env::var("AE_TEST_CAPTURE_DIR"), i == 0) {
+                let pixels = app.readback().unwrap();
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+                let name = format!("shadow-lod-{}.ppm", settings.replace(['\n', '=', '.'], "_"));
+                std::fs::write(std::path::Path::new(&dir).join(name), ppm).unwrap();
+            }
+        }
+        run.finish().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        shots
+    };
+
+    let level = |weights: [f32; 3]| weights[1] + 2.0 * weights[2];
+    // The LOD view's white: no level (past the coarsest's reach).
+    let none = |weights: [f32; 3]| weights == [1.0; 3];
+    // Within `frac` of the coarsest level's reach around the focus (its
+    // light space's square holds the world's square of half its side over
+    // the square root of 2). Past 70%, the coarsest level fades to lit
+    // (`sampleShadowLevel`) over a band that moves with the zoom and
+    // doubles with the cascades, in either selector.
+    let inside = |camera: &Camera, p: Vec3, frac: f32| {
+        let focus = Vec3::new(camera.target.x, ground, camera.target.y);
+        (p - focus).abs().max_element() < frac * cascades(camera).0 * 4096.0 / 2.0f32.sqrt()
+    };
+    // The picked texel at a pixel, as log2 of metres: the finest level's
+    // doubled by the picked level.
+    let picked = |camera: &Camera, shot: &Shot, i: usize| cascades(camera).0.log2() + level(shot.weights[i]);
+
+    // A sweep at blend `band`: every lookup answered, the GPU's levels the
+    // formula's, the shares summing to 1. Prints the pages. Returns the
+    // point steps (within 70% of the coarsest level's reach, on the ground
+    // both frames) whose picked texel moved over a quarter octave, those
+    // whose lit fraction moved over 0.25, and its worst step.
+    let check = |name: &str, cameras: &[Camera], band: f32| -> (usize, usize, f32) {
+        let shots = [run(&format!("shadows.blend={band}\n"), cameras)];
+        let vps: Vec<Mat4> = cameras.iter().map(view_proj).collect();
+        let mut moves = [(0usize, 0usize, 0.0f32); 1];
+        for ((mode, shots), moves) in ["receiver"].iter().zip(&shots).zip(&mut moves) {
+            let fallbacks: u32 = shots.iter().map(|s| s.stats[0]).sum();
+            let misses: u32 = shots.iter().map(|s| s.stats[1]).sum();
+            let views: Vec<u32> = shots.iter().map(|s| s.stats[2]).collect();
+            let requested: Vec<u32> = shots.iter().map(|s| s.stats[3]).collect();
+            let unbacked: u32 = shots.iter().map(|s| s.stats[5]).sum();
+            let mean = |v: &[u32]| v.iter().sum::<u32>() as f32 / v.len() as f32;
+            let (mut jumps, mut flips, mut moved, mut pairs) = (0usize, 0usize, 0usize, 0usize);
+            let mut lit_steps = Vec::new();
+            let mut worst_level = 0.0f32;
+            for k in 1..shots.len() {
+                for &p in &points {
+                    let (Some(a), Some(b)) = (pixel(&vps[k - 1], p), pixel(&vps[k], p)) else {
+                        continue;
+                    };
+                    if !(shots[k - 1].ground[a] && shots[k].ground[b])
+                        || none(shots[k - 1].weights[a])
+                        || none(shots[k].weights[b])
+                        || !(inside(&cameras[k - 1], p, 0.7) && inside(&cameras[k], p, 0.7))
+                    {
+                        continue;
+                    }
+                    pairs += 1;
+                    let step = (picked(&cameras[k], &shots[k], b) - picked(&cameras[k - 1], &shots[k - 1], a)).abs();
+                    worst_level = worst_level.max(step);
+                    jumps += usize::from(step > 0.25);
+                    let d = (shots[k].lit[b] - shots[k - 1].lit[a]).abs();
+                    flips += usize::from(d > 0.25);
+                    moved += usize::from(d > 0.05);
+                    lit_steps.push(d);
+                }
+            }
+            lit_steps.sort_by(f32::total_cmp);
+            let worst_lit = lit_steps.last().copied().unwrap_or(0.0);
+            println!(
+                "{name}, {mode}: pages with view requests {:.0} (from {} to {}), requested {:.0} (from {} to {}); \
+                 {fallbacks} fallbacks, {misses} misses, {unbacked} unbacked; of {pairs} point steps, \
+                 {jumps} move the picked texel over a quarter octave (worst {worst_level:.2}), {flips} the lit \
+                 fraction over 0.25, {moved} over 0.05 (worst {worst_lit:.3})",
+                mean(&views),
+                views.iter().min().unwrap(),
+                views.iter().max().unwrap(),
+                mean(&requested),
+                requested.iter().min().unwrap(),
+                requested.iter().max().unwrap(),
+            );
+            assert_eq!(
+                (fallbacks, misses, unbacked),
+                (0, 0, 0),
+                "{name}, {mode}: every lookup answered"
+            );
+            *moves = (jumps, flips, worst_lit);
+        }
+        // The receiver's levels: the formula's where the picked levels
+        // cover (the points within 70% of the reach of the finest level
+        // the formula picks).
+        let shots = &shots[0];
+        let (mut checked, mut worst, mut sums, mut worst_sum) = (0usize, 0.0f32, 0usize, 0.0f32);
+        for ((camera, vp), shot) in cameras.iter().zip(&vps).zip(shots) {
+            let (finest, _, _) = cascades(camera);
+            let focus = Vec3::new(camera.target.x, ground, camera.target.y);
+            for &p in &points {
+                let Some(i) = pixel(vp, p) else { continue };
+                if !shot.ground[i] {
+                    continue;
+                }
+                // Each level's share (none past the coarsest's reach).
+                if none(shot.weights[i]) {
+                    continue;
+                }
+                sums += 1;
+                worst_sum = worst_sum.max((shot.weights[i].iter().sum::<f32>() - 1.0).abs());
+                let want = expected_lod(camera, vp, p);
+                let reach = finest * 1024.0 * want.floor().exp2();
+                // The blend's band (`shadowBlendShare`): the coarse share
+                // rising over its middle of the step.
+                let slack = 2.0e-3;
+                let blended =
+                    want.floor() + ((want.fract() - (0.5 - 0.5 * band) - slack) / (band - slack)).clamp(0.0, 1.0);
+                if (p - focus).abs().max_element() > 0.7 * reach / 2.0f32.sqrt() {
+                    continue;
+                }
+                checked += 1;
+                worst = worst.max((level(shot.weights[i]) - blended).abs());
+            }
+        }
+        println!(
+            "{name}: the picked level against the formula at {checked} points: worst {worst:.4}; the shares' sum off \
+             1 by {worst_sum:.4} at worst ({sums} points)"
+        );
+        assert!(checked > 1000, "{name}: {checked} points checked");
+        // The band's slope (1 / band) scales the LOD's roundoff.
+        assert!(
+            worst < 0.02 / band,
+            "{name}: the GPU's level is {worst} off the formula"
+        );
+        assert!(
+            worst_sum < 0.01,
+            "{name}: the levels' shares sum to 1 off by {worst_sum}"
+        );
+        moves[0]
+    };
+    // Against the legacy selector (the finest level that covers), measured
+    // on this scene before it was removed (2026-12-11; 640x480): per sweep
+    // its jumps of the picked texel over a quarter octave, its lit steps
+    // over 0.25 and its worst lit step. At blend 0.5 the receiver makes a
+    // twentieth of its jumps or fewer; at 0.5 and at the default 0.125 no
+    // more lit steps and no larger worst step. The default blend switches
+    // levels over an eighth of each step, so its picked texel jumps more
+    // (75,757 in the zoom), but its lit fraction steps less (12 over 0.25,
+    // worst 0.60). Measured then at 0.5: 663 jumps, 18 lit steps (zoom);
+    // 250, 15 (field of view); 0, 59 (pan). The lit fraction also steps
+    // where the level holds (a far pixel's ground point crossing an edge as
+    // the view moves, the sun mask's screen-space blur).
+    let no_worse =
+        |name: &str, (jumps, flips, worst): (usize, usize, f32), legacy: (usize, usize, f32), blend: bool| {
+            if blend {
+                assert!(
+                    jumps * 20 <= legacy.0,
+                    "{name}: the picked texel jumps at {jumps} point steps, {} with the legacy selector",
+                    legacy.0
+                );
+            }
+            assert!(
+                flips <= legacy.1 && worst <= legacy.2,
+                "{name}: {flips} lit steps over 0.25 (worst {worst}), {} (worst {}) with the legacy selector",
+                legacy.1,
+                legacy.2
+            );
+        };
+
+    // (a) Zooming in at a fixed field of view, 220 m to 85 m in 4% steps:
+    // the cascades double at 183 m and 91 m.
+    let zoom: Vec<Camera> = (0..24)
+        .map(|k| Camera {
+            distance: 220.0 * 0.96f32.powi(k),
+            ..base
+        })
+        .collect();
+    let legacy = (40_040, 48, 0.981);
+    no_worse("zoom", check("zoom", &zoom, 0.5), legacy, true);
+    no_worse(
+        "zoom, blend 0.125",
+        check("zoom, blend 0.125", &zoom, 0.125),
+        legacy,
+        false,
+    );
+    // (b) Widening the field of view with the camera still: 0.6 to 1.0 rad.
+    let fov: Vec<Camera> = (0..21)
+        .map(|k| Camera {
+            fov_y: 0.6 + 0.02 * k as f32,
+            ..base
+        })
+        .collect();
+    let legacy = (65_104, 26, 0.996);
+    no_worse("fov", check("fov", &fov, 0.5), legacy, true);
+    no_worse(
+        "fov, blend 0.125",
+        check("fov, blend 0.125", &fov, 0.125),
+        legacy,
+        false,
+    );
+    // (c) Panning along the light's x by 0.5 m, 30 m in all: 4 pages of
+    // the finest level.
+    let right = Vec3::Y.cross(sun_dir).normalize();
+    let along = Vec2::new(right.x, right.z).normalize();
+    let pan: Vec<Camera> = (0..60)
+        .map(|k| Camera {
+            target: base.target + along * (0.5 * k as f32),
+            ..base
+        })
+        .collect();
+    let legacy = (8_890, 141, 1.0);
+    no_worse("pan", check("pan", &pan, 0.5), legacy, true);
+    no_worse(
+        "pan, blend 0.125",
+        check("pan, blend 0.125", &pan, 0.125),
+        legacy,
+        false,
+    );
+    // Other blends (`shadows.blend`; 0.5 and the default 0.125 above): the
+    // coarse share rising over the whole step, or a quarter of it around
+    // its middle, one level alone elsewhere. Measured, no comparison
+    // asserted.
+    for band in [1.0f32, 0.25] {
+        for (name, cameras) in [("zoom", &zoom), ("fov", &fov), ("pan", &pan)] {
+            check(&format!("{name}, blend {band}"), cameras, band);
+        }
+    }
+
+    // The silhouette: its pixels read fine levels, the ground behind it
+    // coarse ones, every lookup answered.
+    let cameras = [base];
+    let base_vp = view_proj(&base);
+    let [shot] = &run("", &cameras)[..] else { unreachable!() };
+    let (x, z, _, _, r) = units[silhouette];
+    let (mut on, mut levels) = (0usize, 0.0f32);
+    for dy in 0..20 {
+        for dx in -6..=6 {
+            let p = Vec3::new(x + dx as f32 * r / 8.0, ground + dy as f32 * r / 24.0, z);
+            let Some(i) = pixel(&base_vp, p) else { continue };
+            if shot.weights[i] == [0.0; 3] || shot.ground[i] {
+                continue;
+            }
+            on += 1;
+            levels += level(shot.weights[i]);
+        }
+    }
+    let behind = points
+        .iter()
+        .filter_map(|&p| pixel(&base_vp, p).map(|i| (p, i)))
+        .filter(|&(p, i)| shot.ground[i] && expected_lod(&base, &base_vp, p) >= 1.5)
+        .map(|(_, i)| level(shot.weights[i]))
+        .fold(0.0f32, f32::max);
+    println!(
+        "the silhouette: {on} pixels, mean level {:.2}; the far ground's coarsest level {behind:.2}; stats {:?}",
+        levels / on.max(1) as f32,
+        shot.stats,
+    );
+    assert!(on > 30, "{on} silhouette pixels");
+    assert!(levels / (on as f32) < 1.0, "the silhouette reads fine levels");
+    assert!(behind > 1.5, "the far ground reads coarse levels");
+    assert_eq!(shot.stats[..2], [0, 0], "the silhouette's lookups answered");
+
+    // Level 1's pages over level 0's backed ones are derived from them
+    // (`shadow_derive.comp`; the history's word 39) in the zoom.
+    let derived: u32 = run("", &zoom).iter().map(|s| s.stats[11]).sum();
+    println!("the zoom: {derived} level-1 pages derived");
+    assert!(derived > 0, "level-1 pages derived");
     assert_clean(&gpu);
 }
 

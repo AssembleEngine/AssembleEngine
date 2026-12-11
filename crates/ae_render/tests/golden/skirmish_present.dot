@@ -83,8 +83,11 @@ digraph frame_graph {
   p8 -> p13 [label="shadows.map"];
   p8 -> p13 [label="units.visible"];
   p8 -> p13 [label="units.indirect"];
+  p8 -> p14 [label="shadows.history"];
+  p8 -> p14 [label="shadows.derived"];
   p8 -> p16 [label="units.visible"];
   p8 -> p16 [label="units.indirect"];
+  p8 -> p17 [label="shadows.history"];
   p8 -> p25 [label="units.visible"];
   p9 -> p13 [label="units.palette"];
   p9 -> p16 [label="units.palette"];
@@ -99,6 +102,7 @@ digraph frame_graph {
   p12 -> p26 [label="lights.clusters"];
   p13 -> p14 [label="shadows.map"];
   p14 -> p17 [label="shadows.map"];
+  p14 -> p17 [label="shadows.history"];
   p14 -> p24 [label="shadows.map"];
   p14 -> p25 [label="shadows.map"];
   p15 -> p17 [label="shadows.color"];

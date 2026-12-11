@@ -116,12 +116,14 @@ pub struct Water {
 
 impl Water {
     /// The underwater view, before the surface (after everything opaque).
+    #[allow(clippy::too_many_arguments)]
     pub fn declare_underwater<M: 'static>(
         g: &mut Graph<M>,
         terrain: &Terrain,
         targets: Targets,
         refraction: Refraction,
         received: Received,
+        sun: Option<crate::sun_mask::SunMask>,
         clear: [f32; 4],
         waves: Option<WaveImages>,
         get: impl Fn(&mut M) -> (&Water, &Terrain) + Copy + 'static,
@@ -142,13 +144,23 @@ impl Water {
             Some(wv) => pass.sampled(wv.waves, fs),
             None => pass,
         };
-        let pass = received.sampled_shadows(terrain.ground_reads(pass, gs));
+        // The units' shadow from the sun mask (images 7 and 8), as the
+        // terrain's shading reads it; without shadows the stand-ins, which
+        // the shader does not read.
+        let pass = terrain.ground_reads(pass, gs);
+        let pass = match sun {
+            Some(sun) => sun.reads(pass, fs),
+            None => received.sampled_shadows(pass),
+        };
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let (w, t) = get(m);
             if !t.water_drawn() {
                 return;
             }
             let mut push = t.push_block();
+            if let Some(sun) = sun {
+                push.image(7, r.sampled(sun.mask)).image(8, r.sampled(sun.tint));
+            }
             push.image(12, r.sampled(w.targets.scene))
                 .image(13, r.sampled(w.targets.depth))
                 .image(14, r.sampled(refraction.caustics));

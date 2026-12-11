@@ -308,17 +308,20 @@ vec3 shadowTint(uint tintImage, uint tintSampler, int level, vec2 uv, float z, f
 // Return a negative value when the level cannot answer. When the page
 // pool fills, the caller can continue to a coarser level.
 // `penumbra`: the sun mask's lookup (shadowPenumbra, the radius in
-// `radius`), else the receiver's own (shadowSoft; `radius` 0).
+// `radius`), else the receiver's own (shadowSoft; `radius` 0). `hard`:
+// the bilinear lookup alone (shadowPcf; `radius` 0), whatever the sun.
 float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, bool colored,
                         int level, vec3 c, float depthScale, float tanHalf, float texel, ivec2 cells,
-                        vec2 lean, bool penumbra, out vec3 tint, out float radius) {
+                        vec2 lean, bool penumbra, bool hard, out vec3 tint, out float radius) {
     vec2 uv = c.xy * 0.5 + 0.5;
     tint = vec3(1.0);
     radius = 0.0;
     if (max(abs(c.x), abs(c.y)) > SHADOW_EDGE_END) return -1.0;
 
     float depth = clamp(c.z, 0.0, 1.0);
-    float lit = penumbra
+    float lit = hard
+        ? shadowPcf(shadowImage, shadowSampler, level, uv, depth)
+        : penumbra
         ? shadowPenumbra(shadowImage, shadowSampler, level, uv, depth, tanHalf, texel, depthScale, cells, lean,
                          radius)
         : tanHalf > 0.0
@@ -336,12 +339,43 @@ float sampleShadowLevel(uint shadowImage, uint shadowSampler, uint tintImage, ui
     return lit;
 }
 
-// Sunlight reaching world point p (normal n) past the units, `tint` past
-// the particles. `penumbra`: the sun mask's lookup, the hard lit fraction
-// and in `radius` the penumbra's radius in metres (sampleShadowLevel).
-float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, vec4 axes[3], vec4 origin[UNIT_CASCADES], vec4 scale[UNIT_CASCADES], vec3 sun, vec3 p, vec3 n, bool penumbra, out vec3 tint, out float radius) {
+// A level's place of light-space point `lp`, pushed `ld` (the normal's
+// and the sun's offset, in the level's texels): the small bias applied
+// after subtracting the origin, in local light space (added to a large
+// world coordinate it loses bits).
+vec3 shadowLevelPlace(vec3 lp, vec3 ld, vec4 origin, vec4 scale) {
+    return ((lp - origin.xyz) + ld * origin.w) * scale.xyz;
+}
+
+// A level's origin in quarter texels (the soft taps' noise cells):
+// shadows.rs snaps it to whole pages, a power of two of metres, so the
+// division is exact. Integers: down to texels of 1/2,048 m (an orbit
+// distance under a metre; the wheel stops at 5 m, 1/256 m) the light space
+// of a 40,960 m map spans under 2^29 quarter texels each way.
+ivec2 shadowCells(vec4 origin) {
+    float pageMetres = origin.w * float(SHADOW_PAGE_SIZE);
+    return ivec2(round(origin.xy / pageMetres)) * (SHADOW_PAGE_SIZE * 4);
+}
+
+// `lod`: CascadeUniforms::lod (shadow_pages.glsl's shadowLodAt);
+// `viewDepth`: p's positive linear depth in the camera's view (its clip w).
+// `status`: SHADOW_SAMPLE_* bits; `weights`: each level's share of the
+// result (the sun mask's LOD view).
+//
+// The level comes from the receiver: the pixel's footprint at its view
+// depth against the levels' texels (shadowLodAt), a fractional level
+// blending the lit fraction (never the depths) of the two levels around
+// it, each looked up in its own light space with its own texel, bias and
+// filter (shadowPick). A level that cannot answer (no backing) passes its
+// share to the other, else to the next coarser that can: a fallback.
+float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint tintSampler, vec4 axes[3],
+                   vec4 origin[UNIT_CASCADES], vec4 scale[UNIT_CASCADES], vec4 lod, vec3 sun, vec3 p,
+                   float viewDepth, vec3 n, bool penumbra, out vec3 tint, out float radius, out uint status,
+                   out vec3 weights) {
     tint = vec3(1.0);
     radius = 0.0;
+    status = 0u;
+    weights = vec3(0.0);
 #ifdef MIRROR
     return 1.0;
 #endif
@@ -359,41 +393,128 @@ float unitShadowAt(uint shadowImage, uint shadowSampler, uint tintImage, uint ti
     float tanHalf = axes[2].w;
     vec3 nl = vec3(dot(axes[0].xyz, n), dot(axes[1].xyz, n), dot(axes[2].xyz, n));
     vec2 lean = -nl.xy / max(nl.z, 0.25);
-    float fineLit = 1.0;
-    float fineRadius = 0.0;
-    float coarseWeight = 0.0;
-    for (int level = 0; level < UNIT_CASCADES; ++level) {
-        // Apply the small bias after subtracting the origin, in local
-        // light space. Adding it to a large world coordinate loses bits.
-        vec3 c = ((lp - origin[level].xyz) + ld * origin[level].w) * scale[level].xyz;
-        // The level's origin in quarter texels (the soft taps' noise
-        // cells): shadows.rs snaps it to whole pages, a power of two of
-        // metres, so the division is exact. Integers: down to texels of
-        // 1/2,048 m (an orbit distance under a metre; the wheel stops at
-        // 5 m, 1/256 m) the light space of a 40,960 m map spans under 2^29
-        // quarter texels each way.
-        float pageMetres = origin[level].w * float(SHADOW_PAGE_SIZE);
-        ivec2 cells = ivec2(round(origin[level].xy / pageMetres)) * (SHADOW_PAGE_SIZE * 4);
-        vec3 levelTint;
-        float levelRadius;
-        float lit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored, level, c,
-                                      scale[level].z, tanHalf, origin[level].w, cells, lean, penumbra, levelTint,
-                                      levelRadius);
-        if (lit < 0.0) continue;
-        if (coarseWeight > 0.0) {
-            tint = mix(tint, levelTint, coarseWeight);
-            radius = mix(fineRadius, levelRadius, coarseWeight);
-            return mix(fineLit, lit, coarseWeight);
-        }
-        tint = levelTint;
-        fineLit = lit;
-        fineRadius = levelRadius;
-        radius = levelRadius;
-        if (level == UNIT_CASCADES - 1) break;
 
-        float edgeWeight = smoothstep(SHADOW_EDGE_START, SHADOW_EDGE_END, max(abs(c.x), abs(c.y)));
-        coarseWeight = level == 0 ? max(edgeWeight, 1.0 - axes[1].w) : edgeWeight;
-        if (coarseWeight == 0.0) break;
+    // The level the receiver's footprint asks for, then the first from it
+    // up whose place (shadowLevelPlace) covers the lookup's footprint: the
+    // levels nest, each coarser one covering what a finer one does, so the
+    // finer ones are never placed. Past the coarsest level's reach the
+    // receiver is lit (and it is no fallback).
+    float lodLevel = shadowLodAt(lod, viewDepth, origin[0].w, axes[1].w);
+    int fine = shadowWantLevel(lodLevel);
+    float cover = 0.0;
+    for (; fine < UNIT_CASCADES; ++fine) {
+        vec3 c = shadowLevelPlace(lp, ld, origin[fine], scale[fine]);
+        cover = shadowCoverage(max(abs(c.x), abs(c.y)), shadowSoftReach(tanHalf, origin[fine].w));
+        if (cover > 0.0) break;
     }
-    return fineLit;
+    if (cover <= 0.0) return 1.0;
+    ShadowPick pick = shadowPick(lodLevel, shadowLodBand(lod), fine, cover);
+
+    bool wantFine = pick.weight < 1.0;
+    bool wantCoarse = pick.coarse != pick.fine && pick.weight > 0.0;
+    vec3 levelTint;
+    float levelRadius;
+    if (penumbra) {
+        // The sun mask's lookup, straight: the first picked level's full
+        // lookup (shadowPenumbra), outside any loop; then, for the coarse
+        // level of a blend or a fallback, the hard lookup alone
+        // (shadowPcf; shadowPenumbra's lit is the hard one too), the
+        // first that answers taking the coarse share (all of it when the
+        // first level cannot answer), under the first level's penumbra
+        // radius (0 when it could not answer).
+        int first = wantFine ? pick.fine : pick.coarse;
+        float firstLit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored, first,
+                                           shadowLevelPlace(lp, ld, origin[first], scale[first]), scale[first].z,
+                                           tanHalf, origin[first].w, shadowCells(origin[first]), lean, true,
+                                           false, levelTint, levelRadius);
+        bool answered = firstLit >= 0.0;
+        if (answered && !(wantFine && wantCoarse)) {
+            tint = levelTint;
+            radius = levelRadius;
+            weights[first] = 1.0;
+            return firstLit;
+        }
+        if (!answered) status |= SHADOW_SAMPLE_FALLBACK;
+        float share = answered ? pick.weight : 1.0;
+        for (int level = first + 1; level < UNIT_CASCADES; ++level) {
+            vec3 hardTint;
+            float hardRadius;
+            float lit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored, level,
+                                          shadowLevelPlace(lp, ld, origin[level], scale[level]), scale[level].z,
+                                          tanHalf, origin[level].w, ivec2(0), lean, true, true, hardTint,
+                                          hardRadius);
+            if (lit >= 0.0) {
+                if (!answered) {
+                    tint = hardTint;
+                    weights[level] = 1.0;
+                    return lit;
+                }
+                tint = mix(levelTint, hardTint, share);
+                radius = levelRadius;
+                weights[first] = 1.0 - share;
+                weights[level] = share;
+                return mix(firstLit, lit, share);
+            }
+            status |= SHADOW_SAMPLE_FALLBACK;
+            if (answered) {
+                // The coarse level cannot answer: the first takes it all.
+                tint = levelTint;
+                radius = levelRadius;
+                weights[first] = 1.0;
+                return firstLit;
+            }
+        }
+        status |= SHADOW_SAMPLE_MISS;
+        return 1.0;
+    }
+
+    // The receivers' own lookup (shadowSoft, both filters: a hard one on
+    // the coarse level would sharpen the band's edges): one a level, from
+    // the first picked level up, through one call site (the filter inlined
+    // once): the picked levels blended by their shares; one that cannot
+    // answer passes its share to the other; when neither answers, the
+    // first coarser level that does (a fallback).
+    int last = wantCoarse ? pick.coarse : pick.fine;
+    float sum = 0.0;
+    float shares = 0.0;
+    vec3 tintSum = vec3(0.0);
+    float radiusSum = 0.0;
+    for (int level = wantFine ? pick.fine : pick.coarse; level < UNIT_CASCADES; ++level) {
+        float lit = sampleShadowLevel(shadowImage, shadowSampler, tintImage, tintSampler, colored, level,
+                                      shadowLevelPlace(lp, ld, origin[level], scale[level]), scale[level].z,
+                                      tanHalf, origin[level].w, shadowCells(origin[level]), lean, false, false,
+                                      levelTint, levelRadius);
+        if (level > last) {
+            // Past the picked levels: the first that answers takes it all.
+            if (lit >= 0.0) {
+                status |= SHADOW_SAMPLE_FALLBACK;
+                tint = levelTint;
+                radius = levelRadius;
+                weights[level] = 1.0;
+                return lit;
+            }
+            continue;
+        }
+        if (lit < 0.0) {
+            status |= SHADOW_SAMPLE_FALLBACK;
+        } else {
+            float share = level == pick.coarse && wantCoarse ? pick.weight : 1.0 - pick.weight;
+            sum += share * lit;
+            tintSum += share * levelTint;
+            radiusSum += share * levelRadius;
+            shares += share;
+            weights[level] = share;
+        }
+        if (level == last && shares > 0.0) {
+            weights /= shares;
+            tint = tintSum / shares;
+            radius = radiusSum / shares;
+            return sum / shares;
+        }
+    }
+    weights = vec3(0.0);
+    tint = vec3(1.0);
+    radius = 0.0;
+    status |= SHADOW_SAMPLE_MISS;
+    return 1.0;
 }

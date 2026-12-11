@@ -17,7 +17,11 @@
 #ifndef RESOLVE
 float unitSunAt(vec3 p, vec3 n, out vec3 tint) {
     float radius;
-    return unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale, normalize(u.sun.xyz), p, n, false, tint, radius);
+    uint status;
+    vec3 weights;
+    return unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale,
+                        u.unitShadowLod, normalize(u.sun.xyz), p, (u.viewProj * vec4(p, 1.0)).w, n, false, tint,
+                        radius, status, weights);
 }
 #endif
 

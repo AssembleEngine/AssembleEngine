@@ -1,0 +1,46 @@
+#version 460
+// A derived page (SHADOW_PAGE_DERIVED, shadow_allocate.comp) of level
+// ae.words.x, dirty this frame (a group each, from the list
+// shadow_allocate.comp writes), from the 2x2 pages of the level below:
+// each texel takes the nearest to the sun of the four it covers there
+// (no caster: 0). After the casters and the level below's derivation,
+// before the tiles' summary.
+#include "bindless.glsl"
+#include "shadow_storage.glsl"
+#include "shadow_cache.glsl"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+const int HALF = SHADOW_PAGE_SIZE / 2;
+
+void main() {
+    int level = int(ae.words.x);
+    uint packed = shadowCache.derivePages[level - 1][gl_WorkGroupID.x];
+    ivec2 page = ivec2(packed & 0xffffu, packed >> 16);
+    uint entry = imageLoad(shadowStorage, shadowTableAddress(page, level)).r;
+    ivec2 target = shadowPhysicalPage((entry & SHADOW_SLOT_MASK) - 1u);
+    ivec2 first = page * 2 + shadowChildOffset(level);
+    // Each lane writes 16 texels, every sixteenth of the page each way,
+    // four in each quadrant (a page below). All the loads go out before
+    // the first store: a store to the image would hold back the loads
+    // after it.
+    ivec2 lane = ivec2(gl_LocalInvocationID.xy);
+    uint nearest[16];
+    for (int q = 0; q < 4; ++q) {
+        uint below = imageLoad(shadowStorage, shadowTableAddress(first + ivec2(q & 1, q >> 1), level - 1)).r;
+        bool empty = below == SHADOW_PAGE_EMPTY;
+        ivec2 source = shadowPhysicalPage((below & SHADOW_SLOT_MASK) - 1u);
+        for (int k = 0; k < 4; ++k) {
+            ivec2 at = source + (lane + ivec2(k & 1, k >> 1) * 16) * 2;
+            nearest[q * 4 + k] = empty ? 0u
+                : max(max(imageLoad(shadowStorage, at).r, imageLoad(shadowStorage, at + ivec2(1, 0)).r),
+                      max(imageLoad(shadowStorage, at + ivec2(0, 1)).r, imageLoad(shadowStorage, at + ivec2(1, 1)).r));
+        }
+    }
+    for (int q = 0; q < 4; ++q) {
+        for (int k = 0; k < 4; ++k) {
+            ivec2 texel = ivec2(q & 1, q >> 1) * HALF + lane + ivec2(k & 1, k >> 1) * 16;
+            imageStore(shadowStorage, target + texel, uvec4(nearest[q * 4 + k]));
+        }
+    }
+}

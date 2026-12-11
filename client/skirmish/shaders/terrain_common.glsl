@@ -50,6 +50,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 unitShadowAxes[3];   // light axes: right, up, toward the sun
     vec4 unitShadowOrigin[3]; // per cascade: centre x, y, depth origin; w: world texel size
     vec4 unitShadowScale[3];  // per cascade: 1/half-size x, y, 1/depth range; w: 1 = on
+    vec4 unitShadowLod;       // the receivers' level of detail (shadow_pages.glsl's shadowLodAt)
     vec4 effects;        // x: effect time (s): the sim time drawn, so decals follow the sim's speed
     vec4 photometry;     // x: exposure, y: unused, z: sun lux, w: sky lux
     uvec4 decalRelief;   // overlap policy and adaptive quality, minimum NoV (bits), step budgets

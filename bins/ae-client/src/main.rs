@@ -28,7 +28,11 @@
 //! sun's shadows over the ground, the units and the water; `--no-shadows`
 //! turns them off. The sun is a disc `--sun-angle DEG` across (10 by
 //! default, an art size; 0 is a point sun with hard shadows): the hills'
-//! and the units' shadows widen into a penumbra away from their casters. Units that die where the observer sees explode
+//! and the units' shadows widen into a penumbra away from their casters.
+//! The units' shadows read the levels of their virtual shadow map each
+//! receiver's pixel calls for, two blended over `--shadow-blend X` of
+//! each level's step (0.01 to 1; default 0.125); a coarse page over the
+//! finer level's backed pages is built from them. Units that die where the observer sees explode
 //! (particles: flash, fire, sparks, smoke, with a light; the game's stream
 //! system decides what the observer sees and the client module draws it.
 //! X sets one off under the mouse cursor, `--explode N` sets off N around
@@ -173,6 +177,7 @@ mod hud;
 mod input;
 mod models;
 mod play;
+mod shadow_pages;
 mod sim;
 mod watch;
 
@@ -279,6 +284,9 @@ struct Options {
     shadows: bool,
     /// The sun's angular diameter in degrees (`--sun-angle`).
     sun_angle: f32,
+    /// The units' shadow levels: the module's `shadows.*` settings
+    /// (`--shadow-blend`), `key=value` lines.
+    shadow_lod: String,
     /// The tonemap's exposure, bloom and sun.
     tone: ae_render::scene::game::ToneParams,
     /// Particles (explosions).
@@ -402,6 +410,7 @@ impl Default for Options {
             msaa: 1,
             shadows: true,
             sun_angle: ae_render::terrain::sun::ANGLE.to_degrees(),
+            shadow_lod: String::new(),
             tone: ae_render::scene::game::ToneParams {
                 auto: true,
                 ..Default::default()
@@ -451,8 +460,8 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
-       ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full]";
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+       ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
     let mut o = Options::default();
@@ -585,6 +594,14 @@ fn parse() -> Result<Options> {
                 }
             }
             "--no-shadows" => o.shadows = false,
+            "--shadow-blend" => {
+                let band: f32 = value("--shadow-blend", &mut args)?.parse().context("--shadow-blend")?;
+                anyhow::ensure!(
+                    (0.01..=1.0).contains(&band),
+                    "--shadow-blend {band}: expected 0.01 to 1"
+                );
+                o.shadow_lod += &format!("shadows.blend={band}\n");
+            }
             "--sun-angle" => {
                 o.sun_angle = value("--sun-angle", &mut args)?.parse().context("--sun-angle")?;
                 let max = ae_render::terrain::sun::MAX_ANGLE.to_degrees();
@@ -756,6 +773,7 @@ fn parse() -> Result<Options> {
                     h.parse().context("--bench-size H")?,
                 );
             }
+            "--bench-shadow-pages" => o.bench.get_or_insert_with(Default::default).shadow_pages = true,
             "--bench-water-quality" => {
                 o.bench.get_or_insert_with(Default::default).water_quality =
                     Some(match value("--bench-water-quality", &mut args)?.as_str() {
@@ -1632,6 +1650,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     }
     inputs.options = o.tone.settings();
     inputs.options += &format!("msaa={}\n", o.msaa);
+    inputs.options += &o.shadow_lod;
     // The module's own bursts and test lights (the engine gathers none).
     let blend = o.particle_blend;
     inputs.options += &format!(
@@ -1909,6 +1928,7 @@ fn run(o: Options) -> Result<ExitCode> {
             decal_relief: o.decal_relief,
             camera: o.camera,
             shadows: o.shadows,
+            shadow_lod: o.shadow_lod.clone(),
             ..b.clone()
         });
     }

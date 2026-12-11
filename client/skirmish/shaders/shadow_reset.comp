@@ -34,41 +34,65 @@ vec2 groundRange(vec2 a, vec2 b) {
     return range;
 }
 
-// The lowest receiver height in a page column: light-space rectangle
-// `centre` +- `halfExtent` (x along the right axis, y along the up axis).
-// Receivers stand on the ground or above it. From a receiver, the ray away
-// from the sun keeps its light-space x and y and meets the ground no higher
-// than the receiver. So the lowest ground whose light-space position lies
-// in the rectangle bounds every receiver there. That ground lies in the
-// rectangle's horizontal footprint between the lowest and highest ground,
-// and each footprint's range bounds a smaller footprint. Three refinements
-// start from the whole map's range.
-float pageGroundFloor(vec2 centre, vec2 halfExtent, mat3 axes) {
+// How far above the ground or the water a receiver can stand: the tallest
+// unit (SHADOW_SOFT_REACH).
+const float SHADOW_RECEIVER_HEADROOM = SHADOW_SOFT_REACH;
+// water_patch.glsl's WAVE_BOUND (not included here: it needs the patch's
+// bindings): the waves stay within it of the water level.
+const float SHADOW_WAVE_BOUND = 4.0;
+
+// The highest receiver over ground whose highest is `groundTop`: a unit on
+// it, or on the water's waves.
+float receiverTop(float groundTop) {
+    float water = u.height.w > 0.5 ? u.height.z + SHADOW_WAVE_BOUND : -1.0e30;
+    return max(groundTop, water) + SHADOW_RECEIVER_HEADROOM;
+}
+
+// The lowest and highest receiver heights in a page column: light-space
+// rectangle `centre` +- `halfExtent` (x along the right axis, y along the
+// up axis). Receivers stand on the ground or above it, at most
+// receiverTop over it. From a receiver, the ray away from the sun keeps
+// its light-space x and y and meets the ground no higher than the
+// receiver. So the lowest ground whose light-space position lies in the
+// rectangle bounds every receiver there from below. A receiver's own xz
+// is the rectangle's horizontal footprint at its height: the ground
+// there (widened by the headroom: a unit's body stands off its feet),
+// the highest of it bounds the receiver from above. Each range of
+// heights bounds a footprint whose ground's range bounds the heights
+// again, each bound kept if tighter. Three refinements start from the
+// whole map's range.
+vec2 pageGroundRange(vec2 centre, vec2 halfExtent, mat3 axes) {
     vec3 right = axes[0];
     vec3 up = axes[1];
     // Ground xz at height y solves right.p = x, up.p = y. The system's
     // determinant is -sun.y: a grazing sun's footprint is unbounded.
-    if (abs(axes[2].y) < 1.0e-3) return NO_GROUND_FLOOR;
+    if (abs(axes[2].y) < 1.0e-3) return vec2(NO_GROUND_FLOOR, -NO_GROUND_FLOOR);
     mat2 toGround = inverse(mat2(right.x, up.x, right.z, up.z));
     // How far the footprint moves per unit of height.
     vec2 lift = toGround * vec2(right.y, up.y);
     vec2 reachXY = abs(toGround[0]) * halfExtent.x + abs(toGround[1]) * halfExtent.y;
     int coarsest = textureQueryLevels(groundPyramid) - 1;
     vec2 range = texelFetch(groundPyramid, ivec2(0), coarsest).rg;
+    vec2 heights = vec2(range.x, receiverTop(range.y));
     for (int i = 0; i < 3; ++i) {
-        vec2 mid = toGround * centre - lift * (0.5 * (range.x + range.y));
-        vec2 reach = reachXY + abs(lift) * (0.5 * (range.y - range.x));
+        vec2 mid = toGround * centre - lift * (0.5 * (heights.x + heights.y));
+        // A unit's body can stand off its feet's ground: the headroom
+        // across too.
+        vec2 reach = reachXY + abs(lift) * (0.5 * (heights.y - heights.x)) + SHADOW_RECEIVER_HEADROOM;
         range = groundRange((mid - reach) / u.map.x, (mid + reach) / u.map.x);
+        heights = vec2(max(heights.x, range.x), min(heights.y, receiverTop(range.y)));
     }
-    return range.x;
+    return heights;
 }
 
 // Whether a point of the light-space box (centre `world`, `halfSize` along
 // `axes`) is inside all `planes`, with a page column's xy footprint and
 // `terrainMargin` of height as slack on each plane.
-bool intersectsFrustum(vec3 world, vec3 halfSize, mat3 axes, float terrainMargin, vec4 planes[6]) {
-    vec2 depth = vec2(-halfSize.z, halfSize.z);
-    for (int i = 0; i < 6; ++i) {
+// `depth`: the light-space depths (along axes[2], from `world`) where
+// such a point can lie.
+bool intersectsFrustum(vec3 world, vec3 halfSize, mat3 axes, float terrainMargin, vec4 planes[7], out vec2 depth) {
+    depth = vec2(-halfSize.z, halfSize.z);
+    for (int i = 0; i < 7; ++i) {
         vec4 plane = planes[i];
         vec3 n = plane.xyz;
         vec3 projected = n * axes;
@@ -92,9 +116,16 @@ bool intersectsFrustum(vec3 world, vec3 halfSize, mat3 axes, float terrainMargin
 // Whether a receiver the camera sees can fall in the page. The camera's
 // projection has no far plane, so the column is also clipped below by the
 // page's ground floor. Without it, columns that pass under the visible
-// terrain request pages nothing can sample. The water reflection requests
+// terrain request pages nothing can sample. Above, it is clipped by the
+// highest receiver (pageGroundRange): without that ceiling the column's
+// empty air toward the sun crosses the view over ground out of it and
+// widens its view depths (the level of detail asks for finer levels than
+// its receivers pick). The water reflection requests
 // nothing: its receivers do not sample unit shadows (unit_shadows.glsl).
-bool pageIntersectsView(ivec2 localPage, int level) {
+// `viewDepth`: the least and greatest view depth (the camera's clip w) a
+// receiver in the page's column can have: the extremes over the corners of
+// the box the frustum leaves of it, with the terrain's margin of height.
+bool pageIntersectsView(ivec2 localPage, int level, out vec2 viewDepth) {
     vec4 origin = u.unitShadowOrigin[level];
     vec3 scale = u.unitShadowScale[level].xyz;
     mat3 axes = mat3(u.unitShadowAxes[0].xyz, u.unitShadowAxes[1].xyz, u.unitShadowAxes[2].xyz);
@@ -108,10 +139,63 @@ bool pageIntersectsView(ivec2 localPage, int level) {
     float terrainMargin = shadowTerrainHeightMargin(u.unitShadowOrigin[UNIT_CASCADES - 1].w);
     // The plane's slack adds one margin. Terrain receivers can sit that far
     // from the heightfield. A second margin covers model feet and roundoff.
-    float floorHeight = pageGroundFloor(light.xy, halfSize.xy, axes) - terrainMargin;
-    vec4 planes[6] = vec4[6](u.frustum[0], u.frustum[1], u.frustum[2], u.frustum[3], u.frustum[4],
-                             vec4(0.0, 1.0, 0.0, -floorHeight));
-    return intersectsFrustum(world, halfSize, axes, terrainMargin, planes);
+    vec2 heights = pageGroundRange(light.xy, halfSize.xy, axes) + vec2(-terrainMargin, terrainMargin);
+    vec4 planes[7] = vec4[7](u.frustum[0], u.frustum[1], u.frustum[2], u.frustum[3], u.frustum[4],
+                             vec4(0.0, 1.0, 0.0, -heights.x), vec4(0.0, -1.0, 0.0, heights.y));
+    vec2 depth;
+    viewDepth = vec2(0.0);
+    if (!intersectsFrustum(world, halfSize, axes, terrainMargin, planes, depth)) return false;
+    // The view depth is linear in world space: its row of the
+    // view-projection.
+    vec4 row = vec4(u.viewProj[0][3], u.viewProj[1][3], u.viewProj[2][3], u.viewProj[3][3]);
+    float centre = dot(row.xyz, world) + row.w;
+    float across = abs(dot(row.xyz, axes[0])) * halfSize.x + abs(dot(row.xyz, axes[1])) * halfSize.y
+        + abs(row.y) * terrainMargin;
+    float along = dot(row.xyz, axes[2]);
+    viewDepth = vec2(centre + min(along * depth.x, along * depth.y) - across,
+                     centre + max(along * depth.x, along * depth.y) + across);
+    return true;
+}
+
+// Whether a receiver in the page's column, `viewDepth` deep in the view,
+// can pick the level (unit_shadows.glsl's unitShadowAt, shadowPick), the
+// coarse level's share rising over the band's middle of each step
+// (shadowBlendShare; [L - 1, L + 1] with the whole step's band):
+// `wanted` (some receiver's LOD lies below L + 1/2 + band/2, a share for
+// L as the fine level: a page there needs the level unless it is wholly
+// inside the finer level's coverage, which then passes its share up) and
+// `asCoarse` (some receiver's LOD lies above L - 1/2 - band/2, a share
+// for L as the coarse level: a page there needs it). Never when every
+// receiver's LOD is past the first (coverage only passes shares up). The
+// LOD is clamped to its floor and ceiling, so a receiver there can sit at
+// the band's start exactly with no share for L: the coarse share must
+// start SHADOW_LEVEL_SLACK in, and shadowBlendShare starts it twice that
+// in, which keeps the bounds conservative against the lookup's roundoff.
+void receiverLevels(vec2 viewDepth, int level, out bool wanted, out bool asCoarse) {
+    vec4 lod = u.unitShadowLod;
+    float finest = u.unitShadowOrigin[0].w;
+    float finestWeight = u.unitShadowAxes[1].w;
+    float lo = shadowLodAt(lod, viewDepth.x, finest, finestWeight);
+    float hi = shadowLodAt(lod, viewDepth.y, finest, finestWeight);
+    float half_ = 0.5 * shadowLodBand(lod);
+    wanted = lo < float(level) + 0.5 + half_ + SHADOW_LEVEL_SLACK;
+    asCoarse = hi > float(level) - 0.5 - half_ + SHADOW_LEVEL_SLACK;
+}
+
+// Whether every receiver whose lookup can reach the coarse page centred at
+// `centre` (light space x, y) lies inside the finer level's full coverage
+// (shadowCoverage 1): its column padded by the coarse level's bias and
+// filter, the receiver's own bias at the finer level.
+bool insideFiner(vec2 centre, int level) {
+    vec4 coarse = u.unitShadowOrigin[level];
+    vec4 fine = u.unitShadowOrigin[level - 1];
+    vec2 scale = u.unitShadowScale[level].xy;
+    float tanHalf = u.unitShadowAxes[2].w;
+    vec2 farthest = abs(centre - fine.xy) + 1.0 / (float(SHADOW_LEVEL_PAGES) * scale)
+        + (SHADOW_RECEIVER_PAD_TEXELS + shadowSoftReach(tanHalf, coarse.w)) * coarse.w
+        + SHADOW_RECEIVER_PAD_TEXELS * fine.w;
+    float inner = shadowCoverEnd(shadowSoftReach(tanHalf, fine.w)) - SHADOW_EDGE_BAND;
+    return all(lessThan(farthest, inner / u.unitShadowScale[level - 1].xy));
 }
 
 void main() {
@@ -119,25 +203,32 @@ void main() {
     bool enabled = u.unitShadowScale[0].w != 0.0;
     int level = UNIT_CASCADES - 1 - page.y / SHADOW_LEVEL_PAGES;
     ivec2 localPage = ivec2(page.x, page.y % SHADOW_LEVEL_PAGES);
-    uint flags = enabled && pageIntersectsView(localPage, level) ? SHADOW_REQUEST_VIEW : 0u;
-    if (flags != 0u && level > 0 && (level != 1 || u.unitShadowAxes[1].w >= 1.0)) {
-        vec4 coarse = u.unitShadowOrigin[level];
-        vec4 fine = u.unitShadowOrigin[level - 1];
-        vec2 scale = u.unitShadowScale[level].xy;
-        vec2 offset = (vec2(localPage) + 0.5) * (2.0 / float(SHADOW_LEVEL_PAGES)) - 1.0;
-        vec2 centre = coarse.xy + offset / scale;
-        // Preserve coarse pages under the finer level's transition band.
-        // Pad both levels' bias and filtering before pruning the interior.
-        float tanHalf = u.unitShadowAxes[2].w;
-        vec2 farthest = abs(centre - fine.xy) + 1.0 / (float(SHADOW_LEVEL_PAGES) * scale)
-            + (SHADOW_RECEIVER_PAD_TEXELS + shadowSoftReach(tanHalf, coarse.w)) * coarse.w
-            + (SHADOW_RECEIVER_PAD_TEXELS + shadowSoftReach(tanHalf, fine.w)) * fine.w;
-        if (all(lessThan(farthest, SHADOW_EDGE_START / u.unitShadowScale[level - 1].xy))) {
-            flags |= SHADOW_REQUEST_INNER;
+    vec2 viewDepth;
+    uint flags = enabled && pageIntersectsView(localPage, level, viewDepth) ? SHADOW_REQUEST_VIEW : 0u;
+    if (flags != 0u) {
+        // The receiver's level of detail: no view request where no
+        // receiver picks the level; the coarse pages only the finer
+        // level's edge needs are optional (INNER).
+        bool wanted, asCoarse;
+        receiverLevels(viewDepth, level, wanted, asCoarse);
+        if (!wanted) {
+            flags = 0u;
+        } else if (!asCoarse && level > 0) {
+            vec2 offset = (vec2(localPage) + 0.5) * (2.0 / float(SHADOW_LEVEL_PAGES)) - 1.0;
+            vec2 centre = u.unitShadowOrigin[level].xy + offset / u.unitShadowScale[level].xy;
+            if (insideFiner(centre, level)) flags |= SHADOW_REQUEST_INNER;
         }
     }
     imageStore(shadowStorage, page + ivec2(SHADOW_LEVEL_PAGES, SHADOW_LEVEL_SIZE), uvec4(flags));
+    // The sun mask's read pages: a word a page-table row.
+    if (page.x == 0) {
+        shadowCache.touched[page.y] = 0u;
+        shadowCache.covered[page.y] = 0u;
+    }
     if (all(equal(page, ivec2(0)))) {
+        shadowCache.stats[0] = uvec4(0u);
+        shadowCache.stats[1] = uvec4(0u);
+        for (int i = 0; i < 5; ++i) shadowCache.pages[i] = uvec4(0u);
         bool reuse = shadowCache.valid != 0u && enabled;
         if (reuse) {
             for (int level = 0; level < UNIT_CASCADES; ++level) {

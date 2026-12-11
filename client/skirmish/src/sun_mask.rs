@@ -8,6 +8,8 @@
 //!   pixel the hard lookup, the penumbra's radius on the receiver (the
 //!   tiles and the blocker search of `unit_shadows.glsl`'s soft lookup) and
 //!   the receiver's normal, and beside them the particles' coloured shadow.
+//!   It counts the lookups that fell back to another level, or found none,
+//!   into the shadows' history (`shadow_cache.glsl`'s stats).
 //! - `sun mask blur x` and `sun mask blur y` (`sun_mask_blur.comp`): the
 //!   hard lookup filtered over each pixel's radius, a Gaussian along each
 //!   axis of the penumbra's ellipse on the screen, taps off the pixel's
@@ -40,11 +42,14 @@ pub struct SunMask {
 
 impl SunMask {
     /// The mask and its blur, after the depth prepass and the casters.
+    #[allow(clippy::too_many_arguments)]
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
         terrain: &Terrain,
         targets: Targets,
         received: Received,
+        history: BufferId,
+        stats: bool,
         (w, h): (u32, u32),
         get: impl Fn(&mut M) -> (&Terrain, &Shadows) + Copy + 'static,
     ) -> Self {
@@ -55,6 +60,8 @@ impl SunMask {
         let mask = image(g, "sun mask", MASK_FORMAT);
         let blurred = image(g, "sun mask.lit", LIT_FORMAT);
         let tint = image(g, "sun mask.tint", TINT_FORMAT);
+        // `shadows.stats`: each pixel's level shares (the tests' probe).
+        let levels = stats.then(|| image(g, "sun mask.levels", TINT_FORMAT));
         let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8]| {
             g.pipeline(&Pipeline::Compute {
                 name,
@@ -63,7 +70,11 @@ impl SunMask {
                 spec: Vec::new(),
             })
         };
-        let lookup = compute(g, "sun mask", spirv!("sun_mask.comp"));
+        // The debug build only with `shadows.stats` (`ShadowLod::stats`).
+        let lookup = match stats {
+            false => compute(g, "sun mask", spirv!("sun_mask.comp")),
+            true => compute(g, "sun mask", spirv!("sun_mask_debug.comp")),
+        };
         let blur = compute(g, "sun mask blur", spirv!("sun_mask_blur.comp"));
         let cs = ShaderStage::Compute;
         let (depth, visibility) = (targets.depth, targets.visibility);
@@ -76,14 +87,24 @@ impl SunMask {
         let pass = received
             .sampled_shadows_at(pass, cs)
             .discard(mask, Role::StorageImageWrite(cs))
-            .discard(tint, Role::StorageImageWrite(cs));
+            .discard(tint, Role::StorageImageWrite(cs))
+            .read_write(history, cs);
+        let pass = match levels {
+            Some(levels) => pass.discard(levels, Role::StorageImageWrite(cs)),
+            None => pass,
+        };
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let (terrain, shadows) = get(m);
             if !shadows.casting() {
                 return;
             }
             let mut push = terrain.push_block();
-            push.words = [r.storage_image(mask), r.storage_image(tint), 0, 0];
+            push.words = [
+                r.storage_image(mask),
+                r.storage_image(tint),
+                r.storage_buffer(history),
+                levels.map_or(0, |l| r.storage_image(l)),
+            ];
             push.words2[0] = r.sampled(depth);
             push.words2[1] = r.sampled(visibility);
             r.bind(lookup);

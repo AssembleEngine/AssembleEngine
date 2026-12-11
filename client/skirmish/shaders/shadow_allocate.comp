@@ -7,9 +7,23 @@ layout(local_size_x = 128) in;
 const uint THREADS = 128u;
 const uint PAGES_PER_THREAD = uint(SHADOW_PAGE_ROWS * SHADOW_LEVEL_PAGES) / THREADS;
 shared uvec2 prefix[THREADS];
+// The new page table, in table order (address).
+shared uint entries[SHADOW_PAGE_ROWS * SHADOW_LEVEL_PAGES];
+// The derived pages to build, levels 1 and 2 (shadowCache.derivePages).
+shared uint deriveCount[2];
+// shadow_derive.comp's indirect dispatches (`shadows.derived`, push word
+// x), levels 1 and 2: a group a page.
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ShadowDerive {
+    uvec4 dispatches[2];
+} ae_shadow_derives[];
 
 ivec2 address(uint page) {
     return ivec2(page % uint(SHADOW_LEVEL_PAGES), SHADOW_LEVEL_SIZE + page / uint(SHADOW_LEVEL_PAGES));
+}
+
+uint tableIndex(ivec2 page, int level) {
+    ivec2 at = shadowTableAddress(page, level);
+    return uint((at.y - SHADOW_LEVEL_SIZE) * SHADOW_LEVEL_PAGES + at.x);
 }
 
 void main() {
@@ -18,14 +32,22 @@ void main() {
     uint requests = 0u;
     uint outerRequests = 0u;
     uint dirtyPages = 0u;
+    uint casterPages = 0u;
+    uint viewPages = 0u;
     const uint demand = SHADOW_REQUEST_CASTER | SHADOW_REQUEST_VIEW;
     for (uint i = 0u; i < PAGES_PER_THREAD; ++i) {
         uint flags = imageLoad(shadowStorage, shadowRequestAddress(address(first + i))).r;
+        if ((flags & SHADOW_REQUEST_CASTER) != 0u) casterPages |= 1u << i;
+        if ((flags & SHADOW_REQUEST_VIEW) != 0u) viewPages |= 1u << i;
         if ((flags & demand) == demand) {
             requests |= 1u << i;
             if ((flags & SHADOW_REQUEST_INNER) == 0u) outerRequests |= 1u << i;
         }
         if ((flags & SHADOW_REQUEST_DIRTY) != 0u) dirtyPages |= 1u << i;
+    }
+    if (lane == 0u) {
+        deriveCount[0] = 0u;
+        deriveCount[1] = 0u;
     }
     uvec2 count = uvec2(bitCount(requests), bitCount(outerRequests));
     prefix[lane] = count;
@@ -49,27 +71,99 @@ void main() {
     for (uint i = 0u; i < PAGES_PER_THREAD; ++i) {
         ivec2 page = address(first + i);
         uint mask = 1u << i;
-        uint entry = SHADOW_PAGE_EMPTY;
+        // A page with casters but no request (out of view, a level its
+        // receivers do not pick, or pruned) has no backing: a lookup there
+        // falls back, never reads it as lit.
+        uint entry = (casterPages & mask) != 0u ? SHADOW_PAGE_UNBACKED : SHADOW_PAGE_EMPTY;
         if ((requests & mask) != 0u) {
             entry = SHADOW_PAGE_UNBACKED;
             if (slot < SHADOW_POOL_PAGES) {
                 entry = slot + 1u;
-                bool dirty = !reuse || (dirtyPages & mask) != 0u;
-                if (!dirty) {
-                    uint old = imageLoad(shadowStorage, page).r;
-                    dirty = (old & SHADOW_SLOT_MASK) != entry;
-                }
-                if (dirty) {
-                    entry |= SHADOW_PAGE_DIRTY;
-                }
-                imageStore(shadowStorage, ivec2(int(slot), SHADOW_CLEAR_ROW), uvec4(uint(dirty)));
+                // The slot's old content, and whether it was derived (the
+                // derivation below compares).
+                uint old = imageLoad(shadowStorage, page).r;
+                bool kept = (old & SHADOW_SLOT_MASK) == entry;
+                bool dirty = !reuse || (dirtyPages & mask) != 0u || !kept;
+                if (kept) entry |= old & SHADOW_PAGE_DERIVED;
+                if (dirty) entry |= SHADOW_PAGE_DIRTY;
             }
             ++slot;
         }
-        imageStore(shadowStorage, page, uvec4(entry));
+        entries[first + i] = entry;
     }
+    barrier();
+
+    // Levels 1 and 2, in turn: a backed page whose 2x2 pages below are
+    // each backed or hold no casters is derived from them
+    // (shadow_derive.comp: their nearest texel to the sun in each 2x2),
+    // not drawn. Its content follows theirs: it is dirty when one of them
+    // is, or when it was drawn before (and the other way round).
+    const uint LEVEL_TABLE = uint(SHADOW_LEVEL_PAGES * SHADOW_LEVEL_PAGES);
+    const uint LEVEL_PER_THREAD = LEVEL_TABLE / THREADS;
+    for (int level = 1; level < UNIT_CASCADES; ++level) {
+        ivec2 offset = shadowChildOffset(level);
+        for (uint i = 0u; i < LEVEL_PER_THREAD; ++i) {
+            uint index = lane * LEVEL_PER_THREAD + i;
+            ivec2 page = ivec2(index % uint(SHADOW_LEVEL_PAGES), index / uint(SHADOW_LEVEL_PAGES));
+            uint at = tableIndex(page, level);
+            uint entry = entries[at];
+            if (entry == SHADOW_PAGE_UNBACKED || entry == SHADOW_PAGE_EMPTY) continue;
+            bool derived = true;
+            bool childDirty = false;
+            for (int c = 0; c < 4 && derived; ++c) {
+                ivec2 child = page * 2 + offset + ivec2(c & 1, c >> 1);
+                if (any(lessThan(child, ivec2(0))) || any(greaterThanEqual(child, ivec2(SHADOW_LEVEL_PAGES)))) {
+                    derived = false;
+                } else {
+                    uint below = entries[tableIndex(child, level - 1)];
+                    derived = below != SHADOW_PAGE_UNBACKED;
+                    childDirty = childDirty || (below & SHADOW_PAGE_DIRTY) != 0u;
+                }
+            }
+            bool was = (entry & SHADOW_PAGE_DERIVED) != 0u;
+            bool dirty = (entry & SHADOW_PAGE_DIRTY) != 0u || derived != was || (derived && childDirty);
+            entries[at] = (entry & SHADOW_SLOT_MASK) | (derived ? SHADOW_PAGE_DERIVED : 0u) | (dirty ? SHADOW_PAGE_DIRTY : 0u);
+        }
+        barrier();
+    }
+
+    // Backed pages, the dirty among them and the derived, per level
+    // (SHADOW_PAGES_WORD); a drawn page is cleared when dirty, a derived
+    // one is written whole.
+    uvec3 backed = uvec3(0u);
+    uvec3 backedDirty = uvec3(0u);
+    uvec3 derivedPages = uvec3(0u);
+    for (uint i = 0u; i < PAGES_PER_THREAD; ++i) {
+        ivec2 page = address(first + i);
+        uint entry = entries[first + i];
+        imageStore(shadowStorage, page, uvec4(entry));
+        if (entry == SHADOW_PAGE_UNBACKED || entry == SHADOW_PAGE_EMPTY) continue;
+        int level = UNIT_CASCADES - 1 - int((first + i) / uint(SHADOW_LEVEL_PAGES)) / SHADOW_LEVEL_PAGES;
+        bool dirty = (entry & SHADOW_PAGE_DIRTY) != 0u;
+        bool derived = (entry & SHADOW_PAGE_DERIVED) != 0u;
+        backed[level] += 1u;
+        backedDirty[level] += uint(dirty);
+        derivedPages[level] += uint(derived);
+        if (derived && dirty) {
+            uint row = (first + i) / uint(SHADOW_LEVEL_PAGES);
+            uint packed = (first + i) % uint(SHADOW_LEVEL_PAGES) | ((row % uint(SHADOW_LEVEL_PAGES)) << 16);
+            shadowCache.derivePages[level - 1][atomicAdd(deriveCount[level - 1], 1u)] = packed;
+        }
+        imageStore(shadowStorage, ivec2(int((entry & SHADOW_SLOT_MASK) - 1u), SHADOW_CLEAR_ROW), uvec4(uint(dirty && !derived)));
+    }
+    atomicAdd(shadowCache.stats[0].z, bitCount(viewPages));
+    for (int level = 0; level < UNIT_CASCADES; ++level) {
+        if (backed[level] != 0u) atomicAdd(shadowCache.pages[0][level], backed[level]);
+        if (backedDirty[level] != 0u) atomicAdd(shadowCache.pages[1][level], backedDirty[level]);
+    }
+    if (derivedPages.y != 0u) atomicAdd(shadowCache.pages[0].w, derivedPages.y);
+    if (derivedPages.z != 0u) atomicAdd(shadowCache.pages[1].w, derivedPages.z);
+    barrier();
+    if (lane < 2u) ae_shadow_derives[ae.words.x].dispatches[lane] = uvec4(deriveCount[lane], 1u, 1u, 0u);
     if (lane == THREADS - 1u) {
         uint total = prune ? prefix[lane].y : prefix[lane].x;
         imageStore(shadowStorage, ivec2(int(SHADOW_POOL_PAGES), SHADOW_CLEAR_ROW), uvec4(min(total, SHADOW_POOL_PAGES)));
+        shadowCache.stats[0].w = total;
+        shadowCache.stats[1].xy = uvec2(min(total, SHADOW_POOL_PAGES), total - min(total, SHADOW_POOL_PAGES));
     }
 }

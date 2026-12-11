@@ -27,6 +27,9 @@ pub struct CascadeUniforms {
     pub axes: [[f32; 4]; 3],
     pub origin: [[f32; 4]; 3],
     pub scale: [[f32; 4]; 3],
+    /// The receivers' level of detail (`shadows::ShadowLod::uniform`,
+    /// `shadow_pages.glsl`'s `shadowLodAt`).
+    pub lod: [f32; 4],
 }
 
 #[repr(C)]

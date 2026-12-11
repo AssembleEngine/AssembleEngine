@@ -16,12 +16,12 @@ digraph frame_graph {
   p16 [label="12: particle shadows\nGraphics", fillcolor="#cfe2ff"];
   p2 [label="13: ground pyramid\nCompute (conditional)", fillcolor="#d1e7dd"];
   p8 [label="14: units cull\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p9 [label="15: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p10 [label="16: units pose\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p14 [label="17: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p15 [label="18: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p4 [label="19: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p26 [label="20: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p4 [label="15: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p26 [label="16: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p9 [label="17: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p10 [label="18: units pose\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p14 [label="19: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p15 [label="20: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
   p27 [label="21: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
   p28 [label="22: units reflect\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p17 [label="23: depth prepass\nGraphics", fillcolor="#cfe2ff"];
@@ -109,8 +109,11 @@ digraph frame_graph {
   p9 -> p14 [label="shadows.map"];
   p9 -> p14 [label="units.visible"];
   p9 -> p14 [label="units.indirect"];
+  p9 -> p15 [label="shadows.history"];
+  p9 -> p15 [label="shadows.derived"];
   p9 -> p17 [label="units.visible"];
   p9 -> p17 [label="units.indirect"];
+  p9 -> p18 [label="shadows.history"];
   p9 -> p29 [label="units.visible"];
   p10 -> p14 [label="units.palette"];
   p10 -> p17 [label="units.palette"];
@@ -132,6 +135,7 @@ digraph frame_graph {
   p13 -> p31 [label="lights.clusters"];
   p14 -> p15 [label="shadows.map"];
   p15 -> p18 [label="shadows.map"];
+  p15 -> p18 [label="shadows.history"];
   p15 -> p25 [label="shadows.map"];
   p15 -> p27 [label="shadows.map"];
   p15 -> p28 [label="shadows.map"];

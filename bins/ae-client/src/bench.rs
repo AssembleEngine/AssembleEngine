@@ -38,6 +38,12 @@
 //! and reflection comparisons. The client's `--camera X,Z,DIST,YAW,PITCH`
 //! replaces a scene's camera, and `--no-shadows` turns the shadows off.
 //!
+//! `--bench-shadow-pages` is a diagnostic, not a measurement: with the
+//! shadows' stats on (`shadows.stats`) it copies their counts to the host
+//! after every measured frame and prints, per scene and shadow level, the
+//! pages backed and those the sun mask's lookups read
+//! (`shadow_pages.rs`). It saves no record: its times are not comparable.
+//!
 //! `--bench-output sdr|hdr10|scrgb` renders the readback in that encoding
 //! (M13: the HDR graph adds `post.encode` and a 10-bit or 16F target); the
 //! levels are fixed at the client's 203/361 signal nits, so runs are
@@ -61,7 +67,8 @@
 //!
 //! `battle-mech` is `ae-client --battle` instead: both bots, every unit in
 //! its own look (no observer), the skirmish's mechs, the sim still at tick
-//! 300, from `--battle`'s camera.
+//! 300, from `--battle`'s camera; `battle2-mech` the same as
+//! `ae-client --battle2` (the bases across the river's causeway).
 //!
 //! The units are the engine's placeholder model but in the `-fox` scenes and `battle-mech`, which draw the content's
 //! Fox (`content/models/fox.aemodel`) for every unit look, under each
@@ -78,6 +85,7 @@
 //! streamed.
 
 use super::models::{self, ClassModel};
+use super::shadow_pages::{self, Probed};
 use super::{MapKind, Options, sim_options, terrain_source, units_setup};
 use ae_bench::Report;
 use ae_bench::diff::Thresholds;
@@ -136,6 +144,12 @@ pub struct BenchOptions {
     pub camera: Option<[f32; 5]>,
     /// `--no-shadows` clears it.
     pub shadows: bool,
+    /// `--bench-shadow-pages`: print the backed and read shadow pages
+    /// instead of saving a record.
+    pub shadow_pages: bool,
+    /// The shadows' level settings (`--shadow-blend`), as the window takes
+    /// them.
+    pub shadow_lod: String,
 }
 
 impl Default for BenchOptions {
@@ -163,6 +177,8 @@ impl Default for BenchOptions {
             reflection_scale: 2,
             camera: None,
             shadows: true,
+            shadow_pages: false,
+            shadow_lod: String::new(),
         }
     }
 }
@@ -328,7 +344,7 @@ const SCAR_CLOSE: Scene = Scene {
     model_lights: false,
 };
 
-const SCENES: [Scene; 23] = [
+const SCENES: [Scene; 24] = [
     SCAR_CLOSE,
     Scene {
         name: "scar-orbit",
@@ -519,6 +535,22 @@ const SCENES: [Scene; 23] = [
         model_lights: false,
     },
     Scene {
+        name: "battle2-mech",
+        about: "as ae-client --battle2: 10,000 mechs a side at tick 300, the bases either side of the causeway over the water map's river, every unit in its own look, the sim still; from --battle2's camera",
+        map: MapKind::Water,
+        map_cells: 2560,
+        units: 10_000,
+        tileset: Some("temperate"),
+        camera: super::BRIDGE_CAMERA,
+        path: Path::Fixed,
+        explosions: 0,
+        spread: 600.0,
+        fox: false,
+        live: false,
+        lights: 0,
+        model_lights: false,
+    },
+    Scene {
         name: "near-fox",
         about: "as army-fox, closer (fewer units, larger on screen)",
         map: MapKind::Water,
@@ -640,6 +672,13 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
         o.observer = None;
         o.own_bot = true;
         o.param = Some(super::BATTLE_SIDE << 24 | (o.units as u64) << 40);
+    } else if scene.name == "battle2-mech" {
+        // As `ae-client --battle2`: the bases from the start points.
+        super::skirmish_defaults(&mut o, true, false)?;
+        o.observer = None;
+        o.own_bot = true;
+        o.param = Some((o.units as u64) << 40);
+        o.starts = super::BRIDGE_BASES.to_vec();
     } else if o.units > 0 {
         // Seen by allyteam 0: only allyteam 1 has a bot.
         super::skirmish_defaults(&mut o, false, true)?;
@@ -672,6 +711,7 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     o.tileset = scene.tileset.map(str::to_string);
     o.camera = Some(b.camera.unwrap_or(scene.camera));
     o.shadows = b.shadows;
+    o.shadow_lod = b.shadow_lod.clone();
     if scene.name == "water-under" {
         // The eye is about 3 m below the 42 m surface, facing up into it.
         o.camera_focus = Some(57.5);
@@ -764,7 +804,7 @@ pub fn run(b: &BenchOptions) -> Result<ExitCode> {
     for scene in scenes {
         let report = measure(&gpu, &mut cache, scene, b)?;
         report.print();
-        if b.save {
+        if b.save && !b.shadow_pages {
             let label = b.label.as_deref().unwrap_or(&report.commit);
             println!("saved {}", report.save(&b.out, label)?.display());
         }
@@ -863,14 +903,20 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         working: o.working_space,
         gamut: b.output.default_gamut(),
     };
+    if b.shadow_pages {
+        inputs.options += "shadows.stats=1\n";
+    }
     let (_, module) = crate::client_module(&o)?;
-    let mut app = SceneApp::new(
-        module,
-        Tail::new(Output::Readback, spec),
-        Box::new(inputs),
-        Box::new(NoAssets),
-    )
-    .with_content(crate::content_reader(&o)?, channels);
+    let mut app = Probed::new(
+        SceneApp::new(
+            module,
+            Tail::new(Output::Readback, spec),
+            Box::new(inputs),
+            Box::new(NoAssets),
+        )
+        .with_content(crate::content_reader(&o)?, channels),
+        b.shadow_pages,
+    );
     let extent = ash::vk::Extent2D {
         width: b.size.0,
         height: b.size.1,
@@ -923,6 +969,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     headless.take_gpu_frames();
     let (mut cpu_frame, mut cpu_record) = (Vec::with_capacity(b.frames), Vec::with_capacity(b.frames));
     let mut gpu_frames = Vec::with_capacity(b.frames);
+    let mut pages = Vec::new();
     for i in 0..b.frames {
         set_frame(i, b.frames);
         tick_live(i)?;
@@ -933,8 +980,15 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         cpu_frame.push((elapsed - e.wait_ms as f64).max(0.0));
         cpu_record.push(e.record_ms as f64);
         gpu_frames.extend(headless.take_gpu_frames());
+        if b.shadow_pages {
+            headless.wait()?;
+            pages.extend(app.frame());
+        }
     }
     headless.wait()?;
+    if b.shadow_pages {
+        shadow_pages::print(scene.name, &pages);
+    }
     let names = headless.stats().pass_names;
     let statistics = headless.pass_statistics();
     gpu_frames.retain(|f| f.len() == names.len());
