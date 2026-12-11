@@ -160,6 +160,13 @@ impl<'a> ModuleUi<'a> {
             w.set_projector(projector);
         }
     }
+
+    /// The camera the module's `camera` answers with between updates.
+    pub fn set_camera(&mut self, camera: Option<ae_ui::module::ViewCamera>) {
+        if let Some(w) = self.wasm.as_mut() {
+            w.set_camera(camera);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -29,6 +29,7 @@ mod lighting;
 mod lights;
 mod params;
 mod particles;
+mod pick;
 mod pose;
 #[cfg(test)]
 mod pose_tests;
@@ -63,6 +64,9 @@ pub struct ViewRow {
     pub entity: u64,
     pub shown: feed::Shown,
     pub pos: [f32; 2],
+    /// Where its volume is (picking), when the observer sees all of it:
+    /// its ground point (x, height, y), orientation and volume.
+    pub placed: Option<pick::Placed>,
 }
 
 /// What the player sees, for the HUD: the frame's tick, its observer and
@@ -102,6 +106,21 @@ fn set_view(tick: u64, observer: u32, rows: &[feed::Row<'_>]) -> std::rc::Rc<Vie
             entity: r.entity,
             shown: feed::shown(observer, r),
             pos: r.pos,
+            placed: match (r.ground, r.volume) {
+                (Some(y), Some(volume)) if volume.shape != ae_skirmish_components::VOLUME_FIT => Some(pick::Placed {
+                    ground: glam::Vec3::new(r.pos[0], y, r.pos[1]),
+                    rot: r.rot.map_or(glam::Quat::IDENTITY, |(q, _)| {
+                        let q = glam::Quat::from_array(q);
+                        if q.length_squared() > 1e-12 {
+                            q.normalize()
+                        } else {
+                            glam::Quat::IDENTITY
+                        }
+                    }),
+                    volume,
+                }),
+                _ => None,
+            },
         })
         .collect();
     let view = std::rc::Rc::new(View { tick, observer, rows });

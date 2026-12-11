@@ -39,6 +39,30 @@ pub struct Upright {
     pub u: f32,
 }
 
+/// A unit's or building's volume for picking (content data, in its
+/// frame: x forward, y up, z right, from its ground point): a
+/// [`VOLUME_SPHERE`] (radius `half[0]`), [`VOLUME_BOX`] (half extents),
+/// [`VOLUME_CYLINDER`] (about its up: radius `half[0]`, half height
+/// `half[1]`) or [`VOLUME_ELLIPSOID`] (semi-axes), centred at `centre`.
+/// [`VOLUME_FIT`] (the default, all zeros) is fitted by the game once the
+/// row exists: a box around its model's rest bounds as drawn, or without a
+/// model an upright cylinder of its body's radius.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Volume {
+    pub shape: u32,
+    pub centre: [f32; 3],
+    pub half: [f32; 3],
+}
+
+/// [`Volume::shape`]s.
+pub const VOLUME_FIT: u32 = 0;
+pub const VOLUME_SPHERE: u32 = 1;
+pub const VOLUME_BOX: u32 = 2;
+pub const VOLUME_CYLINDER: u32 = 3;
+pub const VOLUME_ELLIPSOID: u32 = 4;
+
 /// A ghost: a row of a player's render world showing where that player
 /// last saw an enemy building, not where it is (`tick`: when). Only the
 /// stream systems make them; no sim entity has one.

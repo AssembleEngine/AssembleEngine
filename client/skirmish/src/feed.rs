@@ -7,7 +7,8 @@
 //!
 //! A row of R is a unit (`Position` and its previous tick's, `Team`, and
 //! whatever else the observer sees of it: `Body`, `Look`, `Orientation`
-//! and its previous tick's, `Layers`, `Dive`, `Upright`), a blip (no `Look`), a ghost
+//! and its previous tick's, `Layers`, `Dive`, `Upright`, `Ground`,
+//! `Volume`), a blip (no `Look`), a ghost
 //! (`Ghost`), or a custom bone of a unit (`BoneId`, `BoneAnim`; its parent
 //! in R is its unit). Its state for the observer: own when its allyteam is
 //! the observer's ([`SPECTATOR`] owns every row), else a ghost, seen (it
@@ -88,6 +89,9 @@ pub struct Row<'a> {
     pub depth: Option<f32>,
     /// `Upright.u`.
     pub upright: Option<f32>,
+    /// `Ground.y`: the height the unit stands at.
+    pub ground: Option<f32>,
+    pub volume: Option<ae_skirmish_components::Volume>,
     pub ghost: bool,
 }
 
@@ -176,7 +180,7 @@ pub struct Feed {
     /// The tick of the rows (0: none yet).
     pub tick: u64,
     pub observer: u32,
-    /// Per row: its entity, what the observer sees.
+    /// Per row: its entity (ascending), what the observer sees.
     pub entities: Vec<u64>,
     pub shown: Vec<Shown>,
     pub columns: [Vec<u32>; ATTRIBUTE_COUNT],
@@ -691,9 +695,10 @@ pub fn ids<C: ae_sdk::Component>() -> (u64, u64) {
 pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     use ae_render_sdk::world::Query;
     use ae_sdk::Component;
+    use ae_sdk::nav::Ground;
     use ae_sdk::nav::{Body, Team};
     use ae_sdk::water::Dive;
-    use ae_skirmish_components::{Ghost, Look, Upright};
+    use ae_skirmish_components::{Ghost, Look, Upright, Volume};
 
     let (position, position_prev) = ids::<Position>();
     let (orientation, orientation_prev) = ids::<Orientation>();
@@ -725,6 +730,8 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
                 layers: None,
                 depth: None,
                 upright: None,
+                ground: None,
+                volume: None,
                 ghost: false,
             });
         }
@@ -765,6 +772,12 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     });
     each(&[Upright::ID], &mut |r, c, k| {
         r.upright = Some(unsafe { c.column::<Upright>(0) }[k].u)
+    });
+    each(&[Ground::ID], &mut |r, c, k| {
+        r.ground = Some(unsafe { c.column::<Ground>(0) }[k].y)
+    });
+    each(&[Volume::ID], &mut |r, c, k| {
+        r.volume = Some(unsafe { c.column::<Volume>(0) }[k])
     });
     each(&[Ghost::ID], &mut |r, _, _| r.ghost = true);
     // In entity order: the keys sorted, then the rows gathered (cheaper
@@ -850,6 +863,8 @@ mod tests {
             layers,
             depth: None,
             upright: None,
+            ground: None,
+            volume: None,
             ghost: false,
         }
     }

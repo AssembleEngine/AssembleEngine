@@ -300,6 +300,8 @@ pub mod guest {
     unsafe extern "C" {
         #[link_name = "project"]
         fn project_points(points: u32, n: u32, out: u32) -> u32;
+        #[link_name = "camera"]
+        fn camera_words(out: u32) -> u32;
         fn inbox_size() -> u32;
         fn inbox_read(ptr: u32, capacity: u32) -> u32;
     }
@@ -316,6 +318,20 @@ pub mod guest {
             return Vec::new();
         }
         out.into_iter().map(|p| (!p[0].is_nan()).then_some(p)).collect()
+    }
+
+    /// This frame's camera: world (x, height, y) to clip space,
+    /// column-major, and the drawable's size in pixels (clip x and y over
+    /// w map to pixels as [`project`]'s: `(c / w + 1) / 2 * size`). `None`
+    /// when the client has no camera.
+    pub fn camera() -> Option<([f32; 16], [f32; 2])> {
+        let mut out = [0f32; 18];
+        if unsafe { camera_words(out.as_mut_ptr() as u32) } != 18 {
+            return None;
+        }
+        let mut matrix = [0f32; 16];
+        matrix.copy_from_slice(&out[..16]);
+        Some((matrix, [out[16], out[17]]))
     }
 
     #[doc(hidden)]

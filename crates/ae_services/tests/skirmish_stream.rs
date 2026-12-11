@@ -211,6 +211,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let mut totals = [[0usize; 3]; 2];
     let mut bones = 0;
+    let mut placings = 0;
     for _ in 0..TICKS {
         rt.tick(&mut world, 2)?;
         for (o, writer) in writers.iter_mut().enumerate() {
@@ -254,6 +255,9 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
         let sim_prev: BTreeMap<u64, Vec<u8>> = rt.shadow_rows(&world, "Position")?.into_iter().collect();
         let owner_only = ["Goal", "Factory", "Queue"];
         let sim_owner = owner_only.iter().map(|c| rows(c)).collect::<Result<Vec<_>>>()?;
+        // What the module stands, tilts and picks a unit by (`los`).
+        let placing = ["Ground", "Upright", "Volume"];
+        let sim_placing = placing.iter().map(|c| rows(c)).collect::<Result<Vec<_>>>()?;
         // What the stream system reads: everything with a place and an
         // owner.
         let drawn: Vec<u64> = sim_pos.keys().copied().filter(|e| sim_team.contains_key(e)).collect();
@@ -268,6 +272,10 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
             let anim = frame_rows(&view, w, "Layers")?;
             let team = frame_rows(&view, w, "Team")?;
             let owner = owner_only
+                .iter()
+                .map(|c| frame_rows(&view, w, c))
+                .collect::<Result<Vec<_>>>()?;
+            let placed = placing
                 .iter()
                 .map(|c| frame_rows(&view, w, c))
                 .collect::<Result<Vec<_>>>()?;
@@ -322,10 +330,16 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
                     if let Some(a) = sim_anim.get(&e) {
                         ensure!(anim[&e] == *a, "unit {e:#x}'s layers");
                     }
+                    for (c, (got, sim)) in placing.iter().zip(placed.iter().zip(&sim_placing)) {
+                        ensure!(got.get(&e) == sim.get(&e), "unit {e:#x}'s `{c}`");
+                    }
+                    placings += placed.iter().filter(|p| p.contains_key(&e)).count();
                 } else {
                     got[2].insert(e);
                     ensure!(
-                        !hp.contains_key(&e) && !anim.contains_key(&e) && owner.iter().all(|o| !o.contains_key(&e)),
+                        !hp.contains_key(&e)
+                            && !anim.contains_key(&e)
+                            && owner.iter().chain(&placed).all(|o| !o.contains_key(&e)),
                         "a blip shows more than where"
                     );
                     let ((x, y), (tx, ty)) = (xy(p), xy(&sim_pos[&e]));
@@ -348,7 +362,11 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
             }
         }
     }
-    println!("own/in sight/blips over the run: {totals:?}; {bones} custom bones");
+    println!("own/in sight/blips over the run: {totals:?}; {bones} custom bones; {placings} placing rows");
+    ensure!(
+        placings > 0,
+        "no unit's `Ground`, `Upright` or `Volume` reached a frame"
+    );
     for t in totals {
         ensure!(t.iter().all(|&n| n > 0), "every kind of row shows up: {totals:?}");
     }

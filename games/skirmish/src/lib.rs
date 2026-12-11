@@ -1766,6 +1766,40 @@ async fn death(u: Unit) -> Fate {
     Fate::Remove
 }
 
+/// Each [`VOLUME_FIT`] volume fitted (once its row exists): a box around
+/// the model's rest bounds scaled as the renderer draws it (`radius /
+/// footprint`), or without a model an upright cylinder of the body's
+/// radius, as tall as it is wide.
+#[system(read(Body), write(Volume), get(Layers))]
+fn fit_volumes(run: &Run) {
+    let (bodies, volumes, ids) = (run.read::<Body>(), run.write::<Volume>(), run.entities());
+    for i in run.rows() {
+        if volumes[i].shape != VOLUME_FIT {
+            continue;
+        }
+        let r = bodies[i].radius;
+        let info = run
+            .get_of::<Layers>(ids[i])
+            .and_then(|l| anim::model_info(l.model))
+            .filter(|m| m.footprint > 0.0);
+        volumes[i] = match info {
+            Some(m) => {
+                let k = r / m.footprint;
+                Volume {
+                    shape: VOLUME_BOX,
+                    centre: core::array::from_fn(|a| (m.min[a] + m.max[a]) * 0.5 * k),
+                    half: core::array::from_fn(|a| (m.max[a] - m.min[a]) * 0.5 * k),
+                }
+            }
+            None => Volume {
+                shape: VOLUME_CYLINDER,
+                centre: [0.0, r, 0.0],
+                half: [r, r, r],
+            },
+        };
+    }
+}
+
 /// The tick's animation commands, from `face` and the scripts: each unit's
 /// clip layers and custom bones (`ae_sdk::anim::apply`).
 #[system(write(Layers, Callins), get(BoneId, BoneAnim), reads_events(AnimCmd))]
@@ -1812,6 +1846,7 @@ schedule!(
     census,
     judge,
     expire,
+    fit_volumes,
     host(sensors),
     view_rows,
     view_bones,

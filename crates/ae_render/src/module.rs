@@ -786,6 +786,11 @@ impl SceneWasm {
         self.store.data_mut().ui.set_projector(projector);
     }
 
+    /// The camera `camera` answers with between UI updates.
+    pub fn set_camera(&mut self, camera: Option<ae_ui::module::ViewCamera>) {
+        self.store.data_mut().ui.set_camera(camera);
+    }
+
     fn bytes(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>> {
         guest::read_guest(&self.memory, ptr, len as usize).with_context(|| {
             format!(

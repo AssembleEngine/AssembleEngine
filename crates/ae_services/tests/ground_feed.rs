@@ -251,6 +251,37 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     ensure!(leaning > 0, "{stood} units stood, none leaning");
     println!("{stood} units stood on their ground, {leaning} leaning");
 
+    // Every volume is fitted: a box around a unit's model (as wide as its
+    // body at least once scaled), an upright cylinder of a building's
+    // radius.
+    let words = |b: &[u8]| -> (u32, Vec<f32>) { (u32::from_le_bytes(b[..4].try_into().unwrap()), f32s(&b[4..])) };
+    let models: std::collections::BTreeSet<u64> = rt.rows(&world, "Layers")?.into_iter().map(|(e, _)| e).collect();
+    let bodies: std::collections::BTreeMap<u64, f32> = rt
+        .rows(&world, "Body")?
+        .into_iter()
+        .map(|(e, b)| (e, f32s(&b)[2]))
+        .collect();
+    let (mut boxes, mut cylinders) = (0, 0);
+    for (e, bytes) in rt.rows(&world, "Volume")? {
+        let (shape, v) = words(&bytes);
+        let (half, r) = (&v[3..6], bodies[&e]);
+        if models.contains(&e) {
+            ensure!(
+                shape == 2 && half.iter().all(|&h| h > 0.0),
+                "entity {e:#x}: volume {shape} {v:?}"
+            );
+            boxes += 1;
+        } else {
+            ensure!(
+                shape == 3 && v[..6] == [0.0, r, 0.0, r, r, r],
+                "entity {e:#x}: volume {shape} {v:?}, radius {r}"
+            );
+            cylinders += 1;
+        }
+    }
+    ensure!(boxes > 0 && cylinders > 0, "{boxes} boxes, {cylinders} cylinders");
+    println!("volumes: {boxes} boxes, {cylinders} cylinders");
+
     // New units on the indices of removed ones (a later generation).
     let first = first.unwrap_or_default();
     let recycled = rt

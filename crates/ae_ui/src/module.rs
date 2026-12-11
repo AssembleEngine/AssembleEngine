@@ -1,5 +1,6 @@
 //! The UI half of a game's client module on the host: the `ae_ui` imports
-//! (the inbox, and `project`: ground points to the screen), and the calls
+//! (the inbox, `project`: ground points to the screen, and `camera`: the
+//! frame's world-to-clip matrix and drawable size), and the calls
 //! to its `ae_ui_init` and `ae_ui_update` exports. It reads the units from
 //! the render world, as its scene half does. The module is trusted game code and is one
 //! instance with its scene half (`ae_render::module`), which owns the store,
@@ -19,10 +20,21 @@ const MAX_COMMANDS: usize = 4096;
 /// the camera. The client makes one per frame.
 pub type Projector = Arc<dyn Fn(f32, f32) -> Option<[f32; 2]> + Send + Sync>;
 
+/// This frame's camera as `camera` gives it: world (x, height, y) to clip
+/// space, column-major (clip x and y over w map to the drawable's pixels
+/// as `project` does: `(c / w + 1) / 2 * size`), and the drawable's size in
+/// pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewCamera {
+    pub matrix: [f32; 16],
+    pub size: [f32; 2],
+}
+
 /// The UI's part of the store's data: what the imports read during a call.
 #[derive(Default)]
 pub struct UiHost {
     projector: Option<Projector>,
+    camera: Option<ViewCamera>,
     inbox: Arc<[u8]>,
 }
 
@@ -31,6 +43,11 @@ impl UiHost {
     /// reads it too).
     pub fn set_projector(&mut self, projector: Option<Projector>) {
         self.projector = projector;
+    }
+
+    /// The camera `camera` answers with until replaced.
+    pub fn set_camera(&mut self, camera: Option<ViewCamera>) {
+        self.camera = camera;
     }
 }
 
@@ -95,6 +112,18 @@ pub fn link<T: HasUi>(linker: &mut Linker<T>) -> Result<()> {
             if write_memory(&mut host, out, &output) { n } else { 0 }
         },
     )?;
+    linker.func_wrap("ae_ui", "camera", |mut host: Caller<'_, T>, out: u32| -> u32 {
+        let Some(camera) = host.data().ui().camera else {
+            return 0;
+        };
+        let words: Vec<u8> = camera
+            .matrix
+            .iter()
+            .chain(&camera.size)
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        if write_memory(&mut host, out, &words) { 18 } else { 0 }
+    })?;
     linker.func_wrap("ae_ui", "inbox_size", |host: Caller<'_, T>| {
         host.data().ui().inbox.len() as u32
     })?;

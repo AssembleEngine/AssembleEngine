@@ -619,7 +619,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         parts_table(&parts)
     );
     ensure!(
-        (winner, at, d) == (0, 11280, 0xb872_1eb8_1f39_1f19_3c10_dc02_435a_1f84),
+        (winner, at, d) == (0, 11280, 0x29c2_885c_3867_b76e_9cab_1d78_3317_7d78),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -643,6 +643,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("BoneAnim", 0x2ad09b1b89c5d352dc2b851aa100d041, 36),
     ("Orientation", 0xae72e590cf695c35ac779d32c2a56aef, 80),
     ("Look", 0x2359e18f9b3e8d9964da4b605f94bddb, 81),
+    ("Volume", 0x715069a4192e9855609a4175efbd5df4, 81),
     ("Weapons", 0x32b0c7e1c81e984c469ec98aa56204b3, 80),
     ("Upright", 0x90579c0e555c361c97d839db41bd5228, 80),
     ("Match", 0x7dadd190af71736f3c7b9f2ebef044a5, 1),

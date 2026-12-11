@@ -2,7 +2,9 @@
 //! selection. The look is in `games/skirmish/content/ui/*.rml` and
 //! `skirmish.rcss`; this module owns the state, fills the `hud` data model,
 //! handles markup events and picks units with the left button (a click
-//! picks the nearest own unit, a drag those in its box, Shift adds).
+//! picks the own unit whose volume its ray meets first, else the nearest
+//! within [`PICK_RADIUS`]; a drag those whose volume's centre is in its
+//! box; Shift adds; `crate::pick`).
 //!
 //! The units are the scene half's: the rows it read from the render world
 //! last ([`crate::view`]), each a sim entity and what the observer sees of
@@ -218,19 +220,38 @@ fn update(events: Vec<Event>) -> Vec<Command> {
     })
 }
 
-/// The own units the finished press picks: in the drag box, or the nearest
-/// within [`PICK_RADIUS`] of a click.
+/// The own units the finished press picks: those whose volume's centre
+/// (else ground point) is in the drag box; for a click the one whose
+/// volume its ray meets first, else the nearest ground point within
+/// [`PICK_RADIUS`].
 fn pick(state: &State, view: Option<&View>) -> Vec<u64> {
     let (Some(view), Some((_, [x, y]))) = (view, state.press) else {
         return Vec::new();
     };
     let own: Vec<&ViewRow> = view.rows.iter().filter(|r| r.shown == RowState::Own).collect();
+    let camera = ae_ui_sdk::guest::camera().map(|(m, size)| crate::pick::Camera::new(m, size));
+    if state.dragging().is_none()
+        && let Some(c) = &camera
+    {
+        let placed: Vec<(u64, crate::pick::Placed)> =
+            own.iter().filter_map(|r| r.placed.map(|p| (r.entity, p))).collect();
+        let units: Vec<crate::pick::Placed> = placed.iter().map(|p| p.1).collect();
+        if let Some(k) = c.pick(glam::Vec2::new(x, y), &units) {
+            return vec![placed[k].0];
+        }
+    }
     let points: Vec<[f32; 2]> = own.iter().map(|r| r.pos).collect();
     let screen = ae_ui_sdk::guest::project(&points);
-    let own = own
-        .iter()
-        .zip(screen)
-        .filter_map(|(r, at)| at.map(|[ux, uy]| (r.entity, (ux, uy))));
+    let own = own.iter().zip(screen).filter_map(|(r, at)| {
+        // A drag takes a volume by its centre.
+        let centre = state
+            .dragging()
+            .and(camera.as_ref())
+            .zip(r.placed)
+            .and_then(|(c, p)| c.project(p.centre()))
+            .map(|(px, _)| [px.x, px.y]);
+        centre.or(at).map(|[ux, uy]| (r.entity, (ux, uy)))
+    });
     match state.dragging() {
         Some([left, top, right, bottom]) => own
             .filter(|(_, (ux, uy))| (left..=right).contains(ux) && (top..=bottom).contains(uy))

@@ -407,7 +407,8 @@ fn entity_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<Vec2> {
 /// zero quaternion is the identity), if it is there.
 fn unit_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<(Vec2, Quat)> {
     let feed = feed?;
-    let row = feed.entities.iter().position(|&x| x == e)?;
+    // The feed's rows ascend by entity (`Feed::build`).
+    let row = feed.entities.binary_search(&e).ok()?;
     let c = &feed.columns;
     let f = |attr: usize| f32::from_bits(c[attr][row]);
     let prev = Vec2::new(f(ATTR_PREV_X), f(ATTR_PREV_Y));

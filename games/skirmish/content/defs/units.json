@@ -215,7 +215,8 @@
         "Sensor": {
           "los": 400.0,
           "radar": 0.0
-        }
+        },
+        "Volume": {}
       }
     },
     "unit": {
@@ -243,6 +244,7 @@
         "Upright": {
           "u": 0.7
         },
+        "Volume": {},
         "WeaponCooldown": {},
         "Weapons": {}
       }

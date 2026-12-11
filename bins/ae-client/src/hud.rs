@@ -426,6 +426,10 @@ impl Hud {
     fn pump(&mut self, module: &mut ModuleUi<'_>) {
         let projector = self.projector();
         module.set_projector(projector.clone());
+        module.set_camera(self.camera.as_ref().map(|c| ae_ui::module::ViewCamera {
+            matrix: c.matrix.to_cols_array(),
+            size: self.extent.map(|side| side as f32),
+        }));
         if self.started != Some(module.generation()) {
             // No UI running: nothing to deliver to.
             self.pending.clear();

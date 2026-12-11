@@ -1,4 +1,4 @@
-use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
+use ae_ui::module::{HasUi, Projector, UiExports, UiHost, ViewCamera};
 use ae_ui_sdk::{Command, Event, Type};
 use anyhow::{Result, ensure};
 use std::fmt::Write as _;
@@ -90,6 +90,37 @@ fn declares_models_projects_points_and_returns_commands() -> Result<()> {
     assert_eq!(commands[1], Command::set("hud", "clock", "00:01"));
     // No projector and no events: the guest's checks trap.
     assert!(ui.update(&mut store, None, &[]).is_err());
+    Ok(())
+}
+
+/// `camera` writes the matrix (16 floats) and the drawable's size (2) and
+/// returns 18; without a camera it returns 0. The guest checks what it
+/// got and traps otherwise.
+#[test]
+fn gives_the_camera_when_there_is_one() -> Result<()> {
+    let imports = r#"(import "ae_ui" "camera" (func $camera (param i32) (result i32)))"#;
+    // Matrix entry k is k + 0.5; the size 800 x 450.
+    let with = r#"
+      i32.const 8192 call $camera i32.const 18 i32.ne if unreachable end
+      i32.const 8192 f32.load f32.const 0.5 f32.ne if unreachable end
+      i32.const 8252 f32.load f32.const 15.5 f32.ne if unreachable end
+      i32.const 8256 f32.load f32.const 800 f32.ne if unreachable end
+      i32.const 8260 f32.load f32.const 450 f32.ne if unreachable end
+    "#;
+    let without = r#"i32.const 8192 call $camera if unreachable end"#;
+    let (mut store, ui) = start(&wasm(imports, without, ae_ui_sdk::VERSION)?)?;
+    let ui = ui.expect("a UI");
+    ui.init(&mut store)?;
+    ui.update(&mut store, None, &[])?;
+    let (mut store, ui) = start(&wasm(imports, with, ae_ui_sdk::VERSION)?)?;
+    let ui = ui.expect("a UI");
+    ui.init(&mut store)?;
+    ensure!(ui.update(&mut store, None, &[]).is_err(), "no camera: the guest traps");
+    store.data_mut().0.set_camera(Some(ViewCamera {
+        matrix: std::array::from_fn(|k| k as f32 + 0.5),
+        size: [800.0, 450.0],
+    }));
+    ui.update(&mut store, None, &[])?;
     Ok(())
 }
 
