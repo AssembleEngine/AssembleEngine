@@ -9173,7 +9173,7 @@ was this is not established (see below).
 The design agreed on 2026-12-09, built in the order below, and its progress.
 
 - **Uprightness**: a unit def's 0..1 (1 stays upright, 0 lies on the ground; the abstract `unit`
-  def 0.7). The tilt takes `normalize(lerp(up, n, 1 − u))` of the ground normal `n` at the unit's
+  def 0.5, was 0.7). The tilt takes `normalize(lerp(up, n, 1 − u))` of the ground normal `n` at the unit's
   centre, the CPU form of the slope bake (Sobel over corner heights, bilinear between corners), as
   a shortest arc applied before the heading each tick in `face`; it also scales the wave tilt. The
   sim's `Orientation` carries it, so aiming (unit space) needs no change.
@@ -9695,6 +9695,12 @@ Progress:
     pass with no validation messages (the four `m16_baseline_*` with the same hashes as before). An
     effect's unit is found by a
     binary search of the feed's rows (they ascend by entity).
+
+24. **Skirmish's units at uprightness 0.5** (the abstract `unit` def; was 0.7). The golden bot
+    match: allyteam 0 still wins, now at tick 10,586 (was 11,280); total re-pinned to
+    `618764a2…` (was `29c2885c…`), the same in release; the archive game's to `af6c3e53…` (was
+    `da007558…`). `skirmish`, `ground_feed`, `skirmish_stream` and ae-headless's `packages`,
+    `lockstep` and `replay` pass.
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt, the
