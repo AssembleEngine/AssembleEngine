@@ -777,8 +777,8 @@ impl Simulation {
         // bodies.
         let spacing = (max_radius_world * 2.0 * 1.15 + self.cfg.cell_size * 0.3).max(self.cfg.cell_size * 1.1);
         let max_spawn_radius = (self.cfg.spawn_radius_cells.max(1) as f32) * self.cfg.cell_size;
-        let max_ring = ((max_spawn_radius / spacing).ceil() as i32)
-            + ((self.cfg.unit_count as f32).sqrt() * 0.9).ceil() as i32
+        let max_ring = (ae_math::ceil(max_spawn_radius / spacing) as i32)
+            + ae_math::ceil(ae_math::sqrt(self.cfg.unit_count as f32) * 0.9) as i32
             + 4;
         let mut units = Vec::with_capacity(self.cfg.unit_count as usize);
         'rings: for ring in 0..=max_ring {
@@ -1027,7 +1027,7 @@ impl Simulation {
         let spacing = spacing.max(1);
         let goal_comp = self.hierarchy.component_at(profile_id, goal);
         let need = (unit_ids.len() + taken.len()) as f32;
-        let max_ring = ((need.sqrt() * 1.35) as i32 + 32).min(420);
+        let max_ring = ((ae_math::sqrt(need) * 1.35) as i32 + 32).min(420);
         for ring in 0..=max_ring {
             let mut ring_candidates: Vec<(i32, i32)> = Vec::new();
             for gy in -ring..=ring {
@@ -1115,7 +1115,7 @@ impl Simulation {
                 .map(|g| g.1)
                 .unwrap_or(requested_cell)
         };
-        let spacing = ((2.35 * max_radius_world / geom.cell_size).ceil() as i32).max(1);
+        let spacing = (ae_math::ceil(2.35 * max_radius_world / geom.cell_size) as i32).max(1);
         let mut order: Vec<usize> = (0..groups.len()).collect();
         order.sort_by_key(|&i| {
             (
@@ -1359,7 +1359,7 @@ impl Simulation {
         let h = Arc::clone(&self.hierarchy);
         let terrain = &h.terrain;
         let geom = &terrain.geom;
-        let spacing_cells = ((2.35 * max_radius / geom.cell_size).ceil() as i32).max(1);
+        let spacing_cells = (ae_math::ceil(2.35 * max_radius / geom.cell_size) as i32).max(1);
         let spacing = spacing_cells as f32 * geom.cell_size;
         let min_sep2 = {
             let m = (spacing_cells as f32 * 0.75).max(1.0);
@@ -1601,7 +1601,7 @@ impl Simulation {
             .filter(|u| u.command_id == Some(command_id))
             .map(|u| u.body.radius)
             .fold(0.0f32, f32::max);
-        let spacing_cells = ((2.35 * max_radius / geom.cell_size).ceil() as i32).max(1);
+        let spacing_cells = (ae_math::ceil(2.35 * max_radius / geom.cell_size) as i32).max(1);
         let min_sep2 = {
             let m = (spacing_cells as f32 * 0.75).max(1.0);
             (m * m) as i32
@@ -1726,7 +1726,7 @@ impl Simulation {
             CommandKind::FollowCurve { guide_points } => guide_points.iter().map(|p| geom.world_to_cell(*p)).collect(),
             CommandKind::MoveTo | CommandKind::CurveFormation { .. } | CommandKind::Stop => Vec::new(),
         };
-        let tolerance = ((payload.corridor_tolerance_world / geom.cell_size).ceil() as i32).max(2);
+        let tolerance = (ae_math::ceil(payload.corridor_tolerance_world / geom.cell_size) as i32).max(2);
         let mut rec = CommandRecord {
             payload: payload.clone(),
             commit_tick: tick,
@@ -3109,7 +3109,7 @@ impl Simulation {
         // substep. Speeds beyond 12 substeps' worth are clamped.
         let safe_step = geom.cell_size * 0.45;
         let max_substeps = 12u32;
-        let substeps = ((max_vel * TICK_SECONDS / safe_step).ceil() as u32).clamp(1, max_substeps);
+        let substeps = (ae_math::ceil(max_vel * TICK_SECONDS / safe_step) as u32).clamp(1, max_substeps);
         let supported = safe_step * max_substeps as f32 / TICK_SECONDS;
         if max_vel > supported {
             let factor = supported / max_vel;
@@ -3366,7 +3366,7 @@ impl Simulation {
         self.nav.command_latency = if lt.is_empty() {
             LatencySummary::default()
         } else {
-            let at = |n: usize, p: f64| (((n - 1) as f64) * p).round() as usize;
+            let at = |n: usize, p: f64| ae_math::f64::round(((n - 1) as f64) * p) as usize;
             LatencySummary {
                 samples: lt.len() as u32,
                 median_ticks: lt[at(lt.len(), 0.5)] as f64,

@@ -389,7 +389,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         } else {
             0.85 * EXTENT as f32
         };
-        let d = libm::hypotf(x - base, y - base);
+        let d = ae_math::hypot(x - base, y - base);
         if def == def_id(factions[ally as usize][0]) {
             ensure!(
                 d < 1.0 && radius == 20.0,
@@ -891,9 +891,9 @@ fn muzzle_off(
     let carried = math::mat3_mul(&math::mat3(&g), &math::mat3_inverse(&math::mat3(&r)));
     let basis = math::mat3_mul(&math::quat_mat3(o.rot), &carried);
     let f = math::mat3_apply(&basis, rig.pointing);
-    let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-    let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
-    libm::acosf(((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / (n * fl)).clamp(-1.0, 1.0)).to_degrees()
+    let n = ae_math::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    let fl = ae_math::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    ae_math::acos(((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / (n * fl)).clamp(-1.0, 1.0)).to_degrees()
 }
 
 /// Ten thousand foxes standing in their disc while a few enemies circle
@@ -949,7 +949,7 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
                         continue;
                     }
                     let body: ae_sdk::nav::Position = decode(&b);
-                    let a = libm::atan2f(body.y - cy, body.x - cx) + 30f32.to_radians();
+                    let a = ae_math::atan2(body.y - cy, body.x - cx) + 30f32.to_radians();
                     // 100 m outside the disc's edge.
                     let r = 678.0 + 100.0;
                     bundle.commands.push(ae_bot::unit_command(
@@ -958,8 +958,8 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
                         e,
                         ae_bot::MOVE,
                         false,
-                        cx + r * libm::cosf(a),
-                        cy + r * libm::sinf(a),
+                        cx + r * ae_math::cos(a),
+                        cy + r * ae_math::sin(a),
                     ));
                 }
             }

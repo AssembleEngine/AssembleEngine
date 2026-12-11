@@ -107,7 +107,7 @@ dependencies = [
  "ae-heap",
  "ae-sdk-macros",
  "ae_abi",
- "libm",
+ "ae_math",
 ]
 
 [[package]]
@@ -243,6 +243,7 @@ dependencies = [
 name = "ae_ground"
 version = "0.0.1"
 dependencies = [
+ "ae_math",
  "serde",
  "xxhash-rust",
 ]
@@ -257,6 +258,13 @@ dependencies = [
  "png 0.17.16",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ae_math"
+version = "0.0.1"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -277,9 +285,9 @@ name = "ae_nav"
 version = "0.0.1"
 dependencies = [
  "ae_ground",
+ "ae_math",
  "ae_profile",
  "criterion",
- "libm",
  "rayon",
  "serde",
  "serde_json",
@@ -348,6 +356,7 @@ dependencies = [
 name = "ae_sensors"
 version = "0.0.1"
 dependencies = [
+ "ae_math",
  "ae_profile",
  "rayon",
 ]
@@ -362,6 +371,7 @@ dependencies = [
  "ae_catalog",
  "ae_gltf",
  "ae_ground",
+ "ae_math",
  "ae_model",
  "ae_nav",
  "ae_profile",
@@ -372,7 +382,6 @@ dependencies = [
  "ae_vfs",
  "anyhow",
  "glam",
- "libm",
  "serde_json",
 ]
 
@@ -382,6 +391,7 @@ version = "0.0.1"
 dependencies = [
  "ae-sdk",
  "ae_abi",
+ "ae_math",
  "ae_profile",
  "ae_spatial",
  "ae_store",
@@ -396,9 +406,9 @@ dependencies = [
 name = "ae_spatial"
 version = "0.0.1"
 dependencies = [
+ "ae_math",
  "ae_profile",
  "criterion",
- "libm",
  "rayon",
 ]
 

@@ -10,8 +10,8 @@ ae_abi.workspace = true
 ae-sdk-macros.workspace = true
 # The module's heap (`ae_sdk::heap`): dlmalloc over pages of the engine's page pool.
 ae-heap.workspace = true
-# `anim`'s arithmetic (sin, cos, atan2, sqrt without std; the same bits everywhere).
-libm = { version = "0.2.16", optional = true }
+# The sim's float functions (`ae_sdk::math`): the same bits everywhere.
+ae_math.workspace = true
 
 [features]
 default = ["heap"]
@@ -31,7 +31,7 @@ rotation-snap = []
 catalog = ["nav"]
 # Animation (`ae_sdk::anim`): clip layers, custom bones, their commands and
 # the sim's view of the pose; with `script`, the apply system and the waits.
-anim = ["dep:libm"]
+anim = []
 # Aiming in the world (`ae_sdk::aim`, M14): a unit's synced orientation, bones'
 # world positions, weapon aim requests. Opt-in like nav (its components
 # take entity ids in every module that compiles them).

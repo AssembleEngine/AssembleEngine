@@ -82,7 +82,7 @@ pub fn golden(threads: usize) -> Vec<(&'static str, u64)> {
     // enough that avoidance and collision both do real work every tick.
     let target = terrain.world_of_cell(goal);
     let mut agents = Vec::with_capacity(GOLDEN_AGENTS);
-    let side = (GOLDEN_AGENTS as f32).sqrt().ceil() as i32;
+    let side = ae_math::ceil(ae_math::sqrt(GOLDEN_AGENTS as f32)) as i32;
     let mut k = 0i32;
     while agents.len() < GOLDEN_AGENTS {
         let cell = CellPos::new(GOLDEN_CELLS / 2 - side + 2 * (k % side), GOLDEN_CELLS / 2 - side + 2 * (k / side));

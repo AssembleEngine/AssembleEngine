@@ -1,5 +1,5 @@
 //! The animation's arithmetic: quaternions, vectors and 3x4 matrices as
-//! plain arrays, in scalar f32 with `libm` for the transcendentals, so the
+//! plain arrays, in scalar f32 with `ae_math` for the float functions, so the
 //! sim gets the same bits on every peer. The client module runs the same
 //! code for its reference pose.
 //!
@@ -29,7 +29,7 @@ pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
 }
 
 pub fn len(v: Vec3) -> f32 {
-    f32::sqrt(dot(v, v))
+    crate::math::sqrt(dot(v, v))
 }
 
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -66,7 +66,7 @@ pub fn qconj(q: Quat) -> Quat {
 }
 
 pub fn qnorm(q: Quat) -> Quat {
-    let n = f32::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    let n = crate::math::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
     if n > 0.0 {
         [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
     } else {
@@ -83,7 +83,7 @@ pub fn qrot(q: Quat, v: Vec3) -> Vec3 {
 
 /// The rotation by `angle` radians about the unit vector `axis`.
 pub fn axis_angle(axis: Vec3, angle: f32) -> Quat {
-    let (s, c) = (libm::sinf(angle * 0.5), libm::cosf(angle * 0.5));
+    let (s, c) = (crate::math::sin(angle * 0.5), crate::math::cos(angle * 0.5));
     [axis[0] * s, axis[1] * s, axis[2] * s, c]
 }
 
@@ -96,13 +96,13 @@ pub fn to_axis_angle(q: Quat) -> (Vec3, f32) {
     if s < 1e-7 {
         return ([1.0, 0.0, 0.0], 0.0);
     }
-    (scale(v, 1.0 / s), 2.0 * libm::atan2f(s, q[3]))
+    (scale(v, 1.0 / s), 2.0 * crate::math::atan2(s, q[3]))
 }
 
 /// `angle` wrapped into `(-π, π]`.
 pub fn wrap_pi(angle: f32) -> f32 {
     let pi = core::f32::consts::PI;
-    let a = angle - TAU * libm::floorf((angle + pi) / TAU);
+    let a = angle - TAU * crate::math::floor((angle + pi) / TAU);
     if a <= -pi { a + TAU } else { a }
 }
 
@@ -230,16 +230,16 @@ pub fn mat3_rotation(m: &Mat3) -> Quat {
     let (m00, m11, m22) = (x[0], y[1], z[2]);
     let tr = m00 + m11 + m22;
     let q = if tr > 0.0 {
-        let s = f32::sqrt(tr + 1.0) * 2.0;
+        let s = crate::math::sqrt(tr + 1.0) * 2.0;
         [(y[2] - z[1]) / s, (z[0] - x[2]) / s, (x[1] - y[0]) / s, 0.25 * s]
     } else if m00 > m11 && m00 > m22 {
-        let s = f32::sqrt(1.0 + m00 - m11 - m22) * 2.0;
+        let s = crate::math::sqrt(1.0 + m00 - m11 - m22) * 2.0;
         [0.25 * s, (y[0] + x[1]) / s, (z[0] + x[2]) / s, (y[2] - z[1]) / s]
     } else if m11 > m22 {
-        let s = f32::sqrt(1.0 + m11 - m00 - m22) * 2.0;
+        let s = crate::math::sqrt(1.0 + m11 - m00 - m22) * 2.0;
         [(y[0] + x[1]) / s, 0.25 * s, (z[1] + y[2]) / s, (z[0] - x[2]) / s]
     } else {
-        let s = f32::sqrt(1.0 + m22 - m00 - m11) * 2.0;
+        let s = crate::math::sqrt(1.0 + m22 - m00 - m11) * 2.0;
         [(z[0] + x[2]) / s, (z[1] + y[2]) / s, 0.25 * s, (x[1] - y[0]) / s]
     };
     qnorm(q)

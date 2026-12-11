@@ -96,12 +96,12 @@ impl Broadphase {
             return (&[], 0);
         }
         let cell = bodies.iter().map(|b| b.radius * 2.0 + 0.001).fold(0.5f32, f32::max);
-        let nx = (world_w / cell).ceil().max(1.0);
-        let ny = (world_h / cell).ceil().max(1.0);
+        let nx = ae_math::ceil(world_w / cell).max(1.0);
+        let ny = ae_math::ceil(world_h / cell).max(1.0);
         let bucket = |p: WorldPos| {
             (
-                (p.y / cell).floor().clamp(0.0, ny - 1.0) as u32,
-                (p.x / cell).floor().clamp(0.0, nx - 1.0) as u32,
+                ae_math::floor(p.y / cell).clamp(0.0, ny - 1.0) as u32,
+                ae_math::floor(p.x / cell).clamp(0.0, nx - 1.0) as u32,
             )
         };
         // The previous order is nearly sorted still: bodies move less than
@@ -279,10 +279,10 @@ fn resolve_obstacles(b: &mut Body, terrain: &Terrain, medium: &Medium, restituti
                     b.vel.y = -b.vel.y * restitution;
                 }
             }
-            let min_x = ((b.pos.x - b.radius) / cs).floor() as i32;
-            let max_x = ((b.pos.x + b.radius) / cs).floor() as i32;
-            let min_y = ((b.pos.y - b.radius) / cs).floor() as i32;
-            let max_y = ((b.pos.y + b.radius) / cs).floor() as i32;
+            let min_x = ae_math::floor((b.pos.x - b.radius) / cs) as i32;
+            let max_x = ae_math::floor((b.pos.x + b.radius) / cs) as i32;
+            let min_y = ae_math::floor((b.pos.y - b.radius) / cs) as i32;
+            let max_y = ae_math::floor((b.pos.y + b.radius) / cs) as i32;
             // A box on one page reads that page's cells (`Terrain::open_for`
             // on a tile); a box across a seam or the map's edge reads cell
             // by cell.
@@ -341,11 +341,11 @@ fn resolve_obstacles(b: &mut Body, terrain: &Terrain, medium: &Medium, restituti
                         }
                         d2 = 1.0;
                     } else {
-                        let d = d2.sqrt();
+                        let d = ae_math::sqrt(d2);
                         dx /= d;
                         dy /= d;
                     }
-                    let d = d2.sqrt();
+                    let d = ae_math::sqrt(d2);
                     let push = b.radius - d + 0.01;
                     b.pos.x += dx * push;
                     b.pos.y += dy * push;
@@ -535,7 +535,7 @@ fn solve_pairs(
         if d2 >= rsum * rsum {
             continue;
         }
-        let mut d = d2.sqrt();
+        let mut d = ae_math::sqrt(d2);
         if d <= 1e-6 {
             // Deterministic fallback normal based on stable IDs.
             let sign = if ids[ia] < ids[ib] { 1.0 } else { -1.0 };

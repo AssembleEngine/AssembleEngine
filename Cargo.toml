@@ -35,6 +35,7 @@ ae_services = { path = "crates/ae_services" }
 ae_profile = { path = "crates/ae_profile" }
 ae_bench = { path = "crates/ae_bench" }
 ae_abi = { path = "crates/ae_abi" }
+ae_math = { path = "crates/ae_math" }
 ae-sdk = { path = "sdk/ae-sdk" }
 ae-heap = { path = "sdk/ae-heap" }
 ae-sdk-macros = { path = "sdk/ae-sdk-macros" }

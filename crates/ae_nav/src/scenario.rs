@@ -402,7 +402,7 @@ pub fn coast_terrain(map_cells: i32) -> Terrain {
     let patch_noise = COAST_SEED ^ 0x33;
     let deep_noise = COAST_SEED ^ 0x44;
     let shore_at = |v: f32| {
-        0.42 + 0.045 * libm::sinf(v * std::f32::consts::TAU + 0.7)
+        0.42 + 0.045 * ae_math::sin(v * std::f32::consts::TAU + 0.7)
             + 0.04 * (fbm(land_noise, v * 5.0, 0.5, 2, 2.0, 0.5) - 0.5)
     };
     // The river enters at the north edge near u 0.20 and bends east to the
@@ -480,13 +480,13 @@ pub fn coast_terrain(map_cells: i32) -> Terrain {
                     let across = 1.0 - rd / RIVER_W;
                     let ford = (v - FORD_V).abs() < 0.008;
                     let bed = if ford { 405.0 } else { 392.0 - across * 14.0 };
-                    t.height[i] = bed.round().clamp(0.0, 2400.0) as i16;
+                    t.height[i] = ae_math::round(bed).clamp(0.0, 2400.0) as i16;
                     t.material[i] = Material::Sand as u8;
                     t.move_cost[i] = 10;
                     continue;
                 }
             }
-            t.height[i] = ground.round().clamp(0.0, 2400.0) as i16;
+            t.height[i] = ae_math::round(ground).clamp(0.0, 2400.0) as i16;
             t.material[i] = material as u8;
             t.move_cost[i] = cost;
         }

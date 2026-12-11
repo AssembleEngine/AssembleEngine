@@ -27,7 +27,7 @@ fn fail(run: &Run) {
         }
         4 => {
             let x = std::hint::black_box(-1.0f32);
-            std::hint::black_box(x.sqrt());
+            std::hint::black_box(ae_sdk::math::sqrt(x));
         }
         _ => {}
     }

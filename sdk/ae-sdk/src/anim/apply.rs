@@ -248,7 +248,7 @@ impl UnitState {
                         t.clamp(0.0, d)
                     } else if d > 0.0 {
                         let p = if layer.mode == mode::PING_PONG { 2.0 * d } else { d };
-                        t - p * libm::floorf(t / p)
+                        t - p * crate::math::floor(t / p)
                     } else {
                         0.0
                     };
@@ -406,7 +406,7 @@ impl UnitState {
                     let rv = [rel[0], rel[1], rel[2]];
                     if math::len(math::cross(rv, axis)) <= 1e-5 {
                         // About the same axis: the way the numbers say.
-                        let from = math::wrap_pi(2.0 * libm::atan2f(math::dot(rv, axis), rel[3]));
+                        let from = math::wrap_pi(2.0 * crate::math::atan2(math::dot(rv, axis), rel[3]));
                         let mut delta = angle - from;
                         if c.flags & cmd_flags::SHORT != 0 {
                             delta = math::wrap_pi(delta);

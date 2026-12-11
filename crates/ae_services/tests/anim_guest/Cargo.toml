@@ -12,7 +12,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ae-sdk = { path = "../../../../sdk/ae-sdk", features = ["anim", "script"] }
-libm = "0.2.16"
 
 [profile.release]
 panic = "abort"

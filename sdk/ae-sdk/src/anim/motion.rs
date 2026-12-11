@@ -34,7 +34,7 @@ pub fn frame_after(anchor: u64, seconds: f32, frame_seconds: f32) -> u64 {
     if !seconds.is_finite() {
         return u64::MAX;
     }
-    let frames = libm::ceilf(seconds / frame_seconds - 1e-3);
+    let frames = crate::math::ceil(seconds / frame_seconds - 1e-3);
     anchor + frames.max(0.0) as u64
 }
 
@@ -120,9 +120,9 @@ impl Profile {
         let mut peak = top;
         if ramps(top) > l {
             peak = match (fa, fd) {
-                (true, true) => f32::sqrt((2.0 * a * d * l + d * v0 * v0) / (a + d)),
-                (false, true) => f32::sqrt(2.0 * d * l),
-                (true, false) => f32::sqrt(v0 * v0 + 2.0 * a * l),
+                (true, true) => crate::math::sqrt((2.0 * a * d * l + d * v0 * v0) / (a + d)),
+                (false, true) => crate::math::sqrt(2.0 * d * l),
+                (true, false) => crate::math::sqrt(v0 * v0 + 2.0 * a * l),
                 (false, false) => top,
             }
             .min(top);
@@ -221,7 +221,7 @@ impl Segment {
         let (s, v) = plan.at(local_seconds(now, frac, self.anchor, frame_seconds));
         if self.length.is_infinite() {
             let tau = super::math::TAU;
-            return (s - tau * libm::floorf(s / tau), v);
+            return (s - tau * crate::math::floor(s / tau), v);
         }
         (s, v)
     }
@@ -308,10 +308,10 @@ pub fn wrap_time(mode_: u8, t: f32, duration: f32) -> f32 {
         mode::ONCE => t.clamp(0.0, duration),
         mode::PING_PONG => {
             let p = 2.0 * duration;
-            let u = t - p * libm::floorf(t / p);
+            let u = t - p * crate::math::floor(t / p);
             if u > duration { p - u } else { u }
         }
-        _ => t - duration * libm::floorf(t / duration),
+        _ => t - duration * crate::math::floor(t / duration),
     }
 }
 

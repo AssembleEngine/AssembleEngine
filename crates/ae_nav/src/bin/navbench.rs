@@ -67,7 +67,7 @@ fn pct(v: &mut [f64]) -> Pct {
         return Pct::default();
     }
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let at = |p: f64| v[(((v.len() - 1) as f64) * p).round() as usize];
+    let at = |p: f64| v[ae_math::f64::round(((v.len() - 1) as f64) * p) as usize];
     Pct {
         median: at(0.5),
         p95: at(0.95),
@@ -209,7 +209,7 @@ fn all_ids(sim: &Simulation) -> Vec<u32> {
 /// setup only; the simulation never teleports units.
 fn place_block(sim: &mut Simulation, ids: &[u32], center: (i32, i32), spacing_cells: f32) {
     let geom = sim.hierarchy.terrain.geom.clone();
-    let side = (ids.len() as f32).sqrt().ceil() as i32;
+    let side = ae_math::ceil(ae_math::sqrt(ids.len() as f32)) as i32;
     let mut k = 0usize;
     let mut ring = 0i32;
     let mut used = std::collections::BTreeSet::new();
@@ -1804,8 +1804,8 @@ fn overlaps(units: &[ae_nav::reference::sim::Unit]) -> u64 {
     let mut grid: std::collections::HashMap<(i32, i32), Vec<usize>> = std::collections::HashMap::new();
     for (i, u) in units.iter().enumerate() {
         grid.entry((
-            (u.body.pos.x / cell).floor() as i32,
-            (u.body.pos.y / cell).floor() as i32,
+            ae_math::floor(u.body.pos.x / cell) as i32,
+            ae_math::floor(u.body.pos.y / cell) as i32,
         ))
         .or_default()
         .push(i);
@@ -1813,8 +1813,8 @@ fn overlaps(units: &[ae_nav::reference::sim::Unit]) -> u64 {
     let mut n = 0;
     for (i, u) in units.iter().enumerate() {
         let (cx, cy) = (
-            (u.body.pos.x / cell).floor() as i32,
-            (u.body.pos.y / cell).floor() as i32,
+            ae_math::floor(u.body.pos.x / cell) as i32,
+            ae_math::floor(u.body.pos.y / cell) as i32,
         );
         for dy in -1..=1 {
             for dx in -1..=1 {

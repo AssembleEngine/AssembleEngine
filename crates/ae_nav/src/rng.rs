@@ -53,8 +53,8 @@ fn smooth(t: f32) -> f32 {
 }
 
 pub fn value_noise(seed: u64, x: f32, y: f32) -> f32 {
-    let x0 = x.floor() as i32;
-    let y0 = y.floor() as i32;
+    let x0 = ae_math::floor(x) as i32;
+    let y0 = ae_math::floor(y) as i32;
     let fx = smooth(x - x0 as f32);
     let fy = smooth(y - y0 as f32);
     let a = hash2(seed, x0, y0) as f32 / u32::MAX as f32;

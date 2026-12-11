@@ -6,11 +6,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ae_math.workspace = true
 ae_profile.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
-libm = "0.2.16"
 criterion.workspace = true
 
 [[bench]]

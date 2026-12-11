@@ -1,0 +1,11 @@
+[package]
+name = "ae_math"
+description = "The sim's float functions, the same bits on every platform: exact ops from core, transcendentals from a pinned libm. Native builds abort on a NaN result; the sim's WASM traps on it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Pinned exactly: every lockfile (the workspace's and each guest's) gets the
+# same implementation of the transcendentals.
+libm = "=0.2.16"

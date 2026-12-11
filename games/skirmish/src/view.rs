@@ -184,7 +184,7 @@ fn seen(ally: u32, points: &[[f32; 2]]) -> Vec<bool> {
 
 /// [`FX_WATER`] when the map's water covers `pos`'s cell as it starts.
 fn water_flag(pos: [f32; 3]) -> u32 {
-    let cell = |v: f32| libm::floorf(v / CELL_SIZE) as i32;
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
     if start_water(cell(pos[0]), cell(pos[2])) > 0 {
         FX_WATER
     } else {

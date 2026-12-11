@@ -501,7 +501,7 @@ impl Animator {
             v: axis,
             bone: pointing.bone,
         };
-        self.turn(bone, axis, libm::atan2f(s, cos), speed).short()
+        self.turn(bone, axis, crate::math::atan2(s, cos), speed).short()
     }
 
     /// Spin `bone` about `axis` at `rate` radians a second (signed), for
@@ -679,7 +679,7 @@ pub fn aim_angle(axis: Axis, pointing: Axis, dir: [f32; 3]) -> f32 {
     let a = math::norm(axis.v);
     let across = |v: [f32; 3]| math::sub(v, math::scale(a, math::dot(a, v)));
     let (p, d) = (across(pointing.v), across(dir));
-    libm::atan2f(math::dot(a, math::cross(p, d)), math::dot(p, d))
+    crate::math::atan2(math::dot(a, math::cross(p, d)), math::dot(p, d))
 }
 
 /// A model's id: [`abi::name_id`] of its name (`models/<name>.*` in the

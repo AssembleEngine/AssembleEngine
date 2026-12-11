@@ -229,9 +229,9 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         }
         let (u, g, q) = (f32s(&bytes)[0], &grounds[&e], &orientations[&e]);
         let t = 1.0 - u;
-        let ny = (1.0 - g[1] * g[1] - g[2] * g[2]).max(0.0).sqrt();
+        let ny = ae_math::sqrt((1.0 - g[1] * g[1] - g[2] * g[2]).max(0.0));
         let n = [g[1] * t, 1.0 + (ny - 1.0) * t, g[2] * t];
-        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        let len = ae_math::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
         let want = n.map(|v| v / len);
         // Up turned by the quaternion (x, y, z, w).
         let (x, y, z, w) = (q[0], q[1], q[2], q[3]);

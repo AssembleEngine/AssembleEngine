@@ -77,7 +77,7 @@ pub fn bed(v: &GroundVersion, cell_size: f32, x: f32, y: f32) -> Sample {
     let [s00, s10, s01, s11] = [slope(1, 1), slope(2, 1), slope(1, 2), slope(2, 2)];
     let sx = lerp(lerp(s00.0, s10.0, fx), lerp(s01.0, s11.0, fx), fy);
     let sz = lerp(lerp(s00.1, s10.1, fx), lerp(s01.1, s11.1, fx), fy);
-    let len = (sx * sx + 1.0 + sz * sz).sqrt();
+    let len = ae_math::sqrt(sx * sx + 1.0 + sz * sz);
     Sample {
         y: lerp(lerp(h[1][1], h[1][2], fx), lerp(h[2][1], h[2][2], fx), fy),
         nx: -sx / len,
@@ -150,7 +150,7 @@ mod tests {
         // 3 dm a cell along x, -2 along y.
         let v = map(16, 16, NO_WATER, |x, y| (1000 + 3 * x - 2 * y) as i16);
         let (ax, az) = (0.3 / CELL, -0.2 / CELL);
-        let len = (ax * ax + 1.0 + az * az).sqrt();
+        let len = ae_math::sqrt(ax * ax + 1.0 + az * az);
         for (x, y) in [(20.0, 20.0), (37.5, 61.25), (100.0, 100.0), (64.0, 16.0)] {
             let s = bed(&v, CELL, x, y);
             // The corners sit between cells: corner (cx, cy) is the plane at

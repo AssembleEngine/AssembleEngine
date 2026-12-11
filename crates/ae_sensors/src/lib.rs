@@ -33,33 +33,27 @@ impl SensorGrid {
             "a grid needs a positive extent and cell size"
         );
         Self {
-            width: (extent_x / cell_size).ceil().max(1.0) as u32,
-            height: (extent_y / cell_size).ceil().max(1.0) as u32,
+            width: ae_math::ceil(extent_x / cell_size).max(1.0) as u32,
+            height: ae_math::ceil(extent_y / cell_size).max(1.0) as u32,
             cell_size,
         }
     }
 
-    /// The cell of a world position, clamped to the grid.
+    /// The cell of a world position, clamped to the grid. A NaN position
+    /// is a bug: `ae_math::floor` aborts on it.
     pub fn cell(&self, x: f32, y: f32) -> (u32, u32) {
         let c = |v: f32, n: u32| {
-            let f = (v / self.cell_size).floor();
-            if f.is_nan() || f < 0.0 {
-                0
-            } else {
-                (f as u32).min(n - 1)
-            }
+            let f = ae_math::floor(v / self.cell_size);
+            if f < 0.0 { 0 } else { (f as u32).min(n - 1) }
         };
         (c(x, self.width), c(y, self.height))
     }
 
-    /// A world radius in whole cells (rounded down; negative or NaN is 0).
+    /// A world radius in whole cells (rounded down; negative is 0; a NaN
+    /// aborts in `ae_math::floor`).
     pub fn radius(&self, r: f32) -> u32 {
-        let f = (r / self.cell_size).floor();
-        if f.is_nan() || f < 0.0 {
-            0
-        } else {
-            f.min(u16::MAX as f32) as u32
-        }
+        let f = ae_math::floor(r / self.cell_size);
+        if f < 0.0 { 0 } else { f.min(u16::MAX as f32) as u32 }
     }
 }
 
@@ -136,7 +130,7 @@ pub fn isqrt(n: u64) -> u64 {
         return n;
     }
     // A float estimate, corrected exactly (u128: no overflow near 2^64).
-    let mut x = (n as f64).sqrt() as u128;
+    let mut x = ae_math::f64::sqrt(n as f64) as u128;
     let n = n as u128;
     while x * x > n {
         x -= 1;
@@ -232,7 +226,9 @@ impl Coverage {
                 (1, units.radar[r]),
                 (2, units.sonar.map_or(0.0, |s| s[r])),
             ] {
-                if radius.is_nan() || radius <= 0.0 {
+                // 0 or less: no such sensor. A NaN is a bug: it aborts in
+                // `grid.radius` (`ae_math::floor`).
+                if radius <= 0.0 {
                     continue;
                 }
                 let rc = grid.radius(radius) as u64;
@@ -349,18 +345,12 @@ mod tests {
             radar: vec![],
         };
         for i in 0..n {
-            // Some off the map, some with no radar, one NaN radius.
+            // Some off the map, some with no radar.
             w.x.push(rng.f(extent * 1.1) - extent * 0.05);
             w.y.push(rng.f(extent * 1.1) - extent * 0.05);
             w.ally.push((rng.next() % (allies as u64 + 1)) as u32); // allies: ignored
             w.los.push(rng.f(300.0));
-            w.radar.push(if i % 3 == 0 {
-                0.0
-            } else if i == 5 {
-                f32::NAN
-            } else {
-                rng.f(900.0)
-            });
+            w.radar.push(if i % 3 == 0 { 0.0 } else { rng.f(900.0) });
         }
         w
     }
@@ -384,7 +374,7 @@ mod tests {
             for x in 0..grid.width {
                 let covered = (0..w.x.len()).any(|i| {
                     let radius = if radar { w.radar[i] } else { w.los[i] };
-                    if w.ally[i] != ally || radius.is_nan() || radius <= 0.0 {
+                    if w.ally[i] != ally || radius <= 0.0 {
                         return false;
                     }
                     let (ux, uy) = grid.cell(w.x[i], w.y[i]);
@@ -470,8 +460,7 @@ mod tests {
         );
         let g = SensorGrid::new(100.0, 100.0, 10.0);
         assert_eq!(g.cell(-5.0, 1e9), (0, 9));
-        assert_eq!(g.cell(f32::NAN, 55.0), (0, 5));
-        assert_eq!((g.radius(19.9), g.radius(-1.0), g.radius(f32::NAN)), (1, 0, 0));
+        assert_eq!((g.radius(19.9), g.radius(-1.0)), (1, 0));
         for n in [
             0u64,
             1,

@@ -409,7 +409,7 @@ impl TerrainCells {
                 let ridge = 1.0 - (fbm(rock_seed, wx / 260.0, wy / 260.0, 3, 2.1, 0.5) * 2.0 - 1.0).abs();
                 let detail = fbm(forest_seed, wx / 58.0, wy / 58.0, 2, 2.0, 0.5);
                 let h = 120.0 + macro_n * 920.0 + ridge * 520.0 + detail * 170.0;
-                let h = h.round().clamp(0.0, 2400.0) as i16;
+                let h = ae_math::round(h).clamp(0.0, 2400.0) as i16;
                 t.height[i] = h;
                 let moist = fbm(water_seed, wx / 410.0 + 31.0, wy / 410.0 - 17.0, 3, 2.0, 0.55);
                 if h < 168 && surface {
@@ -860,7 +860,7 @@ const BANK_RAMP: f32 = 50.0;
 
 /// Widest bank needed to climb from the water to the highest ground.
 fn bank_cells(t: &TerrainCells) -> i32 {
-    ((2400.0 - t.water_level as f32) / BANK_RAMP).ceil() as i32 + 1
+    ae_math::ceil((2400.0 - t.water_level as f32) / BANK_RAMP) as i32 + 1
 }
 
 /// A lake basin under the water surface: the ellipse of `stamp_ellipse`,
@@ -881,7 +881,7 @@ fn stamp_lake(t: &mut TerrainCells, cx: i32, cy: i32, rx: i32, ry: i32, rough: i
             let edge = 1.0 + jitter;
             if d < edge {
                 let depth = 40.0 + 120.0 * (1.0 - d.min(1.0));
-                let floor = (level - depth).round() as i16;
+                let floor = ae_math::round(level - depth) as i16;
                 t.height[i] = t.height[i].min(floor).max(0);
                 t.blocked[i] = 0;
                 t.material[i] = Material::Water as u8;
@@ -895,11 +895,11 @@ fn stamp_lake(t: &mut TerrainCells, cx: i32, cy: i32, rx: i32, ry: i32, rough: i
                 // neighbours than any profile climbs. The jitter only picks
                 // which cells are water; a dry cell inside the ellipse is at
                 // the ramp's foot.
-                let beyond = (d.sqrt() - 1.0).max(0.0) * r_min;
+                let beyond = (ae_math::sqrt(d) - 1.0).max(0.0) * r_min;
                 if beyond > bank as f32 {
                     continue;
                 }
-                let bank_height = (level + 6.0 + beyond * BANK_RAMP).round() as i16;
+                let bank_height = ae_math::round(level + 6.0 + beyond * BANK_RAMP) as i16;
                 if bank_height < t.height[i] {
                     t.height[i] = bank_height;
                     if t.blocked[i] == 0 {
@@ -935,7 +935,7 @@ fn stamp_river(
     let phase = (seed % 628) as f32 / 100.0;
     for y in y0..=y1 {
         let f = (y - from.1) as f32 / (to.1 - from.1).max(1) as f32;
-        let wob = libm::sinf(f * 9.0 + phase) * 0.7 + libm::sinf(f * 23.0 + phase * 2.0) * 0.3;
+        let wob = ae_math::sin(f * 9.0 + phase) * 0.7 + ae_math::sin(f * 23.0 + phase * 2.0) * 0.3;
         let cx = from.0 as f32 + (to.0 - from.0) as f32 * f + wob * wobble as f32;
         let ford = fords.iter().any(|&fy| (y - fy).abs() <= ford_half);
         let reach = half_width + bank;
@@ -945,12 +945,12 @@ fn stamp_river(
             if dist <= half_width as f32 {
                 let k = dist / half_width.max(1) as f32;
                 let depth = if ford { 12.0 } else { 10.0 + 90.0 * (1.0 - k * k) };
-                t.height[i] = t.height[i].min((level - depth).round() as i16).max(0);
+                t.height[i] = t.height[i].min(ae_math::round(level - depth) as i16).max(0);
                 t.blocked[i] = 0;
                 t.material[i] = Material::Water as u8;
                 t.move_cost[i] = 10;
             } else {
-                let bank_height = (level + 6.0 + (dist - half_width as f32) * BANK_RAMP).round() as i16;
+                let bank_height = ae_math::round(level + 6.0 + (dist - half_width as f32) * BANK_RAMP) as i16;
                 if bank_height < t.height[i] {
                     t.height[i] = bank_height;
                     if t.blocked[i] == 0 {
@@ -968,7 +968,7 @@ fn stamp_ring(t: &mut TerrainCells, cx: i32, cy: i32, rx: i32, ry: i32, thicknes
         for x in cx - rx - 2..=cx + rx + 2 {
             let nx = (x - cx) as f32 / rx as f32;
             let ny = (y - cy) as f32 / ry as f32;
-            let d = (nx * nx + ny * ny).sqrt();
+            let d = ae_math::sqrt(nx * nx + ny * ny);
             let ring_width = thickness as f32 / rx.min(ry) as f32;
             if (d - 1.0).abs() < ring_width {
                 paint_block(t, x, y, true);

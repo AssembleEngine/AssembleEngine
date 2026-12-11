@@ -16,7 +16,7 @@ dependencies = [
  "ae-heap",
  "ae-sdk-macros",
  "ae_abi",
- "libm",
+ "ae_math",
 ]
 
 [[package]]
@@ -39,9 +39,15 @@ version = "0.0.1"
 dependencies = [
  "ae-sdk",
  "ae_skirmish_components",
- "libm",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ae_math"
+version = "0.0.1"
+dependencies = [
+ "libm",
 ]
 
 [[package]]

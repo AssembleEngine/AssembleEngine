@@ -123,7 +123,7 @@ fn streaming_leaves_the_sim_alone_and_fills_the_frame() -> Result<()> {
                 exact += 1;
             } else {
                 ensure!(!seen_hp.contains_key(e), "a blip has no health");
-                let round = |v: f32| (v / 10.0).round() * 10.0;
+                let round = |v: f32| ae_math::round(v / 10.0) * 10.0;
                 ensure!(
                     f32_at(&seen_pos[e], 0) == round(f32_at(p, 0)) && f32_at(&seen_pos[e], 4) == round(f32_at(p, 4)),
                     "unit {e:#x}: a rounded blip"

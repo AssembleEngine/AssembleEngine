@@ -99,6 +99,10 @@ const PINNED: &[(&str, u64, u64)] = &[
     ("libm::cbrt", 0xb86ecd91640f6e17, 0xb86ecd91640f6e17),
     ("libm::hypot", 0x3b83917f216ad5d2, 0xbac518b3740ea4a7),
     ("libm::atan2", 0x63819c0327a28b50, 0x63819c0327a28b50),
+    ("f64::floor", 0xa63ab713e6ed5248, 0xa63ab713e6ed5248),
+    ("f64::ceil", 0x75835b65a589fd58, 0x75835b65a589fd58),
+    ("f64::round", 0x4ddb439cffe011a5, 0x06c217c482942ac2),
+    ("f64::trunc", 0x6886a5524732db9f, 0x6886a5524732db9f),
 ];
 
 /// Each op's digests: NaNs canonical, raw.
@@ -194,7 +198,7 @@ const UNTRAPPED: &[&str] = &["libm::sqrtf", "libm::sqrt"];
 
 /// Digest of which inputs trap and which make or take a NaN, over every op:
 /// the same on every platform.
-const TRAP_PIN: u64 = 0x8791be74c6cf9b16;
+const TRAP_PIN: u64 = 0x64d80cc3edf4d786;
 
 #[test]
 fn nan_traps_where_it_is_made() -> Result<()> {

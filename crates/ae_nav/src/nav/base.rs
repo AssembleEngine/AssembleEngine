@@ -32,7 +32,7 @@ pub const RADIUS_JITTER_MAX: f32 = 1.08;
 /// Smallest clearance (cells) that keeps a circle of `radius` world units,
 /// centred anywhere in its cell's centre region, clear of blocked cells.
 pub fn min_clearance_cells(radius: f32, cell_size: f32) -> i32 {
-    ((radius / cell_size) - 0.5).ceil().max(0.0) as i32
+    ae_math::ceil((radius / cell_size) - 0.5).max(0.0) as i32
 }
 
 pub fn default_profiles(cell_size: f32) -> Vec<MovementProfile> {

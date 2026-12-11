@@ -6,6 +6,10 @@
 // engine runs on, natively and in the sim's wasmtime, must give the pinned
 // digests: a difference is a desync between peers.
 
+// The kernel tests the operations themselves, not `ae_math`'s wrappers (which
+// abort natively on a NaN, and the kernel makes NaNs on purpose).
+#![allow(clippy::disallowed_methods)]
+
 /// The inputs each function sees.
 pub const INPUTS: u32 = 1 << 18;
 
@@ -199,6 +203,12 @@ pub const OPS: &[(&str, Op)] = &[
     ("libm::cbrt", Op::U64(libm::cbrt)),
     ("libm::hypot", Op::B64(libm::hypot)),
     ("libm::atan2", Op::B64(libm::atan2)),
+    // Appended (each op's inputs are seeded by its index): core's f64
+    // roundings, which `ae_math::f64` uses.
+    ("f64::floor", Op::U64(f64::floor)),
+    ("f64::ceil", Op::U64(f64::ceil)),
+    ("f64::round", Op::U64(f64::round)),
+    ("f64::trunc", Op::U64(f64::trunc)),
 ];
 
 fn bits32(x: f32, canonical: bool) -> u64 {

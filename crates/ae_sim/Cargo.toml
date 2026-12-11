@@ -17,5 +17,7 @@ xxhash-rust.workspace = true
 
 [dev-dependencies]
 # The float fingerprint's kernel (tests/float_fingerprint.rs).
+ae_math.workspace = true
+# The float fingerprint's kernel tests libm itself (tests/float_guest/src/kernel.rs).
 libm = "0.2.16"
 ae-sdk.workspace = true

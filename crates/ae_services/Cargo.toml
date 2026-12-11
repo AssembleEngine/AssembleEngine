@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ae_math.workspace = true
 ae_abi.workspace = true
 ae_store.workspace = true
 ae_nav.workspace = true
@@ -21,7 +22,6 @@ ae-sdk = { workspace = true, features = ["nav", "catalog", "anim", "fx", "life"]
 anyhow.workspace = true
 
 [dev-dependencies]
-libm = "0.2.16"
 # `rotation-snap` only for `tests/engine_ids.rs`, which checks every engine type.
 ae-sdk = { workspace = true, features = ["rotation-snap"] }
 glam = "0.30"

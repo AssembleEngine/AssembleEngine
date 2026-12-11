@@ -148,7 +148,7 @@ fn think(run: &Run) {
     for i in run.rows() {
         let (p, b) = (pos[i], &mut brain[i]);
         let (mut dx, mut dy) = (b.goal[0] - p.x, b.goal[1] - p.y);
-        let d = (dx * dx + dy * dy).sqrt();
+        let d = ae_sdk::math::sqrt(dx * dx + dy * dy);
         if d < 32.0 {
             b.goal = [unit(&mut b.rng) * MAP, unit(&mut b.rng) * MAP];
             continue;
@@ -159,11 +159,11 @@ fn think(run: &Run) {
         for [ax, ay, w] in ATTRACTORS {
             let (ex, ey) = (ax - p.x, ay - p.y);
             let r2 = ex * ex + ey * ey + 1.0e4;
-            let r = r2.sqrt();
+            let r = ae_sdk::math::sqrt(r2);
             dx += w * ex / (r2 * r) * 40.0;
             dy += w * ey / (r2 * r) * 40.0;
         }
-        let n = (dx * dx + dy * dy).sqrt().max(1.0e-3);
+        let n = ae_sdk::math::sqrt(dx * dx + dy * dy).max(1.0e-3);
         let jitter = unit(&mut b.rng) * 0.2 + 0.9;
         vel[i] = Velocity {
             x: dx / n * b.speed * jitter,
@@ -234,8 +234,8 @@ fn view(run: &Run) {
         run.read::<Health>(),
     );
     let round = |p: &Position| Position {
-        x: (p.x / 10.0).round() * 10.0,
-        y: (p.y / 10.0).round() * 10.0,
+        x: ae_sdk::math::round(p.x / 10.0) * 10.0,
+        y: ae_sdk::math::round(p.y / 10.0) * 10.0,
     };
     let levels: Vec<u8> = hp.iter().map(|h| if h.hp > 50.0 { SIGHT } else { RADAR }).collect();
     let radar = |values: &[Position]| -> Vec<Position> {

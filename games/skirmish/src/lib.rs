@@ -334,11 +334,11 @@ pub const PLACE_HOLE: f32 = 40.0;
 /// metres clear.
 pub fn place(i: u64) -> (f32, f32) {
     const GOLDEN: f32 = 2.399_963;
-    let c = f32::sqrt(PLACE_AREA / core::f32::consts::PI);
+    let c = ae_sdk::math::sqrt(PLACE_AREA / core::f32::consts::PI);
     let skip = (PLACE_HOLE / c) * (PLACE_HOLE / c);
-    let r = c * f32::sqrt(i as f32 + skip);
+    let r = c * ae_sdk::math::sqrt(i as f32 + skip);
     let turns = i as f32 * GOLDEN / core::f32::consts::TAU;
-    let a = (turns - libm::floorf(turns)) * core::f32::consts::TAU;
+    let a = (turns - ae_sdk::math::floor(turns)) * core::f32::consts::TAU;
     let (cos, sin) = cos_sin(a);
     (r * cos, r * sin)
 }
@@ -346,7 +346,7 @@ pub fn place(i: u64) -> (f32, f32) {
 /// How far [`place`] reaches for `units` units, with a margin.
 fn reach(units: u64) -> f32 {
     let (x, y) = place(units.saturating_sub(1));
-    f32::sqrt(x * x + y * y) + 30.0
+    ae_sdk::math::sqrt(x * x + y * y) + 30.0
 }
 
 fn spawn(def: &str, ally: u32, x: f32, y: f32) {
@@ -477,7 +477,7 @@ fn rally_point(bases: &[Base], ally: u32) -> Option<(f32, f32)> {
     let at = |a: u32| bases.iter().find(|b| b.ally == a).map(|b| (b.x, b.y));
     let ((bx, by), (ex, ey)) = (at(ally)?, at((ally + 1) % ALLIES)?);
     let (dx, dy) = (ex - bx, ey - by);
-    let d = (dx * dx + dy * dy).sqrt().max(1.0);
+    let d = ae_sdk::math::sqrt(dx * dx + dy * dy).max(1.0);
     Some((bx + dx / d * RALLY, by + dy / d * RALLY))
 }
 
@@ -666,7 +666,7 @@ impl<'a> Near<'a> {
     fn cell(v: f32) -> u32 {
         // Offset so that the order of cells is the order of coordinates
         // (20 bits: ±33,000 km).
-        ((libm::floorf(v / NEAR_CELL) as i32).wrapping_add(1 << 19) as u32) & 0xF_FFFF
+        ((ae_sdk::math::floor(v / NEAR_CELL) as i32).wrapping_add(1 << 19) as u32) & 0xF_FFFF
     }
 
     fn key(ally: u32, cx: u32, cy: u32) -> u64 {
@@ -979,9 +979,9 @@ fn stood(heading: Orientation, ground: &Ground, upright: f32) -> Orientation {
     if t == 0.0 || (ground.nx == 0.0 && ground.nz == 0.0) {
         return heading;
     }
-    let ny = f32::sqrt((1.0 - ground.nx * ground.nx - ground.nz * ground.nz).max(0.0));
+    let ny = ae_sdk::math::sqrt((1.0 - ground.nx * ground.nx - ground.nz * ground.nz).max(0.0));
     let (x, y, z) = (ground.nx * t, 1.0 + (ny - 1.0) * t, ground.nz * t);
-    let len = f32::sqrt(x * x + y * y + z * z);
+    let len = ae_sdk::math::sqrt(x * x + y * y + z * z);
     let (x, y, z) = (x / len, y / len, z / len);
     // The arc from up to (x, y, z): axis up × n, half-way by 1 + up·n.
     let tilt = qnorm([z, 0.0, -x, 1.0 + y]);
@@ -997,14 +997,17 @@ fn turn_toward(o: Orientation, dx: f32, dy: f32, step: f32) -> (Orientation, f32
         return (o, 0.0);
     }
     let f = o.to_world([1.0, 0.0, 0.0]);
-    let heading = libm::atan2f(f[2], f[0]);
-    let d = wrap(libm::atan2f(dy, dx) - heading);
+    let heading = ae_sdk::math::atan2(f[2], f[0]);
+    let d = wrap(ae_sdk::math::atan2(dy, dx) - heading);
     if d.abs() < 1e-4 {
         return (o, 0.0);
     }
     let turn = d.clamp(-step, step);
     let h = heading + turn;
-    (Orientation::along(libm::cosf(h), libm::sinf(h)), turn.abs())
+    (
+        Orientation::along(ae_sdk::math::cos(h), ae_sdk::math::sin(h)),
+        turn.abs(),
+    )
 }
 
 /// The gait's layer and clip: the top of layers 0 and 1 that plays (0:
@@ -1079,7 +1082,7 @@ fn face(run: &Run) {
         let anim = Animator::new(ids[i], run.tick());
         let (layer, clip) = gait(l);
         let running = clip == n.run;
-        let pace = f32::sqrt(speed2) * n.run_per_metre / b.radius;
+        let pace = ae_sdk::math::sqrt(speed2) * n.run_per_metre / b.radius;
         if !running && speed2 > RUN_FROM * RUN_FROM {
             crossfade(&anim, l, n.run, 200).speed(pace);
         } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || clip == 0 {

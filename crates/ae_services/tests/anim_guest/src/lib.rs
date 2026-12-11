@@ -123,9 +123,9 @@ fn log_yaw(u: Unit, bone: u16) {
     let s = anim::synced(model, &Bones::of(u.entity()), bone, u.tick(), true).unwrap();
     let carried = math::mat3_mul(&math::mat3(&s.global), &math::mat3_inverse(&math::mat3(&s.rest_global)));
     let f = math::mat3_apply(&carried, [1.0, 0.0, 0.0]);
-    let yaw = libm::atan2f(-f[2], f[0]) * (180_000.0 / core::f32::consts::PI);
+    let yaw = ae_sdk::math::atan2(-f[2], f[0]) * (180_000.0 / core::f32::consts::PI);
     u.update(|l: &mut Log| {
-        l.yaws[l.yawed as usize] = libm::roundf(yaw) as i32;
+        l.yaws[l.yawed as usize] = ae_sdk::math::round(yaw) as i32;
         l.yawed += 1;
     });
 }

@@ -86,10 +86,10 @@ impl Crater {
         cells_y: i32,
     ) -> Option<(i32, i32, i32, i32)> {
         let reach = radius * ejecta.max(1.0);
-        let x0 = ((cx - reach).floor() as i32 - MARGIN).max(0);
-        let y0 = ((cy - reach).floor() as i32 - MARGIN).max(0);
-        let x1 = ((cx + reach).floor() as i32 + MARGIN).min(cells_x - 1);
-        let y1 = ((cy + reach).floor() as i32 + MARGIN).min(cells_y - 1);
+        let x0 = (ae_math::floor(cx - reach) as i32 - MARGIN).max(0);
+        let y0 = (ae_math::floor(cy - reach) as i32 - MARGIN).max(0);
+        let x1 = (ae_math::floor(cx + reach) as i32 + MARGIN).min(cells_x - 1);
+        let y1 = (ae_math::floor(cy + reach) as i32 + MARGIN).min(cells_y - 1);
         (x0 <= x1 && y0 <= y1).then_some((x0, y0, x1, y1))
     }
 
@@ -133,7 +133,7 @@ impl Crater {
         let budget = if self.exact {
             i64::MAX
         } else {
-            (available.floor() as i64).max(0)
+            (ae_math::floor(available) as i64).max(0)
         };
         let mut deposited: i64 = out.iter().zip(&dug).map(|(&o, &d)| (o + d) as i64).sum();
         while deposited > budget {
@@ -202,9 +202,9 @@ impl Crater {
 /// Round to the nearest whole number, halves away from zero.
 fn round(v: f32) -> i32 {
     if v >= 0.0 {
-        (v + 0.5).floor() as i32
+        ae_math::floor(v + 0.5) as i32
     } else {
-        -((-v + 0.5).floor() as i32)
+        -(ae_math::floor(-v + 0.5) as i32)
     }
 }
 
@@ -218,7 +218,7 @@ fn deposit_weight(u2: f32, extent: f32, extent2: f32) -> f32 {
     if u2 >= extent2 {
         return 0.0;
     }
-    let u = u2.sqrt();
+    let u = ae_math::sqrt(u2);
     let taper_start = 1.0 + 0.8 * (extent - 1.0);
     let taper = 1.0 - smoothstep(taper_start, extent, u);
     let mut falloff = 1.0;

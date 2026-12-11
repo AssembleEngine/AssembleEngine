@@ -7,8 +7,8 @@ edition = "2021"
 license.workspace = true
 
 [dependencies]
-# Transcendentals with the same bits on every platform (not the OS's libm).
-libm = "0.2.16"
+# Float functions with the same bits on every platform, and a NaN check.
+ae_math.workspace = true
 ae_ground.workspace = true
 ae_profile.workspace = true
 rayon.workspace = true

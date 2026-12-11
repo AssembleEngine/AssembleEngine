@@ -16,7 +16,7 @@ dependencies = [
  "ae-heap",
  "ae-sdk-macros",
  "ae_abi",
- "libm",
+ "ae_math",
 ]
 
 [[package]]
@@ -32,6 +32,13 @@ dependencies = [
 [[package]]
 name = "ae_abi"
 version = "0.0.1"
+
+[[package]]
+name = "ae_math"
+version = "0.0.1"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "ae_services_nav_dying_guest"

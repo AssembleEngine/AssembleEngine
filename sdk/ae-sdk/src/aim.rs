@@ -37,7 +37,7 @@ impl Orientation {
     /// Upright, turned to the ground direction `(dx, dy)` (nav; need not be
     /// unit length; zero: [`Orientation::IDENTITY`]).
     pub fn along(dx: f32, dy: f32) -> Orientation {
-        let len = f32::sqrt(dx * dx + dy * dy);
+        let len = crate::math::sqrt(dx * dx + dy * dy);
         if len == 0.0 {
             return Self::IDENTITY;
         }
@@ -50,7 +50,7 @@ impl Orientation {
         }
         // Half-way vector: (1 + c, 0, s) normalised; the axis +x × it.
         let q = [0.0, -s, 0.0, 1.0 + c];
-        let n = f32::sqrt(q[1] * q[1] + q[3] * q[3]);
+        let n = crate::math::sqrt(q[1] * q[1] + q[3] * q[3]);
         Orientation {
             rot: [0.0, q[1] / n, 0.0, q[3] / n],
         }
@@ -79,7 +79,7 @@ impl Orientation {
 /// [`Orientation::then`] takes it.
 pub fn rotation(axis: [f32; 3], angle: f32) -> [f32; 4] {
     let a = norm(axis);
-    let (s, c) = (libm::sinf(angle * 0.5), libm::cosf(angle * 0.5));
+    let (s, c) = (crate::math::sin(angle * 0.5), crate::math::cos(angle * 0.5));
     [a[0] * s, a[1] * s, a[2] * s, c]
 }
 

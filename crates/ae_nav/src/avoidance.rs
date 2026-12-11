@@ -96,8 +96,8 @@ impl Grid {
             .enumerate()
             .map(|(i, a)| {
                 (
-                    (a.pos.y / cell).floor() as i32,
-                    (a.pos.x / cell).floor() as i32,
+                    ae_math::floor(a.pos.y / cell) as i32,
+                    ae_math::floor(a.pos.x / cell) as i32,
                     i as u32,
                 )
             })
@@ -122,9 +122,9 @@ impl Grid {
 
     /// Whether any agent other than `i` lies within `range` of `p`.
     fn any_within(&self, agents: &[Agent], i: usize, p: WorldPos, range: f32) -> bool {
-        let r = (range / self.cell).ceil() as i32;
-        let bx = (p.x / self.cell).floor() as i32;
-        let by = (p.y / self.cell).floor() as i32;
+        let r = ae_math::ceil(range / self.cell) as i32;
+        let bx = ae_math::floor(p.x / self.cell) as i32;
+        let by = ae_math::floor(p.y / self.cell) as i32;
         let range_sq = range * range;
         (by - r..=by + r).any(|y| {
             self.row(y, bx - r, bx + r)
@@ -151,8 +151,8 @@ impl Grid {
     fn nearest(&self, agents: &[Agent], i: usize, k: usize, range: f32, out: &mut Vec<(f32, u32)>) {
         out.clear();
         let p = agents[i].pos;
-        let bx = (p.x / self.cell).floor() as i32;
-        let by = (p.y / self.cell).floor() as i32;
+        let bx = ae_math::floor(p.x / self.cell) as i32;
+        let by = ae_math::floor(p.y / self.cell) as i32;
         // Distance from p to the inner edge of ring 1 (the nearest side of
         // its own bucket); ring r starts (r - 1) buckets beyond that.
         let fx = p.x / self.cell - bx as f32;
@@ -276,13 +276,13 @@ fn agent_velocity(
             let dot1 = dot(w, rel_pos);
             if dot1 < 0.0 && dot1 * dot1 > r_sq * w_len_sq {
                 // Cut-off circle.
-                let w_len = w_len_sq.sqrt();
+                let w_len = ae_math::sqrt(w_len_sq);
                 let unit_w = w.scaled(1.0 / w_len);
                 dir = WorldPos::new(unit_w.y, -unit_w.x);
                 u = unit_w.scaled(r * inv_tau - w_len);
             } else {
                 // Legs.
-                let leg = (dist_sq - r_sq).sqrt();
+                let leg = ae_math::sqrt(dist_sq - r_sq);
                 dir = if det(rel_pos, w) > 0.0 {
                     WorldPos::new(rel_pos.x * leg - rel_pos.y * r, rel_pos.x * r + rel_pos.y * leg)
                         .scaled(1.0 / dist_sq)
@@ -296,7 +296,7 @@ fn agent_velocity(
             // Already overlapping: separate within one step.
             let inv_dt = 1.0 / dt;
             let w = rel_vel.sub(rel_pos.scaled(inv_dt));
-            let w_len = len_sq(w).sqrt().max(EPS);
+            let w_len = ae_math::sqrt(len_sq(w)).max(EPS);
             let unit_w = w.scaled(1.0 / w_len);
             dir = WorldPos::new(unit_w.y, -unit_w.x);
             u = unit_w.scaled(r * inv_dt - w_len);
@@ -378,7 +378,7 @@ fn linear_program1(
     if disc < 0.0 {
         return false;
     }
-    let sqrt_disc = disc.sqrt();
+    let sqrt_disc = ae_math::sqrt(disc);
     let mut t_left = -dot_p - sqrt_disc;
     let mut t_right = -dot_p + sqrt_disc;
     for other in &lines[..line_no] {

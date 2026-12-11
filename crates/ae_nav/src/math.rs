@@ -48,7 +48,7 @@ impl WorldPos {
     }
     pub fn dist(self, o: Self) -> f32 {
         let (dx, dy) = (self.x - o.x, self.y - o.y);
-        (dx * dx + dy * dy).sqrt()
+        ae_math::sqrt(dx * dx + dy * dy)
     }
     pub fn lerp(self, o: Self, t: f32) -> Self {
         Self::new(self.x + (o.x - self.x) * t, self.y + (o.y - self.y) * t)
@@ -59,7 +59,7 @@ impl WorldPos {
         Self::new(self.x * s, self.y * s)
     }
     pub fn length(self) -> f32 {
-        (self.x * self.x + self.y * self.y).sqrt()
+        ae_math::sqrt(self.x * self.x + self.y * self.y)
     }
     pub fn normalized_or(self, fallback: Self) -> Self {
         let l = self.length();
@@ -188,8 +188,8 @@ impl WorldGeometry {
     }
     pub fn world_to_cell(&self, p: WorldPos) -> CellPos {
         CellPos::new(
-            (p.x / self.cell_size).floor() as i32,
-            (p.y / self.cell_size).floor() as i32,
+            ae_math::floor(p.x / self.cell_size) as i32,
+            ae_math::floor(p.y / self.cell_size) as i32,
         )
     }
     pub fn clamp_cell(&self, c: CellPos) -> CellPos {

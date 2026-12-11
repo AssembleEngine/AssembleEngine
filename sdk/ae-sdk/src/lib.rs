@@ -26,6 +26,9 @@
 //!   layer is done.
 
 pub use ae_abi as abi;
+/// The sim's float functions: `math::sin`, `math::sqrt`, … (`ae_math`). Sim
+/// code uses these, not std's float methods or `libm`.
+pub use ae_math as math;
 pub use ae_sdk_macros::{Component, schedule, system};
 
 // The derive names `::ae_sdk`; this lets the SDK use it on its own types.

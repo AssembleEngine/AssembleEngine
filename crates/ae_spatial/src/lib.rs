@@ -123,8 +123,8 @@ impl Grid {
             cell > 0.0 && bounds.max_x > bounds.min_x && bounds.max_y > bounds.min_y,
             "bad grid shape"
         );
-        let cols = ((bounds.max_x - bounds.min_x) / cell).ceil().max(1.0) as i32;
-        let rows = ((bounds.max_y - bounds.min_y) / cell).ceil().max(1.0) as i32;
+        let cols = ae_math::ceil((bounds.max_x - bounds.min_x) / cell).max(1.0) as i32;
+        let rows = ae_math::ceil((bounds.max_y - bounds.min_y) / cell).max(1.0) as i32;
         Self {
             bounds,
             cell,
@@ -191,11 +191,11 @@ impl Grid {
 
     #[inline]
     fn col(&self, x: f32) -> i32 {
-        (((x - self.bounds.min_x) * self.inv_cell).floor() as i32).clamp(0, self.cols - 1)
+        (ae_math::floor((x - self.bounds.min_x) * self.inv_cell) as i32).clamp(0, self.cols - 1)
     }
     #[inline]
     fn row(&self, y: f32) -> i32 {
-        (((y - self.bounds.min_y) * self.inv_cell).floor() as i32).clamp(0, self.rows - 1)
+        (ae_math::floor((y - self.bounds.min_y) * self.inv_cell) as i32).clamp(0, self.rows - 1)
     }
     #[inline]
     fn cell_index(&self, x: f32, y: f32) -> usize {
@@ -273,7 +273,7 @@ impl Grid {
             let max_r2 = max_r * max_r;
             // Rings needed to cover `max_r` (any ring past the grid's size
             // adds nothing, which also bounds an infinite radius).
-            let reach = (max_r * self.inv_cell).ceil().min(self.cols.max(self.rows) as f32) as i32 + 1;
+            let reach = ae_math::ceil(max_r * self.inv_cell).min(self.cols.max(self.rows) as f32) as i32 + 1;
             for ring in 0..=reach {
                 for row in (cy - ring)..=(cy + ring) {
                     if row < 0 || row >= self.rows {
@@ -440,7 +440,7 @@ fn entry_time(s: &Segment, dx: f32, dy: f32, len2: f32, px: f32, py: f32, r: f32
     if disc < 0.0 {
         return None;
     }
-    let t = (-b - disc.sqrt()) / len2;
+    let t = (-b - ae_math::sqrt(disc)) / len2;
     (t <= 1.0).then_some(t)
 }
 

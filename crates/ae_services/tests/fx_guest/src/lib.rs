@@ -58,7 +58,7 @@ fn start(run: &Run) {
     for i in 0..n {
         let (x, y) = (x0 + (i % 16) as f32 * step, y0 + (i / 16) as f32 * step);
         let way = deg((i * 37 % 360) as f32);
-        let facing = Orientation::along(libm::cosf(way), libm::sinf(way));
+        let facing = Orientation::along(ae_sdk::math::cos(way), ae_sdk::math::sin(way));
         let facing = match i % 3 {
             0 => facing.then(rotation(Axis::RIGHT.v, deg(12.0))),
             1 => facing.then(rotation(Axis::FORWARD.v, deg(-9.0))),
