@@ -101,7 +101,7 @@ fn run(script: Script<'_>) -> Result<Outcome> {
     let moved = end
         .iter()
         .zip(&start)
-        .filter(|((_, a), (_, b))| (a.x - b.x).hypot(a.y - b.y) > 40.0)
+        .filter(|((_, a), (_, b))| libm::hypotf(a.x - b.x, a.y - b.y) > 40.0)
         .map(|((e, _), _)| *e)
         .collect();
     Ok((rt.digest(&world)?.total, moved, accepted, dropped))

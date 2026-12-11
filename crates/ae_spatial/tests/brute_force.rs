@@ -172,8 +172,8 @@ fn sweep_matches_brute_force() {
             Segment {
                 x0,
                 y0,
-                x1: x0 + len * ang.cos(),
-                y1: y0 + len * ang.sin(),
+                x1: x0 + len * libm::cosf(ang),
+                y1: y0 + len * libm::sinf(ang),
                 pad: if i % 2 == 0 { 0.0 } else { rng.range(0.0, 8.0) },
             }
         })

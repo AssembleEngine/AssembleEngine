@@ -233,6 +233,7 @@ dependencies = [
  "glam",
  "gltf",
  "image",
+ "libm",
  "meshopt",
  "serde_json",
  "zstd",
@@ -278,6 +279,7 @@ dependencies = [
  "ae_ground",
  "ae_profile",
  "criterion",
+ "libm",
  "rayon",
  "serde",
  "serde_json",
@@ -370,6 +372,7 @@ dependencies = [
  "ae_vfs",
  "anyhow",
  "glam",
+ "libm",
  "serde_json",
 ]
 
@@ -384,6 +387,7 @@ dependencies = [
  "ae_store",
  "ae_wasm",
  "anyhow",
+ "libm",
  "wasmtime",
  "xxhash-rust",
 ]
@@ -394,6 +398,7 @@ version = "0.0.1"
 dependencies = [
  "ae_profile",
  "criterion",
+ "libm",
  "rayon",
 ]
 
@@ -1360,6 +1365,9 @@ name = "glam"
 version = "0.30.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "glob"

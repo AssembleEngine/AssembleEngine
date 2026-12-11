@@ -402,7 +402,7 @@ pub fn coast_terrain(map_cells: i32) -> Terrain {
     let patch_noise = COAST_SEED ^ 0x33;
     let deep_noise = COAST_SEED ^ 0x44;
     let shore_at = |v: f32| {
-        0.42 + 0.045 * (v * std::f32::consts::TAU + 0.7).sin()
+        0.42 + 0.045 * libm::sinf(v * std::f32::consts::TAU + 0.7)
             + 0.04 * (fbm(land_noise, v * 5.0, 0.5, 2, 2.0, 0.5) - 0.5)
     };
     // The river enters at the north edge near u 0.20 and bends east to the
@@ -414,7 +414,8 @@ pub fn coast_terrain(map_cells: i32) -> Terrain {
     for y in 0..map_cells {
         let v = y as f32 / map_cells as f32;
         let mouth = shore_at(v);
-        let river_u = 0.20 + (v.min(MOUTH_V) / MOUTH_V).powi(2) * (mouth_shore - 0.20);
+        let along = v.min(MOUTH_V) / MOUTH_V;
+        let river_u = 0.20 + along * along * (mouth_shore - 0.20);
         for x in 0..map_cells {
             let i = t.geom.cell_index_xy(x, y).unwrap();
             let u = x as f32 / map_cells as f32;

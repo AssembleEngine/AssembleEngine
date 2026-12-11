@@ -16,4 +16,6 @@ wasmtime.workspace = true
 xxhash-rust.workspace = true
 
 [dev-dependencies]
+# The float fingerprint's kernel (tests/float_fingerprint.rs).
+libm = "0.2.16"
 ae-sdk.workspace = true

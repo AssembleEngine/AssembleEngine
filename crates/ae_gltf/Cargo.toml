@@ -8,10 +8,16 @@ license.workspace = true
 [dependencies]
 ae_model.workspace = true
 anyhow.workspace = true
-glam = "0.30"
+# The same bits on every CPU (docs/PLAN.md § Floats across platforms):
+# scalar lanes (SSE2 and NEON sum a dot product in different orders) and
+# libm's transcendentals (the platform's libm differs by OS and CPU). This
+# unifies into every crate built with the converter (ae-tool, ae_render's
+# build script and tests), not into the client's own build.
+glam = { version = "0.30", features = ["scalar-math", "libm"] }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions", "allow_empty_texture", "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_lights_punctual"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.22"
+libm = "0.2.16"
 zstd = "0.13"
 bevy_mikktspace = "1.0.0"
 basisu_c_sys = { version = "0.9.1", features = ["extra"] }

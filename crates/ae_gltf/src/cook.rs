@@ -114,7 +114,7 @@ fn blend(a: Vec4, b: Vec4, s: f32, rotation: bool) -> Vec4 {
 /// The angle between two rotations, radians.
 fn angle(a: Vec4, b: Vec4) -> f32 {
     let d = a.normalize().dot(b.normalize()).abs().min(1.0);
-    2.0 * d.acos()
+    2.0 * libm::acosf(d)
 }
 
 /// `ch` as linear keys.
@@ -442,5 +442,108 @@ mod tests {
     #[test]
     fn no_channels_no_track() {
         assert_eq!(track(REST, &[], &Tolerances::default()), None);
+    }
+
+    /// The converter's float math gives the same bits on every platform
+    /// (docs/PLAN.md § Floats across platforms): seeded random inputs through
+    /// the cook's blends and angles and the glam ops posing uses
+    /// (`ae_model::pose`, behind `clip_bounds`), with glam's scalar lanes and
+    /// libm (`ae_gltf`'s glam features). Each group's results hash to a pinned
+    /// digest; CI runs this on x86-64 and arm64.
+    #[test]
+    fn the_converters_math_is_the_same_on_every_platform() {
+        use glam::Mat4;
+        struct Rng(u64);
+        impl Rng {
+            // splitmix64
+            fn next(&mut self) -> u64 {
+                self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = self.0;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^ (z >> 31)
+            }
+            /// In [-r, r].
+            fn f(&mut self, r: f32) -> f32 {
+                ((self.next() >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0) * r
+            }
+            fn v4(&mut self, r: f32) -> Vec4 {
+                Vec4::new(self.f(r), self.f(r), self.f(r), self.f(r))
+            }
+            fn v3(&mut self, r: f32) -> Vec3 {
+                Vec3::new(self.f(r), self.f(r), self.f(r))
+            }
+        }
+        struct Hash(u64);
+        impl Hash {
+            fn floats(&mut self, fs: &[f32]) {
+                for f in fs {
+                    self.0 = (self.0 ^ f.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+        }
+        const N: usize = 1 << 16;
+        type Group = (&'static str, fn(&mut Rng, &mut Hash));
+        let groups: [Group; 6] = [
+            ("blend rotation (normalize, slerp)", |r, h| {
+                let (a, b, s) = (r.v4(1.0), r.v4(1.0), r.f(0.5) + 0.5);
+                h.floats(&blend(a, b, s, true).to_array());
+            }),
+            ("blend translation (lerp)", |r, h| {
+                let (a, b, s) = (r.v4(100.0), r.v4(100.0), r.f(0.5) + 0.5);
+                h.floats(&blend(a, b, s, false).to_array());
+            }),
+            ("angle (normalize, dot, acos)", |r, h| {
+                h.floats(&[angle(r.v4(1.0), r.v4(1.0))]);
+            }),
+            ("pose local (from_scale_rotation_translation)", |r, h| {
+                let q = Quat::from_vec4(r.v4(1.0)).normalize();
+                let m = Mat4::from_scale_rotation_translation(r.v3(2.0), q, r.v3(50.0));
+                h.floats(&m.to_cols_array());
+            }),
+            (
+                "pose chain and skin (Mat4 mul, add, scale, transform_point3)",
+                |r, h| {
+                    let q = |r: &mut Rng| Quat::from_vec4(r.v4(1.0)).normalize();
+                    let a = Mat4::from_scale_rotation_translation(r.v3(2.0), q(r), r.v3(50.0));
+                    let b = Mat4::from_scale_rotation_translation(r.v3(2.0), q(r), r.v3(50.0));
+                    let skin = a * b * r.f(1.0) + b * a * r.f(1.0);
+                    h.floats(&skin.transform_point3(r.v3(10.0)).to_array());
+                },
+            ),
+            ("key blend (Quat slerp, Vec3 lerp)", |r, h| {
+                let (a, b) = (
+                    Quat::from_vec4(r.v4(1.0)).normalize(),
+                    Quat::from_vec4(r.v4(1.0)).normalize(),
+                );
+                let s = r.f(0.5) + 0.5;
+                h.floats(&a.slerp(b, s).to_array());
+                h.floats(&r.v3(100.0).lerp(r.v3(100.0), s).to_array());
+            }),
+        ];
+        const PINNED: [u64; 6] = [
+            0x8036d59ccc39c24d,
+            0x9358fb109bdb0485,
+            0x737cbe4be0824655,
+            0x335b187358a5cc9d,
+            0x241f8e1b1e4d31bd,
+            0xad9578002b0f178f,
+        ];
+        let mut off = Vec::new();
+        for (k, (name, group)) in groups.iter().enumerate() {
+            let (mut r, mut h) = (Rng(0xc00c_0000 + k as u64), Hash(0xcbf2_9ce4_8422_2325));
+            for _ in 0..N {
+                group(&mut r, &mut h);
+            }
+            if h.0 != PINNED[k] {
+                off.push(format!("{name}: {:#018x}", h.0));
+            }
+        }
+        assert!(
+            off.is_empty(),
+            "{}-{}: off the pins: {off:#?}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
     }
 }

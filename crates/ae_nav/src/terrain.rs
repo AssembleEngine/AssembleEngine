@@ -935,7 +935,7 @@ fn stamp_river(
     let phase = (seed % 628) as f32 / 100.0;
     for y in y0..=y1 {
         let f = (y - from.1) as f32 / (to.1 - from.1).max(1) as f32;
-        let wob = (f * 9.0 + phase).sin() * 0.7 + (f * 23.0 + phase * 2.0).sin() * 0.3;
+        let wob = libm::sinf(f * 9.0 + phase) * 0.7 + libm::sinf(f * 23.0 + phase * 2.0) * 0.3;
         let cx = from.0 as f32 + (to.0 - from.0) as f32 * f + wob * wobble as f32;
         let ford = fords.iter().any(|&fy| (y - fy).abs() <= ford_half);
         let reach = half_width + bank;

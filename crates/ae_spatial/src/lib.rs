@@ -497,7 +497,8 @@ mod tests {
                 rng(&mut seed) * 2.0,
             );
             let hit = entry_time(&s, 10.0, 0.0, 100.0, px, py, r);
-            let d2 = (px.clamp(0.0, 10.0) - px).powi(2) + py * py;
+            let dx = px.clamp(0.0, 10.0) - px;
+            let d2 = dx * dx + py * py;
             if (d2 - r * r).abs() < 1e-3 {
                 continue;
             } // tangent: either answer is fine

@@ -158,14 +158,14 @@ pub fn ladder(t0: usize, max_rungs: usize) -> Vec<usize> {
     if t0 * (KEEP as f64) < T_FLOOR {
         return Vec::new();
     }
-    let mut n = ((t0 / T_FLOOR).log2().ceil().max(0.0) as usize).min(max_rungs);
-    while n > 0 && (T_FLOOR / t0).powf(1.0 / n as f64) > KEEP as f64 {
+    let mut n = (libm::ceil(libm::log2(t0 / T_FLOOR)).max(0.0) as usize).min(max_rungs);
+    while n > 0 && libm::pow(T_FLOOR / t0, 1.0 / n as f64) > KEEP as f64 {
         n -= 1;
     }
     (1..=n)
         .map(|k| {
             let f = k as f64 / n as f64;
-            (t0.powf(1.0 - f) * T_FLOOR.powf(f)).round() as usize
+            libm::round(libm::pow(t0, 1.0 - f) * libm::pow(T_FLOOR, f)) as usize
         })
         .collect()
 }
@@ -1009,9 +1009,8 @@ impl<'a> Grid<'a> {
     fn new(triangles: &'a [[Vec3; 3]], lo: Vec3, hi: Vec3) -> Self {
         let extent = (hi - lo).max(Vec3::splat(1e-6));
         // About one triangle per cell, at most 64 cells a side.
-        let cell = (extent.x * extent.y * extent.z / triangles.len() as f32)
-            .cbrt()
-            .max(extent.max_element() / 64.0);
+        let cell =
+            libm::cbrtf(extent.x * extent.y * extent.z / triangles.len() as f32).max(extent.max_element() / 64.0);
         let dims = [extent.x, extent.y, extent.z].map(|e| ((e / cell) as usize + 1).min(64));
         let mut cells = vec![Vec::new(); dims[0] * dims[1] * dims[2]];
         let at = |p: Vec3, dims: [usize; 3]| -> [usize; 3] {
@@ -1470,7 +1469,7 @@ mod tests {
         assert!((deviation(&square(1.0, 0.0), &square(1.0, 0.5), 0.01) - 0.5).abs() < 1e-5);
         // A square and its lower-left quarter: the far corner from the
         // quarter's (one way only), the same in both orders.
-        let far = 0.5f32.hypot(0.5);
+        let far = libm::hypotf(0.5, 0.5);
         assert!((deviation(&square(1.0, 0.0), &square(0.5, 0.0), 0.01) - far).abs() < 1e-5);
         assert!((deviation(&square(0.5, 0.0), &square(1.0, 0.0), 0.01) - far).abs() < 1e-5);
         assert!(deviation(&square(1.0, 0.0), &square(1.0, 0.0), 0.01) < 1e-6);

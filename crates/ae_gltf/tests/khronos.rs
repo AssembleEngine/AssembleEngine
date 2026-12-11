@@ -258,7 +258,7 @@ fn fox_levels_take_the_full_meshs_texture_and_normals() {
                 let full_uv = f[0].2 * b.x + f[1].2 * b.y + f[2].2 * b.z;
                 let face = (f[1].0 - f[0].0).cross(f[2].0 - f[0].0).normalize();
                 uv_off.push((uv - full_uv).length() * 1024.0);
-                normal_off.push(n.dot(face).clamp(-1.0, 1.0).acos().to_degrees());
+                normal_off.push(libm::acosf(n.dot(face).clamp(-1.0, 1.0)).to_degrees());
             }
         }
         for v in [&mut uv_off, &mut normal_off] {

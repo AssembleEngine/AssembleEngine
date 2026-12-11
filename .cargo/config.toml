@@ -1,0 +1,29 @@
+# C and C++ dependencies (meshoptimizer and Basis Universal in the model
+# converter, zstd, ...) compile with strict IEEE float semantics, the set
+# RecoilEngine syncs with (its CMakeLists.txt and tools/sync-test): the
+# converter's output is sim data and must be the same bits on every platform
+# (docs/PLAN.md § Floats across platforms).
+#
+# - -ffp-contract=off: no a * b + c fused into an FMA (GCC by default and
+#   Clang within an expression fuse on targets that have FMA, such as arm64;
+#   a fused result rounds once where x86-64's rounds twice).
+# - -fno-fast-math: no reassociation, reciprocal or finite-math shortcuts,
+#   even if a dependency's build asks for them.
+# - -frounding-math: no folding or reordering that assumes the rounding mode.
+# - x86-64: SSE scalar math, never FMA (the baseline already; a guard against
+#   a target-cpu that has it).
+#
+# The `cc` crate reads these per target (its build output shows the value it
+# used). Cargo does not override a variable already set in the environment, so
+# a CFLAGS_<target> set there replaces these.
+[env]
+CFLAGS_aarch64_unknown_linux_gnu = "-ffp-contract=off -fno-fast-math -frounding-math"
+CXXFLAGS_aarch64_unknown_linux_gnu = "-ffp-contract=off -fno-fast-math -frounding-math"
+CFLAGS_aarch64_apple_darwin = "-ffp-contract=off -fno-fast-math -frounding-math"
+CXXFLAGS_aarch64_apple_darwin = "-ffp-contract=off -fno-fast-math -frounding-math"
+CFLAGS_x86_64_unknown_linux_gnu = "-ffp-contract=off -fno-fast-math -frounding-math -mfpmath=sse -mno-fma -mno-fma4"
+CXXFLAGS_x86_64_unknown_linux_gnu = "-ffp-contract=off -fno-fast-math -frounding-math -mfpmath=sse -mno-fma -mno-fma4"
+CFLAGS_x86_64_apple_darwin = "-ffp-contract=off -fno-fast-math -frounding-math -mfpmath=sse -mno-fma -mno-fma4"
+CXXFLAGS_x86_64_apple_darwin = "-ffp-contract=off -fno-fast-math -frounding-math -mfpmath=sse -mno-fma -mno-fma4"
+CFLAGS_x86_64_pc_windows_gnu = "-ffp-contract=off -fno-fast-math -frounding-math -mfpmath=sse -mno-fma -mno-fma4"
+CXXFLAGS_x86_64_pc_windows_gnu = "-ffp-contract=off -fno-fast-math -frounding-math -mfpmath=sse -mno-fma -mno-fma4"

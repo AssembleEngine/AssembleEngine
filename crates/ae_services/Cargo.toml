@@ -21,6 +21,7 @@ ae-sdk = { workspace = true, features = ["nav", "catalog", "anim", "fx", "life"]
 anyhow.workspace = true
 
 [dev-dependencies]
+libm = "0.2.16"
 # `rotation-snap` only for `tests/engine_ids.rs`, which checks every engine type.
 ae-sdk = { workspace = true, features = ["rotation-snap"] }
 glam = "0.30"

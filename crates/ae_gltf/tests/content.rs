@@ -1,0 +1,110 @@
+//! Skirmish's models (one test each) are their sources converted by `ae-tool model convert`,
+//! byte for byte, on every platform the engine runs on: the converter gives
+//! the same bits on x86-64 and arm64 (`docs/PLAN.md` § Floats across
+//! platforms), and each content file is its source converted now. After a
+//! format or converter change, convert them again with the commands in
+//! `games/skirmish/content/models/*.LICENSE.md` and
+//! `assets/models/quaternius/monsters/README.md`.
+
+use anyhow::{Context as _, Result, bail};
+use std::path::Path;
+
+/// Where `a` and `b` first differ, if they do.
+fn first_off<T: PartialEq + std::fmt::Debug>(part: &str, a: &[T], b: &[T], off: &mut Vec<String>) {
+    if a.len() != b.len() {
+        off.push(format!("{part}: {} vs {}", a.len(), b.len()));
+    } else if let Some(i) = a.iter().zip(b).position(|(x, y)| x != y) {
+        let n = a.iter().zip(b).filter(|(x, y)| x != y).count();
+        let short = |v: &T| format!("{v:?}").chars().take(240).collect::<String>();
+        off.push(format!(
+            "{part}: {n} of {} differ, first {i}: {} vs {}",
+            a.len(),
+            short(&a[i]),
+            short(&b[i])
+        ));
+    }
+}
+
+/// Content model `name`, converted from `source` as `ae-tool model convert
+/// [--stance STANCE] [--footprint F]` does, is the content's file.
+fn converted(name: &str, source: &str, stance: Option<&str>, footprint: Option<f32>) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut fresh = ae_gltf::convert_file(&root.join(source))?.model;
+    if let Some(clip) = stance {
+        let clip = fresh.clip(clip).context("stance clip")?;
+        fresh.stance = Some(ae_model::pose::clip_bounds(&fresh, clip));
+    }
+    fresh.footprint = footprint;
+    let path = root.join(format!("games/skirmish/content/models/{name}.aemodel"));
+    let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
+    if fresh.to_bytes() == bytes {
+        return Ok(());
+    }
+    let disk = ae_model::Model::from_bytes(&bytes)?;
+    let mut off = Vec::new();
+    first_off("bones", &fresh.bones, &disk.bones, &mut off);
+    first_off("joints", &fresh.joints, &disk.joints, &mut off);
+    first_off("primitives", &fresh.primitives, &disk.primitives, &mut off);
+    first_off("lods", &fresh.lods, &disk.lods, &mut off);
+    first_off("materials", &fresh.materials, &disk.materials, &mut off);
+    first_off("vertices", &fresh.vertices, &disk.vertices, &mut off);
+    first_off("indices", &fresh.indices, &disk.indices, &mut off);
+    first_off("textures", &fresh.textures, &disk.textures, &mut off);
+    first_off("clips", &fresh.clips, &disk.clips, &mut off);
+    first_off("keys", &fresh.keys, &disk.keys, &mut off);
+    first_off("bounds", &[fresh.bounds], &[disk.bounds], &mut off);
+    first_off("stance", &[fresh.stance], &[disk.stance], &mut off);
+    first_off("footprint", &[fresh.footprint], &[disk.footprint], &mut off);
+    bail!(
+        "{}-{}: {name}.aemodel is stale (or the converter differs on this platform): {off:#?}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+}
+
+const Q: &str = "assets/models/quaternius";
+
+#[test]
+fn fox() -> Result<()> {
+    converted("fox", "assets/models/khronos/Fox/Fox.glb", None, None)
+}
+
+#[test]
+fn stan() -> Result<()> {
+    converted("stan", &format!("{Q}/stan.glb"), Some("Idle"), None)
+}
+
+#[test]
+fn leela() -> Result<()> {
+    converted("leela", &format!("{Q}/leela.glb"), Some("Idle"), None)
+}
+
+#[test]
+fn mike() -> Result<()> {
+    converted("mike", &format!("{Q}/mike.glb"), Some("Idle"), None)
+}
+
+#[test]
+fn george() -> Result<()> {
+    converted("george", &format!("{Q}/george.glb"), Some("Idle"), None)
+}
+
+#[test]
+fn alien() -> Result<()> {
+    converted("alien", &format!("{Q}/monsters/alien.glb"), Some("Idle"), Some(1.08))
+}
+
+#[test]
+fn demon() -> Result<()> {
+    converted("demon", &format!("{Q}/monsters/demon.glb"), Some("Idle"), Some(1.26))
+}
+
+#[test]
+fn orc() -> Result<()> {
+    converted("orc", &format!("{Q}/monsters/orc.glb"), Some("Idle"), Some(1.57))
+}
+
+#[test]
+fn frog() -> Result<()> {
+    converted("frog", &format!("{Q}/monsters/frog.glb"), Some("Idle"), Some(0.811))
+}

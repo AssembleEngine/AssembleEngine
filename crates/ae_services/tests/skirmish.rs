@@ -389,7 +389,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         } else {
             0.85 * EXTENT as f32
         };
-        let d = (x - base).hypot(y - base);
+        let d = libm::hypotf(x - base, y - base);
         if def == def_id(factions[ally as usize][0]) {
             ensure!(
                 d < 1.0 && radius == 20.0,
@@ -802,24 +802,6 @@ fn gait(l: &Layers) -> u16 {
     }
 }
 
-/// The content's fox is the Khronos Fox converted by `ae-tool model
-/// convert` in this engine's format: after a
-/// format or converter change, convert it again
-/// (`ae-tool model convert assets/models/khronos/Fox/Fox.glb
-/// games/skirmish/content/models/fox.aemodel`).
-#[test]
-fn the_content_fox_is_the_converted_khronos_fox() -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source = root.join("assets/models/khronos/Fox/Fox.glb");
-    let content = root.join("games/skirmish/content/models");
-    let fresh = ae_gltf::convert_file(&source)?.model.to_bytes();
-    ensure!(
-        std::fs::read(content.join("fox.aemodel"))? == fresh,
-        "games/skirmish/content/models/fox.aemodel is stale: convert Fox.glb again"
-    );
-    Ok(())
-}
-
 /// Allyteam 0's foxes of the many-fox match, and allyteam 1's few that
 /// circle them.
 const MANY: u64 = 10_000;
@@ -911,10 +893,7 @@ fn muzzle_off(
     let f = math::mat3_apply(&basis, rig.pointing);
     let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
-    ((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / (n * fl))
-        .clamp(-1.0, 1.0)
-        .acos()
-        .to_degrees()
+    libm::acosf(((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / (n * fl)).clamp(-1.0, 1.0)).to_degrees()
 }
 
 /// Ten thousand foxes standing in their disc while a few enemies circle
@@ -970,7 +949,7 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
                         continue;
                     }
                     let body: ae_sdk::nav::Position = decode(&b);
-                    let a = (body.y - cy).atan2(body.x - cx) + 30f32.to_radians();
+                    let a = libm::atan2f(body.y - cy, body.x - cx) + 30f32.to_radians();
                     // 100 m outside the disc's edge.
                     let r = 678.0 + 100.0;
                     bundle.commands.push(ae_bot::unit_command(
@@ -979,8 +958,8 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
                         e,
                         ae_bot::MOVE,
                         false,
-                        cx + r * a.cos(),
-                        cy + r * a.sin(),
+                        cx + r * libm::cosf(a),
+                        cy + r * libm::sinf(a),
                     ));
                 }
             }

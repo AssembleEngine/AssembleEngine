@@ -198,7 +198,8 @@ impl CrowdMap {
             }
             area[(y * self.blocks_x + x) as usize] += std::f32::consts::PI * r * r;
         }
-        let block_area = (BLOCK_CELLS as f32 * geom.cell_size).powi(2);
+        let block_side = BLOCK_CELLS as f32 * geom.cell_size;
+        let block_area = block_side * block_side;
         let mut changed = 0;
         let levels: Vec<u8> = area
             .iter()
@@ -350,7 +351,8 @@ impl Traffic {
             sum[i] += f;
             count[i] += 1;
         }
-        let block_area = (BLOCK_CELLS as f32 * geom.cell_size).powi(2);
+        let block_side = BLOCK_CELLS as f32 * geom.cell_size;
+        let block_area = block_side * block_side;
         for i in 0..n {
             let sample = if area[i] / block_area >= TRAFFIC_MIN_COVER {
                 sum[i] / count[i] as f32
