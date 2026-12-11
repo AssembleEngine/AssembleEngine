@@ -168,7 +168,10 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   runtime's one page pool, which the guest heap (`ae-sdk`'s dlmalloc) shares.
 - **Threads.** The sim runs at a fixed 30 Hz on its own thread. The render thread runs free and
   interpolates between the last two end-of-tick captures. Nothing in the render path may stall a
-  tick. Terrain edits reach the renderer through the ground feed.
+  tick. Terrain edits reach the renderer as ground versions: `host(ground)` publishes each
+  commit to a `GroundOut` (`ae_ground::out`), and the client's ground thread takes the latest one
+  and turns it into texture regions off the render and sim threads (`bins/ae-client/src/ground.rs`).
+  Both sides hold the `GroundOut`'s lock only to swap the slot.
   - **Temporary exception: the `fx` channel experiment** (`docs/PLAN.md` § Events and effects
     redesign). The sim's stream pass may wait for the client module's channel turn: the module
     copies the shared buffer in and out under the channel's lock (`ae_store::channel`). The

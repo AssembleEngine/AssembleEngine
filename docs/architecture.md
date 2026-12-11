@@ -369,7 +369,6 @@ Skirmish's module (client/skirmish)
 | `host` | `HostPlugin` / `HostSystem` traits, `HostCtx` |
 | `imports` | the guest's import surface (queries, columns, emit, spawn, spatial) |
 | `digest` | xxh3-128 per row, merged order-independently |
-| `capture` | end-of-tick field capture by name (view, render, ground feed) |
 | `input` | `TickBundle`, the same type the net and replays carry |
 
 Cadences: `EveryTick`, `Every { n, phase }`, `Staggered { n }` (row filter by
