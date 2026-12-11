@@ -30,9 +30,11 @@ pub struct Look {
 /// How far a unit stays upright on a slope (content data, 0 to 1): 1
 /// stands straight up, 0 leans to the ground's normal under it, between
 /// them its up is `normalize(lerp(up, normal, 1 - u))`. `face` tilts the
-/// unit's `Orientation` by it each tick.
+/// unit's `Orientation` by it each tick; the client module scales a
+/// floating hull's wave tilt by `1 - u`.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
+#[component(view = "los")]
 pub struct Upright {
     pub u: f32,
 }

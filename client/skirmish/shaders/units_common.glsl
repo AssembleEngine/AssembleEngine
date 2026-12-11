@@ -30,6 +30,10 @@
 #define ATTR_POSE 14u
 #define ATTR_WATER 15u
 #define ATTR_VIEW 16u
+// The unit's uprightness (games/skirmish's Upright: 1 upright, 0 lying on
+// the ground; 0 without one): a floating hull's wave tilt is scaled by
+// 1 - it (the sim tilts the unit on the ground by it).
+#define ATTR_UPRIGHT 17u
 #define VIEW_SEEN 1u
 #define NO_POSE 0xffffffffu
 #define POSE_ALWAYS 0x80000000u
@@ -221,13 +225,14 @@ float unitMirrorY;
 
 #ifdef RIDE_WAVES
 // A floating hull (at p, over ground height `ground`, body radius `radius`)
-// tilted and lifted onto the full tier's waves.
+// tilted by 1 - its uprightness onto the full tier's waves, and lifted
+// onto them.
 void rideWaves(inout Unit unit, uint i, vec2 p, float ground, float radius) {
     if (eligible(i) && u.height.w > 0.5 && ground < u.height.z && attrf(ATTR_WATER, i) <= 0.0
         && (uint(u.classes[unit.cls].w) & 1u) != 0u) {
         vec4 wave = waterWave(p);
         float weight = patchWeight(patchUV(p));
-        vec2 slope = wave.xy * weight;
+        vec2 slope = wave.xy * weight * (1.0 - clamp(attrf(ATTR_UPRIGHT, i), 0.0, 1.0));
         vec3 normal = normalize(vec3(-slope.x, 1.0, -slope.y));
         vec4 tilt = normalize(vec4(normal.z, 0.0, -normal.x, 1.0 + normal.y));
         unit.rot = vec4(tilt.w * unit.rot.xyz + unit.rot.w * tilt.xyz + cross(tilt.xyz, unit.rot.xyz),

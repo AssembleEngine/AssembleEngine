@@ -7,7 +7,7 @@
 //!
 //! A row of R is a unit (`Position` and its previous tick's, `Team`, and
 //! whatever else the observer sees of it: `Body`, `Look`, `Orientation`
-//! and its previous tick's, `Layers`, `Dive`), a blip (no `Look`), a ghost
+//! and its previous tick's, `Layers`, `Dive`, `Upright`), a blip (no `Look`), a ghost
 //! (`Ghost`), or a custom bone of a unit (`BoneId`, `BoneAnim`; its parent
 //! in R is its unit). Its state for the observer: own when its allyteam is
 //! the observer's ([`SPECTATOR`] owns every row), else a ghost, seen (it
@@ -33,7 +33,7 @@ use ae_sdk::aim::Orientation;
 use ae_sdk::anim::{BoneAnim, BoneId, LAYERS, Layers, Segment, motion, segment_kind};
 use ae_sdk::nav::Position;
 
-pub const ATTRIBUTE_COUNT: usize = 17;
+pub const ATTRIBUTE_COUNT: usize = 18;
 pub const ATTR_X: usize = 0;
 pub const ATTR_Y: usize = 1;
 pub const ATTR_PREV_X: usize = 2;
@@ -45,6 +45,8 @@ pub const ATTR_CLASS: usize = 13;
 pub const ATTR_POSE: usize = 14;
 pub const ATTR_WATER: usize = 15;
 pub const ATTR_VIEW: usize = 16;
+/// `Upright.u` (0 without one: a floating hull rides the waves fully).
+pub const ATTR_UPRIGHT: usize = 17;
 /// The highest `view` state whose position is current (own, seen).
 pub const VIEW_SEEN: u32 = 1;
 pub const NO_POSE: u32 = u32::MAX;
@@ -84,6 +86,8 @@ pub struct Row<'a> {
     pub layers: Option<&'a Layers>,
     /// `Dive.depth`.
     pub depth: Option<f32>,
+    /// `Upright.u`.
+    pub upright: Option<f32>,
     pub ghost: bool,
 }
 
@@ -271,6 +275,7 @@ impl Feed {
                 NO_POSE,
                 r.depth.unwrap_or(0.0).to_bits(),
                 shown as u32,
+                r.upright.unwrap_or(0.0).to_bits(),
             ];
             for (column, word) in self.columns.iter_mut().zip(words) {
                 column[i] = word;
@@ -688,7 +693,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     use ae_sdk::Component;
     use ae_sdk::nav::{Body, Team};
     use ae_sdk::water::Dive;
-    use ae_skirmish_components::{Ghost, Look};
+    use ae_skirmish_components::{Ghost, Look, Upright};
 
     let (position, position_prev) = ids::<Position>();
     let (orientation, orientation_prev) = ids::<Orientation>();
@@ -719,6 +724,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
                 rot: None,
                 layers: None,
                 depth: None,
+                upright: None,
                 ghost: false,
             });
         }
@@ -756,6 +762,9 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     });
     each(&[Dive::ID], &mut |r, c, k| {
         r.depth = Some(unsafe { c.column::<Dive>(0) }[k].depth)
+    });
+    each(&[Upright::ID], &mut |r, c, k| {
+        r.upright = Some(unsafe { c.column::<Upright>(0) }[k].u)
     });
     each(&[Ghost::ID], &mut |r, _, _| r.ghost = true);
     // In entity order: the keys sorted, then the rows gathered (cheaper
@@ -840,6 +849,7 @@ mod tests {
             rot: None,
             layers,
             depth: None,
+            upright: None,
             ghost: false,
         }
     }
