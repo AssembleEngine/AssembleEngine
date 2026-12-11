@@ -9660,12 +9660,46 @@ Progress:
     ground under the light, and the drawn size's enlargement at a distance (`sizeUnit`) and the
     wave tilt do not move an effect's offset.
 
-Not built yet:
-- step 7 (picking on volumes).
+23. **Step 7: picking on volumes** (Skirmish's `Volume` and `fit_volumes`; `ae_ui`'s `camera`
+    import; `client/skirmish`'s `pick`, `ui`, `feed`). `Volume { shape, centre, half }` is
+    Skirmish's component (view `los`, in the unit's frame from its ground point): a sphere, a box,
+    a cylinder about the unit's up or an ellipsoid, or `VOLUME_FIT` (all zeros, the `unit` and
+    `structure` defaults), which `fit_volumes` (last in the tick) replaces once the row exists: a
+    box around the model's rest bounds scaled by `radius / footprint` (as the renderer draws it),
+    or without a model an upright cylinder of the body's radius, as tall as it is wide. The HUD
+    gets the frame's camera through a new `ae_ui` import, `camera` (the world-to-clip matrix and
+    the drawable's size; `ViewCamera`, set beside the projector). A click casts the camera's ray
+    through its pixel (two points unprojected at clip depths 0.25 and 0.75, turned so clip w
+    grows along it) against each own unit's volume at its `Ground.y`, turned by its
+    `Orientation`, and picks the nearest hit by clip w; without a hit, the nearest own ground
+    point within 24 px as before. A drag takes the own units whose volume's centre projects into
+    the box (the ground point for a row without a fitted volume). This departs from the design's
+    `Stance` read by the module from `units.json`: the volume is streamed (the module has no
+    model bounds; the sim does, through `model_info`), as `Upright` is.
+
+    Tests: the golden bot match gains a `Volume` part (81 rows), every other part, the winner
+    and the tick unchanged (new total `29c2885c…`, was `b8721eb8…`); the archive game's total
+    re-pinned to `da007558…` (was `d474edd9…`), equal to its source run part for part.
+    `ground_feed` checks every row's fitted volume after 2,000 ticks (330 boxes, all extents
+    positive; 2 buildings' cylinders of their radius). `skirmish_stream` checks that every own
+    and in-sight row of either observer's frame holds the sim's `Ground`, `Upright` and `Volume`
+    (241,320 rows over the run) and a blip none of them. The module's `pick` tests: the ray
+    through a point's pixel passes through it, pointing away from the camera (with standard
+    depth and with the client's infinite reversed depth, y flipped); each shape is hit
+    at its centre and missed 8 m beside it; a box turned a quarter about up is hit along its
+    length and missed across it; a cylinder leaning 30 degrees is hit at its leaning top and
+    missed where an upright one's top would be; of two spheres on one ray the nearer wins either
+    way round. `ae_ui`'s `gives_the_camera_when_there_is_one`. `skirmish`, `skirmish_stream`,
+    `fx`, `anim`, `nav_dying`, `input`, `engine_ids`, ae-headless's `packages`, `lockstep` and
+    `replay`, ae-client's tests and the module's host tests pass; 64 of the 68 scene GPU tests
+    pass with no validation messages (the four `m16_baseline_*` with the same hashes as before). An
+    effect's unit is found by a
+    binary search of the feed's rows (they ascend by entity).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
-them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
-rest bounds; the normal is one point, not the
+them on its repaired one (up to about 2 s behind); picking ignores the wave tilt, the
+interpolation (it places units where the last tick has them) and a diver's depth; volumes use
+the rest bounds; the normal is one point, not the
 footprint; the ground may move into the game's WASM later; the material on unblocking follows
 the cell's blocked state, not its cost, so a solid map type below cost 255 now turns to grass when
 unblocked, as does a blocked cell whose cost a `COST` edit lowered, and an open cell at cost 255

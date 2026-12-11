@@ -435,8 +435,9 @@ The left panel shows match time and friendly and visible contact counts. In **In
 **Roster** lists them eight to a page with **Previous** and **Next**, and **Filter** cycles
 between all, friendly, and opposition contacts. **Close** and **Hide intelligence** hide the
 panel; **Show intelligence** shows it again. `I` does the same as the button. The left button
-belongs to the module: a click selects the nearest own unit, a drag selects own units in the box
-it draws, and Shift adds to the selection; the panel counts the selected units. The right button
+belongs to the module: a click selects the own unit whose volume (a box around its model, tilted
+with it) the click's ray meets first, else the nearest within 24 px; a drag selects own units
+whose volume's centre is in the box it draws, and Shift adds to the selection; the panel counts the selected units. The right button
 still orders the selection to the ground point (Ctrl attack-moves, Shift queues), and the right or
 middle drag still turns the camera. Launch with `--observer 1` to see the other team's view.
 

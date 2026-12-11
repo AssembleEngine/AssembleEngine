@@ -675,8 +675,9 @@ are one now.
 - **One instance.** `ModuleScene` links the UI's `ae_ui` imports into the module's store and calls
   `ae_ui_init` and `ae_ui_update` on the same instance as `declare` and `frame`
   (`module::SceneWasm::{ui_init, ui_update, set_projector}`). `ae_ui::module` is the imports and
-  the calls only (`link`, `UiExports`, and `project`, which maps world points to the screen
-  through the engine's `Projector`); the HUD reads its units from the render world, so
+  the calls only (`link`, `UiExports`, `project`, which maps world points to the screen
+  through the engine's `Projector`, and `camera`, the frame's world-to-clip matrix and drawable
+  size, `ViewCamera`, for rays the module casts itself); the HUD reads its units from the render world, so
   `ae_ui` and `ae_render` depend on no sim crate.
 - **The hang guard.** Fuel is gone (it instruments every instruction of the frame path): one engine
   per process with epoch interruption, a thread ticking it every 100 ms, and a 2 s deadline per

@@ -139,7 +139,8 @@ A real schedule, from `games/skirmish`:
 schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(ground),
           host(nav), host(ground_units), host(ground_fixed), host(spatial), scan, sort_seen,
           orders, face, acquire, scripts, animate, bones, fire, armor, apply, react, craters,
-          census, judge, expire, host(sensors), view_rows, view_bones, view_fx, view_fx_lasting)
+          census, judge, expire, fit_volumes, host(sensors), view_rows, view_bones, view_fx,
+          view_fx_lasting)
 ```
 
 `ae-headless` prints the 15 layers it packs into:
@@ -147,7 +148,7 @@ schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), 
 ```
 map_starts publish_bases ground bones expire | start | produce | catalog_spawn | nav census
   | ground_units spatial scan craters judge | ground_fixed sort_seen | orders face | acquire
-  | scripts | animate | fire | armor | apply | react
+  | scripts | animate | fire fit_volumes | armor | apply | react
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
@@ -161,7 +162,8 @@ units (an `after` edge; it reads the positions nav writes), and `ground_fixed` t
 (rows without a `NavAgent`), after `ground_units` since both write `Ground`. `face` reads
 `Ground` (it stands each unit on it), so it follows both. `orders` and `acquire` read what `scan`
 and `sort_seen` make, and `acquire` writes `Weapons` and `Callins` as `face` does, so it comes
-after `face`. `animate` folds the
+after `face`. `fit_volumes` (each unfitted `Volume` fitted to its model) reads `Layers`, which
+`animate` writes, so it lands beside `fire`. `animate` folds the
 `AnimCmd` events that `face` and the scripts emit into `Layers` and the bone entities
 (docs/animation.md), so it follows `scripts`. `fire`, `armor`, `apply` and `react` each read the
 stream the one before emits (`DamageRequest`, `Damage`), so they take a layer each, and their
