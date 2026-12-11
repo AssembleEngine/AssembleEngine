@@ -142,11 +142,11 @@ schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), 
           census, judge, expire, host(sensors), view_rows, view_bones, view_fx, view_fx_lasting)
 ```
 
-`ae-headless` prints the 14 layers it packs into:
+`ae-headless` prints the 15 layers it packs into:
 
 ```
 map_starts publish_bases ground bones expire | start | produce | catalog_spawn | nav census
-  | ground_units spatial scan face craters judge | ground_fixed sort_seen | orders acquire
+  | ground_units spatial scan craters judge | ground_fixed sort_seen | orders face | acquire
   | scripts | animate | fire | armor | apply | react
 ```
 
@@ -158,8 +158,10 @@ effects whose time is up), and `host(ground)`, which reads only the terrain edit
 runs after it by an explicit `after` edge, since it queues the patch `ground` hands it.
 `ground_units` writes each unit's `Ground` (the height and normal under it) after `nav` moves the
 units (an `after` edge; it reads the positions nav writes), and `ground_fixed` the buildings'
-(rows without a `NavAgent`), after `ground_units` since both write `Ground`. `orders` and `acquire` read what `scan` and `sort_seen` make,
-and `acquire` writes `Weapons` and `Callins` as `face` does, so both come later. `animate` folds the
+(rows without a `NavAgent`), after `ground_units` since both write `Ground`. `face` reads
+`Ground` (it stands each unit on it), so it follows both. `orders` and `acquire` read what `scan`
+and `sort_seen` make, and `acquire` writes `Weapons` and `Callins` as `face` does, so it comes
+after `face`. `animate` folds the
 `AnimCmd` events that `face` and the scripts emit into `Layers` and the bone entities
 (docs/animation.md), so it follows `scripts`. `fire`, `armor`, `apply` and `react` each read the
 stream the one before emits (`DamageRequest`, `Damage`), so they take a layer each, and their
@@ -460,7 +462,10 @@ height and normal of what it stands on, sampled on the store's current version a
 module draws the terrain (`ae_ground::sample`: corner heights, each the mean of the cells around
 it, filtered bilinearly; the corners' Sobel slopes filtered the same way), in the sim's float
 rules. A surface mover's (by its movement class) is the water level, flat, where the water covers
-the bed. Units tilt and aim on this committed ground while nav moves them on its repaired one.
+the bed. Skirmish's `face` tilts each unit on it by the unit's `Upright` (0 to 1: up becomes
+`normalize(lerp(up, normal, 1 − u))`), and `bone_world` measures bone heights from its `y`, so
+aims cross real height differences. Units tilt and aim on this committed ground while nav moves
+them on its repaired one.
 
 **Spatial index (`ae_spatial` / `ae_services::spatial`)**
 

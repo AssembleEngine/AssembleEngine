@@ -9594,9 +9594,38 @@ Progress:
     `lockstep`, `replay` and `packages` pass. The normal is not compared with the GPU's slope
     texture.
 
+20. **Step 5: units stand on the ground by their uprightness** (`games/skirmish`'s `face`,
+    `Upright`; `ae_sdk::aim::bone_world`). `Upright { u }` is Skirmish's component (content data;
+    the abstract `unit` def 0.7; buildings have none and stay level, as `face` does not run on
+    them). Each tick `face` takes the unit's turn about up out of its orientation (`untilted`:
+    the shortest arc from where it carries up back to up, applied after it, keeping only the y
+    and w terms; a pure turn about up is kept as it is), turns that as before, and tilts it again
+    (`stood`: the shortest arc from up to `normalize(lerp(up, n, 1 − u))` of its `Ground` normal,
+    applied after the heading; `u` 1 or level ground leave the heading as it is), on every row
+    whether it turned or not. `face` and `acquire` now read `Ground` and land after both
+    samplers (still 15 layers: `… | ground_fixed sort_seen | orders face | acquire | …`).
+    `bone_world` takes the unit's `Ground` and gives heights from its `y`, so `acquire` aims from
+    its aim-from bone to the target's chest across real height differences (the no-model
+    fallback is the target's ground plus half its radius). Effects keep heights above the unit's
+    ground point until step 6: `fx::at_bone` and `fire` pass `Ground::default()`, as does the
+    script's `on_target`, which uses only the direction.
+
+    With `u` 1 and `acquire`'s heights ground-relative, the golden bot match gave every part
+    pinned at step 4 and one new `Upright` part (81 rows). At 0.7: allyteam 0 still wins, at tick
+    11,280 (was 11,657); every part moved, and 36 units end mid-aim (`BoneId`, `BoneAnim` and
+    `(hierarchy)` parts, 36 rows); total re-pinned to `bbefa46b…` (was `57ad91a1…`), the same in
+    release; the archive game's to `d474edd9…` (was `d7d115d8…`), equal to its source run part
+    for part. `ground_feed` now also checks that every live unit's orientation carries up to its
+    ground's normal blended by its `Upright` (within 1e-5): 329 units, all leaning. Taking the
+    turn about up out and tilting again 10,000 times on slopes up to 0.6 moved the heading by at
+    most 4e-6 rad (a float32 model of the same steps). `skirmish` (the 10,000-fox test too),
+    `skirmish_stream`, `fx`, `anim`, `nav_dying`, `input`, `coast`, `engine_ids` and
+    ae-headless's `lockstep`, `replay` and `packages` pass. The schema changed, so replays
+    recorded before this change no longer verify.
+
 Not built yet:
-- steps 5 to 7 (the tilt and `bone_world`'s ground; unit-relative effects;
-  picking on volumes).
+- the wave tilt scaled by the uprightness (`rideWaves`);
+- steps 6 and 7 (unit-relative effects; picking on volumes).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
 them on its repaired one (up to about 2 s behind); picking ignores the wave tilt; volumes use the
