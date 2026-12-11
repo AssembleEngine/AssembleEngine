@@ -40,8 +40,9 @@ impl GroundOut {
 
 impl fmt::Debug for GroundOut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
-        let (seq, rects) = match &*slot {
+        // Read under the lock, format after it (a slow writer must not hold
+        // up a publish).
+        let (seq, rects) = match &*self.slot.lock().unwrap_or_else(|p| p.into_inner()) {
             Some((v, r)) => (Some(v.seq), r.len()),
             None => (None, 0),
         };
