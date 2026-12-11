@@ -9788,6 +9788,13 @@ blocks that read it, whose top levels span about the whole map each edit frame).
     addition);
   - stream systems run as one job (one worker holds the frame): the stream pass's `view_rows`
     and `view_bones` would need per-range frame writes (an ABI change);
+  - the `Par` pool (`sim-par-*`, N threads) is not the crew (`sim-worker-*`): when a host
+    system hands it work (nav's step, the ground samplers since item 26 of § Ground service,
+    uprightness and unit volumes), the sim thread sleeps while the crew's helpers run the layer's module systems
+    beside it, up to 2N − 1 busy threads for an N-worker world (layer 5: the 4 samplers' threads
+    beside `scan`, `craters` and `judge`). Measured only on 24 cores, where it costs nothing; on
+    about N cores it would oversubscribe. The fix: the crew takes native jobs (work ranges, as
+    for module systems) and nav, the sensors and the samplers run on it;
   - the field cache at its cap (2,048) in long fights: 16,228 fields dropped (evictions and
     repair purges together) against 15,221 field jobs in `--battle2`'s last window, so most
     builds replace an evicted field; a larger cap costs memory, and each eviction scans every
