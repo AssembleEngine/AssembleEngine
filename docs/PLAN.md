@@ -9623,8 +9623,18 @@ Progress:
     ae-headless's `lockstep`, `replay` and `packages` pass. The schema changed, so replays
     recorded before this change no longer verify.
 
+21. **Step 5: a floating hull's wave tilt scales by its uprightness** (`client/skirmish`).
+    `Upright` has view `los`; the feed gives each row `ATTR_UPRIGHT` (attribute 17 of 18; 0
+    without an `Upright`, so buildings and blips ride the waves fully, as before), and
+    `rideWaves` scales the wave slope (the hull's tilt and the plane its ends are checked
+    against) by `1 − u`. The golden bot match and `skirmish_stream` pass unchanged, as do the
+    module's host tests, `ae_render`'s `golden` and 64 of the 68 scene GPU tests, with no
+    validation messages. The four `m16_baseline_*` frame pins fail with this change and without
+    it alike (the dry frame `218e0c7b…` against the pinned `9afce93b…`): older than it, to be
+    checked against master. No Skirmish unit floats with an `Upright`, so no test draws the
+    scaled tilt.
+
 Not built yet:
-- the wave tilt scaled by the uprightness (`rideWaves`);
 - steps 6 and 7 (unit-relative effects; picking on volumes).
 
 Accepted limits (TODO once built): units tilt and aim on the committed ground while nav moves
