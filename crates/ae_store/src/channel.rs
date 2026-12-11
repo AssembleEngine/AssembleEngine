@@ -390,9 +390,12 @@ mod tests {
         let stats = c.stats(true);
         assert_eq!((stats.sim.turns, stats.render.turns), (2, 1));
         assert_eq!(stats.sim.waited, [0, 1], "the sim waited once, on the render side");
-        assert!(stats.sim.wait.max >= 20_000_000, "{:?}", stats.sim.wait);
+        // Half the 20 ms the render side held its turn: the sim thread
+        // starts waiting only once it runs after the spawn (19.95 ms on CI's
+        // arm64 runner).
+        assert!(stats.sim.wait.max >= 10_000_000, "{:?}", stats.sim.wait);
         assert_eq!((stats.sim.hold.count, stats.render.hold.count), (2, 1));
-        assert!(stats.render.hold.max >= 20_000_000);
+        assert!(stats.render.hold.max >= 20_000_000, "{:?}", stats.render.hold);
         assert_eq!(stats.sim.shared_bytes, (16, 10), "\"render\", then \"render+sim\"");
         assert_eq!(c.stats(false), Stats::default(), "reset");
     }
