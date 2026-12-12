@@ -1,0 +1,5 @@
+#version 460
+// The tail's `upscale` pass: NVScaler (nis/nis_pass.glsl).
+#define NIS_SCALER 1
+#define NIS_BLOCK_HEIGHT 24
+#include "nis/nis_pass.glsl"

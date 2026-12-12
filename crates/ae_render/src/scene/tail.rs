@@ -1,5 +1,9 @@
 //! The engine's tail of a scene graph: what follows the game's `display`.
 //!
+//! * With a render scale or sharpening ([`Scaling`]) the game renders at the
+//!   internal size, and `upscale` (NIS) or `downscale` (supersampling), then
+//!   `sharpen` (NIS), write the display at the output's size first
+//!   ([`crate::scaling`]); everything below runs on that one.
 //! * HDR: the UI composites onto the display (in paper-white units), then
 //!   `encode` maps the display to the output's encoding (PQ or scRGB).
 //! * SDR: `encode` maps the display to BT.709 into the sRGB target (the
@@ -14,6 +18,7 @@ use crate::device::GpuDevice;
 use crate::encode::{DisplayLevels, Encode, OutputEncoding};
 use crate::executor::{Binding, BufferBinding, ImageBinding, PassContext};
 use crate::memory::{OwnedBuffer, OwnedImage};
+use crate::scaling::{Scaler, Scaling};
 use crate::ui::UiRenderer;
 use ae_framegraph::{
     BufferDesc, FrameGraph, ImageDesc, LoadOp, PassKind, ResourceClass, ResourceDesc, ResourceId, Role, ShaderStage,
@@ -26,6 +31,17 @@ use std::sync::Arc;
 /// The tail's passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TailPass {
+    /// The display at the internal size to the display at the output's
+    /// (`upscale` or `downscale`).
+    Scale {
+        input: ResourceId,
+        output: ResourceId,
+    },
+    /// The display at the output's size, sharpened.
+    Sharpen {
+        input: ResourceId,
+        output: ResourceId,
+    },
     Ui,
     Encode {
         display: ResourceId,
@@ -75,6 +91,9 @@ pub struct Tail {
     /// The UI's stencil mask format, when there is a UI.
     mask: Option<vk::Format>,
     encode: Option<Encode>,
+    /// The render scale and sharpening (`None`: native, unsharpened).
+    scaling: Option<Scaling>,
+    scaler: Option<Scaler>,
     ui: Option<UiRenderer>,
     /// The latest UI frame the client step made: kept until replaced,
     /// over any re-create of the passes.
@@ -98,6 +117,8 @@ impl Tail {
             format: vk::Format::UNDEFINED,
             mask: None,
             encode: None,
+            scaling: None,
+            scaler: None,
             ui: None,
             ui_frame: None,
             sampler: None,
@@ -105,6 +126,24 @@ impl Tail {
             image_id: None,
             buffer_id: None,
         }
+    }
+
+    /// Render the scene at the internal size `scaling` gives, scale it to
+    /// the output's and sharpen it as it says (`None`, or settings that do
+    /// nothing: native).
+    pub fn with_scaling(mut self, scaling: Option<Scaling>) -> Self {
+        self.scaling = scaling.filter(Scaling::active);
+        self
+    }
+
+    /// The render scale and sharpening, if any.
+    pub fn scaling(&self) -> Option<Scaling> {
+        self.scaling
+    }
+
+    /// The size the scene module renders at for an output of `output`.
+    pub fn internal_extent(&self, output: vk::Extent2D) -> vk::Extent2D {
+        self.scaling.map_or(output, |s| s.internal(output))
     }
 
     /// A tail to describe a graph with, no GPU objects: presenting or
@@ -129,6 +168,11 @@ impl Tail {
         self.destroy(gpu);
         self.format = format;
         self.encode = Some(Encode::new(gpu, bindless, self.spec.encoding, format, frames).context("encode")?);
+        self.scaler = self
+            .scaling
+            .map(|s| Scaler::new(gpu, bindless, frames, s))
+            .transpose()
+            .context("render scale and sharpening")?;
         let ui_gamut = if self.spec.encoding.uses_display() {
             self.spec.working.gamut()
         } else {
@@ -187,8 +231,9 @@ impl Tail {
         Ok(())
     }
 
-    /// Append the tail to a graph that writes `display`; returns the
-    /// backbuffer resource when presenting.
+    /// Append the tail to a graph that writes `display` (at
+    /// [`Self::internal_extent`] of `extent`); returns the backbuffer
+    /// resource when presenting.
     pub fn append<R>(
         &mut self,
         graph: &mut FrameGraph<R>,
@@ -196,6 +241,50 @@ impl Tail {
         extent: vk::Extent2D,
         wrap: impl Fn(TailPass) -> R,
     ) -> Result<Option<ResourceId>> {
+        // The display at the output's size, written whole by a compute pass
+        // and then drawn on (the HDR UI) and sampled (the encode).
+        let output_display = |graph: &mut FrameGraph<R>, name: &str| {
+            graph.image(
+                name,
+                ImageDesc::color_2d(
+                    crate::encode::DISPLAY_FORMAT,
+                    extent.width,
+                    extent.height,
+                    vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::COLOR_ATTACHMENT,
+                ),
+                ResourceClass::Transient,
+            )
+        };
+        let mut display = display;
+        if self.internal_extent(extent) != extent {
+            let output = output_display(graph, crate::scaling::SCALED_NAME);
+            let name = if self.scaling.is_some_and(|s| s.upscales()) {
+                "upscale"
+            } else {
+                "downscale"
+            };
+            graph
+                .pass(
+                    name,
+                    PassKind::Compute,
+                    wrap(TailPass::Scale { input: display, output }),
+                )
+                .sampled(display, ShaderStage::Compute)
+                .discard(output, Role::StorageImageWrite(ShaderStage::Compute));
+            display = output;
+        }
+        if self.scaling.is_some_and(|s| s.sharpens()) {
+            let output = output_display(graph, crate::scaling::SHARPENED_NAME);
+            graph
+                .pass(
+                    "sharpen",
+                    PassKind::Compute,
+                    wrap(TailPass::Sharpen { input: display, output }),
+                )
+                .sampled(display, ShaderStage::Compute)
+                .discard(output, Role::StorageImageWrite(ShaderStage::Compute));
+            display = output;
+        }
         let target = match self.output {
             Output::Present => graph.image(
                 "backbuffer",
@@ -319,6 +408,11 @@ impl Tail {
     /// Per frame slot: the encode's block and the UI's draw lists.
     pub fn prepare(&mut self, bindless: &mut Bindless, slot: usize, extent: vk::Extent2D) -> Result<()> {
         let s = self.spec;
+        let internal = self.internal_extent(extent);
+        if let Some(scaler) = self.scaler.as_mut() {
+            let luma = crate::scaling::luma_scale(s.encoding, s.levels);
+            scaler.write(slot, internal, extent, luma);
+        }
         if let Some(encode) = self.encode.as_mut() {
             let gamut = if s.encoding.uses_display() {
                 s.gamut
@@ -335,6 +429,20 @@ impl Tail {
 
     pub fn record(&self, pass: TailPass, ctx: &PassContext<'_>) -> Result<()> {
         match pass {
+            TailPass::Scale { input, output } => {
+                self.scaler.as_ref().context("scaling not created")?.record_scale(
+                    ctx,
+                    ctx.image(input)?,
+                    ctx.image(output)?,
+                )?;
+            }
+            TailPass::Sharpen { input, output } => {
+                self.scaler.as_ref().context("scaling not created")?.record_sharpen(
+                    ctx,
+                    ctx.image(input)?,
+                    ctx.image(output)?,
+                )?;
+            }
             TailPass::Ui => {
                 if let Some(ui) = &self.ui {
                     ui.record(ctx);
@@ -423,6 +531,9 @@ impl Tail {
         if let Some(e) = self.encode.as_mut() {
             e.retire(bindless);
         }
+        if let Some(scaler) = self.scaler.as_mut() {
+            scaler.retire(bindless);
+        }
         if let Some(ui) = self.ui.as_mut() {
             ui.retire(bindless);
         }
@@ -435,6 +546,9 @@ impl Tail {
         if let Some(mut e) = self.encode.take() {
             e.destroy(gpu);
         }
+        if let Some(mut scaler) = self.scaler.take() {
+            scaler.destroy(gpu);
+        }
         self.ui = None;
         self.mask = None;
         if let Some(mut o) = self.offscreen.take() {
@@ -445,12 +559,16 @@ impl Tail {
 
     /// The tail's names: a scene graph may not declare them.
     pub fn reserved(name: &str) -> bool {
-        matches!(name, "backbuffer" | "readback.target" | "readback.buffer") || name == crate::ui::MASK_NAME
+        matches!(name, "backbuffer" | "readback.target" | "readback.buffer")
+            || name == crate::ui::MASK_NAME
+            || name == crate::scaling::SCALED_NAME
+            || name == crate::scaling::SHARPENED_NAME
     }
 }
 
 /// The display a scene graph ends with, checked: an RGBA16F image of the
-/// target's size with sampled usage, written by a pass.
+/// target's size (the internal size, with a render scale) with sampled
+/// usage, written by a pass.
 pub fn check_display<R>(graph: &FrameGraph<R>, extent: vk::Extent2D) -> Result<ResourceId> {
     let id = graph
         .resources

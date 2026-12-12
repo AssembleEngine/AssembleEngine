@@ -10,9 +10,12 @@ composite.frag f56f18fe2146001a
 decal_cones.comp 9c4f513fcee537e9
 decal_relief_probe.comp ef4f7faf215e4b69
 demo_filter.comp 9d7a167180a3a57d
+downscale.comp cdff949272e19e95
 encode.frag c1e77748219152c1
 fullscreen.vert ec60572354b8cd25
 mipgen.comp d6df93250ebd2ddc
+nis.comp 70741ce5b1965e57
+nis_sharpen.comp b3e4da9705a25933
 test_flat.frag f905f2e6571b8399
 test_mixed.frag d768aa0745d7c8b4
 test_mrt.frag 9b3f96dec6ab67df

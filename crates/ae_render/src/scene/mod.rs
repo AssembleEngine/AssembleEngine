@@ -428,9 +428,22 @@ impl ModuleScene {
         engine: &dyn EngineInputs,
         tail: &mut Tail,
     ) -> Result<Declaration> {
+        // The module renders at the tail's internal size (smaller or larger
+        // than the target with a render scale); the tail runs at the
+        // target's.
+        let output = vk::Extent2D {
+            width: target.width,
+            height: target.height,
+        };
+        let internal = tail.internal_extent(output);
+        let module_target = DeclareTarget {
+            width: internal.width,
+            height: internal.height,
+            ..*target
+        };
         let d = self
             .wasm
-            .declare(target, settings, frames)?
+            .declare(&module_target, settings, frames)?
             .context("the scene module declined this target")?;
         let decoded = ae_framegraph::descriptor::decode(&d.graph).context("the scene module's graph")?;
         let classes = ae_render_abi::resource_classes(&d.graph).context("the graph's resource classes")?;
@@ -522,12 +535,8 @@ impl ModuleScene {
                 record: GamePass::Module(pass.record),
             });
         }
-        let extent = vk::Extent2D {
-            width: target.width,
-            height: target.height,
-        };
-        let display = tail::check_display(&graph, extent)?;
-        let backbuffer = tail.append(&mut graph, display, extent, GamePass::Tail)?;
+        let display = tail::check_display(&graph, internal)?;
+        let backbuffer = tail.append(&mut graph, display, output, GamePass::Tail)?;
         Ok(Declaration {
             graph,
             backbuffer,

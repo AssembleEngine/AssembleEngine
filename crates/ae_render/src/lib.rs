@@ -32,6 +32,7 @@ pub mod models;
 pub mod module;
 pub mod pipeline;
 pub mod profile;
+pub mod scaling;
 pub mod scene;
 pub mod swapchain;
 pub mod terrain;

@@ -516,9 +516,12 @@ impl RenderApp for SceneApp {
         self.run_step()?;
         // The engine side owns the clocks (time, dt): a readback steps them
         // by frames, a window by the wall clock.
+        // The camera and the LOD's pixel scale follow the output; the
+        // module's own sizes follow the internal size it declared for.
         let mut data = self.inputs.prepare(&gpu, bindless, slot, self.extent)?;
-        data.width = self.extent.width;
-        data.height = self.extent.height;
+        let internal = self.tail.internal_extent(self.extent);
+        data.width = internal.width;
+        data.height = internal.height;
         data.frame = self.frames;
         self.frames += 1;
         let scene = self.scene.as_mut().context("no scene module")?;

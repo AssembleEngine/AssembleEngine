@@ -583,6 +583,79 @@ impl BindlessProgram {
     }
 }
 
+/// An engine compute shader on the program interface ([`BindlessProgram`]'s:
+/// the global set, a std140 block and a handle table through the 16-byte
+/// push block), dispatched instead of drawn. The table may carry storage
+/// indices beside sampled ones: the shader reads each slot as it declares.
+pub struct BindlessCompute {
+    pub label: String,
+    pub uniform_bytes: u32,
+    state: BindlessState,
+    pipeline: vk::Pipeline,
+}
+
+impl BindlessCompute {
+    /// `handles`: how many indices the shader reads from its table.
+    pub fn new(
+        gpu: &GpuDevice,
+        bindless: &mut crate::bindless::Bindless,
+        label: &str,
+        spirv: &[u8],
+        uniform_bytes: u32,
+        handles: usize,
+        frames_in_flight: usize,
+    ) -> Result<Self> {
+        let (mut this, group) = bindless.group(|bindless| -> Result<Self> {
+            let state = BindlessState::new(gpu, bindless, label, uniform_bytes, handles, frames_in_flight)?;
+            let pipeline = pipeline::compute_pipeline(&gpu.device, spirv, state.layout)
+                .with_context(|| format!("compute `{label}` pipeline"))?;
+            Ok(Self {
+                label: label.into(),
+                uniform_bytes,
+                state,
+                pipeline,
+            })
+        })?;
+        this.state.group = Some(group);
+        Ok(this)
+    }
+
+    pub fn write_uniforms(&mut self, slot: usize, bytes: &[u8]) {
+        if let Some(mapped) = self.state.ubos.get_mut(slot).and_then(|u| u.mapped()) {
+            let n = bytes.len().min(self.uniform_bytes as usize);
+            mapped[..n].copy_from_slice(&bytes[..n]);
+        }
+    }
+
+    /// Dispatch `groups` with the table holding `handles` (global indices)
+    /// and `sampler` as the program's sampler.
+    pub fn record(&self, ctx: &PassContext<'_>, handles: &[u32], sampler: u32, groups: [u32; 3]) -> Result<()> {
+        anyhow::ensure!(
+            handles.len() <= crate::bindless::TABLE_SLOTS,
+            "compute `{}` reads more than {} handles",
+            self.label,
+            crate::bindless::TABLE_SLOTS
+        );
+        self.state
+            .bind(ctx, vk::PipelineBindPoint::COMPUTE, self.pipeline, handles, sampler);
+        ctx.span(&self.label, || unsafe {
+            ctx.device.cmd_dispatch(ctx.cmd, groups[0], groups[1], groups[2])
+        });
+        Ok(())
+    }
+
+    pub fn retire(&mut self, bindless: &mut crate::bindless::Bindless) {
+        self.state.retire(bindless);
+    }
+
+    pub fn destroy(&mut self, gpu: &GpuDevice) {
+        unsafe {
+            gpu.device.destroy_pipeline(self.pipeline, None);
+        }
+        self.state.destroy(gpu);
+    }
+}
+
 impl BindlessState {
     fn new(
         gpu: &GpuDevice,
@@ -647,6 +720,20 @@ impl BindlessState {
     /// push block names the block, the sampler and the table. The draw is a
     /// span named `label` (the program's).
     fn record(&self, ctx: &PassContext<'_>, label: &str, pipeline: vk::Pipeline, images: &[u32], sampler: u32) {
+        self.bind(ctx, vk::PipelineBindPoint::GRAPHICS, pipeline, images, sampler);
+        ctx.span(label, || unsafe { ctx.device.cmd_draw(ctx.cmd, 3, 1, 0, 0) });
+    }
+
+    /// Write the slot's handle table and bind `pipeline` at `point` with
+    /// the push block and the global set.
+    fn bind(
+        &self,
+        ctx: &PassContext<'_>,
+        point: vk::PipelineBindPoint,
+        pipeline: vk::Pipeline,
+        images: &[u32],
+        sampler: u32,
+    ) {
         let table = &self.tables[ctx.slot];
         let bytes: Vec<u8> = images.iter().flat_map(|index| index.to_le_bytes()).collect();
         // The indices are the same every frame, so this writes once per
@@ -657,8 +744,7 @@ impl BindlessState {
         }
         let push = [self.uniforms.index, sampler, self.handles.index, 0];
         unsafe {
-            ctx.device
-                .cmd_bind_pipeline(ctx.cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            ctx.device.cmd_bind_pipeline(ctx.cmd, point, pipeline);
             // The shared layout's push range covers every stage; a push
             // must name all of them.
             ctx.device.cmd_push_constants(
@@ -668,16 +754,9 @@ impl BindlessState {
                 0,
                 pipeline::push_bytes(&push),
             );
-            ctx.device.cmd_bind_descriptor_sets(
-                ctx.cmd,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.layout,
-                0,
-                &[ctx.global_set],
-                &[],
-            );
+            ctx.device
+                .cmd_bind_descriptor_sets(ctx.cmd, point, self.layout, 0, &[ctx.global_set], &[]);
         }
-        ctx.span(label, || unsafe { ctx.device.cmd_draw(ctx.cmd, 3, 1, 0, 0) });
     }
 
     fn retire(&mut self, bindless: &mut crate::bindless::Bindless) {

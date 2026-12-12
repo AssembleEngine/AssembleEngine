@@ -99,6 +99,14 @@
 //! none): the depth prepass and the shading of the terrain and the units
 //! are multisampled; the water, the particles and the overlays are not.
 //!
+//! `--render-scale S` renders the scene at the window's size times S (0.5 to
+//! 2 per axis): below 1 the engine's tail upscales it with NVIDIA Image
+//! Scaling, above 1 it supersamples and averages it down
+//! (`ae_render::scaling`). `--sharpen X` (0 to 1) runs NIS's sharpener at
+//! the window's size (0 skips it), or below a scale of 1 sets the upscaler's
+//! sharpness (0.5 when not given). Both run before the UI and the encode; the UI stays
+//! at the window's size.
+//!
 //! `--hdr off|auto|hdr10|scrgb` picks the swapchain's encoding (M13 stage 5;
 //! auto by default: HDR10 whenever the surface offers the pair, else scRGB,
 //! else SDR; SDL's window HDR state only supplies the levels). An explicit `hdr10` or
@@ -347,6 +355,12 @@ struct Options {
     /// measured reference and SDL's headroom.
     paper_white: Option<f32>,
     peak: Option<f32>,
+    /// `--render-scale S`: the scene renders at the output's size times S
+    /// and the tail scales it to the output's (1: native).
+    render_scale: f32,
+    /// `--sharpen X`: NIS's sharpness, 0 to 1 (`None` or 0: no sharpen
+    /// pass).
+    sharpen: Option<f32>,
     /// `--bench`: scenes to measure instead of opening a window.
     bench: Option<bench::BenchOptions>,
     /// Threads recording render passes (1: the render thread alone).
@@ -453,6 +467,8 @@ impl Default for Options {
             hdr: HdrRequest::Auto,
             paper_white: None,
             peak: None,
+            render_scale: 1.0,
+            sharpen: None,
         }
     }
 }
@@ -460,7 +476,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
@@ -544,6 +560,10 @@ fn parse() -> Result<Options> {
                 o.paper_white = Some(value("--paper-white", &mut args)?.parse().context("--paper-white")?)
             }
             "--peak" => o.peak = Some(value("--peak", &mut args)?.parse().context("--peak")?),
+            "--render-scale" => {
+                o.render_scale = value("--render-scale", &mut args)?.parse().context("--render-scale")?
+            }
+            "--sharpen" => o.sharpen = Some(value("--sharpen", &mut args)?.parse().context("--sharpen")?),
             "--capture" => o.capture = Some(value("--capture", &mut args)?),
             "--units" => o.units = value("--units", &mut args)?.parse().context("--units")?,
             "--workers" => {
@@ -1516,6 +1536,13 @@ fn steer(
     }
 }
 
+/// The render scale and sharpening `--render-scale` and `--sharpen` ask
+/// for, checked (`None`: native, unsharpened).
+fn scaling(o: &Options) -> Result<Option<ae_render::scaling::Scaling>> {
+    let s = ae_render::scaling::Scaling::new(o.render_scale, o.sharpen).context("--render-scale / --sharpen")?;
+    Ok(s.active().then_some(s))
+}
+
 /// The wheel's zoom. Each notch scales the distance the wheel aims at by
 /// 0.88, and the camera's distance glides there: its logarithm closes on
 /// the aim's exponentially, by a factor e every [`Zoom::EASE`] seconds of
@@ -1747,7 +1774,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     let view = inputs.view.clone();
     let mut app = SceneApp::new(
         module,
-        Tail::new(Output::Readback, spec),
+        Tail::new(Output::Readback, spec).with_scaling(scaling(o)?),
         Box::new(inputs),
         Box::new(NoAssets),
     )
@@ -2048,7 +2075,7 @@ fn run(o: Options) -> Result<ExitCode> {
         };
         let mut app = SceneApp::new(
             wasm.clone(),
-            Tail::new(Output::Present, spec),
+            Tail::new(Output::Present, spec).with_scaling(scaling(&o)?),
             Box::new(inputs),
             Box::new(NoAssets),
         )

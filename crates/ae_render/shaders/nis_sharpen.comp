@@ -1,0 +1,6 @@
+#version 460
+// The tail's `sharpen` pass: NVSharpen at the output's size
+// (nis/nis_pass.glsl).
+#define NIS_SCALER 0
+#define NIS_BLOCK_HEIGHT 32
+#include "nis/nis_pass.glsl"

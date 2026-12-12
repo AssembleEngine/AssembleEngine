@@ -285,6 +285,7 @@ pub struct App {
     vision: Option<Arc<VisionFeed>>,
     tone: ToneParams,
     spec: OutputSpec,
+    scaling: Option<ae_render::scaling::Scaling>,
     ui: Option<UiFrames>,
     /// A client step of the test's own (`with_step`).
     step: Option<ae_render::scene::MakeClientStep>,
@@ -340,6 +341,7 @@ impl App {
                 working: WorkingSpace::Bt709,
                 gamut: Gamut::Bt709,
             },
+            scaling: None,
             ui: None,
             step: None,
             particles: false,
@@ -402,6 +404,13 @@ impl App {
     }
 
     /// The output's encoding and the display's levels (readback).
+    /// Render at the render scale's internal size; the tail scales and
+    /// sharpens.
+    pub fn with_scaling(mut self, scaling: ae_render::scaling::Scaling) -> Self {
+        self.scaling = Some(scaling);
+        self
+    }
+
     pub fn with_display(mut self, encoding: OutputEncoding, levels: DisplayLevels) -> Self {
         self.spec.encoding = encoding;
         self.spec.levels = levels;
@@ -616,7 +625,7 @@ impl App {
         }
         let mut app = SceneApp::new(
             module(),
-            Tail::new(Output::Readback, self.spec),
+            Tail::new(Output::Readback, self.spec).with_scaling(self.scaling),
             Box::new(inputs),
             Box::new(NoAssets),
         )
@@ -934,6 +943,107 @@ fn terrain_renders_offscreen() {
         "sky is at the top"
     );
     RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
+}
+
+/// The tail's render scale and sharpening (`ae-client --render-scale`,
+/// `--sharpen`): the module renders the sloped terrain and the sky at half
+/// or twice the output's size per axis, the tail upscales (NIS) or averages
+/// down, and sharpens (NIS) when asked. The frame read back at the output's
+/// size stays close to the native one in SDR, scRGB and HDR10, and in HDR
+/// the display's values above paper white pass unclamped.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn the_tail_scales_and_sharpens_the_display_in_sdr_and_hdr() {
+    use ae_render::scaling::Scaling;
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::thread::run_headless;
+    let gpu = gpu();
+    let source = source(generate(513, 513, 7), 8.0, 400.0, Some(30.0));
+    let (w, h) = (320, 200);
+    let hdr = DisplayLevels {
+        paper_white: 203.0,
+        peak: 361.0,
+    };
+    let render = |encoding: OutputEncoding, levels: DisplayLevels, scaling: Option<Scaling>| -> Vec<f32> {
+        let mut app = App::new(source.clone()).with_display(encoding, levels);
+        if let Some(s) = scaling {
+            app = app.with_scaling(s);
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.pitch = 0.25;
+            view.camera.distance = 1500.0;
+        }
+        run_headless(&gpu, &mut app, target(w, h), 24, config()).unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        let n = (w * h) as usize;
+        assert_eq!(pixels.len() as u64, n as u64 * encoding.bytes_per_pixel());
+        // Each pixel's luminance in paper-white units (BT.709 for SDR and
+        // scRGB, BT.2020 for HDR10's container).
+        (0..n)
+            .map(|p| match encoding {
+                OutputEncoding::Sdr => y709([0, 1, 2].map(|k| srgb_linear(pixels[p * 4 + k]))),
+                OutputEncoding::ScRgb => y709(scrgb_pixel(&pixels, p * 8)) * 80.0 / levels.paper_white,
+                OutputEncoding::Hdr10Pq => {
+                    let c = hdr10_nits(&pixels, p * 4);
+                    (0.2627 * c[0] + 0.6780 * c[1] + 0.0593 * c[2]) / levels.paper_white
+                }
+            })
+            .collect()
+    };
+    let modes = [
+        ("upscale 0.5", Scaling::new(0.5, None).unwrap()),
+        ("supersample 2", Scaling::new(2.0, None).unwrap()),
+        ("sharpen 0.5", Scaling::new(1.0, Some(0.5)).unwrap()),
+        ("supersample 1.5 + sharpen 0.5", Scaling::new(1.5, Some(0.5)).unwrap()),
+    ];
+    for (encoding, levels) in [
+        (OutputEncoding::Sdr, DisplayLevels::FLAT),
+        (OutputEncoding::ScRgb, hdr),
+        (OutputEncoding::Hdr10Pq, hdr),
+    ] {
+        let native = render(encoding, levels, None);
+        let n = native.len() as f32;
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / n;
+        let mn = mean(&native);
+        for (name, scaling) in modes {
+            let scaled = render(encoding, levels, Some(scaling));
+            assert!(
+                scaled.iter().all(|y| y.is_finite()),
+                "{encoding:?} {name}: a non-finite pixel"
+            );
+            let diff = native.iter().zip(&scaled).map(|(a, b)| (a - b).abs()).sum::<f32>() / n;
+            let ms = mean(&scaled);
+            let max = scaled.iter().copied().fold(0.0, f32::max);
+            eprintln!(
+                "{} {name}: mean luminance native {mn:.4}, scaled {ms:.4}; mean |diff| {diff:.4}; max {max:.3}",
+                encoding.label()
+            );
+            assert!(diff > 0.0, "{encoding:?} {name}: the pass changed nothing");
+            assert!(
+                (mn - ms).abs() < 0.01 * mn.max(1e-3) + 0.002,
+                "{encoding:?} {name}: the mean moved ({mn} vs {ms})"
+            );
+            assert!(
+                diff < 0.05 * mn.max(1e-3),
+                "{encoding:?} {name}: mean |diff| {diff} against mean {mn}"
+            );
+            if encoding.uses_display() {
+                assert!(
+                    max <= levels.headroom() * 1.01,
+                    "{encoding:?} {name}: max {max} over the peak"
+                );
+                // Averaging down lowers a small highlight's peak; the other
+                // passes keep the sky's highlights above paper white.
+                if !scaling.downscales() {
+                    assert!(max > 1.0, "{encoding:?} {name}: nothing above paper white (max {max})");
+                }
+            }
+        }
+    }
     assert_clean(&gpu);
 }
 

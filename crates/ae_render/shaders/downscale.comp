@@ -1,0 +1,65 @@
+#version 460
+// The tail's `downscale` pass (src/scaling/mod.rs, `--render-scale` above 1):
+// the display rendered larger than the output, averaged down to the output's
+// size. Each output pixel covers a footprint of `ratio` input texels per
+// axis (1 to 2); the pass weights every input texel it overlaps by the
+// overlap's area, so a ratio of 2 is the 2x2 box of a supersampling resolve
+// and a fractional ratio stays an exact area average. At most 3x3 texels.
+//
+// The display is linear light after the tonemap, so averaging it is the
+// right resolve in SDR and HDR alike; values above paper white pass.
+//
+// Bindings: the global set. The handle table holds the input's sampled
+// index (0) and the output's storage index (1); texelFetch combines the
+// input with the pass's sampler (any: it does not filter).
+#define AE_DECLARE_PUSH 0
+#include "bindless.glsl"
+#include "program.glsl"
+
+layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Downscale {
+    vec2 ratio;   // input texels per output pixel, per axis
+    uvec2 source; // the input's size
+    uvec2 target; // the output's size
+} ae_uniforms[];
+
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_downscale_out[];
+
+#define TAPS 3
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    uvec2 at = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(at, AE_UNIFORMS.target))) {
+        return;
+    }
+    vec2 ratio = AE_UNIFORMS.ratio;
+    ivec2 last = ivec2(AE_UNIFORMS.source) - 1;
+    // The footprint [lo, hi) in input texels, and per axis each covered
+    // texel's overlap with it.
+    vec2 lo = vec2(at) * ratio;
+    vec2 hi = lo + ratio;
+    ivec2 first = ivec2(floor(lo));
+    float wx[TAPS];
+    float wy[TAPS];
+    for (int k = 0; k < TAPS; k++) {
+        vec2 t = vec2(first + k);
+        vec2 w = max(min(hi, t + 1.0) - max(lo, t), 0.0);
+        wx[k] = w.x;
+        wy[k] = w.y;
+    }
+    vec4 sum = vec4(0.0);
+    for (int j = 0; j < TAPS; j++) {
+        if (wy[j] <= 0.0) {
+            continue;
+        }
+        for (int i = 0; i < TAPS; i++) {
+            float w = wx[i] * wy[j];
+            if (w <= 0.0) {
+                continue;
+            }
+            ivec2 texel = min(first + ivec2(i, j), last);
+            sum += w * texelFetch(sampler2D(ae_images[AE_BUF(0)], ae_samplers[ae_program.samplerIndex]), texel, 0);
+        }
+    }
+    imageStore(ae_downscale_out[AE_BUF(1)], ivec2(at), sum / (ratio.x * ratio.y));
+}
