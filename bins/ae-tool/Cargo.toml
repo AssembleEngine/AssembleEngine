@@ -24,6 +24,8 @@ anyhow.workspace = true
 ae_render = { path = "../../crates/ae_render" }
 ae_render_abi.workspace = true
 ash.workspace = true
+# check-math reads the sim's compiled code (rlibs and the ae-headless binary).
+object = { version = "0.39", default-features = false, features = ["read", "std"] }
 
 [build-dependencies]
 embed-resource.workspace = true

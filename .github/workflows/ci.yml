@@ -74,6 +74,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends glslc libfontconfig1-dev pkg-config
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy (sim guests' float rules)
+        # The guests are not workspace members; this lints each for
+        # wasm32-wasip1-threads with only `disallowed_methods` denied (the
+        # sim's float rules: every float function through `ae_math`).
+        run: tools/clippy-guests.sh
 
   test:
     name: Test (${{ matrix.name }})
@@ -175,3 +180,9 @@ jobs:
         # workspace runs. Tests build their wasm guests through
         # `ae_sim::build::game`, so the guest crates are compiled here too.
         run: cargo test --locked --workspace
+
+      - name: Check the sim's native math
+        # No sim crate, and nothing `ae-headless` links, calls the platform's
+        # libm transcendentals (`sinf`, `pow`, `fma`, ...): their results differ
+        # by OS and CPU. Reads the compiled code on each platform.
+        run: cargo run --locked -p ae-tool -- check-math

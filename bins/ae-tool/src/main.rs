@@ -26,6 +26,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod check_math;
 mod render_graph;
 
 const USAGE: &str = "usage:
@@ -42,6 +43,7 @@ const USAGE: &str = "usage:
   ae-tool capture-diff DIR-A DIR-B
   ae-tool render-graph [MODULE] [--map land|water] [--map-cells N] [--units N] [--water-quality off|m7|reflect|refract|full]
       [--no-shadows] [--no-particles] [--no-decals] [--readback] [--hdr hdr10|scrgb] [--size WxH] [--set KEY=VALUE]... [--out FILE.dot]
+  ae-tool check-math
   ae-tool hooks install";
 
 /// Runs `ae_nav`'s `navbench` binary from the same target directory
@@ -362,6 +364,7 @@ fn main() -> ExitCode {
         Some("model") => model(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("capture-diff") => capture_diff(&args[1..]),
         Some("render-graph") => render_graph::render_graph(&args[1..]).map(|()| ExitCode::SUCCESS),
+        Some("check-math") => check_math::check_math(&args[1..]),
         Some("hooks") => match args[1..] {
             [ref cmd] if cmd == "install" => hooks_install().map(|()| ExitCode::SUCCESS),
             _ => {

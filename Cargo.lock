@@ -139,6 +139,7 @@ dependencies = [
  "anyhow",
  "ash",
  "embed-resource",
+ "object",
  "serde_json",
 ]
 
