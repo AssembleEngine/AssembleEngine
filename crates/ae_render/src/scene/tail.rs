@@ -2,7 +2,7 @@
 //!
 //! * With a render scale or sharpening ([`Scaling`]) the game renders at the
 //!   internal size, and `upscale` (NIS) or `downscale` (supersampling), then
-//!   `sharpen` (NIS), write the display at the output's size first
+//!   `sharpen` (CAS), write the display at the output's size first
 //!   ([`crate::scaling`]); everything below runs on that one.
 //! * HDR: the UI composites onto the display (in paper-white units), then
 //!   `encode` maps the display to the output's encoding (PQ or scRGB).
@@ -410,8 +410,8 @@ impl Tail {
         let s = self.spec;
         let internal = self.internal_extent(extent);
         if let Some(scaler) = self.scaler.as_mut() {
-            let luma = crate::scaling::luma_scale(s.encoding, s.levels);
-            scaler.write(slot, internal, extent, luma);
+            let luma_row = s.working.gamut().luminance_row();
+            scaler.write(slot, internal, extent, s.encoding, s.levels, luma_row);
         }
         if let Some(encode) = self.encode.as_mut() {
             let gamut = if s.encoding.uses_display() {

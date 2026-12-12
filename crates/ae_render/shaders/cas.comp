@@ -1,0 +1,96 @@
+#version 460
+// The tail's `sharpen` pass (src/scaling/mod.rs, `--sharpen`): contrast
+// adaptive sharpening, after AMD FidelityFX CAS (Timothy Lottes; MIT), written
+// anew rather than vendored.
+//
+// Each pixel is blended with its four neighbours through a negative weight:
+//
+//   out = (centre + w * (up + down + left + right)) / (1 + 4w),  w <= 0
+//
+// so flat areas keep their value. How much it sharpens adapts to the local
+// contrast, measured on luminance over the five pixels: the room between the
+// neighbourhood and black (its minimum) or the peak (1 - its maximum),
+// relative to its maximum. CAS itself weights by green and loads a 3x3
+// window; this uses luminance and the cross.
+//
+// Unlike CAS, the result is clamped per channel to the five pixels' range,
+// widened by an overshoot that grows with the sharpness: at most half the
+// range above the brightest (and at most halfway to the peak) and 0.15 of it
+// below the darkest (and no further than 0.15 of the darkest). Without a
+// clamp a small dark detail on a bright ground (a unit on grass) still has
+// room, the negative lobe drives it below black and it clips there: in a
+// battle at sun 3° CAS alone left 14% of the units' pixels near black,
+// against none native. With the range alone, sharpness 1 barely showed after
+// a supersample's downscale; the overshoot is small on the dark side, where
+// the black pixels came from.
+//
+// CAS is a linear filter over 0..1 with 1.0 at the display's peak. The
+// display is linear light in paper-white units, so the pass divides it by
+// the headroom (peak / paper white; 1 in SDR), filters and multiplies back:
+// SDR and HDR alike, and HDR values above paper white pass up to the peak.
+//
+// Bindings: the global set. The handle table holds the input's sampled
+// index (0) and the output's storage index (1); texelFetch combines the
+// input with the pass's sampler (it does not filter).
+#define AE_DECLARE_PUSH 0
+#include "bindless.glsl"
+#include "program.glsl"
+
+layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Cas {
+    // The neighbours' weight at full room: -1 / mix(8, 5, sharpness).
+    float lobe;
+    // The display's peak in paper-white units (1 in SDR).
+    float headroom;
+    uvec2 size;
+    // xyz: the working space's luminance row.
+    vec4 luma;
+    // The overshoot past the range: x above the brightest, y below the
+    // darkest, as shares of the range (CAS_OVERSHOOT x sharpness).
+    vec2 overshoot;
+} ae_uniforms[];
+
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_cas_out[];
+
+// The display at `p` (clamped to the image), scaled so the peak is 1.
+vec4 load(ivec2 p) {
+    p = clamp(p, ivec2(0), ivec2(AE_UNIFORMS.size) - 1);
+    vec4 c = texelFetch(sampler2D(ae_images[AE_BUF(0)], ae_samplers[ae_program.samplerIndex]), p, 0);
+    return vec4(max(c.rgb, 0.0) / AE_UNIFORMS.headroom, c.a);
+}
+
+float luminance(vec3 c) {
+    return dot(c, AE_UNIFORMS.luma.xyz);
+}
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(uvec2(at), AE_UNIFORMS.size))) {
+        return;
+    }
+    vec4 centre = load(at);
+    vec3 up = load(at + ivec2(0, -1)).rgb;
+    vec3 down = load(at + ivec2(0, 1)).rgb;
+    vec3 left = load(at + ivec2(-1, 0)).rgb;
+    vec3 right = load(at + ivec2(1, 0)).rgb;
+
+    float yc = luminance(centre.rgb);
+    float yu = luminance(up);
+    float yd = luminance(down);
+    float yl = luminance(left);
+    float yr = luminance(right);
+    float lo = min(yc, min(min(yu, yd), min(yl, yr)));
+    float hi = max(yc, max(max(yu, yd), max(yl, yr)));
+
+    float room = clamp(min(lo, 1.0 - hi) / max(hi, 1e-6), 0.0, 1.0);
+    float w = sqrt(room) * AE_UNIFORMS.lobe;
+    vec3 sharp = (centre.rgb + w * (up + down + left + right)) / (1.0 + 4.0 * w);
+    vec3 darkest = min(centre.rgb, min(min(up, down), min(left, right)));
+    vec3 brightest = max(centre.rgb, max(max(up, down), max(left, right)));
+
+    vec3 range = brightest - darkest;
+    vec3 low = darkest - AE_UNIFORMS.overshoot.y * min(range, darkest);
+    vec3 high = brightest + AE_UNIFORMS.overshoot.x * min(range, max(1.0 - brightest, 0.0));
+    vec3 out_rgb = clamp(sharp, low, high) * AE_UNIFORMS.headroom;
+    imageStore(ae_cas_out[AE_BUF(1)], at, vec4(out_rgb, centre.a));
+}

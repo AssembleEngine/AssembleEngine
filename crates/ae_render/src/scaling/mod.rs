@@ -9,19 +9,24 @@
 //!     `shaders/nis/`) upscales.
 //!   * Above 1 (supersampling): `shaders/downscale.comp` averages each output
 //!     pixel's footprint by area (a 2×2 box at 2).
-//! * **Sharpen** ([`Scaling::sharpen`], 0 to 1). At a scale of 1 or more,
-//!   NIS's NVSharpen runs at the output's size after any downscale. Below 1
-//!   it is NVScaler's own sharpness ([`Scaling::DEFAULT_UPSCALE_SHARPNESS`]
-//!   when not given).
+//! * **Sharpen** ([`Scaling::sharpen`], 0 to 1; 0 or none: no pass).
+//!   Contrast adaptive sharpening after AMD's CAS (`shaders/cas.comp`, our
+//!   own GLSL, clamped to each pixel's neighbourhood) at the output's size,
+//!   after any upscale or downscale. NVScaler itself runs at its lowest
+//!   sharpness: NIS's sharpening multiplies a pixel by its sharpened luma
+//!   squared, which pushed small dark units on bright ground to near black
+//!   (a battle at sun 3°: 9.4% of the units' pixels, none native; clamped CAS
+//!   0.1%; `docs/PLAN.md` § RG12).
 //!
 //! The UI, the encode and the present always run at the output's size.
 //!
-//! NIS runs after the tonemap, as its guide requires. The display is linear
-//! light in paper-white units in SDR and HDR alike, so both NIS passes use
-//! NIS's linear HDR mode (`shaders/nis/nis_pass.glsl`): its luma is
-//! `sqrt(Y) * 0.2828` and assumes 1.0 = 80 nits. The factor is scaled by
-//! `sqrt(paper white / 80)` in HDR ([`luma_scale`]), the same as scaling the
-//! input into NIS's units and the output back. No pass clamps its output.
+//! Every pass runs after the tonemap on the display, linear light in
+//! paper-white units in SDR and HDR alike. NVScaler runs in NIS's linear HDR
+//! mode (`shaders/nis.comp`): its luma is `sqrt(Y) * 0.2828` and assumes
+//! 1.0 = 80 nits, so the factor is scaled by `sqrt(paper white / 80)` in HDR
+//! ([`luma_scale`]). CAS takes 1.0 as the display's peak, so it filters the
+//! display over the headroom ([`DisplayLevels::headroom`]; 1 in SDR) and
+//! scales back. No pass clips below the display's peak.
 
 mod coef;
 
@@ -41,17 +46,20 @@ pub const SCALED_NAME: &str = "display.scaled";
 /// The display after the sharpen pass.
 pub const SHARPENED_NAME: &str = "display.sharpened";
 
-/// NVScaler's and NVSharpen's tiles, as `shaders/nis/nis_pass.glsl` builds
-/// them (the SDK's choice for NVIDIA GPUs, 128 threads a workgroup).
+/// NVScaler's tile, as `shaders/nis.comp` builds it (the SDK's choice for
+/// NVIDIA GPUs: 32×24 output pixels a workgroup of 128).
 const SCALER_BLOCK: [u32; 2] = [32, 24];
-const SHARPEN_BLOCK: [u32; 2] = [32, 32];
-/// `shaders/downscale.comp`'s workgroup.
+/// `shaders/downscale.comp`'s and `shaders/cas.comp`'s workgroups.
 const DOWNSCALE_GROUP: u32 = 8;
+const CAS_GROUP: u32 = 8;
 
 /// NIS's block: 20 floats.
 const NIS_UNIFORM_BYTES: u32 = 20 * 4;
 /// The downscale's block: `vec2 ratio, uvec2 source, uvec2 target` (std140).
 const DOWNSCALE_UNIFORM_BYTES: u32 = 32;
+/// CAS's block: `float lobe, float headroom, uvec2 size, vec4 luma, vec2
+/// overshoot` (std140, padded to 48).
+const CAS_UNIFORM_BYTES: u32 = 48;
 
 /// The render scale and sharpening settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,9 +67,7 @@ pub struct Scaling {
     /// The size the scene renders at over the output's, per axis: below 1
     /// upscales (NIS), above 1 supersamples, 1 is native.
     pub render_scale: f32,
-    /// Sharpness, 0 to 1. `None` or 0: no sharpen pass. Below a scale of 1
-    /// it is NVScaler's sharpness ([`Self::DEFAULT_UPSCALE_SHARPNESS`] when
-    /// `None`).
+    /// CAS's sharpness, 0 to 1. `None` or 0: no sharpen pass.
     pub sharpen: Option<f32>,
 }
 
@@ -70,8 +76,8 @@ impl Scaling {
     pub const MIN_SCALE: f32 = 0.5;
     /// Supersampling's limit: the downscale reads at most 3×3 texels.
     pub const MAX_SCALE: f32 = 2.0;
-    /// NVScaler's sharpness when `--sharpen` is not given (the SDK samples').
-    pub const DEFAULT_UPSCALE_SHARPNESS: f32 = 0.5;
+    /// NVScaler's sharpness: its lowest (CAS sharpens instead).
+    pub const UPSCALE_SHARPNESS: f32 = 0.0;
 
     /// Checked settings: `render_scale` in `[0.5, 2]`, `sharpen` in `[0, 1]`.
     pub fn new(render_scale: f32, sharpen: Option<f32>) -> Result<Self> {
@@ -115,17 +121,45 @@ impl Scaling {
         self.render_scale > 1.0
     }
 
-    /// Whether NVSharpen runs at the output's size: a scale of 1 or more
-    /// with a sharpness above 0 (0 skips the pass; below a scale of 1
-    /// NVScaler sharpens).
+    /// Whether CAS runs at the output's size: a sharpness above 0.
     pub fn sharpens(&self) -> bool {
-        self.sharpen.is_some_and(|s| s > 0.0) && !self.upscales()
+        self.sharpen.is_some_and(|s| s > 0.0)
     }
+}
 
-    /// NVScaler's or NVSharpen's sharpness.
-    pub fn sharpness(&self) -> f32 {
-        self.sharpen.unwrap_or(Self::DEFAULT_UPSCALE_SHARPNESS)
+/// CAS's weight on the four neighbours at full room for `sharpness`: from
+/// -1/8 at 0 to -1/5 at 1 (AMD's mapping).
+pub fn cas_lobe(sharpness: f32) -> f32 {
+    let s = sharpness.clamp(0.0, 1.0);
+    -1.0 / (8.0 + (5.0 - 8.0) * s)
+}
+
+/// How far CAS may pass the five pixels' range at sharpness 1, as a share of
+/// it: above the brightest (bounded by the room to the peak) and below the
+/// darkest (bounded by the darkest itself). Both scale with the sharpness.
+/// The clamp alone made sharpness 1 hard to see after a supersample's box
+/// downscale; the dark side stays small because dark units on bright ground
+/// are where an undershoot turns pixels black. In a battle at sun 3°, render
+/// scale 2, CAS 1: edge energy on the army 31.7 with the plain clamp, 39.3
+/// with this, and no unit pixel near black (native CAS 1: 0.6%).
+const CAS_OVERSHOOT: [f32; 2] = [0.5, 0.15];
+
+/// CAS's block bytes: the lobe, the display's headroom (1 in SDR), the
+/// image's size, the working space's luminance row and the overshoot.
+fn cas_block(sharpness: f32, headroom: f32, size: vk::Extent2D, luma: [f32; 3]) -> Vec<u8> {
+    let s = sharpness.clamp(0.0, 1.0);
+    let mut bytes = Vec::with_capacity(CAS_UNIFORM_BYTES as usize);
+    for v in [cas_lobe(sharpness), headroom.max(1e-3)] {
+        bytes.extend_from_slice(&v.to_le_bytes());
     }
+    for v in [size.width, size.height] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let [up, down] = CAS_OVERSHOOT;
+    for v in [luma[0], luma[1], luma[2], 0.0, up * s, down * s, 0.0, 0.0] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    bytes
 }
 
 /// The linear mode's luma scale for the display's levels: `sqrt(paper
@@ -140,9 +174,7 @@ pub fn luma_scale(encoding: OutputEncoding, levels: DisplayLevels) -> f32 {
 }
 
 /// `NVScalerUpdateConfig` (NIS_Config.h) for the linear HDR mode, no
-/// viewports: the block `shaders/nis/nis_pass.glsl` reads, then the luma
-/// scale. NVSharpen's config is the same with `input == output`
-/// (`NVSharpenUpdateConfig`).
+/// viewports: the block `shaders/nis.comp` reads, then the luma scale.
 pub fn config(sharpness: f32, input: vk::Extent2D, output: vk::Extent2D, luma_scale: f32) -> [f32; 20] {
     let sharpness = sharpness.clamp(0.0, 1.0);
     let slider = sharpness - 0.5;
@@ -281,9 +313,9 @@ impl Scaler {
                     gpu,
                     bindless,
                     "sharpen",
-                    spirv!("nis_sharpen.comp"),
-                    NIS_UNIFORM_BYTES,
-                    4,
+                    spirv!("cas.comp"),
+                    CAS_UNIFORM_BYTES,
+                    2,
                     frames,
                 )
             })
@@ -307,21 +339,33 @@ impl Scaler {
     }
 
     /// The slot's blocks for a display at `internal` and an output of
-    /// `output`, with the display's luma scale.
-    pub fn write(&mut self, slot: usize, internal: vk::Extent2D, output: vk::Extent2D, luma: f32) {
-        let sharpness = self.settings.sharpness();
-        let nis = |input, output| -> Vec<u8> {
-            let words = config(sharpness, input, output, luma);
-            words.iter().flat_map(|w| w.to_le_bytes()).collect()
-        };
+    /// `output`, encoded as `encoding` at `levels`, lit in a working space
+    /// whose luminance row is `luma_row`.
+    pub fn write(
+        &mut self,
+        slot: usize,
+        internal: vk::Extent2D,
+        output: vk::Extent2D,
+        encoding: OutputEncoding,
+        levels: DisplayLevels,
+        luma_row: [f32; 3],
+    ) {
         if let Some(u) = self.upscaler.as_mut() {
-            u.program.write_uniforms(slot, &nis(internal, output));
+            let luma = luma_scale(encoding, levels);
+            let words = config(Scaling::UPSCALE_SHARPNESS, internal, output, luma);
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            u.program.write_uniforms(slot, &bytes);
         }
         if let Some(d) = self.downscale.as_mut() {
             d.write_uniforms(slot, &downscale_block(internal, output));
         }
-        if let Some(s) = self.sharpen.as_mut() {
-            s.write_uniforms(slot, &nis(output, output));
+        if let (Some(s), Some(sharpness)) = (self.sharpen.as_mut(), self.settings.sharpen) {
+            let headroom = if encoding.uses_display() {
+                levels.headroom()
+            } else {
+                1.0
+            };
+            s.write_uniforms(slot, &cas_block(sharpness, headroom, output, luma_row));
         }
     }
 
@@ -346,16 +390,19 @@ impl Scaler {
         }
     }
 
-    /// NVSharpen from `input` to `output`, both at the output's size.
+    /// CAS from `input` to `output`, both at the output's size.
     pub fn record_sharpen(&self, ctx: &PassContext<'_>, input: ImageBinding, output: ImageBinding) -> Result<()> {
         let s = self.sharpen.as_ref().context("no sharpen pass made")?;
-        let handles = [
+        let (sampled, storage) = (
             input.sampled.context("the sharpen's input has no sampled index")?,
-            0,
-            0,
             output.storage.context("the sharpen's output has no storage index")?,
-        ];
-        s.record(ctx, &handles, self.sampler.index, groups(output.extent, SHARPEN_BLOCK))
+        );
+        s.record(
+            ctx,
+            &[sampled, storage],
+            self.sampler.index,
+            groups(output.extent, [CAS_GROUP; 2]),
+        )
     }
 
     pub fn retire(&mut self, bindless: &mut Bindless) {
@@ -409,9 +456,8 @@ mod tests {
     fn the_settings_pick_the_passes() {
         let up = Scaling::new(0.5, None).unwrap();
         assert!(up.upscales() && !up.downscales() && !up.sharpens());
-        assert_eq!(up.sharpness(), Scaling::DEFAULT_UPSCALE_SHARPNESS);
         let up_sharp = Scaling::new(0.5, Some(0.8)).unwrap();
-        assert!(!up_sharp.sharpens() && up_sharp.sharpness() == 0.8);
+        assert!(up_sharp.upscales() && up_sharp.sharpens());
         let native = Scaling::new(1.0, None).unwrap();
         assert!(!native.active());
         let sharp = Scaling::new(1.0, Some(0.3)).unwrap();
@@ -421,7 +467,7 @@ mod tests {
         let ss_zero = Scaling::new(2.0, Some(0.0)).unwrap();
         assert!(ss_zero.active() && ss_zero.downscales() && !ss_zero.sharpens());
         let up_zero = Scaling::new(0.5, Some(0.0)).unwrap();
-        assert!(up_zero.active() && up_zero.sharpness() == 0.0);
+        assert!(up_zero.active() && !up_zero.sharpens());
         let ss = Scaling::new(2.0, Some(0.3)).unwrap();
         assert!(ss.downscales() && ss.sharpens());
     }
@@ -486,6 +532,18 @@ mod tests {
         for (i, (a, b)) in c.iter().zip(expected).enumerate() {
             assert!((a - b).abs() < 1e-6, "word {i}: {a} vs {b}");
         }
+    }
+
+    /// AMD's mapping: -1/8 at sharpness 0, -1/5 at 1.
+    #[test]
+    fn cas_lobe_spans_amds_range() {
+        assert_eq!(cas_lobe(0.0), -0.125);
+        assert!((cas_lobe(1.0) + 0.2).abs() < 1e-7);
+        assert!(cas_lobe(0.5) < cas_lobe(0.0) && cas_lobe(0.5) > cas_lobe(1.0));
+        assert_eq!(
+            cas_block(0.5, 1.78, extent(4, 2), [0.2126, 0.7152, 0.0722]).len(),
+            CAS_UNIFORM_BYTES as usize
+        );
     }
 
     #[test]

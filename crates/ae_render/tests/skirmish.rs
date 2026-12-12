@@ -949,7 +949,7 @@ fn terrain_renders_offscreen() {
 /// The tail's render scale and sharpening (`ae-client --render-scale`,
 /// `--sharpen`): the module renders the sloped terrain and the sky at half
 /// or twice the output's size per axis, the tail upscales (NIS) or averages
-/// down, and sharpens (NIS) when asked. The frame read back at the output's
+/// down, and sharpens (CAS) when asked. The frame read back at the output's
 /// size stays close to the native one in SDR, scRGB and HDR10, and in HDR
 /// the display's values above paper white pass unclamped.
 #[test]
@@ -996,6 +996,7 @@ fn the_tail_scales_and_sharpens_the_display_in_sdr_and_hdr() {
     };
     let modes = [
         ("upscale 0.5", Scaling::new(0.5, None).unwrap()),
+        ("upscale 0.5 + sharpen 0.5", Scaling::new(0.5, Some(0.5)).unwrap()),
         ("supersample 2", Scaling::new(2.0, None).unwrap()),
         ("sharpen 0.5", Scaling::new(1.0, Some(0.5)).unwrap()),
         ("supersample 1.5 + sharpen 0.5", Scaling::new(1.5, Some(0.5)).unwrap()),
@@ -1036,9 +1037,11 @@ fn the_tail_scales_and_sharpens_the_display_in_sdr_and_hdr() {
                     max <= levels.headroom() * 1.01,
                     "{encoding:?} {name}: max {max} over the peak"
                 );
-                // Averaging down lowers a small highlight's peak; the other
-                // passes keep the sky's highlights above paper white.
-                if !scaling.downscales() {
+                // Rendered at another size a small highlight peaks lower
+                // (and NVScaler and the downscale stay within their source
+                // texels); at the output's size the sharpen keeps the sky's
+                // highlights above paper white.
+                if !scaling.downscales() && !scaling.upscales() {
                     assert!(max > 1.0, "{encoding:?} {name}: nothing above paper white (max {max})");
                 }
             }

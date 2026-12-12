@@ -6,6 +6,7 @@
 # compiler: 2026.4
 # compiler-id: 438b62502192c290
 # compiler-version: 2026.4 | 1:1.4.363.0 | 1:1.4.363.0 | Target: SPIR-V 1.0
+cas.comp 41ad063c7afb277c
 composite.frag f56f18fe2146001a
 decal_cones.comp 9c4f513fcee537e9
 decal_relief_probe.comp ef4f7faf215e4b69
@@ -14,8 +15,7 @@ downscale.comp cdff949272e19e95
 encode.frag c1e77748219152c1
 fullscreen.vert ec60572354b8cd25
 mipgen.comp d6df93250ebd2ddc
-nis.comp 70741ce5b1965e57
-nis_sharpen.comp b3e4da9705a25933
+nis.comp a4b3eee5fb17ac1f
 test_flat.frag f905f2e6571b8399
 test_mixed.frag d768aa0745d7c8b4
 test_mrt.frag 9b3f96dec6ab67df

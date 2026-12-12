@@ -246,6 +246,8 @@
 #define NIS_SCALE_FLOAT NVF(1.f)
 
 // NIS output clamp
+// AssembleEngine: the includer may define NVCLAMP (README.md here).
+#ifndef NVCLAMP
 #if NIS_CLAMP_OUTPUT
 #if NIS_HDR_MODE == NIS_HDR_MODE_LINEAR
 #define NVCLAMP(x) ( clamp(x, 0.0f, 12.5f) )
@@ -255,6 +257,7 @@
 #else
 #define NVCLAMP(x) (x)
 #endif
+#endif // NVCLAMP
 
 NVF getY(NVF3 rgba)
 {

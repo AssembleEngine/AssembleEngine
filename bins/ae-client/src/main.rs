@@ -102,9 +102,9 @@
 //! `--render-scale S` renders the scene at the window's size times S (0.5 to
 //! 2 per axis): below 1 the engine's tail upscales it with NVIDIA Image
 //! Scaling, above 1 it supersamples and averages it down
-//! (`ae_render::scaling`). `--sharpen X` (0 to 1) runs NIS's sharpener at
-//! the window's size (0 skips it), or below a scale of 1 sets the upscaler's
-//! sharpness (0.5 when not given). Both run before the UI and the encode; the UI stays
+//! (`ae_render::scaling`). `--sharpen X` (0 to 1; 0 skips it) runs contrast
+//! adaptive sharpening (after AMD's CAS) at the window's size, after any
+//! upscale or downscale. Both run before the UI and the encode; the UI stays
 //! at the window's size.
 //!
 //! `--hdr off|auto|hdr10|scrgb` picks the swapchain's encoding (M13 stage 5;
@@ -358,7 +358,7 @@ struct Options {
     /// `--render-scale S`: the scene renders at the output's size times S
     /// and the tail scales it to the output's (1: native).
     render_scale: f32,
-    /// `--sharpen X`: NIS's sharpness, 0 to 1 (`None` or 0: no sharpen
+    /// `--sharpen X`: CAS's sharpness, 0 to 1 (`None` or 0: no sharpen
     /// pass).
     sharpen: Option<f32>,
     /// `--bench`: scenes to measure instead of opening a window.
