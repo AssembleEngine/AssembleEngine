@@ -732,7 +732,7 @@ Two rules keep this from tangling:
 | a scene pass (terrain, units, shadows, water, particles, decals, lights, post) | `client/skirmish/src/*.rs` and `shaders/`; the engine side of the contract in `crates/ae_render/src/scene/` (`mod.rs`, `replay.rs`, `pipelines.rs`), `executor.rs` |
 | an engine input the module reads (`engine.*`) | `crates/ae_render/src/scene/{ground,units,decals,game}.rs` |
 | the engine's tail (UI, encode, present, readback) | `crates/ae_render/src/scene/tail.rs`, `encode.rs`, `ui.rs` |
-| the render scale and sharpening (NIS upscale, supersample downscale, NIS sharpen) | `crates/ae_render/src/scaling/mod.rs`, `shaders/nis/nis_pass.glsl`, `shaders/downscale.comp` |
+| the render scale and sharpening (NIS upscale, supersample downscale, CAS sharpen) | `crates/ae_render/src/scaling/mod.rs`, `shaders/nis.comp`, `shaders/downscale.comp`, `shaders/cas.comp` |
 | the water (surface, settings, the baked shore field and caustics, and the M16 stack's design and survey) | `client/skirmish/src/{water,waves,reflect,params}.rs`, `client/skirmish/shaders/water*`, `crates/ae_render/src/water/` (the CPU textures), `docs/water.md` |
 | a resource's descriptor or handle | `crates/ae_render/src/bindless.rs`, `shaders/bindless.glsl` (the push table), `executor.rs` (`Binding`) |
 | how the output reaches the display (colour space, HDR) | `crates/ae_render/src/swapchain.rs`, `display.rs`, `scene/app.rs` |

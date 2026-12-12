@@ -10275,7 +10275,14 @@ load average about 5 during the runs):
     the scale at declare time.
   - The cost of `upscale`, `downscale` and `sharpen` is not measured (`bench-diff`, with the
     user's consent). `ae-client --bench` takes no render scale yet.
-  - One workgroup shape: NVIDIA's (128 threads; the SDK picks 256 for AMD and Intel).
+  - NVScaler's workgroup is NVIDIA's (128 threads; the SDK picks 256 for AMD and Intel).
+  - NVScaler darkens small dark units on bright ground even at its lowest sharpness (0.9% of the
+    battle's unit pixels near black at render scale 0.67, none native; § RG12, Built). An
+    upscaler that clamps to its neighbourhood (FSR 1's EASU clamps to the 2×2 texels' range) would
+    not.
+  - The units' level of detail follows the internal size (`client/skirmish/src/units.rs` sizes
+    units in the frame's pixels), the terrain's the output's. Render scale 2 picks finer unit
+    levels and 0.5 coarser ones.
   - The render scale is fixed for the run; there is no in-game setting.
 
 - **Shadow levels** (§ Shadow levels follow the receiver):
@@ -11972,27 +11979,65 @@ half-resolution composite and where the jitter must go.
 
 **Built (2026-12-12): render scale and sharpening in the tail** (`ae_render::scaling`,
 `ae-client --render-scale S --sharpen X`). The spatial step, with NVIDIA Image Scaling (NIS SDK
-v1.0.3, MIT, vendored in `crates/ae_render/shaders/nis/`) in place of FSR 1:
+v1.0.3, MIT, vendored in `crates/ae_render/shaders/nis/`) in place of FSR 1's upscaler and our own
+contrast adaptive sharpening (after AMD's CAS) in place of RCAS:
 
 - The scene module declares its graph for the internal size (the output's size times S, 0.5 to 2
   per axis) and sees nothing else. The camera and the terrain LOD's pixel scale follow the output.
 - The engine's tail takes the game's `display` at that size. Below 1, `upscale` runs NIS's
-  NVScaler. Above 1 (supersampling), `downscale` averages each output pixel's footprint by area (a
-  2×2 box at 2; `shaders/downscale.comp`). With `--sharpen` above 0 at a scale of 1 or more,
-  `sharpen` runs NIS's NVSharpen at the output's size (0 skips it); below 1 the value is NVScaler's sharpness (0.5 by
-  default). Then the UI, the encode and the present run at the output's size as before.
-- NIS runs in its linear HDR mode in SDR and HDR alike, because `display` is linear light in
+  NVScaler at its lowest sharpness. Above 1 (supersampling), `downscale` averages each output
+  pixel's footprint by area (a 2×2 box at 2; `shaders/downscale.comp`). With `--sharpen` above 0,
+  `sharpen` (`shaders/cas.comp`) runs at the output's size after either (0 skips it). Then the UI,
+  the encode and the present run at the output's size as before.
+- NVScaler runs in NIS's linear HDR mode in SDR and HDR alike, because `display` is linear light in
   paper-white units in both. The mode's luma (`sqrt(Y) × 0.2828`, which takes 1.0 as 80 nits) is
-  scaled by `sqrt(paper white / 80)` in HDR. The SDK's header has one change for this, an `#ifndef`
-  around `kHDRCompressionFactor`. No pass clamps: HDR values above paper white pass.
-- Tests: `scaling` unit tests (NIS's config port against the SDK's values, the size rules), and
-  the GPU test `the_tail_scales_and_sharpens_the_display_in_sdr_and_hdr`. On the sloped terrain at
-  320×200 it compares upscale 0.5, supersample 2, sharpen 0.5 and supersample 1.5 with sharpen 0.5
-  to the native frame in SDR, scRGB and HDR10 (paper white 203, peak 361). The mean luminance
-  moves at most 0.0015 of 0.294. The mean absolute difference is 0.0025 (supersample 2) to 0.0120
-  (upscale 0.5). The HDR maxima reach 1.46–1.50 paper white, except under supersampling (1.006,
-  the sky's small highlights averaged). Validation and synchronization validation are silent. Not
-  measured: cost (no benchmark run).
+  scaled by `sqrt(paper white / 80)` in HDR. NVScaler's output is clamped to the range of the 2×2
+  source texels around its sample, as FSR 1's EASU does, in place of the SDK's 0 to 12.5; without
+  it the scaler's own lobes left 0.9% of the units' pixels near black (table below). The SDK's
+  header has two changes for these, each an `#ifndef`: `kHDRCompressionFactor` and `NVCLAMP`.
+- The sharpen pass is CAS's filter rewritten as plain GLSL: four neighbours through a negative
+  weight, scaled by `sqrt` of the room between the five pixels' luminance range and black or the
+  peak. It filters `display / headroom` (1.0 at the display's peak, as CAS wants; headroom 1 in SDR)
+  and scales back. Unlike CAS it clamps each channel to the five pixels' range, widened by an
+  overshoot that grows with the sharpness: at 1, half the range above the brightest (at most halfway
+  to the peak) and 0.15 of it below the darkest (at most 0.15 of the darkest). With the range alone,
+  sharpness 1 after a supersample measured below the native frame's edge energy (31.7 against
+  31.8); the dark side stays small because the near-black pixels come from undershoots there (an
+  equal 0.5 on both sides left 5.7% near black at native, CAS 1).
+- Why not NIS's sharpener, and why the clamps. In a 10,000-a-side battle at sun 3°
+  (`--battle --sun-angle 3`, camera 1750,1850,1003,0.78,0.95, 40 s, 1280×720 SDR), on the
+  foreground army's pixels (62,656, masked as not-grass in the native frame). Edge energy is the
+  mean absolute luminance step to the right and down neighbours (sRGB 8-bit values), over the
+  army's region and over a patch of bare ground:
+
+  | mode | units' mean | darkest 10% | near black (< 0.01) | army edges | ground edges |
+  | --- | --- | --- | --- | --- | --- |
+  | native | 0.145 | 0.027 | 0.0% | 31.8 | 23.7 |
+  | NIS NVSharpen 0.5 | 0.153 | 0.011 | 9.4% | | |
+  | CAS 0.5, unclamped | 0.140 | 0.006 | 14.0% | | |
+  | CAS 0.5 (built) | 0.149 | 0.023 | 0.2% | 37.8 | 31.0 |
+  | CAS 1 (built) | 0.145 | 0.021 | 0.6% | 41.9 | 37.1 |
+  | render scale 2 | 0.174 | 0.049 | 0.0% | 27.8 | 28.3 |
+  | render scale 2, CAS 0.5 | 0.171 | 0.041 | 0.0% | 34.3 | 38.2 |
+  | render scale 2, CAS 1 | 0.171 | 0.038 | 0.0% | 39.3 | 46.4 |
+  | render scale 2, CAS 1, range clamp only | 0.169 | 0.042 | 0.0% | 31.7 | 33.9 |
+  | render scale 0.67 (NVScaler, clamped) | 0.180 | 0.038 | 0.0% | 23.8 | 15.8 |
+  | render scale 0.67, CAS 0.5 | 0.179 | 0.030 | 0.0% | 28.7 | 20.4 |
+
+  NIS's linear mode multiplies a pixel by its sharpened luma squared, so the undershoot at a small
+  dark unit on bright grass is squared. Unclamped CAS keeps enough room there (a 0.03 pixel among
+  0.4 neighbours has room 0.075, weight `sqrt` 0.27 of the lobe) to drive the pixel below 0, where
+  it clips. Render scale 2 brightens the units' mean: units pick finer levels of detail and
+  their edges average with the grass. Its box downscale softens edges about as much as the range
+  clamp let CAS sharpen them, hence the overshoot.
+- Tests: `scaling` unit tests (NIS's config port against the SDK's values, CAS's lobe, the size
+  rules), and the GPU test `the_tail_scales_and_sharpens_the_display_in_sdr_and_hdr`. On the sloped
+  terrain at 320×200 it compares upscale 0.5, upscale 0.5 with sharpen 0.5, supersample 2, sharpen
+  0.5 and supersample 1.5 with sharpen 0.5 to the native frame in SDR, scRGB and HDR10 (paper
+  white 203, peak 361). The mean luminance moves at most 0.0007 of 0.294. The mean absolute
+  difference is 0.0025 (supersample 2) to 0.0075 (upscale 0.5 with sharpen 0.5). In HDR the passes
+  at the output's size keep highlights above paper white (sharpen 0.5: 1.23). Validation and
+  synchronization validation are silent. Not measured: cost (no benchmark run).
 - Upscaled ground textures look softer than native: at the internal size they sample coarser mips.
   The game's samplers have no mip bias for the render scale (TODO).
 
