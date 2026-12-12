@@ -256,3 +256,71 @@ pub fn digest(k: usize, canonical: bool) -> u64 {
     }
     h.0
 }
+
+/// Op `k` one input at a time, for the NaN trap test (the sim's WASM traps
+/// on the first NaN a float operation makes, so one call covers one input).
+/// The same inputs as [`digest`].
+pub struct Cases {
+    k: usize,
+    a: Rng,
+    b: Rng,
+    i: u32,
+}
+
+/// [`Cases::next`]'s result: an argument was a NaN.
+pub const NAN_IN: u32 = 1;
+/// [`Cases::next`]'s result: the op returns a float, and it was a NaN.
+pub const NAN_OUT: u32 = 2;
+
+impl Cases {
+    pub fn new(k: usize) -> Self {
+        Self {
+            k,
+            a: Rng(0xae5e_ed00 ^ k as u64),
+            b: Rng(0x0b5e_ed00 ^ (k as u64).rotate_left(17)),
+            i: 0,
+        }
+    }
+
+    /// Run the next input: [`NAN_IN`] and [`NAN_OUT`] bits.
+    #[inline(never)]
+    pub fn next(&mut self) -> u32 {
+        use core::hint::black_box as bb;
+        let i = self.i;
+        self.i += 1;
+        let j = (i + 7) % INPUTS;
+        let (a, b) = (&mut self.a, &mut self.b);
+        let code = |x: bool, r: bool| (x as u32 * NAN_IN) | (r as u32 * NAN_OUT);
+        match &OPS[self.k].1 {
+            Op::U(f) => {
+                let x = input(a, i);
+                code(x.is_nan(), bb(*f)(bb(x)).is_nan())
+            }
+            Op::B(f) => {
+                let (x, y) = (input(a, i), input(b, j));
+                code(x.is_nan() || y.is_nan(), bb(*f)(bb(x), bb(y)).is_nan())
+            }
+            Op::U64(f) => {
+                let x = input64(a, i);
+                code(x.is_nan(), bb(*f)(bb(x)).is_nan())
+            }
+            Op::B64(f) => {
+                let (x, y) = (input64(a, i), input64(b, j));
+                code(x.is_nan() || y.is_nan(), bb(*f)(bb(x), bb(y)).is_nan())
+            }
+            Op::X(f) => {
+                let (x, y) = (input(a, i), input(b, j));
+                bb(bb(*f)(bb(x), bb(y)));
+                code(x.is_nan() || y.is_nan(), false)
+            }
+            Op::F(f) => {
+                let (x, y) = (input(a, i), input(b, j));
+                code(x.is_nan() || y.is_nan(), bb(*f)(bb(x), bb(y)).is_nan())
+            }
+            Op::D(f) => {
+                let (x, y) = (input(a, i), input(b, j));
+                code(x.is_nan() || y.is_nan(), bb(*f)(bb(x), bb(y)).is_nan())
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 //! A trapping system becomes a tick error that names the system and carries
 //! what the guest wrote to stderr: a panic's message, or Rust's message for a
-//! failed allocation (`trap_guest`). And the guest heap's room: the whole
+//! failed allocation (`trap_guest`), or the NaN trap. And the guest heap's room: the whole
 //! pool by default, less with a limit.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig};
@@ -26,6 +26,15 @@ fn a_panic_names_the_system_and_says_why() -> Result<()> {
     let text = tick_error(1, RuntimeConfig::default())?;
     assert!(text.contains("system `fail` trapped"), "{text}");
     assert!(text.contains("trap_guest: deliberate panic at tick 1"), "{text}");
+    Ok(())
+}
+
+/// A float operation that makes a NaN stops the tick (`ae_wasm::sim_config`).
+#[test]
+fn a_nan_names_the_system() -> Result<()> {
+    let text = tick_error(4, RuntimeConfig::default())?;
+    assert!(text.contains("system `fail` trapped"), "{text}");
+    assert!(text.contains("float operation produced a NaN"), "{text}");
     Ok(())
 }
 

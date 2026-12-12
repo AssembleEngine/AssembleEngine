@@ -2,7 +2,8 @@
 //! parameter says: 1 panics with a known message, 2 asks for 1.5 GiB (the
 //! tests give the heap less), so the allocation fails, and 3 takes 1 GiB,
 //! touches its ends and frees it (without touching the rest, so it costs
-//! almost no physical memory).
+//! almost no physical memory), 4 takes the square root of -1 (a NaN the sim's
+//! NaN trap stops).
 
 use ae_sdk::{Run, schedule, system};
 
@@ -23,6 +24,10 @@ fn fail(run: &Run) {
             spare[0].write(1);
             spare[(1 << 30) - 1].write(2);
             std::hint::black_box(&block);
+        }
+        4 => {
+            let x = std::hint::black_box(-1.0f32);
+            std::hint::black_box(x.sqrt());
         }
         _ => {}
     }

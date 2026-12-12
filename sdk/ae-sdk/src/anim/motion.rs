@@ -120,9 +120,9 @@ impl Profile {
         let mut peak = top;
         if ramps(top) > l {
             peak = match (fa, fd) {
-                (true, true) => libm::sqrtf((2.0 * a * d * l + d * v0 * v0) / (a + d)),
-                (false, true) => libm::sqrtf(2.0 * d * l),
-                (true, false) => libm::sqrtf(v0 * v0 + 2.0 * a * l),
+                (true, true) => f32::sqrt((2.0 * a * d * l + d * v0 * v0) / (a + d)),
+                (false, true) => f32::sqrt(2.0 * d * l),
+                (true, false) => f32::sqrt(v0 * v0 + 2.0 * a * l),
                 (false, false) => top,
             }
             .min(top);

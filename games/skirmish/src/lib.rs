@@ -334,9 +334,9 @@ pub const PLACE_HOLE: f32 = 40.0;
 /// metres clear.
 pub fn place(i: u64) -> (f32, f32) {
     const GOLDEN: f32 = 2.399_963;
-    let c = libm::sqrtf(PLACE_AREA / core::f32::consts::PI);
+    let c = f32::sqrt(PLACE_AREA / core::f32::consts::PI);
     let skip = (PLACE_HOLE / c) * (PLACE_HOLE / c);
-    let r = c * libm::sqrtf(i as f32 + skip);
+    let r = c * f32::sqrt(i as f32 + skip);
     let turns = i as f32 * GOLDEN / core::f32::consts::TAU;
     let a = (turns - libm::floorf(turns)) * core::f32::consts::TAU;
     let (cos, sin) = cos_sin(a);
@@ -346,7 +346,7 @@ pub fn place(i: u64) -> (f32, f32) {
 /// How far [`place`] reaches for `units` units, with a margin.
 fn reach(units: u64) -> f32 {
     let (x, y) = place(units.saturating_sub(1));
-    libm::sqrtf(x * x + y * y) + 30.0
+    f32::sqrt(x * x + y * y) + 30.0
 }
 
 fn spawn(def: &str, ally: u32, x: f32, y: f32) {
@@ -979,9 +979,9 @@ fn stood(heading: Orientation, ground: &Ground, upright: f32) -> Orientation {
     if t == 0.0 || (ground.nx == 0.0 && ground.nz == 0.0) {
         return heading;
     }
-    let ny = libm::sqrtf((1.0 - ground.nx * ground.nx - ground.nz * ground.nz).max(0.0));
+    let ny = f32::sqrt((1.0 - ground.nx * ground.nx - ground.nz * ground.nz).max(0.0));
     let (x, y, z) = (ground.nx * t, 1.0 + (ny - 1.0) * t, ground.nz * t);
-    let len = libm::sqrtf(x * x + y * y + z * z);
+    let len = f32::sqrt(x * x + y * y + z * z);
     let (x, y, z) = (x / len, y / len, z / len);
     // The arc from up to (x, y, z): axis up × n, half-way by 1 + up·n.
     let tilt = qnorm([z, 0.0, -x, 1.0 + y]);
@@ -1079,7 +1079,7 @@ fn face(run: &Run) {
         let anim = Animator::new(ids[i], run.tick());
         let (layer, clip) = gait(l);
         let running = clip == n.run;
-        let pace = libm::sqrtf(speed2) * n.run_per_metre / b.radius;
+        let pace = f32::sqrt(speed2) * n.run_per_metre / b.radius;
         if !running && speed2 > RUN_FROM * RUN_FROM {
             crossfade(&anim, l, n.run, 200).speed(pace);
         } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || clip == 0 {

@@ -7,13 +7,18 @@
 //! hashes the results' bits, one digest per function. The digests are pinned
 //! below, and CI runs this test on each platform. The same kernel built as a
 //! sim guest must give the same digests under `ae_wasm::sim_config`.
+//!
+//! The sim's WASM traps on every NaN a float operation makes
+//! (`cranelift_nan_trap`). The digests run with NaN canonicalization in its
+//! place, the trap's only alternative: the trap pass adds checks and changes
+//! no other result. `nan_traps_where_it_is_made` runs the real config.
 
 #[path = "float_guest/src/kernel.rs"]
 mod kernel;
 
 use anyhow::{Result, ensure};
 use std::path::Path;
-use wasmtime::{ExternType, Linker, Module, SharedMemory, Store};
+use wasmtime::{Config, ExternType, Instance, Linker, Module, SharedMemory, Store, Trap};
 
 /// Each op's digests, the same on every platform: its values (every NaN as
 /// the canonical NaN), natively and in WASM, and WASM's raw bits.
@@ -105,10 +110,11 @@ fn native() -> Digests {
         .collect()
 }
 
-fn wasm() -> Result<Digests> {
+/// The kernel's guest, instantiated under `config`.
+fn guest(config: &Config) -> Result<(Store<()>, Instance)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/float_guest/Cargo.toml");
     let bytes = ae_sim::build::build_guest(&manifest, "ae_sim_tests_float_guest")?;
-    let engine = wasmtime::Engine::new(&ae_wasm::sim_config(ae_wasm::Metering::None))?;
+    let engine = wasmtime::Engine::new(config)?;
     let module = Module::new(&engine, &bytes)?;
     let mut store = Store::new(&engine, ());
     let mut linker = Linker::new(&engine);
@@ -120,6 +126,15 @@ fn wasm() -> Result<Digests> {
     }
     linker.define_unknown_imports_as_traps(&module)?;
     let instance = linker.instantiate(&mut store, &module)?;
+    Ok((store, instance))
+}
+
+fn wasm() -> Result<Digests> {
+    // The sim's config with canonicalization for the trap (see the top).
+    let mut config = ae_wasm::sim_config(ae_wasm::Metering::None);
+    config.cranelift_nan_trap(false);
+    config.cranelift_nan_canonicalization(true);
+    let (mut store, instance) = guest(&config)?;
     let ops = instance
         .get_typed_func::<(), u32>(&mut store, "ops")?
         .call(&mut store, ())?;
@@ -164,5 +179,74 @@ fn floats_are_the_same_on_every_platform() -> Result<()> {
         }
     }
     ensure!(off.is_empty(), "{platform}: {off:#?}");
+    Ok(())
+}
+
+/// Inputs per op for the NaN trap test (one call each).
+const TRAP_INPUTS: u32 = 1 << 12;
+
+/// Ops whose NaN no float operation makes, so it does not trap where it is
+/// made: libm's software `sqrt` (what WASM gets) returns a NaN constant for a
+/// negative argument. Sim code uses `f32::sqrt` (WASM's `sqrt` instruction,
+/// correctly rounded like libm's: the same bits for every non-NaN input) and
+/// such a NaN traps at its first use in arithmetic.
+const UNTRAPPED: &[&str] = &["libm::sqrtf", "libm::sqrt"];
+
+/// Digest of which inputs trap and which make or take a NaN, over every op:
+/// the same on every platform.
+const TRAP_PIN: u64 = 0x8791be74c6cf9b16;
+
+#[test]
+fn nan_traps_where_it_is_made() -> Result<()> {
+    let mut config = ae_wasm::sim_config(ae_wasm::Metering::None);
+    config.wasm_backtrace_max_frames(None);
+    let (mut store, instance) = guest(&config)?;
+    let begin = instance.get_typed_func::<u32, ()>(&mut store, "begin")?;
+    let next = instance.get_typed_func::<(), u32>(&mut store, "next")?;
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut untrapped = Vec::new();
+    let mut table = Vec::new();
+    for (k, (name, _)) in kernel::OPS.iter().enumerate() {
+        let mut cases = kernel::Cases::new(k);
+        begin.call(&mut store, k as u32)?;
+        // made and trapped, made and not trapped, traps without a NaN in or out
+        let (mut made, mut missed, mut inner) = (0, 0, 0);
+        for _ in 0..TRAP_INPUTS {
+            // Native: whether the input or the result is a NaN.
+            let code = cases.next();
+            let trapped = match next.call(&mut store, ()) {
+                Ok(_) => false,
+                Err(e) if e.downcast_ref::<Trap>() == Some(&Trap::FloatNaN) => true,
+                Err(e) => return Err(anyhow::Error::from(e).context(format!("{name}: not the NaN trap"))),
+            };
+            let (nan_in, nan_out) = (code & kernel::NAN_IN != 0, code & kernel::NAN_OUT != 0);
+            match (nan_in, nan_out, trapped) {
+                (false, true, true) => made += 1,
+                (false, true, false) => missed += 1,
+                (false, false, true) => inner += 1,
+                _ => {}
+            }
+            hash = (hash ^ (code as u64 | (trapped as u64) << 8)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        if missed > 0 {
+            untrapped.push(*name);
+        }
+        table.push(format!(
+            "{name:<18} made {made:>5} trapped, {missed:>5} not; {inner} traps on an inner NaN"
+        ));
+    }
+    if untrapped != UNTRAPPED || hash != TRAP_PIN {
+        eprintln!("{platform}: NaNs made and trapped per op, over {TRAP_INPUTS} inputs:");
+        for line in &table {
+            eprintln!("    {line}");
+        }
+        eprintln!("    pin as computed here: {hash:#018x}");
+    }
+    ensure!(
+        untrapped == UNTRAPPED,
+        "{platform}: ops whose NaNs do not trap: {untrapped:?}, expected {UNTRAPPED:?}"
+    );
+    ensure!(hash == TRAP_PIN, "{platform}: traps off the pin: {hash:#018x}");
     Ok(())
 }

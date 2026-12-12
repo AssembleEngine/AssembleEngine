@@ -42,15 +42,19 @@ pub enum Metering {
     Fuel,
 }
 
-/// wasmtime settings every sim module runs with. NaN canonicalization and
-/// disabled relaxed SIMD keep float results identical on every platform.
+/// wasmtime settings every sim module runs with. Disabled relaxed SIMD keeps
+/// float results identical on every platform. A NaN is a bug: every float
+/// operation that makes one traps (`Trap::FloatNaN`, at the same instruction
+/// on every platform), so no NaN's platform-dependent bits reach the sim. The
+/// trap replaces NaN canonicalization; wasmtime refuses both at once.
 pub fn sim_config(metering: Metering) -> Config {
     let mut config = Config::new();
     config.wasm_threads(true);
     config.shared_memory(true);
     config.memory_may_move(false);
     config.wasm_relaxed_simd(false);
-    config.cranelift_nan_canonicalization(true);
+    config.cranelift_nan_canonicalization(false);
+    config.cranelift_nan_trap(true);
     config.consume_fuel(metering == Metering::Fuel);
     config
 }

@@ -59,3 +59,13 @@ debug = "line-tables-only"
 # Lifted numeric code is far too slow to test unoptimised.
 [profile.dev]
 opt-level = 1
+
+# wasmtime with `Config::cranelift_nan_trap`: the sim's WASM traps on every NaN
+# a float operation makes (docs/PLAN.md § Floats across platforms). One commit on
+# top of the release tag, in a fork; cargo fetches it (the whole wasmtime family
+# comes from the fork). Branch `ae/<tag>` per wasmtime release: to move to a new
+# one, rebase the commit onto the new tag as a new branch (docs/PLAN.md has the
+# steps) and change the branch and the `wasmtime` version above. Old branches
+# stay, so older commits of this repository still build.
+[patch.crates-io]
+wasmtime = { git = "https://github.com/AssembleEngine/wasmtime", branch = "ae/v45.0.3" }

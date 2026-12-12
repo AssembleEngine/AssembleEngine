@@ -29,7 +29,7 @@ pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
 }
 
 pub fn len(v: Vec3) -> f32 {
-    libm::sqrtf(dot(v, v))
+    f32::sqrt(dot(v, v))
 }
 
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -66,7 +66,7 @@ pub fn qconj(q: Quat) -> Quat {
 }
 
 pub fn qnorm(q: Quat) -> Quat {
-    let n = libm::sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    let n = f32::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
     if n > 0.0 {
         [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
     } else {
@@ -230,16 +230,16 @@ pub fn mat3_rotation(m: &Mat3) -> Quat {
     let (m00, m11, m22) = (x[0], y[1], z[2]);
     let tr = m00 + m11 + m22;
     let q = if tr > 0.0 {
-        let s = libm::sqrtf(tr + 1.0) * 2.0;
+        let s = f32::sqrt(tr + 1.0) * 2.0;
         [(y[2] - z[1]) / s, (z[0] - x[2]) / s, (x[1] - y[0]) / s, 0.25 * s]
     } else if m00 > m11 && m00 > m22 {
-        let s = libm::sqrtf(1.0 + m00 - m11 - m22) * 2.0;
+        let s = f32::sqrt(1.0 + m00 - m11 - m22) * 2.0;
         [0.25 * s, (y[0] + x[1]) / s, (z[0] + x[2]) / s, (y[2] - z[1]) / s]
     } else if m11 > m22 {
-        let s = libm::sqrtf(1.0 + m11 - m00 - m22) * 2.0;
+        let s = f32::sqrt(1.0 + m11 - m00 - m22) * 2.0;
         [(y[0] + x[1]) / s, 0.25 * s, (z[1] + y[2]) / s, (z[0] - x[2]) / s]
     } else {
-        let s = libm::sqrtf(1.0 + m22 - m00 - m11) * 2.0;
+        let s = f32::sqrt(1.0 + m22 - m00 - m11) * 2.0;
         [(z[0] + x[2]) / s, (z[1] + y[2]) / s, 0.25 * s, (x[1] - y[0]) / s]
     };
     qnorm(q)
