@@ -187,10 +187,11 @@ that a model converted on any machine is the same file.
   used std `sin`; the `powi(2)` calls in nav are `x * x` (same bits). Skirmish's test orders and
   measures use `libm`.
 - **NaNs in WASM trap.** A NaN is a bug, and its bits differ by platform. The sim's wasmtime is
-  patched with `Config::cranelift_nan_trap` (one commit on the release tag, branch `ae/v45.0.3` of
+  patched with `Config::cranelift_nan_trap` (one commit on the release tag, branch `ae/v51.0.1` of
   the fork `github.com/AssembleEngine/wasmtime`; `[patch.crates-io]` in the workspace manifest points cargo at
   it, and the whole wasmtime family comes from the fork; a first fetch with an empty cargo cache
-  took 48 s and 380 MB, the repository's history and its test-suite submodules, on 2026-12-12):
+  took 48 s and 380 MB, the repository's history and its test-suite submodules, on 2026-12-12 with
+  branch `ae/v45.0.3`):
   after every float arithmetic instruction NaN canonicalization would patch (`fadd` … `fdiv`, `sqrt`, `floor`, `fmin`, `fpromote`, `fdemote`, the
   vector forms), a check traps with `Trap::FloatNaN` if the result is a NaN. `ae_wasm::sim_config`
   turns it on and canonicalization off (wasmtime refuses both). The tick fails with "system `X`
@@ -214,15 +215,24 @@ that a model converted on any machine is the same file.
   branch, in a clone of the fork with upstream's tags fetched:
 
   ```sh
-  git switch -c ae/v46.0.3 ae/v45.0.3
-  git rebase --onto v46.0.3 v45.0.3     # stops on a conflict: fix the commit, `git rebase --continue`
-  git push fork ae/v46.0.3
+  git switch -c ae/v52.0.0 ae/v51.0.1
+  git rebase --onto v52.0.0 v51.0.1     # stops on a conflict: fix the commit, `git rebase --continue`
+  git push fork ae/v52.0.0
   ```
 
   then the branch in `[patch.crates-io]` and the `wasmtime` version in the workspace manifest, and
   `cargo update -p wasmtime`. Bumping the version without the branch leaves the patch unused (cargo
   warns) and stock wasmtime fails to build `ae_wasm`, which calls `cranelift_nan_trap`. Branches are
-  never rewritten: older commits here keep building from theirs.
+  never rewritten: older commits here keep building from theirs. The usual conflict is the end of
+  wasmtime's `Trap` enum, listed in `crates/environ/src/trap_encoding.rs`, `crates/c-api/src/trap.rs`
+  and `crates/c-api/include/wasmtime/trap.h`: `FloatNaN` goes after upstream's last variant, with the
+  next number (56 on 51.0.1).
+- **wasmtime 51.0.1** replaced 45.0.3 on 2026-12-12: 45 was out of support (wasmtime supports a
+  release for 2 months, every 12th for 24), and the critical advisory GHSA-mghf-wjfp-p5xm
+  (aarch64 `br_table` with about 256k targets) was fixed in 36, 48 and 49, not in 45. The move changed the fork commit's two uses of the compiler settings map (51 stores each
+  value with whether the user set it), `MemoryType::shared`, which now returns a `Result`, and
+  `sim_config`, which turns off GC and exceptions (on by default since 47). Fuel counts differ from
+  45's; nothing pins them.
 
 Not built yet:
 
@@ -1623,7 +1633,7 @@ Render modules (the M3 exit item "topology hot-reload without restart"):
   unchanged. Rust modules use `sdk/ae-render-sdk` (`RenderModule` trait, `render_module!` writes the
   exports); they build for `wasm32-unknown-unknown` (`ae_render::module::build`, output in
   `target/client-modules`).
-- Host (`ae_render::module`, `TerrainApp::with_module`): wasmtime 45 (the workspace's), default
+- Host (`ae_render::module`, `TerrainApp::with_module`): the workspace's wasmtime, default
   config; what the module returns is copied out with bounds checks, decoded, validated, and wired
   through the library. `tests/module.rs`: the in-repo `render/default` module declares the native
   graph (same signature, same bake, same library pass at every position, for both outputs with and

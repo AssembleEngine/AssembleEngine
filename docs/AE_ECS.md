@@ -107,7 +107,7 @@ initial pages and a maximum of 16,384 pages (1 GiB), the Rust target's default. 
                                         4,096 = 256 MiB  pages 64
 ```
 
-- wasmtime 45 backs a shared memory with an `mmap` reservation of its whole range. On Linux and
+- wasmtime 51 backs a shared memory with an `mmap` reservation of its whole range. On Linux and
   macOS, growing makes pages accessible (`mprotect`), and a page takes physical memory on its first
   touch. On Windows, growing commits the pages (`VirtualAlloc(MEM_COMMIT)`): commit charge at once,
   physical memory still on first touch.
@@ -201,7 +201,7 @@ host grows it. Past the module's part, one page pool hands out 4 KiB pages to ev
    write only component data and cannot corrupt the store's entity index.
 9. **Bounds check** (done): `work.rs` checks every column pointer against the pool.
 
-**Windows.** wasmtime 45 offers no custom backing for a shared memory (`SharedMemory::new` always
+**Windows.** wasmtime 51 offers no custom backing for a shared memory (`SharedMemory::new` always
 builds its own `mmap` memory), and on Windows the accessible part is committed: 1 GiB of commit
 charge per runtime at creation (`memory_pages`), more as the pool grows it, though physical
 memory still comes on first touch. Commit on page fault there would need a wasmtime change.
