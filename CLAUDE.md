@@ -118,7 +118,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - Row ranges are fixed and do not depend on the worker count.
   - Commands and events merge in key order `{system, range, seq}`. A duplicate key is a hard error.
   - Systems get no clock, random or thread-count input.
-  - f32 follows strict rules: no FMA, transcendentals via `libm`, NaN canonicalised. These rules
+  - f32 follows strict rules: no FMA, transcendentals via `libm`, `f32::sqrt` (not libm's), and a
+    NaN is a bug: the sim's WASM traps on every NaN a float operation makes. These rules
     are the sim's only: client modules (HUD and scene) may use any optimisation (SIMD, LTO; see
     `ae_render::module::MODULE_RUSTFLAGS`).
   - The sim's ECS is `ae_ecs` (pure Rust): entity ids follow only from the commands applied, the

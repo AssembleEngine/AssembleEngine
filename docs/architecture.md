@@ -175,7 +175,7 @@ layer.
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
 thread-count input to a system; merged command order by key; events in key order; native jobs
 installed at a deterministic due tick in job-id order; f32 under strict rules (no FMA,
-transcendentals via `libm`); NaN canonicalised.
+transcendentals via `libm`); a float operation that makes a NaN traps.
 
 ### Lower: the state a tick touches
 
@@ -404,7 +404,7 @@ Component ids are the schema's stable ids.
       KIND_DATA       named data for services, e.g. nav.classes
 ```
 
-Host side: one `Store`/instance per worker, deterministic wasmtime config (NaN canonicalisation on,
+Host side: one `Store`/instance per worker, deterministic wasmtime config (a trap on every NaN made, from a patched wasmtime,
 relaxed SIMD off, no clock/random imports), per-instance stack and TLS, trusted modules unmetered in
 release (watchdog instead), untrusted modules always fuelled and capped.
 

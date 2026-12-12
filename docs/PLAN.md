@@ -38,10 +38,9 @@ range that was running, and aborts: a fatal local error, never a sim-visible out
 dev and bench builds, as the deterministic per-system cost counter. Untrusted modules always run with
 fuel and memory caps.
 
-NaN canonicalization stays on (cost up to about 45% on pure float kernels). M1 re-measures it on a mixed
-kernel and evaluates the alternative: canonicalize float fields only where bits become observable (digest,
-save, net encode; the schema knows which fields are floats) and forbid reading float bits in sim code
-(`to_bits`, `total_cmp`, `copysign`, sign tests).
+NaN canonicalization (cost up to about 45% on pure float kernels) is replaced by a trap on every NaN a
+float operation makes (§ Floats across platforms): a NaN is a bug, so none reaches sim state. The
+trap's cost against canonicalization's is not measured yet.
 
 ## Architecture
 
@@ -99,7 +98,8 @@ Binaries: `ae-client`, `ae-headless` (sim only: CI, replay verify, AI host), `ae
 
 ### Determinism
 
-- Guests: WASM float + Cranelift NaN canonicalization, relaxed SIMD off, no clock/random imports (ecs_sim config).
+- Guests: WASM float + a trap on every NaN a float operation makes (`cranelift_nan_trap`, in place of
+  NaN canonicalization; § Floats across platforms), relaxed SIMD off, no clock/random imports.
 - Native services: integers where possible; f32 limited to `+ - * /` and `sqrt` in fixed order, no FMA,
   transcendentals via pure-Rust `libm`; no hash-map iteration; parallel results merged in index order.
 - Async native jobs install at a deterministic due tick in job-id order (pathsim rule, engine-wide).
@@ -160,18 +160,57 @@ that a model converted on any machine is the same file.
 - **Native sources of differences fixed:** `ae_nav`'s terrain generator (river wobble, coast shore)
   used std `sin`; the `powi(2)` calls in nav are `x * x` (same bits). Skirmish's test orders and
   measures use `libm`.
+- **NaNs in WASM trap.** A NaN is a bug, and its bits differ by platform. The sim's wasmtime is
+  patched with `Config::cranelift_nan_trap` (one commit on the release tag, branch `ae/v45.0.3` of
+  the fork `github.com/AssembleEngine/wasmtime`; `[patch.crates-io]` in the workspace manifest points cargo at
+  it, and the whole wasmtime family comes from the fork; a first fetch with an empty cargo cache
+  took 48 s and 380 MB, the repository's history and its test-suite submodules, on 2026-12-12):
+  after every float arithmetic instruction NaN canonicalization would patch (`fadd` … `fdiv`, `sqrt`, `floor`, `fmin`, `fpromote`, `fdemote`, the
+  vector forms), a check traps with `Trap::FloatNaN` if the result is a NaN. `ae_wasm::sim_config`
+  turns it on and canonicalization off (wasmtime refuses both). The tick fails with "system `X`
+  trapped: float operation produced a NaN" and the WASM backtrace (`ae_sim --test traps`). Whether a
+  result is a NaN is fully defined by WASM, so the trap fires at the same instruction on every
+  platform: `ae_sim`'s `nan_traps_where_it_is_made` runs the fingerprint's ops one input at a time
+  (4,096 each) under `sim_config` and pins a digest of which inputs trap, the same on x86-64 and under
+  `qemu-aarch64`. Every NaN an op makes from non-NaN arguments traps, except libm's `sqrtf` and
+  `sqrt`: on wasm32 libm's software square root returns a NaN constant for a negative argument, which
+  no instruction makes. Sim code therefore takes `f32::sqrt` (WASM's `sqrt` instruction), which gives
+  libm's bits for every non-NaN input (all f32 patterns from +0 to +inf and 2^26 seeded f64 patterns
+  compared in WASM, 2026-12-11) and traps. A NaN no arithmetic makes (a constant, a load, bits
+  reinterpreted) traps at its first use in arithmetic, not where it appears; sign operations (`neg`,
+  `abs`, `copysign`), comparisons, casts and Rust's `min`/`max` (not WASM's) pass a NaN on without
+  trapping. The CPU's sticky invalid flag was probed as an alternative and rejected: in native release
+  builds it fires on correct code (LLVM computes a `sqrt` the code then discards, in `libm::acosf`),
+  out-of-range casts set it differently natively and in WASM, and constant NaNs never set it.
+  The fingerprint's digests run with canonicalization in the trap's place: the trap pass only adds
+  checks.
+- **Moving to a new wasmtime release** means rebasing the fork's commit onto the new tag as a new
+  branch, in a clone of the fork with upstream's tags fetched:
+
+  ```sh
+  git switch -c ae/v46.0.3 ae/v45.0.3
+  git rebase --onto v46.0.3 v45.0.3     # stops on a conflict: fix the commit, `git rebase --continue`
+  git push fork ae/v46.0.3
+  ```
+
+  then the branch in `[patch.crates-io]` and the `wasmtime` version in the workspace manifest, and
+  `cargo update -p wasmtime`. Bumping the version without the branch leaves the patch unused (cargo
+  warns) and stock wasmtime fails to build `ae_wasm`, which calls `cranelift_nan_trap`. Branches are
+  never rewritten: older commits here keep building from theirs.
 
 Not built yet:
 
-- NaNs. A NaN is a bug in the code, native or WASM, and should stop the sim with an error. Native:
-  a NaN a host system makes has the CPU's bits, so written to a column it would digest differently
-  on x86-64 and arm64. WASM: wasmtime (45.0.3, cranelift 0.132.3) has no option to trap on a NaN;
-  `cranelift_nan_canonicalization` only replaces a NaN result with the canonical one. The ways
-  open: the runtime checks the float fields (`FIELD_F32`, `FIELD_F64` in the schema) of the
-  components each system writes, WASM or native, and of incoming commands, and errors naming the
-  system, component, field and entity; for dev builds, the guest rewritten before compiling so
-  each float operation traps on a NaN result (where it was made); or a patched cranelift pass that
-  traps instead of canonicalising.
+- NaNs outside WASM arithmetic. Native host systems: a NaN one makes has the CPU's bits, so written
+  to a column it would digest differently on x86-64 and arm64; planned is a check of the float fields
+  (`FIELD_F32`, `FIELD_F64`) of the components host systems write, erroring with the system,
+  component, field and entity. Also to check: float fields of command and event payloads (a network
+  command carrying a NaN is dropped and counted, like a malformed one) and catalogue floats at load.
+  Fields declared `#[field(bytes)]` (`Layers`, `BoneAnim`'s segments) hide their floats from the
+  schema; a `#[derive(Field)]` that flattens nested `#[repr(C)]` structs would expose them.
+- The wasmtime patch lives in a fork until upstream takes it (wasmtime has `enforce_determinism` and
+  canonicalization, and a trap mode fits beside them).
+  The canonicalization's cost (up to about 45% on a pure float kernel, `spikes/README.md`) against
+  the trap's is not measured.
 - Images the sim reads (a ground map, softness, resistance) must decode exactly: PNG decodes with
   integers; the JPEG decoder (zune-jpeg) has separate AVX2, NEON and scalar paths. Textures only drawn
   may differ.
