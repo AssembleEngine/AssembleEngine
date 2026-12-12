@@ -23,8 +23,8 @@ Decided with the user (2026-11-30):
 - A pass has a callback that issues a command list (the form of
   <https://ipotrick.github.io/site/blogs/practical-efficient-rendergraphs/>).
 - The failed branch is mined, not cherry-picked. The new contract is written fresh on master.
-- Skirmish's module is the only scene renderer. The engine keeps HDR output, the UI (RmlUi, text)
-  and, later, upscaling and whatever else proves universal.
+- Skirmish's module is the only scene renderer. The engine keeps HDR output, the UI (RmlUi, text),
+  the render scale and sharpening (`ae_render::scaling`), and whatever else proves universal.
 - Every rendering variant is ported as is (all particle blends, all water tiers, virtual shadow
   maps, the decal relief modes, the units' models).
 - The engine's gatherers of effect data (explosions, their lights, scorch marks, water impacts,
@@ -51,7 +51,7 @@ Decided with the user (2026-11-30):
 | graph bake and execution (`ae_framegraph`, `executor.rs`), barriers, the bindless set | units: the render world's rows into instance rows and poses (`feed.rs`), cull, interpolation, skinning on the GPU, draw, reflection draw, water overlay, selection |
 | uploads and GPU mips (`upload.rs`, `mipgen.comp`), memory | shadows: virtual shadow pages, unit and particle shadows |
 | the module host (`module.rs`) and the command replay | water: every tier, shore and caustics bakes, waves |
-| the tail: UI composite, HDR/SDR encode (`encode.rs`, `colorspace.rs`, `display.rs`, `ui.rs`, `text.rs`), present, readback; later upscaling | particles: effects, spawn, sim, sort, every blend; decals and their relief |
+| the tail: render scale and sharpening (`scaling/`, NIS), UI composite, HDR/SDR encode (`encode.rs`, `colorspace.rs`, `display.rs`, `ui.rs`, `text.rs`), present, readback | particles: effects, spawn, sim, sort, every blend; decals and their relief |
 | loaders: glTF models, textures (handles to the game) | lights: the list and its clusters |
 | heavy CPU work on map data: corner heights from the ground's cells, the height range, terrain edits as texture regions (`terrain/cells.rs`, `terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
 | the render world's link: the sim thread streams into the module's memory (`units::RenderLink`) | sky, the camera's shading inputs, debug views |

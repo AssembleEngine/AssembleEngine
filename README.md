@@ -160,8 +160,12 @@ What Skirmish's module draws today:
   (PQ, BT.2020) or scRGB, picked from what the display offers ([docs/lighting.md](docs/lighting.md)).
 - **Fog of war**: with an observer, the world is drawn as that team sees it.
 
-Not built yet: a virtual shadow map, meshlets, async compute and upscaling (PLAN.md § Render graph
-and rendering research).
+- **Render scale and sharpening**: the scene renders at 0.5 to 2 times the output's size per axis.
+  NVIDIA Image Scaling upscales or a box filter averages down in the engine's tail, and NIS's
+  sharpener runs on request, before the UI and the encode, in SDR and HDR (`ae_render::scaling`).
+
+Not built yet: a virtual shadow map, meshlets, async compute and temporal upscaling (PLAN.md
+§ Render graph and rendering research).
 
 ### Game UI
 
@@ -383,6 +387,8 @@ cargo run --release -p ae-client -- --probe-display                      # the d
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
 cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
 cargo run --release -p ae-client -- --hdr hdr10 --paper-white 203 --peak 361   # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)
+cargo run --release -p ae-client -- --render-scale 0.67 --sharpen 0.5   # render at 2/3 size per axis, NIS upscale with sharpness 0.5 (below 1: NIS; above 1, up to 2: supersample)
+cargo run --release -p ae-client -- --sharpen 0.4                         # native resolution, NIS's sharpener
 cargo test --release -p ae_services --test ground_feed                   # publishing the craters' ground versions leaves the digest unchanged; each version taken is the world's ground
 AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   # resize/minimize cycle
 ```

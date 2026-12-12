@@ -10269,6 +10269,15 @@ load average about 5 during the runs):
 
 ## TODO (open, not a priority now)
 
+- **Render scale and sharpening** (§ RG12, Built):
+  - The game's material samplers get no mip LOD bias for the render scale (NIS's guide:
+    `log2(internal / output)`), so upscaled textures sample coarser mips. The module would need
+    the scale at declare time.
+  - The cost of `upscale`, `downscale` and `sharpen` is not measured (`bench-diff`, with the
+    user's consent). `ae-client --bench` takes no render scale yet.
+  - One workgroup shape: NVIDIA's (128 threads; the SDK picks 256 for AMD and Intel).
+  - The render scale is fixed for the run; there is no in-game setting.
+
 - **Shadow levels** (§ Shadow levels follow the receiver):
   - The sun mask is 2–14 µs over master's (§ The lookup's levels): the level of detail and the
     coverage before the lookup.
@@ -11896,7 +11905,9 @@ declarative and no module names an upscaler or its internals.
 **Where it sits.** The scene is stored exposed HDR (RGBA16F) at the camera EV, with separate glow
 and bloom, then `post.tonemap` writes the display and `post.encode` the target. A temporal upscaler
 runs before the tonemap, on the stored scene (a fixed exposure, as its history wants), and the
-tonemap samples the upscaled result; FSR 1 can use the same slot. The post module's grade and
+tonemap samples the upscaled result. A spatial upscaler (FSR 1, NIS) does not use that slot: both
+vendors' guides place it after the tonemap, on display-referred values, which is where the built
+render scale runs (below). The post module's grade and
 vignette stay after the tonemap, so they work at the output size and are never upscaled. Decide the
 bloom: built at the internal size (cheaper, softer) or at the output's from an upscaled scene. The
 particles' half-resolution composite is inside the scene, so their result is upscaled with it
@@ -11958,6 +11969,32 @@ graph whose output is not the upscaler's. A module that declares nothing renders
 (SDK, Vulkan backend, DP4a path). Ours: `post.tonemap`, `post.encode`, `exposure`, `bloom`,
 `particles`, and the camera in `ae-client` and `ae_render`'s terrain renderer for the chain, the
 half-resolution composite and where the jitter must go.
+
+**Built (2026-12-12): render scale and sharpening in the tail** (`ae_render::scaling`,
+`ae-client --render-scale S --sharpen X`). The spatial step, with NVIDIA Image Scaling (NIS SDK
+v1.0.3, MIT, vendored in `crates/ae_render/shaders/nis/`) in place of FSR 1:
+
+- The scene module declares its graph for the internal size (the output's size times S, 0.5 to 2
+  per axis) and sees nothing else. The camera and the terrain LOD's pixel scale follow the output.
+- The engine's tail takes the game's `display` at that size. Below 1, `upscale` runs NIS's
+  NVScaler. Above 1 (supersampling), `downscale` averages each output pixel's footprint by area (a
+  2×2 box at 2; `shaders/downscale.comp`). With `--sharpen` above 0 at a scale of 1 or more,
+  `sharpen` runs NIS's NVSharpen at the output's size (0 skips it); below 1 the value is NVScaler's sharpness (0.5 by
+  default). Then the UI, the encode and the present run at the output's size as before.
+- NIS runs in its linear HDR mode in SDR and HDR alike, because `display` is linear light in
+  paper-white units in both. The mode's luma (`sqrt(Y) × 0.2828`, which takes 1.0 as 80 nits) is
+  scaled by `sqrt(paper white / 80)` in HDR. The SDK's header has one change for this, an `#ifndef`
+  around `kHDRCompressionFactor`. No pass clamps: HDR values above paper white pass.
+- Tests: `scaling` unit tests (NIS's config port against the SDK's values, the size rules), and
+  the GPU test `the_tail_scales_and_sharpens_the_display_in_sdr_and_hdr`. On the sloped terrain at
+  320×200 it compares upscale 0.5, supersample 2, sharpen 0.5 and supersample 1.5 with sharpen 0.5
+  to the native frame in SDR, scRGB and HDR10 (paper white 203, peak 361). The mean luminance
+  moves at most 0.0015 of 0.294. The mean absolute difference is 0.0025 (supersample 2) to 0.0120
+  (upscale 0.5). The HDR maxima reach 1.46–1.50 paper white, except under supersampling (1.006,
+  the sky's small highlights averaged). Validation and synchronization validation are silent. Not
+  measured: cost (no benchmark run).
+- Upscaled ground textures look softer than native: at the internal size they sample coarser mips.
+  The game's samplers have no mip bias for the render scale (TODO).
 
 ### Order and gates
 
