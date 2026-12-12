@@ -45,7 +45,7 @@ ash = "0.38.0"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-wasmtime = "45.0.2"
+wasmtime = "51.0.1"
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 criterion = { version = "0.7", default-features = false }
 embed-resource = "3"
@@ -69,4 +69,4 @@ opt-level = 1
 # steps) and change the branch and the `wasmtime` version above. Old branches
 # stay, so older commits of this repository still build.
 [patch.crates-io]
-wasmtime = { git = "https://github.com/AssembleEngine/wasmtime", branch = "ae/v45.0.3" }
+wasmtime = { git = "https://github.com/AssembleEngine/wasmtime", branch = "ae/v51.0.1" }

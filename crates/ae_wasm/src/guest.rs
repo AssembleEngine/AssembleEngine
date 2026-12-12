@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn a_view_follows_the_memory_as_it_grows() {
         let engine = wasmtime::Engine::new(&crate::sim_config(crate::Metering::None)).unwrap();
-        let memory = SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 4)).unwrap();
+        let memory = SharedMemory::new(&engine, wasmtime::MemoryType::shared(1, 4).unwrap()).unwrap();
         let view = GuestView::new(memory.clone());
         let page = 65536;
         assert!(view.range(0, page).is_ok());

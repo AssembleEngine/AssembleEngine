@@ -46,13 +46,17 @@ pub enum Metering {
 /// float results identical on every platform. A NaN is a bug: every float
 /// operation that makes one traps (`Trap::FloatNaN`, at the same instruction
 /// on every platform), so no NaN's platform-dependent bits reach the sim. The
-/// trap replaces NaN canonicalization; wasmtime refuses both at once.
+/// trap replaces NaN canonicalization; wasmtime refuses both at once. GC and
+/// exceptions (on by default since wasmtime 47) are off: sim guests use
+/// neither, and the sim's state lives in the one shared linear memory.
 pub fn sim_config(metering: Metering) -> Config {
     let mut config = Config::new();
     config.wasm_threads(true);
     config.shared_memory(true);
     config.memory_may_move(false);
     config.wasm_relaxed_simd(false);
+    config.wasm_gc(false);
+    config.wasm_exceptions(false);
     config.cranelift_nan_canonicalization(false);
     config.cranelift_nan_trap(true);
     config.consume_fuel(metering == Metering::Fuel);
@@ -127,7 +131,7 @@ impl SimModule {
             u32::try_from(pages).context("memory size")?,
             u32::try_from(max_pages).context("memory size")?,
         );
-        Ok(SharedMemory::new(&self.engine, MemoryType::shared(pages, max_pages))?)
+        Ok(SharedMemory::new(&self.engine, MemoryType::shared(pages, max_pages)?)?)
     }
 }
 

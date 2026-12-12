@@ -642,7 +642,7 @@ impl SceneWasm {
             MemoryType::shared(
                 u32::try_from(module_pages).context("memory size")?,
                 u32::try_from(max_pages).context("memory size")?,
-            ),
+            )?,
         )?;
         let space = Arc::new(GuestSpace::new(
             memory.clone(),
