@@ -32,4 +32,9 @@ fn main() {
     } else if abi != "msvc" {
         println!("cargo:rustc-link-lib=stdc++");
     }
+    if target == "windows" {
+        // RmlUi's LogDefault calls MessageBoxA. user32 used to arrive through
+        // winapi's build script (a wasmtime 45 dependency); name it here.
+        println!("cargo:rustc-link-lib=user32");
+    }
 }
