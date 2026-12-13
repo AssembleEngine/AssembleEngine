@@ -287,6 +287,10 @@ impl RenderApp for Probed {
         self.app.recorder()
     }
 
+    fn frames_stopped(&mut self) {
+        self.app.frames_stopped();
+    }
+
     fn status(&self) -> String {
         self.app.status()
     }

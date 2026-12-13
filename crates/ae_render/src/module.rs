@@ -11,7 +11,8 @@
 //! out of its memory with bounds checks, and the graph and program table
 //! are validated before use (`ae_framegraph::descriptor::decode`,
 //! `scene::replay`). A trap is an error the caller can survive: the scene
-//! keeps its last good graph. A call that runs [`HANG_SECONDS`] is stopped
+//! keeps its last good graph, and the instance's sounds fade out
+//! ([`AudioSink::end_all`]). A call that runs [`HANG_SECONDS`] is stopped
 //! as a hang (wasmtime's epoch interruption, which costs the frame path
 //! far less than fuel).
 //!
@@ -134,8 +135,45 @@ struct WorldLink {
     models: Arc<BTreeMap<u64, Arc<ae_model::Model>>>,
 }
 
+/// The sound a module instance plays through (`ae_audio` imports): the
+/// client's output hands each instance its own [`AudioSink`], so a reload's
+/// new instance and the old one, alive at once, keep their voices apart.
+/// The client implements both over `ae_audio`; the renderer does not
+/// depend on it.
+pub trait AudioOut: Send + Sync {
+    /// A new instance's sink (a new generation of voice handles).
+    fn instance(&self) -> Box<dyn AudioSink>;
+}
+
+/// One module instance's sound (`ae_render_abi::module::audio`). Dropping
+/// it fades out every voice the instance started.
+pub trait AudioSink: Send {
+    /// The id of sound file `path`, or `MISSING`.
+    fn sound(&self, path: &str) -> u32;
+    /// 1 decoded, 0 loading, `MISSING`.
+    fn ready(&self, id: u32) -> u32;
+    /// Seconds (0 until ready).
+    fn length(&self, id: u32) -> f32;
+    /// One batch of commands, in order (already checked to decode).
+    fn submit(&mut self, batch: &[abi::audio::Command]);
+    /// Append the handles that ended since the last call.
+    fn ended(&mut self, out: &mut Vec<u32>);
+    /// Fade out every voice of the instance (its module trapped, or its
+    /// frames stopped).
+    fn end_all(&mut self, fade: f32);
+}
+
+/// A trapped or hung module's voices fade out over this long.
+pub const TRAP_FADE: f32 = 0.05;
+/// The frames stopped (the window minimized): the module's voices fade out
+/// over this long.
+pub const IDLE_FADE: f32 = 0.1;
+/// The most ended handles a module host keeps for a module that does not
+/// take them (the oldest are dropped).
+const MAX_ENDED: usize = 1 << 16;
+
 /// The store's data: the UI's import state, the guest heap's, the render
-/// world's and the limits.
+/// world's, the sound's and the limits.
 struct ModuleHost {
     world: Option<WorldLink>,
     ui: UiHost,
@@ -152,6 +190,21 @@ struct ModuleHost {
     turn: Option<(Arc<Channel>, Vec<u8>)>,
     /// The content's files (`ae_content::read`); `None`: none.
     content: Option<Content>,
+    /// The instance's sound (`ae_audio`); `None`: none, and every `Play`
+    /// ends at once.
+    audio: Option<Box<dyn AudioSink>>,
+    /// Ended handles not yet taken by the module.
+    ended: Vec<u32>,
+}
+
+impl ModuleHost {
+    /// Fade out the instance's voices over `fade` (a trap or a hang, or
+    /// the frames stopped).
+    fn end_sounds(&mut self, fade: f32) {
+        if let Some(a) = self.audio.as_mut() {
+            a.end_all(fade);
+        }
+    }
 }
 
 impl HasUi for ModuleHost {
@@ -289,10 +342,19 @@ pub struct SceneWasm {
 }
 
 /// A call may run [`HANG_SECONDS`] from now; what the module writes from
-/// now on is the call's.
+/// now on is the call's. What it wrote in the last call, which returned
+/// (a trap takes it into its error, [`with_output`]), goes to the
+/// process's stderr first, each line after `module: `: its warnings and
+/// `--audio-debug`'s lines.
 fn guard(store: &mut Store<ModuleHost>) {
     store.set_epoch_deadline(HANG_SECONDS * 1000 / EPOCH.as_millis() as u64);
-    store.data_mut().output.clear();
+    let output = &mut store.data_mut().output;
+    if !output.is_empty() {
+        for line in String::from_utf8_lossy(output).lines() {
+            eprintln!("module: {line}");
+        }
+        output.clear();
+    }
 }
 
 /// Words a chunk record takes: rows, entities, then a column per component.
@@ -579,6 +641,93 @@ fn link_channels(linker: &mut Linker<ModuleHost>) -> Result<()> {
     Ok(())
 }
 
+/// The sound imports (`ae_audio`; [`abi::audio`]).
+fn link_audio(linker: &mut Linker<ModuleHost>) -> Result<()> {
+    use abi::audio::{self as wire, AUDIO_MODULE, MAX_BATCH_BYTES, MISSING};
+    fn trap(e: anyhow::Error) -> wasmtime::Error {
+        wasmtime::Error::msg(format!("{e:#}"))
+    }
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "sound",
+        |caller: Caller<'_, ModuleHost>, path: u32, len: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let run = || -> Result<u32> {
+                let path = guest::read_guest(&host.memory, path, len as usize)?;
+                let path = std::str::from_utf8(&path)?;
+                Ok(host.audio.as_ref().map_or(MISSING, |a| a.sound(path)))
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "ready",
+        |caller: Caller<'_, ModuleHost>, id: u32| -> u32 {
+            caller.data().audio.as_ref().map_or(MISSING, |a| a.ready(id))
+        },
+    )?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "length",
+        |caller: Caller<'_, ModuleHost>, id: u32| -> f32 { caller.data().audio.as_ref().map_or(0.0, |a| a.length(id)) },
+    )?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "submit",
+        |mut caller: Caller<'_, ModuleHost>, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let host = caller.data_mut();
+            let mut run = || -> Result<()> {
+                ensure!(
+                    len as usize <= MAX_BATCH_BYTES,
+                    "{len} bytes of audio commands (at most {MAX_BATCH_BYTES})"
+                );
+                let bytes = guest::read_guest(&host.memory, ptr, len as usize)?;
+                let batch = wire::decode(&bytes).map_err(anyhow::Error::msg)?;
+                match host.audio.as_mut() {
+                    Some(a) => a.submit(&batch),
+                    // No sound: every Play ends at once.
+                    None => {
+                        for c in &batch {
+                            if let wire::Command::Play(p) = c
+                                && p.voice != 0
+                            {
+                                if host.ended.len() == MAX_ENDED {
+                                    host.ended.remove(0);
+                                }
+                                host.ended.push(p.voice);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "ended",
+        |mut caller: Caller<'_, ModuleHost>, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let host = caller.data_mut();
+            let mut run = || -> Result<u32> {
+                if let Some(a) = host.audio.as_mut() {
+                    a.ended(&mut host.ended);
+                }
+                let n = host.ended.len();
+                if n > 0 && n <= cap as usize {
+                    let bytes: Vec<u8> = host.ended.iter().flat_map(|h| h.to_le_bytes()).collect();
+                    guest::write_guest(&host.memory, out, &bytes)?;
+                    host.ended.clear();
+                }
+                Ok(n as u32)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    Ok(())
+}
+
 /// End a channel turn the module left open (it trapped, or returned
 /// without committing): the buffer stays as it was.
 fn end_turn(store: &mut Store<ModuleHost>) {
@@ -613,10 +762,19 @@ impl SceneWasm {
         for import in module.imports() {
             match (import.module(), import.name(), import.ty()) {
                 ("env", "memory", ExternType::Memory(ty)) => memory_type = Some(ty),
-                ("ae_ui" | "ae_world" | "ae_model" | "ae_channel" | "ae_content" | "wasi_snapshot_preview1", ..) => {}
+                (
+                    "ae_ui"
+                    | "ae_world"
+                    | "ae_model"
+                    | "ae_channel"
+                    | "ae_content"
+                    | "ae_audio"
+                    | "wasi_snapshot_preview1",
+                    ..,
+                ) => {}
                 ("env", "ae_pages_alloc" | "ae_pages_free" | "ae_sbrk", ExternType::Func(_)) => {}
                 (module, name, _) => bail!(
-                    "client modules import only `ae_ui`, `ae_world`, `ae_model`, `ae_channel`, `ae_content`, the guest heap's and WASI's; this one imports `{module}::{name}`"
+                    "client modules import only `ae_ui`, `ae_world`, `ae_model`, `ae_channel`, `ae_content`, `ae_audio`, the guest heap's and WASI's; this one imports `{module}::{name}`"
                 ),
             }
         }
@@ -660,6 +818,7 @@ impl SceneWasm {
         link_world(&mut linker)?;
         link_model(&mut linker)?;
         link_channels(&mut linker)?;
+        link_audio(&mut linker)?;
         let mut store = Store::new(
             engine,
             ModuleHost {
@@ -673,6 +832,8 @@ impl SceneWasm {
                 channels: Channels::default(),
                 turn: None,
                 content: None,
+                audio: None,
+                ended: Vec::new(),
             },
         );
         linker.define(&store, "env", "memory", memory.clone())?;
@@ -758,6 +919,26 @@ impl SceneWasm {
         self.store.data_mut().content = content;
     }
 
+    /// The sound the module plays through (`ae_audio`); `None`: none. A
+    /// new sink drops the last, fading out its voices.
+    pub fn set_audio(&mut self, audio: Option<Box<dyn AudioSink>>) {
+        self.store.data_mut().audio = audio;
+    }
+
+    /// Fade out every voice the module started, over [`IDLE_FADE`]: its
+    /// frames stopped (the window minimized), so nothing would move or end
+    /// them (a loop would play on). The engine reports them ended, as any
+    /// voice that ends, at the module's next frame.
+    pub fn end_sounds(&mut self) {
+        self.store.data_mut().end_sounds(IDLE_FADE);
+    }
+
+    /// The module trapped or hung: its voices fade out.
+    fn failed(&mut self, error: anyhow::Error) -> anyhow::Error {
+        self.store.data_mut().end_sounds(TRAP_FADE);
+        with_output(&mut self.store, error)
+    }
+
     /// The module has a UI half.
     pub fn has_ui(&self) -> bool {
         self.ui.is_some()
@@ -767,9 +948,8 @@ impl SceneWasm {
     pub fn ui_init(&mut self) -> Result<Option<ae_ui::Declaration>> {
         let Some(ui) = &self.ui else { return Ok(None) };
         guard(&mut self.store);
-        ui.init(&mut self.store)
-            .map(Some)
-            .map_err(|e| with_output(&mut self.store, e))
+        let result = ui.init(&mut self.store);
+        result.map(Some).map_err(|e| self.failed(e))
     }
 
     /// Deliver UI events; the module's commands in order (none without a
@@ -777,8 +957,8 @@ impl SceneWasm {
     pub fn ui_update(&mut self, projector: Option<Projector>, events: &[ae_ui::Event]) -> Result<Vec<ae_ui::Command>> {
         let Some(ui) = &self.ui else { return Ok(Vec::new()) };
         guard(&mut self.store);
-        ui.update(&mut self.store, projector, events)
-            .map_err(|e| with_output(&mut self.store, e))
+        let result = ui.update(&mut self.store, projector, events);
+        result.map_err(|e| self.failed(e))
     }
 
     /// The projector `project` answers with between UI updates.
@@ -867,7 +1047,7 @@ impl SceneWasm {
         let ptr = self
             .declare
             .call(&mut self.store, ())
-            .map_err(|e| with_output(&mut self.store, e.into()))
+            .map_err(|e| self.failed(e.into()))
             .context("render module `declare`")?;
         if ptr == 0 {
             return Ok(None);
@@ -905,7 +1085,7 @@ impl SceneWasm {
         let called = self.frame.call(&mut self.store, ());
         end_turn(&mut self.store);
         let ptr = called
-            .map_err(|e| with_output(&mut self.store, e.into()))
+            .map_err(|e| self.failed(e.into()))
             .context("render module `frame`")?;
         let out = self.words(ptr, 4)?;
         ensure!(
@@ -973,6 +1153,8 @@ mod tests {
     #[test]
     fn a_hung_call_is_stopped_and_the_module_has_no_ui() -> Result<()> {
         let mut m = SceneWasm::load(&engine(), &scene("", "(loop br 0)"))?;
+        let log = Arc::new(std::sync::Mutex::new(SinkLog::default()));
+        m.set_audio(Some(Box::new(FakeSink(log.clone()))));
         assert!(!m.has_ui());
         assert!(m.ui_init()?.is_none());
         let started = Instant::now();
@@ -982,6 +1164,7 @@ mod tests {
             (HANG_SECONDS as f32 - 0.5..HANG_SECONDS as f32 + 2.0).contains(&waited),
             "stopped after {waited} s: {error:#}"
         );
+        assert_eq!(log.lock().unwrap().end_all, [TRAP_FADE], "its voices fade out");
         Ok(())
     }
 
@@ -1052,6 +1235,162 @@ mod tests {
             [5u64.to_le_bytes(), 6u64.to_le_bytes()].concat()
         );
         assert_eq!(m.bytes(column, 8)?, [50u32.to_le_bytes(), 60u32.to_le_bytes()].concat());
+        Ok(())
+    }
+
+    /// What a fake sink was asked.
+    #[derive(Default)]
+    struct SinkLog {
+        paths: Vec<String>,
+        batches: Vec<Vec<abi::audio::Command>>,
+        ended: Vec<u32>,
+        end_all: Vec<f32>,
+        dropped: bool,
+    }
+
+    struct FakeSink(Arc<std::sync::Mutex<SinkLog>>);
+
+    impl AudioSink for FakeSink {
+        fn sound(&self, path: &str) -> u32 {
+            self.0.lock().unwrap().paths.push(path.into());
+            5
+        }
+        fn ready(&self, _: u32) -> u32 {
+            1
+        }
+        fn length(&self, _: u32) -> f32 {
+            0.5
+        }
+        fn submit(&mut self, batch: &[abi::audio::Command]) {
+            self.0.lock().unwrap().batches.push(batch.to_vec());
+        }
+        fn ended(&mut self, out: &mut Vec<u32>) {
+            out.append(&mut self.0.lock().unwrap().ended);
+        }
+        fn end_all(&mut self, fade: f32) {
+            self.0.lock().unwrap().end_all.push(fade);
+        }
+    }
+
+    impl Drop for FakeSink {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().dropped = true;
+        }
+    }
+
+    /// `declare` asks for `audio/click.wav` (its id at 0xd200), submits a
+    /// Play of handle 7 (flat, UI bus), probes `ended` (count at 0xd204),
+    /// takes it into 0xd100 (count at 0xd208), then runs `tail`.
+    fn sounding(tail: &str) -> Vec<u8> {
+        let imports = r#"(import "ae_audio" "sound" (func $sound (param i32 i32) (result i32)))
+            (import "ae_audio" "submit" (func $submit (param i32 i32)))
+            (import "ae_audio" "ended" (func $ended (param i32 i32) (result i32)))
+            (data (i32.const 0xd300) "audio/click.wav")"#;
+        let play: Vec<u8> = abi::audio::encode(&[abi::audio::Command::Play(abi::audio::Play {
+            voice: 7,
+            sound: 5,
+            bus: abi::audio::BUS_UI,
+            flags: abi::audio::FLAT,
+            gain: 1.0,
+            pitch: 1.0,
+            ..Default::default()
+        })]);
+        let stores: String = play
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(k, w)| {
+                format!(
+                    "(i32.store (i32.const {}) (i32.const {})) ",
+                    0xd000 + 4 * k,
+                    i32::from_le_bytes(*w)
+                )
+            })
+            .collect();
+        let body = format!(
+            "(i32.store (i32.const 0xd200) (call $sound (i32.const 0xd300) (i32.const 15))) {stores} \
+             (call $submit (i32.const 0xd000) (i32.const {len})) \
+             (i32.store (i32.const 0xd204) (call $ended (i32.const 0xd100) (i32.const 0))) \
+             (i32.store (i32.const 0xd208) (call $ended (i32.const 0xd100) (i32.const 4))) {tail}",
+            len = play.len()
+        );
+        scene(imports, &body)
+    }
+
+    #[test]
+    fn without_a_sink_every_play_ends_at_once() -> Result<()> {
+        let mut m = SceneWasm::load(&engine(), &sounding(""))?;
+        m.declare(&target(), "", 2)?;
+        let word =
+            |m: &mut SceneWasm, at: u32| -> Result<u32> { Ok(u32::from_le_bytes(m.bytes(at, 4)?.try_into().unwrap())) };
+        assert_eq!(word(&mut m, 0xd200)?, abi::audio::MISSING, "no sound without a sink");
+        assert_eq!(word(&mut m, 0xd204)?, 1, "the probe counts the Play's handle");
+        assert_eq!(word(&mut m, 0xd208)?, 1);
+        assert_eq!(word(&mut m, 0xd100)?, 7, "the handle ended");
+        // Taken once: the next declare's probe sees only its own Play.
+        m.declare(&target(), "", 2)?;
+        assert_eq!(word(&mut m, 0xd204)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sink_gets_the_batches_and_hears_of_traps_stopped_frames_and_drops() -> Result<()> {
+        let log = Arc::new(std::sync::Mutex::new(SinkLog::default()));
+        log.lock().unwrap().ended.push(9);
+        let mut m = SceneWasm::load(&engine(), &sounding(""))?;
+        m.set_audio(Some(Box::new(FakeSink(log.clone()))));
+        m.declare(&target(), "", 2)?;
+        let word =
+            |m: &mut SceneWasm, at: u32| -> Result<u32> { Ok(u32::from_le_bytes(m.bytes(at, 4)?.try_into().unwrap())) };
+        assert_eq!(word(&mut m, 0xd200)?, 5);
+        assert_eq!(
+            (word(&mut m, 0xd208)?, word(&mut m, 0xd100)?),
+            (1, 9),
+            "the sink's ended handle"
+        );
+        {
+            let l = log.lock().unwrap();
+            assert_eq!(l.paths, ["audio/click.wav"]);
+            assert!(
+                matches!(l.batches[..], [ref b] if matches!(b[..], [abi::audio::Command::Play(p)] if p.voice == 7))
+            );
+            assert!(l.end_all.is_empty());
+        }
+        // The frames stopped: its voices fade out, a little slower.
+        m.end_sounds();
+        assert_eq!(log.lock().unwrap().end_all, [IDLE_FADE]);
+        drop(m);
+        assert!(log.lock().unwrap().dropped, "dropping the instance drops its sink");
+
+        // A trap fades the instance's voices out.
+        let log = Arc::new(std::sync::Mutex::new(SinkLog::default()));
+        let mut m = SceneWasm::load(&engine(), &sounding("unreachable"))?;
+        m.set_audio(Some(Box::new(FakeSink(log.clone()))));
+        assert!(m.declare(&target(), "", 2).is_err());
+        assert_eq!(log.lock().unwrap().end_all, [TRAP_FADE]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_or_oversized_batch_traps_and_reaches_no_sink() -> Result<()> {
+        let imports = r#"(import "ae_audio" "submit" (func $submit (param i32 i32)))"#;
+        // An unknown tag at 0xd000; a batch one byte over the limit.
+        let unknown = "(i32.store (i32.const 0xd000) (i32.const 9)) (call $submit (i32.const 0xd000) (i32.const 4))";
+        let over = format!(
+            "(call $submit (i32.const 0xd000) (i32.const {}))",
+            abi::audio::MAX_BATCH_BYTES + 1
+        );
+        for (body, says) in [(unknown.to_string(), "unknown audio command"), (over, "at most")] {
+            let log = Arc::new(std::sync::Mutex::new(SinkLog::default()));
+            let mut m = SceneWasm::load(&engine(), &scene(imports, &body))?;
+            m.set_audio(Some(Box::new(FakeSink(log.clone()))));
+            let error = m.declare(&target(), "", 2).unwrap_err();
+            assert!(format!("{error:#}").contains(says), "{error:#}");
+            let l = log.lock().unwrap();
+            assert!(l.batches.is_empty(), "no batch reached the sink");
+            assert_eq!(l.end_all, [TRAP_FADE]);
+        }
         Ok(())
     }
 

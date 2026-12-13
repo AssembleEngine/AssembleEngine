@@ -47,6 +47,7 @@ summarise what exists. The numbers come from PLAN.md, which states how each was 
 | M15 Bindless resources | Done |
 | M16 Water port from the RedAlert-graphics prototype | Done |
 | M17 Formatting, lints, commit hook | Done |
+| Sound (own mixer over SDL3, HRTF) | Built: WAV and Ogg Vorbis, resampled to 48 kHz at load; positioned sounds heard from the module's listener, the nearest 64 through `hrtf` and SADIE II's D1 set (headphones) or panned (speakers), the rest through a first-order ambisonic field (8 virtual speakers through `hrtf`, or two cardioids), with a crossfade between the two, distance gain and air absorption; 256 voices, a `Play` past them stealing the lowest priority times audibility, a voice limit lowered under load; pitch and gain fades; per-instance buses with gain fades and pause; the user's volumes; a look-ahead limiter at −1 dBFS; Skirmish's sound table (`audio/sounds.json`): every effect where it happens, each with a level, a `near` and a `far` on one distance law (`docs/sound-for-designers.md`), and the HUD's click, selection and order sounds; culled by cell, threshold and a budget a second per effect, stopped on an observer switch, paused with the game, muffled under the water; an effect on radar and out of sight heard and not drawn (`FX_RADAR` records); the 12 loudest moving units hum, a looping voice each that follows the unit and ends when it stops or leaves the feed; a battle makes a din heard across the map (the 4 loudest 500 m zones, a low loop each, as loud as the zone is busy); the sounds are synthesised placeholders; in a 10,000-a-side battle the mixer takes 1.0 ms of each 10.7 ms frame, 2.6 ms at the longest (Ryzen 9 5900X) |
 | M9 AI hosting, saves, late join; M10 tooling | Not started |
 
 ### Simulation
@@ -198,7 +199,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_services` | Engine services as host systems: `nav_spawn` + `nav` (the nav service over `Body`/`NavAgent` rows, `MoveOrder`/`OrderPoint` events as group commands, `TerrainEdit` events as terrain patches), `ground` (no query; its digest part is the world's ground store, which `nav` commits to), `spatial` (index for guest queries) | new |
 | `sdk/ae-sdk`, `sdk/ae-sdk-macros` | Guest SDK: `#[derive(Component)]`, `#[system(...)]`, `schedule!` (with `host(..)` entries), typed columns, commands, events, spatial queries; engine components and `movement_classes!` in `ae_sdk::nav` (feature `nav`) | new |
 | `games/sandbox`, `games/alloc`, `games/coro` | The sim's test guests: the M1 exit workload, the guest heap, unit coroutines (built for wasm32 by the tools; not workspace members) | new |
-| `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash | new |
+| `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/` and `audio/`) | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
 | `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
@@ -214,12 +215,13 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); the scene host (`scene`: the render module's graph, commands and engine inputs, and the tail: UI, encode, present or readback); the map's CPU side (`terrain`: heights, height range, edits, tilesets); loaders (models, decal atlas); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
-| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 8: exports, frame data, commands, the module table; no deps, builds for WASM) | new |
+| `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 9: exports, frame data, commands, the module table, the sound commands; no deps, builds for WASM) | new |
+| `crates/ae_audio` | Sound: SDL3's default playback device, a loader thread decoding WAV and Ogg Vorbis (symphonia) and resampling to 48 kHz (rubato), the mixer the device's callback runs (voices with pitch and gain fades, the voice limit and stealing, per-instance buses with pause, the user's volumes, a look-ahead limiter; a `Play`'s own low-pass; the nearest positioned voices through `hrtf` with the embedded SADIE II set, or panned, the rest through a first-order ambisonic field; a listener per instance), one sink per client module instance | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
 | `client/skirmish` | Skirmish's render module: terrain, units, shadows, water, particles, decals, lights, post (built for `wasm32-wasip1-threads` over a host-made shared memory; not a workspace member) | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks (nothing without the `tracy` feature); `par`: parallel-section statistics per call site and per-thread CPU, off until enabled | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hrir` (SADIE II's SOFA file to the HRIR set `ae_audio` embeds), `sounds` (each sound's level at a range of camera distances), `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
 
@@ -354,6 +356,7 @@ cargo test -p ae_render --test gpu -- --ignored --test-threads=1         # the e
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1    # the scene on Skirmish's render module
 cargo test -p ae_render --test golden                                    # the module's baked plans (.dot); AE_UPDATE_GOLDEN=1 re-pins
 ./target/release/ae-tool render-graph --map water --out water.dot        # the plan as .dot without a GPU (AE_RENDER_TRACE=1 in the client: with GPU times)
+./target/release/ae-tool hrir D1_48K_24bit_256tap_FIR_SOFA.sofa 'assets/hrtf/SADIE_II_D1_48k_15+cube.bin'   # the HRIR set (input from SADIE II's Zenodo record; md5s in assets/hrtf/NOTICE)
 cargo run --release -p ae-client                                         # Skirmish on the water crossing map, 10,000 foxes a side (WASD, wheel, right-drag)
 cargo run --release -p ae-client -- --map land --capture land.ppm        # 300 sim ticks, then an offscreen frame + GPU ms per pass
 cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 # coastal water, foxes at the coast's start points
@@ -385,6 +388,12 @@ cargo run --release -p ae-client -- --particles-half --no-decals         # parti
 cargo run --release -p ae-client -- --particle-blend sorted              # particles sorted back to front instead of the tile-binned packets (the default; --no-particle-checkerboard: the packets shade every pixel)
 cargo run --release -p ae-client -- --record-threads 4                   # record render passes on several threads
 cargo run --release -p ae-client -- --probe-display                      # the display's HDR state and the surface's colour spaces, then exit
+cargo run --release -p ae-client -- --no-audio                           # no sound device (without one, the client warns once and runs silent)
+cargo run --release -p ae-client -- --audio speakers --listener 0.3      # panned rather than binaural; the listener 30% of the way from the eye to the focus
+AE_AUDIO_STATS=10 cargo run --release -p ae-client -- --battle --volume 0   # also what the mixer's frames cost every 10 s: times, hrtf calls, voices, steals, underruns (PLAN.md § Step 9 progress)
+cargo run -p ae-tool -- sounds                                           # each sound's level at a range of camera distances (docs/sound-for-designers.md)
+cargo run --release -p ae_audio --example mix_cost   # the mixer's cost by voice count, with no device (a benchmark: an idle machine)
+cargo run --release -p ae-client -- --volume 0.5 --volume-ui 0.3         # master and bus volumes, 0 to 1 (also --volume-world, --volume-music)
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
 cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
 cargo run --release -p ae-client -- --hdr hdr10 --paper-white 203 --peak 361   # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)

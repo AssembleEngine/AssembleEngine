@@ -1,5 +1,5 @@
 //! Skirmish's client module: its HUD (`ui.rs`, through `ae-ui-sdk`) and
-//! its scene renderer (render contract version 8), one program whose
+//! its scene renderer (render contract version 9), one program whose
 //! halves share their state. The scene is declared as one frame graph
 //! that ends at `display`. The engine gives it
 //! the ground, the units' instance stream, the camera and the content it
@@ -40,6 +40,8 @@ mod reflect;
 mod settings;
 mod shadows;
 mod slopes;
+mod sound;
+mod sound_table;
 mod sun_mask;
 mod terrain;
 mod ui;
@@ -173,6 +175,8 @@ struct Scene {
     emitted: u32,
     /// The effects started so far, and this frame's.
     fx: fx::Fx,
+    /// The sim's measured speed, for the sounds' late starts.
+    sim_rate: sound::SimRate,
     started: fx::Started,
     /// Per class: it floats on the water (`units.class.N`'s fourth word,
     /// bit 0).
@@ -502,6 +506,7 @@ impl SceneModule for Scene {
             per_frame_spread: env.setting_or("particles.per_frame_spread", 0.0),
             emitted: 0,
             fx: fx::Fx::default(),
+            sim_rate: sound::SimRate::default(),
             started: fx::Started::default(),
             floats,
             post,
@@ -545,6 +550,8 @@ impl SceneModule for Scene {
         // The frame the sim's effects are drawn at: its tick, alpha and
         // observer.
         let mut shown = None;
+        // On a new tick of the feed, its moving rows (the movement hum).
+        let mut movers = None;
         if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
@@ -555,6 +562,16 @@ impl SceneModule for Scene {
                         let (rows, bones) = feed::read();
                         feed.build(frame.tick, frame.observer, &rows, &bones, fresh);
                         set_view(frame.tick, frame.observer, &rows);
+                        // The rows the feed takes (at most its capacity):
+                        // a row not drawn does not hum.
+                        let drawn = &rows[..rows.len().min(feed.shape.capacity as usize)];
+                        movers = Some(sound::movers(
+                            drawn,
+                            frame.observer,
+                            feed.shape.tick_hz,
+                            water_level,
+                            f.focus[1],
+                        ));
                         // The rows' water motion.
                         self.fx.motion(feed, &self.floats, water_level, &mut self.started);
                     } else {
@@ -584,14 +601,35 @@ impl SceneModule for Scene {
         // The effects' clock; the sim's effects the player sees, each once
         // (the `fx` channel).
         let now = f.lod[1];
-        if let Some((tick, alpha, observer)) = shown
-            && self.fx.take(tick, alpha, observer, now, water_level)
-            && let Some(p) = self.particles.as_mut()
-        {
+        let switched =
+            shown.is_some_and(|(tick, alpha, observer)| self.fx.take(tick, alpha, observer, now, water_level));
+        if switched && let Some(p) = self.particles.as_mut() {
             // A new observer: what it sees starts again, so what the last
             // one saw goes (else it draws twice).
             p.wipe();
         }
+        // The sounds: a switch stops the world's, the pause pauses them,
+        // the listener sits between the camera's eye and its focus, and
+        // the new records' effects play where they are (heights over the
+        // ground taken at the focus), culled; on a new tick the moving
+        // units near the listener hum.
+        let wants = sound::wants(self.fx.heard.drain(..), water_level, f);
+        let paused = f.flags & ae_render_sdk::abi::module::debug::PAUSED != 0;
+        let speed = self.sim_rate.step(
+            shown.map(|(tick, alpha, _)| (tick as f64 + alpha as f64) / TICKS_PER_SECOND),
+            if paused { 0.0 } else { f.dt },
+        );
+        if self.config.audio_debug {
+            sound::report(if paused { 0.0 } else { f.dt }, speed);
+        }
+        sound::frame(&sound::Frame::of(
+            f,
+            speed,
+            self.config.listener,
+            switched,
+            &wants,
+            movers.as_deref(),
+        ));
         // The settings' explosions, around the first frame's focus (master's
         // `--explode`): each a burst and, on land, a scar.
         let focus = glam::Vec2::new(f.focus[0], f.focus[2]);

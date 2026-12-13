@@ -1,7 +1,7 @@
-//! The render contract (version 8): what a game's render module (a WASM
+//! The render contract (version 9): what a game's render module (a WASM
 //! module with its own memory; among its imports are the render world's rows
-//! and hierarchy, `ae_world`, and the loaded models, `ae_model`) exports and
-//! what the host and the module hand each other.
+//! and hierarchy, `ae_world`, the loaded models, `ae_model`, and its sounds,
+//! `ae_audio`) exports and what the host and the module hand each other.
 //!
 //! A module declares its whole scene: a frame graph that ends by writing
 //! `display` ([`display_spec`], RGBA16F, linear light in units of paper
@@ -236,7 +236,8 @@ pub const EXPOSURE_BINS: u32 = 128;
 pub const SHADOW_CASCADES: u32 = 3;
 
 /// The render contract a game's scene module is built for.
-pub const CONTRACT_VERSION: u32 = 8;
+/// Version 9 added the sound imports ([`audio`]).
+pub const CONTRACT_VERSION: u32 = 9;
 pub const DECLARE_AREA_BYTES: usize = 4096;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
@@ -501,4 +502,319 @@ pub mod channel {
     pub const CHANNEL_MODULE: &str = "ae_channel";
     pub const CONTENT_MODULE: &str = "ae_content";
     pub const MISSING: u32 = u32::MAX;
+}
+
+/// The sound imports (`ae_audio`): the module names its sounds and sends
+/// one batch of commands a frame; the engine decodes, mixes and plays them
+/// (`ae_audio`). Which sound plays when is the module's.
+///
+/// | Import | Signature | What it does |
+/// |---|---|---|
+/// | `sound` | `(path, len) -> u32` | the id of sound file `path` in the content (`audio/...`, UTF-8, `len` bytes); the first call queues its decoding, and the id is valid at once; [`audio::MISSING`] without sound or for a path outside `audio/` |
+/// | `ready` | `(id) -> u32` | 1 once decoded, 0 while loading, [`audio::MISSING`] if absent or undecodable |
+/// | `length` | `(id) -> f32` | the sound's length in seconds (0 until ready) |
+/// | `submit` | `(ptr, len)` | a batch of commands ([`audio::encode`]), copied out at once; a malformed batch traps |
+/// | `ended` | `(out, cap) -> u32` | the voice handles that ended since the last call that took them (played out, stopped, or dropped: the sound not ready, no free voice, the queue full); writes them as `u32`s at `out` and takes them when they fit in `cap`, else only returns the count (`cap` 0 probes) |
+///
+/// A `Play` whose sound is not ready starts nothing and its handle is in
+/// the next `ended`. Without a sound device (captures, tests,
+/// `--no-audio`) `sound` answers [`audio::MISSING`] and every `Play`'s
+/// handle is in the next `ended`, so a module that tracks its handles
+/// runs the same either way.
+pub mod audio {
+    pub const AUDIO_MODULE: &str = "ae_audio";
+    pub const MISSING: u32 = u32::MAX;
+    /// The buses a voice plays on.
+    pub const BUS_WORLD: u32 = 0;
+    pub const BUS_UI: u32 = 1;
+    pub const BUS_MUSIC: u32 = 2;
+    pub const BUSES: u32 = 3;
+    /// [`Play::flags`]: the sound repeats until stopped.
+    pub const LOOP: u32 = 1 << 0;
+    /// [`Play::flags`]: no position (UI, music): mixed straight into its
+    /// bus, stereo kept.
+    pub const FLAT: u32 = 1 << 1;
+    /// The most bytes one `submit` hands over.
+    pub const MAX_BATCH_BYTES: usize = 1 << 20;
+
+    /// The commands' tags: each command is its tag word, then its fields'
+    /// words (little-endian `u32`s and `f32`s).
+    pub const OP_LISTENER: u32 = 1;
+    pub const OP_PLAY: u32 = 2;
+    pub const OP_MOVE: u32 = 3;
+    pub const OP_GAIN: u32 = 4;
+    pub const OP_PITCH: u32 = 5;
+    pub const OP_STOP: u32 = 6;
+    pub const OP_BUS: u32 = 7;
+
+    /// The listener, as vectors in world metres (x, height, z): its
+    /// position, the way it faces and its up (need not be at a right
+    /// angle to `forward`). Its right is `forward × up`, as the camera's
+    /// (`look_at_rh`; the view's first row). A `Listener` whose vectors are
+    /// not finite, or whose `forward` is zero or along `up`, is ignored.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Listener {
+        pub pos: [f32; 3],
+        pub forward: [f32; 3],
+        pub up: [f32; 3],
+    }
+
+    /// Start `sound` on the module's handle `voice` (not 0). A `Play` on a
+    /// handle still playing stops the old voice with a 5 ms fade and
+    /// reuses the handle. With the engine's voice limit reached, it steals
+    /// the playing voice with the lowest `priority` times audibility (its
+    /// gain, its bus's gain and its distance gain), if that is lower than
+    /// its own, and is otherwise dropped; either way the loser's handle is
+    /// reported ended.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Play {
+        pub voice: u32,
+        pub sound: u32,
+        pub bus: u32,
+        /// [`LOOP`], [`FLAT`].
+        pub flags: u32,
+        pub pos: [f32; 3],
+        pub gain: f32,
+        /// The playback rate: 2 plays an octave up in half the time. 0 or
+        /// less (the default) is 1; the engine clamps it to 1/16..16.
+        pub pitch: f32,
+        /// For stealing (above): 0 or more (0 never steals).
+        pub priority: f32,
+        /// Seconds into the sound (a late start).
+        pub offset: f32,
+        /// Metres from the listener (not `FLAT`): full gain within `near`,
+        /// silent from `far` on ([`distance_gain`]). A `near` of 0 or
+        /// less: [`NEAR`]. A `far` of 0 or less, or not past `near`:
+        /// never quite silent.
+        pub near: f32,
+        pub far: f32,
+        /// A low-pass cutoff in Hz on top of the air's (not `FLAT`; such
+        /// as a sound muffled under water): whichever of the two cuts lower
+        /// filters the voice. 0 or less, not finite, or 20 kHz and above:
+        /// none; the engine raises it to 100 Hz at least.
+        pub cutoff: f32,
+    }
+
+    /// [`Play::near`] when the module gives none.
+    pub const NEAR: f32 = 10.0;
+
+    /// The one law of how a sound fades with distance, the engine's and
+    /// the modules': its share of its gain at `d` metres from the listener.
+    /// 1 within `near`, 0 from `far` on, and between them `near / d` (as
+    /// sound falls in the open) times the share of the way left to `far`,
+    /// so it reaches 0 there without a step. A `far` that is 0 or less, not
+    /// finite or not past `near`: `near / d` at any distance.
+    pub fn distance_gain(d: f32, near: f32, far: f32) -> f32 {
+        if d <= near {
+            1.0
+        } else if !(far.is_finite() && far > near && far > 0.0) {
+            near / d
+        } else {
+            near / d * ((far - d) / (far - near)).max(0.0)
+        }
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Move {
+        pub voice: u32,
+        pub pos: [f32; 3],
+    }
+
+    /// Ramp a voice's gain linearly to `gain` over `fade` seconds.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Gain {
+        pub voice: u32,
+        pub gain: f32,
+        /// Seconds to reach it.
+        pub fade: f32,
+    }
+
+    /// A voice's playback rate from now on (as [`Play::pitch`]).
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Pitch {
+        pub voice: u32,
+        pub pitch: f32,
+    }
+
+    /// Stop a voice, fading out over `fade` seconds; its handle then ends.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Stop {
+        pub voice: u32,
+        pub fade: f32,
+    }
+
+    /// The module's own state of a bus (each module instance has its own):
+    /// its gain, ramped over `fade` seconds, and whether it is paused. A
+    /// pause or a resume fades over `fade` too (at least 5 ms); a paused
+    /// bus's voices stand still and go on from there when it resumes, and
+    /// a voice stopped while it stands still ends at once. The user's
+    /// volumes and the master gain are the engine's, on top.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Bus {
+        pub bus: u32,
+        pub gain: f32,
+        pub fade: f32,
+        /// Nonzero: paused.
+        pub paused: u32,
+    }
+
+    /// One command of a batch.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Command {
+        Listener(Listener),
+        Play(Play),
+        Move(Move),
+        Gain(Gain),
+        Pitch(Pitch),
+        Stop(Stop),
+        Bus(Bus),
+    }
+
+    /// The words of `T` (`repr(C)`, only `u32`s and `f32`s).
+    const fn words<T>() -> usize {
+        size_of::<T>() / 4
+    }
+
+    fn put<T: Copy>(out: &mut Vec<u8>, op: u32, value: &T) {
+        out.extend_from_slice(&op.to_le_bytes());
+        // Safety: `T` is one of the `repr(C)` commands above, only `u32`
+        // and `f32` fields, no padding.
+        let bytes = unsafe { core::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) };
+        // The wire is little-endian, as every target the engine runs on.
+        out.extend_from_slice(bytes);
+    }
+
+    fn take<T: Copy + Default>(words: &[u8]) -> T {
+        let mut value = T::default();
+        // Safety: as in `put`; every bit pattern is valid.
+        unsafe {
+            core::ptr::copy_nonoverlapping(words.as_ptr(), (&mut value as *mut T).cast::<u8>(), size_of::<T>());
+        }
+        value
+    }
+
+    impl Command {
+        /// Append the command's words to a batch.
+        pub fn encode(&self, out: &mut Vec<u8>) {
+            match self {
+                Self::Listener(c) => put(out, OP_LISTENER, c),
+                Self::Play(c) => put(out, OP_PLAY, c),
+                Self::Move(c) => put(out, OP_MOVE, c),
+                Self::Gain(c) => put(out, OP_GAIN, c),
+                Self::Pitch(c) => put(out, OP_PITCH, c),
+                Self::Stop(c) => put(out, OP_STOP, c),
+                Self::Bus(c) => put(out, OP_BUS, c),
+            }
+        }
+    }
+
+    /// A batch's bytes.
+    pub fn encode(commands: &[Command]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for c in commands {
+            c.encode(&mut out);
+        }
+        out
+    }
+
+    /// A batch's commands, in order; an unknown tag or a cut command is an
+    /// error.
+    pub fn decode(bytes: &[u8]) -> Result<Vec<Command>, &'static str> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let op = bytes.get(at..at + 4).ok_or("a cut audio command")?;
+            let op = u32::from_le_bytes([op[0], op[1], op[2], op[3]]);
+            let len = 4 * match op {
+                OP_LISTENER => words::<Listener>(),
+                OP_PLAY => words::<Play>(),
+                OP_MOVE => words::<Move>(),
+                OP_GAIN => words::<Gain>(),
+                OP_PITCH => words::<Pitch>(),
+                OP_STOP => words::<Stop>(),
+                OP_BUS => words::<Bus>(),
+                _ => return Err("an unknown audio command"),
+            };
+            let body = bytes.get(at + 4..at + 4 + len).ok_or("a cut audio command")?;
+            out.push(match op {
+                OP_LISTENER => Command::Listener(take(body)),
+                OP_PLAY => Command::Play(take(body)),
+                OP_MOVE => Command::Move(take(body)),
+                OP_GAIN => Command::Gain(take(body)),
+                OP_PITCH => Command::Pitch(take(body)),
+                OP_STOP => Command::Stop(take(body)),
+                _ => Command::Bus(take(body)),
+            });
+            at += 4 + len;
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_batch_round_trips_and_a_bad_one_is_refused() {
+            let batch = [
+                Command::Listener(Listener {
+                    pos: [1.0, 2.0, 3.0],
+                    forward: [0.0, 0.0, -1.0],
+                    up: [0.0, 1.0, 0.0],
+                }),
+                Command::Play(Play {
+                    voice: 7,
+                    sound: 3,
+                    bus: BUS_UI,
+                    flags: FLAT | LOOP,
+                    gain: 0.5,
+                    pitch: 1.0,
+                    offset: 0.25,
+                    cutoff: 600.0,
+                    ..Play::default()
+                }),
+                Command::Stop(Stop { voice: 7, fade: 0.1 }),
+                Command::Bus(Bus {
+                    bus: BUS_WORLD,
+                    gain: 1.0,
+                    fade: 0.0,
+                    paused: 1,
+                }),
+            ];
+            let bytes = encode(&batch);
+            assert_eq!(bytes.len(), 4 * (1 + 9 + 1 + 14 + 1 + 2 + 1 + 4));
+            assert_eq!(decode(&bytes), Ok(batch.to_vec()));
+            assert!(decode(&bytes[..bytes.len() - 4]).is_err(), "cut");
+            assert!(decode(&[9, 0, 0, 0]).is_err(), "unknown tag");
+            assert_eq!(decode(&[]), Ok(Vec::new()));
+        }
+
+        #[test]
+        fn a_sound_is_whole_to_near_and_fades_to_nothing_at_far() {
+            assert_eq!(distance_gain(0.0, 50.0, 800.0), 1.0);
+            assert_eq!(distance_gain(50.0, 50.0, 800.0), 1.0);
+            assert!((distance_gain(425.0, 50.0, 800.0) - 50.0 / 425.0 * 0.5).abs() < 1e-7);
+            for d in [800.0, 801.0, 1.0e9, f32::INFINITY] {
+                assert_eq!(distance_gain(d, 50.0, 800.0), 0.0, "{d}");
+            }
+            // Never louder farther off, and no step.
+            let mut last = 1.0;
+            for k in 0..9000 {
+                let g = distance_gain(0.1 * k as f32, 50.0, 800.0);
+                assert!(g <= last && last - g < 0.003, "{k}: {last} to {g}");
+                last = g;
+            }
+            // No far: near / d.
+            for far in [0.0, -1.0, 50.0, 20.0, f32::INFINITY, f32::NAN] {
+                assert_eq!(distance_gain(100.0, 50.0, far), 0.5, "far {far}");
+            }
+        }
+    }
 }

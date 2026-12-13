@@ -13,7 +13,7 @@
 //! it is not a content file and not part of the content hash.
 //!
 //! [`Vfs::content_hash`] hashes synced files (path and bytes, in path order).
-//! The `ui/` namespace is client content. Replay and lockstep headers carry
+//! The `ui/`, `client/` and `audio/` namespaces are client content. Replay and lockstep headers carry
 //! the synced hash so clients can detect different gameplay content.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -34,6 +34,9 @@ pub const UI_PREFIX: &str = "ui/";
 /// A game's client module (its HUD and scene, one WASM) lives under this
 /// prefix; client-only, so it is excluded from the synced hash too.
 pub const CLIENT_PREFIX: &str = "client/";
+/// A game's sounds and its sound table: client-only, so tuning them does
+/// not change the synced hash.
+pub const AUDIO_PREFIX: &str = "audio/";
 /// Path used by the packer when adding a game's client module.
 pub const DEFAULT_CLIENT_MODULE: &str = "client/module.wasm";
 
@@ -109,6 +112,17 @@ pub fn check_ui_path(path: &str) -> Result<()> {
     ensure!(
         path.starts_with(UI_PREFIX) && !path.chars().any(char::is_control),
         "UI path {:?} must be inside ui/",
+        path.escape_debug().to_string()
+    );
+    Ok(())
+}
+
+/// Validate a package-relative path in the client-only `audio/` namespace.
+pub fn check_audio_path(path: &str) -> Result<()> {
+    check_path(path)?;
+    ensure!(
+        path.starts_with(AUDIO_PREFIX) && !path.chars().any(char::is_control),
+        "audio path {:?} must be inside audio/",
         path.escape_debug().to_string()
     );
     Ok(())
@@ -212,12 +226,12 @@ impl Vfs {
             .collect())
     }
 
-    /// xxh3-128 over visible synced files, excluding the client-only UI and
-    /// client module namespaces.
+    /// xxh3-128 over visible synced files, excluding the client-only UI,
+    /// client module and audio namespaces.
     pub fn content_hash(&self) -> Result<u128> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         for p in self.files()? {
-            if p.starts_with(UI_PREFIX) || p.starts_with(CLIENT_PREFIX) {
+            if p.starts_with(UI_PREFIX) || p.starts_with(CLIENT_PREFIX) || p.starts_with(AUDIO_PREFIX) {
                 continue;
             }
             let bytes = self.read(&p)?;
@@ -626,6 +640,48 @@ mod tests {
         }
         check_ui_path("ui/images/icon.png")?;
 
+        std::fs::remove_dir_all(base)?;
+        std::fs::remove_file(archive)?;
+        Ok(())
+    }
+
+    /// Sounds and their table are the client's: they do not change the
+    /// synced hash, in a directory or an archive.
+    #[test]
+    fn audio_files_are_excluded_from_the_synced_hash() -> Result<()> {
+        let manifest = r#"{"name":"sample","version":"1","kind":"game"}"#;
+        let base = dir("game-audio", &[(MANIFEST, manifest), ("data/effects.json", "{}")]);
+        let mut v = Vfs::new();
+        v.mount(&base)?;
+        let hash = v.content_hash()?;
+        std::fs::create_dir_all(base.join("audio"))?;
+        std::fs::write(base.join("audio/click.wav"), "RIFF")?;
+        std::fs::write(base.join("audio/sounds.json"), "{}")?;
+        assert_eq!(v.read("audio/click.wav")?, b"RIFF");
+        assert_eq!(v.content_hash()?, hash);
+        // A file outside it still counts.
+        std::fs::write(base.join("data/click.wav"), "RIFF")?;
+        assert_ne!(v.content_hash()?, hash);
+        std::fs::remove_file(base.join("data/click.wav"))?;
+
+        let archive = base.with_extension("aegame");
+        std::fs::write(&archive, zip::write(&dir_files(&base)?)?)?;
+        let mut packed = Vfs::new();
+        packed.mount(&archive)?;
+        assert_eq!(packed.read("audio/click.wav")?, b"RIFF");
+        assert_eq!(packed.content_hash()?, hash);
+
+        for bad in [
+            "audio/../data/x.wav",
+            "data/x.wav",
+            "audio/a\nb.wav",
+            "/audio/x.wav",
+            "audio//x.wav",
+            "audio",
+        ] {
+            assert!(check_audio_path(bad).is_err(), "{bad}");
+        }
+        check_audio_path("audio/ui/click.wav")?;
         std::fs::remove_dir_all(base)?;
         std::fs::remove_file(archive)?;
         Ok(())

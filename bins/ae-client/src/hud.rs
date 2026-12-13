@@ -1233,6 +1233,160 @@ mod tests {
         Ok(())
     }
 
+    /// What the module asked of its sound.
+    #[derive(Default)]
+    struct Heard {
+        paths: Vec<String>,
+        plays: Vec<ae_render_abi::module::audio::Play>,
+    }
+
+    /// A sink that records instead of playing.
+    struct Ear(std::sync::Arc<std::sync::Mutex<Heard>>);
+
+    impl ae_render::module::AudioSink for Ear {
+        /// Each path's id is its place in the paths asked for.
+        fn sound(&self, path: &str) -> u32 {
+            let mut heard = self.0.lock().unwrap();
+            match heard.paths.iter().position(|p| p == path) {
+                Some(k) => k as u32,
+                None => {
+                    heard.paths.push(path.into());
+                    heard.paths.len() as u32 - 1
+                }
+            }
+        }
+        fn ready(&self, _: u32) -> u32 {
+            1
+        }
+        fn length(&self, _: u32) -> f32 {
+            0.03
+        }
+        fn submit(&mut self, batch: &[ae_render_abi::module::audio::Command]) {
+            for c in batch {
+                if let ae_render_abi::module::audio::Command::Play(p) = c {
+                    self.0.lock().unwrap().plays.push(*p);
+                }
+            }
+        }
+        fn ended(&mut self, _: &mut Vec<u32>) {}
+        fn end_all(&mut self, _: f32) {}
+    }
+
+    /// A rig whose module reads Skirmish's content (its sound table) and
+    /// plays into an [`Ear`].
+    fn hearing(source: &Source) -> Result<(Rig, std::sync::Arc<std::sync::Mutex<Heard>>)> {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Heard::default()));
+        let mut hud = Rig::new(source, false)?;
+        let content = ae_sim::build::repo_root().join("games/skirmish/content");
+        hud.wasm
+            .set_content(Some(Arc::new(move |path: &str| std::fs::read(content.join(path)).ok())));
+        hud.wasm.set_audio(Some(Box::new(Ear(heard.clone()))));
+        Ok((hud, heard))
+    }
+
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn skirmish_clicks_when_a_hud_button_is_pressed() -> Result<()> {
+        use ae_render_abi::module::audio::{BUS_UI, FLAT};
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, heard) = hearing(&source)?;
+        hud.update([800, 450], None, None);
+        // The UI asks for every sound of the table when it starts, so they
+        // are decoded by their first use: the HUD's, the effects', then the
+        // movement hum's.
+        assert_eq!(
+            heard.lock().unwrap().paths,
+            [
+                "audio/click.wav",
+                "audio/order.wav",
+                "audio/select.wav",
+                "audio/explosion.wav",
+                "audio/impact.wav",
+                "audio/impact_b.wav",
+                "audio/shot.wav",
+                "audio/shot_b.wav",
+                "audio/water_hit.wav",
+                "audio/wreck_smoke.wav",
+                "audio/hum.wav",
+                "audio/rumble.wav",
+            ]
+        );
+        assert!(heard.lock().unwrap().plays.is_empty());
+
+        click(&mut hud, INTEL, "tab-roster")?;
+        click(&mut hud, HUD, "toggle-intel")?;
+        let plays = std::mem::take(&mut heard.lock().unwrap().plays);
+        assert_eq!(plays.len(), 2, "one click a button");
+        for p in &plays {
+            assert_eq!((p.sound, p.bus, p.flags & FLAT), (0, BUS_UI, FLAT));
+            assert!(p.voice != 0 && p.gain > 0.0);
+        }
+        assert_ne!(plays[0].voice, plays[1].voice, "a handle each");
+
+        // A click on the world is not a button.
+        assert!(!click_at(&mut hud, [400.0, 400.0]));
+        assert!(heard.lock().unwrap().plays.is_empty());
+        Ok(())
+    }
+
+    /// Picking units plays the HUD's `select`; a right click on the world
+    /// with units picked (an order) plays `order`; neither without.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn skirmish_sounds_a_selection_and_an_order() -> Result<()> {
+        use ae_render_abi::module::audio::BUS_UI;
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, heard) = hearing(&source)?;
+        // World (x, y) at the same drawable pixel at 800×450.
+        let camera = Camera {
+            matrix: glam::Mat4::from_cols(
+                glam::Vec4::new(1.0 / 400.0, 0.0, 0.0, 0.0),
+                glam::Vec4::ZERO,
+                glam::Vec4::new(0.0, 1.0 / 225.0, 0.0, 0.0),
+                glam::Vec4::new(-1.0, -1.0, 0.0, 1.0),
+            ),
+            ground: Arc::new(|_, _| 0.0),
+        };
+        let units = [(7, RowState::Own, 500.0, 300.0)];
+        let v = hud.frame(0, 0, 30, &units);
+        hud.update([800, 450], v, Some(camera));
+        let at = |x: f32, y: f32| (x / 800.0, y / 450.0);
+        let mut router = Router::default();
+        let mut press = |hud: &mut Rig, button, (x, y): (f32, f32)| {
+            let input = |down| Input::Button {
+                button,
+                down,
+                x,
+                y,
+                mods: 0,
+            };
+            send(hud, &mut router, vec![input(true), input(false)]);
+            let mut heard = heard.lock().unwrap();
+            let plays = std::mem::take(&mut heard.plays);
+            plays
+                .iter()
+                .map(|p| {
+                    assert_eq!(p.bus, BUS_UI);
+                    heard.paths[p.sound as usize].clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            press(&mut hud, Click::RIGHT, at(300.0, 380.0)).is_empty(),
+            "no units: no order"
+        );
+        assert_eq!(press(&mut hud, Click::LEFT, at(502.0, 301.0)), ["audio/select.wav"]);
+        assert_eq!(press(&mut hud, Click::RIGHT, at(300.0, 380.0)), ["audio/order.wav"]);
+        assert!(
+            press(&mut hud, Click::LEFT, at(300.0, 420.0)).is_empty(),
+            "empty ground picks none"
+        );
+        assert!(press(&mut hud, Click::RIGHT, at(300.0, 380.0)).is_empty());
+        Ok(())
+    }
+
     fn value(hud: &Rig, field: &str) -> Value {
         hud.context.get("hud", field).unwrap_or(Value::Null)
     }

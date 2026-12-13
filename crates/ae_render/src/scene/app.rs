@@ -206,6 +206,9 @@ pub struct SceneApp {
     /// and the sim's channels (`ae_channel`).
     content: Option<ae_store::channel::Content>,
     channels: ae_store::channel::Channels,
+    /// The sound output: each module load gets its own sink from it
+    /// (`None`: no sound).
+    audio: Option<Arc<dyn crate::module::AudioOut>>,
 }
 
 impl SceneApp {
@@ -230,6 +233,7 @@ impl SceneApp {
             display_gamut: None,
             content: None,
             channels: Default::default(),
+            audio: None,
         }
     }
 
@@ -244,9 +248,18 @@ impl SceneApp {
         self
     }
 
+    /// The sound each module load plays through: a reload's new instance
+    /// gets its own sink, and the old one's voices fade out when it is
+    /// destroyed.
+    pub fn with_audio(mut self, audio: Option<Arc<dyn crate::module::AudioOut>>) -> Self {
+        self.audio = audio;
+        self
+    }
+
     fn load_scene(&self, bytes: &[u8]) -> Result<ModuleScene> {
         let mut scene = ModuleScene::load(&self.engine, bytes)?;
         scene.wasm().set_content(self.content.clone());
+        scene.wasm().set_audio(self.audio.as_ref().map(|a| a.instance()));
         scene.wasm().set_channels(self.channels.clone());
         if let Some(link) = self.inputs.render_link() {
             scene.attach_render_world(&link)?;
@@ -538,6 +551,15 @@ impl RenderApp for SceneApp {
 
     fn recorder(&mut self) -> &mut dyn Recorder<GamePass> {
         self
+    }
+
+    /// The module's sounds fade out: with no frames nothing moves or ends
+    /// them. Its next frame hears that they ended, and starts what it
+    /// still wants (a hum after its retry wait).
+    fn frames_stopped(&mut self) {
+        if let Some(scene) = self.scene.as_mut() {
+            scene.wasm().end_sounds();
+        }
     }
 
     fn status(&self) -> String {

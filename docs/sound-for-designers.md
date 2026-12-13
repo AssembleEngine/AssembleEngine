@@ -1,0 +1,112 @@
+# Sound for designers
+
+How loud a sound is heard is set in one file, `games/skirmish/content/audio/sounds.json`. This page
+says what its numbers mean. No code change is needed to tune them: edit the file and restart the
+client.
+
+A mistake in the file (a misspelt name, a `far` under its `near`) turns off every sound in the game.
+The command below names the mistake, so run it after each edit.
+
+## Three numbers for every sound
+
+| Number | Unit | Meaning |
+|---|---|---|
+| `level` | dB | How loud the sound is up close. 0 is the sound file as it is; −6 halves it. |
+| `near` | metres | Full level from 0 to here. |
+| `far` | metres | Silent from here on. |
+
+Between `near` and `far` every sound fades along the same curve: the way sound falls off in open air,
+bent so that it reaches silence exactly at `far`. No sound is cut off while you can still hear it.
+
+As a guide, with `far` well beyond `near`: at twice `near` a sound is about 6 dB down, at four times
+about 13, and halfway to `far` it is another 6 dB below what distance alone would do.
+
+## What the distance is measured from
+
+The distance is from the **listener**, a point 70% of the way from the camera to the spot it looks at.
+So at a camera distance of 1,000 m, the listener is 300 m from that spot. It is a plain distance in
+metres: up, down and sideways count the same, and the camera's height has no rule of its own. Zooming
+out is moving away.
+
+That makes `far` a design choice about zoom. A sound at the centre of the screen falls silent when the
+camera is `far / 0.3` away: 800 m of `far` is a camera distance of about 2,700 m.
+
+## The three kinds of sound
+
+| Section | What it is | Starting values: level, near, far |
+|---|---|---|
+| `effects` | One sound per event: a shot, an impact, an explosion | per effect, below |
+| `movement` | The hum of each moving unit | −10 dB, 50 m, 800 m |
+| `din` | The sound of a whole battle | −12 dB, 3 km, 50 km |
+
+| Effect | Level | Near | Far |
+|---|---|---|---|
+| `wreck_smoke` | −12 dB | 50 m | 400 m |
+| `muzzle_flash` (a shot) | −8 dB | 90 m | 1.5 km |
+| `water_hit` | −3 dB | 100 m | 2 km |
+| `impact` (the ring of a hit) | −7 dB | 150 m | 3 km |
+| `explosion` | 0 dB | 200 m | 5 km |
+
+Together they decide what each zoom sounds like: units up close, then the fight, then its explosions,
+then only the din.
+
+**The din** is the one sound not tied to a single event. Every shot, impact and explosion feeds it, so
+it is as loud as the battle is busy, wherever the camera is. Its settings:
+
+- `zone`: the ground is divided into squares this many metres wide, and each makes its own din.
+- `busy`: how many explosions a second in one square bring its din to 6 dB under its `level`. Quieter
+  effects count for less: one at −6 dB counts half. So 60 is 60 explosions a second, or about 150 shots.
+- `fade`: how long the din lingers after the fighting stops, in seconds.
+
+So an effect's `level` also sets its share of the din: make shots quieter, and a battle's din grows a
+little quieter with them. A small skirmish barely makes a din. Up close, a battle's own shots and explosions cover it.
+
+## Seeing the effect of a change
+
+```sh
+cargo run -p ae-tool -- sounds                      # each sound's level at a range of camera distances
+cargo run -p ae-tool -- sounds --at 1472,1673,3600  # at the distances you choose
+```
+
+With the starting values it prints (levels in dB, `-` is silent):
+
+```text
+camera, m        50    100    200    500   1000   1500   2500   5000  10000  20000
+listener, m      15     30     60    150    300    450    750   1500   3000   6000
+wreck_smoke     -12    -12    -14    -24    -38      -      -      -      -      -
+movement        -10    -10    -12    -21    -29    -36    -57      -      -      -
+muzzle_flash     -8     -8     -8    -13    -20    -25    -32      -      -      -
+water_hit        -3     -3     -3     -7    -14    -18    -24    -38      -      -
+impact           -7     -7     -7     -7    -13    -18    -23    -33      -      -
+explosion         0      0      0      0     -4     -8    -13    -20    -31      -
+din             -12    -12    -12    -12    -12    -12    -12    -12    -12    -19
+```
+
+The row for the din is the busiest battle's; a smaller one's is lower. The table is for one sound at the
+centre of the screen: many at once add up (twice as many is about 3 dB louder). Sounds also grow duller
+with distance, by one rule for all of them, which the table does not show.
+
+To hear it, run the client with `--audio-debug`: every 2 s it prints how many units hum, how many zones
+make a din, and which effects' sounds were started or left out, and why.
+
+## The other settings
+
+These do not change how far a sound carries:
+
+- `movement.speed`: a unit hums from this speed, in metres a second.
+- `files`: the recordings; one is picked per event.
+- `on`: the surfaces an effect sounds on (`ground`, `water`, `underwater`).
+- `delay`: seconds after the event that the sound starts.
+- `underwater`: what the water does to a sound under it: `level` is added to its own (dB), and `cutoff` (Hz)
+  dulls it, more the lower it is.
+- `hud`: the interface's sounds. They are not in the world, so they have only a `level`.
+
+And these keep a big battle clear and cheap to mix. Change them if it sounds cluttered or thin:
+
+- `budget`: the most sounds of one effect started a second. The loudest go first, so a far fight does not
+  take a near one's. Those left out still feed the din.
+- `voices`: the most units humming, or zones with a din, at once. The loudest are kept.
+- `limits.cell` and `limits.raise`: several of one effect within `cell` metres at the same moment play as
+  one louder sound, at most `raise` times louder.
+- `limits.threshold`: sounds that would be heard fainter than this (dB) are not started.
+- `priority`: which sounds give way first if the mixer runs out of voices.

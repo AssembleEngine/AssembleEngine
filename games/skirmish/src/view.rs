@@ -32,13 +32,18 @@
 //! turns on: the effects of no lifetime sent this tick, and each lasting
 //! effect's entity from the first tick the observer sees it until it
 //! expires, each once (the client acknowledges a record by the tick it
-//! first drew it at). An effect over water says so.
+//! first drew it at). An effect over water says so. An effect whose point
+//! the allyteam has on radar and not in line of sight goes as a radar
+//! record ([`FX_RADAR`], `FxRecord::radar`: heard, not drawn), at most
+//! [`RADAR_FX_TICK`] of no lifetime a tick and [`RADAR_FX_HELD`] lasting
+//! ones held; a lasting one that comes into sight is replaced in place by
+//! its full record, unacknowledged, so the client draws it.
 //!
 //! **Radar wobble.** A blip is moved by up to [`WOBBLE`] metres in x and y,
 //! by a hash of (observer seed, entity, tick bucket), blended over
 //! [`WOBBLE_TICKS`], so blips drift instead of jittering.
 
-use crate::{FX_CHANNEL, FX_WATER, Fx, FxRecord, fx_read, fx_write};
+use crate::{FX_CHANNEL, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
 use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
 use ae_sdk::anim::BoneId;
 use ae_sdk::channel;
@@ -54,6 +59,13 @@ pub const SPECTATOR: u32 = u32::MAX;
 /// drifts over.
 pub const WOBBLE: f32 = 96.0;
 pub const WOBBLE_TICKS: u64 = 30;
+
+/// The radar records of effects of no lifetime [`view_fx`] adds a tick, at
+/// most (the first sent), and the lasting ones the buffer holds at most
+/// ([`view_fx_lasting`]): starting values, set by measuring both sides'
+/// holds of the channel in a large battle.
+pub const RADAR_FX_TICK: usize = 64;
+pub const RADAR_FX_HELD: usize = 64;
 
 /// An observer's seed: keys its blips' wobble (local, never synced).
 pub fn seed(ally: u32) -> u64 {
@@ -165,10 +177,22 @@ fn unit_level(run: &Run, ally: u32, unit: Entity) -> u8 {
     if bits[0] & COVER_LOS != 0 { SIGHT } else { HIDDEN }
 }
 
-/// Whether the observer sees each point (x, nav y): line of sight to its
-/// cell (every one for the spectator).
-fn seen(ally: u32, points: &[[f32; 2]]) -> Vec<bool> {
-    let mut out = vec![true; points.len()];
+/// How the observer has an effect's point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sight {
+    /// Neither line of sight nor radar: nothing reaches the client.
+    None,
+    /// Radar and not line of sight: a radar record.
+    Radar,
+    /// Line of sight: the full record.
+    Seen,
+}
+
+/// How the observer has each point (x, nav y): line of sight to its cell,
+/// else radar there (every one seen for the spectator; sonar does not
+/// count).
+fn sight(ally: u32, points: &[[f32; 2]]) -> Vec<Sight> {
+    let mut out = vec![Sight::Seen; points.len()];
     if ally == SPECTATOR {
         return out;
     }
@@ -176,7 +200,11 @@ fn seen(ally: u32, points: &[[f32; 2]]) -> Vec<bool> {
     for (batch, out) in points.chunks(COVER_POINTS).zip(out.chunks_mut(COVER_POINTS)) {
         cover(ally, batch, &mut bits[..batch.len()]);
         for (o, &b) in out.iter_mut().zip(&bits) {
-            *o = b & COVER_LOS != 0;
+            *o = match b {
+                b if b & COVER_LOS != 0 => Sight::Seen,
+                b if b & COVER_RADAR != 0 => Sight::Radar,
+                _ => Sight::None,
+            };
         }
     }
     out
@@ -193,8 +221,9 @@ fn water_flag(pos: [f32; 3]) -> u32 {
 }
 
 /// The sim's turn on the [`FX_CHANNEL`]: the effects of no lifetime sent
-/// this tick whose point the observer sees join the shared buffer, and
-/// what has expired leaves it (an effect of no lifetime stays one
+/// this tick whose point the observer sees join the shared buffer, those
+/// it has only on radar as radar records (the first [`RADAR_FX_TICK`]),
+/// and what has expired leaves it (an effect of no lifetime stays one
 /// stream). A new observer empties it: [`view_fx_lasting`] adds what it
 /// sees again, and the client starts those part way.
 #[system(stream)]
@@ -213,12 +242,19 @@ pub fn view_fx(run: &Run) {
     // Sends of ticks no stream took (a sim that ran ahead) are past.
     let sent: Vec<FxRecord> = turn.sent_values::<FxRecord>().filter(|r| r.expires >= now).collect();
     let points: Vec<[f32; 2]> = sent.iter().map(|r| [r.pos[0], r.pos[2]]).collect();
-    for (r, seen) in sent.iter().zip(seen(ally, &points)) {
-        if seen {
-            records.push(FxRecord {
-                flags: r.flags | water_flag(r.pos),
-                ..*r
-            });
+    let mut radar = 0;
+    for (r, sight) in sent.iter().zip(sight(ally, &points)) {
+        let full = || FxRecord {
+            flags: r.flags | water_flag(r.pos),
+            ..*r
+        };
+        match sight {
+            Sight::Seen => records.push(full()),
+            Sight::Radar if radar < RADAR_FX_TICK => {
+                radar += 1;
+                records.push(full().radar());
+            }
+            _ => {}
         }
     }
     turn.shared = fx_write(&header, &records);
@@ -227,34 +263,37 @@ pub fn view_fx(run: &Run) {
 
 /// Each lasting effect ([`Fx`]) the observer sees and the shared buffer
 /// does not hold yet joins it, with its start: the client starts it part
-/// way when it came into sight late. Runs after [`view_fx`] (which keeps
-/// the buffer's observer).
+/// way when it came into sight late. One it has only on radar joins as a
+/// radar record while the buffer holds fewer than [`RADAR_FX_HELD`], and
+/// is replaced in place by its full record, unacknowledged, when it comes
+/// into sight. Runs after [`view_fx`] (which keeps the buffer's
+/// observer).
 #[system(stream, read(Fx, Expires))]
 pub fn view_fx_lasting(run: &Run) {
     let (effects, expires, ids) = (run.read::<Fx>(), run.read::<Expires>(), run.entities());
     let rows: Vec<usize> = run.rows().collect();
     let points: Vec<[f32; 2]> = rows.iter().map(|&i| [effects[i].pos[0], effects[i].pos[2]]).collect();
-    let visible: Vec<usize> = rows
+    let covered: Vec<(usize, Sight)> = rows
         .iter()
-        .zip(seen(run.observer(), &points))
-        .filter_map(|(&i, s)| s.then_some(i))
+        .zip(sight(run.observer(), &points))
+        .filter(|(_, s)| *s != Sight::None)
+        .map(|(&i, s)| (i, s))
         .collect();
-    if visible.is_empty() {
+    if covered.is_empty() {
         return;
     }
     let Some(mut turn) = channel::begin(FX_CHANNEL) else {
         return;
     };
     let (header, mut records) = fx_read(&turn.shared);
-    let mut held: Vec<u64> = records.iter().map(|r| r.id).filter(|&id| id != 0).collect();
-    held.sort_unstable();
-    let before = records.len();
-    for i in visible {
+    let mut held = FxHeld::of(&records);
+    let mut changed = false;
+    for (i, sight) in covered {
         let (e, id) = (&effects[i], ids[i].0);
-        if held.binary_search(&id).is_ok() {
+        if !held.wants(&records, id, sight == Sight::Seen, RADAR_FX_HELD) {
             continue;
         }
-        records.push(FxRecord {
+        let full = FxRecord {
             id,
             start: e.start,
             expires: expires[i].at,
@@ -269,9 +308,10 @@ pub fn view_fx_lasting(run: &Run) {
             seed: e.seed,
             flags: e.flags | water_flag(e.pos),
             local: e.local,
-        });
+        };
+        changed |= held.add(&mut records, full, sight == Sight::Seen, RADAR_FX_HELD);
     }
-    if records.len() != before {
+    if changed {
         turn.shared = fx_write(&header, &records);
         turn.commit();
     }

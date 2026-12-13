@@ -13,6 +13,24 @@
 //! client swaps it in at the next frame, or keeps the old one and prints
 //! why. Captures (`--capture`) draw through it too.
 //!
+//! Sound plays on SDL's default playback device (`audio.rs`, `ae_audio`):
+//! the client module names its sounds (the content's `audio/`) and sends
+//! its commands; Skirmish clicks when a HUD button is pressed and plays the
+//! shots' and explosions' sounds where they happen. `--audio
+//! headphones|speakers` picks binaural (`hrtf`, the default) or panning,
+//! `--listener T` puts the listener between the camera's eye (0) and its
+//! focus (1; 0.7 by default; the module's `audio.listener` setting).
+//! `--audio-debug` has Skirmish log its sounds' culling every 2 s (the
+//! records heard and why each effect's did not start).
+//! `--volume V` sets the master volume and `--volume-world`, `--volume-ui`
+//! and `--volume-music` each bus's, from 0 to 1 (1 by default). The title
+//! shows the voices playing against the voice limit, and the steals and
+//! underruns when there are any.
+//! `--no-audio` opens no device; when none opens (no device or sound
+//! server) the client warns once and runs silent. Captures and `--bench`
+//! never open one. `AE_AUDIO_STATS=S` prints what the mixer's frames cost
+//! every S seconds.
+//!
 //! `--probe-display` prints SDL's HDR state for the window and the (format,
 //! colour space) pairs the Vulkan surface offers, with the device's HDR
 //! extensions, then exits; it renders nothing. The HDR output path is chosen
@@ -179,6 +197,7 @@
 //! `AE_VK_VALIDATION` (default on in debug builds); the exit status is 1 if
 //! the layer reported anything.
 
+mod audio;
 mod bench;
 mod ground;
 mod hud;
@@ -344,6 +363,20 @@ struct Options {
     /// `--probe-display`: print the display's HDR capabilities and the
     /// surface's colour spaces, render nothing, and exit.
     probe_display: bool,
+    /// `--no-audio`: open no sound device.
+    no_audio: bool,
+    /// `--audio speakers`: pan positioned sounds rather than put them
+    /// through `hrtf` (headphones, the default).
+    speakers: bool,
+    /// `--listener T`: the listener between the camera's eye (0) and its
+    /// focus (1); the module's `audio.listener`.
+    listener: f32,
+    /// `--audio-debug`: the module logs its sounds' culling every 2 s
+    /// (`audio.debug`).
+    audio_debug: bool,
+    /// `--volume-world`, `--volume-ui`, `--volume-music` and `--volume`
+    /// (the master), from 0 to 1.
+    volumes: audio::Volumes,
     /// The scene's working space (M13 stage 3), BT.709 by default.
     working_space: ae_render::colorspace::WorkingSpace,
     /// The output gamut (M13 stage 3); `None` is the encoding's default
@@ -462,6 +495,11 @@ impl Default for Options {
             starts: Vec::new(),
             models: Vec::new(),
             probe_display: false,
+            no_audio: false,
+            speakers: false,
+            listener: 0.7,
+            audio_debug: false,
+            volumes: audio::Volumes::default(),
             working_space: Default::default(),
             display_gamut: None,
             hdr: HdrRequest::Auto,
@@ -476,7 +514,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
@@ -535,6 +573,30 @@ fn parse() -> Result<Options> {
             "--exercise" => o.exercise = true,
             "--gpu-profile" => o.gpu_profile = true,
             "--probe-display" => o.probe_display = true,
+            "--no-audio" => o.no_audio = true,
+            "--audio" => {
+                o.speakers = match value("--audio", &mut args)?.as_str() {
+                    "headphones" => false,
+                    "speakers" => true,
+                    other => bail!("--audio takes headphones or speakers, not {other:?}"),
+                }
+            }
+            "--volume" => o.volumes.master = audio::volume("--volume", &value("--volume", &mut args)?)?,
+            "--volume-world" => {
+                o.volumes.world = audio::volume("--volume-world", &value("--volume-world", &mut args)?)?
+            }
+            "--volume-ui" => o.volumes.ui = audio::volume("--volume-ui", &value("--volume-ui", &mut args)?)?,
+            "--volume-music" => {
+                o.volumes.music = audio::volume("--volume-music", &value("--volume-music", &mut args)?)?
+            }
+            "--audio-debug" => o.audio_debug = true,
+            "--listener" => {
+                o.listener = value("--listener", &mut args)?
+                    .parse()
+                    .ok()
+                    .filter(|t: &f32| (0.0..=1.0).contains(t))
+                    .context("--listener takes a number from 0 (the eye) to 1 (the focus)")?
+            }
             "--working-space" => {
                 o.working_space = value("--working-space", &mut args)?
                     .parse()
@@ -1676,6 +1738,10 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
         inputs = inputs.with_decals(ae_render::scene::decals::Decals::new(atlas, scars, DECALS));
     }
     inputs.options = o.tone.settings();
+    inputs.options += &format!("audio.listener={}\n", o.listener);
+    if o.audio_debug {
+        inputs.options += "audio.debug=1\n";
+    }
     inputs.options += &format!("msaa={}\n", o.msaa);
     inputs.options += &o.shadow_lod;
     // The module's own bursts and test lights (the engine gathers none).
@@ -1965,6 +2031,20 @@ fn run(o: Options) -> Result<ExitCode> {
         return capture(source, nav, &o, path);
     }
     let mut window = SdlWindow::new("AssembleEngine", 1280, 720)?;
+    let content = content_reader(&o)?;
+    // After the window (SDL's init on the main thread), dropped before it.
+    let sound = if o.no_audio {
+        None
+    } else {
+        let reader = content.clone().unwrap_or_else(|| Arc::new(|_: &str| None));
+        match audio::Sound::open(reader, o.speakers, o.volumes) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("[audio] no sound: {e:#}");
+                None
+            }
+        }
+    };
     // SDL owns the window's HDR state and delivers it once the window is
     // mapped; read it before the swapchain is created (M13 stage 5).
     let display_state = ae_render::display::settled_hdr_state(&mut window);
@@ -2080,7 +2160,12 @@ fn run(o: Options) -> Result<ExitCode> {
             Box::new(NoAssets),
         )
         .with_hdr(hdr_settings.clone(), o.display_gamut)
-        .with_content(content_reader(&o)?, channels.clone());
+        .with_content(content.clone(), channels.clone())
+        .with_audio(
+            sound
+                .as_ref()
+                .map(|s| s.out.clone() as Arc<dyn ae_render::module::AudioOut>),
+        );
         let world = play::World {
             terrain: terrain.clone(),
             source: source.clone(),
@@ -2123,7 +2208,28 @@ fn run(o: Options) -> Result<ExitCode> {
     // after the event: read them until the SDR white level is there.
     let mut hdr_settle: Option<Instant> = None;
     let mut channel_window_started = Instant::now();
+    // `AE_AUDIO_STATS=S`: the mixer's frames every S seconds (each window
+    // on its own).
+    let audio_window = std::env::var("AE_AUDIO_STATS")
+        .ok()
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|s| *s > 0.0)
+        .map(Duration::from_secs_f32);
+    let mut audio_window_started = Instant::now();
+    let mut audio_was = ae_audio::Stats::default();
     loop {
+        if let (Some(every), Some(sound)) = (audio_window, &sound)
+            && audio_window_started.elapsed() >= every
+        {
+            let now = sound.out.stats();
+            println!(
+                "at {:.0} s: {}",
+                started.elapsed().as_secs_f32(),
+                audio::timing_line(&sound.out.timing(true), &now, &audio_was)
+            );
+            audio_was = now;
+            audio_window_started = Instant::now();
+        }
         if let Some(every) = channel_window
             && channel_window_started.elapsed() >= every
         {
@@ -2319,6 +2425,7 @@ fn run(o: Options) -> Result<ExitCode> {
             }
             last_module_error = error;
             let detail = format!("{detail} | module {}", module_label(&o));
+            let detail = detail + &sound.as_ref().map(|s| audio::title(&s.out.stats())).unwrap_or_default();
             let detail = detail + if sim_speed.paused() { " | paused" } else { "" };
             let detail = detail
                 + if render.present_mode == "FIFO" {
@@ -2350,6 +2457,8 @@ fn run(o: Options) -> Result<ExitCode> {
         std::thread::sleep(Duration::from_millis(2));
     }
     let stats = thread.stop();
+    // No more batches: close the sound before the window.
+    drop(sound);
     drop(ground_thread);
     if channel_window.is_some() {
         print_channel_stats(&channels, false);

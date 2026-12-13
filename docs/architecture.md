@@ -292,7 +292,7 @@ image description carries (203 on Wayland), and the client applies them to the
 `vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
 the tail; the module redeclares for the new display spec.
 
-### The render contract (version 8)
+### The render contract (version 9)
 
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
@@ -310,6 +310,13 @@ world's hierarchy) and `ae_model` `query` (a loaded model's bones, clips and tra
 module packs into its clip table). Version 8 adds to `FrameData` the corners the terrain edits
 since the last frame changed (`ground_edits`, at most 8 rectangles, more sent as the one around
 them all) and the map's height range (`ground_range`), for the module's bakes over the ground.
+Version 9 adds the sound imports, `ae_audio`: `sound`, `ready`, `length`, `submit` and `ended`
+(`ae_render_abi::module::audio`). The module names its sound files and sends batches of commands
+(`Play`, `Stop`, …) on voice handles it picks; the client hands each module instance its own sink
+(`ae_render::module::AudioOut`, `AudioSink`), implemented over `ae_audio`, so `ae_render` does not
+depend on it. Without a sink every `Play`'s handle ends at once. When the render thread stops
+making frames (the window minimized; `RenderApp::frames_stopped`), the scene fades every voice of
+its module out (`AudioSink::end_all`), as it does when the module traps.
 
 ### Draw sources are data
 
@@ -615,10 +622,10 @@ rows below.
 
 ```
  BINARIES
-   ae-client            window + sim thread + render thread + ground thread
+   ae-client            window + sim thread + render thread + ground thread + sound device
    ae-headless          sim only: digests, timings, replay verify, bots
    ae-relay             lockstep pacing and digest comparison, no world
-   ae-tool              bench, bench-diff, navbench, pack, catalog-fmt, map-export
+   ae-tool              bench, bench-diff, navbench, pack, catalog-fmt, map-export, hrir, sounds
 
  BENCH
    ae_bench             drives each subsystem standalone; writes diffable records
@@ -642,6 +649,9 @@ rows below.
    ae_nav               terrain, sectors/portals, flow fields, ORCA, collision
    ae_spatial           per-tick uniform grid, batch queries as hit streams
 
+ SOUND
+   ae_audio             SDL3 playback device, WAV/Ogg loader thread, mixer (hrtf or panned, an ambisonic field past the nearest; voice limit, buses, limiter); a sink per module
+
  RENDER
    ae_render            Vulkan executor, render thread, terrain, units, effects
    ae_framegraph        declare / bake / barriers / dot
@@ -659,12 +669,14 @@ rows below.
    games/skirmish  games/sandbox  games/alloc  games/coro   client/skirmish
 ```
 
-Two rules keep this from tangling:
+Three rules keep this from tangling:
 
 - `ae_sim` does not depend on `ae_services`. Services depend on `ae_sim` and plug in through
   `ae_sim::host::HostPlugin`.
 - `ae_render` does not depend on `ae_sim`. The client wires them together, so the
   renderer can run with no sim at all (`--units 0`, GPU tests).
+- `ae_render` and `ae_audio` do not depend on each other. The client implements the module
+  host's sound sinks (`ae_render::module::AudioSink`) over `ae_audio`.
 
 ---
 
@@ -741,12 +753,13 @@ Two rules keep this from tangling:
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract (version 8) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
+| the render module contract (version 9) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
+| sound: the device, decoding, the mixer, 3D, a module's sounds | `crates/ae_audio/src/{device,decode,load,mix,space,binaural,field,limit,timing,lib}.rs`, `assets/hrtf/` (the HRIR set, `ae-tool hrir`), `crates/ae_render_abi/src/module.rs` (`audio`), `crates/ae_render/src/module.rs` (`link_audio`), `sdk/ae-render-sdk/src/audio.rs`, `bins/ae-client/src/audio.rs`, `client/skirmish/src/sound_table.rs` (the table), `client/skirmish/src/sound.rs` (the culling, the movement hum and the din; `docs/sound-for-designers.md`), `games/skirmish/content/audio/` (`sounds.json`; the sounds, made by `games/skirmish/sounds/make.py`) |
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
 | a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_store/src/backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
-| effects (the game's `data/weapons.json` and `data/effects.json`; a record on the `fx` channel or a lasting entity; `view_fx` and `view_fx_lasting` put what the player sees on the channel; the module acknowledges and starts each once) | `crates/ae_store/src/channel.rs`, `sdk/ae-sdk/src/{channel,content,expire,fx}.rs`, `games/skirmish/src/{data,effect,view}.rs`, `client/skirmish/src/{effects,fx,particles,wave_sources}.rs` |
+| effects (the game's `data/weapons.json` and `data/effects.json`; a record on the `fx` channel or a lasting entity; `view_fx` and `view_fx_lasting` put what the player sees on the channel, and what it has only on radar as radar records (`FX_RADAR`), which the module hears and does not draw; the module acknowledges and starts each once) | `crates/ae_store/src/channel.rs`, `sdk/ae-sdk/src/{channel,content,expire,fx}.rs`, `games/skirmish/src/{data,effect,view}.rs`, `games/skirmish/components/src/lib.rs` (`FxRecord`, `FxHeld`), `client/skirmish/src/{effects,fx,particles,wave_sources}.rs` |
 | animation: clip layers, custom bones, waits, the GPU pose | `sdk/ae-sdk/src/anim/`, `sdk/ae-sdk/src/{aim,script}.rs`, `games/skirmish/src/lib.rs` (`animate`, `bones`), `client/skirmish/src/{pose,feed}.rs`, `client/skirmish/shaders/units_pose.comp` (docs/animation.md) |
 | the model API (sim and client) | `crates/ae_model/src/api.rs`, `crates/ae_services/src/model.rs`, `crates/ae_render/src/module.rs` (`ae_model` imports) |
 

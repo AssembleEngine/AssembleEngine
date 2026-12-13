@@ -107,6 +107,10 @@ pub const FX_WATER: u32 = 1;
 /// client places it from the unit as drawn (tilted and interpolated), and
 /// at `pos` when the unit is not drawn.
 pub const FX_ATTACHED: u32 = 2;
+/// [`FxRecord::flags`]: the observer has the effect's point on radar and
+/// not in line of sight: the client plays its sound and draws nothing
+/// ([`FxRecord::radar`] makes one).
+pub const FX_RADAR: u32 = 4;
 
 /// An effect as the sim and the client module pass it on the
 /// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made
@@ -138,11 +142,28 @@ pub struct FxRecord {
     /// The effect's index in `content/data/effects.json`.
     pub effect: u32,
     pub seed: u32,
-    /// [`FX_WATER`], [`FX_ATTACHED`].
+    /// [`FX_WATER`], [`FX_ATTACHED`], [`FX_RADAR`].
     pub flags: u32,
     /// With [`FX_ATTACHED`]: where on the `from` unit, in its frame from
     /// its ground point.
     pub local: [f32; 3],
+}
+
+impl FxRecord {
+    /// This record as radar shows it ([`FX_RADAR`]): a blip, not a unit's
+    /// frame or heading, so `dir`, `from`, `to` and `local` are zeroed and
+    /// [`FX_ATTACHED`] cleared. Where it is (`pos`, `depth`, [`FX_WATER`]),
+    /// what it is (`effect`, `seed`, `scale`) and its ticks and id stay.
+    pub fn radar(&self) -> Self {
+        Self {
+            dir: [0.0; 3],
+            from: 0,
+            to: 0,
+            local: [0.0; 3],
+            flags: (self.flags & !FX_ATTACHED) | FX_RADAR,
+            ..*self
+        }
+    }
 }
 
 /// The head of the [`FX_CHANNEL`]'s shared buffer: whom its records are
@@ -187,6 +208,69 @@ pub fn fx_write(header: &FxHeader, records: &[FxRecord]) -> Vec<u8> {
 }
 
 const _: () = assert!(size_of::<FxRecord>() == 104 && size_of::<FxHeader>() == 8);
+
+/// The lasting effects' records a [`FX_CHANNEL`] buffer holds (by id), for
+/// adding the ones an observer has in sight or on radar.
+pub struct FxHeld {
+    /// Id and index, by id.
+    ids: Vec<(u64, usize)>,
+    /// The [`FX_RADAR`] ones.
+    radar: usize,
+}
+
+impl FxHeld {
+    pub fn of(records: &[FxRecord]) -> Self {
+        let mut ids: Vec<(u64, usize)> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.id != 0)
+            .map(|(k, r)| (r.id, k))
+            .collect();
+        ids.sort_unstable();
+        let radar = records.iter().filter(|r| r.id != 0 && r.flags & FX_RADAR != 0).count();
+        Self { ids, radar }
+    }
+
+    /// Whether [`FxHeld::add`] would change `records` for the lasting
+    /// effect `id`: asked first, so the records held already (most, every
+    /// tick) are not built.
+    pub fn wants(&self, records: &[FxRecord], id: u64, seen: bool, cap: usize) -> bool {
+        match self.place(id) {
+            Some(k) => seen && records[k].flags & FX_RADAR != 0,
+            None => seen || self.radar < cap,
+        }
+    }
+
+    /// Where `records` holds the lasting effect `id`.
+    fn place(&self, id: u64) -> Option<usize> {
+        let h = self.ids.binary_search_by_key(&id, |&(id, _)| id).ok()?;
+        Some(self.ids[h].1)
+    }
+
+    /// The lasting effect `full` (its whole record, `ack` 0), in sight
+    /// (`seen`) or on radar only: one not held joins `records` in full,
+    /// or as its radar record while fewer than `cap` radar records are
+    /// held; one held as a radar record and now in sight is replaced in
+    /// place by `full`, whatever the cap. True when `records` changed.
+    /// Each effect is added once between two [`FxHeld::of`].
+    pub fn add(&mut self, records: &mut Vec<FxRecord>, full: FxRecord, seen: bool, cap: usize) -> bool {
+        if !self.wants(records, full.id, seen, cap) {
+            return false;
+        }
+        match self.place(full.id) {
+            Some(k) => {
+                records[k] = full;
+                self.radar -= 1;
+            }
+            None if seen => records.push(full),
+            None => {
+                records.push(full.radar());
+                self.radar += 1;
+            }
+        }
+        true
+    }
+}
 
 /// A lasting effect (an `effects.json` `life` above 0): an entity of its
 /// own with this and an `Expires`, no `Position` or `Body`, so nothing

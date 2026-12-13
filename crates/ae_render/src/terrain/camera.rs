@@ -57,3 +57,34 @@ impl Camera {
         viewport_height / (2.0 * (self.fov_y * 0.5).tan())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sound's listener takes `right = forward × up` (`ae_audio`'s
+    /// `space`, the `Listener` command): the view the frame hands the
+    /// module (`FrameData.view`) agrees, its first row is that right, and a
+    /// point to that side lands right of the screen's centre.
+    #[test]
+    fn the_views_right_is_forward_cross_up() {
+        for (yaw, pitch) in [(0.0, 0.9), (1.3, 0.5), (-2.4, 1.2), (3.0, 0.2)] {
+            let camera = Camera {
+                target: Vec2::new(40.0, -25.0),
+                ground: 3.0,
+                distance: 120.0,
+                yaw,
+                pitch,
+                fov_y: 0.8,
+            };
+            let eye = camera.eye(|_| 0.0);
+            let view = camera.view(eye);
+            let forward = (camera.target3() - eye).normalize();
+            let right = forward.cross(Vec3::Y).normalize();
+            let row = view.row(0).truncate();
+            assert!((row - right).length() < 1e-5, "yaw {yaw}: {row} against {right}");
+            let clip = camera.proj(1.5) * view * (camera.target3() + right * 10.0).extend(1.0);
+            assert!(clip.x / clip.w > 0.1, "yaw {yaw}: {clip}");
+        }
+    }
+}

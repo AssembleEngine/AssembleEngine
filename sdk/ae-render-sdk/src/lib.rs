@@ -12,6 +12,9 @@
 //! engine appends the UI, the output's encoding and the present or readback
 //! after the module's `display` image. See [`scene`].
 //!
+//! Sounds go through [`audio`]: the module names its files and sends one
+//! batch of commands a frame; the engine mixes and plays them.
+//!
 //! Shaders are compiled by the module's build script ([`build::Shaders`])
 //! and included with [`spirv!`]; they use the engine's bindless form
 //! (`sdk/ae-render-sdk/shaders/bindless.glsl`).
@@ -59,6 +62,7 @@ pub mod vk {
     pub const BUFFER_INDIRECT: u32 = 0x100;
 }
 
+pub mod audio;
 pub mod channel;
 pub mod content;
 pub mod model;

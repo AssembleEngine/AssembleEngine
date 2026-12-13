@@ -1,6 +1,6 @@
 [package]
 name = "ae_client_skirmish"
-description = "Skirmish's client module: the HUD (ae-ui-sdk) and the scene renderer (render contract version 7), one program sharing its state."
+description = "Skirmish's client module: the HUD (ae-ui-sdk) and the scene renderer (render contract version 9), one program sharing its state."
 version = "0.0.1"
 edition = "2024"
 publish = false

@@ -1,0 +1,91 @@
+{
+  "effects": {
+    "muzzle_flash": {
+      "files": ["audio/shot.wav", "audio/shot_b.wav"],
+      "level": -8,
+      "near": 90,
+      "far": 1500,
+      "priority": 1.0,
+      "budget": 40
+    },
+    "impact": {
+      "files": ["audio/impact.wav", "audio/impact_b.wav"],
+      "level": -7,
+      "near": 150,
+      "far": 3000,
+      "priority": 1.5,
+      "budget": 30
+    },
+    "water_hit": {
+      "files": ["audio/water_hit.wav"],
+      "level": -3,
+      "near": 100,
+      "far": 2000,
+      "priority": 2.0,
+      "budget": 15
+    },
+    "explosion": {
+      "files": ["audio/explosion.wav"],
+      "level": 0,
+      "near": 200,
+      "far": 5000,
+      "priority": 4.0,
+      "budget": 12
+    },
+    "wreck_smoke": {
+      "files": ["audio/wreck_smoke.wav"],
+      "level": -12,
+      "near": 50,
+      "far": 400,
+      "priority": 0.5,
+      "budget": 6,
+      "on": ["ground", "water"]
+    }
+  },
+  "movement": {
+    "files": ["audio/hum.wav"],
+    "level": -10,
+    "near": 50,
+    "far": 800,
+    "priority": 0.3,
+    "voices": 12,
+    "speed": 0.5
+  },
+  "din": {
+    "files": ["audio/rumble.wav"],
+    "level": -12,
+    "near": 3000,
+    "far": 50000,
+    "busy": 60,
+    "zone": 500,
+    "fade": 3.0,
+    "voices": 4,
+    "priority": 0.2
+  },
+  "hud": {
+    "click": {
+      "files": ["audio/click.wav"],
+      "level": 0,
+      "priority": 10.0
+    },
+    "select": {
+      "files": ["audio/select.wav"],
+      "level": -4.5,
+      "priority": 10.0
+    },
+    "order": {
+      "files": ["audio/order.wav"],
+      "level": -4.5,
+      "priority": 10.0
+    }
+  },
+  "underwater": {
+    "level": -6,
+    "cutoff": 600
+  },
+  "limits": {
+    "cell": 32,
+    "raise": 4,
+    "threshold": -60
+  }
+}

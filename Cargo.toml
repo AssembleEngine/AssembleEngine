@@ -24,6 +24,7 @@ ae_gltf = { path = "crates/ae_gltf" }
 ae_bot = { path = "crates/ae_bot" }
 ae_map = { path = "crates/ae_map" }
 ae_render_abi = { path = "crates/ae_render_abi" }
+ae_audio = { path = "crates/ae_audio" }
 ae_nav = { path = "crates/ae_nav" }
 ae_ground = { path = "crates/ae_ground" }
 ae_store = { path = "crates/ae_store" }

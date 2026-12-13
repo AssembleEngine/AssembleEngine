@@ -5,7 +5,11 @@
 //!   ([`Fx::take`]) the module takes its turn, acknowledges each record it
 //!   has not drawn yet once the frame shows its tick (`ack`, the tick),
 //!   and starts it as far into its life as the frame is past its start (a
-//!   lasting effect the player saw late starts part way);
+//!   lasting effect the player saw late starts part way). A radar record
+//!   (`FX_RADAR`: the player has its point on radar, not in sight) is
+//!   only heard: it starts no layer. When its lasting effect comes into
+//!   sight the full record replaces it and starts drawn, part way, without
+//!   a second sound;
 //! * the client's: the X key's and `--exercise`'s shells
 //!   (`FrameData::shells`, [`Fx::shells`]): an `explosion` on land, a
 //!   `water_hit` on the water, and the settings' explosions;
@@ -25,7 +29,7 @@ use crate::feed::{
     ATTR_Y, Feed, VIEW_SEEN,
 };
 use crate::particles::Burst;
-use ae_skirmish_components::{FX_ATTACHED, FX_CHANNEL, FX_WATER, FxRecord, fx_read, fx_write};
+use ae_skirmish_components::{FX_ATTACHED, FX_CHANNEL, FX_RADAR, FX_WATER, FxRecord, fx_read, fx_write};
 use glam::{Quat, Vec2, Vec3};
 
 /// The client's shells: on land, on the water.
@@ -169,12 +173,46 @@ pub struct Fx {
     /// The lasting effects (their entities) whose scars and blasts were
     /// laid, while the channel holds them.
     marked: std::collections::BTreeSet<u64>,
+    /// The lasting effects (their entities) heard from a radar record,
+    /// while the channel holds them: their full record, when they come
+    /// into sight, is drawn and not heard again. Emptied by a switch (the
+    /// world's voices stop; what the new observer has is heard again).
+    sounded: std::collections::BTreeSet<u64>,
     /// The tick of the last water motion.
     motion: Option<u64>,
     bubble: Option<u32>,
     bow_spray: Option<u32>,
     explosion: Option<u32>,
     water_hit: Option<u32>,
+    /// The records started since the caller last took them, for their
+    /// sounds (`sound::Want::of`).
+    pub heard: Vec<Heard>,
+}
+
+/// A record's effect as its sound needs it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heard {
+    /// The effect's index in the catalogue.
+    pub effect: u32,
+    pub at: Placed,
+    /// Seconds into its life at the frame.
+    pub age: f32,
+}
+
+impl Heard {
+    /// Its place in world metres: the record's place as sent, its height
+    /// over the water at `water`, over the ground taken at `ground` (the
+    /// module has no heights on the CPU: the caller passes the camera's
+    /// focus height).
+    pub fn world(&self, water: Option<f32>, ground: f32) -> [f32; 3] {
+        let [x, y, z] = self.at.sent;
+        let base = match (self.at.ground, self.at.surface) {
+            (false, _) => 0.0,
+            (true, surface::WATER) => water.unwrap_or(ground),
+            (true, _) => ground,
+        };
+        [x, base + y, z]
+    }
 }
 
 impl Default for Fx {
@@ -199,11 +237,13 @@ impl Fx {
             running: Vec::new(),
             observer: None,
             marked: Default::default(),
+            sounded: Default::default(),
             motion: None,
             bubble: cat.kind("bubble"),
             bow_spray: cat.kind("bow_spray"),
             explosion: cat.effect(EXPLOSION),
             water_hit: cat.effect(WATER_HIT),
+            heard: Vec::new(),
         }
     }
 
@@ -219,27 +259,49 @@ impl Fx {
             return false;
         };
         let (header, mut records) = fx_read(&turn.shared);
-        let mut new = Vec::new();
-        for r in &mut records {
-            if r.ack == 0 && r.start < tick {
-                r.ack = tick;
-                new.push(*r);
-            }
-        }
+        let new = Self::acknowledge(&mut records, tick);
         if !new.is_empty() {
             turn.shared = fx_write(&header, &records);
             turn.commit();
         } else {
             drop(turn);
         }
-        self.marked.retain(|id| records.iter().any(|r| r.id == *id));
+        self.forget(&records);
         self.from_records(&new, tick, alpha, observer, now, water)
+    }
+
+    /// [`Fx::take`]'s handling of the channel's `records` at `tick`, apart
+    /// from the channel: each record not drawn yet whose tick the frame
+    /// shows is acknowledged (`ack = tick`) and returned.
+    pub fn acknowledge(records: &mut [FxRecord], tick: u64) -> Vec<FxRecord> {
+        let mut new = Vec::new();
+        for r in records.iter_mut() {
+            if r.ack == 0 && r.start < tick {
+                r.ack = tick;
+                new.push(*r);
+            }
+        }
+        new
+    }
+
+    /// The lasting effects the channel's `records` no longer hold leave
+    /// `marked` and `sounded`. After the turn: the sim may be waiting for
+    /// it.
+    pub fn forget(&mut self, records: &[FxRecord]) {
+        if self.marked.is_empty() && self.sounded.is_empty() {
+            return;
+        }
+        let held: std::collections::BTreeSet<u64> = records.iter().map(|r| r.id).collect();
+        self.marked.retain(|id| held.contains(id));
+        self.sounded.retain(|id| held.contains(id));
     }
 
     /// Start `records` (just acknowledged) for a frame at `tick` and
     /// `alpha`: the frame draws `tick - 1 + alpha`, a record's effect began
     /// at its `start`. True when `observer` is new (what ran is dropped).
-    /// A lasting effect started before lays no second scar or blast.
+    /// A lasting effect started before lays no second scar or blast. A
+    /// radar record ([`FX_RADAR`]) is heard and starts nothing; a lasting
+    /// effect heard so is not heard again when its full record comes.
     pub fn from_records(
         &mut self,
         records: &[FxRecord],
@@ -252,13 +314,29 @@ impl Fx {
         let switched = self.observer.is_some_and(|o| o != observer);
         if self.observer != Some(observer) {
             self.running.clear();
+            self.sounded.clear();
             self.observer = Some(observer);
         }
         let rate = crate::TICKS_PER_SECOND as f32;
         for r in records {
             let elapsed = ((tick as f32 - 1.0 + alpha - r.start as f32) / rate).max(0.0);
+            let at = Placed::of(r, water);
+            let heard = Heard {
+                effect: r.effect,
+                at,
+                age: elapsed,
+            };
+            if r.flags & FX_RADAR != 0 {
+                if r.id == 0 || self.sounded.insert(r.id) {
+                    self.heard.push(heard);
+                }
+                continue;
+            }
+            if r.id == 0 || !self.sounded.contains(&r.id) {
+                self.heard.push(heard);
+            }
             let marked = r.id != 0 && !self.marked.insert(r.id);
-            self.start(r.effect, Placed::of(r, water), now - elapsed);
+            self.start(r.effect, at, now - elapsed);
             if let Some(run) = self.running.last_mut() {
                 run.marked = marked;
             }
@@ -583,6 +661,29 @@ mod tests {
     }
 
     #[test]
+    fn each_record_started_is_heard_at_its_age_and_world_place() {
+        let c = cat();
+        let mut fx = Fx::with(c);
+        // Drawn 15 ticks (0.5 s) after it began; on land, on the water and
+        // under it (3 m down, its height 1 over a diver's ground point).
+        let records = [
+            record(100, "explosion", 0, 0.0),
+            record(100, "explosion", FX_WATER, 0.0),
+            record(100, "muzzle_flash", 0, 3.0),
+        ];
+        fx.from_records(&records, 116, 0.0, 0, 9.0, Some(-1.0));
+        assert_eq!(fx.heard.len(), 3);
+        assert!(fx.heard.iter().all(|h| (h.age - 0.5).abs() < 1e-4));
+        assert_eq!(fx.heard[0].effect, c.effect("explosion").unwrap());
+        assert_eq!(fx.heard[2].effect, c.effect("muzzle_flash").unwrap());
+        // The ground's height taken as 5: 2 over it; 2 over the water at
+        // −1; under the water at −1 − 3 + 2.
+        assert_eq!(fx.heard[0].world(Some(-1.0), 5.0), [10.0, 7.0, 20.0]);
+        assert_eq!(fx.heard[1].world(Some(-1.0), 5.0), [10.0, 1.0, 20.0]);
+        assert_eq!(fx.heard[2].world(Some(-1.0), 5.0), [10.0, -2.0, 20.0]);
+    }
+
+    #[test]
     fn a_record_starts_as_far_in_as_the_frame_is_past_it() {
         let c = cat();
         let mut fx = Fx::with(c);
@@ -627,6 +728,192 @@ mod tests {
         assert!(out.bursts.iter().all(|b| (b.age - 0.2).abs() < 1e-4));
         // The same observer again is no switch.
         assert!(!fx.from_records(&[], 18, 0.0, 1, 1.3, None));
+    }
+
+    // The stream systems' radar records (`ae_skirmish_components`, built
+    // for the sim and here; tested here, where its host tests run).
+    use ae_skirmish_components::FxHeld;
+
+    fn lasting(id: u64) -> FxRecord {
+        FxRecord {
+            id,
+            start: 10,
+            expires: 55,
+            pos: [id as f32, 1.0, 2.0],
+            scale: 1.5,
+            dir: [1.0, 0.0, 0.0],
+            depth: 0.5,
+            from: 3,
+            to: 4,
+            effect: 2,
+            seed: 9,
+            flags: FX_ATTACHED | FX_WATER,
+            local: [2.0, 1.0, 0.5],
+            ..FxRecord::default()
+        }
+    }
+
+    #[test]
+    fn a_radar_record_zeroes_the_units_frame_and_keeps_where_and_what() {
+        let r = FxRecord { ack: 11, ..lasting(7) };
+        let b = r.radar();
+        assert_eq!((b.dir, b.from, b.to, b.local), ([0.0; 3], 0, 0, [0.0; 3]));
+        assert_eq!(b.flags, FX_WATER | FX_RADAR, "attached cleared, radar set");
+        assert_eq!(
+            (
+                b.id, b.start, b.expires, b.ack, b.pos, b.scale, b.depth, b.effect, b.seed
+            ),
+            (
+                r.id, r.start, r.expires, r.ack, r.pos, r.scale, r.depth, r.effect, r.seed
+            )
+        );
+    }
+
+    #[test]
+    fn a_lasting_effect_joins_on_radar_up_to_the_cap_and_is_upgraded_in_sight() {
+        // Held: 1 in full (acknowledged), 2 on radar (acknowledged).
+        let mut records = vec![
+            FxRecord { ack: 20, ..lasting(1) },
+            FxRecord {
+                ack: 20,
+                ..lasting(2).radar()
+            },
+        ];
+        let mut held = FxHeld::of(&records);
+        // Held already: no change, in sight or not.
+        assert!(!held.add(&mut records, lasting(1), true, 2));
+        assert!(!held.add(&mut records, lasting(1), false, 2));
+        // On radar, new: joins as a radar record (2 held now, the cap).
+        assert!(held.add(&mut records, lasting(3), false, 2));
+        assert_eq!(records[2], lasting(3).radar());
+        // On radar past the cap: left out.
+        assert!(!held.add(&mut records, lasting(4), false, 2));
+        assert_eq!(records.len(), 3);
+        // In sight, new: joins in full past the cap.
+        assert!(held.add(&mut records, lasting(5), true, 2));
+        assert_eq!(records[3], lasting(5));
+        // A radar one still on radar stays as it is.
+        assert!(!held.add(&mut records, lasting(2), false, 2));
+        assert_eq!(records[1].ack, 20);
+        // In sight now: replaced in place, unacknowledged, at the cap.
+        assert!(held.add(&mut records, lasting(2), true, 2));
+        assert_eq!(records[1], lasting(2));
+        assert_eq!(records.len(), 4);
+        // That freed a place under the cap.
+        assert!(held.add(&mut records, lasting(6), false, 2));
+        assert_eq!(records[4], lasting(6).radar());
+        // Held again from the buffer: the counts carry.
+        let mut held = FxHeld::of(&records);
+        assert!(!held.add(&mut records, lasting(7), false, 2));
+        assert!(held.add(&mut records, lasting(3), true, 2));
+        assert!(held.add(&mut records, lasting(7), false, 2));
+    }
+
+    /// A radar record is heard and starts nothing: no burst (so no light:
+    /// the lights are the particles'), no scar, no blast. Its lasting
+    /// effect's full record, when it comes into sight, is drawn part way
+    /// with its scar and is not heard again; a new observer hears it again.
+    #[test]
+    fn a_radar_record_is_heard_and_drawn_only_when_it_comes_into_sight() {
+        let c = cat();
+        let mut fx = Fx::with(c);
+        let mut out = Started::default();
+        let boom = FxRecord {
+            id: 0x1_0000_0007,
+            ..record(10, "explosion", 0, 0.0)
+        };
+        let shot = record(10, "muzzle_flash", 0, 0.0).radar();
+        fx.from_records(&[boom.radar(), shot], 11, 0.0, 0, 1.0, None);
+        let heard: Vec<u32> = fx.heard.drain(..).map(|h| h.effect).collect();
+        assert_eq!(heard, [boom.effect, shot.effect]);
+        for t in [1.0, 1.1, 3.0] {
+            fx.advance(t, None, 0.0, &mut out);
+        }
+        assert_eq!(out, Started::default(), "nothing drawn");
+        assert!(fx.running.is_empty());
+        // The same radar record again (it is never re-sent; if it were) is
+        // not heard twice.
+        fx.from_records(&[boom.radar()], 12, 0.0, 0, 1.0, None);
+        assert!(fx.heard.is_empty());
+        // In sight 6 ticks later: drawn 0.2 s in, its scar laid, no sound.
+        fx.from_records(&[boom], 17, 0.0, 0, 1.2, None);
+        assert!(fx.heard.is_empty(), "no second sound");
+        fx.advance(1.2, None, 0.0, &mut out);
+        assert!(!out.bursts.is_empty());
+        assert!(out.bursts.iter().all(|b| (b.age - 0.2).abs() < 1e-4));
+        assert_eq!(out.scars.len(), 1, "the scar is laid");
+        // A full record that was never on radar is heard.
+        let other = FxRecord {
+            id: 0x1_0000_0008,
+            ..boom
+        };
+        fx.from_records(&[other], 18, 0.0, 0, 1.3, None);
+        assert_eq!(fx.heard.drain(..).count(), 1);
+        // A new observer: heard again (the switch stopped the world's
+        // voices), its scar not laid twice.
+        out.clear();
+        fx.from_records(&[boom.radar()], 19, 0.0, 1, 1.4, None);
+        assert_eq!(fx.heard.drain(..).count(), 1);
+        fx.from_records(&[boom], 20, 0.0, 1, 1.5, None);
+        assert!(fx.heard.is_empty());
+        fx.advance(1.5, None, 0.0, &mut out);
+        assert!(!out.bursts.is_empty() && out.scars.is_empty());
+    }
+
+    /// Through `take`'s record handling (`acknowledge`, `forget`, then
+    /// `from_records`) over the channel's buffer: a lasting radar record is
+    /// acknowledged and heard; held, it is not taken again; replaced in
+    /// place by its full record (`ack` 0, the same slot) it is taken again,
+    /// drawn and not heard; expired, it leaves `marked` and `sounded`.
+    #[test]
+    fn a_radar_record_upgraded_in_place_is_taken_drawn_and_not_heard() {
+        let mut fx = Fx::with(cat());
+        let mut out = Started::default();
+        let boom = FxRecord {
+            id: 0x1_0000_0007,
+            expires: 70,
+            ..record(10, "explosion", 0, 0.0)
+        };
+        let shot = record(10, "muzzle_flash", 0, 0.0);
+        let take = |fx: &mut Fx, buffer: &mut Vec<FxRecord>, tick: u64| {
+            let new = Fx::acknowledge(buffer, tick);
+            fx.forget(buffer);
+            fx.from_records(&new, tick, 0.0, 0, tick as f32 / 30.0, None);
+            new.len()
+        };
+        // Not before the frame shows its tick.
+        let mut buffer = vec![boom.radar(), shot];
+        assert_eq!(take(&mut fx, &mut buffer, 10), 0);
+        assert!(buffer.iter().all(|r| r.ack == 0));
+        // Acknowledged and heard, nothing drawn.
+        assert_eq!(take(&mut fx, &mut buffer, 11), 2);
+        assert!(buffer.iter().all(|r| r.ack == 11));
+        assert_eq!(fx.heard.drain(..).count(), 2);
+        assert!(
+            fx.running.iter().all(|r| r.effect == shot.effect),
+            "the boom is not drawn"
+        );
+        assert!(fx.sounded.contains(&boom.id) && fx.marked.is_empty());
+        // Held (the stream dropped the shot): not taken again, still
+        // sounded.
+        buffer.retain(|r| r.id != 0);
+        assert_eq!(take(&mut fx, &mut buffer, 12), 0);
+        assert!(fx.sounded.contains(&boom.id));
+        // Upgraded in place: taken, drawn 0.2 s in with its scar, silent.
+        buffer[0] = boom;
+        assert_eq!(take(&mut fx, &mut buffer, 17), 1);
+        assert_eq!(buffer[0].ack, 17);
+        assert!(fx.heard.is_empty(), "no second sound");
+        fx.advance(17.0 / 30.0, None, 0.0, &mut out);
+        assert!(!out.bursts.is_empty());
+        assert_eq!(out.scars.len(), 1, "the scar is laid");
+        assert!(fx.sounded.contains(&boom.id) && fx.marked.contains(&boom.id));
+        // Held in full: not taken again.
+        assert_eq!(take(&mut fx, &mut buffer, 18), 0);
+        // Expired (the stream dropped it): it leaves both sets.
+        buffer.clear();
+        assert_eq!(take(&mut fx, &mut buffer, 71), 0);
+        assert!(fx.sounded.is_empty() && fx.marked.is_empty());
     }
 
     #[test]

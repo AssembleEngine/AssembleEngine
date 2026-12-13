@@ -1,0 +1,24 @@
+[package]
+name = "ae_audio"
+description = "Sound: SDL3's default playback device, a loader thread that decodes sound files, and the mixer the device's callback runs (voices with pitch and gain fades, the voice limit and stealing, buses with pause, the nearest positioned voices through hrtf or panned, the rest through an ambisonic field, a look-ahead limiter)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ae_render_abi.workspace = true
+anyhow.workspace = true
+crossbeam-queue = "0.3"
+sdl3-sys = "0.7.2"
+# The nearest positioned voices on headphones, with the embedded HRIR set
+# (assets/hrtf).
+hrtf = "0.10.0"
+# Resampling at load to the mix rate (its FFT resampler); `hrtf` takes the
+# same crate.
+rubato = { version = "5.0.1", default-features = false, features = ["fft_resampler"] }
+# WAV and Ogg Vorbis; MPL-2.0, its notice in THIRD_PARTY.md.
+symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "adpcm", "ogg", "vorbis", "opt-simd"] }
+
+[dev-dependencies]
+# The `Complex` vectors of `hrtf`'s lookup, in the pinning tests.
+rustfft = "6.4.1"

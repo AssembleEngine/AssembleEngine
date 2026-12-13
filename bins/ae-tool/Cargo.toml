@@ -1,6 +1,6 @@
 [package]
 name = "ae-tool"
-description = "Developer tool: subsystem benches and benchmark regression diffing."
+description = "Developer tool: subsystem benches, benchmark regression diffing, and asset converters (models, the HRIR set)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,6 +17,8 @@ ae-ui-sdk.workspace = true
 ae_map.workspace = true
 ae_nav.workspace = true
 ae_sim.workspace = true
+# sounds: the client module's table parser.
+serde.workspace = true
 serde_json.workspace = true
 ae_bench.workspace = true
 ae_profile.workspace = true
@@ -26,6 +28,11 @@ ae_render_abi.workspace = true
 ash.workspace = true
 # check-math reads the sim's compiled code (rlibs and the ae-headless binary).
 object = { version = "0.39", default-features = false, features = ["read", "std"] }
+# hrir: SADIE II's SOFA file (HDF5) to the hrtf crate's .bin; all pure Rust.
+hdf5-reader = { version = "0.13.0", default-features = false }
+chull = "0.2.4"
+hrtf = "0.10.0"
+rustfft = "6.4.1"
 
 [build-dependencies]
 embed-resource.workspace = true

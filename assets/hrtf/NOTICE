@@ -1,0 +1,18 @@
+The HRIR set SADIE_II_D1_48k_15+cube.bin
+
+Copyright 2018, University of York. Licensed under the Apache License, Version 2.0
+(the full text is in LICENSE, beside this file).
+
+The SOFA file's own notice: Copyright 2018, University of York, Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0 Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+
+The original dataset: the SADIE II Database, AudioLab, University of York;
+Zenodo record 12092466, DOI 10.5281/zenodo.12092466, version 2-2 (2024-06-18).
+Subject D1 (Neumann KU100 dummy head), D1_HRIR_SOFA.zip (md5 4850c1eb8e63e2d4f605edcdb4d5c883),
+its file D1_48K_24bit_256tap_FIR_SOFA.sofa (md5 3f35de94c36d585755eef204b3ad0a56).
+The paper: C. Armstrong, L. Thresh, D. Murphy and G. Kearney, "A Perceptual
+Evaluation of Individual and Non-Individual HRTFs: A Case Study of the SADIE II
+Database", Applied Sciences 8(11), 2029, 2018, DOI 10.3390/app8112029.
+
+Changed: converted from SADIE II D1 48K SOFA by ae-tool hrir: a subset of
+202 directions, rotated by 0.05°, float32, zero-padded to 257 taps,
+in the hrtf crate's .bin format.

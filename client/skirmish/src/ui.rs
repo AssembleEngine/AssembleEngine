@@ -87,6 +87,7 @@ thread_local! {
 }
 
 fn init() -> Declaration {
+    crate::sound::start();
     let contact = Type::record([("id", Type::Int), ("status", Type::String), ("own", Type::Bool)]);
     // A contact's id is its entity's index (the low 32 bits).
     let fields = [
@@ -133,6 +134,7 @@ fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
 }
 
 fn update(events: Vec<Event>) -> Vec<Command> {
+    crate::sound::update();
     let view = crate::view();
     STATE.with_borrow_mut(|state| {
         let mut commands = Vec::new();
@@ -165,10 +167,21 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         if held & mods::SHIFT == 0 {
                             state.selected.clear();
                         }
+                        if !picked.is_empty() {
+                            crate::sound::hud("select");
+                        }
                         state.selected.extend(picked);
                         commands.push(Command::select(state.selected.iter().copied()));
                     }
                 }
+                // A right click on the world orders the selection there
+                // (the client's, `bins/ae-client/src/play.rs`).
+                Event::Button {
+                    button: MouseButton::Right,
+                    down: false,
+                    click: true,
+                    ..
+                } if !state.selected.is_empty() => crate::sound::hud("order"),
                 Event::Pointer { x, y, .. } => {
                     if let Some((_, at)) = &mut state.press {
                         *at = [x, y];
@@ -193,25 +206,29 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 } if Some(pressed) == key::letter('i') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
                     toggle_intel(state, &mut commands);
                 }
-                Event::Ui { name, args, .. } => match name.as_str() {
-                    "toggle_intel" => toggle_intel(state, &mut commands),
-                    "close_intel" if state.intel_open => {
-                        state.intel_open = false;
-                        commands.push(Command::hide(INTEL));
+                // A HUD button was pressed: every markup event is one.
+                Event::Ui { name, args, .. } => {
+                    crate::sound::hud("click");
+                    match name.as_str() {
+                        "toggle_intel" => toggle_intel(state, &mut commands),
+                        "close_intel" if state.intel_open => {
+                            state.intel_open = false;
+                            commands.push(Command::hide(INTEL));
+                        }
+                        "show_tab" => {
+                            state.roster_tab = args.first().and_then(|tab| tab.as_str()) == Some("roster");
+                        }
+                        "cycle_filter" => {
+                            state.filter = state.filter.next();
+                            state.page = 0;
+                        }
+                        "page" => {
+                            let step = args.first().and_then(|step| step.as_i64()).unwrap_or(0);
+                            state.page = state.page.saturating_add_signed(step as isize);
+                        }
+                        _ => {}
                     }
-                    "show_tab" => {
-                        state.roster_tab = args.first().and_then(|tab| tab.as_str()) == Some("roster");
-                    }
-                    "cycle_filter" => {
-                        state.filter = state.filter.next();
-                        state.page = 0;
-                    }
-                    "page" => {
-                        let step = args.first().and_then(|step| step.as_i64()).unwrap_or(0);
-                        state.page = state.page.saturating_add_signed(step as isize);
-                    }
-                    _ => {}
-                },
+                }
                 _ => {}
             }
         }

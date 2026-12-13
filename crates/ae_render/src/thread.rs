@@ -113,6 +113,12 @@ pub trait RenderApp: Send + 'static {
 
     fn recorder(&mut self) -> &mut dyn Recorder<Self::Pass>;
 
+    /// The frames stop (the window minimized or of no size, or the
+    /// swapchain cannot be made) until further notice: called once as they
+    /// stop. A module's sounds would play on unmoved: the scene fades them
+    /// out.
+    fn frames_stopped(&mut self) {}
+
     /// One status line for the `[render]` report.
     fn status(&self) -> String {
         String::new()
@@ -391,6 +397,9 @@ fn render_main<A: RenderApp>(
     let mut size = initial_size;
     let min_frame = (config.max_fps > 0).then(|| Duration::from_secs_f64(1.0 / config.max_fps as f64));
     let mut last_frame = Instant::now();
+    // The frames stopped (`RenderApp::frames_stopped` called) and have not
+    // started again.
+    let mut stopped = false;
     let mut last_report = Instant::now();
     let trace = std::env::var("AE_RENDER_TRACE").is_ok_and(|raw| raw.trim() == "1");
     let result = (|| -> Result<()> {
@@ -419,6 +428,10 @@ fn render_main<A: RenderApp>(
             }
             if control.minimized.load(Ordering::Acquire) || size.0 == 0 || size.1 == 0 {
                 stats.skipped_minimized += 1;
+                if !stopped {
+                    stopped = true;
+                    app.frames_stopped();
+                }
                 std::thread::sleep(Duration::from_millis(16));
                 continue;
             }
@@ -428,6 +441,10 @@ fn render_main<A: RenderApp>(
                     hdr: hdr.request,
                 });
                 if !swapchain.recreate(&gpu, size)? {
+                    if !stopped {
+                        stopped = true;
+                        app.frames_stopped();
+                    }
                     std::thread::sleep(Duration::from_millis(16));
                     continue;
                 }
@@ -462,6 +479,7 @@ fn render_main<A: RenderApp>(
                 }
             }
             last_frame = Instant::now();
+            stopped = false;
 
             let wanted = control.profile.load(Ordering::Acquire);
             if wanted != profiling {

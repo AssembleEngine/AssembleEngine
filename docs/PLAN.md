@@ -10267,7 +10267,2727 @@ load average about 5 during the runs):
   the four `m16_baseline_*` frame pins failing, as they fail on master (5fcbe89, its own hashes
   differing from the pins too); no validation messages.
 
+## Sound: our own mixer over SDL3, HRTF from the `hrtf` crate (2026-12-12, design; built and measured)
+
+A design, built and measured (§ Step 1 progress, § Step 2 progress, § Step 3 progress, the
+HRIR set, § Step 3 progress, the voices, § Step 4 progress, § Step 5 progress, § Step 6
+progress, § Step 7 progress, § Step 8 progress and § Step 9 progress, below): `ae_audio` plays sounds
+on SDL3's default device, decodes WAV and Ogg Vorbis and resamples them to 48 kHz at load.
+Positioned sounds are heard from the module's listener: the 64 most audible through `hrtf` and
+SADIE II's D1 set (converted by `ae-tool hrir`, embedded from `assets/hrtf/`) on headphones, or
+panned on speakers, with a distance gain and air absorption; the rest through a first-order
+ambisonic field, decoded to 8 virtual speakers through `hrtf` or to two cardioids. A voice that
+crosses between the two crossfades over a frame. Skirmish plays its sound table
+(`audio/sounds.json`): every `fx` effect where it happens, and the HUD's click, selection and
+order sounds; it culls a battle's records by cell, threshold and a budget of starts a second per
+effect, the loudest first, stops its world voices on an observer switch and pauses them with the game; a sound under
+the water is muffled by a `Play`'s own low-pass. An effect the player has on radar and not in
+sight reaches the module as a radar record (`FX_RADAR`): heard, not drawn. The 12 loudest moving
+units the player owns or sees hum, each a looping voice that follows the unit and fades out when
+it stops or leaves the feed, and a battle makes a din heard across the map. Every sound in the world has a
+level, a `near` and a `far` on one law (§ One model of how sound carries). 256 voices may play: a `Play` past them steals
+the voice with the lowest priority times audibility, and the device's mixer lowers that limit when
+frames run over budget. Voices take a pitch and gain fades; each module instance's buses take a
+gain, fades and a pause; the user's volumes and a look-ahead limiter at −1 dBFS end the mix.
+The rest of this section is the design as settled; the file and line
+references in it were read before step 1 and may have moved.
+
+Decided with the user (2026-12-12):
+
+- **No Steam Audio.** Its Rust binding needs a 181 MB release download or an environment variable,
+  bindgen and Clang at build time, and a 25–53 MB shared library shipped per platform with rpaths.
+  The binding's sys crate is a prerelease; the prebuilt library carries Intel IPP's licence terms;
+  there are no Linux or Windows arm64 builds (so a second, panning-only mixer); loading it at run
+  time was not verified.
+- **No fyrox-sound.** It pulls `fyrox-core` and `fyrox-resource` and its own device layer
+  (`tinyaudio`); it has its own context, voices and buses behind a lock, which our mixer would
+  duplicate; HRTF only per source; it pins `hrtf` 0.8 and `symphonia` 0.5.
+- **Our own mixer** in a new engine crate `ae_audio`: the device through SDL3's default playback
+  stream, a loader thread, voices, the buses `WORLD`, `UI` and `MUSIC`, a limiter, a bounded
+  command queue, and the client module's `ae_audio` imports (below). SDL3 is already a dependency
+  (`sdl3-sys` 0.7.2, `crates/ae_render/Cargo.toml:27`).
+- **HRTF from the crate `hrtf`** (mrDIMAS; 0.10.0 of 2026-11-08, MIT; depends on `rustfft`,
+  `rubato` and `byteorder`; about 19 KB; 6 reverse dependencies; what fyrox-sound uses). Pure
+  Rust, so it builds on every target, Linux and Windows arm64 included: no download, no shipped
+  shared library, no rpath, no Clang, no fallback mixer.
+- **The HRIR set: SADIE II** (University of York; Apache-2.0; Zenodo record 12092466, version
+  2-2), converted to `hrtf`'s `.bin` by a converter of our own (§ Decoding and assets, The
+  converter). **Not IRCAM's `IRC_1002_C`**, although `hrtf` loads it as is: its licence requests
+  a written acknowledgment sent to IRCAM for a commercial product, a future obligation.
+- **Written here:** distance attenuation and air absorption (a gain and a one-pole low-pass); a
+  first-order ambisonic field for the distant sources, rotated for the listener and decoded to
+  about 8 virtual speakers through `hrtf`, so its cost does not grow with the sources; the
+  nearest N sources each through `hrtf`; for speakers, equal-power panning and a stereo decode.
+- **Default output: headphones** (binaural).
+- **Formats:** sound effects from `.wav` and `.ogg` (Vorbis) only; no MP3 (recoded to `.ogg`
+  offline). Music later, streamed from `.ogg`.
+- **Decoder:** `symphonia` with only its WAV and Ogg Vorbis features (below).
+- **The module host reaches the mixer through a sink** handed in by ae-client; `ae_render` does
+  not depend on `ae_audio`.
+- **Contract version 9** with the `ae_audio` imports.
+- **The sound table** is `audio/sounds.json`, out of the content hash, keyed by effect name.
+- **Starting values** (N and the virtual speaker count; the field is first order) are set by the
+  measurement step.
+- **Mix frame:** 512 samples at 48 kHz.
+- **The listener's place is a setting** from the camera's eye (0) to its focus point (1), set by
+  `--listener` in this design and by a HUD slider later; the default is between, tuned by ear.
+- **Sounds are 3D everywhere:** every effect the client receives is heard from its position, on
+  screen or off, its loudness from the sound table's distance parameters. Effects in the
+  observer's line of sight or radar coverage are heard; outside both, nothing (§ What is heard).
+
+Proposed in the discussion and not yet confirmed (the design below builds on them):
+
+- Sound is client-side only and never in the sim. No digest, replay or lockstep concern.
+- The device, decoding, mixing and HRTF work are engine work: heavy CPU, and omnipresent like the
+  loaders (CLAUDE.md, "the only reasons to put something in the engine";
+  `docs/GAME_RENDERING.md:46` § The boundary).
+- Which sounds play, when, their priorities and their culling are game code in the client module
+  (`client/skirmish`), as lights and particles are.
+- Triggers come from the `fx` channel's records, the effects already emitted at joints, and from
+  the HUD.
+- The listener follows the camera.
+- The audio callback never waits on the sim or the render thread.
+- SDL cannot tell headphones from speakers, so binaural or panning is a setting.
+- The HRIR subject is SADIE II's D1, the KU100 dummy head (D2, the KEMAR, converts the same way).
+- The converter's choices: the "15+cube" subset of 202 points, the rotation of 0.05° baked into
+  the positions, `hdf5-reader` 0.13.0 to read SOFA and `chull` 0.2.4 for the hull, the
+  subcommand's name `ae-tool hrir`. The HRIR length (257 or 513 taps) is a converter option, 513
+  to start; step 9 chose 257.
+
+### The boundary
+
+| Engine (`crates/ae_audio`) | Game (`client/skirmish`, its content, its stream systems) |
+|---|---|
+| The SDL3 playback device and the callback that mixes | Which sound an effect, a click or an order makes |
+| Reading files through the client's `Content` reader, decoding wav and ogg, resampling to the mix rate | The sound table: files, gains, ranges, priorities, variants |
+| Voices, buses, the master gain and the limiter | Priorities, the per-frame budget, culling and clustering of a battle's sounds |
+| Distance gain, air absorption, `hrtf` voices, the ambisonic field, panning | When a loop starts and stops (a unit's movement, a lasting effect) |
+| The HRIR data set and its loading | Which effects reach the client: line of sight and radar (`view_fx`) |
+| The voice cap and stealing by the game's priority | What is heard of an observer switch, a pause and the sim's speed |
+| The listener's pose as the module sends it | Where the listener sits between eye and focus |
+
+Rules this keeps:
+
+- **Only the sim's columns are authoritative.** Sound reads what the client module already has
+  (the `fx` records, the feed, the camera) and sends nothing back. Nothing it does reaches a
+  `TickBundle`.
+- **Nothing stalls a tick, and nothing stalls the callback.** The render thread hands the audio
+  thread one batch of commands a frame through a bounded single-producer queue; neither side
+  waits. Playing sounds adds nothing under the `fx` channel's lock: the module already holds the
+  turn in `Fx::take` (`client/skirmish/src/fx.rs:217`), and sounds start in `Fx::from_records`
+  (:243), from the records that call acknowledged, after the lock is released. Radar-only records
+  lengthen the module's copy: § What is heard, Budget.
+- **Dependencies.** `ae_audio` depends on neither `ae_sim` nor `ae_render`. ae-client hands the
+  module host's owner an audio output, as it hands it the `Content` reader
+  (`crates/ae_render/src/module.rs:757`, `set_content`). The reader's type lives in `ae_store`
+  (`crates/ae_store/src/channel.rs:150`, an `Arc`, cloned into each instance by
+  `load_scene(&self, ..)`, `crates/ae_render/src/scene/app.rs:247-249`). A reload loads the new
+  instance while the old one still exists and destroys the old one after (`scene/app.rs:397-410`),
+  so one boxed sink cannot serve both. The output is therefore a factory, and each instance gets
+  its own sink. Two traits in `ae_render::module`:
+  `pub trait AudioOut: Send + Sync { fn instance(&self) -> Box<dyn AudioSink>; }`, held by
+  `SceneApp` as `Option<Arc<dyn AudioOut>>`, and
+  `pub trait AudioSink: Send { fn sound(&self, path: &str) -> u32; fn ready(&self, id: u32) -> u32;
+  fn length(&self, id: u32) -> f32; fn submit(&mut self, batch: &[u8]); fn ended(&mut self, out:
+  &mut Vec<u32>); fn end_all(&mut self, fade: f32); }`, held by each `ModuleHost` as
+  `Option<Box<dyn AudioSink>>`. Each `instance()` takes a new generation; the sounds' cache by
+  path is shared. `end_all` and the sink's `Drop` fade out every voice of that generation.
+  ae-client implements both over `ae_audio`, so neither `ae_render` nor `ae_audio` depends on the
+  other. `ae-headless` does not link `ae_render` (`bins/ae-headless/Cargo.toml`) and never opens
+  a device.
+
+### The client module's imports (`ae_audio`)
+
+A new import namespace beside `ae_world`, `ae_model`, `ae_channel` and `ae_content`, in the same
+pattern: the wire format and doc table in a new `crates/ae_render_abi/src/module.rs` sub-module
+`audio` (`AUDIO_MODULE = "ae_audio"`, `MISSING = u32::MAX`, the `#[repr(C)]` commands, the bus and
+flag constants), next to `CONTRACT_VERSION`; `ae_audio` depends on `ae_render_abi`. The guest
+side in `sdk/ae-render-sdk/src/audio.rs` (with a host stub returning `MISSING` so the module's
+host tests link), the host side as `link_audio` in `crates/ae_render/src/module.rs` next to
+`link_channels` (:504), and `"ae_audio"` added to the import allowlist (:616).
+
+| Import | Signature | What it does |
+|---|---|---|
+| `sound` | `(path, len) -> u32` | The id of a sound file in the content (`audio/...`). The first call queues its decoding on the loader thread; the id is valid at once. |
+| `ready` | `(id) -> u32` | 1 once decoded, 0 while loading, `MISSING` if the file is absent or fails to decode. |
+| `length` | `(id) -> f32` | The sound's length in seconds (0 until ready). |
+| `submit` | `(ptr, len)` | One frame's batch of commands (below), copied out at once. |
+| `ended` | `(out, cap) -> u32` | The voice handles that ended (played out, stopped, stolen, or dropped: queue full, sound not ready) since the last call; the size probe of `content::read` (cap 0). |
+
+A `Play` whose sound is not ready (0) or `MISSING` starts nothing, and its voice is reported in
+`ended` at once; a Play is never held for a sound still loading. The module asks for its sounds
+with `sound` when it starts (Skirmish: every path in its table), so by the first click they are
+decoded.
+
+The commands of a batch (`ae_render_abi::module::audio`):
+
+- `Listener { pos: [f32; 3], forward: [f32; 3], up: [f32; 3] }`: the listener as vectors, no
+  yaw or pitch (the module derives them from `FrameData`'s `eye`, `focus` and `view`).
+- `Play { voice: u32, sound: u32, bus: u32, flags: u32, pos: [f32; 3], gain: f32, pitch: f32,
+  priority: f32, offset: f32 }`: `voice` is a handle the module picks (so no answer comes back
+  through the call); `offset` is seconds into the sound, for a late start; `flags` hold `LOOP`
+  and `FLAT` (no position: UI, music). Handles are per module instance (keyed by the instance's
+  generation and the handle); handle 0 is reserved. A `Play` on a handle still playing stops the
+  old voice with a 5 ms fade and reuses the handle; `Move`, `Gain`, `Pitch` and `Stop` on a handle
+  not playing do nothing.
+- `Move { voice, pos }`, `Gain { voice, gain, fade: f32 }`, `Pitch { voice, pitch }`,
+  `Stop { voice, fade: f32 }`.
+- `Bus { bus, gain, fade, paused }`: buses are `WORLD`, `UI` and `MUSIC`; the master gain and
+  each bus's user volume are engine settings on top.
+
+Times are seconds, never ticks. Positions are world metres (x, height, z), the axes `FrameData`
+uses. No doc states the world's handedness: the engine takes `right` = `forward × up` or
+`up × forward`, whichever `FrameData.view` agrees with (checked in step 3, before the wire format
+is fixed), and uses that `right` for `hrtf`, the field and panning alike (§ Coordinates). Step 3
+settled it: `right = forward × up`, the first row of the camera's `look_at_rh` view
+(§ Step 3 progress, the voices).
+
+Without a sink (captures, `--bench`, the GPU tests, `--no-audio`), `sound` answers `MISSING`, and
+`submit` plays nothing but keeps each `Play`'s handle, which the next `ended` reports (the module
+host keeps the list), as a sink does for a `Play` of a `MISSING` sound. A module that tracks its
+handles until they end then runs the same with or without sound.
+
+The engine accepts only its own contract version (`crates/ae_render/src/module.rs:718`,
+`v == CONTRACT_VERSION`, now 8 at `crates/ae_render_abi/src/module.rs:239`). It goes to 9 with
+the `ae_audio` imports: every module is rebuilt, and an old engine refuses a new module by its
+version.
+
+### Threads
+
+- **Main thread:** opens the device after the window (SDL wants its init on the main thread):
+  `SDL_InitSubSystem(SDL_INIT_AUDIO)`, then `SDL_OpenAudioDeviceStream` with 48 kHz f32 stereo as
+  the stream's format and `SDL_ResumeAudioStreamDevice`. Drop closes it before the window's
+  `SDL_Quit`. The default device follows hot-plug (headphones plugged in, a new system default):
+  SDL moves the stream, and its `SDL_AudioStream` converts if the device runs another rate. If the
+  audio subsystem or the device fails to open (no device, SSH, a container, WSL), ae-client prints
+  one warning naming SDL's error and runs with no sink, as with `--no-audio`; it never exits for
+  audio.
+- **SDL's audio thread** (one per physical device, time-critical priority in SDL's own backend;
+  which backends bring their own thread is not checked) runs the callback, which runs the mixer.
+  SDL asks for a variable byte count; the mixer and `hrtf` work in fixed frames (`hrtf` panics
+  unless its input is exactly the length its processor was built for, `hrtf` 0.10.0 `lib.rs:1027`).
+  The mixer renders whole frames into a small FIFO and the callback copies out what was asked. The
+  callback never locks, never waits and never allocates (checked in step 4 for the mixer: § Step 4
+  progress). The mixer times each frame: past half its period, it lowers its voice limit by
+  stealing the voices with the lowest priority times audibility (5 ms fade) and counts it, and
+  raises the limit again after a second under budget. If the FIFO is still short, the callback pads with silence and counts an
+  underrun; both counts appear in the window title's detail (new, beside the output's detail,
+  `bins/ae-client/src/main.rs:2252-2320`).
+- **Render thread:** the module's `submit` goes to the sink, which pushes the whole batch, in
+  order, onto a bounded queue (single producer, single consumer; neither side locks). The audio
+  thread drains the queue at the start of each mix frame and applies the commands in batch order.
+  It alone owns the map from the module's handles to its voice slots: a `Play` takes a slot (or
+  steals one), and a `Stop(h)` then a `Play(h)` in one batch stop the old voice and start a new
+  one. When the queue is full, the sink drops the batch's `Play`s (counted, reported in `ended`),
+  keeps its `Stop`s, `Bus`es and its last `Listener`, and puts them at the head of the next
+  frame's batch; its `Move`, `Gain` and `Pitch` are dropped, as the next frame sends newer ones.
+  The other way, the audio thread reports the handles of voices that ended there (played out,
+  stolen, cut by the voice limit) on a second bounded single-producer queue, which the sink's
+  `ended` drains. When that queue is full, the audio thread keeps them in a fixed pending list
+  sized to the voice pool and pushes them at the next frame, so none is lost and the callback
+  neither waits nor allocates.
+- **Loader thread** (`ae_audio`'s own): reads files through the `Content` reader
+  (`crates/ae_store/src/channel.rs:150`, `Send + Sync`), decodes, resamples, and publishes the
+  samples as `Arc<[f32]>`. At open it also loads the HRIR set and builds the `HrtfProcessor`
+  (every HRIR is resampled even at the same rate, `lib.rs:372-388`, and each point's spectra are
+  precomputed, :651-678), then hands the processor to the audio thread. At 48 kHz that resampling
+  keeps the length and moves every HRIR one sample earlier; it leaves the magnitude within
+  0.02 dB below 22 kHz and cuts 22–24 kHz by up to 67 dB (run on the converted set, 2026-12-12;
+  the same for every point, so the interaural time and level differences do not change).
+  Buffers the audio thread lets go of are sent back on a return queue and freed here, not in the
+  callback.
+
+Shutdown, in ae-client's order (`bins/ae-client/src/main.rs:2325` stops the render thread, then
+the ground thread, then the sim): the render thread first (no more batches), then the audio
+device, then the window.
+
+### The mix
+
+All numbers below are starting values to tune by ear and to measure (with the user's consent);
+no timing is measured. `lib.rs:N` is `hrtf` 0.10.0's `src/lib.rs`. It was read, and a probe
+(2026-12-12, `docs/hrtf-research.md` § SADIE II) ran its loader and its lookup on converted SADIE
+files: the facts marked "run" come from that probe.
+
+- **Format:** 48 kHz f32, frames of 512 samples (512 / 48,000 = 10.67 ms).
+- **Latency**, from a module's `submit` to the device: up to one frame waiting for the next mix
+  frame's drain (10.67 ms), up to one frame in the FIFO (10.67 ms), the limiter's look-ahead
+  (1–5 ms, below), and SDL's device buffer (SDL's default at 48 kHz is 1024 sample frames,
+  1024 / 48,000 = 21.33 ms; `SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES` asks for another): at most
+  43.7–47.7 ms, plus whatever the system's own mixer holds (not known). `hrtf` adds no block:
+  each call returns the current block convolved (`lib.rs:948-956`). The HRIRs carry their own
+  delay: SADIE II's direct sound arrives at tap 88–89 or later at 48 kHz (about 1.85 ms; the
+  peaks at taps 90–140), so a voice through `hrtf` or the field reaches the nearer ear at most
+  about 45.5–49.5 ms after its `submit`; the farther ear later by the interaural delay (a source
+  hard left: tap 132, about 2.75 ms). That delay cannot be trimmed: the first 64 taps hold up to
+  −17.4 dB of an HRIR's energy (2026-12-12, `docs/hrtf-research.md` § SADIE II).
+- **Per voice:** read the samples at the voice's pitch (linear interpolation between samples; a
+  pitch of 1 copies); a distance gain, 1 within the `Play`'s `near` and falling to 0
+  at its `far` (§ One model of how sound carries); then a one-pole low-pass for air absorption, `y += a·(x − y)`, `a = 1 − exp(−2π·fc/fs)`.
+  The cutoff falls with distance where ISO 9613-1's absorption reaches about 3 dB at a tenth of
+  the distance (`AIR_SCALE`, since the first listening: real air left a far battle silent): about
+  7.8 kHz at 300 m, 4 kHz at 1 km, 2 kHz at 3 km. Real air's points: about 4 kHz at
+  100 m, 2 kHz at 300 m, 0.6 kHz at 1 km (20 °C, 50 % RH; evaluated from the standard's formula
+  as transcribed from memory, transcription unverified). A one-pole falls at 6 dB an octave and
+  air's loss grows faster, so this is approximate; Steam Audio's 3-band `exp(−k·d)` (Apache-2.0,
+  `k` = 0.0002, 0.0017, 0.0182 per metre for 0–800 Hz, 0.8–8 kHz, 8–22 kHz) is the better-matched
+  alternative if the one-pole sounds wrong.
+- **Nearest N voices** (N = 16 to start; 64 since 2026-12-12, the user's choice after step 9's measurement at 32: § Step 9 progress) by audibility (gain times attenuation) go through
+  `hrtf`. One `HrtfProcessor` serves them all, as in fyrox-sound
+  (`fyrox-sound/src/renderer/hrtf.rs:146-150, 220-241`): it is built once (`new(sphere,
+  source_len)`, `lib.rs:844`), and `process_samples` takes `&mut self`, so it lives on the audio
+  thread alone. Each of the N slots keeps its own `history` (pre-sized to 2·(L − 1) samples, L the
+  HRIR length, or the first call allocates it, `lib.rs:1021-1023`) and its previous direction
+  and gain. Each call convolves the block twice, with the previous and the new direction and gain,
+  and crossfades between them over the whole block (`lib.rs:1008-1047`, 959-978): that crossfade
+  is the voice's ramp of direction and distance gain across a frame. The source is mono, and the
+  output is added into a stereo buffer (`lib.rs:973-974`). By inspection the steady state
+  allocates nothing (`lib.rs:931-944`, 702, 712, 1030).
+- **The block and the FFT.** `hrtf`'s FFT size is `source_len + L − 1` (`lib.rs:733`). SADIE II's
+  48 kHz HRIRs are 256 taps; with 512-sample frames that is an FFT of 767 points (13·59). The
+  processor takes L from the sphere's `length`, set at load (`lib.rs:405-423`, 653, 849, 1019),
+  and `HrirPoint`'s HRIRs are private (`lib.rs:302-318`), so the converter sets L: it appends
+  zeros at the end, to 257 taps (FFT 768 = 2^8·3) or 513 taps (FFT 1024). A 48 kHz file keeps its
+  length through the loader's resampling (run: 256, 257 and 513 taps stay so). **257 taps since
+  step 9** (§ Step 9 progress). The frame stays at
+  the decided 512 (another frame would be the user's decision); the converter writes 513 taps to
+  start, and step 9's measurement decides between 768 and 1024. Leading taps are never trimmed
+  (§ The mix, Latency).
+- **The rest go into the field.** Each positioned voice past the N nearest is encoded into one
+  first-order ambisonic field in world space, ambiX order (ACN, SN3D: W, Y, Z, X; RFC 8486 §3.1):
+  for a unit direction with azimuth φ (anticlockwise from the front) and elevation θ, the gains
+  are W = 1, Y = sin φ cos θ, Z = sin θ, X = cos φ cos θ, ramped across the frame from the
+  previous direction to the new. Once a frame the field is rotated for the listener: W does not
+  change, and (X, Y, Z) is multiplied by the 3×3 world-to-head rotation, interpolated across the
+  frame. It is decoded to 8 virtual speakers at the cube's corners (±1/√3 on each axis, a
+  spherical 3-design, enough for order 1; azimuths 45°, 135°, 225° and 315° at ±35.26°). SADIE
+  II measured its "Cube" layout (az 45/135/225/315, listed at el ±35.3°), and the converted set
+  holds those 8 points, so each speaker samples a measured HRIR or lies within a small fraction
+  of a degree of one (the SOFA file stores exactly ±35.3°, 0.04° off 35.26°, plus the 0.05°
+  rotation):
+  `s_l = (1/8)·[W + 3·g1·(X·v_x + Y·v_y + Z·v_z)]`, `g1 = 1/√3` (max-rE in 3D; derived). Each
+  feed goes through `hrtf` at its fixed direction with its own `history` (still two convolutions
+  a call). The decode is blurred (about 55° of spread, derived) and confuses front and back,
+  accepted for distant sound. If step 9 finds it too dear: decode and HRIR are linear, so the 8
+  speakers fold into 4 fixed filters per ear, 4 forward and 2 inverse FFTs a frame, through a
+  small `rustfft` convolver of our own instead of `hrtf`.
+- **Moving between the two:** a voice that enters or leaves the nearest N crossfades over one
+  frame between its `hrtf` output and its encoded copy, so no click. A slot that takes a new
+  voice starts from a zeroed `history`; the fade-in covers it. One gain, set in step 4's test,
+  matches the field's level to a voice's.
+- **Speakers:** the nearest N are panned with equal power, `L = cos(p·π/2)`, `R = sin(p·π/2)`,
+  `p = (1 + right component of the unit direction) / 2`, ramped across the frame; the field is
+  decoded to two virtual cardioids at ±90°, `L = 0.5·W + 0.5·Y`, `R = 0.5·W − 0.5·Y`. No `hrtf`
+  runs. The setting switches between the modes at the next frame.
+- **Flat voices** (`FLAT`: UI, later music) skip all of it and mix straight into their bus in
+  stereo.
+- **Buses and the end:** `WORLD`, `UI`, `MUSIC`, each with a gain and the user's volume, then the
+  master gain, then a look-ahead peak limiter (a 1–5 ms delay line; gain toward ceiling / peak
+  over the look-ahead, attack over the delay, exponential release of 50–200 ms, ceiling about
+  −1 dBFS; typical values, after Giannoulis, Massberg and Reiss, JAES 60(6) 2012, not fetched),
+  then a `tanh` soft clip for what is left, so a hundred explosions at once do not clip.
+- **Positions between frames:** the module sends each voice's position as drawn (`tick - 1 +
+  alpha`), once a frame. The audio thread ramps a voice's direction and distance across a mix
+  frame from the previous value it had to the latest it received (through `hrtf`'s crossfade, the
+  encode gains or the pan); it does not extrapolate.
+- **Voice cap:** the engine holds a fixed pool (256 voices to start). A `Play` with the pool full
+  steals the playing voice with the lowest priority times audibility, if that is below the new
+  one's, with a 5 ms fade; otherwise the new one is dropped. Both appear in `ended` and in a
+  counter. The game keeps far below the cap; the cap only bounds the audio thread's work.
+- **Cost** (estimate, nothing measured): an `hrtf` call is 2 forward and 4 inverse complex FFTs
+  plus the spectra's mixes and products (`lib.rs:931-945`, 703-720, 1031-1043), about 35 Mflop/s
+  at 1024 points; at an assumed 5–20 Gflop/s for `rustfft` on one core, 0.2–0.7 % of a core,
+  so 16 voices and 8 speakers take 4–17 %, and 32 voices with 8 speakers 8–28 %. Measured, a call
+  takes 7.6 µs, 0.07 % of a core (§ Step 9 progress). The processor holds points × 2 ears × FFT size × 8
+  bytes of spectra: 3.31 MB for the 202 points at 1024 (513 taps), 2.48 MB at 768 (257 taps).
+
+### Coordinates
+
+- **The sphere's frame** is the converter's choice; it writes the frame of `hrtf`'s own builder
+  (`hrir_sphere_builder`, `src/hrtf_builder.cpp:155-162`): x right, y up, z back (front is −z),
+  right-handed. From SADIE's spherical positions (azimuth a anticlockwise from the front,
+  elevation e up; SOFA X front, Y left, Z up): X = cos e cos a, Y = cos e sin a, Z = sin e, and
+  the `.bin` gets x = −Y, y = Z, z = −X, on the unit sphere (`sample_bilinear` scales the
+  direction by 10 and needs the hit in [0, 1], `lib.rs:200`, 686-722).
+- **The direction points from the head toward the source** (run, 2026-12-12): with the converted
+  set, (−1, 0, 0) gives a left/right energy ratio of 35.2 and onsets at taps 89 (left) and 132
+  (right); (1, 0, 0) gives 0.02. The crate's doc, "from a sound source position to a listener"
+  (`lib.rs:815`), is wrong. fyrox-sound passes `listener − source` turned by the listener's basis
+  (`fyrox-sound/src/source.rs:436-438`); the design follows the run.
+- **The mapping:** `d = normalize(src − listener)`, given to `hrtf` as
+  `(d·right, d·up, −d·forward)`, `right` as checked in step 3. The field's ambisonic frame
+  (X front, Y left, Z up) maps to `hrtf`'s as x = −Y, y = Z, z = −X.
+- **Lookup misses** (run on `hrtf` 0.10.0, 2026-12-12): a ray that misses its face leaves the
+  HRTF as it was, the previous voice's, or point 0's in a new processor (`lib.rs:697-721`).
+  Random directions never missed (0 of 20,000 per file). Directions on the hull's edges did:
+  2–9 % of edge midpoints, and 41–332 of 10,800 directions in 0.1° sweeps of the planes y = 0,
+  x = 0 and z = 0; ear-height sources lie on the 0° ring's edges. The crate's own bench file
+  misses the same way, so the misses are the crate's, not the data's. The cause, read and not
+  isolated: the BSP's ties on edge planes (`normal.dot(dir) > 0.0`, `lib.rs:626`) pick a
+  neighbouring face, whose `inside()` test rejects the hit (:160-167). **The converter rotates
+  the sphere by 0.05° about the axis (1, 2, 3)**, so no hull edge lies in an axis plane of the
+  listener's frame: with it, the three sweeps, the 8 cube corners, ±x, ±y, ±z and the guard
+  direction missed none (run). Only exact directions of the rotated vertices still can. 0.05° is
+  far below localisation blur (the SADIE paper cites ±9°). The alternative is a fix in the crate
+  (a fork or an upstream change that clamps the barycentrics on a miss).
+- **Guards:** a zero or non-finite direction becomes straight ahead, (0, 0, −1), and the face
+  lookup's `unwrap` and the length asserts can panic (`lib.rs:693`, 1027-1028). The mixer wraps
+  the frame in `catch_unwind`: a panic gives a silent frame, a counter and panning from then on.
+- **Pinning tests (step 3, on the embedded set):** a source hard left gives a louder and earlier
+  left channel; a source straight up samples the pole vertex (the point nearest the direction has
+  y ≈ 1); a source straight down samples the −90° point, which SADIE did not measure but
+  interpolated from its −81° ring; no lookup is empty for the 8 corners, the guard, ±x, ±y, ±z
+  and a 0.1° sweep of each axis plane.
+
+### The game's side (Skirmish)
+
+- **The sound table** is the client module's: `audio/sounds.json`, keyed by effect name for the
+  `fx` effects (`muzzle_flash`, `impact`, `explosion`, `wreck_smoke`, `water_hit` in
+  `games/skirmish/content/data/effects.json`), and by name for the HUD's sounds. An entry lists
+  files (variants picked by the record's `seed`), gain, a reference distance, a priority, a delay
+  and the surfaces it plays on (`underwater` muffled by a lower gain and a lower cutoff).
+- **Content hash.** `content_hash` skips only `ui/` and `client/`
+  (`crates/ae_vfs/src/lib.rs:33,36,220`). An `audio/` prefix joins them, with a `check_audio_path`
+  as `check_ui_path`: sounds and their table are the client's, so tuning them must not change the
+  hash a replay or a lockstep game checks. `effects.json` stays unchanged; it is in the hash
+  (`data/`), and the sim parses it (`games/skirmish/src/data.rs:65-73` reads only `name` and
+  `life`).
+- **From the `fx` records.** `Fx::from_records` (`client/skirmish/src/fx.rs:243`) already starts
+  each new record "as far into its life as the frame is past its start". The same start plays the
+  effect's sound with `offset` = that age, or skips it when the age exceeds the sound's length.
+  What this covers with no sim change: each shot (`fire`), each hit, each death explosion, the
+  wreck smoke.
+- **A battle's volume.** In a 10,000-a-side battle the channel's buffer held about 400 records
+  (2026-12-05, § Events and effects redesign; from the buffer's size). Records stay until they
+  expire: a one-off for one tick, an `explosion` for 1.5 s (`effects.json:423`). The rate of new
+  records is therefore not known, somewhere between tens and a few hundred a tick; step 6's host
+  test and step 9 count it. The module culls and clusters before it plays: per sound kind a
+  budget of starts a second; within a cell of the ground (say 32 m) one start stands for many,
+  its gain raised with the count; far below the audible threshold nothing plays. The engine's
+  cap stays the backstop.
+- **Observer switch.** `from_records` clears its running effects on a switch, and the lasting
+  ones are sent again with `ack` 0. The module stops its world voices on a switch. One-off
+  records are not sent again after a switch (`view_fx` empties the buffer and adds only this
+  tick's sends, `games/skirmish/src/view.rs:210`), so they cannot repeat. A re-sent lasting
+  effect's id is already in `Fx.marked` (`client/skirmish/src/fx.rs:171`, the guard that keeps
+  its scars from being laid twice); the sound rule decides from that whether it plays part way,
+  as for a late start (the choice here), or stays silent.
+- **Loops** (step 8, built; § Step 8 progress): a unit's movement hum from the feed (position against its `.prev`,
+  as `Fx::motion` does for spray), one voice per moving unit near the listener, stopped when its
+  row leaves the feed.
+- **HUD sounds:** from `client/skirmish/src/ui.rs` when it handles `Event::Ui` (:196) or
+  `Event::Button` (:151): clicks, selection, order acknowledgements, on the `UI` bus.
+- **Pause and speed.** On `debug::PAUSED` (`crates/ae_render_abi/src/module.rs:371`) the module
+  pauses the `WORLD` bus; the `UI` bus plays on, so the device is never paused. The sim speed
+  reaches the module as `world::Frame.period_us` (`sdk/ae-render-sdk/src/world.rs:29`) and has no
+  upper limit (`SimSpeed`, `bins/ae-client/src/sim.rs:129`); sounds keep their pitch, and the
+  budget above bounds the starts at any speed.
+- **The listener** is the module's camera logic: each frame it sends a `Listener` at
+  `eye + t·(focus − eye)` (`FrameData.eye`, `.focus`), facing `focus − eye`, with the camera's
+  up. `t` is the setting `audio.listener` (0 at the eye, 1 at the focus; 0.7 by default since
+  the first listening, § After the first listening), a `key=value` line ae-client adds to `inputs.options` beside the `tone.*` lines
+  (`bins/ae-client/src/main.rs:1651`), read at declare with `Env::setting_or`
+  (`sdk/ae-render-sdk/src/scene.rs:157`) in `Config::new` (`client/skirmish/src/settings.rs:107`);
+  `FrameData` is unchanged. The HUD's slider, later, is the module's own state. A height cap above
+  the focus is added only if tuning needs it. The table's reference distances suit the default.
+- **Module reload.** A reload makes a new instance (`load_scene`,
+  `crates/ae_render/src/scene/app.rs:247`) and loses the old one's handles. `SceneApp` holds the
+  `AudioOut` beside the `Content` reader, and `load_scene` hands the new `ModuleHost` its own sink
+  from `instance()`, with a new generation (§ The boundary, Dependencies). When the old instance
+  is destroyed at the swap, its sink is dropped and fades out every voice it started. When a
+  module call traps or hits `HANG_SECONDS` (`crates/ae_render/src/module.rs:88`; the scene keeps
+  its last good graph, `scene/app.rs:451`), the host calls `end_all(0.05)`, and when its
+  `ModuleHost` is dropped, the sink's `Drop` does the same: every voice of that generation fades
+  out over 50 ms, so a module that traps keeps no sound running. The decoded sounds stay cached by
+  path, shared by the instances' sinks, so a reload decodes nothing again.
+
+### What is heard
+
+Every effect record that reaches the client plays its sound in 3D from its position, on screen or
+off: how loud it is follows from the sound table's distance attenuation from the listener (game
+data, § The game's side), with no rule of its own. What the rule below decides is only which
+records reach the client.
+
+Today `view_fx` (`games/skirmish/src/view.rs:201`) puts on the channel only the one-off effects
+whose point the observer has in line of sight (`seen`, :170, `COVER_LOS`), and `view_fx_lasting`
+(:233) does the same for lasting effects: `spawn` sends an effect of no lifetime as a record and
+makes a lasting one, such as `explosion` (`life` 1.5), an entity
+(`games/skirmish/src/effect.rs:60-100`). The rule adds radar: an effect is heard when its point
+is in the observer's line of sight or radar coverage, and an effect outside both makes no sound.
+It is game code in the two stream systems: it changes no sim column and no digest.
+
+- **No new query.** `cover` (`ae_sdk::nav::cover`, `sdk/ae-sdk/src/nav.rs:445`) already answers
+  `COVER_LOS`, `COVER_RADAR` and `COVER_SONAR` in one byte per point. `seen` keeps line of sight
+  for what is drawn; a point covered by radar and not by sight is sent as a sound-only record.
+  Whether sonar counts as radar is the game's choice (Skirmish: not to start).
+- **What a radar record carries:** a new flag `FX_RADAR` (4, beside `FX_WATER` and `FX_ATTACHED`
+  in `games/skirmish/components/src/lib.rs:104-109`). `dir`, `from`, `to` and `local` are zeroed
+  and `FX_ATTACHED` cleared, as radar shows a blip, not a unit's frame or heading. `pos`,
+  `effect`, `seed` and `scale` stay: the place the blip shows, and the kind of sound.
+- **The module:** `Fx::from_records` plays an `FX_RADAR` record's sound and starts nothing else:
+  no particles, no scars or blasts (`Started`, `client/skirmish/src/fx.rs:41-48`), no lights, and
+  it does not insert the id into `marked`, so the scar is laid if the effect comes into sight.
+- **Coming into sight:** `view_fx_lasting` dedupes by id against what the buffer holds. When a
+  held record is `FX_RADAR` and its effect is now in sight, it is replaced in place by the full
+  record with `ack` 0: the module starts it part way and draws it, and skips its sound when it
+  already played that id (a set beside `marked`). A one-off lasts one tick and is never upgraded.
+- **Budget:** radar records lengthen the module's copy under the channel's lock (CLAUDE.md, the
+  `fx` experiment); a record is 104 bytes. Skirmish caps the radar-only records a tick and the
+  lasting ones held (game values, set from step 9's measurement of both sides' holds,
+  `AE_CHANNEL_STATS`).
+
+### Decoding and assets
+
+- **Decoder:** `symphonia` 0.6.1 (MPL-2.0) with `default-features = false` and the features
+  `wav`, `pcm`, `adpcm`, `ogg`, `vorbis`, `opt-simd`. WAV as PCM 8/16/24/32-bit, float 32/64,
+  A-law, mu-law and MS/IMA ADPCM; Ogg Vorbis; gapless trimming on by default in 0.6.1. Unmodified
+  MPL code costs a notice and a source link. The permissive alternative is `hound` + `lewton`
+  (`lewton`'s last release is from 2021).
+- **Resampling** once, at load, to the mix rate, with `rubato` (MIT or Apache-2.0; `hrtf` already
+  depends on 5.0.1). A file already at 48 kHz is not resampled.
+- **Channels:** a sound played with a position must be mono (`hrtf` reads only the first channel
+  of its source, `lib.rs:788-803`; the ambisonic encode and the pan take mono); a stereo file is
+  downmixed at load with a warning. `FLAT` sounds may be stereo.
+- **Memory** (arithmetic, not measured): 48 kHz mono f32 is 192 KB a second, so 200 effects of
+  about a second take about 38 MB. Kept as f32 so that the mixer converts nothing.
+- **What to author:** `.wav` for short one-shots, `.ogg` for anything long or looping.
+- **Reloading a changed file** while the client runs is later; the module watch
+  (`bins/ae-client/src/watch.rs:41`) watches the module's sources only.
+- **The HRIR set:** SADIE II (University of York, AudioLab; Zenodo record 12092466,
+  DOI 10.5281/zenodo.12092466, version 2-2 of 2024-06-18), subject D1, the KU100 dummy head,
+  its 48 kHz SOFA file: 8,802 directions (22 rings of 400 azimuths plus the two poles),
+  256 taps at 48 kHz, 24-bit values stored as f64, the interaural delay inside the IRs,
+  diffuse-field equalised. The paper's listeners preferred the KU100 set overall, the KEMAR (D2)
+  close behind (Armstrong, Thresh, Murphy and Kearney, "A Perceptual Evaluation of Individual and
+  Non-Individual HRTFs: A Case Study of the SADIE II Database", Applied Sciences 8(11), 2029,
+  2018, DOI 10.3390/app8112029). The set is
+  converted to 202 of those directions in `hrtf`'s `.bin` (the converter, below):
+  `assets/hrtf/SADIE_II_D1_48k_15+cube.bin`, 422,556 bytes at 257 taps (836,252 at the 513 used until step 9).
+  `hrtf` reads only its own `.bin` format (`HrirSphere::new`, `lib.rs:355`; no SOFA or WAV
+  loader). It is engine data, not game content: the HRTF models a listener's head, not a game,
+  and no game needs to tune it. It is embedded with `include_bytes!`, as the window icon is
+  (`crates/ae_render/src/window.rs:182`), and read through a `Cursor` on the loader thread, so no
+  data file ships beside the binary and a missing file cannot happen (the licence notices do
+  ship, below). `hrtf`'s magic check uses `&&` and accepts almost any file (`lib.rs:358`); the
+  embedded file is the only input.
+- **The SADIE grid** (read from the D1 48 kHz SOFA file, 2026-12-12): every ring holds the same
+  400 azimuths (each integer degree plus 40 of the loudspeaker layouts'); the rings are at −81°,
+  ±75°, ±64.8°, ±60°, ±54°, ±45°, ±35.3°, ±30°, ±25°, ±17.5°, ±15° and 0°, plus single points at
+  +90° and −90°. −90° was not measured; SADIE interpolated it from the −81° ring (the paper and
+  its Table 3's footnote). The positions are spherical, azimuth anticlockwise from the front,
+  elevation up, radius 1.2 m; IR channel 0 is the left ear (receiver 0 at y = +0.09 m; at az 90°,
+  el 0° the left channel holds 1.357 of energy, the right 0.036).
+- **The converter:** `ae-tool hrir <sofa> <out.bin> [--taps 257|513]`, in
+  `bins/ae-tool/src/hrir.rs` (new), dispatched beside `check-math`
+  (`bins/ae-tool/src/main.rs:367`).
+  `hrtf`'s own builder parses only WAV names of the form `_T###_P###` (`hrtf_builder.cpp:171-193`),
+  so it cannot read SADIE. `ae-tool`'s new dependencies, all pure Rust (no -sys, cc, cmake or
+  bindgen crate in their trees): `hdf5-reader` 0.13.0 (MIT or Apache-2.0) reads the
+  SOFA file's HDF5, bit-identical to h5py on D1's `Data.IR` and `SourcePosition`; `chull` 0.2.4
+  (MIT or Apache-2.0, exact integer predicates) builds the hull; `hrtf` 0.10.0, the version
+  `ae_audio` uses, checks the output, with `rustfft` for the `Complex` vectors `sample_bilinear`
+  fills (`hrtf` does not re-export the type, `lib.rs:71`). `ae_audio` takes neither
+  `hdf5-reader` nor `chull`.
+  - Input: `D1_48K_24bit_256tap_FIR_SOFA.sofa` from SADIE II's `D1_HRIR_SOFA.zip`
+    (38,151,804 bytes, md5 `4850c1eb8e63e2d4f605edcdb4d5c883` in the Zenodo record; the SOFA
+    file's md5 is `3f35de94c36d585755eef204b3ad0a56`, computed on 2026-12-12 from the unpacked
+    zip). Neither is committed; regenerating the `.bin` needs the download. The tool does not
+    hash its input (the tree has no md5 crate): the two md5s are checked by hand (`md5sum`)
+    before a run and written into `NOTICE` as recorded here.
+  - It checks `Data.SamplingRate` is 48000, `SourcePosition`'s type is spherical and the
+    `Comment` names the KU100, and copies the `License` attribute ("Copyright 2018, University
+    of York, Licensed under the Apache License, Version 2.0 …") into the notice it writes.
+  - The subset "15+cube", 202 measured points, picked by exact (azimuth, elevation) match and
+    failing on any missing: rings 0° and ±15° with 24 azimuths (every 15°), ±30° with 24, ±45°
+    with 18 (every 20°), ±60° with 12, ±75° with 6, the +90° pole, the interpolated −90° point,
+    and the 8 cube corners (az 45/135/225/315, el ±35.3°). It covers the whole sphere.
+  - Each HRIR is converted from f64 to f32 (exact for 24-bit values), channel 0 to left and 1 to
+    right, with zeros appended to `--taps` (513 to start; § The mix, The block and the FFT).
+  - The positions go to the unit sphere in the builder's frame (§ Coordinates), then turn by
+    0.05° about (1, 2, 3) (§ Coordinates, Lookup misses).
+  - The hull: `chull`'s faces, mapped back to the points by nearest point (`chull` returns
+    rescaled vertices), checked for 2V − 4 faces, every vertex used, and each face's plane at
+    least 0.9 from the origin (0.9831 and 0.9877 in the prototype's two sets). The lat-long
+    rings hold coplanar quads, so a hand-written triple test would emit both diagonals;
+    `FaceBsp` asserts on a bad hull (`lib.rs:531-536`, 598-603) and nothing else checks the
+    faces at load.
+  - The file: "HRIR", then u32 sample rate, taps, vertex count and index count, the u32
+    indices (3 a face), then per vertex f32 x, y, z, the left and the right HRIR; little-endian
+    (`lib.rs:355-427`). Size = 20 + 4·indices + V·(12 + 8·taps).
+  - Self-check before it writes: the bytes load through `HrirSphere::new(.., 48000)` and
+    `HrtfProcessor::new(.., 512)`, `len()` equals the taps, and `sample_bilinear` returns a
+    non-empty HRTF for the 8 corners as the mixer computes them, the guard (0, 0, −1), ±x, ±y,
+    ±z and a 0.1° sweep of each axis plane.
+  - Beside the `.bin` it writes `assets/hrtf/NOTICE`: the York copyright line, the dataset
+    reference (Zenodo DOI, version 2-2, the zip's and the D1 48K SOFA file's md5s), the paper's
+    DOI, and the change note "converted from SADIE II D1 48K SOFA by ae-tool hrir: a subset of
+    202 directions, rotated by 0.05°, float32, zero-padded to N taps".
+  - The prototype (a Python script, 2026-12-12) wrote this subset at 256, 257 and 513 taps,
+    unrotated; the files loaded in `hrtf` and gave the numbers in § Coordinates. For the lookup
+    misses with the rotation, the probe applied it at load (`HrirSphere::transform`,
+    `lib.rs:431`); baking it into the positions is the same turn done once. The Rust tool
+    is built (§ Step 3 progress, the HRIR set).
+- **The HRIR set's licence**, read on 2026-12-12: SADIE II's `LICENSE.txt` (Zenodo record) is the
+  stock Apache License 2.0, word for word; the record and `D1.zip` hold no NOTICE file; every SOFA
+  file's `License` attribute says "Copyright 2018, University of York, Licensed under the Apache
+  License, Version 2.0". The project's database page (york.ac.uk/sadie-project/database.html)
+  adds: "The original dataset must be referenced whenever used in original or modified form", and
+  for academic work asks to cite the paper. What Apache-2.0 § 4 asks of each distribution (our
+  reading, not legal advice): (a) a copy of the licence, (b) a prominent notice that the files
+  were changed, (c) the copyright and attribution notices kept; (d), the NOTICE file, does not
+  apply. Every client binary embeds the data, so every distribution of the game carries
+  `assets/hrtf/LICENSE` (the Apache text, 11,558 bytes) and `assets/hrtf/NOTICE`, and
+  `THIRD_PARTY.md` holds the same copyright line, the dataset reference and the change note. That
+  reference also meets the database page's request, and it names `assets/hrtf/LICENSE` for the
+  licence text. No packaging step exists yet, so shipping these notices with a release is not
+  built. Nothing asks for a letter or any contact.
+  The SADIE "ambidec" page's non-commercial licence covers York's Ambix decoder configuration
+  files, not the HRIRs; the design takes none of them and computes its own decode.
+
+### Platforms
+
+`ae_audio` and its dependencies are pure Rust (`hrtf` is `#![forbid(unsafe_code)]`, `lib.rs:56`),
+so they build on every target the workspace builds, the Linux arm64 CI job included
+(`ubuntu-26.04-arm`, `.github/workflows/ci.yml:98`), and the mixer's tests run everywhere. Only
+SDL3, already linked, is native. No library or data file ships beside the binary; the licence
+notices do. Licences: `hrtf` MIT, `symphonia` MPL-2.0 (notice and source link), `rubato` and
+`rustfft` MIT or Apache-2.0, the HRIR set Apache-2.0 (the licence text, York's copyright line,
+the dataset reference and the change note; § Decoding and assets). The tree has no credits or
+notice file yet; `THIRD_PARTY.md` (new) holds symphonia's notice and source link and the HRIR
+set's notice.
+
+### Settings
+
+- `--no-audio` (ae-client): no device, no sink. In `parse` (`bins/ae-client/src/main.rs:466`),
+  `USAGE` and the module doc.
+- `--audio headphones|speakers` (default headphones), switchable at run time from the HUD later.
+- `--listener T` (0 at the eye to 1 at the focus; 0.7 by default): the module's `audio.listener`
+  setting (§ The game's side).
+- `--volume`, `--volume-world`, `--volume-ui`, `--volume-music` (0 to 1).
+- `--audio-debug`: the module's `audio.debug`; Skirmish logs a line of its culling every 2 s of
+  frame steps (`Player::report`: the speed, the hums, the din's zones, the nearest and farthest record
+  heard, and per effect its records and why the rest did not start). The host prints what a
+  client module writes to stderr, each line after `module: ` (before, it was kept only for a
+  trap's error). `SDL_AUDIO_DRIVER=dummy` runs the mixer with no sound out.
+- Before § One model of how sound carries, at `--battle --camera 10589,12786,1140,0.671,0.833` (2026-12-12, dummy driver): the fight is
+  14.1–14.6 km from the listener; per 2 s about 24 explosions, 60 impacts and 80 shots start (the
+  budgets; most of the rest `over`) and every wreck smoke is under the threshold. At rolloff 0.59
+  an explosion there is at −35 dB and a shot at −51 dB, with the air's cutoff near 450 Hz.
+- **The distant-battle rumble** (replaced by the din, § One model of how sound carries): the table's
+  `rumble` (`Rumble`). Every new record of an effect with an entry, as its sound would play (not
+  on a surface its entry does not play on; the underwater gain under the water), adds its
+  entry's gain to its zone's activity (`zone` 500 m a side), which falls to 1/e in `fade` 3 s.
+  The `voices` 4 loudest zones farther than `near` 600 m from the listener (a rumbling one kept
+  down to half the start gain 0.02, and counted 1.5 times louder in the
+  ranking) each play a looping `rumble.wav` (synthesised in `make.py`: low noise 30–250 Hz with
+  slow swells and six distant thuds, a seamless 4 s loop) at the zone's gain-weighted centre,
+  moved when that moves more than 20 m. Its gain is `gain` 0.6 × activity / (activity + `half`
+  10) × `near / d` held between `floor` 0.3 and 1, times its
+  rise from 0 at `near` to 1 at twice it (§ The hum and the rumble fade with distance), glided over 0.5 s when it changes by more
+  than a tenth; its reference distance (1e9 m) leaves the engine's distance gain whole, so only
+  the air's low-pass acts on it. A zone that falls quiet or comes near fades out over 1 s.
+  Measured at the camera above (`--battle`, dummy driver): 4 rumbles of 5–7 zones, the fight
+  14.1–14.6 km off, each at about 0.17 (−15 dB).
+- **Loops start at a quarter of their gain** (`LOOP_START`, the hum's and the rumble's) and fade
+  up: at gain 0 a `Play` with the engine's voices full weighed 0 and was always dropped, and
+  while fading in it was the first stolen.
+- The device is SDL's default; there is no device choice.
+- Captures (`capture`, `bins/ae-client/src/main.rs:1685`) and `--bench` (`bench::run`,
+  `bins/ae-client/src/bench.rs:783`, which returns before the window, `main.rs:1919-1920`) never
+  open a device.
+
+### As planned
+
+| Piece | Where |
+|---|---|
+| The commands' wire format and import table | `crates/ae_render_abi/src/module.rs` (`audio`, new sub-module) |
+| The `AudioOut` and `AudioSink` traits | `crates/ae_render/src/module.rs` |
+| The output and sinks over `ae_audio` | `bins/ae-client/src/audio.rs` (new); `bins/ae-client/Cargo.toml` (dependency; `crates/*` is already a workspace member glob, `Cargo.toml:3`) |
+| Device, loader, decoder, mixer, `hrtf` voices, the field, panning | `crates/ae_audio/src/{lib,device,load,decode,mix,voice,hrtf,field,pan,limit}.rs` (new) |
+| The HRIR converter | `bins/ae-tool/src/hrir.rs` (new), `bins/ae-tool/src/main.rs` (the `hrir` subcommand), `bins/ae-tool/Cargo.toml` (`hdf5-reader`, `chull`, `hrtf`, `rustfft`) |
+| The HRIR set and its notices | `assets/hrtf/SADIE_II_D1_48k_15+cube.bin` (new, written by `ae-tool hrir`), embedded by `ae_audio`; `assets/hrtf/LICENSE` (new, the Apache-2.0 text); `assets/hrtf/NOTICE` (new, York's copyright line, the dataset reference, the change note) |
+| The imports, the sink, the allowlist | `crates/ae_render/src/module.rs` (`link_audio`, `ModuleHost`), `crates/ae_render/src/scene/app.rs` (the `AudioOut`, a sink per instance) |
+| The guest API | `sdk/ae-render-sdk/src/audio.rs` (new) |
+| Opening, flags, `audio.listener`, shutdown order, the counters in the title | `bins/ae-client/src/main.rs` |
+| Licence notices (symphonia's MPL-2.0 notice and source link; the HRIR set's copyright line, dataset reference and change note) | `THIRD_PARTY.md` (new) |
+| The `audio/` prefix out of the content hash | `crates/ae_vfs/src/lib.rs` |
+| Radar-only effects | `games/skirmish/src/view.rs`, `games/skirmish/components/src/lib.rs` (`FX_RADAR`) |
+| Which sounds play, the listener | `client/skirmish/src/{sound,fx,ui,settings}.rs`, `games/skirmish/content/audio/` |
+
+### Steps
+
+Each step is a reviewable commit followed by its `docs:` commit.
+
+1. **One sound audible** (built 2026-12-12; § Step 1 progress). `ae_audio` with the device, the FIFO, wav decoding (symphonia), flat
+   voices and the `UI` bus; `ae_render_abi::module::audio`; the imports with `sound`, `ready`,
+   `length`, `submit` and `ended` (`Play` and `Stop` only); `AudioOut` and a sink per instance;
+   the ended-handle queue; contract 9; the `audio/` prefix out of the hash; `--no-audio`; no sink
+   when the device fails to open; `THIRD_PARTY.md` with symphonia's notice. Skirmish plays one click
+   (`games/skirmish/content/audio/click.wav`) when a HUD button is pressed. Checks: the mixer
+   renders into a buffer with no device (silence with no voice; a voice's samples times its gain;
+   a stop ends it); a Play before the sound is ready ends at once and appears in `ended`;
+   dropping the sink's instance ends its voices; the hash test with a file under `audio/`; the
+   module loads with no sink, and there each `Play`'s handle appears in the next `ended`.
+2. **ogg; resampling; mono rule** (built 2026-12-12; § Step 2 progress). Checks: one small fixture per format and rate, decoded length
+   and samples against a stored reference within a tolerance (float decoders, possibly SIMD: no
+   bit-exact hash); a 44.1 kHz file comes out at 48 kHz with its length scaled; a stereo file
+   played with a position is downmixed and warned about.
+3. **The HRIR set, then `hrtf` voices and the listener**, in two commits.
+   - **The converter first** (built 2026-12-12; § Step 3 progress, The HRIR set): `ae-tool hrir` (§ Decoding and assets, The converter), run by hand
+     on SADIE II's D1 48 kHz SOFA file; the `.bin`, `assets/hrtf/LICENSE` and
+     `assets/hrtf/NOTICE` committed; the HRIR set's notice in `THIRD_PARTY.md`. Checks: the
+     tool's self-check passes (the file loads in `hrtf` at 48 kHz with `len()` equal to the
+     taps; no empty lookup for the corners, the guard, the axes and the plane sweeps). Unit
+     tests run on the stage after reading (arrays in, no SOFA file): a small synthetic lat-long
+     sphere (rings every 30° with 12 azimuths, plus the poles: 62 points, coplanar quads
+     included) gives 2V − 4 = 120 faces, every plane at least 0.9 from the origin (0.935),
+     and the expected header and size; a missing direction or a rate other than 48 kHz fails.
+     (An octahedron would not do: its planes lie 1/√3 from the origin, below the 0.9 check.)
+     The SOFA file is not committed, so the conversion itself runs by hand, its input pinned by
+     the md5s in `NOTICE`.
+   - **Then the voices** (built 2026-12-12; § Step 3 progress, the voices): the embedded set loaded on the loader thread, the shared processor,
+     `Listener` and `Move`, the distance gain and the low-pass, the nearest N through `hrtf`
+     (voices past N are dropped in this step), speaker mode's panning, `--audio`, `--listener`
+     and the module's `audio.listener`. The world's `right` is settled first, from
+     `FrameData.view`. Skirmish plays `muzzle_flash`'s and `explosion`'s sounds from the `fx`
+     records with the late-start rule. Checks (offline renders, on the committed `.bin`): the
+     pinning tests (§ Coordinates; a source hard left is louder and earlier on the left); a
+     source on the listener's right puts more energy in the right channel in both modes;
+     distance lowers the level and the high band; a zero direction renders as straight ahead.
+4. **The ambisonic field** (built 2026-12-12; § Step 4 progress). Encoding past the nearest N, the rotation, the cube decode through
+   `hrtf`, the stereo decode, the crossfade between the two paths and the level match. Checks: a
+   source moved across the N boundary renders with no step larger than a threshold between
+   samples; a source turned with the listener keeps its side; a counting allocator sees no
+   allocation in the callback over a thousand frames with 200 voices.
+5. **Budget and buses** (built 2026-12-12; § Step 5 progress). The voice cap and stealing, the adaptive voice limit under load, `Gain`
+   and `Pitch` (with linear interpolation), buses with pause and fades, the limiter, volume flags,
+   the underrun and steal counts in the window title. Checks: 300 `Play`s with a 256 cap keep the
+   256 highest; a full queue drops `Play`s but not `Stop`s; the limiter's output stays under its
+   ceiling for 100 summed explosions; a `Gain` fade reaches its target over its time; a pitch of
+   2 halves a sound's length; a frame over budget lowers the limit and steals the voice with the
+   lowest priority times audibility.
+6. **Skirmish's table and culling** (built 2026-12-12; § Step 6 progress). `audio/sounds.json`, every effect and the HUD's sounds, the
+   per-kind budget and the clustering, pause, the observer switch, reload fading. Checks in the
+   module's host tests: a record older than its sound starts nothing; a burst of 500 `impact`
+   records in one cell starts at most the budget; a switch stops the world voices.
+7. **Radar** (built 2026-12-12; § Step 7 progress). `FX_RADAR` in `view_fx` and `view_fx_lasting` from `cover`'s radar bit, the
+   caps, the upgrade when an effect comes into sight; the module's sound-only start. Checks: a
+   shot under radar and out of sight gives one `FX_RADAR` record with `dir`, `from`, `to` and
+   `local` zero; a shot outside both gives none; the spectator's records are unchanged; the
+   pinned digests do not change; in the module's host tests an `FX_RADAR` record starts a sound
+   and no burst, scar, blast or light, and its upgrade lays the scar and plays no second sound.
+8. **Loops from the feed** (movement hum; built 2026-12-12; § Step 8 progress, § Step 8 review fixes). Checks: a unit that stops or leaves the feed ends its
+   voice.
+9. **Measure** (measured 2026-12-12; § Step 9 progress; with the user's consent, the machine idle): the callback's time per frame in a
+   10,000-a-side battle with N `hrtf` voices and the field, and both sides' holds of the `fx`
+   channel (`AE_CHANNEL_STATS`) with radar records on; set N, the speaker count and the FFT
+   size (the 512-sample frame kept; the converter's `--taps`, 257 for an FFT of 768 or 513 for
+   1024, § The mix, The block and the FFT), the radar caps and the per-kind budgets from it, and
+   whether the field needs the 4-filter form.
+
+Determinism is not involved: no step touches a sim column, and no digest may change (step 7
+changes only stream systems).
+
+### Step 1 progress: one sound audible (2026-12-12)
+
+Built:
+
+- **`crates/ae_audio`** (new; depends on `ae_render_abi`, `sdl3-sys`, `symphonia` and
+  `crossbeam-queue`, not on `ae_render` or `ae_sim`):
+  - `device.rs`: `Device::open(mixer)` runs `SDL_InitSubSystem(SDL_INIT_AUDIO)`,
+    `SDL_OpenAudioDeviceStream` on the default playback device with 48 kHz `f32` stereo, and
+    `SDL_ResumeAudioStreamDevice`. The callback renders what SDL asks for through the mixer, in
+    chunks of up to 4 frames, with `SDL_PutAudioStreamData`. Drop destroys the stream (SDL waits
+    for a running callback), frees the mixer and quits the audio subsystem.
+  - `decode.rs`: WAV through `symphonia` 0.6.1 (features `wav`, `pcm`, `adpcm`, `opt-simd`; Ogg
+    joins in step 2) into interleaved `f32`.
+  - `load.rs`: `Sounds`, the cache by path shared by every instance, and the `audio-loader`
+    thread. `id(path)` is valid at once and queues the decoding; `ready` answers 1, 0 or
+    `MISSING`. The loader also frees what the audio thread retires (below), every 100 ms.
+  - `mix.rs`: the `Mixer`. Frames of 512 samples go into a one-frame FIFO, and `render(out)`
+    hands out any length. The pool holds 256 voices. Each frame the mixer takes new links, fades
+    and retires closed ones, applies every queued command, mixes the voices into the buses
+    (`WORLD`, `UI`, `MUSIC`), sums the buses and clamps to ±1. Each frame runs in
+    `catch_unwind`: a panic gives a silent frame and a count.
+  - `lib.rs`: `Audio::new(reader) -> (Audio, Mixer)`. `Audio::instance()` makes an `Instance`
+    with a new generation and a `Link`: a bounded command queue (4,096) to the audio thread and a
+    bounded queue of ended handles (4,096 + 256) back. Both are `crossbeam-queue` `ArrayQueue`s:
+    lock-free, no waiting on either side. `submit` resolves each `Play`'s sound on the render
+    thread and puts the decoded samples (`Arc<Sound>`) in the command, so the audio thread looks
+    nothing up. A `Play` whose sound is not ready, or `MISSING`, ends at once (the instance's own
+    list, reported by the next `ended`). Dropping the instance sets the link's `closed` flag: its
+    voices fade over 50 ms, unreported, and the link goes on the hub's `retired` queue for the
+    loader to free. `end_all(fade)` is a queued command, in order with the rest.
+  - Counters (`Audio::stats`): frames mixed, `Play`s dropped (no free voice, queue full),
+    panicking frames, ended handles that found no room, and `Stop`s the sink could not carry
+    (`unsent`).
+- **The contract, version 9.** `ae_render_abi::module::audio`: `AUDIO_MODULE`, `MISSING`, the
+  buses, `LOOP` and `FLAT`, `MAX_BATCH_BYTES` (1 MiB), and the seven `#[repr(C)]` commands of
+  § The client module's imports. A batch is each command's tag word, then its fields' words. The
+  module has `encode` and `decode`; `decode` refuses an unknown tag or a cut command.
+- **The module host** (`crates/ae_render/src/module.rs`):
+  - The traits `AudioOut` and `AudioSink` as designed, except that `submit` takes the decoded
+    commands (`&[Command]`). The host decodes the batch once, and a malformed batch traps.
+  - `link_audio` adds the imports `sound`, `ready`, `length`, `submit` and `ended`, and
+    `"ae_audio"` joins the import allowlist.
+  - `SceneWasm::set_audio` takes a sink.
+  - Without a sink, `sound` answers `MISSING` and each `Play`'s handle goes on the host's ended
+    list (at most 65,536; the oldest are dropped for a module that never takes them).
+  - `ended(out, cap)` drains the sink into that list. It writes the handles and takes them only
+    when they all fit in `cap`; otherwise it returns the count (`cap` 0 probes).
+  - When `declare`, `frame`, the UI's `init` or the UI's `update` fails (a trap or a hang), the
+    host calls `end_all(0.05)`.
+  - `SceneApp::with_audio` holds the `AudioOut`, and `load_scene` hands each instance its own
+    sink. The old instance's sink drops with it at a reload's swap.
+- **The guest API:** `sdk/ae-render-sdk/src/audio.rs` has `sound`, `ready`, `length`, `ended`,
+  and `Batch` (`play`, `stop`, `push`, `submit`). Its host stub answers `MISSING`, and its `ended`
+  is always empty.
+- **Content:** `ae_vfs::AUDIO_PREFIX` (`audio/`) is left out of `content_hash` beside `ui/` and
+  `client/`. `check_audio_path` mirrors `check_ui_path`, and ae-client's sink answers `MISSING`
+  for a path outside `audio/`.
+- **ae-client** (`bins/ae-client/src/audio.rs`, `main.rs`):
+  - `Sound::open(reader)` opens the device in `run` right after the window, with the same
+    content reader the module gets.
+  - `--no-audio` opens none. A failure prints `[audio] no sound: …` with SDL's error, and the
+    client runs with no sink.
+  - The output reaches `SceneApp::with_audio`. After `thread.stop()` the device closes before the
+    sounds' cache is freed and before the window.
+  - Captures, `--bench` and `--probe-display` never open a device.
+- **Skirmish** (`client/skirmish/src/sound.rs`):
+  - The HUD's `init` asks for `audio/click.wav`.
+  - Every markup event (`Event::Ui`: its buttons) plays the click on the `UI` bus, `FLAT`, at gain
+    1, on a new handle.
+  - Each UI update takes the ended handles.
+  - `games/skirmish/content/audio/click.wav` is a synthesised 30 ms click (2.2 and 3.7 kHz,
+    decaying over 6 ms; 48 kHz mono 16-bit, 2,924 bytes), not tuned by ear.
+- `THIRD_PARTY.md` (new) holds symphonia's MPL-2.0 notice and source link.
+
+Tests (all pass, run 2026-12-12):
+
+- `ae_render_abi`: `a_batch_round_trips_and_a_bad_one_is_refused`.
+- `ae_audio`:
+  - Decoding: `a_pcm_wav_decodes_to_its_samples` and `another_rate_or_garbage_is_refused`.
+  - The mixer, rendered into buffers with no device:
+    - `with_no_voice_the_mix_is_silent`, through the FIFO in part frames;
+    - `a_voice_is_its_samples_times_its_gain_and_a_stop_ends_it`: sample for sample, then a
+      `Stop` and a played-out voice each appear in `ended`;
+    - `a_play_before_its_sound_is_ready_ends_at_once`: the loader is held on a gate, and an absent
+      file or an unknown id is `MISSING`;
+    - `dropping_an_instance_ends_its_voices_and_only_its`: two instances use the same handle; one
+      is dropped and the other's `end_all` follows;
+    - `a_play_on_a_playing_handle_replaces_its_voice`.
+  - Added after review:
+    - `another_rate_or_garbage_is_refused` also refuses a 3-channel file;
+    - `a_stereo_voice_plays_its_two_channels`: distinct left and right samples;
+    - `a_gain_or_offset_not_finite_ends_the_play_and_the_mix_stays_finite`: NaN and infinite
+      gains and a NaN offset end at once; an infinite gain on zero samples, queued past the sink,
+      gives a silent frame; a NaN fade stops at once;
+    - `a_full_queue_drops_plays_and_carries_stops`: the queue filled with no frame mixed, a `Play`
+      ends and is counted, a `Stop` waits and leads the next batch, the carry merges `Stop`s per
+      handle, caps them at 4,096 (`unsent`) and folds them into an `end_all`;
+    - `an_instance_the_mixer_never_took_carries_nothing`;
+    - `a_play_with_no_free_voice_ends_at_once`: 257 looping voices;
+    - `ended_handles_wait_when_the_instance_does_not_take_them`: the ended queue, the pending
+      list (reported in order at the next frame) and the lost count.
+- `ae_vfs`: `audio_files_are_excluded_from_the_synced_hash`, over a directory and an archive, with
+  `check_audio_path`.
+- `ae_render` (module host, WAT modules): `without_a_sink_every_play_ends_at_once` (with the
+  probe), and `a_sink_gets_the_batches_and_hears_of_traps_and_drops` (a recording sink: the path,
+  the batch, the sink's ended handle, `end_all` on a trap, the sink dropped with the instance).
+  Added after review: `a_bad_or_oversized_batch_traps_and_reaches_no_sink` (an unknown tag, and a
+  batch one byte over 1 MiB), and `a_hung_call_is_stopped_and_the_module_has_no_ui` now checks
+  `end_all` after the hang.
+- `ae-client` (`audio.rs`): `the_skirmish_click_plays_through_a_sink` decodes the committed
+  `click.wav` through the content reader, then plays it through the client's sink into the mixer,
+  with no device. It is heard (peak above 0.1), it ends, and a path outside `audio/` is `MISSING`.
+- `ae-client` (`hud.rs`): `skirmish_clicks_when_a_hud_button_is_pressed`, which runs Skirmish's
+  module and HUD with a recording sink. It is `#[ignore]`d like its neighbours (it needs the wasm
+  target and the outline fonts) and passes with `--ignored`.
+- Also rerun: `ae_render`'s library tests (74), its `scene` and `golden` tests, `ae-client`'s
+  (29; plus the ignored markup test), the Skirmish module's host tests (52), and workspace clippy.
+- After the review fixes (2026-12-12): `ae_audio`'s 13 tests, the four audio tests of
+  `ae_render`'s module host, `the_skirmish_click_plays_through_a_sink`, and workspace clippy. The
+  other results above predate those fixes.
+
+Not run: `ae_audio`'s `the_default_device_opens_and_runs_the_mixer` (`#[ignore]`d: it opens the
+default playback device), no `ae-client` window, the GPU tests (`ae_render --test gpu`, `--test
+skirmish`) after the contract's bump, and the full workspace suite. The audible path, a device and a click heard,
+has not been tried on a machine.
+
+Where the build differs from the design, or decides what the design left open:
+
+- **The wire holds all seven commands**, but this step applies only `Play` and `Stop`. The sink
+  drops `Listener`, `Move`, `Gain`, `Pitch` and `Bus`, so the contract need not change when they
+  are built.
+- **Every voice plays flat.** A `Play` without `FLAT` is mixed like a flat voice: there is no
+  position before step 3. `pitch` and `priority` are ignored, the buses' gains are 1, and the sum
+  is clamped to ±1 (the limiter is step 5). Step 5 applies `pitch`, `priority`, `Gain`, `Pitch`
+  and `Bus`, and adds the limiter.
+- **No resampling.** A file at a rate other than 48 kHz, or with more than two channels, fails to
+  decode: `MISSING`, with a warning that names its rate. Step 2 adds the resampler.
+- **No stealing.** A `Play` that finds the pool full is dropped, counted and reported in `ended`
+  (step 5 steals: § Step 5 progress).
+- **The queue holds commands, not batches.** Each instance has its own command queue, and the
+  audio thread drains everything queued at each frame's start. A batch pushed while a frame
+  drains may split across two frames, in order.
+  - When the queue is full, the rest of the batch is not pushed, so order holds. Its `Play`s end
+    at once; its `Stop`s and `end_all` lead the next batch.
+  - **The carry is bounded** (added after review). Everything carried came after the queue filled,
+    so it only fades voices already playing, and those fades commute: a voice takes the fastest.
+    The carry therefore keeps one `end_all` (the shortest fade) and one `Stop` per handle (the
+    shortest). It drops the `Stop`s that an `end_all` as short already covers, and it holds at most
+    4,096 `Stop`s. Past that a `Stop` is dropped and counted in `Stats::unsent`: a voice it named
+    keeps playing. That happens only when the audio thread has stopped reading the queue.
+  - An instance the mixer never took (16 instances already linked) has no voices: its `Play`s end
+    at once, and its `Stop`s and `end_all` are dropped, not carried.
+  - "Single producer, single consumer" is met by use: `ArrayQueue` allows more.
+- **Ended handles** that find their queue full wait in a pending list sized to the voice pool and
+  are reported in order; past that they are counted as lost, which the queue's size makes
+  unlikely.
+- **Floats from the module are checked at the sink** (added after review; client modules may build
+  with fast float). A `Play` whose `gain` or `offset` is not finite ends at once, and a `Stop`
+  whose `fade` is not finite stops at once. As a backstop the mixer turns a non-finite sample of
+  the summed frame into 0 before the clamp, so no NaN reaches SDL. Later steps check `pos`,
+  `pitch`, `Gain` and `Bus` the same way.
+- **What the audio thread lets go of.** The links of dropped instances go back on a `retired`
+  queue, which the loader thread empties every 100 ms. Decoded sounds are never freed there: the
+  cache holds them while the device runs, and ae-client closes the device first.
+- **The counters are kept but not shown;** the window title shows them since step 5 (voices
+  against the limit, steals, underruns).
+- **The panic guard came early.** § Coordinates, Guards, plans the frame's `catch_unwind` for
+  `hrtf`; it is built now.
+- **`sdl3-sys`** resolves to 0.7.3 (+SDL 3.4.20), as `ae_render`'s already did; the design
+  named 0.7.2.
+
+### Step 2 progress: Ogg, resampling, the mono rule (2026-12-12)
+
+Built (`crates/ae_audio`):
+
+- **Ogg Vorbis.** `symphonia` gains the features `ogg` and `vorbis`, as § Decoding and assets
+  lists. Gapless trimming is on (symphonia's default), so an Ogg file decodes to exactly the frames
+  it was encoded from. `THIRD_PARTY.md` names the three new MPL-2.0 crates (`symphonia-common`,
+  `symphonia-format-ogg` and `symphonia-codec-vorbis`).
+- **Resampling at load** (`decode.rs`): `decode` reads the file at its own rate (`read`), then
+  `resample` turns it into 48 kHz with `rubato` 5.1.1's FFT resampler (`Fft`, `FixedSync::Input`,
+  `process_all`). This runs once, on the loader thread. The output is `ceil(frames · 48000 / rate)`
+  frames, computed in integers: `rubato` takes that ceiling in f64, which is one frame long where the
+  length is a whole number (147 frames from 44.1 kHz gave 161, not 160), so its output is cut. The
+  filter's delay is trimmed, so the samples line up with the input's. A file
+  already at 48 kHz is not resampled.
+- **Which rates play** (`rate_plays`): 8 to 192 kHz, where the resampler's block,
+  `rate / gcd(rate, 48000)` input frames, is at most 1,000. That covers every usual rate (8, 11.025,
+  16, 22.05, 24, 32, 44.1, 88.2, 96, 176.4 and 192 kHz; the largest block is 147). Other rates are
+  `MISSING`, with a warning that names the rate. More than two channels are still refused.
+- **The mono rule** (`lib.rs`, `mix.rs`): a stereo sound played without `FLAT` (with a position) is
+  mixed down to mono, `(l + r) / 2`. Until step 3 it still plays centred. The first such `Play` of
+  a file prints `[audio] <path>: stereo, played with a position: mixed down to mono (author it
+  mono)`, and `Sounds::downmixed(id)` records it. A `FLAT` stereo sound keeps both channels.
+- **Fixtures** (`crates/ae_audio/fixtures/`): eleven 50 ms files, written by ffmpeg with
+  `fixtures/make.sh` and committed. They are WAV as u8, s16, s24 (stereo), f32, A-law, mu-law, IMA
+  ADPCM and MS ADPCM at 48 kHz, plus s16 stereo at 44.1 kHz, and Ogg Vorbis stereo at 48 kHz and
+  mono at 44.1 kHz. Each one's reference (`<name>.f32`) is ffmpeg's decoding of it, so the
+  reference comes from an independent decoder. Together the fixtures and references take 202 KB.
+  `.gitattributes` marks `*.wav`, `*.ogg` and `*.f32` binary.
+
+Tests (`ae_audio`, all pass, run 2026-12-12):
+
+- `each_fixture_decodes_to_its_reference`: for each fixture it checks the rate, the channels and
+  the exact frame count, then the samples against ffmpeg's within a tolerance:
+  - 1e-6 for PCM, float, A-law, mu-law and MS ADPCM (measured: 0);
+  - 1e-3 for IMA ADPCM (measured: 5.2e-4; ffmpeg rounds a step differently);
+  - 1e-4 for Vorbis (measured: 1.5e-7).
+
+  ffmpeg leaves out a Vorbis file's last 128 frames, so its Vorbis reference is a prefix of the
+  file, and the frame count is checked against the 50 ms encoded (2,400 or 2,205). At 48 kHz,
+  `decode` equals `read`.
+- `a_44_1_khz_file_comes_out_at_48_khz_with_its_length_scaled`: the s16 stereo and Vorbis mono
+  fixtures come out 2,400 frames long. Away from the 256 frames at each end, they match the
+  fixtures' tones sampled at 48 kHz: within 1e-3 for s16 (measured: 2.5e-5) and 0.02 for Vorbis
+  (the codec's loss; measured: 8.4e-3). This catches a delay left in, or a shift.
+- `the_usual_rates_come_out_at_48_khz_aligned`: a 100 ms tone at 8, 11.025, 16, 22.05, 24, 32,
+  88.2, 96, 176.4 and 192 kHz comes out at the scaled length and within 2e-3 of the tones
+  (measured before review added 16, 24 and 176.4 kHz: 1.5e-4 at 8 kHz, 1.0e-4 at 11.025 kHz,
+  3.8e-5 at most at the others). 44.1 kHz is the fixtures'.
+- `a_clip_shorter_than_the_resamplers_block_keeps_its_scaled_length` (added after the first
+  commit): 1, 2, 50, 147, 148 and 4,410 stereo frames at 44.1 kHz come out at exactly
+  `ceil(frames · 48000 / 44100)` frames, finite. 147 frames caught the off-by-one above.
+- `an_odd_rate_more_channels_or_garbage_is_refused` (it replaces `another_rate_or_garbage_is_refused`):
+  4 kHz, 384 kHz and 44,099 Hz files are refused, as are three channels, garbage, and a file named
+  `.ogg` that is not one.
+- `a_stereo_file_played_with_a_position_is_downmixed_and_warned_about`: played `FLAT`, the stereo
+  file keeps both channels and nothing is noted. Played without `FLAT`, both channels carry
+  `(l + r) / 2` times the gain, and the file is noted; a mono file played the same way is not.
+  Played with a position a second time, it is not warned about again (`downmix` returns whether
+  it warned), and a fresh stereo file's `downmix` warns on the first call only.
+- `an_ogg_file_at_44_1_khz_plays_at_48_khz`: through the loader and the mixer, its `length` is 50 ms
+  at 48 kHz; it is heard, and it ends.
+
+Also rerun: `ae_audio`'s other tests (19 pass after the length fix; the device test stays ignored),
+`ae-client`'s `the_skirmish_click_plays_through_a_sink`, workspace clippy and `tools/fmt.sh
+--check`. Not run: the full workspace suite, the GPU tests and any `ae-client` window. Nothing was
+measured.
+
+Where the build differs from the design, or decides what it left open:
+
+- **The mono rule is applied at play time, not at load.** The design downmixes "a stereo file at
+  load". But a sound's id is shared, and `FLAT` comes with each `Play`, so the loader cannot know
+  whether a file will be positioned. The cache keeps the file as decoded. The mixer mixes a
+  stereo voice down as it reads it, and only for a `Play` without `FLAT`. That costs no memory and
+  no work on the render thread. The warning comes once per file, at its first positioned `Play`,
+  rather than at load. Step 3's `hrtf` path will read each voice's frame through the same step, so
+  `hrtf`'s source is mono there too.
+- **The FFT resampler, not the sinc one.** `rubato`'s `Async` sinc resampler, tried first, put its
+  output from 44.1 kHz 0.68 of a sample early (sample `n` matched the tone at `n + 0.68`); the cause
+  was not traced (its `output_delay` truncates a fractional delay, which alone would give 0.32). The FFT resampler's delay is a whole number of frames, and
+  its output lines up (2.5e-5 off the tones). `rubato` is taken with `default-features = false`
+  and its `fft_resampler` feature; `hrtf` takes the same crate, so step 3 adds no second copy.
+- **Odd rates are refused.** At a rate nearly prime to 48,000, the FFT resampler works on a block of
+  most of a second. At 44,099 Hz its output was a fraction of a sample off, so such rates are
+  `MISSING` (see `rate_plays` above). No usual rate is affected.
+- **ADPCM files keep their last block's padding.** The 50 ms (2,400-frame) source decodes to 4,082
+  frames as IMA ADPCM and 4,072 as MS ADPCM, in symphonia and in ffmpeg alike: a WAV ADPCM file's
+  `length` includes the padding, and a loop of one has a gap. Author loops as PCM WAV or Ogg.
+- **The rate is bounded** to 8–192 kHz, so a tiny file whose header claims 1 Hz cannot make the
+  resampler allocate a long output.
+- **New crates the design did not name**, pulled in by `rubato` (MIT or Apache-2.0 unless noted):
+  `audioadapter`, `audioadapter-buffers`, `audioadapter-sample`, `audio-codec-algorithms` (0BSD or
+  Apache-2.0), `realfft` (MIT), `windowfunctions` (MIT) and `visibility` (Zlib, MIT or Apache-2.0).
+
+### Step 3 progress, the HRIR set: `ae-tool hrir` (2026-12-12)
+
+Built:
+
+- **`ae-tool hrir <sofa> <out.bin> [--taps 257|513]`** (`bins/ae-tool/src/hrir.rs`, dispatched in
+  `main.rs`; 513 taps by default). Three stages:
+  - `read`: the only code that touches HDF5 (`hdf5-reader` 0.13.0, `default-features = false`). It
+    checks that the `Comment` names the KU100, that `SourcePosition`'s `Type` is `spherical`,
+    and the shapes of `SourcePosition` (M × 3) and `Data.IR` (M × 2 × taps). It takes
+    `Data.SamplingRate`, the positions, the IRs (f64) and the `License` attribute.
+  - `convert`: arrays in, bytes out, no file. It needs 48 kHz and at least the input's taps. It
+    picks each wanted (azimuth, elevation) of the "15+cube" subset, matched within 1e-6°; none or
+    two matches fail. The points go to the unit sphere in `hrtf`'s frame (x right, y up, z back),
+    turned by 0.05° about (1, 2, 3) (Rodrigues) and rounded to f32. The hull (`chull` 0.2.4) is
+    built over those f32 positions, the ones written. Its faces are mapped back to the points by
+    nearest point and checked: 2V − 4 faces, every point used, every face's plane at least 0.9
+    from the origin. Each face then starts at its smallest index, with its turn kept, and the
+    faces are sorted, because `chull` lists them in a different order each run. The HRIRs become
+    f32 (channel 0 left, 1 right), zero-padded to the taps.
+  - `check`, before anything is written: the bytes load through `HrirSphere::new(.., 48000)`,
+    `len()` equals the taps, `HrtfProcessor::new(.., 512)` builds, and `sample_bilinear` finds a
+    face for every probe direction: the 8 cube corners, the guard (0, 0, −1), ±x, ±y, ±z and
+    0.1° sweeps of the three axis planes (10,815 directions). Each lookup starts from empty
+    vectors, so a miss shows.
+  - It writes the `.bin` and, beside it, `NOTICE`: York's copyright line, the SOFA file's own
+    `License` text, the dataset reference (Zenodo DOI, version 2-2, the zip's and the SOFA file's
+    md5s), the paper's DOI and the change note.
+- **The set, run by hand on 2026-12-12** on `D1_48K_24bit_256tap_FIR_SOFA.sofa`. Its md5 was
+  `3f35de94c36d585755eef204b3ad0a56`, and the zip's `4850c1eb8e63e2d4f605edcdb4d5c883`, as
+  recorded (`md5sum`).
+  - The output: `assets/hrtf/SADIE_II_D1_48k_15+cube.bin`, 202 points, 400 faces (1,200
+    indices), 513 taps, 836,252 bytes, as § Decoding and assets planned. The nearest face plane
+    is 0.9831 from the origin.
+  - Two runs gave identical bytes.
+  - Its HRIRs are the prototype's (`conv.py`, 513 taps, unrotated), point for point when matched
+    by content. The positions differ by the turn (at most 0.05°, plus f32 rounding).
+- **`assets/hrtf/LICENSE`** is SADIE II's `LICENSE.txt` from the Zenodo record (md5
+  `0ba5044c64ef53cb0189c9546081e228`, 11,558 bytes with CRLF line ends). The repository stores
+  text with LF (`.gitattributes`), so the committed file is 11,357 bytes, the same text.
+  `assets/hrtf/NOTICE` is the tool's. `THIRD_PARTY.md` has a "SADIE II HRIRs" section with the
+  copyright line, the dataset reference and the change note, and it names `assets/hrtf/LICENSE`.
+- `.gitattributes` marks `*.bin` binary.
+- `ae-tool`'s new dependencies are `hdf5-reader`, `chull`, `hrtf` 0.10.0 and `rustfft` 6.4.1 (for
+  the `Complex` vectors of the lookup). `cargo tree` shows no `-sys`, `cc`, `cmake` or `bindgen`
+  crate under them. `ae_audio` takes none of the first two.
+
+Tests (`ae-tool`, all pass, run 2026-12-12):
+
+- `a_lat_long_sphere_gives_its_hull_header_and_size`: the synthetic sphere (rings every 30° from
+  −60° to 60° with 12 azimuths, plus the poles: 62 points, coplanar quads included) gives 120
+  faces and a nearest plane of 0.935. It also checks the header (48,000, 9 taps, 62 points, 360
+  indices), the size, the indices in range, a point on the unit sphere with its IRs copied and
+  zero-padded, and the same bytes on four more runs.
+- `a_missing_direction_or_another_rate_fails`: a 44.1 kHz input, a direction the input lacks, and
+  fewer taps than the input's.
+- `the_subset_is_202_directions_and_the_frame_is_hrtfs`: front is −z, azimuth 90° is −x, up is
+  +y; the turn keeps lengths and moves a point by at most its angle.
+- `the_committed_set_passes_the_self_check`: the committed `.bin`'s size, and `check` on it. This
+  needs no SOFA file.
+- `the_probe_directions_cover_the_corners_axes_and_sweeps`.
+
+Also run: `cargo clippy -p ae-tool --all-targets -D warnings` and `tools/fmt.sh`. The conversion
+itself runs only by hand: the SOFA file is not committed.
+
+Where the build differs from the design, or decides what it left open:
+
+- **The faces are sorted** so the output is reproducible: `chull` returned the same faces in a
+  different order on each run.
+- **The hull is built over the f32 positions as written**, after the turn, not over the
+  unturned set (the prototype's way).
+- **The md5s in `NOTICE` are constants**, as planned (the tool does not hash its input). The tool
+  refuses a file whose `Comment` does not name the KU100, so it cannot write D1's md5s for
+  another subject. It does not tell D1's 48 kHz file from another 48 kHz KU100 file.
+
+### Step 3 progress, the voices: `hrtf`, panning and the listener (2026-12-12)
+
+Built:
+
+- **The set and the processor** (`crates/ae_audio/src/binaural.rs`, new). `SET` embeds
+  `assets/hrtf/SADIE_II_D1_48k_15+cube.bin` with `include_bytes!`. `load()` reads it through a
+  `Cursor` with `HrirSphere::new(.., 48000)` and builds `HrtfProcessor::new(.., 512)`. Loading
+  resamples 404 HRIRs, so the result is built once per process and cloned. The loader thread
+  builds it when it starts, with one history per slot (2·(513 − 1) samples, so `process_samples`
+  never allocates), and hands it to the audio thread on a one-place queue (`Hub::spatial`). Until
+  it arrives, positioned voices are panned. `Mixer::binaural()` says whether it has arrived.
+  `ae_audio` now depends on `hrtf` 0.10.0, and on `rustfft` for its tests only.
+- **The listener's frame** (`crates/ae_audio/src/space.rs`, new). `Head::new(pos, forward, up)`
+  normalises `forward`, takes `right = forward × up` and squares `up`. It returns `None` when a
+  vector is not finite, `forward` is zero or `up` lies along it. `locate(pos)` gives the unit
+  direction in `hrtf`'s frame, `(d·right, d·up, −d·forward)`, and the distance. A point at the
+  listener, or one not finite, is heard straight ahead, (0, 0, −1), at distance 0.
+- **The world's `right` is settled:** `right = forward × up`. `the_views_right_is_forward_cross_up`
+  (`crates/ae_render/src/terrain/camera.rs`) checks it on the camera that fills `FrameData.view`:
+  for four yaws and pitches, the view's first row equals `normalize((focus − eye) × Y)`, and a point
+  10 m along it projects right of the screen's centre.
+- **Distance** (`space.rs`):
+  - The gain is 1 within the `Play`'s reference distance `r` and `r / d` past it.
+  - Air absorption is a one-pole low-pass, `y += a·(x − y)`, `a = 1 − exp(−2π·fc/48000)`.
+  - The cutoff `fc` is where ISO 9613-1 (20 °C, 50 % RH, from § 3 of `docs/hrtf-research.md`;
+    the transcription is unverified) reaches about 3 dB at that distance: 10 kHz at 18.9 m, 8 kHz
+    at 28.6 m, 4 kHz at 101 m, 2 kHz at 303 m, 1 kHz at 638 m and 500 Hz at 1,111 m.
+  - Between these points it is interpolated log-log, and the end segments are extended. Below
+    about 5 m (cutoff above 20 kHz) there is no filter. The cutoff never falls below 100 Hz.
+  - The coefficient is set once a frame from that frame's distance; it does not ramp.
+- **The mixer** (`mix.rs`). Each frame, after the commands and the flat voices:
+  - Every positioned voice is located against its instance's listener. Its audibility is
+    `|gain · envelope · distance gain|`, and the `NEAREST` (16) most audible are heard
+    (`select_nth_unstable`, then put back in voice order, so the sum's order does not depend on
+    the selection).
+  - Each heard voice's frame is read as mono (a stereo sound `(l + r) / 2`, the mono rule), times
+    its gain and envelope, zero-padded past its end to the 512 samples `hrtf` needs, then
+    low-passed.
+  - **Headphones:** the voice goes through the shared processor in a slot of its own. It keeps
+    its slot while it stays heard. A voice new to the slots takes a free one with its history
+    zeroed. `hrtf` convolves with last frame's direction and distance gain and with this
+    frame's, and crossfades across the frame. A voice that plays out keeps its slot one more frame
+    and feeds it silence, so the convolution's tail (SADIE's direct sound arrives about 90 taps
+    in) is heard before the voice ends. A tail is not ranked: it takes no place among the 16.
+    There are 32 slots, 16 for the heard and 16 for tails (each tail was heard the frame before),
+    so a voice new to the slots always finds a free one.
+  - **Speakers** (`--audio speakers`), before the processor arrives, or after a panicking frame:
+    equal-power panning, `L = cos(p·π/2)`, `R = sin(p·π/2)`, `p = (1 + x) / 2`. The left and right
+    gains and the distance gain ramp linearly across the frame.
+  - A new voice starts at its place, with no ramp. A voice that comes back among the heard fades
+    in from silence over a frame.
+  - **The rest play on unheard:** they advance and end as usual, so they are heard again if they
+    come back among the nearest.
+  - A frame that panics (`catch_unwind`, step 1) sets `broken`: from then on positioned voices are
+    panned, as § Coordinates, Guards, plans.
+- **The commands** (`lib.rs`, `Instance::submit`):
+  - `Listener` is squared up at the sink (`Head::new`); one that fails is ignored. It is kept per
+    instance (by generation), so a reload's two instances do not share one. Before an instance's
+    first `Listener`, its head is at the origin facing −z with +y up.
+  - `Move` sets a voice's position; one to a position not finite is ignored.
+  - A positioned `Play` whose `pos` is not finite ends at once, as for its gain and offset.
+  - When the queue is full, the last `Listener` is carried and leads the next batch; `Move`s are
+    dropped, since the next frame sends newer ones.
+- **The contract's `Play` gains `distance`:** the reference distance in metres. 0 or less, or not
+  finite, means `DISTANCE` (10 m). Contract 9 stays 9 (below).
+- **ae-client** (`main.rs`, `audio.rs`):
+  - `--audio headphones|speakers` (headphones by default) calls `Audio::set_speakers`. The mixer
+    reads it each frame.
+  - `--listener T` (0 to 1, 0.5 by default) becomes the module's `audio.listener` line in
+    `inputs.options`.
+  - Both are in `USAGE` and the module doc.
+- **Skirmish** (`client/skirmish/src/{sound,fx,lib,settings}.rs`):
+  - `Config::listener` reads `audio.listener`, clamped to 0–1.
+  - Each frame the scene sends a `Listener` at `eye + t·(focus − eye)` (`sound::listener_at`),
+    facing `focus − eye`, with the world's +y as up.
+  - `Fx::from_records` keeps a `Heard` (the effect, its place, its age) for each record it starts.
+    The frame turns each into a world position (`Heard::world`). The record's height is over the
+    water's level for `FX_WATER`, the world's under the water, and over the ground otherwise. For
+    the ground, the module has no heights on the CPU, so it uses the camera focus's height.
+  - `sound::effect` plays the effects that have a sound: `muzzle_flash` (`audio/shot.wav`, gain
+    0.4, reference distance 25 m) and `explosion` (`audio/explosion.wav`, gain 1, 60 m), on the
+    `WORLD` bus.
+  - The late-start rule (`late_start`): the sound starts `age` seconds in, or not at all once the
+    effect is older than the sound. A sound that is not ready, or not there (no sink), has length
+    0 and does not play.
+  - The batch goes out once a frame (`sound::flush`), which also takes the ended handles.
+  - The HUD's `start` asks for the two effect sounds beside the click.
+  - The sound files are synthesised and not tuned by ear. Both are 48 kHz mono 16-bit, made
+    with ffmpeg n9.1 (`-fflags +bitexact`):
+    - `shot.wav`: 0.25 s, 24,044 bytes. It is
+      `aevalsrc='(random(0)*2-1)*exp(-t*35)*0.45+sin(2*PI*140*t)*exp(-t*30)*0.35'` with
+      `highpass=f=90`.
+    - `explosion.wav`: 1.6 s, 153,644 bytes. It is
+      `aevalsrc='(random(0)*2-1)*exp(-t*2.2)*0.9+sin(2*PI*48*t)*exp(-t*3.5)*0.6'` with
+      `lowpass=f=700,lowpass=f=1400`.
+
+Tests (all pass, run 2026-12-12; offline renders on the committed `.bin`, no device):
+
+- `ae_audio` (`space_tests.rs`, new):
+  - `a_source_hard_left_is_louder_and_earlier_on_the_left`: an impulse at (−2, 0, 0). Left/right
+    energy above 10, and the left onset at least 20 samples earlier and at tap 80 or later.
+  - `a_source_on_the_listeners_right_is_louder_on_the_right_in_both_modes`: noise, `hrtf` and
+    panned. Facing −z, a source at +x has 4× the energy on the right. Facing +x, a source at +z is
+    on the right and one at +x is balanced.
+  - `the_listeners_right_is_forward_cross_up`: `Head`'s frame and `locate`. A listener that is
+    not finite, has no direction, or has `forward` along `up` is refused.
+  - `straight_up_and_down_sample_the_poles`: the point nearest +y has y > 0.9999, and the one
+    nearest −y has y < −0.9999 (SADIE's interpolated −90° point). 202 points, and 513 taps after
+    `hrtf`'s resampling.
+  - `no_lookup_misses_on_the_corners_the_guard_the_axes_and_the_sweeps`: 10,815 directions, none
+    empty.
+  - `distance_lowers_the_level_and_the_high_band`: noise at 5, 200 and 800 m (reference 10 m).
+    At 200 m it is 32–36 dB down (measured −34.2: −26 dB from `r / d`, the rest the low-pass on
+    white noise), and the share of energy in the first difference halves. 800 m is lower and
+    duller again.
+  - `the_air_cutoff_follows_its_table`: no filter at 3 m, the table's points, a cutoff falling
+    with distance, the floor, and equal power across the pan.
+  - `a_zero_direction_renders_as_straight_ahead`: a voice at the listener and one 1 m ahead render
+    bit-identical.
+  - `a_position_not_finite_ends_the_play`, with a `Move` to infinity ignored.
+  - `a_turn_of_the_listener_and_a_move_change_the_side`.
+  - `only_the_nearest_are_heard_and_the_rest_play_on`: a 17th, quieter voice leaves the mix
+    bit-identical, and it still plays out and ends.
+  - Added after review (run 2026-12-12, all pass; `ae_audio`'s tests are now 38):
+    - `tails_take_no_place_among_the_nearest`: 16 silent `hrtf` voices end together. A shot
+      started the next frame, while all 16 are tails, renders bit-identical to the same shot alone.
+      Before the fix it was not heard.
+    - `a_voice_back_among_the_nearest_fades_in_through_hrtf`: 16 silent voices hold the nearest,
+      and a noise 500 m off is not heard (the output is exactly 0). Then it moves to 3 m and one
+      silent voice moves off. In its first frame back the first half has under 0.4 of the second
+      half's energy; a frame later the halves are within 0.5–2×.
+    - `a_newcomer_takes_a_slot_with_its_history_cleared`: a noise is heard, then moves off and
+      plays on unheard. A click started near takes its slot, whose history holds the noise, and
+      renders bit-identical to the click alone.
+    - `a_reused_voice_starts_with_a_clear_history`: a noise stops, plays out its tail and ends. A
+      click then takes its voice and renders bit-identical to the click alone.
+    - `switching_modes_mid_play_keeps_the_voices_playing`: 18 voices, headphones and speakers
+      switched each frame. The output stays finite and not silent, and all 18 end.
+    - `the_reference_distance_sets_the_level_and_falls_back_to_10_m`: a source at 41 m. A `Play`
+      distance of 0, −5, NaN or infinity renders bit-identical to 10 m, and 20 m gives 4.000× the
+      energy (+6 dB).
+    - `straight_up_and_down_sample_the_poles` now renders an impulse from (0, ±1, 0) through the
+      mixer. The output matches the pole vertex's HRIR to within 1 % of its peak, at least 10×
+      closer than any other point's, in both ears. It is not exact: the vertex sits about 0.04°
+      off the axis (y = 0.9999997), so its neighbours take about 0.35 %.
+  - `an_hrtf_voice_ends_after_its_tail`: an impulse at a sound's last sample. The next frame
+    carries the tail, and the voice ends the frame after.
+  - `a_full_queue_carries_the_last_listener`.
+  - `a_stereo_file_played_with_a_position_is_downmixed_and_warned_about` (step 2) now runs
+    panned: a voice at the listener is heard straight ahead, `(l + r) / 2 · gain · cos(π/4)` on
+    both sides.
+- `ae_render`: `the_views_right_is_forward_cross_up` (above).
+- `ae_render_abi`: the round trip with the longer `Play`.
+- `ae-client`: `the_skirmish_shot_and_explosion_are_heard_from_their_side`. It decodes the
+  committed files through the client's sink and plays them about 30° to the listener's right, in
+  both modes; each is louder on the right. Through `hrtf`, the explosion's low rumble gives only
+  1.45× (little level difference at low frequencies), so the check is 1.2×.
+- The Skirmish module's host tests:
+  - `the_listener_sits_between_the_eye_and_the_focus_facing_it`.
+  - `a_record_older_than_its_sound_starts_nothing`.
+  - `every_effect_sound_names_an_effect_of_the_catalogue`.
+  - `each_record_started_is_heard_at_its_age_and_world_place`: land, water and underwater.
+- `skirmish_clicks_when_a_hud_button_is_pressed` (ignored; run with `--ignored`): it now also
+  expects the HUD to ask for `audio/shot.wav` and `audio/explosion.wav`.
+- Also run: `ae_audio`'s 32 tests, `ae-client`'s 30, the module's 56 host tests, `ae_render`'s
+  `golden` (which builds the module for WASM; the plans did not change), its module host's audio
+  tests, workspace clippy and `tools/fmt.sh --check`. The distance test was tightened after the
+  first run, and the HUD test fixed after it; both were rerun.
+
+Not run: the device test, any `ae-client` window, the GPU suites (`ae_render --test gpu`, `--test
+skirmish`), the full workspace suite, and any measurement. Nothing positioned has been heard on a
+device.
+
+Where the build differs from the design, or decides what it left open:
+
+- **`Play` gains a field, `distance`** (the reference distance), within contract 9. The distance
+  gain needs the table's `r`, which the planned `Play` did not carry. Contract 9 had not reached
+  `master` yet, so the version stays 9; every module is rebuilt anyway.
+- **Voices past the nearest 16 play on unheard,** rather than being dropped (step 4 carries them
+  in the field). They keep their place
+  in the sound, so step 4's field takes them as they are. The cost is that they hold voices in
+  the pool: with no stealing yet (step 5), a full pool drops newer `Play`s, even nearer ones.
+  (Since step 5 a newer `Play` with a higher priority times audibility steals.)
+- **Tails have slots of their own** (32 slots, not 16). The design gives `hrtf` 16 voices. A
+  tail first ranked at +infinity and kept its place among the 16, so up to 16 silent tails could
+  push new, nearby shots out of the nearest for a frame. Such a shot lost its onset: the frame
+  was read unheard, and the next one faded in from silence. Now a tail is not ranked, and a frame
+  convolves at most 32 voices, 16 of them silence.
+- **A new voice that is not among the 16 in its first frame loses its onset** (until step 4,
+  which starts it in the field; it plays on
+  unheard, then fades in if it comes among the nearest). The ranking is by audibility, so this
+  happens only when 16 louder voices play. Step 4's field carries such a voice from its start.
+- **The Skirmish frame's sound wiring has no test of its own:** draining `fx.heard`, the
+  `Listener` before the plays, and `flush`. Its pieces are tested (`listener_at`, `late_start`,
+  `Heard::world`, the catalogue's names). A whole-frame test needs the scene half running on
+  `fx` records, which only the GPU suite does.
+- **No fade-out when a voice leaves the nearest 16.** It stops mid-waveform, and a busy battle may
+  crackle. A voice coming back fades in. Step 4's crossfade between the paths replaced this.
+- **Switching modes** (`set_speakers`) moves a voice from panning to `hrtf` with a zeroed history
+  and no crossfade. (Since step 4 the slot's history is filled from the voice's last samples;
+  there is still no crossfade.)
+- **No limiter and no culling:** 16 heard voices can sum past ±1, which the clamp cuts (steps 5
+  and 6). Step 5's limiter replaced the clamp.
+- **The ground's height for effect sounds is the focus's** (no CPU heights in the module).
+- **The listener's up is the world's +y,** squared by the engine, not the camera's own up. For
+  this camera (no roll) they agree.
+- **The client's own shells are silent** (the X key, `--explode`; `Fx::shell` starts them, not
+  `from_records`). Only the `fx` records are heard, as planned.
+- **The files:** the planned `voice.rs`, `hrtf.rs` and `pan.rs` are `space.rs` (listener,
+  distance, air, pan) and `binaural.rs` (the set and the processor). A module named `hrtf` would
+  shadow the crate.
+- **Not tuned by ear:** the reference distances, gains, the 16 voices and the listener's 0.5.
+
+### Step 4 progress: the ambisonic field (2026-12-12)
+
+Built:
+
+- **The field** (`crates/ae_audio/src/field.rs`, new). It is first order, in ambiX order (W, Y, Z,
+  X; SN3D; X front, Y left, Z up).
+  - A direction in `hrtf`'s frame (x right, y up, z back) encodes as W = 1, Y = −x, Z = y, X = −z.
+  - There is one field per bus (`WORLD`, `UI`, `MUSIC`): four channels of 512 samples each.
+  - A bus's field is decoded only while it is live: the frame a voice was added and one frame
+    after, whose silence plays out the speakers' convolution tails. After that the bus costs
+    nothing.
+- **The decode.** Eight virtual speakers at the cube's corners (±1/√3 on each axis) take
+  `s_l = (1/8)·[W + √3·(X·v_x + Y·v_y + Z·v_z)]` (max-rE, `g1 = 1/√3`).
+  - **Headphones:** each feed goes through the shared `hrtf` processor at its fixed direction,
+    with its own history. That is 3 buses × 8 histories, built on the loader thread with the
+    slots (`Spatial`). A bus whose last decode was panned has its histories cleared first. A bus
+    that was idle needs no clearing: its tail frame fed each history 512 zeros, and the HRIR is
+    513 taps, so the histories hold only zeros.
+  - **Speakers, before the processor arrives, or after a panicking frame:** two cardioids,
+    `L = (W + Y)/2`, `R = (W − Y)/2`.
+- **The level match:** `field::HRTF_GAIN` = 1.479 (+3.40 dB) and `field::PAN_GAIN` = √1.5.
+  - `HRTF_GAIN` was set by `the_field_matches_a_voices_level`: noise at 26 directions (the axes,
+    the 8 corners and 12 between), each rendered directly and through the field. Before the
+    gain, the field was 3.40 dB quieter on average; with it, the mean difference is 0.00 dB.
+  - `PAN_GAIN` follows from the cardioids' mean energy over the sphere, (1 + 1/3)/2 = 2/3 of the
+    pan's. Measured over the same directions: +0.02 dB.
+  - The match holds for white noise, not for every spectrum: the eight feeds sum to W, so at low
+    frequencies, where the speakers' HRIRs agree, the decode adds up coherently. On Skirmish's
+    committed sounds, with the same 26 directions (a temporary test, not kept), the field through
+    `hrtf` is louder than the direct path: `explosion.wav` (low-passed at 700 Hz) by 2.36 dB on
+    average (1.11 to 3.51 dB), `shot.wav` by 1.15 dB (−0.57 to 2.47 dB). Panned, the cardioids
+    do not depend on frequency, and both sounds measured +0.02 dB (−1.25 to +1.76 dB).
+- **The mixer** (`mix.rs`, `Mixer::mix_voice`). Each positioned voice is read once a frame,
+  low-passed for air, then sent to its path or paths.
+  - **The nearest 16 are heard directly** (through `hrtf` or panned, as in step 3). The rest are
+    encoded into their bus's field: the four gains ramp across the frame from last frame's
+    direction and distance gain to this frame's.
+  - **Crossing.** A voice that moves between the paths crossfades over one frame. The direct
+    output ramps from or to silence (`hrtf`'s own crossfade of `prev_gain` and `new_gain`, or the
+    pan's ramp), and the encoded copy does the opposite.
+  - **Leaving.** A voice leaving the nearest keeps its `hrtf` slot for that frame to fade out (or
+    is panned out, if it had no slot). Leaving voices and tails both come from last frame's 16
+    heard, so the 32 slots still always have one free for the newly heard.
+  - **Coming in.** A voice that was playing and comes to `hrtf` takes a slot whose history is
+    filled from its own last samples, not zeroed (`Voice::read_back`: the samples before its
+    place, times its gain and envelope, low-passed from rest). Both halves of `hrtf`'s history
+    take them. A new voice still starts with a zeroed history.
+  - **A new voice** starts at its place on its path with no ramp, so a voice outside the nearest
+    from its first frame is heard from its first sample.
+  - **The air filter's state follows the signal while no filter runs** (under about 5 m). Before,
+    the state kept whatever it held when the voice last came closer than that, and the filter
+    resumed from it when the voice moved off again: a step. The crossing test found it.
+- **Allocation:** mixing a frame allocates, reallocates and frees nothing (`tests/alloc.rs`,
+  below). The callback around it (`device.rs`, `feed`) has no allocation of its own, by
+  inspection; `SDL_PutAudioStreamData` is SDL's.
+
+Tests (all pass, run 2026-12-12; offline renders on the committed `.bin`, no device):
+
+- `ae_audio` (`field_tests.rs`, new):
+  - `the_decode_puts_a_direction_on_its_nearest_speakers`: a source at each corner gives its own
+    speaker the largest feed, (1 + √3)/8, and the opposite speaker the smallest, (1 − √3)/8.
+    For front, left, up and right, the four speakers on that side each take more than their
+    mirror. The feeds sum to W.
+  - `the_field_matches_a_voices_level`: the 26 directions above, in both modes.
+    - The mean difference is under 0.5 dB (measured −0.00 dB through `hrtf`, +0.02 dB panned).
+    - The worst single direction is under 5.5 dB through `hrtf` and under 2 dB panned.
+    - Measured spread: through `hrtf`, −2.3 to +5.0 dB, the +5.0 straight down, where the direct
+      HRIR (SADIE's interpolated −90° point) is quiet; panned, −1.25 to +1.76 dB.
+  - `a_source_moved_across_the_nearest_renders_with_no_step`: a 200 Hz sine of gain 0.9 crosses
+    the nearest four times, in both modes. It moves between 15 m (in the field) and 5 m (heard
+    directly) while 16 silent voices of gain 0.8 hold the other places. On each channel and at
+    each crossing, the largest step between two samples is checked against the steady steps (the
+    last 4 frames of each six-frame stretch):
+    - in the crossfade frame, at most 1.25× the larger steady step of the two paths it joins
+      (measured: at most 1.14×);
+    - in the frame after, on the new path alone, at most 1.15× that path's own steady step, so a
+      step on the quieter far side is held to the far side's level (measured: at most 1.09×).
+    - With a hard switch between the paths, the test gave 37×. With a zeroed history on the way
+      in, it gave 3.9×; with the stale air state, 2.1×. These were measured with the first form
+      of the check (every step against the largest steady step of any stretch), which the
+      present one is stricter than.
+  - `a_source_turned_with_the_listener_keeps_its_side`: a noise in the field 20 m to the
+    listener's right. The listener turns six times mid-play, including up and down, and the
+    source moves with it. Right over left energy is above 5: measured 9.0 to 10.2 through `hrtf`;
+    panned, the left channel is silent.
+  - `a_new_voice_past_the_nearest_is_heard_from_its_start`: with 16 louder voices playing, a
+    click started on the left is heard in its first frame, from the left, in both modes.
+  - `the_field_plays_its_tail_out_then_stops`: a click in the field ends within its first frame.
+    - Through `hrtf`, the next frame carries the speakers' tail. The frame after is exactly
+      silent (the 16 voices that hold the nearest are silent).
+    - Panned, there is no tail.
+    - Through `hrtf`, a second field voice after the silent frame renders bit-identical to the
+      same voice in a new rig whose field was never decoded: the idle bus's histories were not
+      cleared, but hold zeros.
+    - Once the 16 have stopped, a voice alone renders bit-identical to the same voice in a new
+      mixer.
+  - `a_field_on_another_bus_sounds_as_on_world`: a far voice on `MUSIC`, with the nearest held on
+    `WORLD`, is decoded from its own bus's speakers, and renders bit-identical to the same voice
+    on `WORLD`.
+  - `two_instances_share_the_field_each_from_its_own_listener`: instance A faces −z and B faces
+    +z, and each plays a noise at +x in the field. A's is on the right and B's on the left, by
+    more than 5× in energy. Together, the output is the sum of the two alone within 1e-5 per
+    sample.
+- `ae_audio`, `tests/alloc.rs` (new, a test binary of its own):
+  `the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices`.
+  - A counting global allocator counts `alloc`, `alloc_zeroed`, `realloc` and `dealloc`, but only
+    on the test's thread and only inside `Mixer::render`. The test first checks that the counter
+    sees a `Vec`'s allocation and free.
+  - 200 looping positioned voices and one flat stereo voice play for 1,000 frames, with no
+    warm-up frame. Every frame the listener turns and 20 voices move between near and far, so
+    voices cross the nearest both ways. Every 5th frame, short voices start, and one is stopped;
+    short voices end.
+    - The mode switches to speakers at frame 125 and back to headphones at 375.
+    - Every third render asks for 300 samples rather than 512.
+  - Count: 0.
+- Step 3's tests that pinned "unheard" were rewritten, keeping what they pinned:
+  - `only_the_nearest_are_heard_directly_and_the_rest_through_the_field` (was
+    `only_the_nearest_are_heard_and_the_rest_play_on`): panned, the 17th voice adds exactly its
+    cardioid decode, within 1e-6 per sample, and it still ends with the others.
+  - `a_voice_back_among_the_nearest_fades_in_through_hrtf`: the noise 500 m off is now heard
+    faintly through the field (under 1e-3 of its energy at 3 m). Its frame back still ramps in:
+    the first half has under 0.4 of the second half's energy.
+  - `a_newcomer_takes_a_slot_with_its_history_cleared`: the noise leaves through its slot as a
+    17th voice starts, and a frame later a click takes that slot. The run with the click minus a
+    run without it equals the click alone within 1e-5 per sample. With the slot's history left
+    uncleared, the test fails.
+- `ae_audio`: 46 unit tests pass (38 before, 8 new), plus the allocation test; the device test
+  stays ignored. The two tests above (another bus, two instances) came after the first code
+  commit; they and the other field tests were rerun after them, the rest of `ae_audio`'s tests
+  before.
+- `ae-client`: `the_skirmish_click_plays_through_a_sink` and
+  `the_skirmish_shot_and_explosion_are_heard_from_their_side` pass.
+- After review, the crossing test's check became per crossing and the tail test gained the
+  second field voice; the 8 field tests were rerun, not the rest.
+- `cargo clippy -p ae_audio --all-targets -- -D warnings` and `tools/fmt.sh --check` are clean,
+  and the pre-commit hook's workspace clippy passed.
+
+Not run: the device test, any `ae-client` window, the GPU suites, the full workspace suite, and
+any measurement (the field's cost is step 9's). Nothing has been heard on a device.
+
+Where the build differs from the design, or decides what it left open:
+
+- **No separate rotation.** The design encodes in world space and turns the field once a frame
+  for the listener. But each module instance has its own listener, and a reload has two. So each
+  voice is encoded from its direction in its own listener's frame, the direction `hrtf` and the
+  pan already use, ramped across the frame. The listener's turn is in each voice's encode
+  instead of in one 3×3 rotation of the sum. The per-voice cost is the same (four gains).
+- **One field per bus.** Positioned voices may be on any bus, and step 5's bus gains and pause act
+  on a bus's sum, so each bus keeps its own field. A bus is decoded only while it is live. In
+  practice only `WORLD` carries positioned voices, so 8 more `hrtf` calls a frame; with all three
+  buses, 24. (Step 5 applies the bus gains and pause per voice instead, because they are each
+  instance's: § Step 5 progress.)
+- **Two level gains, not one:** the binaural decode and the cardioid decode differ in level, so
+  each has its own (1.479 measured; √1.5 derived, then checked).
+- **The binaural gain is fitted on white noise.** For low sounds the field is louder than the
+  direct path (2.36 dB on average for `explosion.wav`), so a low sound crossing the nearest
+  changes level by a few dB over the crossfade's frame. The gain is kept as fitted, since an
+  engine constant should not follow one game's sounds. The fix, if one is needed, is a dual-band
+  decode (a lower gain below some crossover) or tuning by ear.
+- **The field's decode starts from cleared histories** when the processor arrives or the mode
+  switches to headphones, with no crossfade from the cardioids (as for the voices in step 3).
+- **A slot's history is filled from the voice's past when it comes to `hrtf`,** not zeroed. The
+  design says the fade-in covers a zeroed history, but it does not. SADIE's direct sound arrives
+  about 90 taps in, so the transient of a voice starting from silence lands about a fifth of the
+  way through the crossfade, at a fifth of the full gain. The crossing test measured that as a
+  step 3.9× the steady one. The refill uses the voice's gain and envelope now and its filter from
+  rest, not exactly what was played; the measured step is 1.14×. A voice panned before a switch
+  to headphones gets the same refill.
+- **The encode ramps the four gains linearly** from last frame's (direction × distance gain) to
+  this frame's, as `hrtf`'s crossfade ramps its two outputs.
+- **The allocation check covers the mixer** (`Mixer::render`, which the callback calls), not SDL's
+  `SDL_PutAudioStreamData`.
+- **Not tuned by ear:** the level gains and the decode (max-rE weights; the design's 4-filter form
+  is not needed until step 9 says so).
+
+### Step 5 progress: budget and buses (2026-12-12)
+
+Built:
+
+- **The pool and the voice limit** (`crates/ae_audio/src/mix.rs`). The pool holds 256 voices
+  that may play (`VOICES`) and 64 more (`SPARE`) for voices that only fade out: stopped,
+  replaced, stolen or left by a dropped instance. The limit counts the voices not fading out.
+  - **Stealing.** A `Play` with the limit reached finds the playing voice with the lowest
+    priority times audibility. Audibility is the voice's gain and envelope, its instance's bus
+    gain now and, for a positioned voice, its distance gain. If that score is strictly lower than
+    the new voice's, the voice is stolen; otherwise the new `Play` is dropped.
+    - A stolen voice's handle is reported in `ended` at once and detached, and the voice fades
+      over 5 ms (`STEAL_FADE`) in the spare places.
+    - A stolen voice that was never mixed (started in the same batch), or that stands still on a
+      paused bus, is freed at once: it makes no sound to fade. (The first commit left flat voices
+      marked "never mixed" for life, so a heard flat voice was cut, not faded; fixed after
+      review, `a_stolen_voice_that_was_heard_fades_out`.)
+    - If the pool has no free place, the fading voice nearest its end is cut short for the new
+      one.
+    - Counted in `Stats::stolen` and `Stats::dropped`.
+    - **The cost of a `Play`** (changed after the second review). The first build recounted the
+      voices against the limit for every `Play`, and at the limit scored all 320 places (two
+      instance lookups, a `sqrt` and the distance gain each) to find the lowest. With up to 4,096
+      commands drained in a frame, that work grew as `Play`s × pool, and lowering the limit did
+      not shrink it. Now:
+      - the mixer keeps the count of voices against the limit as they start, fade or end
+        (checked against a recount after every frame in debug builds, and recounted after a
+        panicking frame);
+      - the first steal of a drain scores the live voices once and sorts them (`Mixer::ranks`,
+        preallocated to twice the pool). Each later `Play`, `Move` or `Gain` scores only its own
+        voice and inserts it in order; a stolen, stopped or rescored voice's old entry goes stale
+        and is skipped. A `Listener` or `Bus`, a new frame and the over-budget steals rebuild the
+        order. So a `Play` at the limit costs one score, a binary search and an insert (a move of
+        at most 640 entries), not 320 scores.
+      - Still per `Play`: finding a replaced handle and a free place scan the pool, comparing
+        integers only. Nothing was timed (step 9).
+  - **The limit under load.** The mixer times each frame only when it has a clock
+    (`Mixer::set_clock`). `Device::open` sets the wall clock; an offline render has none, and its
+    limit stays at 256.
+    - A frame that took more than half its period (5.33 ms), with more than 32 voices playing,
+      lowers the limit to the voices playing less an eighth of them, at least one and never below
+      32 (`MIN_LIMIT`). It then steals the lowest scores down to the new limit at once. With 32
+      or fewer playing, the voices are not the load and the limit stays (added after review: one
+      slow frame at idle had dropped it to 32). Every slow frame counts in
+      `Stats::over_budget`.
+    - A second of frames under budget (`CALM_FRAMES`, 94) raises the limit by 32
+      (`LIMIT_STEP`), up to 256.
+  - **Underruns.** A frame that took longer than its whole period (10.67 ms) counts one
+    (`Stats::underruns`; with a clock only). Changed after the second review: see the deviation
+    below.
+- **Gain and pitch.** A voice reads its sound from a fractional position at its pitch, linearly
+  between the two samples around it. At pitch 1 from a whole position it is a plain copy, so
+  every step 1–4 render is unchanged.
+  - `Play.pitch` and `Pitch` set the pitch: clamped to 1/16..16, and 0 or less, or not finite,
+    is 1 (a `Play` left at its default).
+  - `Gain` ramps the gain linearly to its target over its fade, counted from the target back so
+    it does not drift; a fade of 0 sets it at once.
+  - `Voice::read_back`, which refills an `hrtf` slot's history (step 4), steps back at the
+    voice's pitch.
+- **Buses.** Each module instance has its own state of the three buses: a gain with a linear fade,
+  and a pause.
+  - A pause or a resume fades over the command's fade, at least 5 ms (`PAUSE_FADE`). Once a pause
+    has faded, the bus's voices stand still: they are not read, ranked or encoded, and they go on
+    from where they stopped when the bus resumes. A voice that stands still and is stopped,
+    stolen, ended by `end_all` or left by a dropped instance ends at once.
+  - The bus gain is applied to each voice as it is read (a curve per instance and bus, per sample),
+    before `hrtf`, the pan or the field. The nearest 16 are ranked with the bus gain at the frame's
+    end, so a resume frame (0 at its start) does not tie them all.
+  - The user's volume of each bus and the master volume (`Audio::set_volume`, 0 to 1) apply to the
+    summed buses, ramped across a frame when they change.
+- **The limiter** (`crates/ae_audio/src/limit.rs`, new). Each stereo sample's target gain is
+  ceiling / peak, with the ceiling at −1 dBFS (0.8913).
+  - The gain is held at the minimum target over the last 96 samples (2 ms), released upward
+    exponentially (100 ms time constant), then averaged over 96 samples (the attack). It is
+    applied to the sample 95 samples back (`DELAY`), and also capped at that sample's own target.
+  - Every value in the average was held at or below that sample's target, so the output stays
+    at the ceiling or under it, up to rounding.
+  - After it, a soft clip: the identity up to the ceiling, a `tanh` knee from the ceiling to 1
+    above it.
+  - Below the ceiling the gain is exactly 1, so a quiet mix comes out bit-identical, 95 samples
+    (1.98 ms) late. After a loud passage the release takes the held gain once its step rounds to
+    nothing (about 1.4e-4 under 1; added after review, when f32 had stalled it there), so the
+    gain comes back to exactly 1.
+  - A non-finite sample becomes 0 before it reaches the limiter's state, and a panicking frame
+    resets the state.
+  - `Mixer::set_limiter(false)` replaces it with the old clamp to ±1, with no delay.
+- **The sink** (`crates/ae_audio/src/lib.rs`, `Instance::submit`).
+  - `Gain`, `Pitch` and `Bus` are applied now.
+  - A `Gain` or `Bus` whose gain is not finite is ignored, as is a `Bus` past `MUSIC`. A fade that
+    is not finite is 0.
+  - A `Play`'s priority that is not finite or below 0 is 0. Priority 0 never steals, because a
+    steal needs a strictly lower score.
+  - With the queue full, the last `Bus` of each bus is carried to the next batch (it sets the
+    bus's whole state). So are the last `Gain` and the last `Pitch` of each handle, up to 4,096
+    of each (past that, counted in `Stats::unsent`); only `Move` is dropped (changed after the
+    second review; see the deviations).
+  - A `Play` the full queue drops still replaces its handle's voice, as the mixer's own dropped
+    `Play` does: a `Detach` of the handle is carried, and the old voice leaves the handle (its
+    end not reported again) and fades over 5 ms. Before, it played on under a handle the module
+    had been told was ended (added after the second review).
+- **The wire and the SDK.** `ae_render_abi::module::audio` documents stealing, `pitch`,
+  `priority`, `Gain`, `Pitch` and `Bus`; the contract stays 9. `ae-render-sdk`'s `Batch` gains
+  `gain`, `pitch` and `bus`.
+- **ae-client** (`bins/ae-client/src/{audio,main}.rs`).
+  - `--volume V`, `--volume-world V`, `--volume-ui V` and `--volume-music V` take a number from 0
+    to 1, and are set when the device opens.
+  - The window title gains `| audio V/L voices`: the voices playing against the limit. `, S
+    stolen` and `, U underruns` are added once they are above 0.
+- **Skirmish** is unchanged but for a comment. It sends priority 1 for every sound, so in a big
+  battle each new shot steals the least audible one. Its pause and table are step 6.
+
+Tests (all pass, run 2026-12-12; offline renders, no device; the frame times are from a test
+clock, not measured):
+
+- `ae_audio` (`budget_tests.rs`, new):
+  - `three_hundred_plays_with_a_256_cap_keep_the_256_highest`: 300 flat `Play`s with priorities
+    1 to 300. They are sent in one batch in three orders (rising, so every one past the cap
+    steals; falling, so every one past it is dropped; mixed), and in two batches with a frame
+    between, so the stolen fade out in the spare places. Each time:
+    - exactly the 44 lowest are reported ended;
+    - 256 play once the stolen have faded;
+    - stolen plus dropped is 44;
+    - the rest play on.
+  - `a_steal_takes_the_lowest_priority_times_audibility_and_not_an_equal`: 256 positioned voices.
+    The one 1,000 m off (priority 50, score 0.5) is the least audible. A new `Play` scoring 0.5
+    is dropped; one scoring 0.6 steals the far voice.
+  - `a_frame_over_budget_lowers_the_limit_and_steals_the_quietest`: 40 positioned voices, each
+    with its own priority and distance. On the test clock:
+    - A 6 ms frame lowers the limit to 35 and steals exactly the five lowest scores. That frame
+      counts one over-budget frame and no underrun (6 ms, under the frame's 10.67 ms).
+    - The next slow frame lowers the limit to the floor, 32, stealing 3. The one after steals
+      nothing.
+    - A `Play` with the limit reached steals.
+    - 94 frames under budget raise the limit to 64, and not one frame sooner.
+  - `without_a_clock_nothing_is_timed`.
+  - `a_gain_fade_reaches_its_target_over_its_time`: from 1 to 0.5 over 0.1 s, within 1e-5 of the
+    line at samples 0 to 4,799, then exactly the target. A fade of 0 sets the gain at once, and a
+    NaN gain is ignored.
+  - `a_pitch_of_2_halves_a_sounds_length`, on a ramp, so each output sample shows where it was
+    read:
+    - at pitch 2 the 4,800-frame sound plays sample 2k exactly at output k, for 2,400 samples,
+      then ends;
+    - pitch 1.5 reads between samples, within 1e-6 of the line;
+    - a `Pitch` of 0.5 in play continues from where pitch 1.5 left it;
+    - a `Play` with pitch 0 plays at 1.
+  - `a_paused_bus_holds_its_voices_and_resumes_where_it_stopped`:
+    - `WORLD` pauses with a 5 ms fade (half level at 120 samples, silent from 240). `UI`, and
+      another instance's `WORLD`, play on.
+    - Three frames later it resumes on the ramp sample where it stopped.
+    - A voice stopped (fade 1 s) while it stands still ends in the next frame.
+  - `voices_standing_on_a_paused_bus_end_at_once_when_stopped_or_dropped`: 20 positioned voices
+    (past the nearest) and a flat one on a paused bus, through `hrtf` and panned. They are
+    silent; a `Stop` ends one at once; dropping the instance ends the rest at once.
+  - `a_bus_gain_fades_and_the_users_volumes_scale_the_mix`: a bus fade from 1 to 0.5 over 0.1 s.
+    Then the `UI` volume at 0.5 and the master at 0.5 give exactly a quarter, after one ramped
+    frame. A bus past `MUSIC` and a NaN volume are ignored, and a volume of 4 is clamped to 1.
+  - `a_full_queue_carries_the_last_bus_gain_and_pitch` (was `..._and_drops_gain_and_pitch`
+    before the second review): with the queue full, of two `Bus`, two `Gain` and two `Pitch`
+    commands the last of each is carried, and carried again by a batch sent while the queue is
+    still full. The next batch applies the `Bus` and the `Gain` (a quarter of the level), and
+    the `Pitch` of 16 ends a silent voice in that frame instead of four frames on.
+  - `the_limiter_stays_under_its_ceiling_for_100_summed_explosions`: 100 synthesised explosions
+    (noise under a 125 ms decay, peaking near full scale) 2–10 m around the listener, through
+    `hrtf` and panned. Without the limiter, over 100 samples are clamped at ±1. With it, the peak
+    is at most the ceiling × (1 + 1e-5) and above 0.8 × the ceiling.
+  - `a_quiet_mix_passes_the_limiter_unchanged_and_late`: with the limiter, a mix under the
+    ceiling is bit-identical to the same mix without it, 95 samples late.
+  - `the_soft_clip_is_the_identity_to_the_ceiling_and_stays_under_1`.
+  - Added after review:
+    - `a_stolen_voice_that_was_heard_fades_out`: a flat voice heard for two frames, stolen, is at
+      half level 120 samples in and gone from 240.
+    - `a_slow_frame_with_few_voices_leaves_the_limit`: three voices and three 6 ms frames. The
+      frames count as over budget, and the limit stays at 256 with nothing stolen.
+    - `the_limiters_release_comes_back_to_exactly_1`: after a frame at twice full scale, 150
+      quiet frames come out bit-identical to the input, 95 samples late.
+  - Added after the second review:
+    - `a_carried_gain_comes_before_the_next_frames_play_of_its_handle`: a `Gain` to 0 carried
+      from a full queue, then a new `Play` of the same handle at 0.5. The `Gain` reaches the old
+      voice, which the `Play` replaces; the new voice plays at 0.5, unfaded.
+    - `a_play_dropped_by_a_full_queue_still_replaces_its_handles_voice`: the dropped `Play` is
+      reported ended once; the voice it would have replaced stops when the carry is sent, and its
+      end is not reported again.
+    - `steals_in_one_batch_see_the_moves_gains_and_listener_before_them`: 256 positioned voices
+      at the limit. In one batch, a `Play` steals the farthest; then a `Move`, a `Gain`, a
+      `Listener` and a `Bus` each make another voice the quietest just before a `Play`, which
+      steals exactly that one. Leaving out the rescoring of a `Move` or a `Gain`, or the rebuild
+      on a `Listener`, makes it fail (checked by hand).
+    - `the_ranks_keep_their_order_past_their_capacity`: after the ranks are built, 765 `Move`s
+      in one batch overflow them, so stale entries are swept out; the next `Play` steals the
+      voice the last `Move` put farthest.
+    - `an_underrun_is_a_frame_slower_than_its_period_at_any_request_size`: on the test clock,
+      frames of 5 ms and 10 ms count no underrun and frames of 11 ms count one each, whether
+      `render` is called with 64, 128, 512, 1,024 or 2,048 samples at a time.
+    - `a_positioned_voice_at_pitch_2_plays_half_its_length_panned`: a ramp at pitch 2 straight
+      ahead at 5 m plays sample 2k at output k times the pan's gain, within 1e-6, for 2,400
+      samples, then ends.
+    - `a_positioned_voice_at_pitch_2_renders_as_its_sound_at_half_the_rate`: a ramp at pitch 2
+      against every second sample of it at pitch 1, behind 16 voices that hold the nearest. It
+      moves between the field and the nearest (in, out and in again), so through `hrtf` it
+      enters a slot twice from the field and `read_back` refills the slot's history at its
+      pitch. The two renders agree within 1e-6 at every sample, through `hrtf` and panned, and
+      end in the same frame (through `hrtf`, one frame later for the tail). With `read_back`
+      stepping at 1 instead of the pitch it fails (checked by hand).
+    - `mix::read_back_tests::read_back_steps_back_at_the_voices_pitch`: `read_back` on a ramp at
+      pitch 2 and 1.5 (between samples, within 1e-6), with zeros before the start, wrapped
+      around when looping, and times the gain, envelope and bus level.
+- `ae_audio`, `tests/alloc.rs`: the allocation test now runs with the limiter on and a test
+  clock. Every 150th frame runs over budget, so the limit falls, voices are stolen and the limit
+  rises again. It also covers:
+  - 300 more `Play`s at frame 600, past the cap, which steal;
+  - a `Gain` fade and a `Pitch` change every 7th frame;
+  - `WORLD` paused with a gain fade at frame 400 and resumed at 460;
+  - the user's volumes changed every 100 frames.
+
+  It checks that steals and over-budget frames happened. Count: 0.
+- The step 1–4 tests that check samples one by one run with the limiter off, because its delay
+  would shift them: `tests.rs` through a new `unlimited` helper, and `space_tests.rs`' `rigs`,
+  which `field_tests.rs` uses too. `ended_handles_wait_when_the_instance_does_not_take_them` now
+  sizes the ended queue and the pending list by the pool (320), not 256.
+- `ae_audio`: 62 unit tests pass (46 before, 16 new), plus the allocation test; the device test
+  stays ignored. After the review fixes, all of `ae_audio`, the five `ae-client` sound tests and
+  workspace clippy were rerun; the other results below predate them. After the second review's
+  fixes: `ae_audio` in full, 70 unit tests (8 new; the device test ignored) and the allocation
+  test, whose steals (300 `Play`s past the cap, and the over-budget frames) now go through the
+  ranks; the five `ae-client` sound tests; `cargo clippy -p ae_audio -p ae-client --all-targets
+  -- -D warnings`; `tools/fmt.sh --check`.
+- `ae-client` (`audio.rs`):
+  - `a_hundred_skirmish_explosions_stay_under_the_limiters_ceiling`: Skirmish's own
+    `explosion.wav`, 100 at once within 40 m, through `hrtf` and panned. Without the limiter
+    over 100 samples are clamped at ±1 (added after the second review, which found the test did
+    not show the sum would clip; it does: 92,474 samples through `hrtf`, 83,576 panned). With
+    it, the peak is under the ceiling × (1 + 1e-5) and above 0.8 × the ceiling.
+  - `a_volume_is_a_number_from_0_to_1`.
+  - `the_title_shows_the_voices_and_only_the_counts_that_happened`.
+  - The two earlier sound tests pass with the limiter on.
+- Also run: `ae_render_abi` (6), `ae_render`'s four module-host audio tests, `ae_render --test
+  golden` (it builds Skirmish's module, and so the SDK, for WASM), and Skirmish's module host
+  tests filtered to `sound` (3). `cargo clippy --workspace --all-targets -- -D warnings` and
+  `tools/fmt.sh` are clean.
+
+Not run: the device test, any `ae-client` window, the GPU suites and the full workspace suite. No
+frame was timed and no benchmark was run: the budget's thresholds are starting values for step
+9. Nothing has been heard on a device.
+
+Where the build differs from the design, or decides what it left open:
+
+- **Spare places for fading voices.** The design has one pool of 256 and a 5 ms fade for a stolen
+  voice. Then a stolen voice still holds its place while the new one needs it in the same frame.
+  So the pool has 64 more places that only fading voices use, and the limit counts voices that
+  are not fading. When even those are full, the fading voice nearest its end is cut, which can
+  click.
+- **A stolen voice's handle ends at once,** when it is stolen, not when its fade ends. The module
+  can reuse the handle at once.
+- **The bus state is each instance's, not global.** `Bus` is a module command, and a reload runs
+  two instances, so a trapped or reloaded module that paused `WORLD` does not leave the new one
+  paused. The user's volumes and the master are global.
+- **Bus gain and pause act on each voice, not on a bus's sum.** Instances share the three buses'
+  sums, so a per-instance gain must be applied per voice: it multiplies the voice's samples
+  before `hrtf`, the pan or the field. Step 4's note that "step 5's bus gains and pause act on a
+  bus's sum" does not hold; the field is still one per bus.
+- **A pause freezes, it does not only mute.** A paused bus's voices stop advancing, so a paused
+  game's sounds resume where they were. This is how the design's "the module pauses the `WORLD`
+  bus" (§ The game's side, Pause and speed) is read. A frozen voice that is stopped ends at once,
+  because its fade would never run.
+- **The audibility for stealing and ranking includes the bus's gain,** so a paused or faded bus's
+  voices are the first stolen.
+- **The underrun count.** The design counts an underrun when the FIFO is short and the callback
+  pads with silence. The callback mixes whole frames as SDL asks, so the FIFO is never short and
+  that count could not happen. Instead, a frame whose mix took longer than the 10.67 ms of sound
+  it makes counts one: mixing fell behind playing by that frame. The first build compared each
+  `render` call's time with the sound that call returned, which depended on how much SDL asked
+  for: a 128-sample call (2.67 ms) that happened to mix a whole frame counted one although the
+  load was well under budget (changed after the second review). The count is a proxy: it does
+  not see the device's buffer, so one slow frame after many fast ones counts though the buffer
+  may cover it. It has not been seen on a device.
+- **`Gain` and `Pitch` are carried when the queue is full.** The design drops them with `Move`,
+  "as the next frame sends newer ones". That holds for `Move`, which a module sends every frame,
+  but `Gain` and `Pitch` are sent once: a dropped fade-out would leave the voice at its old level
+  for good. The carry keeps the last of each per handle (a `Gain` sets a target from where the
+  voice is, so the last one is what counts). Changed after the second review.
+- **The limit's numbers are choices**, which the design left open: lower by an eighth of the
+  voices playing, a floor of 32, and a rise of 32 after a second under budget. A test clock pins
+  the logic; step 9 sets the values.
+- **No timing without a clock.** Offline renders (tests, a future capture) are not timed, so a slow
+  test machine cannot steal voices in them. Only `Device::open` sets the wall clock.
+- **The limiter's form.** The design gives typical values: a 1–5 ms look-ahead, a 50–200 ms
+  release, a ceiling of about −1 dBFS. The build picks 2 ms, 100 ms and −1 dBFS. Its
+  look-ahead is a hold and a box filter, with the release on the held gain, so the ceiling holds
+  by construction.
+  - **The soft clip is a knee above the ceiling, not a `tanh` on the whole signal,** so a mix
+    under the ceiling passes unchanged.
+  - The first form overshot the ceiling by 1.3e-6 relative on 100 of Skirmish's explosions
+    (rounding in the 96-value mean), which the soft clip's knee passed. Capping the gain at the
+    output sample's own target removed it. The tests allow 1e-5.
+  - It adds 1.98 ms to the latency (§ The mix, Latency, gave 1–5 ms).
+- **The wall clock has never run:** `Device::open` sets it, and no device was opened.
+- **`Mixer::set_limiter`** exists for tests that check samples one by one. With it off, the sum is
+  clamped to ±1 as in steps 1–4.
+- **Pitch and priority defaults.** A `Play` built with `..Play::default()` has pitch 0 and
+  priority 0. Pitch 0 plays at 1, and priority 0 never steals: a module must set a priority to
+  steal.
+- **`ae-render-sdk` gained `Batch::gain`, `pitch` and `bus`**, which the design did not list.
+- **The volumes are set once,** when the device opens. A HUD control is later
+  (§ Not in this design).
+- **Not tuned by ear:** the limiter's values, the steal fade, the pause fade and the budget's
+  numbers.
+
+### Step 6 progress: Skirmish's table and culling (2026-12-12)
+
+The table's `gain`, `distance`, `reserve`, `far`, `rolloff` and `rolloff_height` below, and its values, are
+since replaced: § One model of how sound carries.
+
+Built: Skirmish's sound table and the module's culling, the pause, the observer switch, the HUD's
+selection and order sounds, and a `Play`'s own low-pass for sounds under the water.
+
+- **The table** (`games/skirmish/content/audio/sounds.json`; client content, out of the content
+  hash since step 1). It has two maps, `effects` (by the name in `data/effects.json`) and `hud`
+  (`click`, `select`, `order`). Each entry has:
+  - `files`: its variants. A record's `seed` picks one; the HUD plays its variants in turn.
+  - `gain`, `distance` (the reference distance, 10 m when absent) and `priority`.
+  - `delay`: seconds after the effect's start that the sound starts (0 when absent).
+  - `budget`: starts a second at most (30 when absent).
+  - `on`: the surfaces it plays on (`ground`, `water`, `underwater`; all when absent).
+
+  Beside the maps are the culling's numbers, `cell` (32 m), `raise` (4), `threshold` (0.001),
+  `reserve` (0.25: the share of each budget for far starts, § A far fight no longer silences a near one), `far` (300 m, on the
+  ground from the listener), `rolloff` (2) and `rolloff_height` (75 m), and `underwater` (gain 0.5, cutoff 600 Hz). `Table::parse` refuses an unknown field, a file
+  outside `audio/`, an entry with no file, a number out of range, an unknown surface and an
+  unknown HUD name. A missing or bad table gives no sounds and one warning.
+
+  The table's starting values (none tuned by ear):
+
+  | Entry | Files | Gain | Distance | Priority | Budget a second |
+  |---|---|---|---|---|---|
+  | `muzzle_flash` | `shot.wav`, `shot_b.wav` | 0.4 | 60 m | 1 | 40 |
+  | `impact` | `impact.wav`, `impact_b.wav` | 0.45 | 50 m | 1.5 | 30 |
+  | `explosion` | `explosion.wav` | 1 | 150 m | 4 | 12 |
+  | `wreck_smoke` | `wreck_smoke.wav` (not under the water) | 0.25 | 30 m | 0.5 | 6 |
+  | `water_hit` | `water_hit.wav` | 0.7 | 70 m | 2 | 15 |
+
+  The distances are those after the first listening (§ After the first listening); the hum's are
+  30 m, whole within 150 m and gone at 800 (§ The hum and the rumble fade with distance).
+  | HUD `click`, `select`, `order` | `click.wav`, `select.wav`, `order.wav` | 1, 0.6, 0.6 | flat | 10 | — |
+
+- **The module** (`client/skirmish/src/sound.rs`, `Player`): the table, the culling and the
+  commands, with the engine's imports behind a `Host` trait so the host tests drive it with a fake.
+  `ui.rs`'s start asks for every file of the table, the HUD's first. Each scene frame
+  (`lib.rs`) turns `Fx::heard` into `Want`s (`sound::wants`, through `Want::of`: the place as
+  `Heard::world` gives it, the age, the seed and the surface), makes the frame's input from its
+  `FrameData` (`sound::Frame::of`: the step `dt`, 0 in the debug pause; the listener; the pause;
+  the switch) and calls `sound::frame`, which in order:
+  - **On an observer switch** (`Fx::take` returns true) stops every `WORLD` voice still playing
+    with a 0.1 s fade, once each, and drops the delayed starts. The `UI` bus plays on. A lasting
+    effect re-sent to the new observer plays part way, by the late-start rule (the design's
+    choice).
+  - **On a change of the debug pause** (`debug::PAUSED`) sends `Bus { WORLD, gain 1, fade 0.05,
+    paused }`. A new instance's first frame in a pause pauses.
+  - Sends the `Listener`.
+  - **Refills each effect's budget**: a bucket that refills at `budget` a second by the frame's
+    step and holds one second's. The step is `FrameData::dt`, real time since the last frame
+    (the host caps it at 0.1 s; a readback steps 1/60 s), and 0 in the debug pause. The player
+    keeps no clock of its own, so nothing it holds grows with the session.
+  - **Takes each record** of an effect with an entry. A surface the entry does not play on
+    starts nothing. A record younger than the delay waits in a pending list (4,096 at most, the
+    oldest dropped first) with the seconds it still has to wait, lowered by each frame's step;
+    at 0 or below it starts, that far in. The age and the delay are sim seconds, turned into real
+    ones by the sim's measured speed (`SimRate`: the feed's tick and interpolation over the
+    frames' steps, smoothed over 0.5 s, within 0.1–100; 1 until a feed, and again when the sim's
+    time goes back). Then comes the late-start rule (the sound starts `age − delay` seconds in, or
+    not at all once that is past its length or the sound is not ready); a fresh record 0.1 s late
+    or less (`LATE_GRACE`: the feed's interpolation delay) starts from its beginning. Last comes
+    the threshold: gain times distance gain (the engine's, at the frame's rolloff, from the
+    listener) below 0.001 starts nothing.
+  - **Clusters** the frame's starts by effect, ground cell (`cell` metres in x and z) and whether
+    they are under the water. A cluster starts one sound, at its loudest member's place, with its
+    gain raised by the square root of its count, at most `raise` (×4, +12 dB, from 16 records).
+  - **Starts** the clusters loudest first, each effect while its bucket holds a start. A sound
+    under the water gets the table's `underwater` gain and cutoff.
+  - Per effect it counts what it saw, dropped by surface, found late, found too quiet, clustered,
+    found over budget and started (`Player::counts`).
+- **The HUD** (`ui.rs`): each markup event plays `click`, as before. A left release that picks
+  units plays `select`. A right click on the world (`Event::Button`, right, released, `click`)
+  with units selected plays `order`: the client gives the order on that click
+  (`bins/ae-client/src/play.rs`).
+- **A `Play`'s own low-pass** (`ae_render_abi::module::audio::Play::cutoff`, Hz; 0 or less, not
+  finite, or 20 kHz and above means none). The sink turns it into a one-pole coefficient
+  (`space::cutoff_coefficient`, at least 100 Hz). The mixer filters a positioned voice with the
+  lower of its air cutoff and this one, in the same one-pole as the air (`mix_voice`, and
+  `read_back` through the same coefficient). `FLAT` voices ignore it. The contract stays 9.
+- **Reload fading** needs nothing new. Each instance's sound state is its own (a `thread_local`
+  in its memory), and the engine fades out a dropped instance's voices over 50 ms (step 1;
+  `a_sink_gets_the_batches_and_hears_of_traps_and_drops`, named
+  `a_sink_gets_the_batches_and_hears_of_traps_stopped_frames_and_drops` since § Step 8 review
+  fixes).
+- **The sounds** are synthesised placeholders: no recording and no one else's work, so they carry
+  no licence terms. `games/skirmish/sounds/make.py` (Python 3.14, numpy 2.5.5, seeded PCG64;
+  outside `content/`, so it does not ship) writes seven 48 kHz mono 16-bit WAVs. Two runs gave
+  the same bytes:
+  - `shot_b.wav` (0.22 s, a noise crack and a 190 Hz thump, 21,164 bytes);
+  - `impact.wav` and `impact_b.wav` (0.35 s, a noise tick and three inharmonic partials, 33,644
+    bytes each);
+  - `wreck_smoke.wav` (1 s, low rumbling noise with crackles, 96,044 bytes);
+  - `water_hit.wav` (0.8 s, a 70 Hz thump and band-limited noise, 76,844 bytes);
+  - `select.wav` (two blips, 880 and 1320 Hz, 0.1 s, 9,644 bytes);
+  - `order.wav` (a 600–950 Hz chirp, 0.12 s, 11,564 bytes).
+
+  `click.wav`, `shot.wav` and `explosion.wav` are the ffmpeg ones of steps 1 and 3, unchanged.
+
+Tests (all pass, run 2026-12-12; no device, no window):
+
+- The Skirmish module's host tests (`client/skirmish/src/sound_tests.rs`; with the fake host):
+  - `a_record_older_than_its_sound_starts_nothing` (the step's check): through the player, of
+    three shots 0.1, 0.25 and 1 s old with a 0.25 s sound, only the first starts, 0.1 s in. A
+    sound not ready starts nothing.
+  - `a_burst_of_500_impacts_in_one_cell_starts_at_most_the_budget` (the step's check):
+    - 500 `impact`s in one cell start one sound, at the nearest's place, its gain ×4. The counts
+      are 500 seen, 499 clustered and 1 started.
+    - 500 in 500 cells start exactly the budget (30), and they are the 30 nearest.
+    - Half a second later the same burst starts 15. At once again it starts none.
+    - Another effect has its own budget.
+    - One 1,000 km away is too quiet and starts nothing.
+  - `a_switch_stops_the_world_voices` (the step's check), through `Fx::from_records`:
+    - The first observer is no switch.
+    - A switch stops both world voices with the 0.1 s fade, and not the HUD's click.
+    - The new observer's record plays in the same batch, after the stops.
+    - A third observer stops only the voice not already stopped.
+    - Ended handles are forgotten.
+  - `the_pause_pauses_the_world_bus_once_each_way`, including a new instance's first frame in a
+    pause.
+  - `each_frame_sends_its_listener_before_its_sounds`.
+  - `a_delayed_sound_waits_for_its_delay_and_a_switch_drops_it`, with a 0.3 s delay set on
+    `explosion`.
+  - `under_the_water_a_sound_is_muffled_and_a_seed_picks_the_variant`: half the gain and the
+    600 Hz cutoff under the water, none on land. Seeds 0 and 1 pick the two shots. Wreck smoke
+    under the water is skipped. A water record's place is over the water.
+  - `the_huds_sounds_play_flat_on_the_ui_bus`.
+  - `the_table_covers_every_effect_and_the_huds_sounds_with_files_that_exist`: every catalogue
+    effect has an entry, every file is on disk, `start` asks for them all, and seven bad tables
+    are refused.
+    It replaces step 3's `every_effect_sound_names_an_effect_of_the_catalogue`, which checked
+    the hard-coded list of effect sounds that the table replaced.
+  - `the_listener_sits_between_the_eye_and_the_focus_facing_it` (moved, unchanged).
+  - All 63 of the module's host tests passed (65 since the review fixes, of which the 12
+    `sound::` ones were rerun).
+- `ae_audio`: `a_plays_cutoff_dulls_it_and_none_or_a_bad_one_changes_nothing`, panned and through
+  `hrtf`.
+  - Noise 5 m away is bit-identical with a cutoff of 0, −1, NaN, infinity, 20 kHz and 30 kHz.
+  - At 600 Hz its high band (the first difference's share) falls to 0.098 of it panned and 0.106
+    through `hrtf` (bound 0.15), and its energy to 0.030 and 0.028 (bound 0.05).
+  - 10 Hz renders as 100 Hz.
+  - At 800 m, where the air's cutoff is about 770 Hz, 15 kHz renders bit-identical to no cutoff,
+    and 300 Hz does not.
+  - All 71 unit tests and the allocation test pass; the cutoff test was strengthened after the
+    first code commit and rerun alone.
+- `ae_render_abi`: the round trip with `cutoff`.
+- `ae-client`:
+  - `every_file_of_skirmishs_sound_table_decodes_and_the_effects_are_mono`: every file of the
+    table decodes through the client's sink to a non-zero length, and the effects' files are mono
+    (by the WAV header), so none is mixed down.
+  - `skirmish_clicks_when_a_hud_button_is_pressed` (ignored; passed with `--ignored
+    --test-threads=1`). Its rig now reads Skirmish's content, and it expects the ten files asked
+    for at start.
+  - `skirmish_sounds_a_selection_and_an_order` (new, ignored; passed the same way): a right click
+    with nothing selected is silent, a pick plays `select`, a right click then plays `order`, and
+    a click on empty ground plays nothing.
+  - All six ignored `hud::` tests pass with `--ignored --test-threads=1`, run after the last
+    module change.
+  - The six `audio::` tests pass.
+- Also run: `ae_render`'s four module-host audio tests and `--test golden` (which builds the
+  module for WASM); workspace clippy, `tools/fmt.sh --check`, and clippy on the module's own
+  manifest (no new warnings).
+
+Not run: the GPU suites (`ae_render --test gpu`, `--test skirmish`; one `--test skirmish` test
+since, § Step 6 review fixes), the full workspace suite, the device test, any `ae-client` window,
+and any measurement. Nothing has been heard on a device.
+
+Where the build differs from the design, or decides what it left open:
+
+- **`Play` gains `cutoff`** within contract 9, as `distance` did in step 3. The table's
+  `underwater` muffling needs "a lower cutoff", and a `Play` had no filter of its own. The cutoff
+  goes into the air's one-pole (the lower of the two wins). This is an engine change in step 6.
+- **The clustering is per frame,** not over a time window. Records of one tick reach the module
+  in one frame, so a burst falls in one frame. A cluster plays at its loudest member's place.
+  Records under and over the water cluster apart.
+- **The gain raise is the square root of the count** (the level of that many uncorrelated
+  sounds), capped at `raise`.
+- **The budget is a bucket of one second's starts,** so a burst can start the whole budget at
+  once. It refills by `FrameData::dt` (0 in a pause), real time, so the sim speed does not
+  raise it. The
+  design names a per-kind budget: here it is per table entry, the loudest clusters first.
+- **The threshold** is on gain times distance gain only; the air, the bus gains and the user's
+  volumes are left out. At 0.001 it culls only far away: past about 3.75 km for wreck smoke, 9 km
+  for impacts and 10 km for shots. On a 3.6 km map the clustering and the budgets do the culling.
+- **`underwater` is one setting for the whole table,** not one per entry.
+- **Delays** are built and tested, but no entry of Skirmish's table has one.
+- **The record rate in a battle is not counted.** The design wanted step 6's host test to count
+  it. A count is not a timing, so the benchmark-consent rule does not cover it. What stops it is
+  the run: the counts live in the client module (`Player::counts`), which `ae-headless` does not
+  run, so counting needs new plumbing and a heavy 10,000-a-side run. Heavy runs have run this
+  machine out of memory before, and a new one is started only after asking. Nothing reads the
+  counts out yet. The budgets (40, 30, 12, 6 and 15 a second) therefore rest on no data: they
+  are untuned starting values until step 9 counts the rate and sets them.
+- **The order sound** plays on the right click the client turns into an order. A click where the
+  client finds no ground point gives the sound and no order.
+- **The table's numbers** (cell, raise, threshold, budgets, gains, distances, priorities, the
+  underwater gain and cutoff) are my starting values, not tuned or measured.
+- **The sounds come from a Python script,** not ffmpeg as in steps 1 and 3. Those three files are
+  kept as they were.
+- **No `HashMap` in the module.** `std`'s `HashMap` asks WASI for random keys (`random_get`), an
+  import the module host refuses, and the HUD failed to start. The module uses `BTreeMap`.
+- **The client's own shells stay silent** (the X key, `--explode`; as in step 3).
+
+### Step 6 review fixes (2026-12-12)
+
+A review of step 6 found four things. Three were fixed in code; the fourth is reworded above.
+
+- **No absolute f32 time in the player.** It kept `FrameData::time`, f32 seconds since the
+  module loaded: the last refill's time and each delayed start's due time. In a long session
+  those lose precision (the f32 step is about 2 ms from 4.5 h, about 8 ms by 36 h and 16 ms from 36.4 h). Widening
+  inside the module would not help, because the source is already f32. Now the player keeps no
+  clock: `sound::Frame` carries the frame's step `dt` (`FrameData::dt`, 0 in the debug pause),
+  the budgets refill by it, and each delayed start keeps the seconds it still has to wait.
+  - `FrameData::dt` is real time capped at 0.1 s by the host. After a stall the budgets and the
+    delays advance by at most 0.1 s that frame, where the old clock jumped by the whole stall.
+    In a fixed-time capture (`TerrainView::time`) `dt` still runs; only the debug pause stops it.
+- **The scene frame's glue is tested.** It moved out of `lib.rs` into `sound::Frame::of` (the
+  step, the listener, the pause, the switch, from the `FrameData`) and `sound::wants` (the
+  records' heights over the focus or the water). Two tests cover it:
+  - The host test `a_scene_frame_gives_its_step_pause_listener_and_heights` checks:
+    - the step, the pause and the listener from a `FrameData`, and a step of 0 in the pause;
+    - a land record over the focus's height and a water record over the water;
+    - through the player, a paused frame with `dt` 1 s pauses the world bus, sends its listener
+      and refills no budget.
+  - The GPU test `scene_frames_send_the_listener_and_the_pause_to_the_sound` (`ae_render --test
+    skirmish`, ignored) runs the module in WASM through the scene with a recording sink (the test
+    `App`'s new `with_audio`). Over 10 frames, the pause on at the 5th and off at the 8th, it
+    checks:
+    - one listener a frame, finite and facing the focus;
+    - the `WORLD` bus paused once and resumed once;
+    - no world sound.
+
+    The harness feeds no `fx` records, so no `Play` from a record is checked there. The HUD's
+    start does not run in it either (no paths asked).
+- **The threshold is tested where it decides.** The host test `the_threshold_culls_between_two_distances`
+  takes the table with its threshold set halfway between `impact`'s gain times distance gain at
+  200 m and at 400 m, and a budget of 2. The 200 m record starts. The 400 m one is counted quiet
+  and takes no budget: the next frame still starts one of two. The table's own 0.001 stays an
+  untuned starting value.
+- **Rejected: counting the record rate now** (the deviation above is reworded). The reviewer is
+  right that a count is not a measurement under the consent rule. The run it needs is still
+  heavy: the counts are in the client module, which `ae-headless` does not run, and a new
+  10,000-a-side run is asked for first because of its memory.
+
+Tests (run 2026-12-12, after the fix):
+
+- The module's 12 `sound::` host tests pass (`cargo test --release --manifest-path
+  client/skirmish/Cargo.toml --target-dir target/client-modules-host sound`). The delay test also
+  holds a delayed start through three paused frames, and the tests pass frame steps instead of
+  times.
+- `scene_frames_send_the_listener_and_the_pause_to_the_sound` passes with `--ignored
+  --test-threads=1`, run alone (it builds the module for WASM), and the validation layer reports
+  no messages. The rest of the GPU suites were not run.
+- `ae_render`'s clippy (all targets) passes. Clippy on the module's own manifest gives the same
+  six warnings with and without the fix, all in code it did not touch (`colorspace.rs`, `fx.rs`,
+  `wave_sources.rs`, `waves.rs`; the module is outside the lint gate).
+
+### Step 7 progress: radar records (2026-12-12)
+
+Built: an effect whose point the observer has on radar and not in line of sight reaches the
+client module as a radar record, which it hears and does not draw.
+
+- **The record** (`games/skirmish/components/src/lib.rs`): the flag `FX_RADAR` (4) and
+  `FxRecord::radar`, which zeroes `dir`, `from`, `to` and `local`, clears `FX_ATTACHED` and sets
+  `FX_RADAR`. It keeps the id, the ticks, `ack`, `pos`, `scale`, `depth`, `effect`, `seed` and
+  `FX_WATER`. A record is still 104 bytes.
+- **The stream systems** (`games/skirmish/src/view.rs`): `seen` became `sight`, which gives each
+  point one of three answers from `cover`'s bits: in sight (`COVER_LOS`), radar only
+  (`COVER_RADAR`, not `COVER_LOS`) or neither. Sonar does not count. The spectator has every point
+  in sight, so its records are as before.
+  - `view_fx`: an effect of no lifetime in sight joins the buffer as sent; one on radar only joins
+    as its radar record, at most `RADAR_FX_TICK` (64) a tick, the first sent; one outside both
+    does not join.
+  - `view_fx_lasting`: a lasting effect in sight joins in full. One on radar only joins as its
+    radar record while the buffer holds fewer than `RADAR_FX_HELD` (64) lasting radar records.
+    A held radar record whose effect is now in sight is replaced in place by the full record with
+    `ack` 0, whatever the cap. The buffer's bookkeeping for this is `FxHeld`
+    (`games/skirmish/components/src/lib.rs`), so it can be tested on the host.
+- **The module** (`client/skirmish/src/fx.rs`): `Fx::from_records` puts a radar record in
+  `heard` and starts nothing, so no burst, scar or blast (the lights come from the particles, so
+  no light either). It does not put the id in `marked`, so the scar is laid when the full record
+  comes. A lasting radar record's id goes into a new set, `sounded`, beside `marked`. A full
+  record whose id is in it is drawn part way and not heard again. `Fx::take` drops ids from
+  `sounded` once the channel no longer holds them, as it does for `marked`.
+
+Tests (all run, all pass):
+
+- The components crate's code, in the module's host tests (`client/skirmish/src/fx.rs`, which
+  builds `ae_skirmish_components` on the host; the crate has no test command of its own):
+  - `fx::tests::a_radar_record_zeroes_the_units_frame_and_keeps_where_and_what`.
+  - `fx::tests::a_lasting_effect_joins_on_radar_up_to_the_cap_and_is_upgraded_in_sight`, with a
+    cap of 2: held effects are not added again; a radar-only one joins up to the cap and is left
+    out past it; one in sight joins past the cap; a held radar record still on radar stays,
+    keeping its `ack`; in sight it is replaced in place with `ack` 0 at the cap; the replacement
+    frees a place under the cap; the counts carry over to a new `FxHeld::of`. The stream
+    system's cap of 64 is reached in `lasting_radar_records_stop_at_the_held_cap` (§ Step 7
+    review fixes).
+- `ae_services --test skirmish_stream`. The buffer checks moved into `FxCheck`, which both fights
+  use:
+  - **Allyteam observers:** the effects of no lifetime in the buffer are exactly the sent ones in
+    sight, as sent, plus the radar records of the first 64 sent on radar only, byte for byte as
+    `FxRecord::radar` makes them, and nothing outside both.
+  - **Allyteam observers, lasting effects:** each held lasting effect is live and held once,
+    in full or as a zeroed radar record that is not in sight. Every effect in sight is held in
+    full. Every effect on radar only is held, unless 64 radar records are. A full record that
+    was a radar record at the last check has `ack` 0. Any other record keeps the `ack` the client
+    gave it.
+  - **Spectator:** a third observer, on a hub of its own. Its buffer holds every sent effect as
+    sent and every lasting effect, with no radar record.
+  - `streaming_through_removals_and_recycled_indices` now runs these checks. That fight made no
+    radar record in 2,000 ticks: a unit sees 350 m, past every weapon's range (160–220 m), and a
+    factory sees 500 m and has radar to 1,500 m on the 500 m map.
+  - New `effects_on_radar_only_reach_the_buffer_as_radar_records`: the same kind of fight for
+    3,000 ticks, with Skirmish's content overlaid by a changed `defs/units.json` and
+    `data/effects.json`. A unit sees 150 m and has radar to 250 m; a factory sees 100 m and has
+    radar to 300 m; an explosion lasts 20 s. Every 30 ticks the test also sends 100 copies of a
+    sent effect at cells allyteam 0 had on radar only a tick before, and 20 at cells it had in
+    neither. Over the run:
+    - 2,474 radar records of no lifetime. 1,497 came from the sim's own sends rather than the
+      copies, all of them effects on a unit (`FX_ATTACHED` or a `from`), so radar zeroed their
+      `from`, `local` and the rest. 12 observer-ticks went past the cap.
+    - 580 effects sent outside an observer's sight and radar, none in its buffer;
+    - 92 lasting radar records, 7 of them replaced in place when they came into sight.
+
+    It asserts that each of these counts is above 0: the radar records from the sim's sends, those
+    on a unit, the capped ticks, the effects outside both, the lasting radar records and the
+    replacements.
+  - The other three tests of the file pass unchanged, among them
+    `streaming_leaves_the_match_alone`.
+- **Module host tests:**
+  - `fx::tests::a_radar_record_is_heard_and_drawn_only_when_it_comes_into_sight`: a lasting and a
+    one-off radar record are heard and start nothing over three `advance`s. The same radar record
+    again is not heard twice. The full record 6 ticks later is drawn 0.2 s in, lays its scar and
+    is not heard. A full record never on radar is heard. A new observer hears the radar record
+    again and does not lay the scar twice.
+  - `sound::tests::a_radar_record_plays_its_sound_and_its_upgrade_plays_none`: through `wants`,
+    `Frame::of` and the player, a shot and an explosion on radar each start one `Play` where the
+    records put them; the explosion's full record starts none.
+  - All 69 pass.
+- **Digests:** the two tests that pin a Skirmish digest pass unchanged:
+  `ae_services --test skirmish -- defs_spawn_with_their_values_and_team` (the golden bot match,
+  `--release`) and `ae-headless --test packages`. The stream systems run outside the tick.
+- `ae_render --test golden` passes; it builds the module for WASM. Workspace clippy,
+  `tools/clippy-guests.sh` and `tools/fmt.sh --check` are clean.
+
+Not run: the GPU suites, the full workspace suite, the device test, any `ae-client` window, and
+any measurement: neither side's hold of the `fx` channel with radar records on.
+
+Where the build differs from the design, or decides what it left open:
+
+- **The caps are 64 and 64,** untuned starting values. The design leaves them to step 9's
+  measurement of the channel's holds. Past a cap, the first sent (of no lifetime) or the first
+  rows in the run (lasting) are kept. There is no choice by effect or distance.
+- **`depth`, `FX_WATER`, the id and the ticks stay** on a radar record beside the design's `pos`,
+  `effect`, `seed` and `scale`, so a sound under the water is muffled as in sight.
+- **A radar record's place is the effect's own,** as the design says. A radar blip of a unit is
+  wobbled by up to 96 m, but a radar sound is placed exactly, so a shot heard on radar gives away
+  where it was.
+- **"Already played" means "heard".** The module skips the full record's sound when the radar
+  record went to the sound player. If the player then culled it (its budget, its threshold, the
+  cluster), the effect stays silent when it comes into sight.
+- **A switch empties `sounded`.** On an observer switch the module stops its world voices, and
+  the new observer's lasting effects are sent again. Each is heard again part way, as step 6
+  does for full records.
+- **A radar record is heard once per id,** even if it were sent twice. The stream systems never
+  send it twice; the guard is in the module only.
+- **The bookkeeping lives in the components crate** (`FxRecord::radar`, `FxHeld`), not in
+  `view.rs`. That crate builds on the host as well as for the sim, and the game crate builds
+  only for the sim. Its tests run with the module's host tests.
+- **No upgrade in the plain fight.** Skirmish's own defs give no radar-only effect in the test
+  fight. The new test changes the defs to get them.
+
+### Step 7 review fixes (2026-12-12)
+
+The review found two gaps in step 7's tests. Both are closed; no behaviour changed.
+
+- **The held cap through the stream system** (`crates/ae_services/tests/skirmish_stream.rs`).
+  The radar fight is now `radar_fight(side, life)`: units a side and the explosion's life in
+  seconds, the rest as before. Two tests run it:
+  - `effects_on_radar_only_reach_the_buffer_as_radar_records`: 200 a side, 20 s explosions, the
+    same run and assertions as before. At most 30 lasting radar records were held at once.
+  - New `lasting_radar_records_stop_at_the_held_cap`: 400 a side, 100 s explosions. An
+    observer's buffer held 64 lasting radar records on 91 observer-ticks, and 80 times a lasting
+    effect on radar only was left out at the cap. The test asserts both counts are above 0. The
+    check lets an effect on radar only be missing only when 64 are held. This run has no
+    upgrades (0), so it does not replace the first test: with 100 s explosions, 300 and 350 a
+    side gave none either.
+  - `FxCheck` counts the most radar records held at once, the observer-ticks at the cap and the
+    effects left out there, and prints them.
+- **The copied constants** (`WOBBLE`, `RADAR_FX_TICK`, `RADAR_FX_HELD`, `FX_ATTACHED`,
+  `FX_RADAR`): the stream test keeps its own copies, as the game crate builds only for the sim.
+  New `the_copied_constants_are_the_games` reads `games/skirmish/src/view.rs` and
+  `games/skirmish/components/src/lib.rs` and fails unless each `pub const` line there has the
+  test's value.
+- **`Fx::take`'s record handling** (`client/skirmish/src/fx.rs`) is now `Fx::acknowledge`, a
+  pure function over the buffer's records: it stamps `ack` on each record not drawn whose start
+  the frame shows and returns them, and drops from `marked` and `sounded` the ids the buffer no
+  longer holds. `take` reads the channel, calls it, commits if anything was acknowledged and
+  passes the records to `from_records`, as before. New module host test
+  `fx::tests::a_radar_record_upgraded_in_place_is_taken_drawn_and_not_heard` runs a buffer
+  through `acknowledge` and `from_records` for several ticks. A lasting radar record and a shot
+  are not taken before their tick. Then both are acknowledged and heard, and the explosion is not
+  drawn. Held, the radar record is not taken again and stays in `sounded`. Replaced in the same
+  slot by its full record with `ack` 0, it is taken, drawn 0.2 s in with its scar, and not heard.
+  Held in full, it is not taken again. Gone from the buffer, it leaves `marked` and `sounded`.
+
+Tests (all run, all pass): `ae_services --test skirmish_stream`, all 7; the module's host tests,
+all 70; `ae_render --test golden`, which builds the module for WASM. `ae_services` clippy (all
+targets) and `tools/fmt.sh --check` are clean; the module's clippy gives the same six warnings as
+before, none in the new code. Not run: the rest of the workspace suite, the GPU suites, any
+`ae-client` window, any measurement.
+
+### Step 8 progress: the movement hum (2026-12-12)
+
+Built in the client module and its content; the engine is unchanged (`LOOP`, `Move`, `Gain`,
+`Stop`, a looped `offset` and `cutoff` already existed) and contract 9 stays.
+
+- **The table** (`games/skirmish/content/audio/sounds.json`): a new `movement` entry, its own
+  section beside `effects` and `hud` (`sound::Movement`): `files` (loops; a unit's entity picks
+  one), `gain` 0.3, `distance` 15 m, `priority` 0.3, `voices` 12 (the most units that hum at
+  once), `speed` 0.5 m/s (a unit hums from this speed) and `range` 150 m (a unit farther from the
+  listener does not hum; without it the threshold alone would let a hum carry about 4.5 km, the
+  whole map). `Table::parse` checks it (`audio/`
+  paths, at least one; numbers in range; unknown fields refused). `Table::files` lists its files
+  last, so the HUD asks for them at its start with the rest.
+- **The movers** (`sound::movers`): when the module builds the feed for a new tick
+  (`client/skirmish/src/lib.rs`, the `rebuilt` branch), the rows read from the render world are
+  turned into movers: the rows the observer owns or sees (a blip's place is wobbled and a ghost
+  stands still; the spectator owns every row) whose position left its previous tick's. A mover's
+  speed is its travel times the sim's ticks a second (`Shape::tick_hz`); it sounds 1 m
+  (`HUM_HEIGHT`) over the ground it stands at (`Ground.y`, which the rows carry; the camera
+  focus's height when a row has none), and a diver at its depth under the water level, as under
+  the water.
+- **The player** (`Player::hum`, after the frame's effect sounds): `Frame` carries
+  `movers: Option<&[Mover]>`, `Some` on a new tick of the feed and `None` otherwise (the hums
+  stay as they are). On a new tick:
+  - each mover's loudness is its gain (times the table's `underwater` gain for a diver) times
+    the distance gain at its reference distance; of the movers fast enough, within `range` and at
+    or above the table's threshold, the loudest `voices` hum (picked with a partial selection,
+    `select_nth_unstable_by`, not a full sort; ties go to the lower entity);
+  - a humming unit counts 1.5 times as loud in the ranking (`HUM_KEEP_LOUD`) and keeps humming
+    down to half the start speed (`HUM_KEEP_SPEED`), so a unit on the edge of either does not
+    stop and start each tick;
+  - a unit that stops, leaves the feed or falls out of the loudest gets one `Stop` with a 0.25 s
+    fade (`HUM_FADE`), marked stopped in the handles kept, so a later switch does not stop it
+    again;
+  - a humming unit that moved gets a `Move` to its new place;
+  - a new one gets a `Play` with `LOOP` on the `WORLD` bus at gain 0, followed by a `Gain` to its
+    gain over 0.15 s (`HUM_FADE_IN`), from a place in the loop its entity picks (a fixed hash
+    times the loop's length), so the same loop on many units does not sound as one. A diver's
+    is muffled with the table's `underwater` gain and cutoff.
+  - A hum the engine reports ended unasked (stolen, dropped) waits 1 s (`HUM_RETRY`, run down by
+    the frames' steps) before its unit is tried again. A loop not decoded yet (length 0) starts
+    nothing and is asked for again at the next tick.
+  - An observer switch stops the hums with the other world voices (step 6) and forgets them; the
+    new observer's movers start theirs in the same frame, after the stops, under new handles.
+  - In the debug pause (`P` pauses the sim and sets `debug::PAUSED` together,
+    `bins/ae-client/src/play.rs`) the feed gets no new tick and the frames step 0, so nothing
+    changes, and the voices stand still on the paused `WORLD` bus.
+  - With no new tick for a second of frame steps (`HUM_STALE`; the sim stalled, or the feed
+    stopped ticking) the hums end, faded: the units they followed are no longer known to move. The
+    next tick starts them again. The rule counts the module's frames, so it does not cover the
+    render frames stopping (the window minimized): the engine fades the module's voices out then
+    (§ Step 8 review fixes).
+- **The loop** (`games/skirmish/content/audio/hum.wav`, from `games/skirmish/sounds/make.py`'s
+  `hum`): 2 s, 48 kHz mono 16-bit PCM, 192 KB. A 50 Hz drone with its second to fourth harmonics,
+  swelling 1.5 times a second, over noise shaped in the frequency domain (60 Hz to about 400 Hz).
+  Every partial and the swell make whole periods in the 2 s, and the noise is periodic, so the
+  last sample runs on into the first; `write` no longer fades a loop's ends (`looped=True`). Two
+  runs give the same bytes; the other files did not change. Synthesised, so no licence terms; not
+  tuned by ear.
+
+Tests (all run after the last code edit; heavy runs capped with `systemd-run` at 12G):
+
+- Module host tests (`cargo test --release --manifest-path client/skirmish/Cargo.toml`): 80 pass,
+  among them these new ones:
+  - `a_unit_that_stops_ends_its_hum` (the step's check): a unit that stops gets one `Stop` with
+    the hum's fade and no new `Play`; one slowed to just over half the speed hums on, while a unit
+    at that speed that has not hummed starts nothing; one under half the speed stops; once ended,
+    a switch stops nothing more.
+  - `a_unit_that_leaves_the_feed_ends_its_hum` (the step's check): one `Stop`, once; back in the
+    feed and moving, it hums again under a new handle.
+  - `a_row_that_stops_then_leaves_the_feed_ends_its_hum_through_the_scene_glue` (both checks
+    through the scene's path): feed rows through `movers`, `Frame::of` with `Some` and
+    `Player::frame`, a tick at a time: a moving row starts one `Play` at its ground plus 1 m, the
+    next tick one `Move`; a row standing where it stood gets one `Stop`; moving again, a new
+    `Play`; gone from the rows, one `Stop`; then nothing.
+  - `the_hums_end_when_the_feed_stops_ticking_but_not_in_a_pause`: 100 paused frames change
+    nothing; running frames with no new tick end the hum with one `Stop` once a second has
+    passed; a new tick starts it again.
+  - `a_moving_unit_hums_a_loop_faded_in_and_moved_with_it`: the `Play` (`LOOP`, `WORLD`, the
+    table's distance and priority, gain 0, an offset within the loop) and the `Gain` right after
+    it; another unit starts at another offset; a new tick sends one `Move`, a frame with no new
+    tick and a tick where the unit stood still send none; a diver's hum is muffled.
+  - `only_the_loudest_units_hum_and_one_on_the_edge_does_not_flap`: of 24 movers and one far past
+    the range, the nearest 12 hum; a unit 1 m nearer than the twelfth changes nothing; one much
+    nearer takes the quietest's place (one `Stop`, one `Play`); a lone unit 1 m past `range` does
+    not hum, 1 m inside it does (the threshold case was added in § Step 8 review fixes).
+  - `a_hum_the_engine_ended_waits_before_it_is_tried_again`: a hum reported ended unasked
+    starts again after 1 s (within two frames of it), with no `Stop` or `Move` meanwhile; a loop
+    of length 0 starts nothing and starts at the next tick once it has a length.
+  - `a_switch_stops_each_hum_once_and_starts_the_new_observers`.
+  - `movers_are_the_own_and_seen_rows_that_move`: own and seen moving rows count, blips, ghosts
+    and still rows do not; the speed (0.3 m a tick at 30 Hz is 9 m/s), the height over `Ground.y`
+    or the focus, a diver under the water; the spectator owns every row, so every moving row
+    counts for it.
+  - `the_hum_loops_with_no_step_at_its_seam`: the file is 48 kHz mono 16-bit, and the step from
+    its last sample to its first is at most a quarter of its largest step between samples
+    (measured by hand: 12 against 244, in 16-bit units).
+  - The table test also refuses four bad `movement` entries and checks that the loop is asked for
+    last.
+  - Checked by hand that the tests catch the rules: with `HUM_KEEP_LOUD` at 1, or with no wait
+    after an unasked end, the ranking and the retry tests fail.
+- `ae-client` (7 `audio::` tests pass):
+  - `every_file_of_skirmishs_sound_table_decodes_and_the_effects_are_mono` now also decodes the
+    movement hum's files through the client's sink and checks they are mono.
+  - New `the_skirmish_hum_fades_in_loops_with_no_step_and_ends_after_its_stop`: `hum.wav` played
+    as the module plays it (`LOOP`, gain 0 and a `Gain` in the same batch, from 1.9 s in),
+    panned, through the client's sink and the mixer for 3 s. The first 5 ms is under 0.2 of the
+    steady level (measured 0.00017 against 0.029); the last second, past the loop's length, is
+    as loud as the first; the largest step within 1,000 samples of the second wrap is at most 1.1
+    times the largest elsewhere (measured 0.00092 against 0.00125). After a `Stop` with a 0.25 s
+    fade the mix is exactly silent from 0.3 s, and the handle is reported ended.
+  - The 4 ignored `hud::tests::skirmish_` tests pass with `--ignored --test-threads=1`; the click
+    test now expects 11 files asked for, `audio/hum.wav` last. The other two ignored `hud::`
+    tests passed before the follow-up commit, which did not touch the HUD.
+- `ae_render --test golden` (2; builds the module for WASM) passes, and so does the GPU test
+  `scene_frames_send_the_listener_and_the_pause_to_the_sound` alone with `--ignored`: its harness
+  has no moving rows, and it still sees no world `Play`.
+- `cargo clippy --workspace --all-targets -- -D warnings` and `tools/fmt.sh --check` are clean;
+  the module's own clippy gives the same warnings as before, none in the sound files.
+
+Deviations from the design and choices it left open:
+
+- **A cap, a range, a ranking and hysteresis.** The design said one voice per moving unit near
+  the listener. The module keeps at most `voices` (12), the loudest within `range` (150 m) and
+  above the table's threshold, and the keep rules above (1.5 times in the ranking, half the
+  speed), my starting values. Ranking takes a pass over every moving row the observer owns or
+  sees on each new tick (a partial selection, no full sort); its cost in a big battle is not
+  measured.
+- **The stale rule.** Hums end after a second with no new tick outside a pause; the design did
+  not say what happens when the feed stops.
+- **Movers from the rows, not the feed's columns.** The rows carry `Ground.y`, the columns do
+  not. Positions are the tick's, not interpolated between ticks: a hum is up to one tick ahead
+  of the unit as drawn, and moves once a tick (when the unit moved), not each frame.
+- **Blips and ghosts make no hum.** A blip's place is wobbled and a ghost stands still; only own
+  and seen rows count (the spray's rule in `Fx::motion`). The spectator owns every row
+  (`feed::shown`), so it hears every moving row; the sim streams it no ghosts.
+- **The fade-in costs the hum its steals.** A hum starts at gain 0 and fades in with a `Gain`,
+  since a loop entered at an offset starts mid-waveform. The engine scores a `Play` by its own
+  gain, so at the voice limit a hum's `Play` scores 0 and is dropped: a hum never steals. Its
+  unit then waits 1 s and tries again.
+- **The cutoff is set at the start.** A unit that dives or surfaces while it hums keeps the gain
+  and cutoff it started with (no command changes a voice's cutoff).
+- **One loop for every unit.** No sound per class or for floating hulls, and the speed changes
+  neither pitch nor gain; the table has one `movement` entry.
+- **WAV, not Ogg.** The design says loops should be `.ogg`; at 2 s, 192 KB of PCM WAV kept
+  `make.py` free of an encoder, and PCM WAV loops without a gap (step 2's ADPCM note).
+- **Run in WASM with moving rows since the review** (§ Step 8 review fixes): the GPU test
+  `moving_rows_hum_through_the_scene`. Through the real mixer only the command pattern ran (the
+  `ae-client` test); nothing has been heard.
+
+### Step 8 review fixes (2026-12-12)
+
+The review found one bug, one wrong sentence and two gaps in the tests. All four are fixed.
+
+- **Hums played on while the window was minimized.** The render thread skips whole frames while
+  the window is minimized or has no size (and while the swapchain cannot be made), so the module
+  ran no frame: its stale rule counts frame steps and never fired, and up to 12 loops droned at
+  their last places while the sim went on. Now `RenderApp::frames_stopped` (a new hook, default
+  empty) is called once when the frames stop, and again only after a frame has run.
+  `SceneApp` fades every voice of its module out over 0.1 s (`ae_render::module::IDLE_FADE`,
+  through `AudioSink::end_all`, as a trap does). The wrappers (`Probed` in
+  `bins/ae-client/src/shadow_pages.rs`, the GPU tests' `App`) pass it on. The engine reports
+  the voices ended as any that end, at the module's next frame: the debug pause's bus state is
+  untouched, and the hums come back once the frames resume, 1 s later (`HUM_RETRY`, as for a
+  hum ended unasked) and at a fresh tick's places. UI sounds end too. While no frame runs the
+  module starts nothing, so nothing new plays until the window comes back.
+  - Deviation: the review proposed pausing the instance's buses or muting `WORLD` while
+    minimized. Ending the voices needs no state to restore, cannot undo the debug pause (the
+    module sends a `Bus` only when its pause changes), and does not resume stale explosion tails.
+  - If the instance's command queue is full at that moment, the end is carried to its next batch,
+    that is, to the first frame after the restore.
+  - The hook also runs when the swapchain cannot be made: `Swapchain::recreate` refuses only a
+    surface of zero extent, which is the minimized case on some platforms, not a resize.
+  - New `ae_audio` test
+    `an_end_all_with_a_fade_ends_and_reports_every_voice_on_a_running_or_paused_bus`: three
+    positioned loops on `WORLD` and a flat one on `UI`, `WORLD` running and then paused, and
+    `end_all(0.1)`: past the fade no voice plays, the four handles are reported ended and the
+    mix is silent.
+- **The spectator and ghosts.** The docs said the spectator hears no ghosts' hum; the code and
+  the test say it does: `feed::shown` makes every row the spectator's own before it looks at
+  `Ghost`, and the sim streams the spectator no ghosts (`games/skirmish/src/view.rs`: every row
+  is its own). The docs and the test's comment now say so; the code is unchanged.
+- **The threshold tested.** `only_the_loudest_units_hum_and_one_on_the_edge_does_not_flap` now
+  raises a table's threshold so a hum fades under it at 50 m, inside the 150 m range: a mover at
+  45 m hums, one at 55 m does not. With the threshold filter removed from `Player::hum` the test
+  fails (checked by hand). Its "too far to hear" mover is described as past the range, which is
+  what stopped it.
+- **The scene's wiring.** The movers are now made from the rows the feed takes
+  (`rows[..capacity]`, as `Feed::build` clamps them), so a row past the capacity, not drawn, does
+  not hum. New GPU test `moving_rows_hum_through_the_scene` (`crates/ae_render/tests/skirmish.rs`,
+  `#[ignore]`d): two own units moving 4 m a tick at the camera's focus, the feed's capacity 1, the
+  module built for WASM with the game's content and a recording sink. It gets exactly one `Play`
+  with `LOOP` on `WORLD`, at the first unit; then `frames_stopped` gives one `end_all` with
+  `IDLE_FADE`. Passing the full rows instead fails it with two hums (checked by hand).
+
+Tests (capped with `systemd-run` at 12G). The `ae_audio` test was added last and ran
+after that; the other runs below predate it, and it touched no code they build.
+
+- Module host tests: 80 pass.
+- `ae_audio` test `an_end_all_with_a_fade_ends_and_reports_every_voice_on_a_running_or_paused_bus`
+  passes.
+- `ae_render` lib test `module::tests::a_sink_gets_the_batches_and_hears_of_traps_stopped_frames_and_drops`
+  (now also `SceneWasm::end_sounds` gives one `end_all` with `IDLE_FADE`) passes.
+- GPU tests `moving_rows_hum_through_the_scene` and
+  `scene_frames_send_the_listener_and_the_pause_to_the_sound`, with `--ignored --test-threads=1`,
+  pass.
+- `cargo clippy --workspace --all-targets -- -D warnings` and `tools/fmt.sh --check` are clean.
+- Not tested: the render thread's call itself (`render_main` needs a window; no test minimizes
+  one).
+
+### After the first listening (2026-12-12)
+
+The reserve, the 300 m split, the reference distances and the rolloff below are since replaced:
+§ One model of how sound carries.
+
+The user ran `ae-client` and heard a battle near the camera but nothing of one far off, and
+nothing at `--camera 10508,12987,1003,0.780,0.950`. Two causes, from the code:
+
+- **The budget went to the near fight.** The clusters take each effect's budget loudest first, so
+  a near fight wanting more than the budget took every start and a far one started none (counted
+  `over`, never reaching the mixer).
+- **The listener was far from everything.** At 0.5 and that camera it sat 501 m from the focus,
+  408 m above it, so a shot at the centre of the screen played at 0.02 (−34 dB) with its highs cut
+  above about 1.3 kHz, and the hum (150 m range) never played. The impacts had nothing below
+  600 Hz, so the air's low-pass left almost nothing of them far off.
+
+The changes:
+
+- The table's `reserve` (0.25) and `far` (300 m): a start farther than `far` from the listener on
+  the ground (x and z, so the camera's height does not count) is far. A near start leaves the last
+  `reserve × budget` tokens of its effect's bucket; a far one may take any (since then
+  each has its own bucket, § A far fight no longer silences a near one). A near fight alone
+  starts `⌊budget × 0.75⌋` a second, a far one alone the whole budget.
+- The listener's default is 0.7 (`--listener`, `audio.listener`): at that camera 301 m from the
+  focus.
+- The reference distances are raised (table above; shot 25 → 60 m, impact 20 → 50, explosion
+  60 → 150, wreck smoke 15 → 30, water hit 30 → 70, hum 15 → 30 and its range 150 → 400 m). At
+  301 m a shot plays at 0.08 (−22 dB), an explosion at 0.5.
+- `impact.wav` and `impact_b.wav` gain a low thud (95 Hz falling to 60) in `make.py`.
+
+Tests: the module's host tests (81, with the new
+`a_near_fight_leaves_the_reserve_to_a_far_one`), the two GPU sound tests, workspace clippy and
+`tools/fmt.sh --check` pass. Still not heard on a device by anyone but the user; their check of
+these values is pending.
+
+**Then** (the user heard the pitch rise with the sim's speed):
+
+- **Late starts in real seconds.** An effect's age is sim seconds (`fx.rs`, `(tick − 1 + alpha −
+  start) / 30`), so at 4x a sound started four times further into its file: its low attack cut
+  (heard as a higher pitch) or the sound dropped as older than itself. Even at 1x the feed's
+  interpolation delay cut up to about 66 ms. The module now measures the sim's speed
+  (`SimRate`), divides the age and the delay by it, and starts a sound 0.1 s late or less from its
+  beginning. Pitch stays fixed (the user's choice: no pitch with the game's speed).
+- **The air a tenth as thick** (`ae_audio::space::AIR_SCALE` 0.1): 7.8 kHz at 300 m instead of
+  2 kHz. Recoil's default air absorption (`snd_airAbsorption` 0.1 on OpenAL's) is as light.
+
+**Recoil's rolloff** (since removed, § One model of how sound carries). Recoil
+(`~/RecoilEngine/rts/System/Sound/OpenAL/SoundSource.cpp`, `Sound.cpp`) puts the listener at the
+camera's eye and uses OpenAL's inverse distance with a reference distance of 200 elmos (25
+OpenAL units) for every sound and a rolloff of 5, times `min(600 / camera height over the ground
+or water, 1)` (in elmos), so the rolloff flattens as the camera rises. Here:
+
+- `Listener` gains `rolloff` (a word on the wire; the contract stays at 9, as for
+  `Play.cutoff`). The engine's distance gain is `r / (r + rolloff·(d − r))` for every positioned
+  voice from that `Listener` on (0 or less: 1).
+- Skirmish sends the table's `rolloff` (5) times `min(rolloff_height / h, 1)`, `rolloff_height`
+  75 m (Recoil's 600 elmos at 8 elmos an OpenAL unit), `h` the listener's height over the ground
+  at the focus. Its threshold and hum ranking use the same gain.
+- The listener stays at 0.7 and the reference distances stay the table's (Recoil: the eye and
+  25 units for all). At `--camera 10508,12987,1003,0.780,0.950` the listener is 245 m over the
+  focus: rolloff 1.53, so a shot at the focus (301 m, r 60 m) plays at 0.4 × 0.14 (−25 dB;
+  −22 dB at `r / d`) and an explosion at 0.39 (−8 dB). Zoomed in (listener under 75 m) it is
+  5: a shot 300 m off is at 0.048 of its gain against 0.2 at `r / d`.
+
+Tests: the module's host tests (84), `ae_audio` (73, with
+`the_listeners_rolloff_steepens_or_flattens_the_distance_gain`), the ABI's round trip, the two GPU
+sound tests and workspace clippy pass. The user listened with the three changes (late starts,
+the thinner air, the rolloff) on 2026-12-12 and judged it perceptually better; the values are
+still the starting ones, not tuned further.
+
+Then the user zoomed in on a bridge and heard nothing of a fight far off: at rolloff 5 near the
+ground a shot 1 km away is at −46 dB, an explosion at −29 dB. The table's `rolloff` is now 2
+(Recoil's 5 kept only in the history): at 1 km zoomed in a shot is at −38 dB and an explosion
+at −22 dB (`r / d`: −32, −16); at the high camera above (listener 245 m up, rolloff 0.61) a shot
+at the focus is at −19 dB and an explosion at −4 dB.
+
+### The hum and the rumble fade with distance (2026-12-12)
+
+Since replaced: § One model of how sound carries.
+
+The user heard the units' hum at `--camera 2813,2703,1472,0.780,0.950` and none one wheel notch
+out, at `..,1673,..`. The listener is 359 m over the focus at the first and 408 m at the second, and
+the hum was cut at the table's `range`, then 400 m. It was cut loud: the rolloff falls with the
+listener's height, so straight above a unit the distance gain stays near 1/6 at any height, and 12
+hums together were at −15 dB right up to the cut. The rumble had the same edge at `near` (600 m),
+where a zone started at its highest level.
+
+- **The hum** has a new table number, `full`: whole within it, then the square of the way left to
+  `range` (`Movement::fade`), on top of the distance gain. `full` is 150 m and `range` 800. The
+  ranking and the threshold use the faded gain. Each tick a hum whose gain changed by more than 5%
+  gets a `Gain` with a 0.1 s glide (`HUM_STEP`, `HUM_GLIDE`); before, the gain was sent once, at
+  the start.
+- **The rumble** rises from 0 at `near` to its whole level at twice it (`RUMBLE_RISE`, a
+  smoothstep), then falls as `near / d` to the floor as before. The keep margin at 0.8 of `near` is
+  gone: at the edge the level is under the gain a rumble starts at.
+
+The hum's level for a listener straight above a dense army, 12 hums, summed as powers (computed
+from the table, not recorded):
+
+| Camera distance (pitch 0.95) | Listener's height | Before | Now |
+|---|---|---|---|
+| 603 m | 147 m | −13.6 dB | −13.6 dB |
+| 1,006 m | 246 m | −14.3 dB | −17.1 dB |
+| 1,472 m | 359 m | −14.6 dB | −21.3 dB |
+| 1,673 m | 408 m | silent | −23.5 dB |
+| 2,169 m | 529 m | silent | −30.0 dB |
+| 2,802 m | 684 m | silent | −44.8 dB |
+| 3,620 m | 883 m | silent | silent |
+
+Tests (module host tests):
+`the_hum_fades_as_the_camera_rises_and_is_never_cut` raises the listener 2% a tick over 900 moving
+units (no step over 2.5 dB until 40 dB under the loudest, silent past the range) and checks the two
+cameras; `a_rumble_fades_in_past_near_and_out_again_and_is_never_cut` takes the listener out from a
+busy zone and back; `a_divers_hum_keeps_the_waters_gain_as_it_fades`. With either old edge put back,
+or the hum's gain never updated, they fail. Not yet heard by the user.
+
+### A far fight no longer silences a near one (2026-12-12)
+
+The two buckets are since replaced by one with no line between near and far: § One model of how sound carries.
+
+Found by the review of the fades, in the code of § After the first listening. Near and far starts
+shared one bucket per effect: a near start needed the reserve and one more in it, a far one only
+one. With far records arriving faster than the refill (a big battle sends far more than any budget),
+the far ones took each start as it came, the bucket never rose to what a near one needs, and the near
+fight fell silent: the reserve gave the far ones everything, not a quarter. Moving the camera so that
+part of a fight passed `far` (300 m) cut its near shots.
+
+Now each effect has two buckets (`Tokens`): near starts refill at 0.75 of the budget, far ones at
+0.25 plus what the near ones leave with their bucket full. A near fight keeps its share whatever is
+far off, and a far fight alone still has the whole budget a second, though only the reserve at once
+(7 impacts, not 30). The budgets themselves are as they were.
+
+Tests: `a_busy_far_fight_never_silences_a_near_one` (both wanting more than the budget for 10 s:
+22.5 near and 7.5 far impacts a second; the old bucket started 0 near), and
+`a_near_fight_leaves_the_reserve_to_a_far_one` for the far fight alone. Not yet heard by the user.
+
+### One model of how sound carries (2026-12-13)
+
+The user asked for a consistent propagation model that game designers can understand, in place of fixes
+to single transitions. There were three distance laws (the effects', the hum's, the rumble's) and
+about 15 numbers that acted on each other. With the rolloff lowered by the listener's height, a shot
+straight below played at about −19 dB from 442 m up and −20 dB from 3 km, and one 600 m away at −34 dB
+from a low camera and −18 dB from a high one. The designers' guide is `docs/sound-for-designers.md`.
+
+- **One law** (`ae_render_abi::module::audio::distance_gain`, called by the mixer, the module and
+  `ae-tool sounds`): 1 within `near`, `near / d · (far − d) / (far − near)` to `far`, 0 from there on. A
+  `far` of 0 or less, not finite or not past `near` is `near / d` at any distance.
+- **The wire:** `Play` has `near` and `far` in place of `distance`, and `Listener` lost `rolloff`. The
+  contract stays 9 (it reached `master` with this already in it); a module and a client must still be built from the same
+  commit.
+- **The table:** every sound in the world has `level` (dB), `near` and `far`, the last two required.
+  `rolloff`, `rolloff_height`, `reserve`, the 300 m `far`, the hum's `full` and `range` and the
+  rumble's `floor` and `half` are gone. The culling's numbers are under `limits`.
+- **The hum** is a looping voice at its `level`; the engine fades it every frame, so the module no
+  longer sends gains for it.
+- **The din** (`Din`, in place of the rumble): every record of an effect with an entry feeds its 500 m
+  zone, and the zone's gain follows its activity only: half the level's gain at `busy` (60) effects a
+  second, each counted by its level's gain. Its distance is the one law's, so it plays near too. Its
+  `near` is 3 km and its `far` 50 km: past the map's edge, so a busy battle is heard from anywhere on
+  it.
+  - The proposal the user approved had a sound either play by itself or feed the din. Computed over
+    distance, a small fight then got quieter and louder again as the listener backed away (a sound past its
+    `far` joined the din whole). With every record feeding it, each part only falls with distance, so
+    the sum does.
+  - At 14 km a busy zone's din is about 10 dB under the rumble's old level (−24 dB at its busiest, against −15).
+- **The budget** is one bucket per effect again, with no line between near and far (`take`): a start
+  heard at the share `s` of its level (its distance, the water and its cluster's raise) needs
+  `1 + 3 · (1 − s)` in the bucket. So quiet starts leave room for louder ones that come later, a far
+  fight alone still has the whole budget a second, and a near one is never starved. The first version held
+  back half the bucket, by distance alone; the review found that a fast zoom out then silenced a busy
+  battle for up to half a second, and that a loud cluster could be starved by nearer single shots.
+- **The table's parser** is its own file (`client/skirmish/src/sound_table.rs`), which `ae-tool sounds`
+  includes: the tool refuses what the client refuses (the client then plays nothing at all).
+- **What changed to the ear** at the camera's focus: at 1,472 m a shot goes from −19 to −24 dB and an
+  explosion from −5 to −7; at 3,600 m, −20 to −40 and −6 to −16.
+
+Tests, in the module: `every_sound_is_whole_to_near_and_fades_without_a_step_to_far` (every entry of the
+content's table), `a_battle_only_ever_fades_as_the_camera_zooms_out` (a skirmish, a fight and a battle
+with 400 units on the move, from 20 m to 12 km in steps of 4%: the steady sounds and all of them never
+rise by more than the din's gain step and the shots' scatter, nor fall over 3 dB in a step),
+`a_distance_is_the_same_whichever_way_it_goes`, `a_busy_far_fight_never_takes_a_near_ones_starts`,
+`the_louder_start_goes_first_whatever_makes_it_louder`, `a_jump_of_the_camera_does_not_silence_a_busy_battle`,
+`a_small_budget_keeps_a_start_for_a_near_one_too`. In the
+engine: `a_voice_fades_to_silence_at_its_far`, `a_sound_is_whole_to_near_and_fades_to_nothing_at_far`. With
+the hum cut at 400 m again, the din silenced near, or the budget's hold removed, they fail.
+
+**First listening (2026-12-13).** The user found the din a bit too loud up close, the explosions'
+fade about right, and the ring in the shots fading too fast. Changed in the table only:
+
+- **The ring** is the impact's (partials at 0.9 to 4.4 kHz; nothing else in a fight rings). Computed from the
+  files, A-weighted and with the air's filter, a hit and an explosion are within 5 dB of each other up
+  close, but the hit was 16 dB under at a camera distance of 1,500 m and 31 dB at 3,600 m. Its
+  `near` and `far` go from 80 m and 1.2 km to 150 m and 3 km: now 8 and 10 dB under.
+- **The din's** `level` goes from −8 to −12 dB. With `near` at 3 km that is at every zoom, not only up
+  close.
+
+The user listened again with these values and found them acceptable.
+
+### Not in this design
+
+- Music: streaming `.ogg` from a decode thread through a ring buffer, seeking for loops,
+  crossfades.
+- Geometry: terrain occlusion, reflections, reverb, pathing.
+- Doppler, source directivity, personal HRTFs (SOFA files).
+- Fields of order 2 or higher.
+- A device choice and a settings file.
+- The HUD's controls: the listener slider, the headphones/speakers switch and the volumes (flags
+  and `audio.listener` only in this design).
+
+### Step 9 progress: measured (2026-12-12)
+
+Measured with the user's consent on an otherwise idle machine: Ryzen 9 5900X (24 threads),
+RTX 3060 Ti, release builds, the `powersave` governor with `balance_performance`, the desktop and
+a browser open. A mix frame makes 10.67 ms of sound; over 5.33 ms the voice limit falls.
+
+Built for it:
+
+- **The mixer times its frames** (`ae_audio::timing`): a histogram in 10 µs bins from the clock
+  readings the voice limit already takes, with each frame's `hrtf` calls and positioned voices.
+  `AE_AUDIO_STATS=S` prints a line every S seconds. The allocation test still counts 0.
+- **An offline sweep** (`cargo run --release -p ae_audio --example mix_cost`): looping noise
+  voices, no device, flat out and paced at one frame each 10.67 ms.
+
+**In battle: `--battle --seconds 120 --volume 0`,** 10,000 a side on the default device
+(`--volume 0` is applied after the mix, so the load stays). Windows of 10 s from 60 s to 110 s,
+the fight in full:
+
+| Run | mean | p99 (a window's worst) | longest frame | `hrtf` calls, mean and most | positioned voices |
+|---|---|---|---|---|---|
+| Headphones, default camera, two runs | 0.88 ms | 1.26 ms | 2.9 ms | 41, 44 | 50 |
+| Headphones, camera 120 m from the front's middle (12 hums) | 0.93 ms | 1.35 ms | 2.3 ms | 40, 43 | 59 |
+| Speakers | 0.45 ms | 0.64 ms | 2.0 ms | 0 | 49 |
+
+- The mixer takes 8 % of a core on headphones and 4 % on speakers. No run had a frame over
+  budget or past its 10.67 ms, or a voice stolen. A callback that wakes late is not counted.
+- The longest frame of any run was 3.7 ms, in `--battle2` (180 s; mean 0.89 ms).
+- SDL's audio thread ran with no real-time priority here (`SCHED_OTHER`, nice 0).
+
+**Offline, paced** (the second of two runs; they agree within 2 % on the means). Flat out the
+means are 17 to 27 % lower:
+
+| Voices | mean | p99 | longest |
+|---|---|---|---|
+| None | 55 µs | 70 µs | 230 µs |
+| 16, all direct | 316 µs | 400 µs | 603 µs |
+| 32, all direct | 563 µs | 670 µs | 852 µs |
+| 33: 32 direct, one in the field | 662 µs | 950 µs | 1.1 ms |
+| 128: 32 direct, 96 in the field | 1.39 ms | 1.64 ms | 1.8 ms |
+| 256: 32 direct, 224 in the field | 2.33 ms | 2.55 ms | 2.9 ms |
+| 256, the nearest 32 changing every frame (72 calls) | 2.70 ms | 3.06 ms | 3.1 ms |
+| 256 on speakers | 1.98 ms | 2.34 ms | 2.6 ms |
+
+- **`hrtf` is not the main cost.** One call takes 7.6 µs with the set's 513 taps. A direct voice
+  costs about 12 µs in all, flat out. A voice in the field costs 6 µs, with no convolution of its
+  own: reading the sound, the low-pass and the encode.
+- **257 taps** take 5.8 µs a call, 24 % less. SADIE's HRIRs are 256 taps and the converter pads
+  them with zeros. **257 is used since** (the user's choice, 2026-12-12). The two sets' output through
+  `hrtf` differs by 91 dB below the signal, for noise and for clicks, over 200 directions that
+  turn as they play. The tables here were measured at 513.
+
+**The `fx` channel's holds** (observer 0, about 34 KB shared; windows of 10 s from 70 s on; runs
+alternated with `master` at `4e167be`):
+
+| | sim hold, mean | render hold, mean | render hold, p99 |
+|---|---|---|---|
+| `master`, three runs | 18 to 19 µs | 9 µs | 33 µs |
+| This branch before the fix, two runs | 30 µs | 47 to 48 µs | 131 µs |
+| This branch after the fix, two runs | 20 to 21 µs | 8 to 9 µs | 33 µs |
+
+- **Step 7 had lengthened both holds.** The module's cleanup of `marked` had moved inside its
+  turn, scanning about 350 records for each of about 270 ids. `view_fx_lasting` built the whole
+  record of each lasting effect every tick, held already or not, with its water lookup.
+- **Fixed:** the cleanup (`Fx::forget`) runs after the turn, against a set. `FxHeld::wants` is
+  asked before a record is built.
+- After the fix at most 0.3 % of the sim's turns waited in a run, 19 µs at worst.
+
+**The records and the budgets.** At the fight's height about 2,800 new records a second reach the
+module, and about 88 sounds a second start (3 %). Each budget is spent in full: 12 explosions, 30
+impacts, 40 shots and 6 wreck smokes a second. Most of the rest are over the budget, the others
+clustered.
+
+What it says about the values step 9 was to set (only N was changed since, to 64):
+
+- **N = 32 is cheap, and 64 would be too.** (The user then chose 64, the same day: the
+  tables here are at 32, § At N = 64 has the rest.) About 17 voices are past the nearest in battle. At 64
+  all of them would be direct and the field, with its 8 calls, idle: an estimated 0.1 ms more a
+  frame. The worst case (256 voices, every slot busy) would rise by about 0.7 ms, to about 3.4 ms.
+- **The 8 speakers stay;** folding them into 4 filters would save under 0.1 ms a frame.
+- **257 taps would save about 0.08 ms a frame** and half the set's size (switched since).
+- **The budgets are a choice by ear.** 50 of the 256 voices play in battle.
+- **The floor of 32 voices** under load costs 0.56 ms here, so it does not keep a frame over
+  budget on this machine.
+
+**At N = 64** (same day, machine and conditions; one `--battle` of 100 s on headphones, the
+default camera, then the sweep once):
+
+| | at 32 | at 64 |
+|---|---|---|
+| Battle: mean | 0.88 ms | 0.97 ms |
+| Battle: p99 (a window's worst), longest frame | 1.26, 2.9 ms | 1.33, 2.2 ms |
+| Battle: `hrtf` calls, voices in the field (means) | 41, 17 | 50, 0 |
+| Paced, 128 voices: mean | 1.39 ms | 1.60 ms |
+| Paced, 256 voices: mean, longest | 2.33, 2.9 ms | 2.54, 3.1 ms |
+| Paced, 256 voices, the nearest N changing every frame: mean, longest | 2.70, 3.1 ms | 3.30, 4.5 ms |
+
+- Every positioned voice of the battle (54 at most in a frame once the fight was on, 62 as the armies met, where the run's longest frame took 2.6 ms) had its own
+  `hrtf`; the field was never decoded. No frame ran over budget and no voice was stolen.
+- The last row is a scene made for the worst case; its longest frame is 0.8 ms under the budget.
+
+Not measured: **radar records.** None came in `--battle` or `--battle2`, for observer 0: every
+effect that reached the client was in sight. The caps (64 a tick, 64 held) rest on no data. Nor were
+dropouts at the device (no count of them was taken, and nobody listened: the runs were at volume
+0), a slower CPU, or the movement hum's ranking on its own.
+
 ## TODO (open, not a priority now)
+
+- **Sound** (§ Sound: our own mixer over SDL3, HRTF from the `hrtf` crate; built and measured,
+  § Step 1 progress, § Step 2 progress, § Step 3 progress, the HRIR set and the voices, § Step 4
+  progress, § Step 5 progress, § Step 6 progress, § Step 6 review fixes, § Step 7 progress, § Step 7 review fixes,
+  § Step 8 progress, § Step 8 review fixes, § Step 9 progress):
+  - The user's choice left from step 9: the budgets. And the proposals not
+    yet confirmed (the section's second list). No open question
+    remains: the last, the HRIR set, was decided on 2026-12-12.
+  - Skirmish's eleven sounds are synthesised placeholders, not tuned by ear; so are the sound
+    table's levels, `near` and `far`, priorities, budgets and limits, the listener's 0.7 (§ After the first listening), the field's level gains, the limiter's
+    values (2 ms, 100 ms, −1 dBFS) and the steal and pause fades.
+  - The voice limit under load (over half a frame's period: down by an eighth, floor 32; up 32
+    after a second) and the underrun count have run only on a test clock: no frame ran over
+    budget in step 9's battles, 3.7 ms at the longest. A slower CPU is not measured.
+  - A voice in the field costs 6 µs a frame, about what an `hrtf` call does (§ Step 9 progress):
+    the per-sample read is where a cheaper mixer would start, if one is ever needed.
+  - Through `hrtf`, the field is 1.2–2.4 dB louder than the direct path for Skirmish's low-heavy
+    sounds (§ Step 4 progress): tune by ear, or decode in two bands.
+  - The budgets start about 88 of the 2,800 sounds a second a 10,000-a-side fight sends (§ Step 9
+    progress). The mixer has room for more: raise them by ear.
+  - Radar records (§ Step 7 progress): the caps (64 a tick, 64 held) are untuned, and neither
+    side's hold of the `fx` channel with them on is measured: step 9's battles had none, so it
+    needs a scene built for it. A radar sound is placed
+    exactly, where a unit's blip is wobbled: decide whether to wobble it. An effect whose radar
+    sound the player culled stays silent when it comes into sight.
+  - The movement hum (§ Step 8 progress): its numbers (12 voices, 0.5 m/s, 50 to 800 m, the keep rules, the fades, the 1 s retry and stale time) are untuned, and its
+    ranking's cost in a big battle is not measured on its own; one loop serves every unit, with no per-class sound and no pitch or gain from speed. While the window is
+    minimized the module's voices end (§ Step 8 review fixes); no test minimizes a window.
 
 - **Render scale and sharpening** (§ RG12, Built):
   - The game's material samplers get no mip LOD bias for the render scale (NIS's guide:

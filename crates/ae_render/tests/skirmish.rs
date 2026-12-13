@@ -294,6 +294,8 @@ pub struct App {
     /// More `key=value` lines for the module.
     pub settings: String,
     probes: Vec<Probe>,
+    /// The module's sound (`with_audio`).
+    audio: Option<Arc<dyn ae_render::module::AudioOut>>,
     app: Option<SceneApp>,
 }
 
@@ -348,8 +350,15 @@ impl App {
             decals: None,
             settings: String::new(),
             probes: Vec::new(),
+            audio: None,
             app: None,
         }
+    }
+
+    /// The module plays through `audio`.
+    pub fn with_audio(mut self, audio: Arc<dyn ae_render::module::AudioOut>) -> Self {
+        self.audio = Some(audio);
+        self
     }
 
     pub fn with_units(mut self, setup: UnitsSetup) -> Self {
@@ -629,7 +638,8 @@ impl App {
             Box::new(inputs),
             Box::new(NoAssets),
         )
-        .with_content(Some(content()), Default::default());
+        .with_content(Some(content()), Default::default())
+        .with_audio(self.audio.clone());
         if let Some(frames) = self.ui.clone() {
             app = app.with_client(Box::new(move || {
                 Ok(Box::new(Publish(frames)) as Box<dyn ae_render::scene::ClientStep>)
@@ -802,6 +812,12 @@ impl RenderApp for App {
 
     fn recorder(&mut self) -> &mut dyn Recorder<GamePass> {
         self.inner().recorder()
+    }
+
+    fn frames_stopped(&mut self) {
+        if let Some(app) = self.app.as_mut() {
+            app.frames_stopped();
+        }
     }
 
     fn status(&self) -> String {
@@ -1844,6 +1860,220 @@ fn pause_holds_the_water_clock() {
     println!("pause: {still} bytes differ from the pause frame; unpaused, {waves}");
     assert_eq!(still, 0, "the water moved while paused");
     assert!(waves > 100, "the water did not move when unpaused: {waves}");
+    assert_clean(&gpu);
+}
+
+/// What the module's sound sink was sent: each batch, the paths asked for
+/// (every one ready, 0.5 s long) and each `end_all`'s fade.
+#[derive(Default)]
+struct SoundLog {
+    paths: Vec<String>,
+    batches: Vec<Vec<ae_render_abi::module::audio::Command>>,
+    end_all: Vec<f32>,
+}
+
+struct RecordedSound(Arc<Mutex<SoundLog>>);
+
+impl ae_render::module::AudioOut for RecordedSound {
+    fn instance(&self) -> Box<dyn ae_render::module::AudioSink> {
+        Box::new(RecordedSink(self.0.clone()))
+    }
+}
+
+struct RecordedSink(Arc<Mutex<SoundLog>>);
+
+impl ae_render::module::AudioSink for RecordedSink {
+    fn sound(&self, path: &str) -> u32 {
+        let mut log = self.0.lock().unwrap();
+        log.paths.push(path.into());
+        log.paths.len() as u32 - 1
+    }
+    fn ready(&self, _: u32) -> u32 {
+        1
+    }
+    fn length(&self, _: u32) -> f32 {
+        0.5
+    }
+    fn submit(&mut self, batch: &[ae_render_abi::module::audio::Command]) {
+        self.0.lock().unwrap().batches.push(batch.to_vec());
+    }
+    fn ended(&mut self, _: &mut Vec<u32>) {}
+    fn end_all(&mut self, fade: f32) {
+        self.0.lock().unwrap().end_all.push(fade);
+    }
+}
+
+/// The scene's frames reach the module's sound (`sound::frame` in WASM):
+/// each frame sends its listener, between the camera's eye and its focus,
+/// and the pause pauses the `WORLD` bus and resumes it, once each way. The
+/// harness feeds no `fx` records and no moving rows, so no world sound
+/// starts here (the host tests in `client/skirmish/src/sound_tests.rs`
+/// cover the records' culling and the movement hum's rules;
+/// `moving_rows_hum_through_the_scene` its wiring).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn scene_frames_send_the_listener_and_the_pause_to_the_sound() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::Headless;
+    use ae_render_abi::module::audio::{BUS_WORLD, Command};
+
+    let gpu = gpu();
+    let n = 65usize;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.4; n * n],
+    };
+    let info = TerrainInfo::new(&heightmap, 16.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let log = Arc::new(Mutex::new(SoundLog::default()));
+    let mut app = App::new(source).with_audio(Arc::new(RecordedSound(log.clone())));
+    let mut headless = Headless::new(&gpu, &mut app, target(160, 120), config()).unwrap();
+    headless.frames(&mut app, 4).unwrap();
+    app.view().lock().unwrap().paused = true;
+    headless.frames(&mut app, 3).unwrap();
+    app.view().lock().unwrap().paused = false;
+    headless.frames(&mut app, 3).unwrap();
+    headless.finish().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+
+    let log = log.lock().unwrap();
+    let commands: Vec<Command> = log.batches.iter().flatten().copied().collect();
+    let listeners: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::Listener(l) => Some(*l),
+            _ => None,
+        })
+        .collect();
+    println!(
+        "sound: {} batches, {} listeners, {} paths asked",
+        log.batches.len(),
+        listeners.len(),
+        log.paths.len()
+    );
+    assert_eq!(listeners.len(), 10, "one listener a frame");
+    for l in &listeners {
+        assert!(l.pos.iter().chain(&l.forward).all(|v| v.is_finite()), "{l:?}");
+        assert!(l.forward.iter().any(|&v| v != 0.0), "it faces the focus: {l:?}");
+    }
+    let buses: Vec<(u32, u32)> = commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::Bus(b) => Some((b.bus, b.paused)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buses, [(BUS_WORLD, 1), (BUS_WORLD, 0)], "paused, then resumed");
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c, Command::Play(p) if p.bus == BUS_WORLD)),
+        "no records or movers, no world sounds"
+    );
+    assert_clean(&gpu);
+}
+
+/// The movement hum's wiring in the scene (`client/skirmish/src/lib.rs`):
+/// a new tick of the feed whose rows move starts a looping `WORLD` voice
+/// for a unit near the listener, only for the rows the feed takes (its
+/// capacity is 1 here: the second moving row is not drawn and does not
+/// hum). When the frames stop (`RenderApp::frames_stopped`, the window
+/// minimized) the module's voices fade out over `IDLE_FADE`.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn moving_rows_hum_through_the_scene() {
+    use ae_render::module::IDLE_FADE;
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::Headless;
+    use ae_render::units::UnitClass;
+    use ae_render_abi::module::audio::{BUS_WORLD, Command, LOOP};
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let n = 65usize;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.4; n * n],
+    };
+    let info = TerrainInfo::new(&heightmap, 16.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    // (x, y, prev_x, prev_y): two own units moving 4 m a tick, at the
+    // camera's focus.
+    let units = [(512.0f32, 512.0f32, 508.0f32, 512.0f32), (520.0, 512.0, 516.0, 512.0)];
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for &(x, y, px, py) in &units {
+        let words = [
+            x.to_bits(),
+            y.to_bits(),
+            px.to_bits(),
+            py.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            0.0f32.to_bits(),
+            1.0f32.to_bits(),
+            4.0f32.to_bits(),
+            0,
+        ];
+        for (a, word) in words.into_iter().enumerate() {
+            columns[a].push(word);
+        }
+    }
+    let setup = UnitsSetup {
+        world: unit_world(7, columns, 0),
+        looks: 0,
+        posed: Vec::new(),
+        capacity: 1,
+        tick_hz: 30,
+        classes: vec![UnitClass {
+            color: [1.0, 0.02, 0.02],
+            gamut: Gamut::Bt709,
+            floats: false,
+        }],
+        min_pixels: 28.0,
+        models: Vec::new(),
+    };
+    let log = Arc::new(Mutex::new(SoundLog::default()));
+    let mut app = App::new(source)
+        .with_units(setup)
+        .with_audio(Arc::new(RecordedSound(log.clone())));
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = Vec2::new(512.0, 512.0);
+        view.camera.pitch = 1.0;
+        view.camera.distance = 60.0;
+    }
+    let mut headless = Headless::new(&gpu, &mut app, target(160, 120), config()).unwrap();
+    headless.frames(&mut app, 4).unwrap();
+    headless.wait().unwrap();
+    RenderApp::frames_stopped(&mut app);
+    headless.finish().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+
+    let log = log.lock().unwrap();
+    let hums: Vec<_> = log
+        .batches
+        .iter()
+        .flatten()
+        .filter_map(|c| match c {
+            Command::Play(p) if p.bus == BUS_WORLD && p.flags & LOOP != 0 => Some(*p),
+            _ => None,
+        })
+        .collect();
+    println!("hums: {hums:?}");
+    assert_eq!(hums.len(), 1, "one hum: the row past the capacity is not drawn");
+    assert!(
+        (hums[0].pos[0] - 512.0).abs() < 1.0 && (hums[0].pos[2] - 512.0).abs() < 1.0,
+        "the first row's: {:?}",
+        hums[0].pos
+    );
+    assert_eq!(log.end_all, [IDLE_FADE], "the stopped frames end the sounds");
     assert_clean(&gpu);
 }
 

@@ -13,6 +13,8 @@
 //! ae-tool model info FILE.aemodel      # its parts, sizes and load time
 //! ae-tool capture-diff DIR-A DIR-B      # compare AE_TEST_CAPTURE_DIR PPMs byte for byte
 //! ae-tool render-graph [MODULE] [...]  # a render module's baked frame graph as .dot, no GPU
+//! ae-tool hrir SOFA OUT.bin [--taps 257|513]  # SADIE II D1's HRIRs to the set ae_audio embeds
+//! ae-tool sounds [TABLE.json] [--listener T] [--at M,M,...]  # each sound's level at a range of camera distances
 //! ae-tool hooks install                # point git at the tracked .githooks/
 //! ```
 //! `<base>` and `<head>` are report files or directories of reports
@@ -27,7 +29,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod check_math;
+mod hrir;
 mod render_graph;
+mod sounds;
 
 const USAGE: &str = "usage:
   ae-tool bench list
@@ -44,6 +48,8 @@ const USAGE: &str = "usage:
   ae-tool render-graph [MODULE] [--map land|water] [--map-cells N] [--units N] [--water-quality off|m7|reflect|refract|full]
       [--no-shadows] [--no-particles] [--no-decals] [--readback] [--hdr hdr10|scrgb] [--size WxH] [--set KEY=VALUE]... [--out FILE.dot]
   ae-tool check-math
+  ae-tool hrir SOFA OUT.bin [--taps 257|513]
+  ae-tool sounds [TABLE.json] [--listener T] [--at M,M,...]
   ae-tool hooks install";
 
 /// Runs `ae_nav`'s `navbench` binary from the same target directory
@@ -365,6 +371,8 @@ fn main() -> ExitCode {
         Some("capture-diff") => capture_diff(&args[1..]),
         Some("render-graph") => render_graph::render_graph(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("check-math") => check_math::check_math(&args[1..]),
+        Some("sounds") => sounds::sounds(&args[1..]).map(|()| ExitCode::SUCCESS),
+        Some("hrir") => hrir::hrir(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hooks") => match args[1..] {
             [ref cmd] if cmd == "install" => hooks_install().map(|()| ExitCode::SUCCESS),
             _ => {

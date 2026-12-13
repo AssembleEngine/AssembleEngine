@@ -5,3 +5,9 @@
 # to be in canonical form) — so a Windows checkout under `core.autocrlf`
 # fails them while every line matches.
 * text=auto eol=lf
+# Sound files and the decoder's references are bytes, never text.
+*.wav binary
+*.ogg binary
+*.f32 binary
+# The HRIR set (assets/hrtf) is bytes.
+*.bin binary
