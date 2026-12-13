@@ -72,16 +72,17 @@ def shot_b():
     return one_pole(0.5 * crack + 0.4 * thump, 110.0, high=True)
 
 
-def impact(seed, partials):
-    # A hit on metal: a noise tick, a few inharmonic partials ringing
-    # out over about 0.2 s, and a low thud under them (95 Hz falling to
-    # 60) so a far hit, its highs taken by the air, is still heard.
-    s = t(0.35)
-    tick = noise(len(s), seed) * np.exp(-s * 90.0)
-    ring = sum(a * np.sin(2 * np.pi * f * s) * np.exp(-s * d) for f, a, d in partials)
-    f = 60.0 + 35.0 * np.exp(-s * 12.0)
-    thud = np.sin(2 * np.pi * np.cumsum(f) / RATE) * np.exp(-s * 16.0)
-    return 0.6 * tick + 0.5 * ring + 0.7 * thud
+def impact(seed, start_hz):
+    # A ground strike: a sharp crack, a low thud that carries at a distance,
+    # and the softer grit of scattered debris.
+    s = t(0.26)
+    dust = noise(len(s), seed)
+    crack = one_pole(one_pole(dust, 4800.0), 650.0, high=True) * np.exp(-s * 85.0)
+    grit = one_pole(one_pole(dust, 1600.0), 180.0, high=True)
+    grit *= np.minimum(1.0, s / 0.012) * np.exp(-s * 24.0)
+    f = 68.0 + (start_hz - 68.0) * np.exp(-s * 42.0)
+    thud = np.sin(2 * np.pi * np.cumsum(f) / RATE) * np.exp(-s * 35.0)
+    return 0.85 * crack + 0.65 * thud + 0.7 * grit
 
 
 def wreck_smoke():
@@ -171,8 +172,8 @@ def rumble():
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     write("shot_b.wav", shot_b(), 0.8)
-    write("impact.wav", impact(21, [(1130.0, 1.0, 22.0), (2710.0, 0.6, 30.0), (4390.0, 0.4, 40.0)]), 0.8)
-    write("impact_b.wav", impact(22, [(940.0, 1.0, 20.0), (2330.0, 0.7, 28.0), (3870.0, 0.4, 36.0)]), 0.8)
+    write("impact.wav", impact(21, 148.0), 0.8)
+    write("impact_b.wav", impact(22, 123.0), 0.8)
     write("wreck_smoke.wav", wreck_smoke(), 0.6)
     write("water_hit.wav", water_hit(), 0.8)
     write("select.wav", select(), 0.5)
