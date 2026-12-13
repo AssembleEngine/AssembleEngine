@@ -174,8 +174,8 @@ barriers are inferred):
 Ownership is decided by the baked graph, not the flags: `terrain.frag` loses the tint and
 caustics only in a graph with `water.underwater`; `water.draw` samples refraction only in
 a graph with `water.refraction`; `render/post`, which declares no water pass, therefore
-keeps M7 water byte for byte. The M7 shaders never read `WaterLook`, so their SPIR-V and
-frames stay identical (`tests/spirv.rs`, `tests/gpu.rs` `m16_baseline_*`).
+keeps M7 water byte for byte. The M7 shaders never read `WaterLook`, so their SPIR-V
+stays identical (`tests/spirv.rs`).
 
 ## Contracts that shape the port
 
@@ -800,9 +800,8 @@ The prototype (a checkout with the temporary `--camera` option described above):
 ```
 
 The checked-in images are those captures resized to 800x450 with optimized PNG encoding.
-The baseline gates that pin the engine's pre-M16 frames and shader binaries are
-`crates/ae_render/tests/data/m16_baseline.txt` and `tests/data/m16_spirv.txt`; see
-`tests/gpu.rs` (`m16_baseline_*`) and `tests/spirv.rs`. The shader gate pins the compiler's
+The gate that pins the engine's shader binaries is `crates/ae_render/tests/spirv.rs`, with
+their hashes in `tests/data/m16_spirv.txt`. It pins the compiler's
 identity with the binaries: on the pinned toolchain a hash difference is shader drift and
 fails, on a different supported compiler it is advisory (with the files printed), and
 `AE_STRICT_SPIRV=1` requires the pinned toolchain.

@@ -5059,16 +5059,6 @@ fn shadow_levels_follow_the_receiver() {
         legacy,
         false,
     );
-    // Other blends (`shadows.blend`; 0.5 and the default 0.125 above): the
-    // coarse share rising over the whole step, or a quarter of it around
-    // its middle, one level alone elsewhere. Measured, no comparison
-    // asserted.
-    for band in [1.0f32, 0.25] {
-        for (name, cameras) in [("zoom", &zoom), ("fov", &fov), ("pan", &pan)] {
-            check(&format!("{name}, blend {band}"), cameras, band);
-        }
-    }
-
     // The silhouette: its pixels read fine levels, the ground behind it
     // coarse ones, every lookup answered.
     let cameras = [base];
@@ -11651,260 +11641,6 @@ fn decal_normals_follow_the_footprint_and_compose() {
     assert_clean(&gpu);
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x100_0000_01b3);
-    }
-    hash
-}
-
-/// `device | driver`, the key `tests/data/m16_baseline.txt` sections use.
-/// The driver is `VkPhysicalDeviceProperties::driverVersion` as the driver
-/// reports it (hexadecimal: vendor-specific encodings decode differently).
-fn m16_device_key(gpu: &GpuDevice) -> String {
-    let properties = unsafe { gpu.instance.instance.get_physical_device_properties(gpu.physical) };
-    format!("{} | {:#010x}", gpu.device_name, properties.driver_version)
-}
-
-/// The pinned hashes: device key -> fixture -> hash.
-fn m16_pinned() -> &'static BTreeMap<String, BTreeMap<String, u64>> {
-    static PARSED: OnceLock<BTreeMap<String, BTreeMap<String, u64>>> = OnceLock::new();
-    PARSED.get_or_init(|| {
-        let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-        let mut key = String::new();
-        for line in M16_PINNED.lines() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("# ") {
-                key = rest.trim().to_string();
-                continue;
-            }
-            if line.starts_with('#') {
-                continue;
-            }
-            let (name, hash) = line
-                .split_once(' ')
-                .unwrap_or_else(|| panic!("m16_baseline.txt: line without a hash: {line:?}"));
-            assert!(!key.is_empty(), "m16_baseline.txt: {name} before a device line");
-            let hash = u64::from_str_radix(hash, 16).unwrap_or_else(|_| panic!("bad hash {hash:?}"));
-            out.entry(key.clone()).or_default().insert(name.to_string(), hash);
-        }
-        out
-    })
-}
-
-/// One pre-M16 fixture's frame: [`M16_EXTENT`], a fixed camera and time on
-/// the crossing maps (the land crossing when `wet` is false, the water
-/// crossing otherwise), their units, and, with `observer`, the observer's
-/// looks (own, enemy, blip and selection/ghost) so a blip's shadow is in
-/// frame.
-fn m16_frame(gpu: &Arc<GpuDevice>, wet: bool, observer: bool, surface: bool) -> Vec<u8> {
-    use ae_render::terrain::info::VisionGrid;
-    use ae_render::terrain::view::{TerrainSource, VisionFeed, VisionFrame};
-    use ae_render::thread::{TargetInfo, run_headless};
-    use ae_render::units::{UnitClass, UnitsSetup};
-
-    let terrain = if wet {
-        ae_nav::scenario::water_crossing_terrain(512)
-    } else {
-        ae_nav::scenario::land_crossing_terrain(512)
-    };
-    let level = terrain.has_water().then_some(terrain.water_level() as f32 * 0.1);
-    let source = Arc::new(TerrainSource::cells(
-        nav_cells(&terrain),
-        terrain.geom.cell_size,
-        None,
-        level,
-    ));
-    let side = terrain.geom.world_width();
-    // The water crossing's big lake; the land crossing's middle.
-    let target = if wet {
-        glam::Vec2::new(side * 0.52, side * 0.63)
-    } else {
-        glam::Vec2::new(side * 0.5, side * 0.5)
-    };
-    // The looks: three plain classes, or the observer's own, enemy, blip
-    // and selection classes (the client's order and count for two real
-    // classes).
-    let colors: Vec<[f32; 3]> = if observer {
-        vec![
-            [0.95, 0.75, 0.10],
-            [0.80, 0.12, 0.08],
-            [0.88, 0.55, 0.14],
-            [0.55, 0.20, 0.10],
-            [0.6, 0.6, 0.6],
-            [1.0, 1.0, 1.0],
-        ]
-    } else {
-        vec![[1.0, 0.8, 0.1], [0.9, 0.9, 0.95], [0.8, 0.1, 0.1]]
-    };
-    let classes: Vec<UnitClass> = colors
-        .iter()
-        .enumerate()
-        .map(|(i, &color)| UnitClass {
-            gamut: ae_render::colorspace::Gamut::Bt709,
-            color,
-            floats: i % 2 == 1,
-        })
-        .collect();
-    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
-    for i in 0..400u32 {
-        let (x, y) = (
-            target.x - 665.0 + (i % 20) as f32 * 70.0,
-            target.y - 665.0 + (i / 20) as f32 * 70.0,
-        );
-        let class = i % classes.len() as u32;
-        for (a, word) in [
-            x.to_bits(),
-            y.to_bits(),
-            x.to_bits(),
-            y.to_bits(),
-            0.0f32.to_bits(),
-            (-0.5f32 / (1.25f32).sqrt()).to_bits(),
-            0.0f32.to_bits(),
-            (1.0f32 / (1.25f32).sqrt()).to_bits(),
-            0.0f32.to_bits(),
-            (-0.5f32 / (1.25f32).sqrt()).to_bits(),
-            0.0f32.to_bits(),
-            (1.0f32 / (1.25f32).sqrt()).to_bits(),
-            6.0f32.to_bits(),
-            class,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            columns[a].push(word);
-        }
-        columns[ATTR_VIEW].push(match (observer, class) {
-            (true, 2 | 3) => 1, // Seen.
-            (true, 4) => 2,     // Blip.
-            _ => 0,             // Own or unfiltered.
-        });
-    }
-    let feed = unit_world(1, at_rest(columns), 2);
-    let mut app = App::new(source).with_water().with_shadows().with_units(UnitsSetup {
-        world: feed,
-        looks: 2,
-        posed: Vec::new(),
-        capacity: 512,
-        tick_hz: 30,
-        classes,
-        min_pixels: 5.0,
-        models: Vec::new(),
-    });
-    if observer {
-        // The observer's vision, as the client attaches it: a fixed feed of
-        // line of sight and explored cells, so the water's fog-of-war branch
-        // is in frame (the lake straddles the sight boundary and the river
-        // beyond it is never seen). A regression that draws every water
-        // pixel as seen changes the frame.
-        let grid = VisionGrid {
-            width: 32,
-            height: 32,
-            cell_size: side / 32.0,
-        };
-        let (stride, words) = (grid.stride(), grid.words());
-        let (mut los, mut explored) = (vec![0u64; words], vec![0u64; words]);
-        for row in 0..grid.height as usize {
-            for col in 0..grid.width as usize {
-                let bit = 1u64 << (col % 64);
-                if col < 17 {
-                    los[row * stride + col / 64] |= bit;
-                }
-                if col < 19 {
-                    explored[row * stride + col / 64] |= bit;
-                }
-            }
-        }
-        let feed = Arc::new(VisionFeed::new(grid));
-        feed.publish(Arc::new(VisionFrame { tick: 1, los, explored }));
-        app = app.with_vision(feed);
-    }
-    {
-        let view = app.view();
-        let mut view = view.lock().unwrap();
-        view.camera.target = target;
-        view.camera.pitch = 0.6;
-        view.camera.distance = 1600.0;
-        // A fixed heading, so the frame does not depend on the default.
-        view.camera.yaw = 0.35;
-        view.water = surface;
-    }
-    app.create_offscreen(gpu, M16_EXTENT).unwrap();
-    let target = TargetInfo {
-        extent: M16_EXTENT,
-        format: vk::Format::R8G8B8A8_SRGB,
-        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
-    };
-    let config = ExecutorConfig {
-        frames_in_flight: 2,
-        profile: false,
-        bake: BakeOptions::default(),
-        record_threads: 1,
-    };
-    run_headless(gpu, &mut app, target, M16_FRAMES, config).unwrap();
-    let pixels = app.readback().unwrap();
-    assert_clean(gpu);
-    ae_render::thread::RenderApp::destroy(&mut app, gpu);
-    pixels
-}
-
-/// Render `name`'s fixture and compare its frame hash with the pinned one,
-/// or print the hashes and skip on an unknown device.
-fn m16_check(gpu: &Arc<GpuDevice>, name: &str, water: bool, observer: bool, surface: bool) {
-    let key = m16_device_key(gpu);
-    let pinned = m16_pinned();
-    let pixels = m16_frame(gpu, water, observer, surface);
-    let hash = fnv(&pixels);
-    let Some(section) = pinned.get(&key) else {
-        eprintln!(
-            "M16 baseline skipped on an unknown device; paste into tests/data/m16_baseline.txt:\n\
-             # {key}\ndry {dry:016x}\nwet {wet:016x}\nobserver {observer:016x}\noff {off:016x}",
-            dry = fnv(&m16_frame(gpu, false, false, true)),
-            wet = fnv(&m16_frame(gpu, true, false, true)),
-            observer = fnv(&m16_frame(gpu, true, true, true)),
-            off = fnv(&m16_frame(gpu, true, false, false)),
-        );
-        return;
-    };
-    let Some(&want) = section.get(name) else {
-        panic!("tests/data/m16_baseline.txt has no {name} for {key}");
-    };
-    assert_eq!(
-        hash, want,
-        "the {name} frame changed ({hash:016x}, pinned {want:016x}). Frames change only in a \
-         commit whose message gives the reason, which also re-pins this hash."
-    );
-}
-
-#[test]
-#[ignore = "needs a Vulkan 1.3 GPU"]
-fn m16_baseline_dry_frame_is_unchanged() {
-    m16_check(&gpu(), "dry", false, false, true);
-}
-
-#[test]
-#[ignore = "needs a Vulkan 1.3 GPU"]
-fn m16_baseline_wet_frame_is_unchanged() {
-    m16_check(&gpu(), "wet", true, false, true);
-}
-
-#[test]
-#[ignore = "needs a Vulkan 1.3 GPU"]
-fn m16_baseline_observer_frame_is_unchanged() {
-    m16_check(&gpu(), "observer", true, true, true);
-}
-
-#[test]
-#[ignore = "needs a Vulkan 1.3 GPU"]
-fn m16_baseline_water_off_frame_is_unchanged() {
-    m16_check(&gpu(), "off", true, false, false);
-}
-
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn water_volume_shows_snells_window_and_crosses_the_near_plane_smoothly() {
@@ -12216,19 +11952,6 @@ fn water_quality_draws_and_resizes_with_the_surface_enabled_and_disabled() {
     }
     assert_clean(&gpu);
 }
-
-/// The pinned hashes, as committed.
-const M16_PINNED: &str = include_str!("data/m16_baseline.txt");
-
-/// The baseline fixtures' extent (M16.1: 320x180).
-const M16_EXTENT: vk::Extent2D = vk::Extent2D {
-    width: 320,
-    height: 180,
-};
-
-/// Frames drawn per fixture: at 1/60 s each, the last is a fixed animation
-/// time (8/60 s) with the water, decals and particles all moving.
-const M16_FRAMES: usize = 8;
 
 fn volume_test_source() -> Arc<TerrainSource> {
     use TerrainSource;
@@ -12884,7 +12607,7 @@ fn described_plan_matches_the_declared_one() {
 }
 
 /// A rebuild of the whole renderer gives its global-set handles back
-/// (M15): ten full rebuilds and ten full retargets of the scene app (the
+/// (M15): three full rebuilds and three full retargets of the scene app (the
 /// module's state, its pipelines and samplers, the engine's inputs and the
 /// tail) do not grow the registry's live counts, and still draw the same
 /// frame. Then the uniform array is filled to the device's capacity.
@@ -12940,7 +12663,7 @@ fn rebuild_cycle(gpu: &Arc<GpuDevice>) {
     let first = app.readback().unwrap();
     let corner = &first[(8 * SCENE_EXTENT.width as usize + 8) * 4..][..3];
     assert_eq!(corner, [255, 0, 255], "{label}: the HUD's box is drawn");
-    for (step, full_retarget) in (0..20).map(|step| (step, step >= 10)) {
+    for (step, full_retarget) in (0..6).map(|step| (step, step >= 3)) {
         headless.wait().unwrap();
         if full_retarget {
             // Retarget's full path (an offscreen app always takes it)

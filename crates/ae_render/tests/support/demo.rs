@@ -303,7 +303,6 @@ mod gpu {
             bindless: &mut ae_render::bindless::Bindless,
             target_format: vk::Format,
         ) -> Result<Self> {
-            let device = &gpu.device;
             let sampler_info = vk::SamplerCreateInfo::default()
                 .mag_filter(vk::Filter::NEAREST)
                 .min_filter(vk::Filter::NEAREST)
@@ -313,7 +312,7 @@ mod gpu {
             let sampler_index = bindless.sampler(&sampler_info)?.index;
             let layout = bindless.pipeline_layout();
             let triangle = pipeline::graphics_pipeline(
-                device,
+                &gpu,
                 &GraphicsDesc {
                     vertex: spirv!("triangle.vert"),
                     fragment: spirv!("triangle.frag"),
@@ -325,9 +324,9 @@ mod gpu {
                     glow_blend: Blend::Off,
                 },
             )?;
-            let filter = pipeline::compute_pipeline(device, spirv!("demo_filter.comp"), layout)?;
+            let filter = pipeline::compute_pipeline(&gpu, spirv!("demo_filter.comp"), layout)?;
             let composite = pipeline::graphics_pipeline(
-                device,
+                &gpu,
                 &GraphicsDesc {
                     vertex: spirv!("fullscreen.vert"),
                     fragment: spirv!("composite.frag"),

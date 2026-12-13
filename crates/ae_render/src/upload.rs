@@ -646,7 +646,7 @@ impl MipGen {
                 ],
             )?;
             m.layout = crate::pipeline::pipeline_layout(d, &[m.set_layout], 8, compute)?;
-            m.pipeline = crate::pipeline::compute_pipeline(d, crate::pipeline::spirv!("mipgen.comp"), m.layout)?;
+            m.pipeline = crate::pipeline::compute_pipeline(gpu, crate::pipeline::spirv!("mipgen.comp"), m.layout)?;
             if levels < 2 {
                 return Ok(());
             }

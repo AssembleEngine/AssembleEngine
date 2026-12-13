@@ -1058,14 +1058,15 @@ impl<'a> Grid<'a> {
         let mut best: Option<(f32, usize, Vec3)> = None;
         let rings = self.dims.iter().max().copied().unwrap_or(1) as isize;
         for ring in 0..=rings {
-            for z in home[2] - ring..=home[2] + ring {
-                for y in home[1] - ring..=home[1] + ring {
-                    for x in home[0] - ring..=home[0] + ring {
-                        let d = (x - home[0]).abs().max((y - home[1]).abs()).max((z - home[2]).abs());
-                        let inside = [x, y, z].iter().zip(self.dims).all(|(&v, n)| v >= 0 && v < n as isize);
-                        if d != ring || !inside {
-                            continue;
-                        }
+            // The ring's cells inside the grid, in z, y, x order: a whole row
+            // where z or y is on the ring, else the row's two ends.
+            let span = |k: usize| (home[k] - ring).max(0)..=(home[k] + ring).min(self.dims[k] as isize - 1);
+            for z in span(2) {
+                for y in span(1) {
+                    let row = (z - home[2]).abs() == ring || (y - home[1]).abs() == ring;
+                    let xs = if row { span(0) } else { home[0] - ring..=home[0] + ring };
+                    let step = if row { 1 } else { 2 * ring as usize };
+                    for x in xs.step_by(step).filter(|&x| x >= 0 && x < self.dims[0] as isize) {
                         let cell = &self.cells[(z as usize * self.dims[1] + y as usize) * self.dims[0] + x as usize];
                         for &t in cell {
                             let t = t as usize;

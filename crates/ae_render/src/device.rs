@@ -255,6 +255,10 @@ pub struct GpuDevice {
     pub instance: Arc<GpuInstance>,
     pub physical: vk::PhysicalDevice,
     pub device: ash::Device,
+    /// Every pipeline is made through it, so a shader the process compiled
+    /// before is not compiled again: not by a scene made anew on this device,
+    /// nor on a later device ([`PIPELINES`]).
+    pub pipeline_cache: vk::PipelineCache,
     pub queue_family: u32,
     pub queue: vk::Queue,
     pub allocator: Mutex<Option<Allocator>>,
@@ -571,10 +575,12 @@ impl GpuDevice {
         } else {
             0.0
         };
+        let pipeline_cache = pipeline_cache(&device)?;
         Ok(Self {
             instance,
             physical,
             device,
+            pipeline_cache,
             queue_family,
             queue,
             allocator: Mutex::new(Some(allocator)),
@@ -668,9 +674,27 @@ impl GpuDevice {
     }
 }
 
+/// The pipeline cache's data as the process's last device left it, for the
+/// next device. The driver checks its header and starts empty on data of
+/// another GPU or driver.
+static PIPELINES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// A pipeline cache that starts from [`PIPELINES`].
+fn pipeline_cache(device: &ash::Device) -> Result<vk::PipelineCache> {
+    let kept = PIPELINES.lock().unwrap_or_else(|p| p.into_inner());
+    let info = vk::PipelineCacheCreateInfo::default().initial_data(&kept);
+    unsafe { device.create_pipeline_cache(&info, None) }.context("vkCreatePipelineCache")
+}
+
 impl Drop for GpuDevice {
     fn drop(&mut self) {
         self.wait_idle();
+        unsafe {
+            if let Ok(data) = self.device.get_pipeline_cache_data(self.pipeline_cache) {
+                *PIPELINES.lock().unwrap_or_else(|p| p.into_inner()) = data;
+            }
+            self.device.destroy_pipeline_cache(self.pipeline_cache, None);
+        }
         // The allocator must free its memory blocks before the device goes.
         drop(self.allocator().take());
         unsafe { self.device.destroy_device(None) };

@@ -552,7 +552,7 @@ heavy; the touched packages ran: `ae_render`, `ae_render_abi`, `ae-render-sdk`, 
 Guards that cover less than before:
 
 - The SPIR-V gate (`tests/spirv.rs`) pins only the engine's and the tests' 19 shaders; the
-  module's are not pinned (the frame-identity baselines, `m16_baseline_*`, run on the module).
+  module's are not pinned, and no test pins a whole frame's hash.
 - The goldens and `ae-tool render-graph` declare the units before the engine inputs are created:
   the model settings are not there yet, so their plans declare the model passes with no commands.
 - `ae-client --bench` records no longer carry the readback counters (`leaves`, `drawn`,

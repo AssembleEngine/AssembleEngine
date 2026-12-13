@@ -18,7 +18,7 @@
 //!   foxes hold their places, the factories start a minute in and their
 //!   foxes gather at the rally points, the bots attack-move waves at the
 //!   enemy base, and the match ends with a winner at a pinned tick and
-//!   digest (the golden), the same at 1, 2 and 4 workers over small row
+//!   digest (the golden), the same at 1 and 4 workers over small row
 //!   ranges. On the way the foxes run and idle, every shot sends its
 //!   weapon's muzzle flash on the `fx` channel (read here from the
 //!   channel's outbox), a hit its impact, a Heavy's cannon blast its own
@@ -36,9 +36,10 @@
 //!   and weapon files the game refuses.
 //! * Ten thousand foxes stand in their disc while a few enemies circle it:
 //!   answered aims point where they were asked, fallen foxes lie for the
-//!   death script's sleep in ticks, the same at 4 and 1 workers.
+//!   death script's sleep in ticks.
 //!
-//! One runtime at a time: the column arena is process-wide.
+//! Runtimes share nothing, so the tests run in parallel, a few at a time for
+//! their memory ([`turn`]).
 
 use ae_bot::SkirmishBot;
 use ae_catalog::{Catalog, def_id};
@@ -61,7 +62,8 @@ use ae_store::render::RenderWorld;
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 const UNITS: u64 = 6;
 /// The golden bot match's tick cap: a match still on by then has stalled
@@ -110,8 +112,28 @@ fn streamed(rt: &mut Runtime, world: &mut World, observer: u32) -> Result<Vec<(u
     Ok(out)
 }
 
-/// The tests take turns (one runtime at a time).
-static ONE_RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// How many of the tests' runtimes live at once, for the machine's memory.
+const RUNTIMES: usize = 6;
+
+/// A test's leave to have a runtime, until dropped.
+struct Turn;
+
+static TAKEN: Mutex<usize> = Mutex::new(0);
+static GIVEN_BACK: Condvar = Condvar::new();
+
+/// Waits while [`RUNTIMES`] others have a runtime.
+fn turn() -> Turn {
+    let taken = TAKEN.lock().unwrap();
+    *GIVEN_BACK.wait_while(taken, |n| *n >= RUNTIMES).unwrap() += 1;
+    Turn
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TAKEN.lock().unwrap() -= 1;
+        GIVEN_BACK.notify_one();
+    }
+}
 
 fn decode<T: Copy>(bytes: &[u8]) -> T {
     unsafe { bytes.as_ptr().cast::<T>().read_unaligned() }
@@ -180,9 +202,45 @@ impl FxTap {
 /// A sent effect record's `pos`, and its `local` when it is on its unit.
 type Sent = ([f32; 3], Option<[f32; 3]>);
 
+/// What every test's [`Game`] shares: the game built, its models read and
+/// its map made once for the process. Not the catalogue: it carries the
+/// content's `data/` files, and a test's own weapons are one.
+struct Shared {
+    wasm: Vec<u8>,
+    schema: ae_sim::schema::Schema,
+    models: ModelPlugin,
+    nav: NavPlugin,
+}
+
+fn content() -> Result<ae_vfs::Vfs> {
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
+    Ok(vfs)
+}
+
+fn shared() -> Result<&'static Shared> {
+    static SHARED: OnceLock<Result<Shared, String>> = OnceLock::new();
+    let load = || -> Result<Shared> {
+        let wasm = ae_sim::build::game("skirmish")?;
+        let schema = ae_sim::schema::Schema::from_module(&wasm)?;
+        let models = ModelPlugin::from_content(&content()?)?;
+        ensure!(!models.is_empty(), "the content's fox");
+        Ok(Shared {
+            wasm,
+            schema,
+            models,
+            nav: NavPlugin::new(Map::LandCrossing, (EXTENT / 8) as i32),
+        })
+    };
+    SHARED
+        .get_or_init(|| load().map_err(|e| format!("{e:#}")))
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 /// The game, its content's catalogue and models.
 struct Game {
-    wasm: Vec<u8>,
+    wasm: &'static [u8],
     vfs: ae_vfs::Vfs,
     catalog: Arc<Catalog>,
     models: ModelPlugin,
@@ -203,32 +261,30 @@ impl Game {
     }
 
     /// With the content's weapons as `edit` changes them, for the test
-    /// `name` (its files' directory); the Gunner's beam is a gun that hits on
+    /// `name` (in its files' directory); the Gunner's beam is a gun that hits on
     /// the tick it fires ([`gunner_shoots`]).
     fn with_weapons(name: &str, edit: impl Fn(&mut serde_json::Value)) -> Result<Self> {
-        let wasm = ae_sim::build::game("skirmish")?;
-        let schema = ae_sim::schema::Schema::from_module(&wasm)?;
-        let mut vfs = ae_vfs::Vfs::new();
-        vfs.mount_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
+        let shared = shared()?;
+        let mut vfs = content()?;
         if !name.is_empty() {
             let mut weapons = serde_json::from_slice(&vfs.read("data/weapons.json")?)?;
             gunner_shoots(&mut weapons);
             edit(&mut weapons);
-            let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirmish").join(name);
+            // Its own: tests that run at once may share a name.
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join("skirmish")
+                .join(format!("{}-{name}", NEXT.fetch_add(1, Ordering::Relaxed)));
             std::fs::create_dir_all(dir.join("data"))?;
             std::fs::write(dir.join("data/weapons.json"), serde_json::to_vec(&weapons)?)?;
             vfs.mount_dir(dir)?;
         }
-        let catalog = Arc::new(Catalog::load(&vfs, "defs", &schema)?);
-        let models = ModelPlugin::from_content(&vfs)?;
-        ensure!(!models.is_empty(), "the content's fox");
-        let nav = NavPlugin::new(Map::LandCrossing, (EXTENT / 8) as i32);
         Ok(Self {
-            wasm,
+            wasm: &shared.wasm,
+            catalog: Arc::new(Catalog::load(&vfs, "defs", &shared.schema)?),
             vfs,
-            catalog,
-            models,
-            nav,
+            models: shared.models.clone(),
+            nav: shared.nav.clone(),
             workers: 1,
         })
     }
@@ -288,7 +344,7 @@ impl Game {
         ground: Option<Arc<GroundOut>>,
     ) -> Result<Runtime> {
         let mut rt = Runtime::with_hosts(
-            &self.wasm,
+            self.wasm,
             cfg,
             vec![
                 Arc::new(NavPlugin {
@@ -413,7 +469,7 @@ impl Watched {
 
 #[test]
 fn defs_spawn_with_their_values_and_team() -> Result<()> {
-    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn();
     let game = Game::new()?;
     let text = game.vfs.read_string("defs/units.json")?;
     ensure!(
@@ -537,12 +593,23 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     }
     let (d1, ..) = run(1)?;
     ensure!(d1 == d2, "1 and 2 workers differ");
+    Ok(())
+}
 
-    // A whole match, bot against bot (`SkirmishBot::pair`): allyteam 0's
-    // bot attacks in waves of 8, allyteam 1's in waves of 16. Same winner,
-    // tick, digest and effects at 4, 1 and 2 workers, and the pinned golden
-    // (debug and release builds agree). A gameplay change moves it: re-pin
-    // it on purpose and say so in the commit.
+/// A whole match, bot against bot (`SkirmishBot::pair`): allyteam 0's bot
+/// attacks in waves of 8, allyteam 1's in waves of 16. What it shows is
+/// checked tick by tick at 4 workers, and it ends at the pinned golden
+/// (debug and release builds agree), part by part;
+/// [`the_bot_match_is_the_same_at_one_worker`] plays it at 1 to the same
+/// golden. A gameplay change moves it: re-pin it on purpose and say so in
+/// the commit.
+///
+/// The effects it sends are not compared between worker counts here:
+/// `fx.rs` does that, and that nobody listening changes nothing.
+#[test]
+fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
+    let _turn = turn();
+    let game = Game::new()?;
     // Each unit model's idle and run clips.
     let gaits: BTreeMap<u64, (u16, u16)> = ["leela", "mike", "george", "stan", "alien", "orc", "frog", "demon"]
         .into_iter()
@@ -551,19 +618,11 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             (name_id(name), (r.idle, r.run))
         })
         .collect();
-    // Small row ranges, so the parallel systems (`face`, `scripts`) and
-    // every serial one run over many ranges, and up to 4 workers share them.
-    let decisive = |workers: usize| -> Result<(u32, u64, u128, Watched, Parts)> {
-        let cfg = RuntimeConfig {
-            max_workers: 4,
-            range_rows: 16,
-            parallel_min_rows: 1,
-            ..RuntimeConfig::default()
-        };
+    let watched = |workers: usize| -> Result<(u32, u64, u128, Watched, Parts)> {
         let fx = FxTap::new(&game.vfs)?;
         let ground = Arc::new(GroundOut::default());
-        let mut rt = game.runtime_with_ground(cfg, Some(&fx), Some(ground.clone()))?;
-        let mut world = rt.world_for(param, workers)?;
+        let mut rt = game.runtime_with_ground(match_config(), Some(&fx), Some(ground.clone()))?;
+        let mut world = rt.world_for(MATCH_PARAM, workers)?;
         let bots = SkirmishBot::pair(&rt)?;
         let start = ae_nav::scenario::land_crossing_terrain((EXTENT / 8) as i32);
         // The ground a player sees: the last version published.
@@ -724,8 +783,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                 // before (a margin either way) landed blasts' craters only.
                 seen.impact_craters += kills.range(now.saturating_sub(4)..=now).next().is_none() as u64;
             }
-            let m: [u32; 4] = decode(&rt.rows(&world, "Match")?[0].1);
-            if m[0] != u32::MAX && world.tick > m[2] as u64 + 30 {
+            if let Some((winner, at)) = match_over(&rt, &world)? {
                 let t = &*landed;
                 seen.craters = (0..t.cells_y)
                     .flat_map(|y| (0..t.cells_x).map(move |x| (x, y)))
@@ -741,12 +799,12 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                     engaged[0], engaged[1], engaged[2]
                 );
                 let digest = rt.digest(&world)?;
-                return Ok((m[0], m[2] as u64, digest.total, seen, digest.parts));
+                return Ok((winner, at, digest.total, seen, digest.parts));
             }
         }
         anyhow::bail!("no winner by tick {MATCH_CAP} at {workers} worker(s): a stalled match; {seen:?}")
     };
-    let (winner, at, d, seen, parts) = decisive(4)?;
+    let (winner, at, d, seen, parts) = watched(4)?;
     println!("bot match: winner {winner:#x} at tick {at}, digest {:032x}", d);
     ensure!(
         seen.flashes > 0 && seen.impacts > 0 && seen.idle > 0 && seen.running > 0 && seen.attached > 0,
@@ -812,30 +870,67 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         seen.blocked_ally == 0,
         "an ally held the fire of a weapon whose shots pass it: {seen:?}"
     );
-    for workers in [1, 2] {
-        ensure!(
-            decisive(workers)? == (winner, at, d, seen, parts.clone()),
-            "the match differs at {workers} worker(s)"
-        );
+    at_the_golden(winner, at, d, &parts)
+}
+
+/// The match of [`a_bot_match_plays_out_to_its_golden`] at 1 worker, with
+/// nobody listening to its effects or ground: the same golden, so the worker
+/// count changes nothing.
+#[test]
+fn the_bot_match_is_the_same_at_one_worker() -> Result<()> {
+    let _turn = turn();
+    let game = Game::new()?;
+    let mut rt = game.runtime(match_config(), None)?;
+    let mut world = rt.world_for(MATCH_PARAM, 1)?;
+    let bots = SkirmishBot::pair(&rt)?;
+    while world.tick < MATCH_CAP {
+        let mut bundle = TickBundle::new(world.tick);
+        for b in &bots {
+            b.commands(&rt, &world, &mut bundle.commands)?;
+        }
+        rt.tick_with(&mut world, 1, &bundle)?;
+        if let Some((winner, at)) = match_over(&rt, &world)? {
+            let digest = rt.digest(&world)?;
+            return at_the_golden(winner, at, digest.total, &digest.parts);
+        }
     }
-    // The golden's digest part by part (name, hash, rows or system index),
-    // pinned so a change that adds a part can show every other part equal.
-    // Checked before the total, so one run shows both.
-    let unpinned = parts_differ(&parts, GOLDEN_PARTS);
+    anyhow::bail!("no winner by tick {MATCH_CAP} at 1 worker")
+}
+
+/// The golden bot match's world parameter.
+const MATCH_PARAM: u64 = EXTENT << 24 | UNITS << 40;
+
+/// Small row ranges, so the parallel systems (`face`, `scripts`) and every
+/// serial one run over many ranges, and up to 4 workers share them.
+fn match_config() -> RuntimeConfig {
+    RuntimeConfig {
+        max_workers: 4,
+        range_rows: 16,
+        parallel_min_rows: 1,
+        ..RuntimeConfig::default()
+    }
+}
+
+/// The match's winner and the tick it was decided at, 30 ticks later.
+fn match_over(rt: &Runtime, world: &World) -> Result<Option<(u32, u64)>> {
+    let m: [u32; 4] = decode(&rt.rows(world, "Match")?[0].1);
+    Ok((m[0] != u32::MAX && world.tick > m[2] as u64 + 30).then_some((m[0], m[2] as u64)))
+}
+
+/// The match ended at the pinned golden. The digest's parts (name, hash,
+/// rows or system index) are checked before the total, so a change that
+/// adds a part can show every other part equal in one run.
+fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
+    let unpinned = parts_differ(parts, GOLDEN_PARTS);
     ensure!(
         unpinned.is_empty(),
         "the golden bot match's digest parts differ (winner {winner:#x} at tick {at}, digest {d:032x}):\n{}\nall parts:\n{}",
         unpinned.join("\n"),
-        parts_table(&parts)
+        parts_table(parts)
     );
     ensure!(
         (winner, at, d) == (1, 21925, 0x8577_80b7_55b1_3541_0c62_8720_b5a5_c37e),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
-    );
-    println!(
-        "{} spawned per allyteam, own rows in both render worlds; digest {:016x}",
-        1 + UNITS,
-        d2 as u64
     );
     Ok(())
 }
@@ -960,7 +1055,7 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
     use ae_sdk::spatial::{HIT_GROUND, HIT_NONE, HIT_UNIT, Ray, RayHit, collide};
     use ae_sdk::{Entity, abi::query};
     use glam::{Quat, Vec3};
-    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn();
     let game = Game::new()?;
     let out = Arc::new(GroundOut::default());
     let mut rt = game.runtime_with_ground(RuntimeConfig::default(), None, Some(out.clone()))?;
@@ -1349,7 +1444,7 @@ fn fight_with(
     script: &mut dyn FnMut(&Fight) -> Vec<Order>,
 ) -> Result<Fight> {
     const CELL: f32 = 8.0;
-    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn();
     let cells = (EXTENT / 8) as i32;
     let workers = game.workers;
     let centre = |c: (i32, i32)| ((c.0 as f32 + 0.5) * CELL, (c.1 as f32 + 0.5) * CELL);
@@ -2481,7 +2576,7 @@ fn shells_lead_a_moving_target() -> Result<()> {
 
 /// With a hill between them a weapon of flat arcs is blocked and gives up;
 /// one that may shoot either way raises its gun and drops its shells behind
-/// it. The same at 4 workers.
+/// it.
 #[test]
 fn shells_go_over_a_hill() -> Result<()> {
     let who = [
@@ -2500,12 +2595,6 @@ fn shells_go_over_a_hill() -> Result<()> {
         w["weapons"]["big_fox_gun"]["arc"] = serde_json::json!("auto");
     };
     let f = fight(Game::with_weapons("shells_auto", lob)?, hill(), &who, false, 700)?;
-    let at_4 = Game {
-        workers: 4,
-        ..Game::with_weapons("shells_auto", lob)?
-    };
-    let f4 = fight(at_4, hill(), &who, false, 700)?;
-    ensure!(f.start == f4.start && f.ticks == f4.ticks, "1 and 4 workers differ");
     let (shots, hurt) = (f.shots(0), f.when(1, |x| x.health < f.start[1].health));
     println!("shots {shots:?}, hurt at {hurt:?}");
     let Some((first, hurt)) = shots.first().zip(hurt) else {
@@ -2662,7 +2751,6 @@ fn rockets_follow_a_target_that_turns() -> Result<()> {
 }
 
 /// Rockets that climb go over a hill that hides their target, and down on it.
-/// The same at 4 workers.
 #[test]
 fn rockets_climb_over_a_hill() -> Result<()> {
     let game = || {
@@ -2679,9 +2767,6 @@ fn rockets_climb_over_a_hill() -> Result<()> {
         Fighter::new("gunner_gun", 1, (80.0, 0.0)).passive(),
     ];
     let f = fight(game()?, Spot::Level(22.0, 64.0), &who, false, 400)?;
-    let at_4 = Game { workers: 4, ..game()? };
-    let f4 = fight(at_4, Spot::Level(22.0, 64.0), &who, false, 400)?;
-    ensure!(f.ticks == f4.ticks && f.aloft == f4.aloft, "1 and 4 workers differ");
     let (shots, hurts) = (f.shots(0), f.hurts(1));
     println!("shots {shots:?}, hurt at {hurts:?}");
     // 27 each, on it: 220 in all.
@@ -3845,7 +3930,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         rt.tick(&mut world, 1)?;
         Ok(())
     };
-    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn();
     first_tick("good", &|_| {})?;
     for (k, field, value) in [
         (0, "range", serde_json::json!(100_000.0)),
@@ -3971,7 +4056,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
 /// stop clears the queue.
 #[test]
 fn unit_commands_queue_and_advance() -> Result<()> {
-    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn();
     let game = Game::new()?;
     let mut rt = game.runtime(RuntimeConfig::default(), None)?;
     let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
@@ -4189,17 +4274,18 @@ fn muzzle_off(
 ///   the bound, from the model, the custom bones and the orientation in
 ///   the world (computed here, not by the game);
 /// * every fallen fox lies `LIE_TICKS` from its smoke to its removal (the
-///   death script's `sleep(LIE_MS)` in ticks);
-/// * the world, the aims and the deaths are the same at 4 and 1 workers.
+///   death script's `sleep(LIE_MS)` in ticks).
 #[test]
 fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
-    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let _turn = turn();
     let game = Game::new()?;
     let mut rigs: BTreeMap<u64, Rig> = BTreeMap::new();
     let param = MANY_SIDE << 24 | MANY << 40 | CIRCLING << 56;
+    // At one worker count: that the count changes nothing is the golden bot
+    // match's to check (its small ranges split every system too).
     let mut run = |workers: usize| -> Result<Many> {
         let cfg = RuntimeConfig {
-            max_workers: 4,
+            max_workers: workers,
             ..RuntimeConfig::default()
         };
         let fx = FxTap::new(&game.vfs)?;
@@ -4326,7 +4412,5 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
         four.removed > 20 && four.lay_right == four.removed,
         "fallen foxes lie {LIE_TICKS} ticks after their smoke: {four:?}"
     );
-    let one = run(1)?;
-    ensure!(one == four, "1 worker differs from 4:\n{one:?}\n{four:?}");
     Ok(())
 }

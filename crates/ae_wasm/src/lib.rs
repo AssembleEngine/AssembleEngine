@@ -25,6 +25,7 @@
 pub mod guest;
 
 use anyhow::{Context, Result, bail, ensure};
+use std::sync::{Mutex, PoisonError};
 use wasmtime::{
     Config, Engine, ExternType, Instance as WasmInstance, Linker, MemoryType, Module, SharedMemory, Store, TypedFunc,
     Val, WasmParams, WasmResults,
@@ -63,6 +64,50 @@ pub fn sim_config(metering: Metering) -> Config {
     config
 }
 
+/// The last module compiled in this process: its bytes, its engine and the
+/// compiled code.
+///
+/// Compiling is most of what loading a module costs, and a test binary loads
+/// one module for each of its worlds or scenes (a Skirmish scene's 5.8 MB,
+/// hundreds of times). Compiled code is immutable and holds no state of an
+/// instance, so a load of the same bytes on the same engine shares it. One
+/// entry: a process runs one module, and a hot reload's new bytes replace it.
+pub struct LastCompiled(Mutex<Option<(Vec<u8>, Engine, Module)>>);
+
+impl LastCompiled {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// `bytes` compiled on `engine`, or the code kept from the last call when
+    /// both are the same. Other threads wait, and then share the result.
+    pub fn get(&self, engine: &Engine, bytes: &[u8]) -> Result<Module> {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((kept, on, module)) = &*last
+            && Engine::same(on, engine)
+            && kept == bytes
+        {
+            return Ok(module.clone());
+        }
+        let module = Module::new(engine, bytes)?;
+        *last = Some((bytes.to_vec(), engine.clone(), module.clone()));
+        Ok(module)
+    }
+}
+
+/// The engine for sim modules of `metering`, one per process and kind.
+fn sim_engine(metering: Metering) -> Result<Engine> {
+    static ENGINES: [Mutex<Option<Engine>>; 2] = [const { Mutex::new(None) }; 2];
+    let mut engine = ENGINES[metering as usize]
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if engine.is_none() {
+        *engine = Some(Engine::new(&sim_config(metering))?);
+    }
+    Ok(engine.clone().expect("made above"))
+}
+
 pub struct SimModule {
     pub engine: Engine,
     pub module: Module,
@@ -71,10 +116,9 @@ pub struct SimModule {
 
 impl SimModule {
     pub fn new(bytes: &[u8], metering: Metering) -> Result<Self> {
-        let engine = Engine::new(&sim_config(metering))?;
-        let module = Module::new(&engine, bytes)
-            .map_err(anyhow::Error::from)
-            .context("compile sim module")?;
+        static LAST: LastCompiled = LastCompiled::new();
+        let engine = sim_engine(metering)?;
+        let module = LAST.get(&engine, bytes).context("compile sim module")?;
         Ok(Self {
             engine,
             module,

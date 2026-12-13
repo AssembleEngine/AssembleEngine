@@ -32,6 +32,7 @@ use ae_store::ComponentId;
 use ae_store::channel::{Channel, Channels, Content, Side};
 use ae_store::render::{Query, Reader, RenderComponent, RenderWorld, Writer};
 use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
+use ae_wasm::LastCompiled;
 use ae_wasm::guest::{self, GuestHeap, GuestIo, GuestPages, GuestSpace};
 use anyhow::{Context as _, Result, bail, ensure};
 use ash::vk;
@@ -43,8 +44,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 use wasmtime::{
-    Caller, Config, Engine, ExternType, Linker, MemoryType, Module, SharedMemory, Store, StoreLimits,
-    StoreLimitsBuilder, TypedFunc,
+    Caller, Config, Engine, ExternType, Linker, MemoryType, SharedMemory, Store, StoreLimits, StoreLimitsBuilder,
+    TypedFunc,
 };
 
 /// What a module is asked to declare for: the target, the scene's flags and
@@ -755,9 +756,8 @@ pub const MAX_UPLOAD_BYTES: usize = 256 << 20;
 
 impl SceneWasm {
     pub fn load(engine: &Engine, bytes: &[u8]) -> Result<Self> {
-        let module = Module::new(engine, bytes)
-            .map_err(anyhow::Error::from)
-            .context("compiling the render module")?;
+        static LAST: LastCompiled = LastCompiled::new();
+        let module = LAST.get(engine, bytes).context("compiling the render module")?;
         let mut memory_type = None;
         for import in module.imports() {
             match (import.module(), import.name(), import.ty()) {

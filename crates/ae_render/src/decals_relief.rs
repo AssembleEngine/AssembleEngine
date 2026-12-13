@@ -232,7 +232,7 @@ impl<'a> ConeGenerator<'a> {
         );
         out.set_layout = pipeline::set_layout(d, &bindings)?;
         out.layout = pipeline::pipeline_layout(d, &[out.set_layout], push_size, stage)?;
-        out.pipeline = pipeline::compute_pipeline(d, shader, out.layout)?;
+        out.pipeline = pipeline::compute_pipeline(gpu, shader, out.layout)?;
         let mut sizes = vec![vk::DescriptorPoolSize {
             ty: storage,
             descriptor_count: 2,

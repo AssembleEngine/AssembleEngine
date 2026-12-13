@@ -458,7 +458,7 @@ mod tests {
 
     /// Unit vectors over the sphere: the poles and the octahedron's folds
     /// (z = 0, x = 0, y = 0) included.
-    fn sphere(n: usize) -> impl Iterator<Item = Vec3> {
+    fn sphere(n: usize) -> impl Iterator<Item = Vec3> + Clone {
         (0..n).flat_map(move |i| {
             (0..2 * n).map(move |j| {
                 let theta = std::f32::consts::PI * i as f32 / (n - 1) as f32;
@@ -470,21 +470,20 @@ mod tests {
 
     #[test]
     fn frames_round_trip_on_the_octahedral_map() {
-        // Tangents in every direction, normal to the normal or not.
+        // The normal and the tangent are coded apart, so each takes every
+        // direction once, paired with one far round the sphere.
         let (mut normal, mut tangent) = (0.0f32, 0.0f32);
-        for n in sphere(120) {
-            for t in sphere(24) {
-                for sign in [1.0, -1.0] {
-                    let (w, p) = encode_frame(n.into(), [t.x, t.y, t.z, sign]);
-                    assert_eq!(w & (1 << 30), 0);
-                    assert_eq!(p & !(frame::OCT_MASK << frame::TANGENT_Y_SHIFT), 0);
-                    let (gn, gt) = decode_frame(w, p);
-                    let (gn, t3) = (Vec3::from(gn), Vec3::new(gt[0], gt[1], gt[2]));
-                    normal = normal.max(gn.angle_between(n).to_degrees());
-                    tangent = tangent.max(t3.angle_between(t).to_degrees());
-                    assert_eq!(gt[3], sign);
-                    assert!((t3.length() - 1.0).abs() < 1e-5 && (gn.length() - 1.0).abs() < 1e-5);
-                }
+        for (n, t) in sphere(120).zip(sphere(120).cycle().skip(7919)) {
+            for sign in [1.0, -1.0] {
+                let (w, p) = encode_frame(n.into(), [t.x, t.y, t.z, sign]);
+                assert_eq!(w & (1 << 30), 0);
+                assert_eq!(p & !(frame::OCT_MASK << frame::TANGENT_Y_SHIFT), 0);
+                let (gn, gt) = decode_frame(w, p);
+                let (gn, t3) = (Vec3::from(gn), Vec3::new(gt[0], gt[1], gt[2]));
+                normal = normal.max(gn.angle_between(n).to_degrees());
+                tangent = tangent.max(t3.angle_between(t).to_degrees());
+                assert_eq!(gt[3], sign);
+                assert!((t3.length() - 1.0).abs() < 1e-5 && (gn.length() - 1.0).abs() < 1e-5);
             }
         }
         // 10 bits a coordinate, the rounding searched: 0.153° and 0.141° at

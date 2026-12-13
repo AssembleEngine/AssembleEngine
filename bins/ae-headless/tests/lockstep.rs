@@ -2,6 +2,8 @@
 //! --connect` clients playing skirmish (200 foxes a side), each sending its
 //! player's scripted moves, every sender with 30 ms latency, 20 ms jitter
 //! and 5% loss.
+//! The relay paces the clients in real time (30 ticks a second), so the runs
+//! are as short as the checks allow: four checkpoints, and two past a fault.
 //! * In sync: the relay compared every checkpoint and the final digests
 //!   agree; the game it recorded replays with every checkpoint matching.
 //! * A fault injected in one client is caught: the relay reports a desync
@@ -104,17 +106,17 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     let file = dir.join("game.aerep");
     let file = file.to_str().unwrap();
 
-    let (relay, clients) = game(7651, 240, Some(file), None);
+    let (relay, clients) = game(7651, 120, Some(file), None);
     let r = text(&relay);
     assert!(
         relay.status.success()
             && r.contains("in sync")
             && r.contains("final digests agree")
-            && r.contains("8 of 8 digest rounds compared"),
+            && r.contains("4 of 4 digest rounds compared"),
         "{r}"
     );
     for c in &clients {
-        assert!(c.status.success() && text(c).contains("240 ticks"), "{}", text(c));
+        assert!(c.status.success() && text(c).contains("120 ticks"), "{}", text(c));
     }
     let digest = r
         .split("agree (")
@@ -143,14 +145,14 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
         .output()
         .unwrap();
     assert!(
-        replay.status.success() && text(&replay).contains("8 checkpoints match"),
+        replay.status.success() && text(&replay).contains("4 checkpoints match"),
         "{}",
         text(&replay)
     );
 
-    // Player 1 flips a bit after tick 100: caught at the checkpoint after it.
-    let (relay, _) = game(7652, 180, None, Some((1, "100:Position.x:5")));
+    // Player 1 flips a bit after tick 40: caught at the checkpoint after it.
+    let (relay, _) = game(7652, 90, None, Some((1, "40:Position.x:5")));
     let r = text(&relay);
-    assert!(!relay.status.success() && r.contains("DESYNC at tick 120"), "{r}");
+    assert!(!relay.status.success() && r.contains("DESYNC at tick 60"), "{r}");
     std::fs::remove_dir_all(&dir).ok();
 }

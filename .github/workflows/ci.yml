@@ -181,6 +181,11 @@ jobs:
         # `ae_sim::build::game`, so the guest crates are compiled here too.
         run: cargo test --locked --workspace
 
+      - name: Check the converted models
+        # `#[ignore]`d for local runs: each of Skirmish's models is its source
+        # converted now, byte for byte on every platform.
+        run: cargo test --locked -p ae_gltf --test content -- --ignored
+
       - name: Check the sim's native math
         # No sim crate, and nothing `ae-headless` links, calls the platform's
         # libm transcendentals (`sinf`, `pow`, `fma`, ...): their results differ

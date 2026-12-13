@@ -418,12 +418,11 @@ impl FullscreenProgram {
         let reflection = reflect(spirv).with_context(|| format!("program `{label}`"))?;
         let form = check(&reflection, uniform_bytes, sampled, color_formats.len())
             .map_err(|e| anyhow::anyhow!("program `{label}`: {e}"))?;
-        let device = &gpu.device;
         let (mut this, group) = bindless.group(|bindless| -> Result<Self> {
             let bindless_state =
                 BindlessState::new(gpu, bindless, label, uniform_bytes, sampled.max(1), frames_in_flight)?;
             let pipeline = pipeline::graphics_pipeline(
-                device,
+                gpu,
                 &GraphicsDesc {
                     vertex: spirv!("fullscreen.vert"),
                     fragment: spirv,
@@ -524,7 +523,7 @@ impl BindlessProgram {
         let (mut this, group) = bindless.group(|bindless| -> Result<Self> {
             let state = BindlessState::new(gpu, bindless, label, uniform_bytes, sampled, frames_in_flight)?;
             let pipeline = pipeline::graphics_pipeline(
-                &gpu.device,
+                gpu,
                 &GraphicsDesc {
                     vertex: spirv!("fullscreen.vert"),
                     fragment: spirv,
@@ -607,7 +606,7 @@ impl BindlessCompute {
     ) -> Result<Self> {
         let (mut this, group) = bindless.group(|bindless| -> Result<Self> {
             let state = BindlessState::new(gpu, bindless, label, uniform_bytes, handles, frames_in_flight)?;
-            let pipeline = pipeline::compute_pipeline(&gpu.device, spirv, state.layout)
+            let pipeline = pipeline::compute_pipeline(gpu, spirv, state.layout)
                 .with_context(|| format!("compute `{label}` pipeline"))?;
             Ok(Self {
                 label: label.into(),

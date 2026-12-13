@@ -2,6 +2,7 @@
 //! `shaders/` by `build.rs`), dynamic-rendering graphics pipelines without
 //! vertex input (any number of colour attachments, optional depth), and compute pipelines.
 
+use crate::device::GpuDevice;
 use anyhow::{Context as _, Result};
 use ash::vk;
 
@@ -67,16 +68,16 @@ pub enum Blend {
     Max,
 }
 
-pub fn graphics_pipeline(device: &ash::Device, desc: &GraphicsDesc<'_>) -> Result<vk::Pipeline> {
-    graphics_pipeline_with_front_face(device, desc, false)
+pub fn graphics_pipeline(gpu: &GpuDevice, desc: &GraphicsDesc<'_>) -> Result<vk::Pipeline> {
+    graphics_pipeline_with_front_face(gpu, desc, false)
 }
 
 pub(crate) fn graphics_pipeline_with_front_face(
-    device: &ash::Device,
+    gpu: &GpuDevice,
     desc: &GraphicsDesc<'_>,
     dynamic_front_face: bool,
 ) -> Result<vk::Pipeline> {
-    build_graphics(device, desc, dynamic_front_face, None)
+    build_graphics(gpu, desc, dynamic_front_face, None)
 }
 
 /// A UI pipeline over a stencil attachment (the clip mask): no depth test,
@@ -84,20 +85,21 @@ pub(crate) fn graphics_pipeline_with_front_face(
 /// in Vulkan 1.3). `color` false writes only the mask. `desc.depth` is
 /// ignored.
 pub(crate) fn ui_pipeline(
-    device: &ash::Device,
+    gpu: &GpuDevice,
     desc: &GraphicsDesc<'_>,
     stencil_format: vk::Format,
     color: bool,
 ) -> Result<vk::Pipeline> {
-    build_graphics(device, desc, false, Some((stencil_format, color)))
+    build_graphics(gpu, desc, false, Some((stencil_format, color)))
 }
 
 fn build_graphics(
-    device: &ash::Device,
+    gpu: &GpuDevice,
     desc: &GraphicsDesc<'_>,
     dynamic_front_face: bool,
     stencil: Option<(vk::Format, bool)>,
 ) -> Result<vk::Pipeline> {
+    let device = &gpu.device;
     let vertex = shader_module(device, desc.vertex)?;
     let fragment = shader_module(device, desc.fragment)?;
     let stages = [
@@ -236,7 +238,7 @@ fn build_graphics(
         .dynamic_state(&dynamic)
         .layout(desc.layout)
         .push_next(&mut rendering);
-    let result = unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) };
+    let result = unsafe { device.create_graphics_pipelines(gpu.pipeline_cache, &[info], None) };
     unsafe {
         device.destroy_shader_module(vertex, None);
         device.destroy_shader_module(fragment, None);
@@ -245,14 +247,15 @@ fn build_graphics(
     Ok(pipelines[0])
 }
 
-pub fn compute_pipeline(device: &ash::Device, code: &[u8], layout: vk::PipelineLayout) -> Result<vk::Pipeline> {
+pub fn compute_pipeline(gpu: &GpuDevice, code: &[u8], layout: vk::PipelineLayout) -> Result<vk::Pipeline> {
+    let device = &gpu.device;
     let module = shader_module(device, code)?;
     let stage = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::COMPUTE)
         .module(module)
         .name(c"main");
     let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
-    let result = unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) };
+    let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[info], None) };
     unsafe { device.destroy_shader_module(module, None) };
     let pipelines = result.map_err(|(_, err)| err).context("vkCreateComputePipelines")?;
     Ok(pipelines[0])
@@ -262,11 +265,8 @@ pub fn compute_pipeline(device: &ash::Device, code: &[u8], layout: vk::PipelineL
 /// active (`REQUIRE_FULL_SUBGROUPS`): for shaders written against a 32-bit
 /// ballot. Needs [`crate::device::GpuDevice::compute_subgroups_32`] and a
 /// workgroup X size that is a multiple of 32.
-pub fn compute_pipeline_subgroup32(
-    device: &ash::Device,
-    code: &[u8],
-    layout: vk::PipelineLayout,
-) -> Result<vk::Pipeline> {
+pub fn compute_pipeline_subgroup32(gpu: &GpuDevice, code: &[u8], layout: vk::PipelineLayout) -> Result<vk::Pipeline> {
+    let device = &gpu.device;
     let module = shader_module(device, code)?;
     let mut size = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(32);
     let stage = vk::PipelineShaderStageCreateInfo::default()
@@ -276,7 +276,7 @@ pub fn compute_pipeline_subgroup32(
         .flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS)
         .push_next(&mut size);
     let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
-    let result = unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[info], None) };
+    let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[info], None) };
     unsafe { device.destroy_shader_module(module, None) };
     let pipelines = result.map_err(|(_, err)| err).context("vkCreateComputePipelines")?;
     Ok(pipelines[0])

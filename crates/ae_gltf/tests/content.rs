@@ -1,7 +1,16 @@
 //! Skirmish's models (one test each) are their sources converted by `ae-tool model convert`,
 //! byte for byte, on every platform the engine runs on: the converter gives
 //! the same bits on x86-64 and arm64 (`docs/PLAN.md` § Floats across
-//! platforms), and each content file is its source converted now. After a
+//! platforms), and each content file is its source converted now.
+//!
+//! The tests are `#[ignore]`d (22 s together). Run them after any change to
+//! the converter, the model format or a model; CI runs them on every platform:
+//!
+//! ```sh
+//! cargo test -p ae_gltf --test content -- --ignored
+//! ```
+//!
+//! After a
 //! format or converter change, convert them again with the commands in
 //! `games/skirmish/content/models/*.LICENSE.md` and
 //! `assets/models/quaternius/monsters/README.md`.
@@ -65,46 +74,55 @@ fn converted(name: &str, source: &str, stance: Option<&str>, footprint: Option<f
 const Q: &str = "assets/models/quaternius";
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn fox() -> Result<()> {
     converted("fox", "assets/models/khronos/Fox/Fox.glb", None, None)
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn stan() -> Result<()> {
     converted("stan", &format!("{Q}/stan.glb"), Some("Idle"), None)
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn leela() -> Result<()> {
     converted("leela", &format!("{Q}/leela.glb"), Some("Idle"), None)
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn mike() -> Result<()> {
     converted("mike", &format!("{Q}/mike.glb"), Some("Idle"), None)
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn george() -> Result<()> {
     converted("george", &format!("{Q}/george.glb"), Some("Idle"), None)
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn alien() -> Result<()> {
     converted("alien", &format!("{Q}/monsters/alien.glb"), Some("Idle"), Some(1.08))
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn demon() -> Result<()> {
     converted("demon", &format!("{Q}/monsters/demon.glb"), Some("Idle"), Some(1.26))
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn orc() -> Result<()> {
     converted("orc", &format!("{Q}/monsters/orc.glb"), Some("Idle"), Some(1.57))
 }
 
 #[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn frog() -> Result<()> {
     converted("frog", &format!("{Q}/monsters/frog.glb"), Some("Idle"), Some(0.811))
 }

@@ -761,7 +761,7 @@ fn depth_and_multiple_targets_with(depth_format: vk::Format, record_threads: usi
             blend: Blend::Off,
             glow_blend: Blend::Off,
         };
-        pipeline::graphics_pipeline(device, &desc).unwrap()
+        pipeline::graphics_pipeline(&gpu, &desc).unwrap()
     };
     let mrt = make(
         include_bytes!(concat!(env!("OUT_DIR"), "/test_mrt.frag.spv")),
@@ -2334,7 +2334,7 @@ fn parallel_recording_matches_serial() {
             blend: Blend::Off,
             glow_blend: Blend::Off,
         };
-        let pipe = pipeline::graphics_pipeline(device, &desc).unwrap();
+        let pipe = pipeline::graphics_pipeline(gpu, &desc).unwrap();
         let color = ImageDesc::color_2d(
             FORMAT,
             SIZE,

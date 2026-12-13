@@ -260,7 +260,7 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .push_next(&mut rendering);
-            let result = unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) };
+            let result = unsafe { device.create_graphics_pipelines(gpu.pipeline_cache, &[info], None) };
             unsafe {
                 device.destroy_shader_module(vs, None);
                 if let Some(fs) = fs {
@@ -311,9 +311,9 @@ fn compute(
                 gpu.compute_subgroups_32,
                 "pipeline {name} needs 32-lane subgroups, which this device cannot pin"
             );
-            compute_pipeline_subgroup32(device, code, layout)
+            compute_pipeline_subgroup32(gpu, code, layout)
         } else {
-            compute_pipeline(device, code, layout)
+            compute_pipeline(gpu, code, layout)
         }
         .with_context(|| format!("pipeline {name}"));
     }
@@ -330,7 +330,7 @@ fn compute(
         .name(c"main")
         .specialization_info(&info);
     let create = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
-    let result = unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &[create], None) };
+    let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[create], None) };
     unsafe { device.destroy_shader_module(module, None) };
     match result {
         Ok(p) => Ok(p[0]),

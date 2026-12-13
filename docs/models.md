@@ -389,5 +389,9 @@ Tests: `cargo test -p ae_model -p ae_gltf`. They cover:
   in first-use order, the unused vertex dropped, a lower ACMR, the same output on a second run;
 - the vendored Khronos samples (`assets/models/khronos`, with their licences).
 
+`cargo test -p ae_gltf --test content -- --ignored` (22 s) checks that each of Skirmish's models is its
+source converted now. Run it after any change to the converter, the format or a model; CI runs it on every
+platform.
+
 Skirmish's mechs are reconverted from their sources in `assets/models/quaternius` (its README has
 the commands), its monsters from `assets/models/quaternius/monsters` (likewise).

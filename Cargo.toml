@@ -62,6 +62,14 @@ debug = "line-tables-only"
 [profile.dev]
 opt-level = 1
 
+# Cranelift compiles the WASM modules the tests load. Its output does not depend
+# on its own level. The sim's crates stay at 1: the pinned digests compare dev
+# with release.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+[profile.dev.package.regalloc2]
+opt-level = 3
+
 # wasmtime with `Config::cranelift_nan_trap`: the sim's WASM traps on every NaN
 # a float operation makes (docs/PLAN.md § Floats across platforms). One commit on
 # top of the release tag, in a fork; cargo fetches it (the whole wasmtime family

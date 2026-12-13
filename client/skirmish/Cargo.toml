@@ -33,4 +33,13 @@ panic = "abort"
 codegen-units = 1
 lto = true
 
+# The host tests (`cargo test --profile host-test`): the release code without
+# whole-program optimisation, whose link was nearly all of a run (the tests
+# take under a second).
+[profile.host-test]
+inherits = "release"
+codegen-units = 16
+lto = false
+incremental = true
+
 [workspace]

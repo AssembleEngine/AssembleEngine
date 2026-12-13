@@ -171,7 +171,7 @@ that a model converted on any machine is the same file.
   `the_converters_math_is_the_same_on_every_platform` hashes 65,536 seeded inputs through each of six
   groups (the cook's rotation and translation blends and angle, `Mat4::from_scale_rotation_translation`,
   matrix chains and skinning with `transform_point3`, `Quat::slerp` and `Vec3::lerp`) against pinned
-  digests: the same on x86-64 and under `qemu-aarch64`, dev and release. `ae_gltf --test content` checks that each of Skirmish's
+  digests: the same on x86-64 and under `qemu-aarch64`, dev and release. `ae_gltf --test content` (`--ignored`) checks that each of Skirmish's
   nine models (one test each) is its source converted now, and names the part that differs.
 - **C and C++ dependencies** compile with strict IEEE flags, the set RecoilEngine syncs with
   (`.cargo/config.toml`, per target, read by the `cc` crate; Linux, macOS and windows-gnu, x86-64 and
@@ -6432,7 +6432,8 @@ surface; how the copy layer exposes submerged state to the renderer (a view fiel
 deliveries and the benchmark sign-off followed. The milestones and stage gates are in the M16
 plan; this section records what exists, what is open and what was measured.
 
-- **M16.1 baseline gates.** `crates/ae_render/tests/data/m16_baseline.txt` pins one FNV hash
+- **M16.1 baseline gates.** (The frame hashes were removed on 2026-12-13; the SPIR-V gate stays.)
+  `crates/ae_render/tests/data/m16_baseline.txt` pins one FNV hash
   per pre-M16 fixture on the crossing maps: dry (the land crossing), wet M7, wet with the
   observer's looks and a fixed vision feed (line of sight to grid column 17, explored to 19,
   so the lake straddles the sight boundary and the river is unseen), and wet with the surface
@@ -6837,7 +6838,7 @@ on its own movement class and drawn at its own size, since the renderer fits the
   without start points the bases move in from 15% until the discs fit. Starting units hold their
   places until ordered; only the factory's units go to the rally point.
 - The model is content: `content/models/fox.aemodel` and `fox.rig.json`, the Khronos Fox converted
-  by `ae-tool model convert`. `ae_gltf --test content` fails when a format or converter change
+  by `ae-tool model convert`. `ae_gltf --test content` (`--ignored`) fails when a format or converter change
   makes it (or any of Skirmish's models) stale. `ae-client --game skirmish` draws it for looks 1 to 3 (own and
   enemy) when no `--model` is given. The factory keeps its box.
 - The defs give every unit `Anim` (model `fox`), `Orientation`, `Weapons`, `Script`, `Callins` and
@@ -13792,6 +13793,43 @@ under 9 pixels of radius and 1 under 4. In captures at 1600x900 and 12 m the `un
 of this version is not measured.
 
 Open items are under TODO, "Weapons".
+
+## Test run times (2026-12-13)
+
+The tests' time was setup and repeats, not their number (831, nearly all of them instant). Debug
+builds on one machine (24 threads, RTX 3060 Ti), times as `cargo test` prints them; "before" is from
+earlier sessions' logs, so the pairs are not a controlled comparison:
+
+| Binary | Before | Now |
+|---|---|---|
+| `ae_render --test skirmish` (GPU) | 488 s | 110 s |
+| `ae_services --test skirmish` | 150 s | 36 s without the 10,000-fox test, which takes 8 s alone |
+| `ae_render --test golden` | 15 s | 0.8 s |
+
+- Every `GpuDevice` has a `VkPipelineCache` seeded from the process's last device. In a profile the
+  driver's shader compiler had been 34 to 45 % of three scene tests; it is now under 5 %.
+- `ae_wasm::LastCompiled` keeps the last module's compiled code, for sim and client modules.
+- `ae_services --test skirmish` runs its fights in parallel, six runtimes at most (328 MB at the
+  peak, without the 10,000-fox test). To re-pin the golden, run `a_bot_match_plays_out_to_its_golden` alone.
+  `the_bot_match_is_the_same_at_one_worker` plays the same match beside it to the same golden.
+- The client module's host tests have a profile of their own (`--profile host-test`): their time was
+  the release profile's whole-program link.
+- Worker-count reruns the golden bot match covers were removed from five tests.
+- The four `m16_baseline_*` tests, which pinned whole frames by hash, were removed: most rendering
+  changes had to re-pin them.
+
+- `ae_gltf --test content` (22 s) converts every model, which matters only when the converter, the
+  format or a model changes: it is `#[ignore]`d, and CI runs it as a step of its own.
+- The nearest-triangle search behind `ae_gltf::lod::deviation` walked the whole cube of cells at each
+  ring; it now visits only the ring's cells inside the grid, in the same order. Its unit test took
+  28.6 s, and the crate's unit tests now take 0.6 s. The nine models convert to the same bytes.
+- `frames_round_trip_on_the_octahedral_map` paired every normal with every tangent (10.4 s), though
+  the two are coded apart; each now takes 28,800 directions once (the unit tests: 0.01 s).
+- The renderer's rebuild test makes 3 rebuilds and 3 retargets (10 and 10 before), and the coast plan
+  runs at 1 and 8 workers (1, 2, 4 and 8 before).
+
+Before the last five changes the workspace's tests and the GPU tests took 311 s run one binary at a
+time, without compiling (but with 17 s of building the client module) and without `battle2_census`.
 
 ## TODO (open, not a priority now)
 

@@ -120,8 +120,8 @@ impl UiRenderer {
             blend: Blend::Premultiplied,
             glow_blend: Blend::Off,
         };
-        let paint = pipeline::ui_pipeline(&gpu.device, &desc, mask_format, true)?;
-        let mask = pipeline::ui_pipeline(&gpu.device, &desc, mask_format, false).inspect_err(|_| unsafe {
+        let paint = pipeline::ui_pipeline(gpu, &desc, mask_format, true)?;
+        let mask = pipeline::ui_pipeline(gpu, &desc, mask_format, false).inspect_err(|_| unsafe {
             gpu.device.destroy_pipeline(paint, None);
         })?;
         let mut ui = Self {

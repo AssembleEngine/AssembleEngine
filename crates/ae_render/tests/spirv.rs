@@ -1,11 +1,9 @@
 //! The M16.1 SPIR-V gate (advisory): every shader `build.rs` compiles is
 //! pinned by its binary's hash in `tests/data/m16_spirv.txt`.
 //!
-//! This is the fine-grained "what did the water work touch" check that sits
-//! under the binding frame-identity gate (`tests/gpu.rs`, `m16_baseline_*`):
-//! a shader edit that changes its compiled binary is a hash change, and a
-//! hash change is allowed only in a commit that names the file and the
-//! reason. Comment-only edits may not change the binary (the compiler drops
+//! It answers "what did this work touch": a shader edit that changes its
+//! compiled binary is a hash change, and a hash change is allowed only in a
+//! commit that names the file and the reason. Comment-only edits may not change the binary (the compiler drops
 //! them); a functional edit always does.
 //!
 //! `build.rs` writes the list it compiled to `$OUT_DIR/spirv_hashes.txt`:

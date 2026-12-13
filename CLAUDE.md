@@ -55,7 +55,7 @@ cargo test -p ae_sim --test sandbox -- some_test_name    # one test
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # engine GPU tests (see below)
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1   # scene GPU tests on the module
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate the module's .dot goldens
-cargo test --release --manifest-path client/skirmish/Cargo.toml --target-dir target/client-modules-host   # the module's host tests (decal list vs a full rebuild, light store, the pose's CPU reference)
+cargo test --profile host-test --manifest-path client/skirmish/Cargo.toml --target-dir target/client-modules-host   # the module's host tests (decal list vs a full rebuild, light store, the pose's CPU reference)
 cargo run --release -p ae-client                         # window: Skirmish
 cargo build --release -p ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest   # 5,000 foxes a side
 ```
@@ -69,6 +69,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
 - **GPU tests** are `#[ignore]`d. Without `--ignored` they are skipped. Without
   `--test-threads=1` many of them fail spuriously. Set `AE_TEST_CAPTURE_DIR=<dir>` to save their
   frames as PPM. The validation layer must report zero messages.
+- **Model conversion tests** are `#[ignore]`d too: after a change to the converter (`ae_gltf`), the
+  model format (`ae_model`) or a model, run `cargo test -p ae_gltf --test content -- --ignored`.
 - **One game.** `games/skirmish` is the game (the retired ones were removed; git history has
   them). `games/sandbox`, `alloc` and `coro` are the sim's test guests.
 - **Guests are not workspace members.** `games/*`, `client/skirmish`, `crates/ae_render/tests/scene_module`,

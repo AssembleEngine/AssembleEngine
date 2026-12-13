@@ -284,7 +284,8 @@ stale runs cancelled:
 - `Test`: `cargo test --locked --workspace` on `ubuntu-26.04` (x86-64), `ubuntu-26.04-arm`,
   `windows-latest` (x86-64) and `macos-latest` (aarch64), with `fail-fast: false`, so the pinned
   digests and the nav goldens are compared across platforms. The `#[ignore]`d GPU tests are skipped:
-  no hosted runner has a Vulkan device.
+  no hosted runner has a Vulkan device. The `#[ignore]`d model conversion tests run as a step of
+  their own (`cargo test --locked -p ae_gltf --test content -- --ignored`).
 
 The Linux jobs install `glslc`, `libfontconfig1-dev` and `libsdl3-dev` from apt (26.04 is the first
 Ubuntu that packages SDL3); macOS uses `brew install sdl3 shaderc`; Windows takes `glslc` from the

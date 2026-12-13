@@ -83,7 +83,7 @@ impl TextBatch {
         self.set_layout = pipeline::set_layout(device, &[(storage, vertex), (image, fragment)])?;
         self.layout = pipeline::pipeline_layout(device, &[self.set_layout], size_of::<Mat4>() as u32, vertex)?;
         self.pipeline = pipeline::graphics_pipeline(
-            device,
+            gpu,
             &GraphicsDesc {
                 vertex: spirv!("text.vert"),
                 fragment: spirv!("text_msdf.frag"),

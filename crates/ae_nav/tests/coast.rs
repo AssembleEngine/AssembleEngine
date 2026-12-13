@@ -113,7 +113,7 @@ fn coast_has_a_shelf_deep_water_a_mouth_and_land_starts() {
 #[test]
 fn coast_plan_is_deterministic_across_worker_counts() {
     let mut hashes = Vec::new();
-    for workers in [1, 2, 4, 8] {
+    for workers in [1, 8] {
         let mut s = coast_plan(600, CELLS, workers);
         assert!(s.bodies.profile.contains(&class::SHIP), "ships on the coast");
         assert!(s.bodies.profile.contains(&class::HOVER));

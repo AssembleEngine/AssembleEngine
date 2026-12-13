@@ -6,7 +6,7 @@
 //! allocated them; one block in 128 is 64-256 KiB, so the heap grows from
 //! several instances at once. Each guest computation is checked two ways in
 //! the guest (heap and stack), each held block's contents before it is
-//! freed, and the world digest at 1, 2, 4 and 8 workers. The pool pages the
+//! freed, and the world digest at 8 workers and at 1. The pool pages the
 //! guest heap holds (`ae-sdk`'s dlmalloc takes them from the runtime's page
 //! pool) show that the heap really grew under parallel load and then stopped
 //! growing; the count of `sched_yield` calls shows instances really waited
@@ -104,7 +104,8 @@ fn guest_heap_is_safe_from_parallel_systems() -> Result<()> {
 
     // Most workers first: the heap grows from empty under parallel load.
     let mut order = vec![max];
-    order.extend([1, 2, 4, 8].into_iter().filter(|&w| w < max));
+    // Then one, with nobody to race.
+    order.extend((max > 1).then_some(1));
     let mut base: Option<(usize, Outcome)> = None;
     for (k, &w) in order.iter().enumerate() {
         let yields = ae_sim::imports::sched_yields();
