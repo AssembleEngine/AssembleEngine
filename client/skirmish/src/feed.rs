@@ -93,6 +93,8 @@ pub struct Row<'a> {
     pub ground: Option<f32>,
     pub volume: Option<ae_skirmish_components::Volume>,
     pub ghost: bool,
+    /// Its `Health` is 0: it lies there, dying.
+    pub dead: bool,
 }
 
 /// A custom bone row of R: its unit (its parent), its bone, its channels.
@@ -183,6 +185,8 @@ pub struct Feed {
     /// Per row: its entity (ascending), what the observer sees.
     pub entities: Vec<u64>,
     pub shown: Vec<Shown>,
+    /// Per row: it is dying.
+    pub dying: Vec<bool>,
     pub columns: [Vec<u32>; ATTRIBUTE_COUNT],
     /// The animation table cells this tick wrote (place, value).
     pub at: Vec<u32>,
@@ -243,6 +247,7 @@ impl Feed {
         self.observer = observer;
         self.entities.clear();
         self.shown.clear();
+        self.dying.clear();
         // The columns sized once and written by row (not a push per
         // column and row).
         for c in &mut self.columns {
@@ -286,6 +291,7 @@ impl Feed {
             }
             self.entities.push(r.entity);
             self.shown.push(shown);
+            self.dying.push(r.dead);
             let model = self.shape.models.get(class as usize).copied().flatten();
             if let (Some(m), Some(layers)) = (model, r.layers)
                 && m.bones > 0
@@ -323,6 +329,12 @@ impl Feed {
         for ((row, _), pose) in posed.iter().zip(poses) {
             self.columns[ATTR_POSE][*row] = pose;
         }
+    }
+
+    /// Whether `entity` has a row and is dying.
+    pub fn is_dying(&self, entity: u64) -> bool {
+        let row = self.entities.binary_search(&entity);
+        row.is_ok_and(|k| self.dying[k])
     }
 
     pub fn len(&self) -> usize {
@@ -698,7 +710,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     use ae_sdk::nav::Ground;
     use ae_sdk::nav::{Body, Team};
     use ae_sdk::water::Dive;
-    use ae_skirmish_components::{Ghost, Look, Upright, Volume};
+    use ae_skirmish_components::{Ghost, Health, Look, Upright, Volume};
 
     let (position, position_prev) = ids::<Position>();
     let (orientation, orientation_prev) = ids::<Orientation>();
@@ -733,6 +745,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
                 ground: None,
                 volume: None,
                 ghost: false,
+                dead: false,
             });
         }
     }
@@ -780,6 +793,9 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
         r.volume = Some(unsafe { c.column::<Volume>(0) }[k])
     });
     each(&[Ghost::ID], &mut |r, _, _| r.ghost = true);
+    each(&[Health::ID], &mut |r, c, k| {
+        r.dead = unsafe { c.column::<Health>(0) }[k].hp == 0
+    });
     // In entity order: the keys sorted, then the rows gathered (cheaper
     // than sorting the rows themselves).
     let mut order: Vec<(u64, u32)> = rows.iter().enumerate().map(|(i, r)| (r.entity, i as u32)).collect();
@@ -866,6 +882,7 @@ mod tests {
             ground: None,
             volume: None,
             ghost: false,
+            dead: false,
         }
     }
 

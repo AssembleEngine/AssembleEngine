@@ -14,8 +14,8 @@
 //! is ever cut while it is heard, and the table alone says from where.
 //! `ae-tool sounds` prints each sound's level at a range of zooms.
 //!
-//! Three kinds of sound follow it: the effects' (one shot each), the
-//! moving units' hum and the din of battle.
+//! Four kinds of sound follow it: the effects' (one shot each), the beams'
+//! that stay on, the moving units' hum and the din of battle.
 //!
 //! # The effects
 //!
@@ -53,6 +53,13 @@
 //! tick. A unit that stops, leaves the feed or falls out of the loudest
 //! ends its voice with a fade, and so do all of them when the feed has had
 //! no new tick for a second.
+//!
+//! # The beams
+//!
+//! (the table's `beams`, [`Beams`]) Each frame the beams drawn are ranked
+//! by how loud they would be, and the loudest `voices` of them each play a
+//! looping voice at the beam's point nearest to the listener, so a beam is
+//! heard along all of it. One that goes off ends its voice with a fade.
 //!
 //! # The din
 //!
@@ -116,6 +123,9 @@ pub const DIN_MOVE: f32 = 20.0;
 pub const HOLD: f32 = 3.0;
 /// The fade-in of a unit's movement hum (seconds).
 pub const HUM_FADE_IN: f32 = 0.15;
+/// The fades of a beam that comes on and goes off (seconds).
+pub const BEAM_FADE_IN: f32 = 0.04;
+pub const BEAM_FADE: f32 = 0.12;
 /// The fade-out of a movement hum that ends (seconds).
 pub const HUM_FADE: f32 = 0.25;
 /// How long a unit whose hum the engine ended unasked (stolen, dropped,
@@ -236,6 +246,17 @@ pub fn movers(rows: &[Row<'_>], observer: u32, tick_hz: u32, water: Option<f32>,
         .collect()
 }
 
+/// A beam that is on: its entity and its ends (world metres).
+pub type Beam = (u64, [f32; 3], [f32; 3]);
+
+/// The point of a beam nearest to `p`.
+fn nearest(&(_, from, to): &Beam, p: [f32; 3]) -> [f32; 3] {
+    let (from, to, p) = (glam::Vec3::from(from), glam::Vec3::from(to), glam::Vec3::from(p));
+    let way = to - from;
+    let t = (p - from).dot(way) / way.length_squared().max(1e-6);
+    (from + way * t.clamp(0.0, 1.0)).into()
+}
+
 /// One frame's sound input.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame<'a> {
@@ -257,6 +278,8 @@ pub struct Frame<'a> {
     /// On a new tick of the feed, its moving rows ([`movers`]); `None`
     /// when the feed did not change (the hums stay as they are).
     pub movers: Option<&'a [Mover]>,
+    /// The beams that are on, as drawn.
+    pub beams: &'a [Beam],
 }
 
 impl<'a> Frame<'a> {
@@ -271,6 +294,7 @@ impl<'a> Frame<'a> {
         switched: bool,
         wants: &'a [Want],
         movers: Option<&'a [Mover]>,
+        beams: &'a [Beam],
     ) -> Self {
         let paused = f.flags & debug::PAUSED != 0;
         Self {
@@ -281,6 +305,7 @@ impl<'a> Frame<'a> {
             switched,
             wants,
             movers,
+            beams,
         }
     }
 }
@@ -413,6 +438,11 @@ pub struct Player {
     hum_wait: BTreeMap<u64, f32>,
     /// Seconds of frame steps since the feed's last new tick.
     hum_stale: f32,
+    /// The beams' files' ids, those heard, by entity, and those whose voice
+    /// the engine ended unasked, as the hums'.
+    beam_ids: Vec<Option<u32>>,
+    beams: BTreeMap<u64, Hum>,
+    beam_wait: BTreeMap<u64, f32>,
     /// The din's zones by cell, their voices, the zones whose voice the
     /// engine ended unasked (seconds until tried again), and its files'
     /// ids.
@@ -453,6 +483,9 @@ impl Player {
             hums: BTreeMap::new(),
             hum_wait: BTreeMap::new(),
             hum_stale: 0.0,
+            beam_ids: vec![None; table.beams.as_ref().map_or(0, |b| b.files.len())],
+            beams: BTreeMap::new(),
+            beam_wait: BTreeMap::new(),
             zones: BTreeMap::new(),
             roars: BTreeMap::new(),
             din_wait: BTreeMap::new(),
@@ -493,6 +526,11 @@ impl Player {
                 id.get_or_insert_with(|| host.sound(f));
             }
         }
+        if let Some(b) = &self.table.beams {
+            for (f, id) in b.files.iter().zip(&mut self.beam_ids) {
+                id.get_or_insert_with(|| host.sound(f));
+            }
+        }
         if let Some(m) = &self.table.movement {
             for (f, id) in m.files.iter().zip(&mut self.hum_ids) {
                 id.get_or_insert_with(|| host.sound(f));
@@ -520,8 +558,9 @@ impl Player {
             return None;
         }
         let mut line = format!(
-            "sound: {:.1} s, speed {speed:.2}, {} hums, the din of {} of {} zones",
+            "sound: {:.1} s, speed {speed:.2}, {} beams, {} hums, the din of {} of {} zones",
             self.since,
+            self.beams.len(),
             self.hums.len(),
             self.roars.len(),
             self.zones.len()
@@ -617,6 +656,8 @@ impl Player {
             // start below, under new handles.
             self.hums.clear();
             self.hum_wait.clear();
+            self.beams.clear();
+            self.beam_wait.clear();
             // And the din: the new observer's records make its zones.
             self.zones.clear();
             self.roars.clear();
@@ -653,6 +694,7 @@ impl Player {
             self.consider(host, f, w, w.age, true, &mut starts);
         }
         self.cull(host, starts);
+        self.beam(host, f, dt);
         self.hum(host, f, dt);
         self.din(host, f, dt);
     }
@@ -788,6 +830,100 @@ impl Player {
             }));
             self.playing.insert(voice, (BUS_WORLD, false));
             self.roars.insert(c, Roar { voice, gain, pos });
+        }
+    }
+
+    /// The beams: the loudest of those that are on each play a looping
+    /// voice, moved with the beam's point nearest to the listener; the
+    /// others' end.
+    fn beam(&mut self, host: &mut dyn Host, f: &Frame<'_>, dt: f32) {
+        let Some(b) = &self.table.beams else { return };
+        if f.beams.is_empty() && self.beams.is_empty() {
+            self.beam_wait.clear();
+            return;
+        }
+        self.beam_wait.retain(|_, w| {
+            *w -= dt;
+            *w > 0.0
+        });
+        let (playing, wait) = (&self.playing, &mut self.beam_wait);
+        self.beams.retain(|&e, h| {
+            let on = playing.contains_key(&h.voice);
+            if !on {
+                wait.insert(e, HUM_RETRY);
+            }
+            on
+        });
+        let threshold = gain(self.table.limits.threshold);
+        let level = gain(b.level);
+        let mut ranked: Vec<(f32, u64, [f32; 3])> = f
+            .beams
+            .iter()
+            .filter_map(|beam| {
+                let pos = nearest(beam, f.listener.pos);
+                let loud = level * distance_gain(distance(f.listener.pos, pos), b.near, b.far);
+                let on = self.beams.contains_key(&beam.0);
+                (loud >= threshold && loud > 0.0).then_some((if on { loud * HUM_KEEP_LOUD } else { loud }, beam.0, pos))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        ranked.truncate(b.voices as usize);
+        let chosen: BTreeMap<u64, [f32; 3]> = ranked.into_iter().map(|(_, e, pos)| (e, pos)).collect();
+        let (playing, out) = (&mut self.playing, &mut self.out);
+        self.beams.retain(|e, h| {
+            let on = chosen.contains_key(e);
+            if !on
+                && let Some((_, stopped)) = playing.get_mut(&h.voice)
+                && !*stopped
+            {
+                *stopped = true;
+                out.push(Command::Stop(Stop {
+                    voice: h.voice,
+                    fade: BEAM_FADE,
+                }));
+            }
+            on
+        });
+        let b = b.clone();
+        for (e, pos) in chosen {
+            if let Some(h) = self.beams.get_mut(&e) {
+                if h.pos != pos {
+                    h.pos = pos;
+                    self.out.push(Command::Move(Move { voice: h.voice, pos }));
+                }
+                continue;
+            }
+            if self.beam_wait.contains_key(&e) {
+                continue;
+            }
+            let v = (e % b.files.len() as u64) as usize;
+            let sound = *self.beam_ids[v].get_or_insert_with(|| host.sound(&b.files[v]));
+            let length = host.length(sound);
+            if length.is_nan() || length <= 0.0 {
+                continue;
+            }
+            let voice = self.next();
+            self.out.push(Command::Play(Play {
+                voice,
+                sound,
+                bus: BUS_WORLD,
+                flags: LOOP,
+                pos,
+                gain: LOOP_START * level,
+                pitch: 1.0,
+                priority: b.priority,
+                offset: spread(e) * length,
+                near: b.near,
+                far: b.far,
+                ..Play::default()
+            }));
+            self.out.push(Command::Gain(Gain {
+                voice,
+                gain: level,
+                fade: BEAM_FADE_IN,
+            }));
+            self.playing.insert(voice, (BUS_WORLD, false));
+            self.beams.insert(e, Hum { voice, pos });
         }
     }
 

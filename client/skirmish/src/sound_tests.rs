@@ -93,6 +93,7 @@ fn frame(dt: f32, wants: &[Want]) -> Frame<'_> {
         switched: false,
         wants,
         movers: None,
+        beams: &[],
     }
 }
 
@@ -124,9 +125,10 @@ fn the_listener_sits_between_the_eye_and_the_focus_facing_it() {
 fn the_table_covers_every_effect_and_the_huds_sounds_with_files_that_exist() {
     let t = table();
     let names: Vec<&str> = cat().effects.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(t.effects.len(), names.len());
+    assert_eq!(t.effects.len() + t.silent.len(), names.len());
     for name in &names {
-        assert!(t.effects.contains_key(*name), "{name} has no sound");
+        let silent = t.silent.iter().any(|n| n == name);
+        assert!(silent || t.effects.contains_key(*name), "{name} has no sound");
     }
     assert!(HUD.iter().all(|n| t.hud.contains_key(*n)));
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/");
@@ -284,7 +286,7 @@ fn a_switch_stops_the_world_voices() {
             ..FrameData::default()
         };
         let wants = wants(fx.heard.drain(..), None, &f);
-        p.frame(host, &Frame::of(&f, 1.0, 0.5, switched, &wants, None));
+        p.frame(host, &Frame::of(&f, 1.0, 0.5, switched, &wants, None, &[]));
         (switched, p.take())
     };
     let (switched, first) = run(
@@ -370,7 +372,7 @@ fn a_radar_record_plays_its_sound_and_its_upgrade_plays_none() {
     let mut run = |records: &[FxRecord], tick: u64| {
         let switched = fx.from_records(records, tick, 0.0, 0, tick as f32 / 30.0, None);
         let wants = wants(fx.heard.drain(..), None, &f);
-        p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, switched, &wants, None));
+        p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, switched, &wants, None, &[]));
         plays(&p.take())
     };
     let started = run(&[boom.radar(), shot.radar()], 11);
@@ -534,12 +536,12 @@ fn a_scene_frame_gives_its_step_pause_listener_and_heights() {
         focus: [10.0, 5.0, -50.0, 150.0],
         ..FrameData::default()
     };
-    let s = Frame::of(&f, 1.0, 0.25, false, &[], None);
+    let s = Frame::of(&f, 1.0, 0.25, false, &[], None, &[]);
     assert_eq!((s.dt, s.paused, s.switched), (0.25, false, false));
     assert_eq!(s.listener, listener_at(f.eye, f.focus, 0.25));
     // In the debug pause the frame steps 0: no refill, no delay runs down.
     f.flags |= debug::PAUSED;
-    let s = Frame::of(&f, 1.0, 0.5, true, &[], None);
+    let s = Frame::of(&f, 1.0, 0.5, true, &[], None, &[]);
     assert_eq!((s.dt, s.paused, s.switched), (0.0, true, true));
     assert_eq!(s.listener, listener_at(f.eye, f.focus, 0.5));
     // Heights: on land over the ground taken at the focus (5), on the
@@ -570,11 +572,11 @@ fn a_scene_frame_gives_its_step_pause_listener_and_heights() {
         .map(|k| want("impact", [40.0 * (k as f32 + 1.0), 0.0, 0.0], 0.0, k as u32))
         .collect();
     f.flags &= !debug::PAUSED;
-    p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, false, &spread, None));
+    p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, false, &spread, None, &[]));
     assert_eq!(plays(&p.take()).len(), budget);
     f.flags |= debug::PAUSED;
     f.dt = 1.0;
-    p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, false, &spread, None));
+    p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, false, &spread, None, &[]));
     let out = p.take();
     assert!(matches!(out[0], Command::Bus(b) if b.paused == 1));
     assert!(matches!(out[1], Command::Listener(l) if l == listener_at(f.eye, f.focus, 0.5)));
@@ -763,6 +765,51 @@ fn a_small_budget_keeps_a_start_for_a_near_one_too() {
     }
 }
 
+// The beams.
+
+#[test]
+fn a_beam_is_heard_at_its_nearest_point_until_it_goes_off() {
+    let b = table().beams.expect("the table has beams");
+    let (mut p, mut host) = player();
+    fn at(beams: &[Beam]) -> Frame<'_> {
+        Frame {
+            beams,
+            ..frame(1.0 / 60.0, &[])
+        }
+    }
+    // It passes the listener (at 0, 0, 0) ten metres off.
+    p.frame(&mut host, &at(&[(7, [-50.0, 0.0, 10.0], [50.0, 0.0, 10.0])]));
+    let out = p.take();
+    let play = plays(&out)[0];
+    assert_eq!(host.path(play.sound), b.files[0]);
+    assert_eq!((play.pos, play.flags), ([0.0, 0.0, 10.0], LOOP));
+    // It sweeps: the voice goes with it, the same one.
+    p.frame(&mut host, &at(&[(7, [-50.0, 0.0, 20.0], [50.0, 0.0, 20.0])]));
+    let out = p.take();
+    assert!(plays(&out).is_empty());
+    assert!(
+        out.iter()
+            .any(|c| matches!(c, Command::Move(m) if m.voice == play.voice && m.pos == [0.0, 0.0, 20.0]))
+    );
+    // Off: it ends once.
+    for k in 0..2 {
+        p.frame(&mut host, &at(&[]));
+        let stops = p
+            .take()
+            .iter()
+            .filter(|c| matches!(c, Command::Stop(s) if s.voice == play.voice))
+            .count();
+        assert_eq!(stops, 1 - k);
+    }
+    // Of many the nearest, as many as there are voices.
+    let many: Vec<Beam> = (0..40)
+        .map(|k| (100 + k, [0.0, 0.0, 70.0 + k as f32], [9.0, 0.0, 70.0 + k as f32]))
+        .collect();
+    p.frame(&mut host, &at(&many));
+    let z: Vec<f32> = plays(&p.take()).iter().map(|p| p.pos[2]).collect();
+    assert_eq!(z, (0..b.voices).map(|k| 70.0 + k as f32).collect::<Vec<_>>());
+}
+
 // The movement hum.
 
 /// The table's movement hum.
@@ -784,6 +831,7 @@ fn mover(entity: u64, pos: [f32; 3], speed: f32) -> Mover {
 fn tick<'a>(dt: f32, movers: &'a [Mover]) -> Frame<'a> {
     Frame {
         movers: Some(movers),
+        beams: &[],
         ..frame(dt, &[])
     }
 }
@@ -1049,6 +1097,7 @@ fn a_row_that_stops_then_leaves_the_feed_ends_its_hum_through_the_scene_glue() {
     // `Player::frame`, one new tick at a time.
     use crate::feed::Row;
     let row = |pos: [f32; 2], prev: [f32; 2]| Row {
+        dead: false,
         entity: 11,
         pos,
         prev,
@@ -1072,7 +1121,7 @@ fn a_row_that_stops_then_leaves_the_feed_ends_its_hum_through_the_scene_glue() {
     let (mut p, mut host) = player();
     let mut run = |rows: &[Row<'_>]| {
         let m = movers(rows, 0, 30, None, f.focus[1]);
-        p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, false, &[], Some(&m)));
+        p.frame(&mut host, &Frame::of(&f, 1.0, 0.5, false, &[], Some(&m), &[]));
         p.take()
     };
     let first = run(&[row([1.0, 0.0], [0.8, 0.0])]);
@@ -1185,6 +1234,7 @@ fn a_switch_stops_each_hum_once_and_starts_the_new_observers() {
 fn movers_are_the_own_and_seen_rows_that_move() {
     use crate::feed::Row;
     let row = |entity: u64, pos: [f32; 2], prev: [f32; 2], ally: u32| Row {
+        dead: false,
         entity,
         pos,
         prev,
@@ -1622,6 +1672,7 @@ fn a_battle_only_ever_fades_as_the_camera_zooms_out() {
                 let f = Frame {
                     listener: at,
                     movers: Some(&army),
+                    beams: &[],
                     ..frame(1.0 / 30.0, &new)
                 };
                 p.frame(&mut host, &f);

@@ -4,29 +4,316 @@
 //! `life`, the client module its looks). The engine hands the bytes over
 //! (`ae_sdk::content`) and never reads them.
 //!
-//! A weapon names the effects it fires (`fire`, at the muzzle) and shows
-//! where it hits (`hit`); an effect is known by its index in the effects
-//! list ([`effect_id`]). A name either file lacks stops the match at its
+//! A weapon (format version 2) names the effect it fires (`fire`, at the
+//! muzzle; an `instant` one may also name a `trace`, of no `life`, drawn
+//! from the muzzle to where the shot ends) and the explosion it ends in (`explosion`: its blast, crater
+//! and effects by medium; a unit's death weapon is one too, its
+//! `explosion.effect.ground` the effect it dies in); an effect is known by
+//! its index in the effects list ([`effect_id`]). A name either file lacks,
+//! a field neither knows or a value out of range stops the match at its
 //! first tick ([`check`]).
+//!
+//! ```json
+//! "big_fox_gun": {
+//!   "family": "instant", "range": 220.0, "damage": 60, "reload": 1.0,
+//!   "fire": "muzzle_flash", "spread_h": 0.006, "spread_v": 0.006,
+//!   "collide": ["enemy", "neutral", "ground", "water"], "avoid": ["ally"], "target_only": false,
+//!   "explosion": {
+//!     "radius": 6.0, "edge": 0.3, "impulse": 0.0, "handled": false,
+//!     "crater": { "radius": 8.0, "depth": 0.2, "rim": 0.05, "ejecta": 2.0, "retention": 0.6 },
+//!     "effect": { "ground": "impact", "water": "water_hit" }
+//!   }
+//! }
+//! ```
+//!
+//! A `projectile`'s shots fly (`ae_sdk::shots`), and it says how:
+//!
+//! ```json
+//! "family": "projectile", "speed": 100.0, "gravity": 20.0, "arc": "low", "lead": 1.0
+//! ```
+//!
+//! `speed` at the muzzle, metres a second; `gravity`, metres a second
+//! squared (0, the default: straight); `arc`, which of the two ways to its
+//! target a falling shot takes: `low` (the default), `high`, or `auto` (low,
+//! or high when the ground is in the way of that); `lead`, the share of the
+//! target's motion it aims ahead by (default 1). Its `range` is at most 0.95
+//! of how far such a shot gets on the level, and one that may go `high` gets
+//! at most 32,768 m up (its fastest, straight up).
+//!
+//! Shots that steer, or change how they fly on the way, have `phases` in
+//! place of `speed` and `gravity`:
+//!
+//! ```json
+//! "family": "projectile", "range": 260.0, "health": 20, "retarget": 60.0,
+//! "phases": [
+//!   { "speed": 25.0, "time": 0.4 },
+//!   { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "fuel": 5.0, "height": 25.0, "gravity": 20.0 }
+//! ]
+//! ```
+//!
+//! One ends, and the next begins, after its `time` (seconds) or where the
+//! shot crosses the water's surface into the next one's `medium` (`air`, the
+//! default, or `water`). The last one's `time` sets the shot off; leaving the
+//! water for no phase in the air loses it. A phase has: `speed`, metres a second (the first's: at the muzzle;
+//! later 0, the default, keeps what it has), reached by `accel` (0: at once,
+//! else metres a second squared, only while it steers); `gravity`; `drag`,
+//! the share of its speed lost a second (not in a first phase that does not
+//! steer: the gun could not aim by it; one that falls limits the `range` as
+//! above, unless the weapon has a `throw`); `turn_rate`, radians a second, by
+//! which it steers at its target for `fuel` seconds (its `gravity` takes it
+//! only after those); `height`: while it steers it flies this high above the
+//! ground ahead of it and comes down on its target at the end, or, in water,
+//! swims this deep (0: straight at it); `fuse`: it goes off this near a unit
+//! it may hit, metres (at most its explosion's `radius`); one that steers in
+//! the water at `surface` targets needs more than 1, as it keeps that far
+//! under them. A weapon whose
+//! first phase steers with a `height` leaves upwards and needs no clear line
+//! to its target. `throw`, metres: the first phase is aimed this far along
+//! the way to the target, not at it (a torpedo into the water before its
+//! boat; 0, the default: at it). `retarget`, metres: when its target is gone
+//! a shot that steers takes the nearest enemy this near where that was.
+//!
+//! A `beam` stays on for a while and moves with its target:
+//!
+//! ```json
+//! "family": "beam", "duration": 1.0, "sweep": 1.5, "range": 200.0, "damage": 55, "reload": 0.0
+//! ```
+//!
+//! It is on for `duration` seconds a shot, then off for `reload`; with a
+//! `reload` of 0 it stays on from one target to the next while there is one
+//! it can shoot at. It turns toward its target by `sweep` radians a second at
+//! most and burns what it passes over on the way. Its `damage`, its
+//! explosion's `impulse` and its crater's `depth` and `rim` are a second's. It
+//! has no spread, meets what is in its way (no `target_only`) and does not
+//! pick or hit `projectile`.
+//!
+//! `targets` says what the weapon picks: `ground`, `surface` (on water),
+//! `underwater` (the default: all three) and `projectile`, enemy shots that
+//! can be shot down, which it prefers. Such shots are those of a weapon with
+//! `health`, the damage that takes. A shot along rays at one always hits it.
+//!
+//! Every field but the effects' names has a default: `family` `instant`,
+//! `collide` `enemy, neutral, ground, water`,
+//! `avoid` `ally` (the only name it takes: the weapon never fires while an
+//! ally its shots would hit stands in its line of fire; with no `ally` in
+//! its `collide` its shots pass allies, and none is ever in its way),
+//! `target_only`
+//! false (true: the shot hits its target alone, with no line of fire,
+//! spread or ray), the spreads 0 (`spread_h`, `spread_v`: half-angles in
+//! radians, horizontal and vertical, over which the shots are spread
+//! uniformly; `spread_moving`, added to both while the unit moves;
+//! `speed_spread`, the share a projectile's speed varies by, either way,
+//! at most 0.5), `radius` 0 (the
+//! target alone), `edge` 1, `impulse` 0, `handled` false, no crater, no
+//! effects. An effect a medium lacks falls back to `ground`'s.
 
 use ae_sdk::abi::name_id;
+use ae_sdk::nav::CELL_SIZE;
+use ae_sdk::shots::MOST_FUSE;
+use ae_sdk::weapons::{Spreads, collide, domain, medium};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+/// The largest blast radius, metres (each blast is entered in every
+/// 64 m cell its radius touches).
+pub const MAX_RADIUS: f32 = 128.0;
+/// The longest range, metres: a shot's ray ends this far from the muzzle,
+/// and a ray's ends lie within 65,536 m of the origin.
+pub const MAX_RANGE: f32 = 16_384.0;
+/// The fastest shot, metres a second.
+pub const MAX_SPEED: f32 = 2000.0;
+/// Most metres a shot sent the high way may climb: well inside what a ray
+/// may reach (`RAY_LIMIT`).
+const MAX_CLIMB: f32 = 32_768.0;
+/// Metres under the water's surface a shot that steers in it keeps.
+pub const OFF_SURFACE: f32 = 1.0;
 pub const WEAPONS: &str = "data/weapons.json";
 pub const EFFECTS: &str = "data/effects.json";
+
+/// The data format's version this game reads.
+pub const VERSION: u32 = 2;
+
+/// How a weapon's shots travel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    /// Hits on the tick it fires.
+    #[default]
+    Instant,
+    /// Its shots fly ([`Flight`]).
+    Projectile,
+    /// It stays on and burns along a line ([`BeamDef`]).
+    Beam,
+}
+
+/// How a beam goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeamDef {
+    /// Ticks it is on for a shot.
+    pub duration: u64,
+    /// Radians a second it turns by at most.
+    pub sweep: f32,
+}
+
+/// Which way a falling shot takes to its target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Arc {
+    #[default]
+    Low,
+    High,
+    /// Low, or high when the ground is in the way of that.
+    Auto,
+}
+
+/// How a projectile's shots leave the gun: what it aims by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flight {
+    /// Metres a second, at the muzzle.
+    pub speed: f32,
+    /// Metres a second squared (0: straight, as one that steers at once).
+    pub gravity: f32,
+    pub arc: Arc,
+    /// The share of the target's motion it aims ahead by.
+    pub lead: f32,
+    /// It leaves upwards and comes down on its target by steering.
+    pub climbs: bool,
+    /// Metres towards the target it is aimed at (0: at the target).
+    pub throw: f32,
+}
+
+/// Where a phase flies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Medium {
+    #[default]
+    Air,
+    Water,
+}
+
+/// One phase of a projectile's flight (the module's doc has the fields).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Phase {
+    pub medium: Medium,
+    pub speed: f32,
+    pub accel: f32,
+    pub gravity: f32,
+    pub drag: f32,
+    /// Radians a second (0: it does not steer), for `fuel` ticks.
+    pub turn_rate: f32,
+    pub fuel: u64,
+    pub height: f32,
+    pub fuse: f32,
+    /// Ticks (0: no end of its own).
+    pub time: u64,
+}
+
+/// A projectile's range is at most this share of how far it gets on the
+/// level: near the end of that its two arcs meet and a small rise is out of
+/// reach.
+pub const MOST_REACH: f32 = 0.95;
 
 /// A weapon as the sim uses it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeaponDef {
+    pub family: Family,
+    /// With [`Family::Projectile`].
+    pub flight: Option<Flight>,
+    /// With [`Family::Beam`].
+    pub beam: Option<BeamDef>,
+    /// Its flight's, at least one with [`Family::Projectile`].
+    pub phases: &'static [Phase],
+    /// What it picks (`ae_sdk::weapons::domain` bits).
+    pub targets: u32,
+    /// Metres round a lost target that its steering shots look for another
+    /// (0: they do not).
+    pub retarget: f32,
+    /// What it takes to shoot one of its shots down (0: none can be).
+    pub health: u32,
     pub range: f32,
     pub damage: u32,
-    /// Ticks between shots (its `reload` seconds, rounded).
+    /// Ticks between shots (its `reload` seconds, rounded); a beam's are from
+    /// when it goes off.
     pub reload: u32,
-    /// Effect indices ([`effect_id`]).
+    /// The muzzle effect's index ([`effect_id`]).
     pub fire: Option<u32>,
-    pub hit: Option<u32>,
+    /// The effect along each shot's line, with [`Family::Instant`].
+    pub trace: Option<u32>,
+    /// What its explosions may hurt and its shots hit
+    /// (`ae_sdk::weapons::collide`).
+    pub collide: u32,
+    /// The rows it does not fire at when they stand in its line of fire and
+    /// its shots would hit them (`ae_sdk::weapons::collide` bits: `ALLY` or
+    /// none).
+    pub avoid: u32,
+    /// Its shots hit their target alone: no line of fire, spread or ray.
+    pub target_only: bool,
+    pub explosion: ExplosionDef,
+    /// Copied into a slot when it is mounted (`ae_sdk::weapons::Arms`):
+    /// half-angles in radians.
+    pub spreads: Spreads,
+}
+
+impl WeaponDef {
+    /// Its shots go on under the water's surface.
+    pub fn dives(&self) -> bool {
+        self.phases.iter().any(|p| p.medium == Medium::Water)
+    }
+
+    /// What of its `collide` stops it on the way to its target as it is
+    /// fired: not the surface it dives through, nor the ground it climbs
+    /// over.
+    pub fn line(&self) -> u32 {
+        let mut mask = collide::ALL & !collide::PROJECTILE;
+        if self.dives() {
+            mask &= !collide::WATER;
+        }
+        if self.flight.is_some_and(|f| f.climbs) {
+            mask &= !(collide::GROUND | collide::WATER);
+        }
+        mask
+    }
+}
+
+/// The explosion a weapon ends in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExplosionDef {
+    /// Metres (0: its direct target alone).
+    pub radius: f32,
+    /// The share of the damage left at `radius`.
+    pub edge: f32,
+    pub impulse: f32,
+    /// Custom code handles it: the automatic handling skips it.
+    pub handled: bool,
+    /// Dug where it goes off on the ground.
+    pub crater: Option<CraterDef>,
+    /// Effect indices by `ae_sdk::weapons::medium`, each falling back to
+    /// the ground's ([`ExplosionDef::effect`]).
+    pub effects: [Option<u32>; medium::COUNT],
+}
+
+impl ExplosionDef {
+    /// The effect it shows in `medium` (an `ae_sdk::weapons::medium`).
+    pub fn effect(&self, medium: u32) -> Option<u32> {
+        self.effects.get(medium as usize).copied().flatten()
+    }
+}
+
+/// An explosion's crater, as `ae_sdk::nav::TerrainCrater` takes it
+/// (before the game's crater scale).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CraterDef {
+    /// Metres (0 < radius <= 16 cells).
+    pub radius: f32,
+    /// Metres at its centre.
+    pub depth: f32,
+    /// The rim's height at most, metres.
+    pub rim: f32,
+    /// How far the ejecta reach, in radii (1..=8).
+    pub ejecta: f32,
+    /// The share of the dug material the rim and ejecta take (0..=1).
+    pub retention: f32,
 }
 
 /// An effect as the sim uses it.
@@ -42,15 +329,22 @@ pub struct Tables {
     pub effects: Vec<EffectDef>,
     /// Effect names' `name_id`s, by index.
     pub effect_names: Vec<u64>,
+    /// Some weapon does not pick every unit: where each is matters.
+    pub picky: bool,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WeaponsFile {
+    version: u32,
     weapons: BTreeMap<String, WeaponSpec>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WeaponSpec {
+    #[serde(default)]
+    family: Family,
     #[serde(default)]
     range: f32,
     #[serde(default)]
@@ -58,7 +352,180 @@ struct WeaponSpec {
     #[serde(default)]
     reload: f32,
     fire: Option<String>,
-    hit: Option<String>,
+    trace: Option<String>,
+    collide: Option<Vec<String>>,
+    avoid: Option<Vec<String>>,
+    #[serde(default)]
+    target_only: bool,
+    #[serde(default)]
+    explosion: ExplosionSpec,
+    #[serde(default)]
+    spread_h: f32,
+    #[serde(default)]
+    spread_v: f32,
+    #[serde(default)]
+    spread_moving: f32,
+    #[serde(default)]
+    speed_spread: f32,
+    speed: Option<f32>,
+    gravity: Option<f32>,
+    arc: Option<Arc>,
+    lead: Option<f32>,
+    phases: Option<Vec<PhaseSpec>>,
+    throw: Option<f32>,
+    retarget: Option<f32>,
+    health: Option<u32>,
+    targets: Option<Vec<String>>,
+    duration: Option<f32>,
+    sweep: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct PhaseSpec {
+    medium: Medium,
+    speed: f32,
+    accel: f32,
+    gravity: f32,
+    drag: f32,
+    turn_rate: f32,
+    fuel: f32,
+    height: f32,
+    fuse: f32,
+    time: f32,
+}
+
+/// A projectile's phases and how it leaves the gun, checked.
+fn flight(w: &WeaponSpec, collide: u32) -> Result<(Flight, Vec<Phase>), &'static str> {
+    let specs = match &w.phases {
+        None => &vec![PhaseSpec {
+            speed: w.speed.unwrap_or(0.0),
+            gravity: w.gravity.unwrap_or(0.0),
+            ..PhaseSpec::default()
+        }],
+        Some(_) if w.speed.is_some() || w.gravity.is_some() => {
+            return Err("with `phases`, `speed` and `gravity` are each phase's");
+        }
+        Some(p) => p,
+    };
+    let Some(first) = specs.first() else {
+        return Err("`phases` has none");
+    };
+    for (k, p) in specs.iter().enumerate() {
+        let speeds = if k == 0 { 1.0..=MAX_SPEED } else { 0.0..=MAX_SPEED };
+        if !(speeds.contains(&p.speed) && (0.0..=1000.0).contains(&p.gravity)) {
+            return Err("a projectile's `speed` is 1 to 2,000 m/s, its `gravity` 0 to 1,000 m/s²");
+        }
+        if !((0.0..=10_000.0).contains(&p.accel)
+            && (0.0..=100.0).contains(&p.drag)
+            && (0.0..=20.0).contains(&p.turn_rate)
+            && (0.0..=600.0).contains(&p.fuel)
+            && (0.0..=1000.0).contains(&p.height)
+            && (0.0..=600.0).contains(&p.time))
+        {
+            return Err(
+                "a phase's `accel` is 0 to 10,000, its `drag` 0 to 100, its `turn_rate` 0 to 20, its `fuel` and `time` 0 to 600 s, its `height` 0 to 1,000 m",
+            );
+        }
+        if (p.turn_rate > 0.0) != (p.fuel > 0.0) {
+            return Err("a phase steers with both a `turn_rate` and `fuel`");
+        }
+        if p.turn_rate == 0.0 && (p.height > 0.0 || p.accel > 0.0) {
+            return Err("`height` and `accel` are a steering phase's");
+        }
+        if !(0.0..=MOST_FUSE.min(w.explosion.radius)).contains(&p.fuse) {
+            return Err("a `fuse` is at most 64 m and the explosion's `radius`");
+        }
+        if specs.get(k + 1).is_some_and(|n| n.medium == p.medium) && p.time == 0.0 {
+            return Err("a phase before another in the same `medium` ends by its `time`");
+        }
+    }
+    if specs.iter().any(|p| p.medium == Medium::Water) && collide & collide::WATER == 0 {
+        return Err("a weapon with a phase in the water meets its surface: `water` in its `collide`");
+    }
+    let steers = first.turn_rate > 0.0;
+    if first.drag > 0.0 && !steers {
+        return Err("no `drag` in a first phase that does not steer");
+    }
+    let f = Flight {
+        speed: first.speed,
+        gravity: if steers { 0.0 } else { first.gravity },
+        arc: w.arc.unwrap_or_default(),
+        lead: w.lead.unwrap_or(1.0),
+        climbs: steers && first.height > 0.0 && first.medium == Medium::Air,
+        throw: w.throw.unwrap_or(0.0),
+    };
+    if !((0.0..=1.0).contains(&f.lead) && (0.0..=MAX_RANGE).contains(&f.throw)) {
+        return Err("a projectile's `lead` is 0 to 1, its `throw` 0 to 16,384 m");
+    }
+    let far = if f.throw > 0.0 { f.throw } else { w.range };
+    if f.gravity > 0.0 && far > MOST_REACH * f.speed * f.speed / f.gravity {
+        return Err("its `range` is more than 0.95 of how far its shots get on the level (speed² / gravity)");
+    }
+    let fastest = f.speed * (1.0 + w.speed_spread);
+    if f.gravity > 0.0 && f.arc != Arc::Low && fastest * fastest > 2.0 * f.gravity * MAX_CLIMB {
+        return Err("its shots, sent `high`, climb more than 32,768 m (speed² / (2 gravity), with `speed_spread`)");
+    }
+    let phases = specs
+        .iter()
+        .map(|p| Phase {
+            medium: p.medium,
+            speed: p.speed,
+            accel: p.accel,
+            gravity: p.gravity,
+            drag: p.drag,
+            turn_rate: p.turn_rate,
+            fuel: ticks(p.fuel),
+            height: p.height,
+            fuse: p.fuse,
+            time: if p.time > 0.0 { ticks(p.time).max(1) } else { 0 },
+        })
+        .collect();
+    Ok((f, phases))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct ExplosionSpec {
+    radius: f32,
+    edge: f32,
+    impulse: f32,
+    handled: bool,
+    crater: Option<CraterSpec>,
+    effect: MediaSpec,
+}
+
+impl Default for ExplosionSpec {
+    fn default() -> Self {
+        Self {
+            radius: 0.0,
+            edge: 1.0,
+            impulse: 0.0,
+            handled: false,
+            crater: None,
+            effect: MediaSpec::default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CraterSpec {
+    radius: f32,
+    depth: f32,
+    rim: f32,
+    ejecta: f32,
+    retention: f32,
+}
+
+/// Effect names by medium.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct MediaSpec {
+    ground: Option<String>,
+    water: Option<String>,
+    underwater: Option<String>,
+    air: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,20 +561,208 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
             .ok_or_else(|| format!("{WEAPONS}: weapon `{weapon}`'s {role} effect `{name}` is not in {EFFECTS}"))
     };
     let file: WeaponsFile = serde_json::from_slice(weapons).map_err(|e| format!("{WEAPONS}: {e}"))?;
+    if file.version != VERSION {
+        return Err(format!(
+            "{WEAPONS}: version {}, this game reads {VERSION}",
+            file.version
+        ));
+    }
     let mut table = BTreeMap::new();
     for (name, w) in &file.weapons {
+        let bad = |what: &str| Err(format!("{WEAPONS}: weapon `{name}`: {what}"));
+        let collide = match &w.collide {
+            None => collide::DEFAULT,
+            Some(names) => {
+                let mut mask = 0;
+                for n in names {
+                    match collide::bit(n) {
+                        Some(b) => mask |= b,
+                        None => return bad(&format!("`collide` has `{n}`")),
+                    }
+                }
+                mask
+            }
+        };
+        let avoid = match &w.avoid {
+            None => collide::ALLY,
+            Some(names) => {
+                let mut mask = 0;
+                for n in names {
+                    match n.as_str() {
+                        "ally" => mask |= collide::ALLY,
+                        _ => return bad(&format!("`avoid` has `{n}` (only `ally`)")),
+                    }
+                }
+                mask
+            }
+        };
+        if !((0.0..=MAX_RANGE).contains(&w.range) && w.reload >= 0.0) {
+            return bad("`range` is 0 to 16,384 m, `reload` at least 0");
+        }
+        let angles = [w.spread_h, w.spread_v, w.spread_moving];
+        if !(angles.iter().all(|v| (0.0..=0.5).contains(v)) && (0.0..=0.5).contains(&w.speed_spread)) {
+            return bad("`spread_h`, `spread_v` and `spread_moving` are 0 to 0.5 (radians), `speed_spread` 0 to 0.5");
+        }
+        let targets = match &w.targets {
+            None => domain::DEFAULT,
+            Some(names) => {
+                let mut mask = 0;
+                for n in names {
+                    match domain::bit(n) {
+                        Some(b) => mask |= b,
+                        None => return bad(&format!("`targets` has `{n}`")),
+                    }
+                }
+                mask
+            }
+        };
+        let beam = match w.family {
+            Family::Beam => {
+                let (duration, sweep) = (w.duration.unwrap_or(0.0), w.sweep.unwrap_or(0.0));
+                if !((0.1..=600.0).contains(&duration) && sweep > 0.0 && sweep <= 20.0) {
+                    return bad(
+                        "a beam's `duration` is 0.1 to 600 s, its `sweep` above 0 and at most 20 (radians a second)",
+                    );
+                }
+                if angles.iter().any(|&v| v > 0.0) || w.speed_spread > 0.0 || w.target_only {
+                    return bad("a beam has no spread and hits what it meets: not `target_only`");
+                }
+                if (targets & domain::PROJECTILE) | (collide & collide::PROJECTILE) != 0 {
+                    return bad("a beam does not shoot at a `projectile`");
+                }
+                Some(BeamDef {
+                    duration: ticks(duration).max(1),
+                    sweep,
+                })
+            }
+            _ if w.duration.is_some() || w.sweep.is_some() => {
+                return bad("`duration` and `sweep` are a beam's");
+            }
+            _ => None,
+        };
+        let (flight, phases) = match w.family {
+            Family::Instant | Family::Beam => {
+                if w.speed.is_some()
+                    || w.gravity.is_some()
+                    || w.arc.is_some()
+                    || w.lead.is_some()
+                    || w.phases.is_some()
+                    || w.throw.is_some()
+                    || w.retarget.is_some()
+                    || w.health.is_some()
+                {
+                    return bad(
+                        "`speed`, `gravity`, `arc`, `lead`, `phases`, `throw`, `retarget` and `health` are a projectile's",
+                    );
+                }
+                (None, Vec::new())
+            }
+            Family::Projectile => {
+                if w.target_only {
+                    return bad("a projectile hits what it meets: not `target_only`");
+                }
+                match flight(w, collide) {
+                    Ok((f, phases)) => (Some(f), phases),
+                    Err(what) => return bad(what),
+                }
+            }
+        };
+        // One that steers in the water keeps under its surface.
+        let wet = |p: &Phase| p.medium == Medium::Water && p.turn_rate > 0.0;
+        if targets & domain::SURFACE != 0 && phases.iter().any(|p| wet(p) && p.fuse <= OFF_SURFACE) {
+            return bad("a phase that steers in the water passes under `surface` targets: a `fuse` above 1 m");
+        }
+        let retarget = w.retarget.unwrap_or(0.0);
+        if !(0.0..=MAX_RANGE).contains(&retarget) {
+            return bad("`retarget` is 0 to 16,384 m");
+        }
+        let x = &w.explosion;
+        if !((0.0..=MAX_RADIUS).contains(&x.radius) && (0.0..=1.0).contains(&x.edge) && x.impulse >= 0.0) {
+            return bad("an explosion's `radius` is 0 to 128 m, its `impulse` at least 0, its `edge` 0 to 1");
+        }
+        let crater = match &x.crater {
+            None => None,
+            Some(c) => {
+                let ok = c.radius > 0.0
+                    && c.radius <= 16.0 * CELL_SIZE
+                    && c.depth >= 0.0
+                    && c.rim >= 0.0
+                    && (1.0..=8.0).contains(&c.ejecta)
+                    && (0.0..=1.0).contains(&c.retention);
+                if !ok {
+                    return bad(
+                        "a crater's `radius` is above 0 and at most 16 cells, `depth` and `rim` at least 0, `ejecta` 1 to 8, `retention` 0 to 1",
+                    );
+                }
+                Some(CraterDef {
+                    radius: c.radius,
+                    depth: c.depth,
+                    rim: c.rim,
+                    ejecta: c.ejecta,
+                    retention: c.retention,
+                })
+            }
+        };
+        let trace = index(&w.trace, name, "trace")?;
+        if let Some(k) = trace
+            && (w.family != Family::Instant || ticks(effects.effects[k as usize].life) != 0)
+        {
+            return Err(format!(
+                "{WEAPONS}: `{name}`: a `trace` is an instant weapon's, an effect of no `life`"
+            ));
+        }
+        let e = &x.effect;
+        let ground = index(&e.ground, name, "ground")?;
+        let mut effects = [ground; medium::COUNT];
+        for (m, n, role) in [
+            (medium::WATER, &e.water, "water"),
+            (medium::UNDERWATER, &e.underwater, "underwater"),
+            (medium::AIR, &e.air, "air"),
+        ] {
+            if let Some(k) = index(n, name, role)? {
+                effects[m as usize] = Some(k);
+            }
+        }
         table.insert(
             name_id(name),
             WeaponDef {
+                family: w.family,
+                flight,
+                beam,
+                // Read once and kept for good, as the table is.
+                phases: Vec::leak(phases),
+                targets,
+                retarget,
+                health: w.health.unwrap_or(0),
                 range: w.range,
                 damage: w.damage,
                 reload: ticks(w.reload) as u32,
                 fire: index(&w.fire, name, "fire")?,
-                hit: index(&w.hit, name, "hit")?,
+                trace,
+                collide,
+                avoid,
+                target_only: w.target_only,
+                explosion: ExplosionDef {
+                    radius: x.radius,
+                    edge: x.edge,
+                    impulse: x.impulse,
+                    handled: x.handled,
+                    crater,
+                    effects,
+                },
+                spreads: Spreads {
+                    h: w.spread_h,
+                    v: w.spread_v,
+                    moving: w.spread_moving,
+                    speed: w.speed_spread,
+                },
             },
         );
     }
     Ok(Tables {
+        picky: table
+            .values()
+            .any(|w: &WeaponDef| w.targets & domain::DEFAULT != domain::DEFAULT),
         weapons: table,
         effects: effects
             .effects
@@ -137,13 +792,31 @@ pub fn check(effects: &[&str]) {
     }
 }
 
-/// Weapon `id` (a [`Weapon::weapon`](crate::Weapon)); a unit naming a
-/// weapon the file lacks stops the match.
+/// Weapon `id` (an `Arms::weapon`, from the unit's `Loadout`); a unit
+/// naming a weapon the file lacks stops the match.
 pub fn weapon(id: u64) -> &'static WeaponDef {
     tables()
         .weapons
         .get(&id)
         .unwrap_or_else(|| panic!("weapon {id:#x} is not in {WEAPONS}"))
+}
+
+/// How far slot `s` of `arms` reaches, metres: its weapon's range times the
+/// slot's factor, at most [`MAX_RANGE`] and what its shots can fly
+/// ([`MOST_REACH`]).
+pub fn reach(arms: &ae_sdk::weapons::Arms, s: usize) -> f32 {
+    let w = weapon(arms.weapon[s]);
+    let r = (w.range * arms.range[s]).min(MAX_RANGE);
+    match &w.flight {
+        Some(f) if f.gravity > 0.0 && f.throw == 0.0 => r.min(MOST_REACH * f.speed * f.speed / f.gravity),
+        _ => r,
+    }
+}
+
+/// `n` (a damage, ticks) times a slot's factor, truncated; `n` itself at a
+/// factor of 1.
+pub fn scaled(n: u32, factor: f32) -> u32 {
+    if factor == 1.0 { n } else { (n as f32 * factor) as u32 }
 }
 
 /// The index of the effect named `name`.

@@ -162,18 +162,22 @@ impl ClientStep for Play {
         {
             let mut view = self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
             // Right clicks order the module's selection to the ground point
-            // (ctrl: attack-move, shift: queued); the left button is the
+            // (ctrl: attack-move, shift: queued), or at the enemy the module
+            // found there (not with ctrl); the left button is the
             // module's.
             let (epoch, ids) = self.hud.as_ref().map_or((0, Arc::from([])), Hud::selection);
             for click in events.clicks.iter().flatten().filter(|c| c.button == Click::RIGHT) {
-                let Some(at) = crate::ground_at(&view, &self.world.source, size, click.x, click.y) else {
-                    continue;
-                };
-                self.world
-                    .ui
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(UiInput::Move {
+                let mut orders = self.world.ui.lock().unwrap_or_else(|p| p.into_inner());
+                let on = self.hud.as_ref().and_then(|hud| hud.target(click.x, click.y));
+                if let Some(target) = on.filter(|_| !click.ctrl) {
+                    orders.push(UiInput::Attack {
+                        target,
+                        append: click.shift,
+                        epoch,
+                        ids: ids.clone(),
+                    });
+                } else if let Some(at) = crate::ground_at(&view, &self.world.source, size, click.x, click.y) {
+                    orders.push(UiInput::Move {
                         x: at.x,
                         y: at.y,
                         attack: click.ctrl,
@@ -181,6 +185,7 @@ impl ClientStep for Play {
                         epoch,
                         ids: ids.clone(),
                     });
+                }
             }
             let held = if events.typing { HeldKeys::default() } else { self.held };
             crate::steer(
@@ -462,13 +467,14 @@ mod tests {
     fn a_hud_selection_rides_on_the_order() -> anyhow::Result<()> {
         let source = Source::from_source_game("skirmish").expect("Skirmish's UI");
         let mut rig = Rig::new(Some(source))?;
-        // One own unit where the middle of the screen meets the ground.
-        let at = {
+        // An own unit where the middle of the screen meets the ground, an
+        // enemy up and left of it, a dying one right of it.
+        let [at, foe, dead] = [(0.5, 0.5), (0.4, 0.4), (0.7, 0.5)].map(|(x, y)| {
             let terrain = *rig.play.world.terrain.lock().unwrap();
-            crate::ground_at(&terrain, &rig.play.world.source, (1600, 900), 0.5, 0.5).expect("the ground")
-        };
-        // Unit 41 in the module's render world, as the stream systems write
-        // an own unit.
+            crate::ground_at(&terrain, &rig.play.world.source, (1600, 900), x, y).expect("the ground")
+        });
+        // Units 41 to 43 in the module's render world, as the stream systems
+        // write them.
         {
             use ae_sdk::Component;
             use ae_sdk::nav::{Body, Position, Team};
@@ -483,23 +489,31 @@ mod tests {
                 .as_mut()
                 .expect("the HUD's module")
                 .attach_render_world(&components, Default::default())?;
-            let (pos, team, look) = (Position { x: at.x, y: at.y }, Team { ally: 0 }, 0u32);
+            let look = 0u32;
             let body = Body {
                 vx: 0.0,
                 vy: 0.0,
                 radius: 2.0,
             };
             let mut f = writer.begin();
-            f.push(
-                41,
-                &[
-                    (ComponentId(Position::ID), bytes(&pos)),
-                    (ComponentId(ae_abi::name_id("Position.prev")), bytes(&pos)),
-                    (ComponentId(Team::ID), bytes(&team)),
-                    (ComponentId(ae_abi::name_id("Look")), bytes(&look)),
-                    (ComponentId(Body::ID), bytes(&body)),
-                ],
-            )?;
+            for (id, ally, hp, (x, y)) in [
+                (41, 0, 9u32, (at.x, at.y)),
+                (42, 1, 9, (foe.x, foe.y)),
+                (43, 1, 0, (dead.x, dead.y)),
+            ] {
+                let (pos, team) = (Position { x, y }, Team { ally });
+                f.push(
+                    id,
+                    &[
+                        (ComponentId(Position::ID), bytes(&pos)),
+                        (ComponentId(ae_abi::name_id("Position.prev")), bytes(&pos)),
+                        (ComponentId(Team::ID), bytes(&team)),
+                        (ComponentId(ae_abi::name_id("Look")), bytes(&look)),
+                        (ComponentId(Body::ID), bytes(&body)),
+                        (ComponentId(ae_abi::name_id("Health")), bytes(&[hp, 9])),
+                    ],
+                )?;
+            }
             f.publish_as(30, std::time::Duration::ZERO, 0);
         }
         *rig.view.lock().unwrap() = Some(UiView {
@@ -515,6 +529,36 @@ mod tests {
             [UiInput::Move { epoch: 3, ids, .. }] => assert_eq!(ids[..], [41]),
             orders => panic!("one move order of unit 41: {orders:?}"),
         }
+        // On the enemy: an attack on it; with ctrl an attack-move there; a
+        // click beside it in the same batch is for the ground.
+        rig.step([click(Click::RIGHT, (0.4, 0.4)), click(Click::RIGHT, (0.3, 0.6))].concat());
+        match &rig.orders()[..] {
+            [
+                UiInput::Attack {
+                    target: 42,
+                    append: false,
+                    epoch: 3,
+                    ids,
+                },
+                UiInput::Move { attack: false, .. },
+            ] => assert_eq!(ids[..], [41]),
+            orders => panic!("an attack on unit 42 and a move: {orders:?}"),
+        }
+        // Where one lies dying the ground is meant.
+        rig.step(click(Click::RIGHT, (0.7, 0.5)).into());
+        assert!(matches!(rig.orders()[..], [UiInput::Move { attack: false, .. }]));
+        let held = click(Click::RIGHT, (0.4, 0.4)).map(|input| match input {
+            Input::Button { button, down, x, y, .. } => Input::Button {
+                button,
+                down,
+                x,
+                y,
+                mods: ae_render::window::mods::CTRL,
+            },
+            other => other,
+        });
+        rig.step(held.into());
+        assert!(matches!(rig.orders()[..], [UiInput::Move { attack: true, .. }]));
         Ok(())
     }
 }

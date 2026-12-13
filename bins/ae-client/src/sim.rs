@@ -108,6 +108,14 @@ pub enum UiInput {
         epoch: u64,
         ids: Arc<[u64]>,
     },
+    /// Order units `ids` to attack `target` (sim entities), under
+    /// [`UiInput::Move`]'s rules (the skirmish game's only).
+    Attack {
+        target: u64,
+        append: bool,
+        epoch: u64,
+        ids: Arc<[u64]>,
+    },
 }
 
 /// What the window hands the sim thread.
@@ -582,6 +590,20 @@ impl Sim {
         let mut bundle = TickBundle::new(self.world.tick);
         let ally = self.observer;
         for input in inputs {
+            if let UiInput::Attack {
+                target,
+                append,
+                epoch,
+                ids,
+            } = input
+                && *epoch == self.epoch
+                && let Some(stream) = self.unit_command
+            {
+                for e in self.own(ids)? {
+                    let c = ae_bot::attack_command(ally, stream, e, *target, *append);
+                    bundle.commands.push(c);
+                }
+            }
             let UiInput::Move {
                 x,
                 y,

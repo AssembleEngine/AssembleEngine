@@ -18,12 +18,13 @@ ae_model.workspace = true
 ae_vfs.workspace = true
 ae_sensors.workspace = true
 ae_spatial.workspace = true
-ae-sdk = { workspace = true, features = ["nav", "catalog", "anim", "fx", "life"] }
+ae-sdk = { workspace = true, features = ["nav", "catalog", "anim", "fx", "life", "spatial", "shots"] }
 anyhow.workspace = true
 
 [dev-dependencies]
-# `rotation-snap` only for `tests/engine_ids.rs`, which checks every engine type.
-ae-sdk = { workspace = true, features = ["rotation-snap"] }
+# `rotation-snap` only for `tests/engine_ids.rs`, which checks every engine type;
+# `weapons` for `tests/skirmish.rs`, which reads Skirmish's `Arms`.
+ae-sdk = { workspace = true, features = ["rotation-snap", "weapons"] }
 glam = "0.30"
 ae_bot.workspace = true
 ae_gltf.workspace = true

@@ -137,18 +137,20 @@ A real schedule, from `games/skirmish`:
 
 ```
 schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(ground),
-          host(nav), host(ground_units), host(ground_fixed), host(spatial), scan, sort_seen,
-          orders, face, acquire, scripts, animate, bones, fire, armor, apply, react, craters,
-          census, judge, expire, fit_volumes, host(sensors), view_rows, view_bones, view_fx,
-          view_fx_lasting)
+          host(nav), host(ground_units), host(ground_fixed), host(spatial), scan,
+          incoming, sort_seen, guide, host(shots), mount, engage, orders, face, acquire, scripts,
+          animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, craters,
+          blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_bones, view_shots, view_beams,
+          view_fx, view_fx_lasting)
 ```
 
-`ae-headless` prints the 15 layers it packs into:
+`ae-headless` prints the 16 layers it packs into:
 
 ```
-map_starts publish_bases ground bones expire | start | produce | catalog_spawn | nav census
-  | ground_units spatial scan craters judge | ground_fixed sort_seen | orders face | acquire
-  | scripts | animate | fire fit_volumes | armor | apply | react
+map_starts publish_bases ground bones expire | start | produce | catalog_spawn | nav mount census
+  | ground_units engage craters judge | ground_fixed | spatial scan | incoming face | sort_seen
+  | guide orders | shots acquire | scripts impacts | animate | fire fit_volumes
+  | shoot_down on_hit blasts
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
@@ -160,16 +162,32 @@ runs after it by an explicit `after` edge, since it queues the patch `ground` ha
 `ground_units` writes each unit's `Ground` (the height and normal under it) after `nav` moves the
 units (an `after` edge; it reads the positions nav writes), and `ground_fixed` the buildings'
 (rows without a `NavAgent`), after `ground_units` since both write `Ground`. `face` reads
-`Ground` (it stands each unit on it), so it follows both. `orders` and `acquire` read what `scan`
-and `sort_seen` make, and `acquire` writes `Weapons` and `Callins` as `face` does, so it comes
+`Ground` (it stands each unit on it), so it follows both. `host(spatial)` reads `Ground`,
+`Orientation` and `Volume` (each row's solid for the `spatial:rays` query), so it follows
+`ground_fixed` and comes before `face` and `fit_volumes`, which write the other two; it also runs
+after `host(ground)` by an `after` edge declared only where the module schedules `ground`. `orders` and `acquire` read what `scan`
+and `sort_seen` make (`acquire` also asks `spatial:rays`, for a slot that gave up on a target or one that shoots at shots), and `acquire` writes `Weapons` and `Callins` as `face` does, so it comes
 after `face`. `fit_volumes` (each unfitted `Volume` fitted to its model) reads `Layers`, which
 `animate` writes, so it lands beside `fire`. `animate` folds the
 `AnimCmd` events that `face` and the scripts emit into `Layers` and the bone entities
-(docs/animation.md), so it follows `scripts`. `fire`, `armor`, `apply` and `react` each read the
-stream the one before emits (`DamageRequest`, `Damage`), so they take a layer each, and their
-output is still ordered by the merge key. `host(nav)` and `host(spatial)` sit in the list like any
+(docs/animation.md), so it follows `scripts`. `mount` fills a new unit's weapon slots (`Arms`)
+from its `Loadout` after `catalog_spawn` creates it, and `engage` writes each unit's `Engage`
+from its hooks before `orders` reads it. `fire` asks `host(spatial)`'s build of the tick for each
+shot's line of fire and first hit (`spatial:rays`); for a unit whose line is blocked it finds a place
+to shoot from and leaves it in `Seek`, which `orders` sends the unit to the next tick. A weapon whose shots fly
+(`ae_sdk::shots`) spawns a `Shot` row instead: from the next tick on `host(shots)` steps it and sweeps the step through `host(spatial)`'s build,
+and `impacts` (over the shots' rows) puts those whose flight ended (`ShotImpact`) into their next
+phase, or turns them into explosions and despawns their rows. Before that, `incoming` reads the
+shots in flight for what they will do to their targets and for those that can be shot down,
+`sort_seen` adds both to what `acquire` searches, and `guide` turns the shots that steer.
+A beam is a `Beam` row: after `fire`, `beam_aims` (over the units) sends each one that is on its muzzle and
+target point, and `beams` (over the beams) turns it, casts its ray and emits its `Explosion`s and craters.
+`shoot_down` (it reads the `Explosion`s and writes `Shot`) takes away those shot at. `on_hit` and
+`blasts` read the `Explosion` stream `impacts`, `fire` and `beams` emit, so they take the layer after it, and their input is still ordered by the merge key; `blasts` (row-less,
+once a tick) shows each blast's effect and emits its crater, which `host(ground)` takes the next
+tick, as it takes `craters`'. `host(nav)` and `host(spatial)` sit in the list like any
 other system; only their body is Rust instead of WASM. The stream systems (`host(sensors)`,
-`view_rows`, `view_bones`, `view_fx`, `view_fx_lasting`) run outside the tick, so they are in no
+`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`) run outside the tick, so they are in no
 layer.
 
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
@@ -487,10 +505,16 @@ them on its repaired one.
                    ├─ boxes(rect, n)        ├─▸ hit streams to guest systems
                    ├─ nearest(x, y, k)      │   (table order, row order)
                    └─ sweep(segment)       ─┘
+
+ every Body with Ground + Volume ──▸ solids grid (Orientation turns each)
+                   └─ spatial:rays (ae_query) ─▸ first hit per ray: unit, ground
+                                                 (ae_ground::ray::march) or water
 ```
 
 Items are in query order, so hits are a function of world state only. A system that wants this
-tick's positions declares `after(spatial)`.
+tick's positions declares `after(spatial)`. The rays test each unit's exact volume
+(`ae_spatial::solid`: sphere, box, cylinder, ellipsoid, turned and tilted) and march the ground
+version `host(ground)` committed this tick; ties go by `(toi, kind, entity)`.
 
 **Sensors and what each player sees (`ae_sensors`, `host(sensors)`, stream systems)**
 
@@ -647,7 +671,7 @@ rows below.
  NATIVE SERVICES
    ae_ground            the ground on CoW pages: versions, store, digest, GroundOut; edits, craters
    ae_nav               terrain, sectors/portals, flow fields, ORCA, collision
-   ae_spatial           per-tick uniform grid, batch queries as hit streams
+   ae_spatial           per-tick uniform grid, batch queries as hit streams; exact volume rays
 
  SOUND
    ae_audio             SDL3 playback device, WAV/Ogg loader thread, mixer (hrtf or panned, an ambisonic field past the nearest; voice limit, buses, limiter); a sink per module

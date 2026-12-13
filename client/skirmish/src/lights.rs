@@ -44,6 +44,8 @@ const HEADER_BYTES: u64 = 16;
 pub const POINT: u32 = 1;
 pub const CONE: u32 = 2;
 pub const BEAM: u32 = 4;
+/// [`Light::along_line`].
+const LINE_EQUAL: f32 = 5.0;
 /// Kind flags: the ground's height is added to y on the GPU (and, with
 /// [`GROUND_WATER`], the water's level when that is higher).
 pub const GROUND: u32 = 0x100;
@@ -201,6 +203,32 @@ impl Light {
             half_length: 0.0,
             profile: [0.0, 0.0, radius.max(1e-3), intensity.max(0.0)],
         }
+    }
+
+    /// A light along the segment of `half` metres either way of `position`
+    /// along `direction` (unit), its colour already a working-space unit tint.
+    pub fn beam_raw(
+        position: Vec3,
+        direction: Vec3,
+        half: f32,
+        color: [f32; 3],
+        intensity: f32,
+        range: f32,
+        radius: f32,
+    ) -> Self {
+        Self {
+            kind: BEAM,
+            direction: direction.to_array(),
+            half_length: half,
+            ..Self::point_raw(position, color, intensity, range, radius)
+        }
+    }
+
+    /// A beam's, summed along its line (`lights.glsl`): as bright as its
+    /// nearest point's at [`LINE_EQUAL`] metres, brighter farther off.
+    pub fn along_line(mut self) -> Self {
+        self.profile[0] = 1.0 / (std::f32::consts::PI * LINE_EQUAL);
+        self
     }
 
     /// Lifted by the ground's height on the GPU.

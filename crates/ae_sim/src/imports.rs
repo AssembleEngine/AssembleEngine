@@ -120,7 +120,7 @@ impl WorldPtr {
     /// # Safety
     ///
     /// Only during the batch the pointer was made for.
-    unsafe fn get<'w>(self) -> &'w World {
+    pub(crate) unsafe fn get<'w>(self) -> &'w World {
         unsafe { &*self.0 }
     }
 }
@@ -542,7 +542,14 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
             let run = || -> Result<u32> {
                 let ctx = caller.data();
                 // A stream system's answers first: only it may ask them.
-                let answer = ctx.stream.as_ref().and_then(|s| s.answers.0.get(&op));
+                // Then the spatial index's (this batch's build), then the
+                // plugins'.
+                let answer = ctx.stream.as_ref().and_then(|s| s.answers.0.get(&op)).or_else(|| {
+                    ctx.spatial
+                        .as_ref()
+                        .filter(|index| index.ops.contains(&op))
+                        .and_then(|index| index.answers.as_ref())
+                });
                 let plugin = ctx.ids.as_ref().and_then(|m| m.queries.0.get(&op));
                 if answer.is_none() && plugin.is_none() {
                     return Ok(ae_abi::query::MISSING);

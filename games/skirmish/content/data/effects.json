@@ -377,8 +377,284 @@
       ],
       "cover": 0.0,
       "fade_in": 0.03
-    }
+    },
+    {
+      "name": "shell",
+      "gamut": "bt709",
+      "color_start": [
+        1.352,
+        0.946,
+        0.496,
+        1.0
+      ],
+      "color_end": [
+        1.881,
+        0.784,
+        0.235,
+        0.0
+      ],
+      "size": [
+        1.4,
+        0.5
+      ],
+      "life": [
+        0.1,
+        0.14
+      ],
+      "speed": [
+        0.0,
+        0.0
+      ],
+      "up": 0.0,
+      "spread": 0.0,
+      "gravity": 0.0,
+      "drag": 0.0,
+      "emissive": true,
+      "emission": [
+        40000.0,
+        6000.0
+      ],
+      "cover": 0.0,
+      "fade_in": 0.0
+    },
+    {"name": "vapor", "gamut": "bt709", "color_start": [0.1, 0.085, 0.075, 0.14], "color_end": [0.2, 0.195, 0.19, 0.0], "size": [0.8, 4.2], "life": [0.35, 0.9], "speed": [3.0, 8.0], "up": 0.8, "spread": 0.3, "gravity": -2.5, "drag": 1.6, "emissive": false, "emission": [0.0, 0.0], "cover": 0.0, "fade_in": 0.45}
   ],
+  "plasmas": {
+    "blaster": {
+      "core": {
+        "color": [1.0, 0.88, 0.7],
+        "nits": 42000.0,
+        "falloff": 150.0,
+        "tail": 0.5,
+        "nose": 20.0
+      },
+      "envelope": {
+        "nits": 10500.0,
+        "falloff": 6.5,
+        "tail": 0.3,
+        "nose": 16.0
+      },
+      "corona": {
+        "nits": 3000.0,
+        "falloff": 1.6,
+        "tail": 0.6,
+        "nose": 24.0
+      },
+      "hot": [1.0, 0.14, 0.02],
+      "hot_nits": 17000.0,
+      "head": 0.45,
+      "head_length": 0.12,
+      "wake": 0.25,
+      "wake_bright": 0.16,
+      "cover": 0.9,
+      "bloom": 0.8,
+      "turbulence": {
+        "amount": 0.9,
+        "along": 0.17,
+        "across": 2.2,
+        "warp": 0.5,
+        "flow": 30.0
+      },
+      "filaments": {
+        "count": 4,
+        "color": [1.0, 0.3, 0.1],
+        "nits": 20000.0,
+        "radius": 0.3,
+        "width": 0.045,
+        "pitch": 0.23,
+        "spin": 9.0,
+        "breakup": 0.8
+      }
+    }
+  },
+  "steady": {
+    "beam": "unstable",
+    "width": 0.42,
+    "color": [0.05, 0.35, 1.0],
+    "muzzle": "beam_muzzle",
+    "impact": "beam_impact"
+  },
+  "sparks": {
+    "fine": {
+      "part": "fine",
+      "colors": [[1.0, 0.86, 0.55], [1.0, 0.55, 0.14], [1.0, 0.2, 0.02]], "nits": [60000.0, 26000.0, 6000.0],
+      "size": [0.025, 0.055], "speed": [7.0, 34.0], "life": [0.08, 0.3],
+      "gravity": 14.0, "drag": 4.0, "exposure": 0.022, "ragged": 0.0, "lands": false, "ways": [0.5, 0.3, 0.3, 0.25]
+    },
+    "streaks": {
+      "part": "streaks",
+      "colors": [[1.0, 0.9, 0.62], [1.0, 0.6, 0.16], [1.0, 0.22, 0.02]], "nits": [75000.0, 34000.0, 7000.0],
+      "size": [0.035, 0.1], "speed": [16.0, 60.0], "life": [0.14, 0.48],
+      "gravity": 20.0, "drag": 2.6, "exposure": 0.035, "ragged": 0.0, "lands": false, "ways": [0.35, 0.35, 0.3, 0.5]
+    },
+    "molten": {
+      "part": "molten",
+      "colors": [[1.0, 0.75, 0.36], [1.0, 0.36, 0.05], [0.75, 0.06, 0.0]], "nits": [45000.0, 17000.0, 3500.0],
+      "size": [0.05, 0.22], "speed": [4.0, 17.0], "life": [0.35, 1.1],
+      "gravity": 24.0, "drag": 0.8, "exposure": 0.02, "ragged": 0.8, "lands": true, "ways": [0.6, 0.4, 0.25, 0.2]
+    },
+    "red_shreds": {
+      "part": "fragments",
+      "colors": [[1.0, 0.62, 0.36], [1.0, 0.12, 0.015], [0.8, 0.01, 0.0]], "nits": [50000.0, 20000.0, 6000.0],
+      "size": [0.04, 0.16], "speed": [8.0, 58.0], "life": [0.04, 0.12],
+      "gravity": 0.0, "drag": 9.0, "exposure": 0.02, "ragged": 0.7, "lands": false, "ways": [0.18, 0.8, 0.35, 0.0]
+    },
+    "blue_shreds": {
+      "part": "fragments",
+      "colors": [[0.7, 0.93, 1.0], [0.06, 0.5, 1.0], [0.0, 0.08, 1.0]], "nits": [50000.0, 22000.0, 8000.0],
+      "size": [0.035, 0.14], "speed": [8.0, 50.0], "life": [0.05, 0.14],
+      "gravity": 0.0, "drag": 8.0, "exposure": 0.02, "ragged": 0.7, "lands": false, "ways": [0.2, 0.7, 0.45, 0.0]
+    }
+  },
+  "bursts": {
+    "blaster_muzzle": {
+      "flare": {
+        "radius": [1.8, 4.2], "stretch": 1.7, "life": 0.1, "cooling": 1.5,
+        "core": {"color": [1.0, 0.86, 0.66], "nits": 60000.0, "radius": 0.2}, "core_life": 0.035,
+        "cold": [0.85, 0.005, 0.0], "hot": [1.0, 0.3, 0.07], "nits": 15000.0,
+        "waves": 1.9, "amount": 1.0, "warp": 0.45, "flow": 5.0, "lobes": 0.75, "lobes_speed": 6.0,
+        "ember": [1.0, 0.25, 0.02], "ember_share": 0.0,
+        "corona": {"color": [1.0, 0.02, 0.0], "nits": 1600.0, "radius": 0.6},
+        "arcs": {"count": 0, "nits": 20000.0, "reach": 0.8, "life": 0.05},
+        "cover": 1.0, "bloom": 0.5, "steady": [1.0, 1.0],
+        "light": 600000.0, "light_range": 10.0, "light_ember": 0.0
+      },
+      "sprays": [{"of": "red_shreds", "count": 9}]
+    },
+    "blaster_impact": {
+      "flare": {
+        "radius": [1.8, 4.8], "stretch": 0.9, "life": 0.16, "cooling": 2.0,
+        "core": {"color": [1.0, 0.9, 0.62], "nits": 70000.0, "radius": 0.18}, "core_life": 0.06,
+        "cold": [0.85, 0.01, 0.0], "hot": [1.0, 0.45, 0.12], "nits": 15000.0,
+        "waves": 1.9, "amount": 1.1, "warp": 0.5, "flow": 3.0, "lobes": 0.85, "lobes_speed": 5.0,
+        "ember": [1.0, 0.3, 0.025], "ember_share": 0.6,
+        "corona": {"color": [1.0, 0.08, 0.0], "nits": 1500.0, "radius": 0.6},
+        "arcs": {"count": 0, "nits": 20000.0, "reach": 0.8, "life": 0.05},
+        "cover": 1.0, "bloom": 0.45, "steady": [1.0, 1.0],
+        "light": 800000.0, "light_range": 11.0, "light_ember": 0.6
+      },
+      "sprays": [
+        {"of": "streaks", "count": 10, "on": ["unit"]},
+        {"of": "streaks", "count": 5, "on": ["ground"]},
+        {"of": "fine", "count": 12, "on": ["unit", "ground"]},
+        {"of": "molten", "count": 3, "on": ["unit"]},
+        {"of": "molten", "count": 6, "on": ["ground"]},
+        {"of": "red_shreds", "count": 4}
+      ],
+      "vapors": [
+        {"of": "vapor", "count": 2, "scale": 0.7, "on": ["ground", "unit"]},
+        {"of": "splash", "count": 4, "scale": 0.5, "on": ["water"]}
+      ],
+      "heat": {"radius": 0.9, "shot": 0.7, "rate": 0.0, "cools": 1.5, "stays": 6.0}
+    },
+    "beam_muzzle": {
+      "like": "blaster_muzzle",
+      "flare": {
+        "radius": [2.2, 5.0], "stretch": 1.5, "life": 0.22, "cooling": 0.8,
+        "core": {"color": [0.82, 0.95, 1.0], "nits": 60000.0, "radius": 0.17}, "core_life": 0.14,
+        "cold": [0.0, 0.05, 0.8], "hot": [0.16, 0.75, 1.0], "nits": 15000.0,
+        "flow": 4.0, "lobes_speed": 4.0,
+        "corona": {"color": [0.01, 0.14, 1.0], "nits": 2000.0, "radius": 0.6},
+        "arcs": {"count": 2, "nits": 22000.0, "reach": 0.9, "life": 0.07},
+        "steady": [0.8, 0.85],
+        "light": 700000.0, "light_range": 11.0
+      },
+      "sprays": [{"of": "blue_shreds", "count": 10, "rate": 110.0}]
+    },
+    "beam_impact": {
+      "like": "blaster_impact",
+      "flare": {
+        "radius": [2.2, 5.6], "life": 0.24, "cooling": 1.2,
+        "core": {"color": [1.0, 0.97, 0.9], "nits": 60000.0, "radius": 0.15}, "core_life": 0.15,
+        "cold": [0.0, 0.06, 0.85], "hot": [0.2, 0.75, 1.0],
+        "corona": {"color": [0.03, 0.16, 1.0], "nits": 1600.0, "radius": 0.6},
+        "arcs": {"count": 3, "nits": 22000.0, "reach": 1.0, "life": 0.08},
+        "steady": [0.85, 0.95],
+        "light": 800000.0, "light_range": 13.0, "light_ember": 0.45
+      },
+      "sprays": [
+        {"of": "streaks", "count": 18, "rate": 150.0, "on": ["unit"]},
+        {"of": "streaks", "count": 12, "rate": 90.0, "on": ["ground"]},
+        {"of": "fine", "count": 24, "rate": 300.0, "on": ["unit", "ground"]},
+        {"of": "molten", "count": 5, "rate": 22.0, "on": ["unit"]},
+        {"of": "molten", "count": 8, "rate": 45.0, "on": ["ground"]},
+        {"of": "blue_shreds", "count": 5, "rate": 30.0}
+      ],
+      "vapors": [
+        {"of": "vapor", "count": 2, "rate": 14.0, "scale": 0.9, "on": ["ground", "unit"]},
+        {"of": "splash", "count": 5, "rate": 40.0, "scale": 0.6, "on": ["water"]}
+      ],
+      "heat": {"radius": 0.8, "shot": 0.75, "rate": 0.6, "cools": 3.0, "stays": 20.0}
+    }
+  },
+  "beams": {
+    "confined": {
+      "core": {"color": [0.86, 0.96, 1.0], "nits": 36000.0, "radius": 0.055, "stir": 0.12},
+      "sheath": {
+        "cold": [0.0, 0.05, 0.7], "hot": [0.1, 0.7, 1.0], "nits": 15000.0, "radius": 0.36,
+        "along": 0.08, "across": 3.0, "amount": 1.2, "warp": 0.55, "warp_waves": 0.6, "flow": 55.0
+      },
+      "waves": {"length": 16.0, "speed": 38.0, "widen": 0.28, "brighten": 0.4, "uneven": 0.6},
+      "packets": {"spacing": 34.0, "length": 3.5, "speed": 190.0, "bright": 0.7},
+      "corona": {"color": [0.01, 0.12, 1.0], "nits": 7000.0, "radius": 0.62, "torn": 0.85},
+      "halo": {"color": [0.05, 0.25, 1.0], "nits": 500.0, "radius": 1.0},
+      "filaments": {
+        "count": 4, "color": [0.25, 0.75, 1.0], "nits": 20000.0, "radius": 0.5, "width": 0.06,
+        "pitch": 0.11, "spin": 5.0, "breakup": 0.8
+      },
+      "arcs": {"count": 0, "nits": 1.2, "reach": 0.8, "life": 0.09},
+      "ends": {"muzzle": 0.5, "impact": 0.9, "length": 2.5},
+      "cover": 0.9,
+      "bloom": 0.5,
+      "life": {"ignite": 0.04, "flash": 1.0, "settle": 0.07, "shutdown": 0.06, "residual": 0.09},
+      "sweep": {"exposure": 0.05, "extent": 12.0, "blur": 0.0, "trail": 0.0, "trail_bright": 0.0},
+      "light": {"intensity": 200000.0, "range": 14.0, "stir": 0.2}
+    },
+    "classic": {
+      "like": "confined",
+      "sheath": {"amount": 0.3, "flow": 40.0, "cold": [0.0, 0.15, 0.9], "radius": 0.3},
+      "waves": {"widen": 0.08, "brighten": 0.15},
+      "packets": {"bright": 0.25},
+      "corona": {"nits": 3000.0, "torn": 0.3},
+      "filaments": {"count": 0}
+    },
+    "ion_stream": {
+      "like": "confined",
+      "core": {"nits": 50000.0, "radius": 0.075},
+      "sheath": {"radius": 0.38, "along": 0.07, "flow": 90.0, "amount": 1.0},
+      "waves": {"length": 18.0, "speed": 60.0, "widen": 0.35, "brighten": 0.45},
+      "packets": {"bright": 0.4},
+      "corona": {"nits": 9000.0, "radius": 0.7, "torn": 0.7},
+      "filaments": {"count": 1, "nits": 18000.0}
+    },
+    "pulse": {
+      "like": "confined",
+      "sheath": {"amount": 0.6},
+      "waves": {"length": 14.0, "speed": 70.0, "widen": 0.3, "brighten": 0.5, "uneven": 0.35},
+      "packets": {"spacing": 16.0, "length": 3.0, "speed": 150.0, "bright": 1.8},
+      "filaments": {"count": 2, "nits": 20000.0},
+      "life": {"flash": 1.8, "settle": 0.1, "shutdown": 0.08}
+    },
+    "unstable": {
+      "like": "confined",
+      "core": {"stir": 0.25},
+      "sheath": {"amount": 1.1, "warp": 0.9, "along": 0.08},
+      "waves": {"widen": 0.4, "brighten": 0.5, "uneven": 1.0},
+      "corona": {"nits": 12000.0, "radius": 0.78, "torn": 1.0},
+      "filaments": {"radius": 0.62, "breakup": 0.7, "spin": 8.0},
+      "arcs": {"count": 3}
+    },
+    "heavy_sweep": {
+      "like": "confined",
+      "core": {"nits": 55000.0, "radius": 0.08},
+      "sheath": {"radius": 0.42, "along": 0.046, "flow": 70.0},
+      "waves": {"length": 34.0, "speed": 48.0, "widen": 0.28, "brighten": 0.35},
+      "corona": {"radius": 0.7},
+      "filaments": {"count": 3, "nits": 22000.0},
+      "life": {"flash": 1.6, "settle": 0.09, "shutdown": 0.08},
+      "sweep": {"blur": 0.4}
+    }
+  },
   "effects": [
     {
       "name": "muzzle_flash",
@@ -496,6 +772,120 @@
         },
         {
           "blast": 3.5
+        }
+      ]
+    },
+    {
+      "name": "burn",
+      "life": 0.0,
+      "layers": [
+        {
+          "burns": true
+        }
+      ]
+    },
+    {
+      "name": "laser_flash",
+      "life": 0.0,
+      "layers": [
+        {
+          "line": {
+            "width": 0.5,
+            "life": 0.2,
+            "beam": "confined",
+            "muzzle": "beam_muzzle",
+            "impact": "beam_impact"
+          }
+        }
+      ]
+    },
+    {
+      "name": "laser_bolts",
+      "life": 0.0,
+      "layers": [
+        {
+          "line": {
+            "width": 0.5,
+            "speed": 350.0,
+            "length": 12.0,
+            "plasma": "blaster",
+            "muzzle": "blaster_muzzle",
+            "impact": "blaster_impact",
+            "color": [
+              1.0,
+              0.01,
+              0.0
+            ]
+          }
+        },
+        {
+          "line": {
+            "width": 0.5,
+            "speed": 350.0,
+            "length": 12.0,
+            "plasma": "blaster",
+            "muzzle": "blaster_muzzle",
+            "impact": "blaster_impact",
+            "color": [
+              1.0,
+              0.01,
+              0.0
+            ]
+          },
+          "delay": 0.067
+        },
+        {
+          "line": {
+            "width": 0.5,
+            "speed": 350.0,
+            "length": 12.0,
+            "plasma": "blaster",
+            "muzzle": "blaster_muzzle",
+            "impact": "blaster_impact",
+            "color": [
+              1.0,
+              0.01,
+              0.0
+            ]
+          },
+          "delay": 0.133
+        }
+      ]
+    },
+    {
+      "name": "laser_muzzle",
+      "life": 0.0,
+      "layers": []
+    },
+    {
+      "name": "laser_hit",
+      "life": 0.0,
+      "layers": []
+    },
+    {
+      "name": "rocket_launch",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "flash",
+          "count": 2,
+          "scale": 0.05
+        }
+      ]
+    },
+    {
+      "name": "rocket_hit",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "fire",
+          "count": 6,
+          "scale": 0.1
+        },
+        {
+          "particles": "sparks",
+          "count": 12,
+          "scale": 0.15
         }
       ]
     }

@@ -1,0 +1,748 @@
+//! The beams that are on, as the player sees them: a glowing line each from
+//! its gun to where it burns, drawn over the scene and the particles, and a
+//! light along the nearest of them. The instant lasers' flashes (an effect's
+//! `line` layer, `fx.rs`) and bolts are drawn with them, each in its colour.
+//! A bolt has a plasma (`effects::Plasma`), a volume of it (`bolts.frag`), and
+//! so has a beam (`effects::BeamLook`, `rays.frag`; `rays.rs` has its life).
+//!
+//! The render world has a `BeamLine` row (and its `.prev`) for every beam the
+//! observer sees (the sim's `view_beams`). A frame draws both ends between
+//! the two, as it draws units.
+
+use crate::effects::{BeamLook, Glow, MOST_BURSTS, MOST_LOOKS, MOST_PLASMAS, MOST_SPARKS, Plasma};
+use crate::feed::Feed;
+use crate::flares::{self, FlareUbo, Flares, MOST_FLARES, MOST_SPRAYS, Shot, SparkUbo};
+use crate::frame::mat;
+use crate::lights::Light;
+use crate::program::{TABLE_WORDS, bytes_of, slice_bytes};
+use crate::rays::{self, Rays, Shown, Tuning, layer};
+use crate::settings::Config;
+use crate::terrain::Targets;
+use crate::{GLOW_FORMAT, SCENE_FORMAT};
+use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData};
+use ae_render_sdk::abi::table::vk as tvk;
+use ae_render_sdk::scene::*;
+use ae_render_sdk::{spirv, vk};
+use ae_skirmish_components::BeamLine;
+use glam::{Vec2, Vec3};
+
+/// The most beams a frame draws (the nearest).
+pub const MOST: usize = 8192;
+/// Where the sprays begin in the list: what comes before is written every frame.
+const SPRAYS: usize = MOST + MOST_FLARES;
+/// The most of them that light what is round them: a long light reaches many
+/// clusters.
+pub const MOST_LIGHTS: usize = 64;
+/// Half a beam's width, its glow's, metres.
+pub const WIDTH: f32 = 0.6;
+pub use crate::effects::LINE_COLOR as HALO;
+const HALO_NITS: f32 = 14_000.0;
+/// The light along it: candela, how far it reaches and its radius, metres.
+const LIGHT: f32 = 200_000.0;
+const LIGHT_RANGE: f32 = 14.0;
+const LIGHT_RADIUS: f32 = 1.0;
+/// A bolt's, of a beam's.
+const BOLT_LIGHT: f32 = 0.35;
+
+/// What a [`Ribbon`] is, `look[2]`; in the order they are drawn.
+pub const SHEET: u32 = 0;
+pub const RAY: u32 = 1;
+pub const BOLT: u32 = 2;
+/// `flares.rs` has these; their fields are `flares.vert`'s and `sparks.vert`'s.
+pub const FLARE: u32 = 3;
+pub const SPARK: u32 = 4;
+const KINDS: usize = 5;
+/// The sparks' of a spray, a quad each.
+const SPRAY_VERTICES: u32 = 6 * flares::SPARKS;
+
+/// A beam's ends, as `beams.glsl` reads them: `from`'s w is how bright it is,
+/// `to`'s how wide (1: as a beam that stays on).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ribbon {
+    pub from: [f32; 4],
+    pub to: [f32; 4],
+    /// The glow's colour: BT.709, and exposed in the working space as the
+    /// shader has it.
+    pub glow: [f32; 4],
+    /// A plasma's ([`Ribbon::plasma`]): how long it has flown (seconds), its
+    /// whole length, how much of it is past `to` and how much room is behind
+    /// `from` (metres).
+    pub flight: [f32; 4],
+    /// Its plasma or its look, from 1 (0: none), its seed, and what it is.
+    pub look: [u32; 4],
+    /// A beam's direction across it, and how spread its sheath is; where a
+    /// sheet's old edge is from.
+    pub side: [f32; 4],
+    /// How much is on of a beam ([`Shown::on`]); where a sheet's old edge goes to.
+    pub life: [f32; 4],
+}
+
+impl Ribbon {
+    pub fn new(from: [f32; 3], to: [f32; 3], bright: f32, wide: f32, [r, g, b]: [f32; 3]) -> Self {
+        Self {
+            from: Vec3::from(from).extend(bright).to_array(),
+            to: Vec3::from(to).extend(wide).to_array(),
+            glow: [r, g, b, 0.0],
+            flight: [0.0; 4],
+            look: [0; 4],
+            side: [0.0; 4],
+            life: [0.0; 4],
+        }
+    }
+
+    /// Of the catalogue's plasma `which`, `age` seconds into its flight:
+    /// `length` long, of which `ahead` is past its `to` (it went into what it
+    /// hit) and the rest of what does not show is still in the gun, `room`
+    /// behind its `from`.
+    pub fn plasma(mut self, which: u8, seed: u32, age: f32, length: f32, ahead: f32, room: f32) -> Self {
+        self.flight = [age, length, ahead.max(0.0), room];
+        self.look = [which as u32 + 1, seed, BOLT, 0];
+        self
+    }
+
+    /// As a beam of the catalogue's look `which`, `age` seconds on by its
+    /// stream's clock; `side` is across it.
+    pub fn ray(mut self, which: u8, seed: u32, age: f32, side: Vec3, s: &Shown) -> Self {
+        self.flight = [age, s.flash, 0.0, 0.0];
+        self.look = [which as u32 + 1, seed, RAY, 0];
+        self.side = side.extend(s.spread).to_array();
+        self.life = s.on;
+        self
+    }
+
+    /// As what a beam swept since it was from `from` to `to`; how bright it is
+    /// there is this one's width.
+    pub fn sheet(mut self, seed: u32, from: [f32; 3], to: [f32; 3]) -> Self {
+        self.look = [0, seed, SHEET, 0];
+        self.side = Vec3::from(from).extend(0.0).to_array();
+        self.life = Vec3::from(to).extend(0.0).to_array();
+        self
+    }
+
+    /// How far `eye` is from it, squared.
+    fn apart(&self, eye: Vec3) -> f32 {
+        let (from, to) = (Vec3::from_slice(&self.from), Vec3::from_slice(&self.to));
+        let d = to - from;
+        let k = ((eye - from).dot(d) / d.length_squared().max(1e-6)).clamp(0.0, 1.0);
+        (from + d * k).distance_squared(eye)
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrameUbo {
+    view_proj: [f32; 16],
+    cam_pos: [f32; 4],
+    pixel: [f32; 4],
+    plasmas: [PlasmaUbo; MOST_PLASMAS],
+    looks: [LookUbo; MOST_LOOKS],
+    flares: [FlareUbo; MOST_BURSTS],
+    flare_parts: [[f32; 4]; 2],
+    sparks: [SparkUbo; MOST_SPARKS],
+    ground: [f32; 4],
+}
+
+/// A [`Plasma`] as `beams.glsl` reads it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PlasmaUbo {
+    /// Each glow's own colour, exposed, and its falloff; the filaments', and
+    /// how many.
+    core: [f32; 4],
+    envelope: [f32; 4],
+    corona: [f32; 4],
+    threads: [f32; 4],
+    /// And how much of the bolt's colour joins each.
+    tinted: [f32; 4],
+    /// The envelope's where it is hot; how much it covers.
+    hot: [f32; 4],
+    /// `tail` and `nose` of the core and the envelope; of the corona, and the
+    /// wake's length and brightness.
+    shape: [[f32; 4]; 2],
+    /// Waves along and across, the warp, the amount.
+    stir: [f32; 4],
+    /// The flow, the head's gain and length, the bloom.
+    flow: [f32; 4],
+    /// The filaments' radius, width, pitch and spin; their breakup.
+    wind: [f32; 4],
+    broken: [f32; 4],
+}
+
+impl PlasmaUbo {
+    const NONE: Self = Self {
+        core: [0.0; 4],
+        envelope: [0.0; 4],
+        corona: [0.0; 4],
+        threads: [0.0; 4],
+        tinted: [0.0; 4],
+        hot: [0.0; 4],
+        shape: [[0.0; 4]; 2],
+        stir: [0.0; 4],
+        flow: [0.0; 4],
+        wind: [0.0; 4],
+        broken: [0.0; 4],
+    };
+
+    /// `exposed`: a BT.709 colour at so many cd/m² as the scene has it, with
+    /// its w.
+    fn new(p: &Plasma, exposed: impl Fn([f32; 3], f32, f32) -> [f32; 4]) -> Self {
+        // Its own colour, or the bolt's: never both.
+        let split = |color: Option<[f32; 3]>, nits: f32, w: f32| match color {
+            Some(c) => (exposed(c, nits, w), 0.0),
+            None => (exposed([0.0; 3], 0.0, w), nits),
+        };
+        let glow = |g: &Glow| split(g.color, g.nits, g.falloff);
+        let (core, core_tint) = glow(&p.core);
+        let (envelope, envelope_tint) = glow(&p.envelope);
+        let (corona, corona_tint) = glow(&p.corona);
+        let (t, f) = (&p.turbulence, &p.filaments);
+        let (threads, threads_tint) = split(f.color, f.nits, f.count as f32);
+        Self {
+            core,
+            envelope,
+            corona,
+            threads,
+            // Of `HALO_NITS`, at which the bolts' colours are exposed.
+            tinted: [core_tint, envelope_tint, corona_tint, threads_tint].map(|n| n / HALO_NITS),
+            hot: exposed(p.hot, p.hot_nits, p.cover),
+            shape: [
+                [p.core.tail, p.core.nose, p.envelope.tail, p.envelope.nose],
+                [p.corona.tail, p.corona.nose, p.wake, p.wake_bright],
+            ],
+            stir: [t.along, t.across, t.warp, t.amount],
+            flow: [t.flow, p.head, p.head_length, p.bloom],
+            wind: [f.radius, f.width, f.pitch, f.spin],
+            broken: [f.breakup, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// A [`BeamLook`] as `beams.glsl` reads it (its `Look`).
+type LookUbo = [[f32; 4]; 15];
+
+/// `on`: what is ([`rays::layer`]).
+fn look_ubo(l: &BeamLook, on: u32, exposed: impl Fn([f32; 3], f32, f32) -> [f32; 4]) -> LookUbo {
+    let is = |bit: u32| if on & bit != 0 { 1.0 } else { 0.0 };
+    let falloff = |radius: f32| 0.5 / (radius * radius);
+    let (s, w, p, f, a) = (&l.sheath, &l.waves, &l.packets, &l.filaments, &l.arcs);
+    let nits = s.nits * is(layer::SHEATH);
+    // Its own colour, or the weapon's, which is exposed at `HALO_NITS`.
+    let mid = match s.color {
+        Some(c) => exposed(c, nits, 0.0),
+        None => [0.0, 0.0, 0.0, nits / HALO_NITS],
+    };
+    // Nothing is drawn farther out than its widest layer shows.
+    let mut reach = 2.6 * s.radius;
+    if on & layer::CORONA != 0 {
+        reach = reach.max(2.6 * l.corona.radius);
+    }
+    if on & layer::HALO != 0 && l.halo.nits > 0.0 {
+        reach = reach.max(2.6 * l.halo.radius);
+    }
+    let arcs = a.count as f32 * is(layer::ARCS);
+    if arcs > 0.0 {
+        reach = reach.max(f.radius + 1.4 * a.reach);
+    }
+    let threads = exposed(
+        f.color.unwrap_or(l.core.color),
+        f.nits,
+        f.count as f32 * is(layer::FILAMENTS),
+    );
+    [
+        exposed(l.core.color, l.core.nits * is(layer::CORE), falloff(l.core.radius)),
+        exposed(s.cold, nits, falloff(s.radius)),
+        mid,
+        exposed(s.hot, nits, l.cover * is(layer::SHEATH)),
+        exposed(
+            l.corona.color,
+            l.corona.nits * is(layer::CORONA),
+            falloff(l.corona.radius),
+        ),
+        exposed(l.halo.color, l.halo.nits * is(layer::HALO), falloff(l.halo.radius)),
+        threads,
+        [s.along, s.across, s.warp, s.amount],
+        [s.flow, s.warp_waves, l.core.stir, l.corona.torn],
+        [
+            std::f32::consts::TAU / w.length,
+            w.speed,
+            w.widen * is(layer::WAVES),
+            w.brighten * is(layer::WAVES),
+        ],
+        [p.spacing, p.length, p.speed, p.bright * is(layer::PACKETS)],
+        [f.radius, f.width, f.pitch, f.spin],
+        [f.breakup, w.uneven, l.bloom, arcs],
+        [a.nits, a.reach, a.life, reach],
+        [
+            l.ends.muzzle * is(layer::ENDS),
+            l.ends.impact * is(layer::ENDS),
+            l.ends.length,
+            0.0,
+        ],
+    ]
+}
+
+/// The beams of the last frame the sim streamed, a tick ago and now.
+#[derive(Default)]
+pub struct Rows(Vec<(u64, BeamLine, BeamLine)>);
+
+/// The beams in the render world, ascending by entity.
+pub fn read() -> Rows {
+    use ae_render_sdk::world::Query;
+    let (line, line_prev) = crate::feed::ids::<BeamLine>();
+    let mut rows = Vec::new();
+    for chunk in Query::new(&[line, line_prev]).chunks() {
+        // SAFETY: the columns hold these components (the sim's layouts).
+        let (now, prev) = unsafe { (chunk.column::<BeamLine>(0), chunk.column::<BeamLine>(1)) };
+        for (k, &entity) in chunk.entities().iter().enumerate() {
+            rows.push((entity, prev[k], now[k]));
+        }
+    }
+    rows.sort_unstable_by_key(|r| r.0);
+    Rows(rows)
+}
+
+impl Rows {
+    /// The beams as they are `alpha` of the way from the last tick to this
+    /// one, by entity.
+    pub fn at(&self, alpha: f32) -> impl Iterator<Item = (u64, [f32; 3], [f32; 3])> {
+        let lerp = move |a: [f32; 3], b: [f32; 3]| Vec3::from(a).lerp(Vec3::from(b), alpha).to_array();
+        self.0
+            .iter()
+            .map(move |(e, was, now)| (*e, lerp(was.from, now.from), lerp(was.to, now.to)))
+    }
+}
+
+/// The places in `all` of the [`MOST`] nearest `eye`, the nearest first.
+fn nearest(all: &[Ribbon], eye: [f32; 3]) -> Vec<u32> {
+    let eye = Vec3::from(eye);
+    let mut order: Vec<(f32, u32)> = all.iter().zip(0..).map(|(r, k)| (r.apart(eye), k)).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    order.truncate(MOST);
+    order.into_iter().map(|r| r.1).collect()
+}
+
+/// The lights of the nearest of `ribbons`; `tint` takes a glow's colour to the
+/// working space.
+fn lights<'a>(
+    ribbons: impl Iterator<Item = &'a Ribbon>,
+    looks: &[BeamLook],
+    t: &Tuning,
+    tint: impl Fn([f32; 3]) -> [f32; 3],
+) -> Vec<Light> {
+    let lit = |r: &&Ribbon| r.look[2] != SHEET && (r.look[2] == BOLT || t.layers & layer::LIGHT != 0);
+    let made = ribbons.filter(lit).take(t.lights).filter_map(|r| {
+        let (from, to) = (Vec3::from_slice(&r.from), Vec3::from_slice(&r.to));
+        let dir = (to - from).try_normalize()?;
+        let (power, range) = match r.look[2] {
+            BOLT => (LIGHT * BOLT_LIGHT, LIGHT_RANGE),
+            RAY => {
+                // Its core's, its flash's and a slow swell's; none of its noise.
+                let l = looks.get(r.look[0] as usize - 1)?;
+                let on = 0.6 * r.life[0] + 0.4 * r.life[1] + 0.5 * r.flight[1];
+                let swell = (r.flight[0] * l.waves.speed / l.waves.length * std::f32::consts::TAU).sin();
+                let k = on * (1.0 + l.light.stir * swell);
+                (l.light.intensity * k, l.light.range)
+            }
+            _ => return None,
+        };
+        (power > 0.0).then(|| {
+            let light = Light::beam_raw(
+                (from + to) * 0.5,
+                dir,
+                0.5 * from.distance(to),
+                tint([r.glow[0], r.glow[1], r.glow[2]]),
+                power * r.from[3],
+                range,
+                LIGHT_RADIUS,
+            );
+            if t.line_light && r.look[2] == RAY {
+                light.along_line()
+            } else {
+                light
+            }
+        })
+    });
+    made.collect()
+}
+
+/// By what they are, the farthest of each first, as they cover each other. How
+/// many of each.
+fn parted(all: &[Ribbon], order: &[u32]) -> (Vec<Ribbon>, [u32; KINDS]) {
+    let mut counts = [0; KINDS];
+    for &k in order {
+        counts[all[k as usize].look[2] as usize] += 1;
+    }
+    let mut out = Vec::with_capacity(order.len());
+    for kind in (0..KINDS as u32).filter(|k| counts[*k as usize] > 0) {
+        let of = |k: &&u32| all[**k as usize].look[2] == kind;
+        out.extend(order.iter().rev().filter(of).map(|&k| all[k as usize]));
+    }
+    (out, counts)
+}
+
+/// The pass that draws them.
+pub struct Beams {
+    pub rows: Rows,
+    pub rays: Rays,
+    pub flares: Flares,
+    /// One a kind, and its vertices.
+    pipelines: [(PipelineId, u32); KINDS],
+    frame: BufferId,
+    table: BufferId,
+    list: BufferId,
+    sampler: SamplerId,
+    depth: ImageId,
+    slopes: ImageId,
+    /// How many of each kind are in the list, and where the sprays are that
+    /// fly, after it.
+    drawn: [u32; KINDS],
+    sprays: Vec<(u32, u32)>,
+}
+
+impl Beams {
+    pub fn declare<M: 'static>(
+        g: &mut Graph<M>,
+        targets: Targets,
+        slopes: ImageId,
+        get: impl Fn(&mut M) -> &Beams + Copy + 'static,
+    ) -> Self {
+        let mut draws = |name, vertex, fragment, topology, cull| {
+            g.pipeline(&Pipeline::Graphics {
+                name,
+                vertex,
+                fragment,
+                topology,
+                polygon: tvk::POLYGON_FILL,
+                cull,
+                depth: None,
+                colors: vec![
+                    ColorTarget::new(SCENE_FORMAT, Blend::Premultiplied),
+                    ColorTarget::new(GLOW_FORMAT, Blend::Premultiplied),
+                ],
+                flags: 0,
+                extra: Extra::default(),
+            })
+        };
+        let strip = tvk::TOPOLOGY_TRIANGLE_STRIP;
+        let sheets = draws(
+            "sweep",
+            spirv!("sweep.vert"),
+            spirv!("sweep.frag"),
+            strip,
+            tvk::CULL_NONE,
+        );
+        // A box's far faces alone, so the eye may be in it: each pixel once. (The
+        // strip winds so that they are the front ones.)
+        let rays = draws("rays", spirv!("rays.vert"), spirv!("rays.frag"), strip, tvk::CULL_BACK);
+        let bolts = draws(
+            "bolts",
+            spirv!("bolts.vert"),
+            spirv!("bolts.frag"),
+            strip,
+            tvk::CULL_BACK,
+        );
+        let flares = draws(
+            "flares",
+            spirv!("flares.vert"),
+            spirv!("flares.frag"),
+            strip,
+            tvk::CULL_BACK,
+        );
+        let sparks = draws(
+            "sparks",
+            spirv!("sparks.vert"),
+            spirv!("sparks.frag"),
+            tvk::TOPOLOGY_TRIANGLE_LIST,
+            tvk::CULL_NONE,
+        );
+        let uniform = |g: &mut Graph<M>, name: &str, bytes: usize| {
+            g.buffer(name, bytes as u64, vk::BUFFER_UNIFORM, Class::Upload)
+        };
+        let frame = uniform(g, "beams.frame", size_of::<FrameUbo>());
+        let table = uniform(g, "beams.handles", 4 * TABLE_WORDS);
+        let list = g.buffer(
+            "beams.list",
+            ((SPRAYS + MOST_SPRAYS) * size_of::<Ribbon>()) as u64,
+            vk::BUFFER_STORAGE,
+            Class::Upload,
+        );
+        let sampler = g.sampler(&Sampler {
+            mag: tvk::FILTER_NEAREST,
+            min: tvk::FILTER_NEAREST,
+            mipmap: tvk::MIPMAP_NEAREST,
+            address: [tvk::ADDRESS_CLAMP_TO_EDGE; 3],
+            compare: None,
+            anisotropy: 0.0,
+            min_lod: 0.0,
+            max_lod: 0.0,
+            border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
+        });
+        let pass = Pass::raster("beams")
+            .color(targets.scene, LoadOp::Load)
+            .color(targets.glow, LoadOp::Load)
+            .sampled(targets.depth, ShaderStage::Fragment)
+            .sampled(slopes, ShaderStage::Vertex)
+            .uniform(frame, ShaderStage::Graphics)
+            .uniform(table, ShaderStage::Graphics)
+            .read(list, ShaderStage::Vertex);
+        g.add_pass(pass.executes(move |m: &mut M, r| {
+            let s = get(m);
+            let mut first = 0;
+            for ((pipeline, vertices), count) in s.pipelines.into_iter().zip(s.drawn) {
+                if count > 0 {
+                    r.bind(pipeline);
+                    let words = [r.uniform(s.frame), r.sampler(s.sampler), r.uniform(s.table), first];
+                    r.push_words(0, &words);
+                    r.draw(vertices, count);
+                }
+                first += count;
+            }
+            let (pipeline, vertices) = s.pipelines[SPARK as usize];
+            for &(at, count) in &s.sprays {
+                r.bind(pipeline);
+                let words = [
+                    r.uniform(s.frame),
+                    r.sampler(s.sampler),
+                    r.uniform(s.table),
+                    SPRAYS as u32 + at,
+                ];
+                r.push_words(0, &words);
+                r.draw(vertices, count);
+            }
+        }));
+        Self {
+            rows: Rows::default(),
+            rays: Rays::default(),
+            flares: Flares::default(),
+            pipelines: [
+                (sheets, 4),
+                (rays, 14),
+                (bolts, 14),
+                (flares, 14),
+                (sparks, SPRAY_VERTICES),
+            ],
+            frame,
+            table,
+            list,
+            sampler,
+            depth: targets.depth,
+            slopes,
+            drawn: [0; KINDS],
+            sprays: Vec::new(),
+        }
+    }
+
+    /// This frame's beams, `alpha` into its tick as `observer` sees them at
+    /// `now`, the settings' with them; what they burn (`burns`), the ends of
+    /// the shots that go off (`shots`), the rows of a new tick (`fresh`), and
+    /// what all that leaves
+    /// ([`Flares::left`]).
+    pub fn advance(
+        &mut self,
+        c: &Config,
+        f: &FrameData,
+        (now, alpha, observer): (f32, f32, u32),
+        burns: &[Vec2],
+        shots: &[Shot],
+        fresh: Option<&Feed>,
+    ) {
+        let (cat, t) = (crate::fx::catalogue(), rays::tuning());
+        let shown = match c.beams_show {
+            0 => Vec::new(),
+            n => rays::show(n, Vec3::from_slice(&f.focus), now),
+        };
+        if self.rays.follow(now, observer, self.rows.at(alpha).chain(shown)) {
+            self.flares.clear();
+        }
+        let tall = mat(&f.view_proj).row(1).truncate().length();
+        let eye = Vec3::new(f.eye[0], f.eye[1], f.eye[2]);
+        let pixels = 0.5 * tall * f.height.max(1) as f32;
+        self.flares
+            .begin(now, eye, pixels, c.ground.water_level.filter(|_| c.water));
+        for shot in shots {
+            self.flares.shot(cat, &t, *shot);
+        }
+        if let Some(feed) = fresh {
+            self.rays.stand(feed);
+        }
+        self.rays.ends(cat, &t, burns, &mut self.flares);
+    }
+
+    /// What it draws of them (after [`Self::advance`]), with the shots' lines
+    /// (`flashes`), and their lights into `lit`.
+    pub fn update(
+        &mut self,
+        c: &Config,
+        f: &FrameData,
+        flashes: &[Ribbon],
+        ix: &Indices<'_>,
+        lit: &mut Vec<Light>,
+        up: &mut Uploads,
+    ) {
+        let (cat, t) = (crate::fx::catalogue(), rays::tuning());
+        let mut ribbons = flashes.to_vec();
+        self.rays.draw(cat, &mut ribbons);
+        let order = nearest(&ribbons, [f.eye[0], f.eye[1], f.eye[2]]);
+        let near = order.iter().map(|&k| &ribbons[k as usize]);
+        lit.extend(lights(near, &cat.looks, &t, |glow| c.working.unit_tint(glow)));
+        let (mut ribbons, drawn) = parted(&ribbons, &order);
+        self.drawn = drawn;
+        let flares = self.flares.draw(cat, &t, |glow| c.working.unit_tint(glow), lit);
+        self.drawn[FLARE as usize] = flares.len() as u32;
+        ribbons.extend(flares);
+        // The sprays are written once, whatever is drawn.
+        let fresh = f.flags & FRAME_STATE_FRESH != 0;
+        self.flares.sprays.write(f.upload_copies as usize, fresh, |at, run| {
+            let at = (SPRAYS + at) * size_of::<Ribbon>();
+            up.write(self.list, at as u64, slice_bytes(run));
+        });
+        self.sprays.clear();
+        self.sprays.extend(self.flares.sprays.runs());
+        if ribbons.is_empty() && self.sprays.is_empty() {
+            return;
+        }
+        let exposed = |tint: [f32; 3], nits: f32, w: f32| {
+            let k = nits * crate::lighting::exposure(c.ev100);
+            let [r, g, b] = c.working.from_709(tint);
+            [r * k, g * k, b * k, w]
+        };
+        // The projection's y scale: the view turns, it does not stretch.
+        let tall = mat(&f.view_proj).row(1).truncate().length();
+        let mut plasmas = [PlasmaUbo::NONE; MOST_PLASMAS];
+        for (to, p) in plasmas.iter_mut().zip(&cat.plasmas) {
+            *to = PlasmaUbo::new(p, exposed);
+        }
+        let mut looks = [[[0.0; 4]; 15]; MOST_LOOKS];
+        for (to, l) in looks.iter_mut().zip(&cat.looks) {
+            *to = look_ubo(l, t.layers, exposed);
+        }
+        let mut flares = [[[0.0; 4]; 10]; MOST_BURSTS];
+        for (to, b) in flares.iter_mut().zip(&cat.bursts) {
+            *to = flares::flare_ubo(&b.flare, HALO_NITS, &exposed);
+        }
+        let mut sparks = [[[0.0; 4]; 6]; MOST_SPARKS];
+        for (to, s) in sparks.iter_mut().zip(&cat.sparks) {
+            *to = flares::spark_ubo(s, &exposed);
+        }
+        let ubo = FrameUbo {
+            view_proj: f.view_proj,
+            cam_pos: [f.eye[0], f.eye[1], f.eye[2], f.clip[0]],
+            pixel: [2.0 / (tall.max(1e-6) * f.height.max(1) as f32), f.lod[1], WIDTH, 0.0],
+            plasmas,
+            looks,
+            flares,
+            flare_parts: flares::shown_parts(t.parts),
+            sparks,
+            ground: [
+                c.ground.cell_size,
+                1.0 / (c.ground.cells.0 + 1) as f32,
+                1.0 / (c.ground.cells.1 + 1) as f32,
+                0.0,
+            ],
+        };
+        for r in &mut ribbons {
+            r.glow = exposed([r.glow[0], r.glow[1], r.glow[2]], HALO_NITS, r.glow[3]);
+        }
+        up.write(self.frame, 0, bytes_of(&ubo));
+        if !ribbons.is_empty() {
+            up.write(self.list, 0, slice_bytes(&ribbons));
+        }
+        let mut table = [ae_render_sdk::abi::table::NO_INDEX; TABLE_WORDS];
+        table[..4].copy_from_slice(&[
+            ix.sampled(self.depth),
+            ix.uniform(self.frame),
+            ix.storage_buffer(self.list),
+            ix.sampled(self.slopes),
+        ]);
+        up.write_pod(self.table, 0, &table);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(z: f32, to: f32) -> BeamLine {
+        BeamLine {
+            from: [0.0, 2.0, z],
+            to: [to, 2.0, z],
+        }
+    }
+
+    #[test]
+    fn beams_move_between_ticks_and_the_nearest_come_first() {
+        let rows = Rows(vec![
+            (3, line(50.0, 100.0), line(50.0, 100.0)),
+            (4, line(0.0, 100.0), line(4.0, 80.0)),
+        ]);
+        let at: Vec<_> = rows.at(0.25).collect();
+        assert_eq!(at[1], (4, [0.0, 2.0, 1.0], [95.0, 2.0, 1.0]));
+        // Beside the middle of both, not near an end.
+        let from = |z: f32| {
+            let all: Vec<Ribbon> = at
+                .iter()
+                .map(|&(_, from, to)| Ribbon::new(from, to, 1.0, 1.0, HALO))
+                .collect();
+            all[nearest(&all, [50.0, 2.0, z])[0] as usize].from[2]
+        };
+        assert_eq!((from(-10.0), from(60.0)), (1.0, 50.0));
+    }
+
+    #[test]
+    fn each_kind_is_together_and_what_covers_the_farthest_first() {
+        let at = |z: f32| Ribbon::new([0.0, 0.0, z], [9.0, 0.0, z], 1.0, 1.0, HALO);
+        let bolt = |z: f32| at(z).plasma(0, 1, 0.0, 9.0, 0.0, 0.0);
+        let ray = |z: f32| {
+            at(z).ray(
+                0,
+                1,
+                0.0,
+                Vec3::Y,
+                &rays::shown(&crate::fx::tests::cat().looks[0].life, 1.0, None),
+            )
+        };
+        let sheet = |z: f32| at(z).sheet(1, [0.0; 3], [9.0; 3]);
+        let all = [bolt(10.0), ray(20.0), sheet(30.0), bolt(50.0), sheet(5.0), ray(40.0)];
+        let (all, counts) = parted(&all, &nearest(&all, [0.0; 3]));
+        assert_eq!(counts, [2, 2, 2, 0, 0]);
+        let order: Vec<f32> = all.iter().map(|r| r.from[2]).collect();
+        assert_eq!(order, [30.0, 5.0, 40.0, 20.0, 50.0, 10.0]);
+    }
+
+    #[test]
+    fn the_nearest_light_what_is_round_them() {
+        let (looks, t) = (&crate::fx::tests::cat().looks, Tuning::default());
+        let long = |z: f32, to: f32| Ribbon::new([0.0, 2.0, z], [to, 2.0, z], 1.0, 1.0, HALO);
+        let lit = |r: &[Ribbon], t: &Tuning| -> Vec<Light> { lights(r.iter(), looks, t, |_| [1.0; 3]) };
+        let ribbons: Vec<Ribbon> = (0..100)
+            .map(|k| long(k as f32, 40.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0))
+            .collect();
+        let all = lit(&ribbons, &t);
+        assert_eq!((ribbons.len(), all.len()), (100, MOST_LIGHTS));
+        assert_eq!((all[0].position, all[0].half_length), ([20.0, 2.0, 0.0], 20.0));
+        assert_eq!(all[0].direction, [1.0, 0.0, 0.0]);
+        // What a beam swept gives none; nor does one of no length.
+        let bolt = long(0.0, 9.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0);
+        assert_eq!(lit(&[bolt], &t)[0].intensity(), LIGHT * BOLT_LIGHT);
+        assert!(
+            lit(
+                &[
+                    bolt.sheet(1, [0.0; 3], [9.0; 3]),
+                    long(0.0, 0.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0)
+                ],
+                &t
+            )
+            .is_empty()
+        );
+        // A beam's goes with it as it goes off, and with its switch.
+        let ray = |off: Option<f32>| long(0.0, 9.0).ray(0, 1, 0.0, Vec3::Y, &rays::shown(&looks[0].life, 5.0, off));
+        let (on, going) = (lit(&[ray(None)], &t)[0], lit(&[ray(Some(0.03))], &t)[0]);
+        assert!(going.intensity() > 0.0 && going.intensity() < 0.3 * on.intensity());
+        let dark = Tuning {
+            layers: t.layers & !layer::LIGHT,
+            ..t
+        };
+        assert!(lit(&[ray(None)], &dark).is_empty());
+    }
+}

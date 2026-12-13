@@ -28,15 +28,16 @@
         "Layers": {
           "model": "mike"
         },
+        "Loadout": {
+          "w0": "big_fox_gun",
+          "w1": "big_fox_mg"
+        },
         "Look": {
           "class": 2
         },
         "NavAgent": {
           "max_speed": 16.0,
           "profile": 1
-        },
-        "Weapon": {
-          "weapon": "big_fox_gun"
         }
       }
     },
@@ -111,15 +112,15 @@
         "Layers": {
           "model": "leela"
         },
+        "Loadout": {
+          "w0": "fox_gun"
+        },
         "Look": {
           "class": 1
         },
         "NavAgent": {
           "max_speed": 26.0,
           "profile": 0
-        },
-        "Weapon": {
-          "weapon": "fox_gun"
         }
       }
     },
@@ -150,15 +151,15 @@
         "Layers": {
           "model": "stan"
         },
+        "Loadout": {
+          "w0": "gunner_gun"
+        },
         "Look": {
           "class": 4
         },
         "NavAgent": {
           "max_speed": 20.0,
           "profile": 0
-        },
-        "Weapon": {
-          "weapon": "gunner_gun"
         }
       }
     },
@@ -178,15 +179,16 @@
         "Layers": {
           "model": "george"
         },
+        "Loadout": {
+          "w0": "marsh_fox_gun",
+          "w1": "marsh_fox_rockets"
+        },
         "Look": {
           "class": 3
         },
         "NavAgent": {
           "max_speed": 18.0,
           "profile": 4
-        },
-        "Weapon": {
-          "weapon": "marsh_fox_gun"
         }
       }
     },
@@ -204,6 +206,8 @@
     "structure": {
       "abstract": true,
       "components": {
+        "Attacked": {},
+        "Callins": {},
         "Death": {
           "weapon": "structure_death"
         },
@@ -222,7 +226,8 @@
     "unit": {
       "abstract": true,
       "components": {
-        "Aim": {},
+        "Arms": {},
+        "Attacked": {},
         "Body": {
           "radius": 4.0
         },
@@ -230,6 +235,7 @@
         "Death": {
           "weapon": "unit_death"
         },
+        "Engage": {},
         "Ground": {},
         "NavAgent": {},
         "Orientation": {},
@@ -237,15 +243,16 @@
           "len": 0
         },
         "Script": {},
+        "Seek": {},
         "Sensor": {
           "los": 350.0,
           "radar": 0.0
         },
+        "Stance": {},
         "Upright": {
           "u": 0.5
         },
         "Volume": {},
-        "WeaponCooldown": {},
         "Weapons": {}
       }
     }

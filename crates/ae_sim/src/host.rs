@@ -17,11 +17,11 @@
 
 use crate::command::{Command, CommandBuffer};
 use crate::events::EventStore;
-use crate::imports::SchemaTables;
+use crate::imports::{SchemaTables, WorldPtr};
 use crate::schedule::Cadence;
 use crate::schema::{ComponentDecl, Schema, component_record};
 use crate::work::WorkRange;
-use ae_store::{Access, ComponentId, MAX_QUERY_TERMS};
+use ae_store::{Access, ComponentId, EntityId, MAX_QUERY_TERMS};
 use ae_wasm::GuestMemory;
 use anyhow::{Context, Result, ensure};
 use std::sync::Arc;
@@ -36,10 +36,20 @@ pub struct HostDecl {
     /// Components the system only creates (spawn or add commands), for
     /// ordering: they count as writes.
     pub creates: Vec<u64>,
+    /// Components read on the query's rows where their table has them
+    /// ([`Chunk::optional`]): reads for ordering, not query terms (a row
+    /// without one still matches). One the module does not declare is
+    /// simply absent.
+    pub optional: Vec<u64>,
     pub emits: Vec<u64>,
     pub reads_events: Vec<u64>,
     /// Systems (module or host) that must run before this one.
     pub after: Vec<String>,
+    /// Systems that must run before this one when the module schedules
+    /// them: an `after` edge to each one it schedules, nothing for one it
+    /// leaves out ([`HostDecl::after_edges`]). For an order a host system
+    /// needs only beside another that a module may not have.
+    pub after_scheduled: Vec<String>,
     /// `EveryTick`, `Every` or `Once` (a host system sees whole tables, so
     /// `Staggered` is rejected).
     pub cadence: Cadence,
@@ -51,25 +61,42 @@ pub struct HostDecl {
 }
 
 impl HostDecl {
+    /// The system's `after` edges in a module whose scheduled systems
+    /// `scheduled` names: [`Self::after`], then each of
+    /// [`Self::after_scheduled`] it schedules (once).
+    pub fn after_edges(&self, scheduled: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut after = self.after.clone();
+        for name in &self.after_scheduled {
+            if scheduled(name) && !after.contains(name) {
+                after.push(name.clone());
+            }
+        }
+        after
+    }
+
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
             query: Vec::new(),
             creates: Vec::new(),
+            optional: Vec::new(),
             emits: Vec::new(),
             reads_events: Vec::new(),
             after: Vec::new(),
+            after_scheduled: Vec::new(),
             cadence: Cadence::EveryTick,
             stream: false,
         }
     }
 }
 
-/// Answers a stream host system hands the module's stream systems for one
-/// tick (`ae_query` ops that only a stream system may ask; any other
-/// system gets `ae_abi::query::MISSING`, so nothing in the tick can depend
-/// on them). Must not panic on bad input: return an error (the module
-/// traps).
+/// Answers to `ae_query` ops computed by a host system. A stream host
+/// system hands them to the module's stream systems for one tick
+/// ([`HostCtx::answer_streams`]: ops that only a stream system may ask; any
+/// other system gets `ae_abi::query::MISSING`, so nothing in the tick can
+/// depend on them). A [`SpatialIndex`] carries them for every system that
+/// sees that index (`spatial:rays`). Must not panic on bad input: return
+/// an error (the module traps).
 pub trait StreamAnswers: Send + Sync {
     /// The ops answered.
     fn ops(&self) -> Vec<u64>;
@@ -136,16 +163,31 @@ pub trait HostSystem: Send {
 
 /// Positions of bodies, rebuilt by a host system, queried by module systems
 /// through `ae_spatial_radius`. Item `i` of the grid is `entities[i]`.
+///
+/// It may carry answers to `ae_query` ops computed from the same build
+/// (`spatial:rays`): every system that sees this index may ask them, and
+/// gets them from this build, as it gets the grid's.
 pub struct SpatialIndex {
     pub grid: ae_spatial::Grid,
     pub entities: Vec<u64>,
+    /// The ops [`Self::answers`] answers.
+    pub ops: Vec<u64>,
+    pub answers: Option<Arc<dyn StreamAnswers>>,
 }
+
+/// Values host systems hand each other within one world, by type
+/// ([`HostCtx::share`]): state a plugin's systems keep outside components
+/// that another plugin's systems read (the world's ground store). Not part
+/// of the digest: what is in them is digested by its owner.
+pub(crate) type Shared = std::collections::BTreeMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>;
 
 /// One table's rows of a host system's query.
 pub struct Chunk<'a> {
     pub entities: &'a [u64],
     columns: [*mut u8; MAX_QUERY_TERMS],
     sizes: &'a [usize],
+    world: WorldPtr,
+    optional: &'a [u64],
 }
 
 impl Chunk<'_> {
@@ -177,6 +219,37 @@ impl Chunk<'_> {
         );
         unsafe { std::slice::from_raw_parts_mut(self.columns[term].cast::<T>(), self.entities.len()) }
     }
+
+    /// Optional component `component` (declared in
+    /// [`HostDecl::optional`]) of these rows as `T`, if their table has
+    /// it (and the module declares it).
+    pub fn optional<T: Copy>(&self, component: u64) -> Option<&[T]> {
+        assert!(
+            self.optional.contains(&component),
+            "component {component:#x} is not among the system's optional components"
+        );
+        let (&first, &last) = (self.entities.first()?, self.entities.last()?);
+        // SAFETY: the pointer is the world the job was made from, which
+        // nothing changes structurally while host systems run.
+        let world = unsafe { self.world.get() };
+        let id = ComponentId(component);
+        // None: the module does not declare it.
+        let size = world.component_size(id).ok()?;
+        assert_eq!(size, size_of::<T>(), "optional type does not match the component size");
+        let base = world.get_component(EntityId(first), id)?;
+        // A chunk is one table's rows on one page: its columns are
+        // contiguous, so the first row's place gives the rest.
+        let end = world.get_component(EntityId(last), id);
+        assert!(
+            end == Some(base.wrapping_add((self.entities.len() - 1) * size)),
+            "a chunk's optional column is not contiguous"
+        );
+        assert!((base as usize).is_multiple_of(align_of::<T>()), "misaligned column");
+        // SAFETY: `len` rows of `size` bytes from `base`, in the world's
+        // column; read only (the system declared the read, so no system of
+        // its layer writes it).
+        Some(unsafe { std::slice::from_raw_parts(base.cast::<T>(), self.entities.len()) })
+    }
 }
 
 /// What a host system can see and do during one run.
@@ -195,6 +268,9 @@ pub struct HostCtx<'a> {
     pub(crate) spatial: &'a mut Option<Arc<SpatialIndex>>,
     /// A stream host system's answers (`None`: a tick's host system).
     pub(crate) answers: Option<&'a mut Vec<Arc<dyn StreamAnswers>>>,
+    pub(crate) world: WorldPtr,
+    pub(crate) optional: &'a [u64],
+    pub(crate) shared: &'a mut Shared,
 }
 
 impl HostCtx<'_> {
@@ -214,6 +290,8 @@ impl HostCtx<'_> {
                 entities,
                 columns,
                 sizes: self.sizes,
+                world: self.world,
+                optional: self.optional,
             }
         })
     }
@@ -289,6 +367,20 @@ impl HostCtx<'_> {
     pub fn take_spatial(&mut self) -> Option<Arc<SpatialIndex>> {
         self.spatial.take()
     }
+
+    /// Hand `value` to the world's other host systems ([`Self::shared`]),
+    /// replacing the last value of its type. Who reads it when follows the
+    /// schedule: a system that runs later in the tick sees it.
+    pub fn share<T: std::any::Any + Send + Sync>(&mut self, value: Arc<T>) {
+        self.shared.insert(std::any::TypeId::of::<T>(), value);
+    }
+
+    /// The value of type `T` a host system of this world shared last, if
+    /// any.
+    pub fn shared<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let value = Arc::clone(self.shared.get(&std::any::TypeId::of::<T>())?);
+        value.downcast::<T>().ok()
+    }
 }
 
 /// The bytes of a plain value (for [`HostCtx::spawn`] and [`HostCtx::emit`]).
@@ -310,4 +402,36 @@ pub fn expect_component(schema: &Schema, record: &[u8]) -> Result<ComponentDecl>
         ours.name
     );
     Ok(ours)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schedule::{SystemDecl, compute};
+
+    #[test]
+    fn after_scheduled_is_an_edge_only_where_the_other_end_is_scheduled() {
+        let mut d = HostDecl::new("spatial");
+        d.after_scheduled = vec!["ground".into()];
+        assert!(d.after_edges(|_| false).is_empty());
+        assert_eq!(d.after_edges(|n| n == "ground"), ["ground"]);
+        d.after = vec!["ground".into()];
+        assert_eq!(d.after_edges(|_| true), ["ground"], "once");
+        d.after.clear();
+        // Listed before `ground`, `spatial` still runs after it, a layer
+        // later; without `ground`, no edge (and no unknown system).
+        let decl = |name: &str, after: Vec<String>| SystemDecl {
+            name: name.into(),
+            after,
+            ..Default::default()
+        };
+        let systems = [
+            decl("spatial", d.after_edges(|n| n == "spatial" || n == "ground")),
+            decl("ground", Vec::new()),
+        ];
+        let s = compute(&systems).unwrap();
+        assert_eq!(s.order, [1, 0]);
+        assert!(s.layer_of[1] < s.layer_of[0]);
+        assert!(compute(&[decl("spatial", d.after_edges(|n| n == "spatial"))]).is_ok());
+    }
 }

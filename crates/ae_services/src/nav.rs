@@ -349,14 +349,9 @@ impl HostPlugin for NavPlugin {
         let at = |k: usize| i32::from_le_bytes(input[k..k + 4].try_into().unwrap());
         let t = self.start_terrain();
         let (w, h) = (t.geom.cells_x, t.geom.cells_y);
-        let (x, y) = match water {
-            true => (at(0).clamp(0, w - 1), at(4).clamp(0, h - 1)),
-            false => (at(0), at(4)),
-        };
-        ensure!(
-            (0..w).contains(&x) && (0..h).contains(&y),
-            "{name}: cell ({x}, {y}) off the {w} by {h} map"
-        );
+        // A cell off the map is the nearest on it: a shot may end on the
+        // map's far edge, whose cell is one past the last.
+        let (x, y) = (at(0).clamp(0, w - 1), at(4).clamp(0, h - 1));
         let value = match water {
             true => t.depth(x, y),
             false => t.surface(x, y),

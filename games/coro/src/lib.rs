@@ -23,9 +23,10 @@
 use ae_sdk::script::{self, Script, Unit};
 use ae_sdk::{Component, Entity, Run, Spawn, schedule, system};
 
-/// Script slots (entity indices below it), each the size of [`unit`]'s
-/// future.
-pub const SLOTS: u32 = 16384;
+/// Script slots (the most units with an unfinished script at once), each the
+/// size of [`unit`]'s future. A little over the 3,750 units of the test:
+/// with the sparks their entity indices go past it.
+pub const SLOTS: u32 = 3800;
 ae_sdk::script_slots!(SLOTS, unit);
 
 /// The tick more units join.

@@ -39,29 +39,9 @@ pub struct Upright {
     pub u: f32,
 }
 
-/// A unit's or building's volume for picking (content data, in its
-/// frame: x forward, y up, z right, from its ground point): a
-/// [`VOLUME_SPHERE`] (radius `half[0]`), [`VOLUME_BOX`] (half extents),
-/// [`VOLUME_CYLINDER`] (about its up: radius `half[0]`, half height
-/// `half[1]`) or [`VOLUME_ELLIPSOID`] (semi-axes), centred at `centre`.
-/// [`VOLUME_FIT`] (the default, all zeros) is fitted by the game once the
-/// row exists: a box around its model's rest bounds as drawn, or without a
-/// model an upright cylinder of its body's radius.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
-#[component(view = "los")]
-pub struct Volume {
-    pub shape: u32,
-    pub centre: [f32; 3],
-    pub half: [f32; 3],
-}
-
-/// [`Volume::shape`]s.
-pub const VOLUME_FIT: u32 = 0;
-pub const VOLUME_SPHERE: u32 = 1;
-pub const VOLUME_BOX: u32 = 2;
-pub const VOLUME_CYLINDER: u32 = 3;
-pub const VOLUME_ELLIPSOID: u32 = 4;
+/// A unit's or building's volume, for picking and for the engine's
+/// segment queries: `ae_sdk::spatial`'s, which the engine reads.
+pub use ae_sdk::spatial::{VOLUME_BOX, VOLUME_CYLINDER, VOLUME_ELLIPSOID, VOLUME_FIT, VOLUME_SPHERE, Volume};
 
 /// A ghost: a row of a player's render world showing where that player
 /// last saw an enemy building, not where it is (`tick`: when). Only the
@@ -80,15 +60,7 @@ pub struct Armor {
     pub value: u32,
 }
 
-/// A unit's weapon: the `name_id` of its name in `content/data/weapons.json`
-/// (content gives it by name).
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Weapon {
-    pub weapon: u64,
-}
-
-/// The weapon a unit's death fires (its `hit` effect where it dies): the
+/// The weapon a unit's death fires (its `explosion.effect.ground` where it dies): the
 /// `name_id` of its name in `content/data/weapons.json`.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
@@ -111,6 +83,12 @@ pub const FX_ATTACHED: u32 = 2;
 /// not in line of sight: the client plays its sound and draws nothing
 /// ([`FxRecord::radar`] makes one).
 pub const FX_RADAR: u32 = 4;
+/// [`FxRecord::flags`]: the effect is a shot's line: `pos` and `local` are
+/// its ends, world heights both. Who sees either end sees it whole.
+pub const FX_LINE: u32 = 8;
+/// With [`FX_LINE`]: the shot met nothing, so its far end is only a point in
+/// the air, and seeing that shows no line.
+pub const FX_MISSED: u32 = 16;
 
 /// An effect as the sim and the client module pass it on the
 /// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made
@@ -142,17 +120,20 @@ pub struct FxRecord {
     /// The effect's index in `content/data/effects.json`.
     pub effect: u32,
     pub seed: u32,
-    /// [`FX_WATER`], [`FX_ATTACHED`], [`FX_RADAR`].
+    /// [`FX_WATER`], [`FX_ATTACHED`], [`FX_RADAR`], [`FX_LINE`],
+    /// [`FX_MISSED`].
     pub flags: u32,
     /// With [`FX_ATTACHED`]: where on the `from` unit, in its frame from
-    /// its ground point.
+    /// its ground point. With [`FX_LINE`]: the far end (and
+    /// `dir` is how much farther the shot would have gone from there).
     pub local: [f32; 3],
 }
 
 impl FxRecord {
     /// This record as radar shows it ([`FX_RADAR`]): a blip, not a unit's
-    /// frame or heading, so `dir`, `from`, `to` and `local` are zeroed and
-    /// [`FX_ATTACHED`] cleared. Where it is (`pos`, `depth`, [`FX_WATER`]),
+    /// frame or heading and not a shot's line, so `dir`, `from`, `to` and
+    /// `local` are zeroed and [`FX_ATTACHED`], [`FX_LINE`] and [`FX_MISSED`]
+    /// cleared. Where it is (`pos`, `depth`, [`FX_WATER`]),
     /// what it is (`effect`, `seed`, `scale`) and its ticks and id stay.
     pub fn radar(&self) -> Self {
         Self {
@@ -160,7 +141,7 @@ impl FxRecord {
             from: 0,
             to: 0,
             local: [0.0; 3],
-            flags: (self.flags & !FX_ATTACHED) | FX_RADAR,
+            flags: (self.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED)) | FX_RADAR,
             ..*self
         }
     }
@@ -293,22 +274,65 @@ pub struct Fx {
     pub local: [f32; 3],
 }
 
-/// Ticks until the unit's [`Weapon`] may fire again (0: ready). Every unit
-/// with a `Weapon` has one (content).
+/// A beam that is on: whose, and what it does where it meets something, as
+/// its slot fired it (`damage`, `impulse`: a second's). The game's `beams`
+/// moves it.
 #[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct WeaponCooldown {
-    pub ticks: u32,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Beam {
+    pub owner: Entity,
+    pub weapon: u64,
+    /// The tick it came on in (its slot's `Arms::beam_from`).
+    pub born: u64,
+    pub slot: u32,
+    pub ally: u32,
+    /// Whom it may hurt and what it meets (`ae_sdk::weapons::collide`).
+    pub flags: u32,
+    /// At a damage factor of `factor`.
+    pub damage: u32,
+    pub radius: f32,
+    pub edge: f32,
+    pub impulse: f32,
+    pub handled: u32,
+    pub factor: f32,
+    /// Where it points, a unit vector.
+    pub dir: [f32; 3],
+    /// The seconds it has dug about `dug` (nav x, y) with no crater there
+    /// yet.
+    pub dig: f32,
+    pub dug: [f32; 2],
+    /// What it met this tick (`ae_sdk::spatial`'s `HIT_*`).
+    pub hit: u32,
 }
 
-/// A unit's target: the nearest enemy in weapon range (`Entity(0)`:
-/// none) and where it was this tick.
+/// Where a beam that is on leaves from this tick and the point its slot aims
+/// at (`beam_aims`; nav x, height, nav y).
 #[repr(C)]
-#[derive(Clone, Copy, Component)]
-pub struct Aim {
-    pub target: Entity,
-    pub x: f32,
-    pub y: f32,
+#[derive(Clone, Copy, Debug, Component)]
+#[component(event)]
+pub struct BeamAim {
+    pub owner: Entity,
+    /// The beam's [`Beam::born`].
+    pub born: u64,
+    pub slot: u32,
+    /// 0: the slot has no target.
+    pub aims: u32,
+    /// The slot's range and how its damage differs from its weapon's, as they
+    /// are now.
+    pub range: f32,
+    pub factor: f32,
+    pub from: [f32; 3],
+    pub point: [f32; 3],
+}
+
+/// Where a beam goes from and to, as it was last tick and is now: all the
+/// client gets of it. World nav x, height, nav y.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[component(view = "los", interpolated)]
+pub struct BeamLine {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
 }
 
 /// A factory with its own economy. Only its owner sees it: what it builds
@@ -336,14 +360,16 @@ pub struct Factory {
     pub reserved: u32,
 }
 
-/// A unit's command queue: up to [`QUEUE`] commands (`kind`, `x`, `y`;
-/// the head first) and what it is doing about the head (`state`). All
+/// A unit's command queue: up to [`QUEUE`] commands (`kind`, `x`, `y`,
+/// `units`; the head first) and what it is doing about the head (`state`). All
 /// zeros is a unit fresh from the factory ([`state::NEW`]).
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 #[component(view = "owner")]
 pub struct Queue {
     pub kind: [u32; QUEUE],
+    /// Each command's point; an [`command::ATTACK_UNIT`]'s `x` is how far from
+    /// the unit it last arrived out of range (0: it did not).
     pub x: [f32; QUEUE],
     pub y: [f32; QUEUE],
     pub len: u32,
@@ -355,6 +381,8 @@ pub struct Queue {
     /// Where the last nav order sent it.
     pub ox: f32,
     pub oy: f32,
+    /// Each command's unit ([`command::ATTACK_UNIT`]; else 0).
+    pub units: [Entity; QUEUE],
 }
 
 pub const QUEUE: usize = 4;
@@ -367,10 +395,54 @@ pub mod state {
     pub const IDLE: u32 = 1;
     /// Ordered to the head's point.
     pub const HEADING: u32 = 2;
-    /// Attack-moving, diverted toward an enemy out of range.
+    /// Attack-moving, diverted toward an enemy out of range, or after the
+    /// unit it was told to attack.
     pub const CHASE: u32 = 3;
-    /// Attack-moving, stopped with an enemy in range.
+    /// Attacking, stopped with an enemy in range.
     pub const HOLD: u32 = 4;
+    /// Attacking, on its way to a place to shoot from ([`super::Seek`]).
+    pub const SEEK: u32 = 5;
+}
+
+/// Where a unit goes for a clear line of fire while its first slot is
+/// blocked (the game's `fire` finds the place, `orders` goes there). All
+/// zeros: nowhere ([`seek::NONE`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Seek {
+    /// The place to shoot from.
+    pub x: f32,
+    pub y: f32,
+    /// Where a unit with no orders stood before, to go back to.
+    pub home_x: f32,
+    pub home_y: f32,
+    /// [`seek`].
+    pub state: u32,
+    /// The places it was sent to from about (`from_x`, `from_y`), a bit each
+    /// (the game's `find_spots`): it did not get to them if it looks from
+    /// there again. 0 once its line is clear or it looks from elsewhere.
+    pub tried: u32,
+    /// The tick of the last order or, in [`seek::AWAY`], target.
+    pub at: u64,
+    /// The tick of the last search (0: none since it set out or stopped).
+    pub searched: u64,
+    /// Where the unit was at that search.
+    pub from_x: f32,
+    pub from_y: f32,
+}
+
+/// [`Seek::state`].
+pub mod seek {
+    pub const NONE: u32 = 0;
+    /// A place was found: `orders` sends the unit there.
+    pub const FOUND: u32 = 1;
+    /// On its way there.
+    pub const GOING: u32 = 2;
+    /// With no orders: away from its place, where its line cleared, it gave
+    /// up, or it arrived and looks again.
+    pub const AWAY: u32 = 3;
+    /// With no orders: on its way back to its place.
+    pub const HOME: u32 = 4;
 }
 
 /// A player's command for one of their units ([`UnitCommand::kind`]).
@@ -382,10 +454,18 @@ pub mod command {
     pub const ATTACK: u32 = 2;
     /// Clear the queue and stop.
     pub const STOP: u32 = 3;
+    /// Set the unit's stance (`ae_sdk::weapons::Stance`), its queue left
+    /// as it is: `append` carries it, bits 0..8 its `fire`, bits 8..32 its
+    /// `flags` (a `fire` the stance does not know is ignored).
+    pub const STANCE: u32 = 4;
+    /// Attack the enemy `UnitCommand::target` until it is gone: go after it
+    /// and shoot at it, whatever the stance.
+    pub const ATTACK_UNIT: u32 = 5;
 }
 
 /// A command for a unit (sent by players and bots as tick commands):
-/// `append` 0 replaces the queue, 1 adds to its end (dropped when full).
+/// `append` 0 replaces the queue, 1 adds to its end (dropped when full;
+/// for [`command::STANCE`], the stance).
 /// Commands for entities that are gone or have no queue are ignored.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
@@ -396,6 +476,8 @@ pub struct UnitCommand {
     pub append: u32,
     pub x: f32,
     pub y: f32,
+    /// [`command::ATTACK_UNIT`]'s enemy (else not read).
+    pub target: Entity,
 }
 
 /// The match: the winning allyteam (`NO_WINNER` until decided) and when,
@@ -433,6 +515,37 @@ pub struct Presence {
     pub radius: f32,
     pub x: f32,
     pub y: f32,
+    /// Its height, metres.
+    pub up: f32,
+    /// Its health.
+    pub hp: u32,
+    /// Where it is (`ae_sdk::weapons::domain`). A shot that can be shot
+    /// down is here too, its `ally` counted from `ALLIES` on.
+    pub domain: u32,
+    pub reserved: u32,
+}
+
+/// A shot in flight that can be shot down: where it is and how it moves.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event)]
+pub struct Flying {
+    pub shot: Entity,
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+}
+
+/// The damage a shot in flight is expected to do to the unit it was fired
+/// at (`incoming`): what it would do, times how likely it is to hit.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event)]
+pub struct Incoming {
+    pub target: Entity,
+    pub damage: f32,
+    /// `damage` again if it is as good as certain (else 0): the shot still
+    /// steers and its target cannot get away from it.
+    pub sure: f32,
 }
 
 /// This tick's [`Presence`]s in the game's `Near` order: by allyteam and cell
@@ -450,30 +563,14 @@ pub struct Seen {
     pub x: f32,
     pub y: f32,
     pub seq: u32,
+    /// The damage in flight at it ([`Incoming`]) over its health: from 1 on
+    /// it is expected to die of what is on its way.
+    pub due: f32,
+    pub up: f32,
+    pub domain: u32,
+    /// `due`, of the certain damage alone ([`Incoming::sure`]).
+    pub sure: f32,
     pub reserved: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct DamageRequest {
-    pub target: Entity,
-    pub amount: u32,
-    /// The shooter's allyteam.
-    pub ally: u32,
-    /// The shooter's weapon ([`Weapon::weapon`]): its `hit` effect shows
-    /// where it hits.
-    pub weapon: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct Damage {
-    pub target: Entity,
-    pub amount: u32,
-    pub ally: u32,
-    pub weapon: u64,
 }
 
 #[repr(C)]

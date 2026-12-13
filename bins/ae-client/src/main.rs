@@ -94,7 +94,9 @@
 //! distance the zoom settles at), V v-sync (on by default;
 //! `--mailbox` starts it off), N toggle render module flag bit 0, M tileset,
 //! B blend weights, O water surface, H shadows, Z bloom, X explosion,
-//! U HDR/SDR, F8 GPU profiling, Esc quits.
+//! U HDR/SDR, F8 GPU profiling, Esc quits. Skirmish's HUD has I (intelligence)
+//! and K (how its beams and the ends of its lasers are drawn; the same by
+//! `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`).
 //!
 //! F8 (`--gpu-profile` starts with it on; off by default, and off creates
 //! no query pool and records no query) times every pass and every draw and
@@ -167,8 +169,8 @@
 //! too; `--battle2` does the same on the water map with the bases on
 //! either side of the causeway over the river, [`BRIDGE_BASES`]): left
 //! click selects your units near the clicked ground (white), right click
-//! moves them there, ctrl+right click attack-moves, and with shift either
-//! is queued after their current commands. New units gather
+//! moves them there, right click on an enemy attacks it, ctrl+right click attack-moves, and with
+//! shift any of them is queued after their current commands. New units gather
 //! at your rally point in front of the base.
 //!
 //! `--package SPEC|PATH` (repeatable, with `--packages DIR` libraries)
@@ -344,6 +346,11 @@ struct Options {
     /// `--unit-min-pixels N`: units smaller than this on screen are drawn
     /// this large (pixels across; 0: at their own size at any distance).
     unit_min_pixels: f32,
+    /// `--bolts-show N`: this many laser bolts hang about the camera target.
+    bolts_show: u32,
+    /// `--set KEY=VALUE`: settings for the client module, a line each (the
+    /// module's own, such as Skirmish's `beams.look`).
+    set: String,
     /// `--explode`: explosions around the camera target before a capture.
     explode: u32,
     /// `--capture-size WxH`: the capture's size in pixels (default 1280x720).
@@ -473,6 +480,8 @@ impl Default for Options {
             unit_lod_pixels: 2.0,
             unit_lod_budget: 0.0,
             unit_min_pixels: UNIT_MIN_PIXELS,
+            bolts_show: 0,
+            set: String::new(),
             explode: 0,
             capture_size: (1280, 720),
             capture_frames: 60,
@@ -514,7 +523,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
@@ -780,6 +789,13 @@ fn parse() -> Result<Options> {
                     .copied()
                     .find(|b| *b == v)
                     .with_context(|| format!("--particle-blend {v}: sorted or packets"))?;
+            }
+            "--bolts-show" => o.bolts_show = value("--bolts-show", &mut args)?.parse().context("--bolts-show N")?,
+            "--set" => {
+                let text = value("--set", &mut args)?;
+                anyhow::ensure!(text.contains('='), "--set {text}: expected KEY=VALUE");
+                o.set += &text;
+                o.set.push('\n');
             }
             "--explode" => o.explode = value("--explode", &mut args)?.parse().context("--explode N")?,
             "--capture-size" => {
@@ -1755,6 +1771,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
         o.unit_lod_pixels,
         o.unit_lod_budget
     );
+    inputs.options += &format!("bolts.show={}\n", o.bolts_show);
     let r = o.decal_relief;
     inputs.options += &format!(
         "decals.relief={}\ndecals.strength={}\ndecals.overlap={}\ndecals.steps={}\ndecals.refine={}\n\
@@ -1770,6 +1787,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
         u8::from(r.adaptive_quality),
         o.decal_debug as u32
     );
+    inputs.options += &o.set;
     Ok(inputs)
 }
 
@@ -2022,6 +2040,10 @@ fn run(o: Options) -> Result<ExitCode> {
             camera: o.camera,
             shadows: o.shadows,
             shadow_lod: o.shadow_lod.clone(),
+            set: o.set.clone(),
+            bolts_show: o.bolts_show,
+            client_module: o.client_module.clone(),
+            content: o.content.clone(),
             ..b.clone()
         });
     }

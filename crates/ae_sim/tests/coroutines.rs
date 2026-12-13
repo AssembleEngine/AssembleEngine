@@ -15,6 +15,11 @@
 //! their entity indices: each new script starts clean in a slot that held
 //! a stale future and runs to its end, the same at any worker count.
 //!
+//! Slots are the host's to give: the units with an unfinished script hold
+//! the lowest ones, though entity indices go past the arena (the sparks
+//! scripts spawn take some too), a finished one holds none, and one unit too
+//! many is an error that says so.
+//!
 //! Then the heap rule, broken on purpose: a `Vec` kept across an `await`
 //! reads back as poison (`script-checks`), and dropping it traps.
 //!
@@ -59,7 +64,8 @@ fn inspect(rt: &Runtime, w: &World) -> Result<Outcome> {
     let scripts = rt.rows(w, "Script")?;
     let counters = rt.rows(w, "Counter")?;
     ensure!(scripts.len() == counters.len(), "every unit has a Script and a Counter");
-    // Script { state, polls: u32, due: u64, size, moved, last, reserved: u32 };
+    // Script { state, polls: u32, due: u64, size, moved, last, waits, slot,
+    // reserved: u32 };
     // Counter { sum: u64, hist: [u32; 8], rounds, bad: u32 }.
     Ok(Outcome {
         digest: 0,
@@ -78,11 +84,48 @@ fn inspect(rt: &Runtime, w: &World) -> Result<Outcome> {
     })
 }
 
+/// `coro`'s arena and its wave's tick.
+const SLOTS: u32 = 3800;
+const WAVE: u64 = 40;
+
+/// Every unfinished script holds a slot of its own, all within the first
+/// `most` (the most there were at once), and finished ones hold none.
+fn check_slots(rt: &Runtime, w: &World, most: u32) -> Result<()> {
+    let mut held = Vec::new();
+    for (e, b) in rt.rows(w, "Script")? {
+        match (u32_at(&b, 0), u32_at(&b, 32)) {
+            (2, u32::MAX) => {}
+            (1, slot) => held.push(slot),
+            (state, slot) => anyhow::bail!("{e:x}: state {state}, slot {slot:#x}"),
+        }
+    }
+    held.sort_unstable();
+    ensure!(held.windows(2).all(|p| p[0] < p[1]), "two units in one slot");
+    let top = rt
+        .rows(w, "Script")?
+        .iter()
+        .chain(&rt.rows(w, "Spark")?)
+        .map(|r| r.0 as u32)
+        .max();
+    ensure!(top > Some(SLOTS), "no entity index past the slots: {top:?}");
+    ensure!(
+        held.last().is_some_and(|&s| s <= most),
+        "the highest slot {:?}, though {most} would do",
+        held.last()
+    );
+    Ok(())
+}
+
 fn run(rt: &mut Runtime, workers: usize, param: u64, ticks: u64) -> Result<Outcome> {
     let mut world = rt.world(param)?;
     let mut slots = [0; 2];
     for t in 1..=ticks {
         rt.tick(&mut world, workers)?;
+        if t == WAVE + 2 {
+            // The wave fits where the churn made room.
+            let (units, wave) = ((param as u32), param as u32 / 4);
+            check_slots(rt, &world, if param & CHURN == 0 { units + wave } else { units })?;
+        }
         if let Some(k) = SNAPSHOTS.iter().position(|&s| s == t) {
             slots[k] = xxh3_64(rt.script_slots());
         }
@@ -197,6 +240,12 @@ fn coroutines_resume_anywhere_with_the_same_result() -> Result<()> {
             ),
         }
     }
+
+    // More units than slots: an error, not a trap in the module.
+    let e = run(&mut rt, max, SLOTS as u64 + 1, 2)
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("more scripts than slots ran"))?;
+    ensure!(format!("{e:?}").contains("no script slot"), "{e:?}");
 
     // A block kept across an `await` reads back as poison...
     let r = run(&mut rt, max, UNITS | BAD_READ, 60)?;

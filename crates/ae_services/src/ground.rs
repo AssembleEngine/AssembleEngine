@@ -14,6 +14,10 @@
 //!    publishes each commit that changed the ground: its version (shared,
 //!    not copied) and rects.
 //!
+//! Each run also shares the store with the world's other host systems
+//! ([`WorldGround`], `HostCtx::share`): `host(spatial)` takes the current
+//! version from it for its segment queries.
+//!
 //! Its digest part is the store's ([`GroundStore::digest`]). `nav` runs
 //! after it (an `after` edge), so the hand-off is within one tick, and a
 //! module that schedules either must schedule both: `nav` takes its
@@ -186,8 +190,29 @@ impl HostSystem for Sampler {
     }
 }
 
+/// The world's ground store and its cell size, as `ground` shares it with
+/// the world's other host systems (`HostCtx::shared`). Lock it only to take
+/// the current version.
+pub struct WorldGround {
+    pub store: Arc<Mutex<GroundStore>>,
+    pub cell_size: f32,
+}
+
+impl WorldGround {
+    /// The store's current version.
+    pub fn current(&self) -> Result<Arc<GroundVersion>> {
+        Ok(Arc::clone(
+            self.store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("the ground store's lock is poisoned"))?
+                .current(),
+        ))
+    }
+}
+
 /// `ground`: commits the tick's terrain edits to the world's store.
 pub struct Ground {
+    shared: Arc<WorldGround>,
     store: Arc<Mutex<GroundStore>>,
     /// The map's cell size (world units) and side in cells.
     cell_size: f32,
@@ -205,6 +230,10 @@ impl Ground {
         handoff: Handoff,
     ) -> Self {
         Self {
+            shared: Arc::new(WorldGround {
+                store: Arc::clone(&store),
+                cell_size,
+            }),
             store,
             cell_size,
             cells,
@@ -217,6 +246,7 @@ impl Ground {
 impl HostSystem for Ground {
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let _section = ae_profile::par::section("ground.commit", 0, 1, true);
+        ctx.share(Arc::clone(&self.shared));
         let edits: Vec<TerrainEdit> = ctx.events(TERRAIN_EDIT)?;
         let craters: Vec<TerrainCrater> = ctx.events(TERRAIN_CRATER)?;
         if edits.is_empty() && craters.is_empty() {

@@ -45,7 +45,7 @@ struct Light {
     uint kind;        // LIGHT_POINT, LIGHT_CONE, LIGHT_BEAM
     vec3 direction;   // a cone's axis, a beam's segment (unit)
     float halfLength; // a beam's half length
-    vec4 profile;     // x, y: a cone's inner and outer cosines; z: source radius (m); w: intensity (cd)
+    vec4 profile;     // x, y: a cone's inner and outer cosines; x: a beam's, above 0: summed along its line, times x; z: source radius (m); w: intensity (cd)
 };
 
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform LightFrame {
@@ -155,11 +155,10 @@ float lightReach(Light l) {
 // regularised by the source radius, and a cone cuts between its cosines.
 vec3 lightIlluminance(Light l, vec3 p, out vec3 L) {
     vec3 source = l.position;
-    float ends = 1.0;
     if (l.kind == LIGHT_BEAM) {
+        // A capsule: past an end it falls off from there as a point does.
         float along = dot(p - l.position, l.direction);
         source += l.direction * clamp(along, -l.halfLength, l.halfLength);
-        ends = 1.0 - smoothstep(0.85, 1.0, abs(along) / max(l.halfLength, 1e-4));
     }
     vec3 toLight = source - p;
     float d2 = dot(toLight, toLight);
@@ -182,8 +181,21 @@ vec3 lightIlluminance(Light l, vec3 p, out vec3 L) {
         cone = t * t;
     }
     float radius = l.profile.z;
+    if (l.kind == LIGHT_BEAM && l.profile.x > 0.0) {
+        // The inverse square summed along the line, at h from it, from a
+        // behind p's foot on it to b ahead; seen from where its light comes
+        // from in the mean.
+        float foot = dot(p - l.position, l.direction);
+        vec3 gap = l.position + l.direction * foot - p;
+        float h = max(length(gap), radius);
+        float a = l.halfLength + foot, b = l.halfLength - foot;
+        float sum = (atan(b / h) + atan(a / h)) / h;
+        float mean = 0.5 * log((h * h + b * b) / (h * h + a * a)) / max(sum, 1e-6);
+        L = normalize(gap + l.direction * mean + vec3(0.0, 1e-5, 0.0));
+        return l.color * (l.profile.w * window * max(sum, 0.0) * l.profile.x);
+    }
     float denom = max(d2, radius * radius);
-    return l.color * (l.profile.w * window * cone * ends / denom);
+    return l.color * (l.profile.w * window * cone / denom);
 }
 
 // The lights to sum at a cluster: (first, count), and whether they are

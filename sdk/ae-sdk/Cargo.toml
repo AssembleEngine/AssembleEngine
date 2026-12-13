@@ -45,6 +45,18 @@ expire = []
 # Death (`ae_sdk::life`, M14): the `Dying` component, `kill` and the death
 # script. Opt-in like aim; its script needs the coroutine API.
 life = ["aim", "script"]
+# Weapon slots (`ae_sdk::weapons`): a unit's slots, loadout, stance and
+# engagement, the explosion event and the unit hooks. Opt-in like aim (its
+# components take entity ids); its slots are aim's.
+weapons = ["aim"]
+# Volumes and segments against them (`ae_sdk::spatial`): a unit's `Volume`,
+# which `host(spatial)` reads, and the `spatial:rays` query. Opt-in like nav
+# (its component takes an entity id).
+spatial = []
+# Shots that fly (`ae_sdk::shots`): their rows, which `host(shots)` moves and
+# sweeps, the impact event and the arithmetic of flight. Opt-in like nav (its
+# components take entity ids).
+shots = []
 # Unit coroutines (`ae_sdk::script`, M14): async scripts in host-owned
 # slots, resumed by a game system.
 script = []

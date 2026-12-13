@@ -62,6 +62,15 @@ pub mod life;
 #[cfg(feature = "expire")]
 pub mod expire;
 
+#[cfg(feature = "weapons")]
+pub mod weapons;
+
+#[cfg(feature = "spatial")]
+pub mod spatial;
+
+#[cfg(feature = "shots")]
+pub mod shots;
+
 pub mod channel;
 pub mod content;
 

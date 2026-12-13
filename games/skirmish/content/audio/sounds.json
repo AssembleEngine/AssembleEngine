@@ -40,7 +40,56 @@
       "priority": 0.5,
       "budget": 6,
       "on": ["ground", "water"]
+    },
+    "laser_flash": {
+      "files": ["audio/laser.wav", "audio/laser_b.wav", "audio/laser_c.wav"],
+      "level": -9,
+      "near": 90,
+      "far": 1500,
+      "priority": 1.0,
+      "budget": 25
+    },
+    "laser_bolts": {
+      "files": ["audio/blaster.wav", "audio/blaster_b.wav"],
+      "level": -11,
+      "near": 80,
+      "far": 1300,
+      "priority": 1.0,
+      "budget": 30
+    },
+    "laser_hit": {
+      "files": ["audio/laser_hit.wav", "audio/laser_hit_b.wav"],
+      "level": -14,
+      "near": 60,
+      "far": 500,
+      "priority": 0.5,
+      "budget": 12
+    },
+    "rocket_launch": {
+      "files": ["audio/rocket.wav", "audio/rocket_b.wav"],
+      "level": -5,
+      "near": 120,
+      "far": 2500,
+      "priority": 2.0,
+      "budget": 12
+    },
+    "rocket_hit": {
+      "files": ["audio/rocket_hit.wav", "audio/rocket_hit_b.wav"],
+      "level": -4,
+      "near": 150,
+      "far": 3500,
+      "priority": 2.5,
+      "budget": 15
     }
+  },
+  "silent": ["laser_muzzle", "burn"],
+  "beams": {
+    "files": ["audio/beam.wav"],
+    "level": -13,
+    "near": 60,
+    "far": 1000,
+    "priority": 0.8,
+    "voices": 8
   },
   "movement": {
     "files": ["audio/hum.wav"],

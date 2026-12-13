@@ -17,10 +17,12 @@
 
 #![allow(dead_code)] // the port is in progress: removed when every feature is wired
 
+mod beams;
 mod colorspace;
 mod decals;
 mod effects;
 mod feed;
+mod flares;
 mod frame;
 mod fx;
 mod hills;
@@ -36,9 +38,11 @@ mod pose_tests;
 mod post;
 mod program;
 mod pyramid;
+mod rays;
 mod reflect;
 mod settings;
 mod shadows;
+mod shells;
 mod slopes;
 mod sound;
 mod sound_table;
@@ -69,6 +73,8 @@ pub struct ViewRow {
     /// Where its volume is (picking), when the observer sees all of it:
     /// its ground point (x, height, y), orientation and volume.
     pub placed: Option<pick::Placed>,
+    /// Dying: no order is for it.
+    pub dead: bool,
 }
 
 /// What the player sees, for the HUD: the frame's tick, its observer and
@@ -123,6 +129,7 @@ fn set_view(tick: u64, observer: u32, rows: &[feed::Row<'_>]) -> std::rc::Rc<Vie
                 }),
                 _ => None,
             },
+            dead: r.dead,
         })
         .collect();
     let view = std::rc::Rc::new(View { tick, observer, rows });
@@ -178,6 +185,11 @@ struct Scene {
     /// The sim's measured speed, for the sounds' late starts.
     sim_rate: sound::SimRate,
     started: fx::Started,
+    /// The shots in flight, and the particle kind they are drawn with.
+    shells: shells::Shells,
+    shell_kind: Option<u32>,
+    /// The beams that are on (with units).
+    beams: Option<beams::Beams>,
     /// Per class: it floats on the water (`units.class.N`'s fourth word,
     /// bit 0).
     floats: Vec<bool>,
@@ -207,6 +219,10 @@ fn units_of(s: &mut Scene) -> &mut units::Units {
 
 fn shadows_of(s: &mut Scene) -> (&mut shadows::Shadows, &units::Units) {
     (s.shadows.as_mut().expect("shadows"), s.units.as_ref().expect("units"))
+}
+
+fn beams_of(s: &mut Scene) -> &beams::Beams {
+    s.beams.as_ref().expect("beams")
 }
 
 fn particles_of(s: &mut Scene) -> &particles::Particles {
@@ -471,6 +487,11 @@ impl SceneModule for Scene {
             }
             p.declare_draw(g, particles_of);
         }
+        // The beams over the particles, unsorted: one shines through the smoke
+        // before it rather than drown in the smoke behind it.
+        let beams = units
+            .is_some()
+            .then(|| beams::Beams::declare(g, targets, ground.slopes, beams_of));
         let volume = match (water.as_mut(), c.tiers.volume) {
             (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of),
             _ => None,
@@ -484,6 +505,7 @@ impl SceneModule for Scene {
         };
         let post = post::Post::declare(g, &c, post_inputs, display, |s: &mut Scene| &mut s.post);
         let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
+        rays::start(env, fx::catalogue());
         let mut scene = Scene {
             config: c,
             units,
@@ -507,7 +529,10 @@ impl SceneModule for Scene {
             emitted: 0,
             fx: fx::Fx::default(),
             sim_rate: sound::SimRate::default(),
+            shells: shells::Shells::default(),
+            shell_kind: fx::catalogue().kind(shells::KIND),
             started: fx::Started::default(),
+            beams,
             floats,
             post,
         };
@@ -525,6 +550,12 @@ impl SceneModule for Scene {
             scene.explode = old.explode;
             scene.emitted = old.emitted;
             scene.fx = old.fx;
+            scene.shells = old.shells;
+            if let (Some(new), Some(old)) = (scene.beams.as_mut(), old.beams) {
+                new.rows = old.rows;
+                new.rays = old.rays;
+                new.flares = old.flares;
+            }
             if let (Some(new), Some(old)) = (scene.waves.as_mut(), old.waves) {
                 new.live = old.live;
             }
@@ -552,12 +583,15 @@ impl SceneModule for Scene {
         let mut shown = None;
         // On a new tick of the feed, its moving rows (the movement hum).
         let mut movers = None;
+        // A tick not drawn before.
+        let mut ticked = false;
         if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
             match ae_render_sdk::world::acquire() {
                 Some(frame) => {
                     let rebuilt = frame.tick != feed.tick || frame.observer != feed.observer || fresh;
+                    ticked = rebuilt;
                     if rebuilt {
                         let (rows, bones) = feed::read();
                         feed.build(frame.tick, frame.observer, &rows, &bones, fresh);
@@ -572,6 +606,10 @@ impl SceneModule for Scene {
                             water_level,
                             f.focus[1],
                         ));
+                        self.shells.set(shells::read());
+                        if let Some(b) = self.beams.as_mut() {
+                            b.rows = beams::read();
+                        }
                         // The rows' water motion.
                         self.fx.motion(feed, &self.floats, water_level, &mut self.started);
                     } else {
@@ -622,6 +660,10 @@ impl SceneModule for Scene {
         if self.config.audio_debug {
             sound::report(if paused { 0.0 } else { f.dt }, speed);
         }
+        let beams: Vec<sound::Beam> = match &self.beams {
+            Some(b) => b.rows.at(shown.map_or(1.0, |s| s.1)).collect(),
+            None => Vec::new(),
+        };
         sound::frame(&sound::Frame::of(
             f,
             speed,
@@ -629,6 +671,7 @@ impl SceneModule for Scene {
             switched,
             &wants,
             movers.as_deref(),
+            &beams,
         ));
         // The settings' explosions, around the first frame's focus (master's
         // `--explode`): each a burst and, on land, a scar.
@@ -646,13 +689,33 @@ impl SceneModule for Scene {
         self.fx.shells(&f.shells, now);
         let alpha = shown.map_or(1.0, |s| s.1);
         self.fx.advance(now, self.feed.as_ref(), alpha, &mut self.started);
+        if self.config.bolts_show > 0 {
+            let focus = glam::Vec3::new(f.focus[0], f.focus[1], f.focus[2]);
+            self.started.lines.extend(fx::hang(self.config.bolts_show, focus, now));
+        }
         let started = &self.started;
+        if let Some(b) = self.beams.as_mut() {
+            let observer = shown.map_or(0, |s| s.2);
+            let fresh = self.feed.as_ref().filter(|_| ticked);
+            let at = (now, alpha, observer);
+            b.advance(&self.config, f, at, &started.burns, &started.shots, fresh);
+        }
+        let left = self.beams.as_ref().map(|b| &b.flares.left);
         if let Some(p) = self.particles.as_mut() {
             p.emit(&started.bursts);
+            if let Some(left) = left {
+                p.emit(&left.vapor);
+            }
+            if let (Some((tick, alpha, observer)), Some(kind)) = (shown, self.shell_kind) {
+                p.emit(&self.shells.streaks(tick, alpha, observer, kind, TICKS_PER_SECOND));
+            }
         }
         if let Some(d) = self.decals.as_mut() {
             for &(pos, scale, seed) in &started.scars {
                 d.scar(pos, scale, seed);
+            }
+            for m in left.iter().flat_map(|l| &l.marks) {
+                d.burn(m, now);
             }
         }
         if let Some(wv) = self.waves.as_mut() {
@@ -727,6 +790,9 @@ impl SceneModule for Scene {
             p.water_drawn = water_drawn;
             let tint = (casting && tinted).then_some(unit_shadow);
             p.update(c, f, ix, tint, &mut self.lights.dynamic, up);
+        }
+        if let Some(b) = self.beams.as_mut() {
+            b.update(c, f, &self.started.lines, ix, &mut self.lights.dynamic, up);
         }
         self.lights.update(c, f, ix, up);
         let vision = c.vision.filter(|_| f.flags & debug::VISION != 0);

@@ -658,7 +658,7 @@ decides what goes on it, as it does for rows.
     match.
   - The module's host tests (`effects::`, `fx::`: late starts, surfaces, delays, emitters).
 - Not built: colour and size curves (a layer keeps the kind's start and end values), particle budgets
-  and LOD, projectiles. Nothing uses `follow` or `along` yet (no beam weapon).
+  and LOD, projectiles. Nothing uses `follow` or `along` yet (beam weapons have their own pass, `beams`, which also draws the effects' `line` layers; a bolt's plasma, `plasmas` in `effects.json`, is `bolts.frag`'s, a beam's look, `beams` there, `rays.frag`'s, and what is at their ends, `bursts` and `sparks` there, `flares.rs`'s).
 
 ## One client module (HUD and scene)
 

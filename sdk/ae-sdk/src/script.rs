@@ -28,11 +28,13 @@
 //! * **Slots.** The module declares the arena ([`script_slots!`]) with its
 //!   script functions, so a slot is as large as their largest future: the
 //!   host claims it in the shared memory, zeroes it for each new world and
-//!   tells the module where it is (`ae_abi::script`). A unit's slot is its
-//!   entity index, so its address never depends on the worker count, and
+//!   tells the module where it is (`ae_abi::script`). It also gives each
+//!   unit its slot ([`Script::slot`]), between layers, the lowest free ones
+//!   to the new units in the order of their entities: which slot never
+//!   depends on the worker count, only the units with a script take one, and
 //!   the future never moves (`Pin` holds). A slot starts with a header (the
 //!   owner, the future's type, how to drop it), so a script left by a unit
-//!   despawned mid-script is dropped when the index is next scripted, and a
+//!   despawned mid-script is dropped when the slot is next used, and a
 //!   unit resumed with another script than it started with traps. A save
 //!   would store the arena as a blob; it loads only into the same module
 //!   build.
@@ -107,6 +109,14 @@ pub struct Script {
     pub last: u32,
     /// The [`callin`] kinds it waits for (any of them wakes it).
     pub waits: u32,
+    /// Its slot plus one, given by the host (`ae_abi::script`; 0: none yet;
+    /// [`RELEASED`](abi_script::RELEASED): finished). It decides an address
+    /// alone, and no result may depend on one, so it is not hashed. Copying
+    /// a `Script` to another unit stops the sim: two would share a slot.
+    #[field(unhashed, unsynced)]
+    pub slot: u32,
+    #[field(unhashed, unsynced)]
+    pub reserved: u32,
 }
 
 const _: () = assert!(<Script as Component>::ID == crate::abi::engine::SCRIPT);
@@ -176,7 +186,7 @@ struct Header {
 }
 
 /// Bytes of the [`script_slots!`] record.
-pub const RECORD_LEN: usize = crate::abi::data_header_len(abi_script::DATA) + 8;
+pub const RECORD_LEN: usize = crate::abi::data_header_len(abi_script::DATA) + abi_script::DATA_BYTES;
 
 /// The arena record: `slots` slots of `slot_bytes`.
 pub const fn slots_record(slot_bytes: u32, slots: u32) -> [u8; RECORD_LEN] {
@@ -188,6 +198,10 @@ pub const fn slots_record(slot_bytes: u32, slots: u32) -> [u8; RECORD_LEN] {
     let at = crate::abi::put_data_header(&mut b, abi_script::DATA);
     crate::abi::put_u32(&mut b, at, slot_bytes);
     crate::abi::put_u32(&mut b, at + 4, slots);
+    let id = <Script as Component>::ID;
+    crate::abi::put_u32(&mut b, at + 8, id as u32);
+    crate::abi::put_u32(&mut b, at + 12, (id >> 32) as u32);
+    crate::abi::put_u32(&mut b, at + 16, core::mem::offset_of!(Script, slot) as u32);
     b
 }
 
@@ -212,8 +226,8 @@ pub const fn slot_bytes(sizes: &[u32]) -> u32 {
     (HEADER_BYTES + max).next_multiple_of(abi_script::SLOT_ALIGN)
 }
 
-/// Declare the module's slot arena: `slots` slots (entity indices below
-/// it), each large enough for the futures of the script functions listed
+/// Declare the module's slot arena: `slots` slots (the most units with an
+/// unfinished script at once: one more stops the sim), each large enough for the futures of the script functions listed
 /// (every function the module passes to [`resume`]).
 #[macro_export]
 macro_rules! script_slots {
@@ -752,9 +766,11 @@ pub fn resume<Fut: Future<Output = ()> + 'static>(run: &Run, script: impl Fn(Uni
         if s.state == state::DONE {
             continue;
         }
-        let index = ids[i].index();
-        assert!(index < arena.slots, "entity index past the script slots");
-        let slot = arena.base + index as usize * arena.slot_bytes;
+        assert!(
+            s.slot != abi_script::UNASSIGNED && s.slot <= arena.slots,
+            "a script without a slot (a finished one starts again with `Script::default()`)"
+        );
+        let slot = arena.base + (s.slot - 1) as usize * arena.slot_bytes;
         let header = slot as *mut Header;
         let fut = (slot + HEADER_BYTES as usize) as *mut Fut;
         if s.state == state::NEW {
@@ -814,6 +830,7 @@ pub fn resume<Fut: Future<Output = ()> + 'static>(run: &Run, script: impl Fn(Uni
                 state: state::DONE,
                 due: u64::MAX,
                 waits: 0,
+                slot: abi_script::RELEASED,
                 ..s
             };
         } else {

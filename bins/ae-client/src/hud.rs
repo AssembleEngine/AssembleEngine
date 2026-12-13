@@ -180,6 +180,8 @@ pub struct Hud {
     /// made in: the client's alone (orders carry it; the sim never sees
     /// it).
     selection: (u64, Arc<[u64]>),
+    /// The entities this step's clicks were on, with the clicks' pixels.
+    targets: Vec<(u64, [f32; 2])>,
     /// Selections the module made, in order (for tests).
     #[cfg(test)]
     choices: Vec<(u64, Arc<[u64]>)>,
@@ -227,6 +229,7 @@ impl Hud {
             claims: Claims::default(),
             camera: None,
             selection: (0, Arc::from([])),
+            targets: Vec::new(),
             #[cfg(test)]
             choices: Vec::new(),
             frame: None,
@@ -236,6 +239,14 @@ impl Hud {
     /// The module's selection and the observer epoch it was made in.
     pub fn selection(&self) -> (u64, Arc<[u64]>) {
         self.selection.clone()
+    }
+
+    /// The entity the module found under this step's click at (`x`, `y`),
+    /// fractions of the window as in the input.
+    pub fn target(&self, x: f32, y: f32) -> Option<u64> {
+        let at = [x * self.extent[0] as f32, y * self.extent[1] as f32];
+        let near = |p: &[f32; 2]| (p[0] - at[0]).abs() < 0.5 && (p[1] - at[1]).abs() < 0.5;
+        self.targets.iter().find(|t| near(&t.1)).map(|t| t.0)
     }
 
     /// A frame drawn since the last call.
@@ -385,6 +396,7 @@ impl Hud {
     /// Route this batch's input through the UI first; `events` keeps the
     /// world's share.
     pub fn input(&mut self, module: &mut ModuleUi<'_>, router: &mut Router, events: &mut WindowEvents) {
+        self.targets.clear();
         if self.extent.contains(&0) {
             router.route(events, &mut ());
             return;
@@ -467,6 +479,10 @@ impl Hud {
                         self.choices.push(self.selection.clone());
                         continue;
                     }
+                    Command::Target { id, x, y } => {
+                        self.targets.push((id, [x, y]));
+                        continue;
+                    }
                     command => command,
                 };
                 let result = self.context.apply(&command);
@@ -479,7 +495,9 @@ impl Hud {
                         Command::Show { document } => (Action::Show, document),
                         Command::Hide { document } => (Action::Hide, document),
                         Command::Set { model, field, .. } => (Action::Set, format!("{model}.{field}")),
-                        Command::Claim { .. } | Command::Select { .. } => unreachable!("applied above"),
+                        Command::Claim { .. } | Command::Select { .. } | Command::Target { .. } => {
+                            unreachable!("applied above")
+                        }
                     };
                     self.pending.push(Event::Failed { action, target });
                 }
@@ -1293,8 +1311,8 @@ mod tests {
         let (mut hud, heard) = hearing(&source)?;
         hud.update([800, 450], None, None);
         // The UI asks for every sound of the table when it starts, so they
-        // are decoded by their first use: the HUD's, the effects', then the
-        // movement hum's.
+        // are decoded by their first use: the HUD's, the effects', the
+        // beams', then the movement hum's.
         assert_eq!(
             heard.lock().unwrap().paths,
             [
@@ -1304,10 +1322,22 @@ mod tests {
                 "audio/explosion.wav",
                 "audio/impact.wav",
                 "audio/impact_b.wav",
+                "audio/blaster.wav",
+                "audio/blaster_b.wav",
+                "audio/laser.wav",
+                "audio/laser_b.wav",
+                "audio/laser_c.wav",
+                "audio/laser_hit.wav",
+                "audio/laser_hit_b.wav",
                 "audio/shot.wav",
                 "audio/shot_b.wav",
+                "audio/rocket_hit.wav",
+                "audio/rocket_hit_b.wav",
+                "audio/rocket.wav",
+                "audio/rocket_b.wav",
                 "audio/water_hit.wav",
                 "audio/wreck_smoke.wav",
+                "audio/beam.wav",
                 "audio/hum.wav",
                 "audio/rumble.wav",
             ]

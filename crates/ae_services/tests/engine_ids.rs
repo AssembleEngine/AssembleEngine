@@ -3,7 +3,7 @@
 //! type or constant fails here instead of as a missing component at runtime.
 
 use ae_abi::engine;
-use ae_sdk::{Component, Event, aim, catalog, life, nav, rotation, script};
+use ae_sdk::{Component, Event, aim, catalog, life, nav, rotation, script, shots, spatial};
 
 fn component<T: Component>(id: u64) {
     assert_eq!(T::ID, id, "component {}", T::NAME);
@@ -40,4 +40,8 @@ fn engine_ids_match_the_sdk_types() {
     component::<aim::Weapons>(engine::WEAPONS);
     component::<life::Dying>(engine::DYING);
     component::<rotation::RotationSnap>(engine::ROTATION_SNAP);
+    component::<spatial::Volume>(engine::VOLUME);
+    component::<shots::Shot>(engine::SHOT);
+    component::<shots::ShotMotion>(engine::SHOT_MOTION);
+    event::<shots::ShotImpact>(engine::SHOT_IMPACT);
 }

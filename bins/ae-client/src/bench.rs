@@ -37,6 +37,9 @@
 //! half|full` selects the reflection targets' divisor, for the M16.21 tier
 //! and reflection comparisons. The client's `--camera X,Z,DIST,YAW,PITCH`
 //! replaces a scene's camera, and `--no-shadows` turns the shadows off.
+//! `--set KEY=VALUE` and `--bolts-show N` reach the module as in the window
+//! (a record's name does not say so: give each its `--label`), and
+//! `--client-module FILE.wasm --content DIR` measures another build of it.
 //!
 //! `--bench-shadow-pages` is a diagnostic, not a measurement: with the
 //! shadows' stats on (`shadows.stats`) it copies their counts to the host
@@ -150,6 +153,14 @@ pub struct BenchOptions {
     /// The shadows' level settings (`--shadow-blend`), as the window takes
     /// them.
     pub shadow_lod: String,
+    /// `--set`: the module's settings, over the scene's own.
+    pub set: String,
+    /// `--bolts-show`.
+    pub bolts_show: u32,
+    /// `--client-module` and `--content`, to measure an older module with
+    /// its own content.
+    pub client_module: Option<String>,
+    pub content: Option<String>,
 }
 
 impl Default for BenchOptions {
@@ -179,6 +190,10 @@ impl Default for BenchOptions {
             shadows: true,
             shadow_pages: false,
             shadow_lod: String::new(),
+            set: String::new(),
+            bolts_show: 0,
+            client_module: None,
+            content: None,
         }
     }
 }
@@ -344,7 +359,7 @@ const SCAR_CLOSE: Scene = Scene {
     model_lights: false,
 };
 
-const SCENES: [Scene; 24] = [
+const SCENES: [Scene; 26] = [
     SCAR_CLOSE,
     Scene {
         name: "scar-orbit",
@@ -659,14 +674,61 @@ const SCENES: [Scene; 24] = [
         camera: [4816.0, 2800.0, 22.0, 0.10, -1.00],
         ..COAST
     },
+    Scene {
+        name: LASERS,
+        about: "the beams' test range (`--set beams.show=N`, 100 without it), particles and decals on, no units in view",
+        map: MapKind::Water,
+        map_cells: 2560,
+        units: 4,
+        tileset: Some("temperate"),
+        camera: [1780.0, 1775.0, 130.0, 0.6, 0.7],
+        path: Path::Fixed,
+        explosions: 0,
+        spread: 600.0,
+        fox: false,
+        live: false,
+        lights: 0,
+        model_lights: false,
+    },
+    Scene {
+        name: LIVE_MECH,
+        about: "as ae-client --battle with 1,000 mechs a side where they fight: the sim running, a tick every second frame, particles and decals on",
+        map: MapKind::Water,
+        map_cells: 2560,
+        units: 1_000,
+        tileset: Some("temperate"),
+        camera: [1800.0, 1800.0, 500.0, 0.6, 0.8],
+        path: Path::Fixed,
+        explosions: 0,
+        spread: 600.0,
+        fox: false,
+        live: true,
+        lights: 0,
+        model_lights: false,
+    },
 ];
+
+/// The scenes of weapon fire: particles and decals are drawn without any
+/// explosion of the bench's own.
+const LASERS: &str = "lasers";
+const LIVE_MECH: &str = "live-mech";
+/// The tick `live-mech` starts at: the two sides are in range.
+const LIVE_MECH_TICK: u64 = 2600;
 
 fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) -> Result<Options> {
     let mut o = Options {
         units: scene.units,
+        client_module: b.client_module.clone(),
+        content: b.content.clone(),
+        bolts_show: b.bolts_show,
         ..Default::default()
     };
-    if scene.name == "battle-mech" {
+    // The module takes a key's first line: the scene's own come last.
+    o.set += &b.set;
+    if scene.name == LASERS {
+        o.set += "beams.show=100\n";
+    }
+    if scene.name == "battle-mech" || scene.name == LIVE_MECH {
         // As `ae-client --battle`: both bots, every unit in its own look.
         super::skirmish_defaults(&mut o, true, false)?;
         o.observer = None;
@@ -717,7 +779,11 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
         o.camera_focus = Some(57.5);
     }
     o.quake = 0;
-    o.ticks = 300;
+    o.ticks = if scene.name == LIVE_MECH {
+        LIVE_MECH_TICK as _
+    } else {
+        300
+    };
     Ok(o)
 }
 
@@ -864,7 +930,8 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     // per frame, seeded as this bench's were, or the scars once. Particles
     // and decals are drawn only with them, as before.
     let scar_count = b.scar_count.unwrap_or(u32::from(scene.name.starts_with("scar-")));
-    let effects = scene.explosions > 0 || scar_count > 0;
+    let fire = scene.name == LASERS || scene.name == LIVE_MECH;
+    let effects = scene.explosions > 0 || scar_count > 0 || fire;
     o.particles &= effects;
     o.decals &= effects;
     o.explode = scar_count;

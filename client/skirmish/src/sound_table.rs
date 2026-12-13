@@ -32,6 +32,13 @@ pub struct Table {
     /// By effect name (`data/effects.json`).
     #[serde(default)]
     pub effects: BTreeMap<String, Entry>,
+    /// The effects with no sound of their own, named so that none is left
+    /// out unnoticed: what they belong to has one.
+    #[serde(default)]
+    pub silent: Vec<String>,
+    /// The beams that stay on (none when absent).
+    #[serde(default)]
+    pub beams: Option<Beams>,
     /// The moving units' hum (none when absent).
     #[serde(default)]
     pub movement: Option<Movement>,
@@ -123,6 +130,34 @@ impl Din {
     /// and fading: at a steady rate, the rate times `fade`).
     pub fn gain(&self, activity: f32) -> f32 {
         gain(self.level) * activity / (activity + self.busy * self.fade)
+    }
+}
+
+/// The sound of a beam while it is on: one looping voice a beam.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Beams {
+    /// Its loops (`audio/...`, seamless); a beam's entity picks one.
+    pub files: Vec<String>,
+    /// Up close (dB).
+    #[serde(default)]
+    pub level: f32,
+    /// Full level within this distance of the listener (metres), from the
+    /// beam's nearest point.
+    pub near: f32,
+    /// Silent from this distance on.
+    pub far: f32,
+    /// For the engine's stealing (priority times audibility).
+    #[serde(default = "one")]
+    pub priority: f32,
+    /// The most beams heard at once (the loudest).
+    #[serde(default = "Beams::voices")]
+    pub voices: u32,
+}
+
+impl Beams {
+    fn voices() -> u32 {
+        8
     }
 }
 
@@ -269,6 +304,13 @@ impl Table {
                 return Err(format!("{TABLE}: {name}: no surface {s:?}"));
             }
         }
+        if let Some(name) = t.silent.iter().find(|n| t.effects.contains_key(*n)) {
+            return Err(format!("{TABLE}: {name} is silent and has a sound"));
+        }
+        if let Some(b) = &t.beams {
+            sound("beams", &b.files, b.level, b.priority)?;
+            carries("beams", b.near, b.far)?;
+        }
         if let Some(m) = &t.movement {
             sound("movement", &m.files, m.level, m.priority)?;
             carries("movement", m.near, m.far)?;
@@ -292,12 +334,13 @@ impl Table {
         Ok(t)
     }
 
-    /// Every file it names, each once: the HUD's, the effects', then the
-    /// movement hum's and the din's.
+    /// Every file it names, each once: the HUD's, the effects', the beams',
+    /// then the movement hum's and the din's.
     pub fn files(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         for f in (self.hud.values().flat_map(|e| &e.files))
             .chain(self.effects.values().flat_map(|e| &e.files))
+            .chain(self.beams.iter().flat_map(|b| &b.files))
             .chain(self.movement.iter().flat_map(|m| &m.files))
             .chain(self.din.iter().flat_map(|d| &d.files))
         {

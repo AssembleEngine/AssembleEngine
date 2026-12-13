@@ -31,11 +31,12 @@ out is moving away.
 That makes `far` a design choice about zoom. A sound at the centre of the screen falls silent when the
 camera is `far / 0.3` away: 800 m of `far` is a camera distance of about 2,700 m.
 
-## The three kinds of sound
+## The four kinds of sound
 
 | Section | What it is | Starting values: level, near, far |
 |---|---|---|
 | `effects` | One sound per event: a shot, an impact, an explosion | per effect, below |
+| `beams` | A beam that stays on, heard from its nearest point | −13 dB, 60 m, 1 km |
 | `movement` | The hum of each moving unit | −10 dB, 50 m, 800 m |
 | `din` | The sound of a whole battle | −12 dB, 3 km, 50 km |
 
@@ -43,6 +44,11 @@ camera is `far / 0.3` away: 800 m of `far` is a camera distance of about 2,700 m
 |---|---|---|---|
 | `wreck_smoke` | −12 dB | 50 m | 400 m |
 | `muzzle_flash` (a shot) | −8 dB | 90 m | 1.5 km |
+| `laser_flash` (the Scout's laser) | −9 dB | 90 m | 1.5 km |
+| `laser_bolts` (a burst of three from the blaster) | −11 dB | 80 m | 1.3 km |
+| `laser_hit` | −14 dB | 60 m | 500 m |
+| `rocket_launch` | −5 dB | 120 m | 2.5 km |
+| `rocket_hit` | −4 dB | 150 m | 3.5 km |
 | `water_hit` | −3 dB | 100 m | 2 km |
 | `impact` (the ring of a hit) | −7 dB | 150 m | 3 km |
 | `explosion` | 0 dB | 200 m | 5 km |
@@ -71,15 +77,21 @@ cargo run -p ae-tool -- sounds --at 1472,1673,3600  # at the distances you choos
 With the starting values it prints (levels in dB, `-` is silent):
 
 ```text
-camera, m        50    100    200    500   1000   1500   2500   5000  10000  20000
-listener, m      15     30     60    150    300    450    750   1500   3000   6000
-wreck_smoke     -12    -12    -14    -24    -38      -      -      -      -      -
-movement        -10    -10    -12    -21    -29    -36    -57      -      -      -
-muzzle_flash     -8     -8     -8    -13    -20    -25    -32      -      -      -
-water_hit        -3     -3     -3     -7    -14    -18    -24    -38      -      -
-impact           -7     -7     -7     -7    -13    -18    -23    -33      -      -
-explosion         0      0      0      0     -4     -8    -13    -20    -31      -
-din             -12    -12    -12    -12    -12    -12    -12    -12    -12    -19
+camera, m         50    100    200    500   1000   1500   2500   5000  10000  20000
+listener, m       15     30     60    150    300    450    750   1500   3000   6000
+wreck_smoke      -12    -12    -14    -24    -38      -      -      -      -      -
+laser_hit        -14    -14    -14    -24    -35    -50      -      -      -      -
+movement         -10    -10    -12    -21    -29    -36    -57      -      -      -
+beams            -13    -13    -13    -22    -30    -35    -46      -      -      -
+laser_bolts      -11    -11    -11    -17    -24    -29    -37      -      -      -
+laser_flash       -9     -9     -9    -14    -21    -26    -33      -      -      -
+muzzle_flash      -8     -8     -8    -13    -20    -25    -32      -      -      -
+water_hit         -3     -3     -3     -7    -14    -18    -24    -38      -      -
+rocket_launch     -5     -5     -5     -7    -14    -18    -24    -34      -      -
+impact            -7     -7     -7     -7    -13    -18    -23    -33      -      -
+rocket_hit        -4     -4     -4     -4    -10    -14    -20    -28    -47      -
+explosion          0      0      0      0     -4     -8    -13    -20    -31      -
+din              -12    -12    -12    -12    -12    -12    -12    -12    -12    -19
 ```
 
 The row for the din is the busiest battle's; a smaller one's is lower. The table is for one sound at the
@@ -94,6 +106,8 @@ make a din, and which effects' sounds were started or left out, and why.
 These do not change how far a sound carries:
 
 - `movement.speed`: a unit hums from this speed, in metres a second.
+- `silent`: effects with no sound of their own (a beam's burning ground: the beam is what is heard). Every
+  effect of the game is either here or under `effects`.
 - `files`: the recordings; one is picked per event.
 - `on`: the surfaces an effect sounds on (`ground`, `water`, `underwater`).
 - `delay`: seconds after the event that the sound starts.
@@ -105,7 +119,7 @@ And these keep a big battle clear and cheap to mix. Change them if it sounds clu
 
 - `budget`: the most sounds of one effect started a second. The loudest go first, so a far fight does not
   take a near one's. Those left out still feed the din.
-- `voices`: the most units humming, or zones with a din, at once. The loudest are kept.
+- `voices`: the most units humming, beams, or zones with a din, at once. The loudest are kept.
 - `limits.cell` and `limits.raise`: several of one effect within `cell` metres at the same moment play as
   one louder sound, at most `raise` times louder.
 - `limits.threshold`: sounds that would be heard fainter than this (dB) are not started.

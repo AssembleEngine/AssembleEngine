@@ -103,6 +103,15 @@ pub enum Command {
     Select {
         ids: Vec<u64>,
     },
+    /// The click of an unclaimed button at `x`, `y` (the released
+    /// [`Event::Button`]'s) was on sim entity `id`: an order it gives is for
+    /// that, not for the ground there. Only the answer to the batch with the
+    /// click counts.
+    Target {
+        id: u64,
+        x: f32,
+        y: f32,
+    },
 }
 
 impl Command {

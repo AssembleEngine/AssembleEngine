@@ -20,9 +20,11 @@
 //! * Effects, on each observer's `fx` channel (a hub each; what the tick
 //!   sent goes to all): after each stream, the shared buffer holds
 //!   exactly the tick's effects of no lifetime whose point the allyteam
-//!   has in line of sight, as sent, and the first `RADAR_FX_TICK` of
+//!   has in line of sight (a shot's line: either end, the far one if the
+//!   shot met something), as sent, and the first `RADAR_FX_TICK` of
 //!   those it has only on radar as radar records (`FX_RADAR`; `dir`,
-//!   `from`, `to` and `local` zeroed, `FX_ATTACHED` cleared), none outside
+//!   `from`, `to` and `local` zeroed, `FX_ATTACHED`, `FX_LINE` and
+//!   `FX_MISSED` cleared), none outside
 //!   both; and every lasting effect's entity (`Fx`, each death's
 //!   explosion) the allyteam sees, in full, and those it has only on radar
 //!   as radar records up to `RADAR_FX_HELD`, each a live `Fx` entity, each
@@ -31,6 +33,7 @@
 //!   acknowledged (stamped here as the client would) keeps its `ack` on
 //!   later streams. The spectator's buffer holds every effect, in full.
 
+use ae_sdk::shots::Shot;
 use ae_sensors::{Coverage, SensorGrid, Sensors};
 use ae_services::catalog::CatalogPlugin;
 use ae_services::model::ModelPlugin;
@@ -60,6 +63,8 @@ const RADAR_FX_HELD: usize = 64;
 /// `games/skirmish/components/src/lib.rs`'s, checked the same way.
 const FX_ATTACHED: u32 = 2;
 const FX_RADAR: u32 = 4;
+const FX_LINE: u32 = 8;
+const FX_MISSED: u32 = 16;
 const SPECTATOR: u32 = u32::MAX;
 
 /// Skirmish's `FxRecord` (104 bytes) as this test reads it.
@@ -90,13 +95,13 @@ fn rec(b: &[u8]) -> Rec {
 
 /// A record as radar shows it (`FxRecord::radar`): `dir` (48..60),
 /// `from` (64..72), `to` (72..80) and `local` (92..104) zeroed,
-/// `FX_ATTACHED` cleared, `FX_RADAR` set.
+/// `FX_ATTACHED`, `FX_LINE` and `FX_MISSED` cleared, `FX_RADAR` set.
 fn radar(r: &Rec) -> [u8; 104] {
     let mut b = r.bytes;
     for range in [48..60, 64..80, 92..104] {
         b[range].fill(0);
     }
-    b[88..92].copy_from_slice(&((r.flags & !FX_ATTACHED) | FX_RADAR).to_le_bytes());
+    b[88..92].copy_from_slice(&((r.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED)) | FX_RADAR).to_le_bytes());
     b
 }
 
@@ -150,6 +155,14 @@ struct Setup {
 
 fn setup() -> Result<Setup> {
     setup_with(None)
+}
+
+/// A mount with `weapons` in place of the content's.
+fn weapons_overlay(weapons: &serde_json::Value) -> Result<std::path::PathBuf> {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirmish_stream");
+    std::fs::create_dir_all(dir.join("data"))?;
+    std::fs::write(dir.join("data/weapons.json"), serde_json::to_vec(weapons)?)?;
+    Ok(dir)
 }
 
 /// [`setup`] with `overlay` mounted over Skirmish's content.
@@ -221,6 +234,8 @@ fn the_copied_constants_are_the_games() -> Result<()> {
         (&view, format!("pub const RADAR_FX_TICK: usize = {RADAR_FX_TICK};")),
         (&view, format!("pub const RADAR_FX_HELD: usize = {RADAR_FX_HELD};")),
         (&components, format!("pub const FX_ATTACHED: u32 = {FX_ATTACHED};")),
+        (&components, format!("pub const FX_LINE: u32 = {FX_LINE};")),
+        (&components, format!("pub const FX_MISSED: u32 = {FX_MISSED};")),
         (&components, format!("pub const FX_RADAR: u32 = {FX_RADAR};")),
     ] {
         ensure!(
@@ -336,14 +351,8 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
                 .map(|c| frame_rows(&view, w, c))
                 .collect::<Result<Vec<_>>>()?;
             for never in [
-                "NavAgent",
-                "NavMode",
-                "Sensor",
-                "Def",
-                "Weapon",
-                "Armor",
-                "WeaponCooldown",
-                "Aim",
+                "NavAgent", "NavMode", "Sensor", "Def", "Armor", "Loadout", "Arms", "Stance", "Engage", "Seek",
+                "Attacked", "Shot", "Beam",
             ] {
                 ensure!(
                     frame_rows(&view, w, never)?.is_empty(),
@@ -455,6 +464,134 @@ fn check_bones(rt: &Runtime, world: &World, view: &View<'_>, w: &RenderWorld, wh
     Ok(bones.len())
 }
 
+/// Heavies that shell each other from out of sight: a shell shows to the other
+/// side only where that sees, and comes into view on its way.
+#[test]
+fn shells_come_out_of_the_fog() -> Result<()> {
+    let content = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../games/skirmish/content/data/weapons.json"
+    );
+    let mut weapons: serde_json::Value = serde_json::from_slice(&std::fs::read(content)?)?;
+    let gun = &mut weapons["weapons"]["big_fox_gun"];
+    for (k, v) in [("range", 2500.0), ("speed", 250.0), ("gravity", 20.0)] {
+        gun[k] = serde_json::json!(v);
+    }
+    weapons["weapons"]["gunner_gun"]["range"] = serde_json::json!(2500.0);
+    let s = setup_with(Some(&weapons_overlay(&weapons)?))?;
+    let (mut rt, mut world, coverage) = runtime(&s, 2)?;
+    let worlds = [render_world(&rt)?, render_world(&rt)?];
+    let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
+    let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
+    let (mut shells, mut beams) = ([0usize; 3], [0usize; 3]);
+    for _ in 0..400 {
+        rt.tick(&mut world, 2)?;
+        for (o, writer) in writers.iter_mut().enumerate() {
+            let mut frame = writer.begin();
+            rt.stream(&mut world, o as u32, &mut frame)?;
+            frame.publish(world.tick);
+        }
+        let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
+        for (o, reader) in readers.iter_mut().enumerate() {
+            let view = reader.acquire().unwrap();
+            let sees = |x: f32, y: f32| {
+                let (cx, cy) = stamped.grid.cell(x, y);
+                stamped.los[o].get(cx, cy)
+            };
+            let n = check_shots(&rt, &world, &view, &worlds[o], o as u32, &sees)?;
+            shells = [0, 1, 2].map(|k| shells[k] + n[k]);
+            let n = check_beams(&rt, &world, &view, &worlds[o], o as u32, &sees)?;
+            beams = [0, 1, 2].map(|k| beams[k] + n[k]);
+        }
+    }
+    println!("shots, own/in sight/out of it: {shells:?}");
+    println!("beams, own/in sight/out of it: {beams:?}");
+    ensure!(shells.iter().all(|&n| n > 0), "every kind of shot: {shells:?}");
+    ensure!(beams[0] > 0 && beams[1] > 0, "beams of both sides seen: {beams:?}");
+    Ok(())
+}
+
+/// A frame's shots against the sim's: observer `o`'s own side's and those it
+/// `sees`, each as the sim has it now and had it a tick ago, and no other.
+/// How many are its own, in its sight and out of it.
+fn check_shots(
+    rt: &Runtime,
+    world: &World,
+    view: &View<'_>,
+    w: &RenderWorld,
+    o: u32,
+    sees: &dyn Fn(f32, f32) -> bool,
+) -> Result<[usize; 3]> {
+    let (now, was) = (
+        frame_rows(view, w, "ShotMotion")?,
+        frame_rows(view, w, "ShotMotion.prev")?,
+    );
+    let motions: BTreeMap<u64, Vec<u8>> = rt.rows(world, "ShotMotion")?.into_iter().collect();
+    let before: BTreeMap<u64, Vec<u8>> = rt.shadow_rows(world, "ShotMotion")?.into_iter().collect();
+    let shots: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Shot")?.into_iter().collect();
+    let mut kinds = [0; 3];
+    for (e, shot) in &shots {
+        ensure!(shot.len() == size_of::<Shot>(), "a `Shot`'s bytes");
+        let shot = unsafe { shot.as_ptr().cast::<Shot>().read_unaligned() };
+        let at = |k: usize| f32::from_le_bytes(motions[e][k..k + 4].try_into().unwrap());
+        let kind = match shot.ally == o {
+            true => 0,
+            false if sees(at(0), at(8)) => 1,
+            false => 2,
+        };
+        let shows = |m: &BTreeMap<u64, Vec<u8>>| m.get(e).filter(|_| kind < 2).cloned();
+        ensure!(
+            now.get(e) == shows(&motions).as_ref() && was.get(e) == shows(&before).as_ref(),
+            "tick {} observer {o}: shot {e:#x}, {}",
+            world.tick,
+            ["its own", "in sight", "out of sight"][kind]
+        );
+        kinds[kind] += 1;
+    }
+    ensure!(now.keys().all(|e| shots.contains_key(e)), "a shot the sim has not");
+    ensure!(frame_rows(view, w, "Shot")?.is_empty(), "`Shot` reached observer {o}");
+    Ok(kinds)
+}
+
+/// [`check_shots`] for the beams: one shows whole to whom sees either end.
+fn check_beams(
+    rt: &Runtime,
+    world: &World,
+    view: &View<'_>,
+    w: &RenderWorld,
+    o: u32,
+    sees: &dyn Fn(f32, f32) -> bool,
+) -> Result<[usize; 3]> {
+    let (now, was) = (frame_rows(view, w, "BeamLine")?, frame_rows(view, w, "BeamLine.prev")?);
+    let lines: BTreeMap<u64, Vec<u8>> = rt.rows(world, "BeamLine")?.into_iter().collect();
+    let before: BTreeMap<u64, Vec<u8>> = rt.shadow_rows(world, "BeamLine")?.into_iter().collect();
+    let mut kinds = [0; 3];
+    let mut shown = 0;
+    for (e, beam) in rt.rows(world, "Beam")? {
+        // After its owner, weapon, birth and slot.
+        let side = u32::from_le_bytes(beam[28..32].try_into().unwrap());
+        // Its last word: what it met (0: nothing).
+        let hit = u32::from_le_bytes(beam[84..88].try_into().unwrap());
+        let at = |k: usize| f32::from_le_bytes(lines[&e][4 * k..4 * k + 4].try_into().unwrap());
+        let kind = match side == o {
+            true => 0,
+            false if sees(at(0), at(2)) || hit != 0 && sees(at(3), at(5)) => 1,
+            false => 2,
+        };
+        let shows = |m: &BTreeMap<u64, Vec<u8>>| m.get(&e).filter(|_| kind < 2).cloned();
+        ensure!(
+            now.get(&e) == shows(&lines).as_ref() && was.get(&e) == shows(&before).as_ref(),
+            "tick {} observer {o}: beam {e:#x} of {side}, kind {kind}",
+            world.tick
+        );
+        shown += (kind < 2) as usize;
+        kinds[kind] += 1;
+    }
+    ensure!(now.len() == shown, "a beam the sim has not");
+    ensure!(frame_rows(view, w, "Beam")?.is_empty(), "`Beam` reached observer {o}");
+    Ok(kinds)
+}
+
 fn ally(team: &[u8]) -> u32 {
     u32::from_le_bytes(team[..4].try_into().unwrap())
 }
@@ -486,6 +623,7 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let (mut recycled, mut removed) = (BTreeSet::new(), BTreeSet::new());
+    let mut shells = [0usize; 3];
     let mut live_before: BTreeSet<u64> = BTreeSet::new();
     let mut bones = 0;
     for _ in 0..TICKS {
@@ -517,6 +655,9 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
                 &worlds[o],
                 &format!("tick {} observer {o}", world.tick),
             )?;
+            let sees = |x: f32, y: f32| stamped.sees(o, x, y).0;
+            let n = check_shots(&rt, &world, &view, &worlds[o], o as u32, &sees)?;
+            shells = [0, 1, 2].map(|k| shells[k] + n[k]);
             for &e in frame_rows(&view, &worlds[o], "Team")?.keys() {
                 ensure!(
                     live.contains(&e),
@@ -531,6 +672,8 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
         live_before = live;
     }
     ensure!(rt.digest(&world)?.total == plain, "streaming changed the match");
+    println!("shots, own/in sight/out of it: {shells:?}");
+    ensure!(shells[0] > 0 && shells[1] > 0, "no shot reached a frame: {shells:?}");
     ensure!(!removed.is_empty(), "no unit was removed");
     ensure!(!recycled.is_empty(), "no unit on a recycled index reached R");
     ensure!(bones > 0, "no custom bone reached R");
@@ -563,13 +706,13 @@ fn effects_on_radar_only_reach_the_buffer_as_radar_records() -> Result<()> {
     Ok(())
 }
 
-/// The held cap through the stream system: a fight of 400 units a side
+/// The held cap through the stream system: a fight of 450 units a side
 /// ([`radar_fight`]) whose explosions last 100 s, so an observer's buffer
 /// fills with [`RADAR_FX_HELD`] lasting radar records and later deaths on
 /// its radar only are left out (the check allows that only at the cap).
 #[test]
 fn lasting_radar_records_stop_at_the_held_cap() -> Result<()> {
-    let fx_check = radar_fight(400, "100.0")?;
+    let fx_check = radar_fight(450, "100.0")?;
     ensure!(
         fx_check.held_full > 0,
         "no observer's buffer held {RADAR_FX_HELD} radar records"
@@ -680,6 +823,8 @@ struct FxCheck {
     /// Effects of no lifetime in full, lasting effects' ids.
     transient: usize,
     lasting: BTreeSet<u64>,
+    /// Shots' lines seen from their far end alone.
+    lines: usize,
     /// Radar records of no lifetime, lasting ones (ids), lasting ones
     /// upgraded in place, and the observers' ticks a cap held some back.
     radar_once: usize,
@@ -710,7 +855,8 @@ impl std::fmt::Display for FxCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} effects of no lifetime and {} explosions on the channel, {} outside sight and radar; radar records: {} of no lifetime ({} from the sim's sends, {} of them on a unit; {} capped), {} explosions ({} held at most, {} observer-ticks at the cap, {} left out there), {} upgraded",
+            "{} lines seen from their far end; {} effects of no lifetime and {} explosions on the channel, {} outside sight and radar; radar records: {} of no lifetime ({} from the sim's sends, {} of them on a unit; {} capped), {} explosions ({} held at most, {} observer-ticks at the cap, {} left out there), {} upgraded",
+            self.lines,
             self.transient,
             self.lasting.len(),
             self.unseen,
@@ -771,6 +917,17 @@ impl FxCheck {
     ) -> Result<()> {
         // Line of sight, radar.
         let sees = |x: f32, y: f32| stamped.sees(o, x, y);
+        // `FX_LINE` without `FX_MISSED`, and its far end (`local`).
+        let far = |r: &Rec| {
+            let at = |k: usize| f32::from_le_bytes(r.bytes[k..k + 4].try_into().unwrap());
+            r.flags & (FX_LINE | FX_MISSED) == FX_LINE && sees(at(92), at(100)).0
+        };
+        // Of a shot's line the far end shows it whole.
+        let how = |r: &Rec| match sees(r.pos[0], r.pos[2]) {
+            near if near.0 || !far(r) => near,
+            _ => (true, true),
+        };
+        self.lines += sent.iter().filter(|r| !sees(r.pos[0], r.pos[2]).0 && far(r)).count();
         let (observer, records) = shared(&fx.shared());
         ensure!(
             observer == o as u32 + 1,
@@ -778,15 +935,11 @@ impl FxCheck {
         );
         // Of no lifetime: in sight as sent, radar-only as radar records
         // (the first RADAR_FX_TICK sent), none outside both.
-        let mut want: Vec<_> = sent
-            .iter()
-            .filter(|r| sees(r.pos[0], r.pos[2]).0)
-            .map(|r| r.bytes)
-            .collect();
+        let mut want: Vec<_> = sent.iter().filter(|r| how(r).0).map(|r| r.bytes).collect();
         let radar_only: Vec<(usize, &Rec)> = sent
             .iter()
             .enumerate()
-            .filter(|(_, r)| sees(r.pos[0], r.pos[2]) == (false, true))
+            .filter(|(_, r)| how(r) == (false, true))
             .collect();
         self.capped += usize::from(radar_only.len() > RADAR_FX_TICK);
         for (_, r) in radar_only.iter().take(RADAR_FX_TICK).filter(|(k, _)| *k < own) {
@@ -795,10 +948,7 @@ impl FxCheck {
             self.radar_on_unit += usize::from(r.flags & FX_ATTACHED != 0 || from != 0);
         }
         let radar_only: Vec<&Rec> = radar_only.into_iter().map(|(_, r)| r).collect();
-        self.unseen += sent
-            .iter()
-            .filter(|r| sees(r.pos[0], r.pos[2]) == (false, false))
-            .count();
+        self.unseen += sent.iter().filter(|r| how(r) == (false, false)).count();
         let mut want_radar: Vec<_> = radar_only.iter().take(RADAR_FX_TICK).map(|r| radar(r)).collect();
         let once = records.iter().filter(|r| r.id == 0);
         let mut got: Vec<_> = once

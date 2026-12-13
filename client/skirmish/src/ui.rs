@@ -88,6 +88,7 @@ thread_local! {
 
 fn init() -> Declaration {
     crate::sound::start();
+    let layer = Type::record([("id", Type::Int), ("name", Type::String), ("on", Type::Bool)]);
     let contact = Type::record([("id", Type::Int), ("status", Type::String), ("own", Type::Bool)]);
     // A contact's id is its entity's index (the low 32 bits).
     let fields = [
@@ -112,14 +113,32 @@ fn init() -> Declaration {
         ("box_top", Type::Int),
         ("box_width", Type::Int),
         ("box_height", Type::Int),
+        ("beam_mode", Type::String),
+        ("beam_steps", Type::Int),
+        ("beam_lod", Type::Bool),
+        ("beam_look", Type::String),
+        ("beam_speed", Type::String),
+        ("beam_light", Type::String),
+        ("beam_layers", Type::list(layer.clone())),
+        ("burst_mode", Type::String),
+        ("burst_parts", Type::list(layer)),
     ];
     Declaration {
         models: vec![Model {
             name: MODEL.into(),
             fields: fields.into_iter().map(|(name, ty)| (name.into(), ty)).collect(),
-            events: ["toggle_intel", "close_intel", "show_tab", "cycle_filter", "page"]
-                .map(String::from)
-                .into(),
+            events: [
+                "toggle_intel",
+                "close_intel",
+                "show_tab",
+                "cycle_filter",
+                "page",
+                "beams",
+                "beam_layer",
+                "burst_part",
+            ]
+            .map(String::from)
+            .into(),
         }],
     }
 }
@@ -174,14 +193,24 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         commands.push(Command::select(state.selected.iter().copied()));
                     }
                 }
-                // A right click on the world orders the selection there
-                // (the client's, `bins/ae-client/src/play.rs`).
+                // A right click on the world orders the selection there, or
+                // onto the enemy there (the client's,
+                // `bins/ae-client/src/play.rs`).
                 Event::Button {
                     button: MouseButton::Right,
                     down: false,
+                    x,
+                    y,
                     click: true,
                     ..
-                } if !state.selected.is_empty() => crate::sound::hud("order"),
+                } => {
+                    if !state.selected.is_empty() {
+                        crate::sound::hud("order");
+                    }
+                    if let Some(id) = view.as_deref().and_then(|view| enemy_at(view, x, y)) {
+                        commands.push(Command::Target { id, x, y });
+                    }
+                }
                 Event::Pointer { x, y, .. } => {
                     if let Some((_, at)) = &mut state.press {
                         *at = [x, y];
@@ -282,6 +311,27 @@ fn pick(state: &State, view: Option<&View>) -> Vec<u64> {
             .into_iter()
             .collect(),
     }
+}
+
+/// The live enemy at pixel (`x`, `y`), seen, on radar or remembered: the one whose
+/// volume the pixel's ray meets first, else, of those drawn without one
+/// (radar's), the nearest ground point within [`PICK_RADIUS`].
+fn enemy_at(view: &View, x: f32, y: f32) -> Option<u64> {
+    let enemies = || view.rows.iter().filter(|r| r.shown != RowState::Own && !r.dead);
+    let (ids, placed): (Vec<u64>, Vec<crate::pick::Placed>) =
+        enemies().filter_map(|r| r.placed.map(|p| (r.entity, p))).unzip();
+    let camera = ae_ui_sdk::guest::camera().map(|(m, size)| crate::pick::Camera::new(m, size));
+    if let Some(k) = camera.and_then(|c| c.pick(glam::Vec2::new(x, y), &placed)) {
+        return Some(ids[k]);
+    }
+    let flat: Vec<&ViewRow> = enemies().filter(|r| r.placed.is_none()).collect();
+    let points: Vec<[f32; 2]> = flat.iter().map(|r| r.pos).collect();
+    let screen = ae_ui_sdk::guest::project(&points);
+    (flat.iter().zip(screen))
+        .filter_map(|(r, at)| at.map(|[ux, uy]| (r.entity, (ux - x).hypot(uy - y))))
+        .filter(|&(_, distance)| distance <= PICK_RADIUS)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
 }
 
 fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {

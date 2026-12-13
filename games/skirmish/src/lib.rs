@@ -11,7 +11,8 @@
 //! 10,000 a side (its `--units`).
 //!
 //! Second game parameter: bits 0..16 = the crater depth in percent of
-//! [`CRATER_DEPTH`]'s (0: 100%; [`crater_percent`]); the rest is 0.
+//! [`CRATER_DEPTH`]'s and of each weapon's crater's (0: 100%;
+//! [`crater_percent`]); the rest is 0.
 //!
 //! The units are four kinds (`content/defs/units.json`) in two factions
 //! ([`FACTIONS`]): allyteam 0 fields mechs, allyteam 1 monsters. Each is
@@ -49,53 +50,107 @@
 //!   ships on the water).
 //! * `scan`: every damageable unit that is not dying publishes where it is
 //!   (`Presence`).
-//! * `orders`: players' `UnitCommand`s (move, attack-move, stop; replace
-//!   or append) into each unit's `Queue`, and the queue's head into nav
-//!   orders (nav takes them next tick). A unit from the factory first gathers
-//!   at its allyteam's rally point; an attack-move diverts to enemies within
-//!   acquisition range, then goes on. Nothing moves to attack on its own:
-//!   players and bots (`ae_bot`) send the attacks.
+//! * `incoming` → `sort_seen` ([`flight`]): what the shots in flight will
+//!   likely do to their targets, and where those that can be shot down are;
+//!   then everything seen sorted for the searches ([`Near`]), each with
+//!   what is on its way to it ([`Seen::due`]).
+//! * `guide` → `host(shots)` ([`flight`]): the shots that steer turn toward
+//!   their targets, or take another when theirs is gone; then the engine
+//!   moves every shot (`ae_sdk::shots`) and tells whose flight ended.
+//! * `mount`: a new unit's `Loadout` (content) into its weapon slots
+//!   (`ae_sdk::weapons::Arms`), in the tick it is spawned.
+//! * `engage`: each armed unit's `Engage` from its hooks ([`hooks`]): hold
+//!   at 0.9 of its first weapon's range, enemies looked for out to
+//!   [`ACQUIRE`] times it, a blocked target kept for [`PATIENCE`].
+//! * `orders`: players' `UnitCommand`s (move, attack-move, attack a unit, stop; replace
+//!   or append; stance) into each unit's `Queue` (or `Stance`), and the
+//!   queue's head into nav orders (nav takes them next tick). A unit from
+//!   the factory first gathers at its allyteam's rally point; an
+//!   attack-move diverts to enemies within its `Engage`'s reach, then goes
+//!   on; an attack goes after its unit until that is gone. Nothing moves to
+//!   attack on its own: players and bots (`ae_bot`)
+//!   send the attacks. A unit whose first slot is blocked goes to the place
+//!   `fire` found for a clear line (`Seek`): attacking, until its line
+//!   clears or it gives up; with no orders, within [`LEASH`] of its place,
+//!   where it goes back once it has no target.
 //! * `face`: a unit turns toward where it moves, or, standing, toward its
 //!   target ([`TURN_RATE`]); it runs (`Run`, its pace following the ground
 //!   speed, its rig's [`Names::run_per_metre`]) while it moves and idles
 //!   (`Survey` or `Idle`) while it stands (`AnimCmd`s).
-//! * `acquire`: a fox takes the nearest enemy in weapon range as its
-//!   target (`Aim`) and asks weapon 0 to point from its aim-from bone at
-//!   the target's chest, on a new target and every [`AIM_EVERY`] ticks
-//!   (posting `AIM`); losing it posts [`LOST`].
+//! * `acquire`: each of a fox's weapon slots takes a target by its
+//!   `Stance` (at will: the nearest enemy in the slot's weapon range that
+//!   its weapon picks, those that will likely die of what is in flight at
+//!   them last; for a while after giving up on one, the nearest it can
+//!   shoot; before any, under every stance but hold, a shot to shoot down,
+//!   for a weapon that picks `projectile`; and before the stance's, the one
+//!   its unit is told to attack) and asks
+//!   its aim to point from its aim-from bone at the target's chest, on a
+//!   new target and every [`AIM_EVERY`] ticks (posting `AIM`); slot 0
+//!   losing its target posts [`LOST`].
 //! * `scripts`: every fox's script and death (`resume_with_death`).
 //! * `animate`: the tick's `AnimCmd`s folded into each unit's clip layers
 //!   (`Layers`) and its custom bones, child entities with a `BoneId` and a
 //!   `BoneAnim` (`ae_sdk::anim::apply`); `bones` despawns released bones
 //!   whose fade has ended (`ae_sdk::anim::reap`). The sim never samples a
 //!   clip: the client poses every visible unit on the GPU.
-//! * `fire` → `armor` → `apply` → `react`: a weapon off cooldown whose
-//!   aim the script has answered shoots its target (`DamageRequest`, a
-//!   muzzle flash at the fire-from bone, `FIRED`); armor reduces each
-//!   request (`Damage`, at least 1); damage lowers health; a hit fox shows
-//!   an impact at its chest and gets `HIT`, and one at 0 health is killed
-//!   into its death script (`life::kill`), while a building at 0 is
-//!   despawned; a killed fox blows a crater where it fell (a bowl
-//!   [`CRATER_RADIUS`] times its radius wide, [`CRATER_DEPTH`] of that deep
-//!   times the second parameter's crater scale, a rim and ejecta from what
-//!   it dug; nav evens the ground out so that no step ends steeper than
-//!   [`CRATER_MAX_STEP`], and craters on one spot widen into a basin)
-//!   through nav's `TerrainCrater`, the tick after the kill (`craters`;
-//!   the ground a player sees follows at once, movement when nav's next
-//!   repair lands them, at most every 2 s). Each step is a stream the next reads, in event order, so
-//!   the result never depends on how many workers emitted.
+//! * `impacts` ([`flight`]): the shots whose flight ended go into their next
+//!   phase, or end in an `Explosion` as `fire`'s do; `shoot_down`, after
+//!   `fire`: those shot at lose health, and are gone at 0.
+//! * `fire` → `on_hit`, `blasts`: a weapon slot off cooldown whose aim the
+//!   script has answered shoots at its target's chest, unless something
+//!   its shot would hit blocks its line of fire from the muzzle (the
+//!   ground, the water, an ally it avoids: it holds its fire, the unit
+//!   looks for a place to shoot from, and after [`PATIENCE`], or twice that
+//!   on its way to one, the slot gives up on the target for
+//!   [`GIVE_UP_FOR`]): a shot along a ray
+//!   (`ae_sdk::spatial::rays`), spread by the weapon's half-angles, ends in
+//!   an `Explosion` (its weapon's damage, blast radius and falloff, collide
+//!   mask, crater and effects; `data`) on the first unit, ground or water
+//!   it meets, or is lost; a `target_only` weapon's explosion is on its
+//!   target; a `projectile` weapon's is a `Shot` of its own, aimed at where
+//!   its target will be; a `beam` weapon's is a [`Beam`] of its own that
+//!   `beams` ([`beams`](mod@beams)) turns after the slot's target and lets burn, an
+//!   `Explosion` a tick, while it is on. Each shot (a beam as it
+//!   comes on) shows a muzzle flash at the fire-from bone and posts
+//!   `FIRED`. Each row with `Health` hands the explosions that reach it to
+//!   its hooks ([`hooks::Standard::on_hit`]): one on it directly in full,
+//!   a blast whose sphere reaches its body (a sphere of its radius on its
+//!   ground) a share falling off linearly to the blast's `edge` at its
+//!   radius, and only where the blast's collide mask lets it hurt the row
+//!   (enemies, by default); each hit does its share less armour (at least
+//!   1), a hit fox shows an impact at its chest and gets `HIT`, and one at
+//!   0 health is killed into its death script (`life::kill`), while a
+//!   building at 0 explodes and is despawned. `blasts` shows each blast's
+//!   effect where it goes off by medium (ground, water, under water, air:
+//!   the map's starting water), and digs its crater where it goes off on
+//!   the ground (`impact_crater`). A killed fox blows a crater where it
+//!   fell (a bowl [`CRATER_RADIUS`] times its radius wide, [`CRATER_DEPTH`]
+//!   of that deep times the second parameter's crater scale, a rim and
+//!   ejecta from what it dug; nav evens the ground out so that no step ends
+//!   steeper than [`CRATER_MAX_STEP`], and craters on one spot widen into a
+//!   basin) through nav's `TerrainCrater`, the tick after the kill
+//!   (`craters`); every crater lands the tick after it is emitted (the
+//!   ground a player sees follows at once, movement when nav's next repair
+//!   lands them, at most every 2 s). `on_hit` and `blasts` read the stream
+//!   `fire` emits, in event order, so the result never depends on how many
+//!   workers emitted.
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
 //! * `expire`: lasting effects' entities whose time is up are despawned.
-//! * `host(sensors)`, `view_rows`, `view_bones`, `view_fx`,
-//!   `view_fx_lasting`: outside the tick, when a player's frame is
+//! * `host(sensors)`, `view_rows`, `view_bones`, `view_shots`,
+//!   `view_beams`, `view_fx`, `view_fx_lasting`: outside the tick, when a player's frame is
 //!   streamed: what each player sees ([`view`]), effects included (on the
 //!   `fx` channel).
 //!
+//! Hooks ([`hooks`], `ae_sdk::weapons::UnitHooks`): `engage`, `fire` and
+//! `on_hit` call each unit's hooks for what is the unit's to decide (one
+//! kind for every unit and building so far).
+//!
 //! Effects ([`effect`]): a weapon (`content/data/weapons.json`, [`data`])
-//! names its muzzle effect (`fire`) and its impact (`hit`); a unit's
-//! death is a weapon too (`Death`), whose `hit` is its explosion. An
+//! names its muzzle effect (`fire`) and its explosion's effects by medium
+//! (the ground's is a victim's impact); a unit's death is a weapon too
+//! (`Death`), whose explosion's ground effect is the one it dies in. An
 //! effect of no lifetime is a record on the `fx` channel; a lasting one
 //! (the explosion) is an entity of its own until it expires.
 
@@ -104,15 +159,22 @@ use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Layers, aim_
 use ae_sdk::catalog::{SpawnRequest, def_id};
 use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
-use ae_sdk::life::{self, Dying, Fate};
+use ae_sdk::life::{Dying, Fate};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, Ground, MapStart, MoveOrder, MovementClass, NavMode, Position, Team, TerrainCrater,
-    mode,
+    ANY_DEPTH, Body, CELL_SIZE, Ground, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Position, Team,
+    TerrainCrater, mode, start_ground, start_water,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
-use ae_sdk::{Entity, Run, Spawn, despawn, emit, schedule, system};
+use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
+use ae_sdk::spatial::{HIT_GROUND, HIT_NONE, HIT_UNIT, HIT_WATER, Ray, RayHit};
+use ae_sdk::weapons::{
+    Arms, Attacked, Ctx, Engage, Explosion, Loadout, Reach, Stance, arc, blocked, collide, domain, medium, outcome,
+    shot_hash, spread, target, turned,
+};
+use ae_sdk::{Entity, Run, Spawn, emit, schedule, system};
 
-ae_sdk::movement_classes![
+/// The movement classes; a def's `NavAgent::profile` is an index.
+pub const MOVERS: [MovementClass; 5] = [
     MovementClass {
         name: "Scout",
         clearance_cells: 1,
@@ -121,7 +183,7 @@ ae_sdk::movement_classes![
         speed: CELL_SIZE * 14.0,
         min_depth: 0,
         max_depth: 20,
-        hover: false
+        hover: false,
     },
     MovementClass {
         name: "Heavy",
@@ -131,7 +193,7 @@ ae_sdk::movement_classes![
         speed: CELL_SIZE * 10.0,
         min_depth: 0,
         max_depth: 20,
-        hover: false
+        hover: false,
     },
     MovementClass {
         name: "Ship",
@@ -141,7 +203,7 @@ ae_sdk::movement_classes![
         speed: CELL_SIZE * 9.0,
         min_depth: 30,
         max_depth: ANY_DEPTH,
-        hover: false
+        hover: false,
     },
     MovementClass {
         name: "Hover",
@@ -151,7 +213,7 @@ ae_sdk::movement_classes![
         speed: CELL_SIZE * 13.0,
         min_depth: 0,
         max_depth: ANY_DEPTH,
-        hover: true
+        hover: true,
     },
     MovementClass {
         name: "Amphibious",
@@ -161,26 +223,32 @@ ae_sdk::movement_classes![
         speed: CELL_SIZE * 9.0,
         min_depth: 0,
         max_depth: ANY_DEPTH,
-        hover: false
+        hover: false,
     },
 ];
+ae_sdk::movement_classes![MOVERS[0], MOVERS[1], MOVERS[2], MOVERS[3], MOVERS[4]];
 
 // The engine services' components (Def, Team and Body are only ever
 // created by the catalogue service).
 ae_sdk::use_catalog!();
 
-/// Script slots: entity indices below this. A slot is one unit's script
-/// and death (176 bytes: 5.5 MiB in all). A long bot match stays under
-/// index 1000; one that starts with 10,000 foxes, under 11,000.
+/// Script slots: the most units with a script at once. A slot is one unit's
+/// script and death (352 bytes: 11 MiB in all).
 pub const SLOTS: u32 = 1 << 15;
 ae_sdk::script_slots!(SLOTS, with_death(unit, death));
 
 pub use ae_skirmish_components::*;
 
+pub mod beams;
 pub mod data;
 pub mod effect;
+pub mod flight;
+pub mod hooks;
 pub mod view;
-use view::{view_bones, view_fx, view_fx_lasting, view_rows};
+use beams::{beam_aims, beams};
+use flight::{guide, impacts, incoming, shoot_down};
+use hooks::hooks;
+use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_rows, view_shots};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -302,6 +370,85 @@ pub const EXPLOSION_SCALES: (f32, f32) = (0.6, 3.0);
 /// The muzzle effect's place: ahead of the fire-from bone along where the
 /// muzzle points ([`Names::muzzle`]), metres a metre of the unit's radius.
 pub const FLASH_OFFSET: f32 = 0.3;
+
+/// How far before a shot's point the ground or the water must be hit to
+/// block its line of fire, metres: a point on the ground (or a target's
+/// aim point just above it) is not blocked by the ground there.
+pub const LOF_SLACK: f32 = 1.0;
+/// How long a slot keeps a target its line of fire to is blocked, seconds,
+/// before it gives up on it (`Engage::patience`; twice that once it
+/// went for a place to shoot from), and how long it then leaves it alone and is wary
+/// ([`Arms::wary`]: it takes only enemies its line of fire to is clear),
+/// and for how long after a shot it stays wary, on top of its reload.
+pub const PATIENCE: f32 = 5.0;
+pub const GIVE_UP_FOR: f32 = 15.0;
+pub const WARY_AFTER: f32 = 1.0;
+/// How long a line of fire must be blocked before anything is done about
+/// it, seconds (a limb or a step may block it for a moment). A slot the
+/// water blocks gives up then: no place helps.
+pub const SETTLE: f32 = 0.5;
+/// How far from its place a unit with no orders goes for a clear line,
+/// metres (`Engage::leash`), and how long after it last had a target it
+/// goes back, seconds.
+pub const LEASH: f32 = 40.0;
+pub const HOME_AFTER: f32 = 1.0;
+/// How many of the enemies in its range a wary slot looks at for a clear
+/// line at a time ([`Near::look`]), every [`SEARCH_EVERY`].
+pub const PROBES: usize = 8;
+/// The places a blocked unit looks at for a clear line ([`find_spots`]):
+/// this far from where it is, metres, in each of [`SEEK_TURNS`], and the
+/// time between two looks that found none, seconds.
+pub const SEEK_STEPS: [f32; 3] = [16.0, 32.0, 64.0];
+/// The (cosine, sine) of 0°, ±45°, ±90° and ±135° off the target's
+/// direction.
+pub const SEEK_TURNS: [(f32, f32); 7] = [
+    (1.0, 0.0),
+    (DIAGONAL, DIAGONAL),
+    (DIAGONAL, -DIAGONAL),
+    (0.0, 1.0),
+    (0.0, -1.0),
+    (-DIAGONAL, DIAGONAL),
+    (-DIAGONAL, -DIAGONAL),
+];
+const DIAGONAL: f32 = core::f32::consts::FRAC_1_SQRT_2;
+pub const SEARCH_EVERY: f32 = 0.5;
+/// A target chosen on its own is passed over while the damage in flight at
+/// it is expected to kill it: from this share of its health on
+/// ([`Seen::due`]), the one a slot has from all of it, so that a slot does
+/// not go back and forth. With none else it is as good as any.
+pub const DOOMED: f32 = 0.75;
+pub const DOOMED_HELD: f32 = 1.0;
+/// How likely a shot that steers must be to hit for its damage to count as
+/// certain ([`Incoming::sure`]).
+pub const SURE: f32 = 0.95;
+/// A unit that attacks stops at this share of its weapon's reach.
+pub const HOLD_WITHIN: f32 = 0.9;
+/// How far a target may get from where it was heading, as a share of the way
+/// it walks while a shot flies there.
+pub const STRAY: f32 = 0.35;
+/// A place to shoot from is within this share of the weapon's range: a few
+/// metres inside where `orders` holds (`Engage::a`, 0.9 of it), so a unit
+/// that stops a little off it does not go on toward its target.
+pub const SEEK_WITHIN: f32 = 0.85;
+/// With no clear place an attack-moving unit goes this far toward its
+/// target, metres, and looks again.
+pub const ADVANCE: f32 = 32.0;
+/// Above every map's ground, and this far below 0 below it, metres.
+const SKY: f32 = 4000.0;
+/// How far the gun may point under a high arc's launch and shoot (the
+/// difference of the two directions' rises).
+pub const RAISED: f32 = 0.1;
+/// A shot reaches at least this many times the distance to its point.
+pub const SHOT_REACH: f32 = 1.05;
+/// A shot that hits the ground or the water goes off this far back along
+/// its path, metres: on the side it came from (and so on the map: the
+/// ground march clips the shot to it).
+pub const SURFACE_BACKOFF: f32 = 0.01;
+
+/// How often a beam's hits show an effect, and how often the unit it is on
+/// feels them (`HIT`), seconds.
+pub const BEAM_SHOWN: f32 = 0.1;
+pub const BEAM_FELT: f32 = 0.5;
 
 const DT: f32 = 1.0 / 30.0;
 
@@ -509,18 +656,50 @@ fn pop(q: &mut Queue) {
         q.kind[k - 1] = q.kind[k];
         q.x[k - 1] = q.x[k];
         q.y[k - 1] = q.y[k];
+        q.units[k - 1] = q.units[k];
     }
     q.len = q.len.saturating_sub(1);
-    q.kind[QUEUE - 1] = 0;
+    (q.kind[QUEUE - 1], q.units[QUEUE - 1]) = (0, Entity(0));
     q.state = state::IDLE;
     q.target = Entity(0);
 }
 
-fn push(q: &mut Queue, kind: u32, x: f32, y: f32) {
+fn push(q: &mut Queue, kind: u32, x: f32, y: f32, unit: Entity) {
     let n = q.len as usize;
     if n < QUEUE {
-        (q.kind[n], q.x[n], q.y[n]) = (kind, x, y);
+        (q.kind[n], q.x[n], q.y[n], q.units[n]) = (kind, x, y, unit);
         q.len += 1;
+    }
+}
+
+/// Each unit's [`Loadout`] mounted into its [`Arms`] once its row exists
+/// (in the tick it is spawned): its weapons in slots from 0, with their
+/// definitions' spreads.
+#[system(read(Loadout), write(Arms))]
+fn mount(run: &Run) {
+    let (loadouts, arms) = (run.read::<Loadout>(), run.write::<Arms>());
+    for i in run.rows() {
+        if arms[i].count != 0 || loadouts[i].weapons() == [0; ae_sdk::weapons::SLOTS] {
+            continue;
+        }
+        arms[i] = Arms::mounted(&loadouts[i], |w| data::weapon(w).spreads);
+    }
+}
+
+/// Each armed unit's [`Engage`], from its hooks
+/// ([`UnitHooks::engage`](ae_sdk::weapons::UnitHooks::engage)), for
+/// `orders`.
+#[system(read(Arms), write(Engage), without(Dying))]
+fn engage(run: &Run) {
+    let (arms, engages, ids) = (run.read::<Arms>(), run.write::<Engage>(), run.entities());
+    let hooks = hooks();
+    for i in run.rows() {
+        let ctx = Ctx {
+            run,
+            row: i,
+            entity: ids[i],
+        };
+        engages[i] = hooks.engage(ctx, &arms[i]);
     }
 }
 
@@ -528,27 +707,54 @@ fn push(q: &mut Queue, kind: u32, x: f32, y: f32) {
 /// * a new unit queues a move to its allyteam's rally point;
 /// * a move goes to its point; on arrival (or when it cannot get there)
 ///   the queue moves on;
-/// * an attack-move also looks for the nearest enemy within acquisition
-///   range every 8 ticks (staggered by entity): out of weapon range it
-///   chases it, in range it stops and holds (the weapon fires on its
-///   own); with none left it goes on to its point.
+/// * an attack-move also looks for the nearest enemy within its
+///   [`Engage`]'s reach (`b`) every 8 ticks (staggered by entity): beyond
+///   its distance (`a`) it chases it, within it it stops and holds (the
+///   weapons fire on their own); with none left it goes on to its point.
+///   Enemies its first slot gave up on are passed by, and while that slot
+///   is wary ([`Arms::wary`]) it stops only for what the slot has taken. So
+///   it does on return fire, for its attacker; told to hold its fire, or with
+///   [`Engage::NONE`], it engages nothing on its way; `KITE` is held as
+///   `HOLD_AT` for now;
+/// * an attack on a unit ([`command::ATTACK_UNIT`]) goes after it, stops
+///   within [`Engage`]'s distance (by the reach of the first slot that picks
+///   it) and is over once it is gone, cannot be reached or is not for the
+///   unit's weapons (an ally, a domain none of them picks). While the first
+///   slot has given up on it the unit goes on closer, unless it holds its
+///   position;
+/// * a unit `fire` found a place to shoot from for ([`Seek`]) goes there,
+///   until its first slot is no longer blocked (its line cleared, its
+///   target is gone or given up on) or it arrives, still blocked, and
+///   `fire` looks again from there (a place it could not get to is not
+///   tried again, [`Seek::tried`]). An attack then goes on as above;
+///   a unit with no orders stays, shooting, until it has had no target for
+///   [`HOME_AFTER`], and goes back to its place. A command ends it, a
+///   stance that holds its position too;
+/// * a stance command sets the unit's [`Stance`] and leaves its queue.
 ///
-/// Runs after `scan` (this tick's `Presence`); nav takes its orders next
-/// tick. A dying unit takes no orders.
+/// A unit gets one order a tick, the last it was given.
+///
+/// Runs after `scan` (this tick's `Presence`) and `engage`; nav takes its
+/// orders next tick. Only armed units (a weapon in their `Arms`) take
+/// orders; a dying unit takes none.
 #[system(
-    read(Team, Position, NavMode, Weapon),
-    write(Queue),
+    read(Team, Position, NavMode, Arms, Engage),
+    write(Queue, Stance, Seek),
     reads_events(UnitCommand, Seen, Base),
     emits(MoveOrder),
+    get(Position),
     without(Dying)
 )]
 fn orders(run: &Run) {
-    let (teams, positions, modes, weapons, queues, ids) = (
+    let (teams, positions, modes, arms, engages, queues, stances, seeks, ids) = (
         run.read::<Team>(),
         run.read::<Position>(),
         run.read::<NavMode>(),
-        run.read::<Weapon>(),
+        run.read::<Arms>(),
+        run.read::<Engage>(),
         run.write::<Queue>(),
+        run.write::<Stance>(),
+        run.write::<Seek>(),
         run.entities(),
     );
     let tick = run.tick();
@@ -563,84 +769,267 @@ fn orders(run: &Run) {
     let seen = run.events::<Seen>();
     let bases = run.events::<Base>();
     let mut groups = Groups { tick };
-    // Built when the first attack-move looks.
-    let mut near: Option<Near> = None;
+    let near = Near::new(seen);
     for i in run.rows() {
-        let (q, e, ally, b) = (&mut queues[i], ids[i], teams[i].ally, positions[i]);
-        if q.state == state::NEW && tick < START_TICKS {
-            // A starting unit: it holds its place.
-            q.state = state::IDLE;
-        } else if q.state == state::NEW
-            && let Some((x, y)) = rally_point(bases, ally)
-        {
-            push(q, command::MOVE, x, y);
-            q.state = state::IDLE;
-        }
-        let from = cmds.partition_point(|c| c.0 < e.0);
-        for &(_, k) in cmds[from..].iter().take_while(|c| c.0 == e.0) {
-            let c = all[k];
-            if c.kind == command::STOP {
-                q.len = 0;
-                q.state = state::IDLE;
-                q.target = Entity(0);
-                q.since = tick;
-                emit(&MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                continue;
-            }
-            if c.kind != command::MOVE && c.kind != command::ATTACK {
-                continue;
-            }
-            if c.append == 0 {
-                q.len = 0;
-                q.state = state::IDLE;
-                q.target = Entity(0);
-            }
-            push(q, c.kind, c.x, c.y);
-        }
-        if q.len == 0 {
+        if arms[i].count == 0 {
             continue;
         }
-        // The head reached: next command.
-        let settled = matches!(modes[i].mode, mode::ARRIVED | mode::UNREACHABLE) && tick > q.since + 2;
-        if q.state == state::HEADING && settled {
-            pop(q);
-            if q.len == 0 {
-                continue;
+        let (q, e, ally, b) = (&mut queues[i], ids[i], teams[i].ally, positions[i]);
+        // What nav is told: one order a unit and tick, the last given (nav
+        // takes a tick's orders by groups, not by unit).
+        let mut order: Option<MoveOrder> = None;
+        'unit: {
+            if q.state == state::NEW && tick < START_TICKS {
+                // A starting unit: it holds its place.
+                q.state = state::IDLE;
+            } else if q.state == state::NEW
+                && let Some((x, y)) = rally_point(bases, ally)
+            {
+                push(q, command::MOVE, x, y, Entity(0));
+                q.state = state::IDLE;
             }
-        }
-        let (kind, hx, hy) = (q.kind[0], q.x[0], q.y[0]);
-        if kind == command::ATTACK && (e.0 + tick).is_multiple_of(8) {
-            let w = data::weapon(weapons[i].weapon);
-            let reach = w.range * ACQUIRE;
-            let best = near
-                .get_or_insert_with(|| Near::new(seen))
-                .nearest_enemy(ally, b.x, b.y, reach);
-            match best {
-                Some((d2, p)) if d2 <= (w.range * 0.9) * (w.range * 0.9) => {
-                    if q.state != state::HOLD {
-                        q.state = state::HOLD;
-                        q.target = p.entity;
-                        q.since = tick;
-                        emit(&MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                    }
+            let g = engages[i];
+            // An enemy it may be told to attack, with the first slot that
+            // picks it.
+            let foe = |unit: Entity| {
+                let at = run.get_of::<Position>(unit).filter(|_| g.mode != Engage::NONE)?;
+                let p = near.find(ally, unit, at.x, at.y)?;
+                let slots = 0..(arms[i].count as usize).min(ae_sdk::weapons::SLOTS);
+                let s = slots
+                    .into_iter()
+                    .find(|&s| data::weapon(arms[i].weapon[s]).targets & p.domain != 0)?;
+                Some((*p, s))
+            };
+            // (Before its commands: one may clear the state, not the walk.)
+            let walks = matches!(q.state, state::CHASE | state::SEEK);
+            let from = cmds.partition_point(|c| c.0 < e.0);
+            for &(_, k) in cmds[from..].iter().take_while(|c| c.0 == e.0) {
+                let c = all[k];
+                if c.kind == command::STOP {
+                    q.len = 0;
+                    q.state = state::IDLE;
+                    q.target = Entity(0);
+                    q.since = tick;
+                    seeks[i] = Seek::default();
+                    order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
+                    continue;
                 }
-                Some((_, p)) => {
-                    let moved = (p.x - q.ox) * (p.x - q.ox) + (p.y - q.oy) * (p.y - q.oy) > 32.0 * 32.0;
-                    if q.state != state::CHASE || q.target != p.entity || moved {
-                        (q.state, q.target, q.since, q.ox, q.oy) = (state::CHASE, p.entity, tick, p.x, p.y);
-                        emit(&MoveOrder::move_to(e, p.x, p.y, groups.of(p.x, p.y)));
+                if c.kind == command::STANCE {
+                    let fire = c.append & 0xFF;
+                    if fire <= Stance::HOLD {
+                        stances[i] = Stance {
+                            fire,
+                            flags: c.append >> 8,
+                        };
                     }
+                    // Told to hold its position on the way to a place to shoot
+                    // from (or back): here.
+                    if stances[i].flags & Stance::HOLD_POSITION != 0 && seeks[i].state != seek::NONE {
+                        seeks[i] = Seek::default();
+                        if q.len == 0 {
+                            order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
+                        } else if q.state == state::SEEK {
+                            q.state = state::IDLE;
+                        }
+                    }
+                    continue;
                 }
-                None => {
-                    if q.state != state::HEADING {
+                if !matches!(c.kind, command::MOVE | command::ATTACK | command::ATTACK_UNIT) {
+                    continue;
+                }
+                // No such enemy, or none for its weapons: what it was doing.
+                if c.kind == command::ATTACK_UNIT && foe(c.target).is_none() {
+                    continue;
+                }
+                if c.append == 0 {
+                    q.len = 0;
+                    q.state = state::IDLE;
+                    q.target = Entity(0);
+                }
+                match c.kind {
+                    command::ATTACK_UNIT => push(q, c.kind, 0.0, 0.0, c.target),
+                    _ => push(q, c.kind, c.x, c.y, Entity(0)),
+                }
+                seeks[i] = Seek::default();
+                if q.state == state::SEEK {
+                    q.state = state::IDLE;
+                }
+            }
+            // Those that are gone, or not for it, are done with.
+            let mut done = false;
+            while q.len > 0 && q.kind[0] == command::ATTACK_UNIT && foe(q.units[0]).is_none() {
+                pop(q);
+                done = true;
+            }
+            if done {
+                seeks[i] = Seek::default();
+                if q.len == 0 {
+                    if walks {
+                        order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
+                    }
+                    break 'unit;
+                }
+            }
+            // On its way to a place to shoot from, or back from one.
+            let there = |since: u64| matches!(modes[i].mode, mode::ARRIVED | mode::UNREACHABLE) && tick > since + 2;
+            let k = &mut seeks[i];
+            if arms[i].blocked[0] == blocked::NONE {
+                k.tried = 0;
+            }
+            // Its line is clear again, or it looks on from where it arrived:
+            // what it engages is decided this tick.
+            let mut resumed = false;
+            'seek: {
+                if k.state == seek::NONE {
+                    break 'seek;
+                }
+                let blocked = arms[i].blocked[0] != blocked::NONE;
+                let idle = q.len == 0;
+                if !idle && !matches!(q.kind[0], command::ATTACK | command::ATTACK_UNIT) {
+                    *k = Seek::default();
+                } else if k.state == seek::FOUND {
+                    (k.state, k.at) = (seek::GOING, tick);
+                    if !idle {
+                        (q.state, q.target, q.since, q.ox, q.oy) = (state::SEEK, arms[i].target[0], tick, k.x, k.y);
+                    }
+                    order = Some(MoveOrder::move_to(e, k.x, k.y, groups.of(k.x, k.y)));
+                    break 'unit;
+                } else if k.state == seek::GOING && blocked && !there(k.at) {
+                    break 'unit;
+                } else if k.state == seek::GOING || !idle {
+                    if !idle {
+                        *k = Seek {
+                            tried: k.tried,
+                            from_x: k.from_x,
+                            from_y: k.from_y,
+                            ..Seek::default()
+                        };
                         q.state = state::IDLE;
+                        resumed = true;
+                        break 'seek;
+                    }
+                    (k.state, k.at, k.searched) = (seek::AWAY, tick, 0);
+                    order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
+                } else if k.state == seek::AWAY {
+                    if arms[i].target_kind[0] != target::NONE {
+                        k.at = tick;
+                    } else if tick >= k.at + data::ticks(HOME_AFTER) {
+                        (k.state, k.at) = (seek::HOME, tick);
+                        order = Some(MoveOrder::move_to(e, k.home_x, k.home_y, groups.of(k.home_x, k.home_y)));
+                    }
+                } else if there(k.at) {
+                    *k = Seek::default();
+                }
+            }
+            if q.len == 0 {
+                break 'unit;
+            }
+            // The head reached: next command.
+            if q.state == state::HEADING && there(q.since) {
+                pop(q);
+                if q.len == 0 {
+                    break 'unit;
+                }
+            }
+            let (kind, hx, hy) = (q.kind[0], q.x[0], q.y[0]);
+            if kind == command::ATTACK_UNIT {
+                // (Gone: the next tick's to see.)
+                let Some((p, s)) = foe(q.units[0]) else {
+                    break 'unit;
+                };
+                if !(resumed || q.state == state::IDLE || (e.0 + tick).is_multiple_of(8)) {
+                    break 'unit;
+                }
+                let a = &arms[i];
+                let within = match s {
+                    0 => g.a,
+                    _ => HOLD_WITHIN * data::reach(a, s),
+                };
+                let d2 = (p.x - b.x) * (p.x - b.x) + (p.y - b.y) * (p.y - b.y);
+                let hidden = a.gave_up_on(s, p.entity, tick) && stances[i].flags & Stance::HOLD_POSITION == 0;
+                if d2 <= within * within && !hidden {
+                    if q.state != state::HOLD {
+                        (q.state, q.target, q.since) = (state::HOLD, p.entity, tick);
+                        order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
+                    }
+                    break 'unit;
+                }
+                let stands = q.state == state::CHASE && there(q.since);
+                if stands && modes[i].mode == mode::UNREACHABLE {
+                    pop(q);
+                    break 'unit;
+                }
+                // It follows where the enemy goes, the closer once it is there.
+                let far = if stands { CELL_SIZE } else { 32.0 };
+                let moved = (p.x - q.ox) * (p.x - q.ox) + (p.y - q.oy) * (p.y - q.oy) > far * far;
+                // It arrived and is still out of range: its place in a large
+                // group was, or no way leads nearer. It goes again from here,
+                // and is done when that got it no nearer.
+                let short = stands && !moved && d2 > within * within;
+                if short {
+                    let (d, last) = (ae_sdk::math::sqrt(d2), q.x[0]);
+                    if last > 0.0 && d > last - CELL_SIZE {
+                        pop(q);
+                        break 'unit;
+                    }
+                    q.x[0] = d;
+                } else if moved || q.state != state::CHASE {
+                    q.x[0] = 0.0;
+                }
+                if q.state != state::CHASE || moved || short {
+                    (q.state, q.target, q.since, q.ox, q.oy) = (state::CHASE, p.entity, tick, p.x, p.y);
+                    order = Some(MoveOrder::move_to(e, p.x, p.y, groups.of(p.x, p.y)));
+                }
+                break 'unit;
+            }
+            if kind == command::ATTACK && g.mode != Engage::NONE && (resumed || (e.0 + tick).is_multiple_of(8)) {
+                let a = &arms[i];
+                // (squared distance, who, where).
+                let best = match stances[i].fire {
+                    Stance::HOLD => None,
+                    // What its slot may shoot or found it can, where it stands.
+                    fire if fire == Stance::RETURN || a.wary(0, tick) => {
+                        let [x, _, y] = a.point(0);
+                        // A shot it shoots at on the way does not stop it.
+                        let engaged = a.target_kind[0] == target::OBJECT && !a.at_shot(0);
+                        engaged.then_some((0.0, a.target[0], x, y))
+                    }
+                    _ => near
+                        .nearest_enemy(ally, b.x, b.y, g.b, |p| {
+                            a.gave_up_on(0, p.entity, tick) || data::weapon(a.weapon[0]).targets & p.domain == 0
+                        })
+                        .map(|(d2, p)| (d2, p.entity, p.x, p.y)),
+                };
+                match best {
+                    Some((d2, p, ..)) if d2 <= g.a * g.a => {
+                        if q.state != state::HOLD {
+                            q.state = state::HOLD;
+                            q.target = p;
+                            q.since = tick;
+                            order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
+                        }
+                    }
+                    Some((_, p, x, y)) => {
+                        let moved = (x - q.ox) * (x - q.ox) + (y - q.oy) * (y - q.oy) > 32.0 * 32.0;
+                        if q.state != state::CHASE || q.target != p || moved {
+                            (q.state, q.target, q.since, q.ox, q.oy) = (state::CHASE, p, tick, x, y);
+                            order = Some(MoveOrder::move_to(e, x, y, groups.of(x, y)));
+                        }
+                    }
+                    None => {
+                        if q.state != state::HEADING {
+                            q.state = state::IDLE;
+                        }
                     }
                 }
             }
+            if q.state == state::IDLE {
+                (q.state, q.target, q.since, q.ox, q.oy) = (state::HEADING, Entity(0), tick, hx, hy);
+                order = Some(MoveOrder::move_to(e, hx, hy, groups.of(hx, hy)));
+            }
         }
-        if q.state == state::IDLE {
-            (q.state, q.target, q.since, q.ox, q.oy) = (state::HEADING, Entity(0), tick, hx, hy);
-            emit(&MoveOrder::move_to(e, hx, hy, groups.of(hx, hy)));
+        if let Some(order) = order {
+            emit(&order);
         }
     }
 }
@@ -674,42 +1063,110 @@ impl<'a> Near<'a> {
     }
 
     /// The nearest `Presence` of another allyteam than `me` within `r` of
-    /// `(x, y)`, with its squared distance.
-    fn nearest_enemy(&self, me: u32, x: f32, y: f32, r: f32) -> Option<(f32, Seen)> {
+    /// `(x, y)` that `skip` does not pass over, with its squared distance.
+    fn nearest_enemy(&self, me: u32, x: f32, y: f32, r: f32, skip: impl Fn(&Seen) -> bool) -> Option<(f32, Seen)> {
+        // (squared distance, seq, index).
+        let mut best: Option<(f32, u32, usize)> = None;
+        self.enemies(me, x, y, r, |d2, at| {
+            let p = &self.seen[at];
+            // Of equals, the first `scan` emitted.
+            if best.is_none_or(|(bd, bseq, _)| d2 < bd || (d2 == bd && p.seq < bseq)) && !skip(p) {
+                best = Some((d2, p.seq, at));
+            }
+        });
+        best.map(|(d2, _, at)| (d2, self.seen[at]))
+    }
+
+    /// Look number `turn` of a slot at the enemies within `r` that `skip`
+    /// does not pass over: [`PROBES`] of them, nearest first; with more, the
+    /// next ones each turn, and round again.
+    fn look(&self, me: u32, x: f32, y: f32, r: f32, turn: u64, skip: impl Fn(&Seen) -> bool) -> Vec<Seen> {
+        let mut all: Vec<(f32, u32, usize)> = Vec::new();
+        self.enemies(me, x, y, r, |d2, at| {
+            if !skip(&self.seen[at]) {
+                all.push((d2, self.seen[at].seq, at));
+            }
+        });
+        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let turns = all.len().div_ceil(PROBES).max(1);
+        let from = (turn % turns as u64) as usize * PROBES;
+        all.iter().skip(from).take(PROBES).map(|k| self.seen[k.2]).collect()
+    }
+
+    /// `e`, an enemy of allyteam `me` that stands at `(x, y)` this tick.
+    fn find(&self, me: u32, e: Entity, x: f32, y: f32) -> Option<&Seen> {
+        (0..ALLIES).filter(|&a| a != me).find_map(|ally| {
+            let key = Self::key(ally, Self::cell(x), Self::cell(y));
+            let from = self.seen.partition_point(|p| p.key < key);
+            let mut cell = self.seen[from..].iter().take_while(|p| p.key == key);
+            cell.find(|p| p.entity == e)
+        })
+    }
+
+    /// The enemy shots that can be shot down within `r` of `at` (its `up`
+    /// counts) and that those on their way will not shoot down: `held` first,
+    /// while it is one, then the nearest, at most [`PROBES`].
+    fn shots(&self, me: u32, at: [f32; 3], r: f32, held: Entity) -> Vec<Seen> {
+        let mut all: Vec<(bool, f32, u32, usize)> = Vec::new();
+        for ally in (0..ALLIES).filter(|&a| a != me) {
+            self.of_side(ALLIES + ally, at[0], at[2], r, |d2, k| {
+                let p = &self.seen[k];
+                let d2 = d2 + (p.up - at[1]) * (p.up - at[1]);
+                if d2 <= r * r && p.due < 1.0 {
+                    all.push((p.entity != held, d2, p.seq, k));
+                }
+            });
+        }
+        all.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        all.iter().take(PROBES).map(|k| self.seen[k.3]).collect()
+    }
+
+    /// Every `Presence` of another allyteam than `me` within `r` of
+    /// `(x, y)`: its squared distance and its index.
+    fn enemies(&self, me: u32, x: f32, y: f32, r: f32, mut found: impl FnMut(f32, usize)) {
+        for ally in (0..ALLIES).filter(|&a| a != me) {
+            self.of_side(ally, x, y, r, &mut found);
+        }
+    }
+
+    /// Every `Presence` with `ally` within `r` of `(x, y)`.
+    fn of_side(&self, ally: u32, x: f32, y: f32, r: f32, mut found: impl FnMut(f32, usize)) {
         // Padded: a point the distance test takes is always in a cell
         // searched, whatever the rounding.
         let pad = r * 1.001 + 0.01;
         let (x0, x1) = (Self::cell(x - pad), Self::cell(x + pad));
         let (y0, y1) = (Self::cell(y - pad), Self::cell(y + pad));
-        // (squared distance, seq, index).
-        let mut best: Option<(f32, u32, usize)> = None;
-        for ally in (0..ALLIES).filter(|&a| a != me) {
-            for cy in y0..=y1 {
-                let (lo, hi) = (Self::key(ally, x0, cy), Self::key(ally, x1, cy));
-                let from = self.seen.partition_point(|p| p.key < lo);
-                for (at, p) in self.seen[from..].iter().enumerate() {
-                    if p.key > hi {
-                        break;
-                    }
-                    let (dx, dy) = (p.x - x, p.y - y);
-                    let d2 = dx * dx + dy * dy;
-                    // Of equals, the first `scan` emitted.
-                    if d2 <= r * r && best.is_none_or(|(bd, bseq, _)| d2 < bd || (d2 == bd && p.seq < bseq)) {
-                        best = Some((d2, p.seq, from + at));
-                    }
+        for cy in y0..=y1 {
+            let (lo, hi) = (Self::key(ally, x0, cy), Self::key(ally, x1, cy));
+            let from = self.seen.partition_point(|p| p.key < lo);
+            for (at, p) in self.seen[from..].iter().enumerate() {
+                if p.key > hi {
+                    break;
+                }
+                let (dx, dy) = (p.x - x, p.y - y);
+                let d2 = dx * dx + dy * dy;
+                if d2 <= r * r {
+                    found(d2, from + at);
                 }
             }
         }
-        best.map(|(d2, _, at)| (d2, self.seen[at]))
     }
 }
 
-#[system(serial, read(Team, Position, Body, Health), emits(Presence), without(Dying))]
+#[system(
+    serial,
+    read(Team, Position, Body, Health, Ground),
+    get(NavAgent),
+    emits(Presence),
+    without(Dying)
+)]
 fn scan(run: &Run) {
-    let (teams, positions, bodies, ids) = (
+    let (teams, positions, bodies, healths, grounds, ids) = (
         run.read::<Team>(),
         run.read::<Position>(),
         run.read::<Body>(),
+        run.read::<Health>(),
+        run.read::<Ground>(),
         run.entities(),
     );
     for i in run.rows() {
@@ -719,15 +1176,41 @@ fn scan(run: &Run) {
             radius: bodies[i].radius,
             x: positions[i].x,
             y: positions[i].y,
+            up: grounds[i].y,
+            hp: healths[i].hp,
+            // Asked only where a weapon picks by it.
+            domain: match data::tables().picky {
+                true => flight::domain_of(
+                    positions[i].x,
+                    positions[i].y,
+                    grounds[i].y,
+                    bodies[i].radius,
+                    floats(run, ids[i]),
+                ),
+                false => domain::GROUND,
+            },
+            reserved: 0,
         });
     }
 }
 
 /// [`Seen`]: this tick's `Presence`s sorted once (a system without rows
-/// runs once a tick).
-#[system(reads_events(Presence), emits(Seen))]
+/// runs once a tick), each with what is in flight at it ([`Incoming`]).
+#[system(reads_events(Presence, Incoming), emits(Seen))]
 fn sort_seen(run: &Run) {
     let seen = run.events::<Presence>();
+    // By target; a stable sort, so each one's are added in event order.
+    let mut due: Vec<Incoming> = run.events::<Incoming>().to_vec();
+    due.sort_by_key(|d| d.target.0);
+    let due_of = |p: &Presence| {
+        let from = due.partition_point(|d| d.target.0 < p.entity.0);
+        let (due, sure) = due[from..]
+            .iter()
+            .take_while(|d| d.target == p.entity)
+            .fold((0.0, 0.0), |(due, sure), d| (due + d.damage, sure + d.sure));
+        let hp = p.hp.max(1) as f32;
+        (due / hp, sure / hp)
+    };
     let mut order: Vec<(u64, u32)> = seen
         .iter()
         .enumerate()
@@ -736,6 +1219,7 @@ fn sort_seen(run: &Run) {
     radix_sort(&mut order);
     for (key, k) in order {
         let p = seen[k as usize];
+        let (due, sure) = due_of(&p);
         emit(&Seen {
             key,
             entity: p.entity,
@@ -744,6 +1228,10 @@ fn sort_seen(run: &Run) {
             x: p.x,
             y: p.y,
             seq: k,
+            due,
+            up: p.up,
+            domain: p.domain,
+            sure,
             reserved: 0,
         });
     }
@@ -1043,16 +1531,16 @@ fn crossfade(anim: &Animator, l: &Layers, clip: u16, ms: u32) -> anim::Cmd {
 /// that has a target is asked to aim again: it answers (and fires) once
 /// its body has settled.
 #[system(
-    read(Position, Body, Aim, Layers, Ground, Upright),
+    read(Position, Body, Arms, Layers, Ground, Upright),
     write(Orientation, Weapons, Callins),
     emits(AnimCmd),
     without(Dying)
 )]
 fn face(run: &Run) {
-    let (positions, bodies, aims, layers, grounds, upright, orientations, weapons, posts, ids) = (
+    let (positions, bodies, arms, layers, grounds, upright, orientations, weapons, posts, ids) = (
         run.read::<Position>(),
         run.read::<Body>(),
-        run.read::<Aim>(),
+        run.read::<Arms>(),
         run.read::<Layers>(),
         run.read::<Ground>(),
         run.read::<Upright>(),
@@ -1063,7 +1551,9 @@ fn face(run: &Run) {
     );
     let mut cache = NameCache::new();
     for i in run.rows() {
-        let (p, b, aim, o) = (positions[i], bodies[i], aims[i], &mut orientations[i]);
+        let (p, b, o) = (positions[i], bodies[i], &mut orientations[i]);
+        // Slot 0's target.
+        let (aiming, at) = (arms[i].target_kind[0] != target::NONE, arms[i].point(0));
         // A def's `Orientation` is all zeros: upright, facing +x.
         if o.rot == [0.0; 4] {
             *o = Orientation::IDENTITY;
@@ -1073,8 +1563,8 @@ fn face(run: &Run) {
         let mut heading = untilted(*o);
         if speed2 > STAND_BELOW * STAND_BELOW {
             (heading, turned) = turn_toward(heading, b.vx, b.vy, TURN_RATE * DT);
-        } else if aim.target != Entity(0) {
-            (heading, turned) = turn_toward(heading, aim.x - p.x, aim.y - p.y, TURN_RATE * DT);
+        } else if aiming {
+            (heading, turned) = turn_toward(heading, at[0] - p.x, at[2] - p.y, TURN_RATE * DT);
         }
         *o = stood(heading, &grounds[i], upright[i].u);
         let l = &layers[i];
@@ -1090,7 +1580,7 @@ fn face(run: &Run) {
         } else if running && (l.layer[layer].speed - pace).abs() > PACE_SLACK * pace {
             anim.layer(layer).speed(pace);
         }
-        if turned > RESOLVE_TURN && aim.target != Entity(0) {
+        if turned > RESOLVE_TURN && aiming {
             let w = &mut weapons[i];
             w.ask(0, w.dir(0));
             posts[i].post(callin::AIM);
@@ -1098,98 +1588,617 @@ fn face(run: &Run) {
     }
 }
 
-/// Each armed unit's target: the nearest enemy in weapon range. On a new
-/// target, and every [`AIM_EVERY`] ticks (staggered by entity), weapon 0
-/// is asked to point from the aim-from bone at the target's chest (its
-/// `b_Spine02_03` if it has a model, else half its radius up) and `AIM`
-/// is posted; a target lost posts [`LOST`].
+/// A target candidate: who and where.
+#[derive(Clone, Copy)]
+struct Pick {
+    entity: Entity,
+    radius: f32,
+    x: f32,
+    y: f32,
+    /// [`Seen::due`] (0 where no one asks).
+    due: f32,
+}
+
+/// Each armed unit's slots' targets, by its [`Stance`]. A slot whose weapon
+/// picks `projectile` takes an enemy shot that can be shot down first, under
+/// every stance but hold: the one it has or the nearest, of those in range,
+/// in the open and that its own shots can meet, unless what is in flight at
+/// it will do ([`Near::shots`]); a block of its unit waits meanwhile
+/// ([`Arms::hold_block`]). Of the units its weapon's `targets` let it pick:
+/// the one its unit is told to attack ([`command::ATTACK_UNIT`]) while it is
+/// in range, under every stance and however much is in flight at it, unless
+/// that is certain to kill it ([`Seen::sure`]), when the stance may name a
+/// better one for the while; given up on, it is looked at every
+/// [`SEARCH_EVERY`] and taken again once it steps into the open. Else, or
+/// for a slot that cannot shoot at it, by the stance: at will the nearest
+/// enemy in the slot's weapon range, those that will likely die of the shots
+/// in flight at them last ([`DOOMED`]); on return fire only its last attacker
+/// ([`Attacked`]) while it is in range and not dying; held, none; never one
+/// the slot gave up on ([`Arms::gave_up_on`]). A slot blocked for twice its
+/// unit's `Engage::patience` without `fire` giving up on its target (it was
+/// not aimed since) gives up here; a target's death ends its block. At will,
+/// a wary slot ([`Arms::wary`]) keeps its target while that is in range and
+/// every [`SEARCH_EVERY`] looks at the enemies nearer than it (all, when it
+/// has none or has been blocked for [`SETTLE`]; [`Near::look`]) for the
+/// nearest its line of fire to is clear ([`clear_lines`]); it gives up on a
+/// blocked one it leaves. With none it has no target. One it gave up on it
+/// takes again before its time once it steps into the open
+/// ([`Arms::sighted`]: such ones are looked at too), or, with no target, when
+/// that one hits the unit ([`Arms::provoked`], once); on return fire too,
+/// where meanwhile it keeps the target it has. On a new
+/// target, and every [`AIM_EVERY`] ticks (staggered by entity), the slot is
+/// asked to point from its aim-from bone at the target's chest (its
+/// `b_Spine02_03` if it has a model, else half its radius up) and `AIM` is
+/// posted; slot 0's target lost posts [`LOST`] (the script aims slot 0).
+/// The slot's target point ([`aim_point`]) is on the target's own axis at
+/// its chest's height, so inside its volume however it leans, or above the
+/// water where its chest is under it (taken again on those ticks and on any
+/// the slot may fire in, so a shot's point is the target's as it fires). A game system
+/// may overwrite the targets after it.
 #[system(
-    read(Team, Position, Body, Weapon, Layers, Orientation, Ground),
-    write(Aim, Weapons, Callins),
-    get(Position, Body, Layers, Orientation, Ground, BoneId, BoneAnim),
-    reads_events(Seen),
+    read(Team, Position, Body, Layers, Orientation, Ground, Stance, Attacked, Engage, Queue),
+    write(Arms, Weapons, Callins),
+    get(Position, Body, Layers, Orientation, Ground, Dying, BoneId, BoneAnim),
+    reads_events(Seen, Flying),
     without(Dying)
 )]
 fn acquire(run: &Run) {
-    let (teams, positions, bodies, weapon, layers, orientations, grounds, aims, weapons, posts, ids) = (
+    let (teams, positions, bodies, layers, orientations, grounds, stances, attacked, arms, weapons, posts, ids) = (
         run.read::<Team>(),
         run.read::<Position>(),
         run.read::<Body>(),
-        run.read::<Weapon>(),
         run.read::<Layers>(),
         run.read::<Orientation>(),
         run.read::<Ground>(),
-        run.write::<Aim>(),
+        run.read::<Stance>(),
+        run.read::<Attacked>(),
+        run.write::<Arms>(),
         run.write::<Weapons>(),
         run.write::<Callins>(),
         run.entities(),
     );
-    let near = Near::new(run.events::<Seen>());
+    let (engages, queues) = (run.read::<Engage>(), run.read::<Queue>());
+    let (near, flying) = (Near::new(run.events::<Seen>()), run.events::<Flying>());
     let tick = run.tick();
     let mut cache = NameCache::new();
     for i in run.rows() {
-        let (me, at, b, r) = (
-            teams[i].ally,
-            positions[i],
-            bodies[i],
-            data::weapon(weapon[i].weapon).range,
-        );
-        // The nearest enemy in range; ties keep the first seen.
-        let best = near.nearest_enemy(me, at.x, at.y, r);
-        let aim = &mut aims[i];
-        let Some((_, p)) = best else {
-            if aim.target != Entity(0) {
-                *aim = Aim {
-                    target: Entity(0),
-                    x: 0.0,
-                    y: 0.0,
-                };
-                posts[i].post(LOST);
+        let (me, at, b, a) = (teams[i].ally, positions[i], bodies[i], &mut arms[i]);
+        for s in 0..(a.count as usize).min(ae_sdk::weapons::SLOTS) {
+            let r = data::reach(a, s);
+            // What blocked the line to one that is dead ends with it.
+            if a.blocked[s] != blocked::NONE
+                && a.target_kind[s] == target::OBJECT
+                && !a.at_shot(s)
+                && (run.get_of::<Position>(a.target[s]).is_none() || run.get_of::<Dying>(a.target[s]).is_some())
+            {
+                a.unblock(s);
             }
-            continue;
-        };
-        let new = aim.target != p.entity;
-        *aim = Aim {
-            target: p.entity,
-            x: p.x,
-            y: p.y,
-        };
-        if !new && !(ids[i].0 + tick).is_multiple_of(AIM_EVERY) {
-            continue;
+            let patience = data::ticks(engages[i].patience);
+            if a.blocked_for(s, tick)
+                .is_some_and(|t| t >= 2 * patience.max(data::ticks(SETTLE)))
+            {
+                a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
+                if s == 0 {
+                    posts[i].post(LOST);
+                }
+            }
+            let w = data::weapon(a.weapon[s]);
+            // Above its own axis (it may turn to fire) at the height it aims
+            // from: the muzzle lies on that line once it is aimed, not while
+            // the arm is at rest.
+            let aim_from = weapons[i].aim_from[s];
+            let eye = || {
+                let (l, o) = (&layers[i], &orientations[i]);
+                let from = bone_world(ids[i], l.model, aim_from, tick, &at, &b, o, &grounds[i]);
+                [at.x, from.pos[1], at.y]
+            };
+            // A shot to shoot down comes first: the nearest in the open, and
+            // that its own can meet if they fly.
+            if w.targets & domain::PROJECTILE != 0 && stances[i].fire != Stance::HOLD {
+                let held = match a.at_shot(s) {
+                    true => a.target[s],
+                    false => Entity(0),
+                };
+                let mid = [at.x, grounds[i].y + b.radius, at.y];
+                let mut seen = near.shots(me, mid, r, held);
+                if !seen.is_empty() {
+                    let from = eye();
+                    if let Some(f) = &w.flight {
+                        seen.retain(|p| {
+                            let Some(m) = flying.iter().find(|m| m.shot == p.entity) else {
+                                return false;
+                            };
+                            let high = takes_high(f, if p.entity == held { a.arc[s] } else { arc::LOW });
+                            departure(f, sub3(m.pos, from), m.vel.map(|v| v * f.lead), high)
+                                .is_some_and(|(d, _)| dot3(d, d) <= r * r)
+                        });
+                    }
+                    // What stops its shots hides one: always the ground.
+                    let stops = match w.flight.is_some() {
+                        true => collide::WATER | w.avoid,
+                        false => collide::WATER,
+                    };
+                    let rays: Vec<Ray> = seen
+                        .iter()
+                        .map(|p| Ray {
+                            from,
+                            to: [p.x, p.up, p.y],
+                            skip: ids[i],
+                            flags: collide::GROUND | (w.collide & w.line() & stops),
+                            ally: me,
+                        })
+                        .collect();
+                    let mut hits = vec![RayHit::default(); rays.len()];
+                    if !rays.is_empty() {
+                        ae_sdk::spatial::rays(&rays, &mut hits);
+                    }
+                    let mut hits = hits.iter();
+                    seen.retain(|_| hits.next().is_some_and(|h| h.kind == HIT_NONE));
+                }
+                if let Some(p) = seen.first() {
+                    let new = held != p.entity;
+                    if new {
+                        a.arc[s] = arc::LOW;
+                    }
+                    let to = [p.x, p.up, p.y];
+                    // Its block is of the units it shoots at, and waits.
+                    a.set_shot(s, p.entity, to);
+                    a.hold_block(s);
+                    // It is fast: a slot that turns on its own follows it
+                    // every tick.
+                    if s > 0 || new || (ids[i].0 + tick).is_multiple_of(AIM_EVERY) {
+                        let from = bone_world(
+                            ids[i],
+                            layers[i].model,
+                            aim_from,
+                            tick,
+                            &at,
+                            &b,
+                            &orientations[i],
+                            &grounds[i],
+                        );
+                        weapons[i].ask(s, sub3(to, from.pos));
+                        match s {
+                            0 => posts[i].post(callin::AIM),
+                            _ => weapons[i].set_aimed(s, weapons[i].asked[s]),
+                        }
+                    }
+                    continue;
+                }
+            }
+            let fits = |domain: u32| w.targets & domain != 0;
+            let apart2 = |p: &Pick| (p.x - at.x) * (p.x - at.x) + (p.y - at.y) * (p.y - at.y);
+            // A unit as a candidate, while it lives and is in range.
+            let pick = |entity: Entity| {
+                let (p, b) = (run.get_of::<Position>(entity)?, run.get_of::<Body>(entity)?);
+                let p = Pick {
+                    entity,
+                    radius: b.radius,
+                    x: p.x,
+                    y: p.y,
+                    due: 0.0,
+                };
+                let there = w.targets & domain::DEFAULT == domain::DEFAULT
+                    || near.find(me, entity, p.x, p.y).is_some_and(|p| fits(p.domain));
+                (run.get_of::<Dying>(entity).is_none() && apart2(&p) <= r * r && there).then_some(p)
+            };
+            let due = |p: &Pick| near.find(me, p.entity, p.x, p.y).map_or(0.0, |p| p.due);
+            let every = data::ticks(SEARCH_EVERY);
+            let turn = ids[i].0 + tick;
+            // Its attacker, if that hit it last tick (or, by the systems'
+            // order, this one) and is one the slot gave up on.
+            let Attacked { by, at: hit_at } = attacked[i];
+            let hit_by = (by != Entity(0) && hit_at + 1 >= tick && a.gave_up_on(s, by, tick)).then_some(by);
+            let held = (a.target_kind[s] == target::OBJECT)
+                .then_some(a.target[s])
+                .and_then(pick);
+            // It gave up this tick or the last: a look at once, so that one
+            // hidden then is seen hidden before it can step out.
+            let gave_up = a.target_kind[s] == target::NONE
+                && a.wary(s, tick)
+                && a.wary_until[s] + 1 >= tick + data::ticks(GIVE_UP_FOR);
+            let looks = gave_up || turn.is_multiple_of(every);
+            let q = &queues[i];
+            let told = (q.len > 0 && q.kind[0] == command::ATTACK_UNIT)
+                .then_some(q.units[0])
+                .and_then(pick)
+                .and_then(|p| Some((p, near.find(me, p.entity, p.x, p.y)?.sure)))
+                .filter(|(p, _)| {
+                    !a.gave_up_on(s, p.entity, tick)
+                        || looks && {
+                            let clear = clear_lines(run, &mut cache, w, ids[i], me, eye, &[*p], tick);
+                            a.sighted(s, p.entity, clear[0], tick)
+                        }
+                });
+            let by_stance = |a: &mut Arms, cache: &mut NameCache| match stances[i].fire {
+                Stance::HOLD => None,
+                Stance::RETURN if by == Entity(0) => None,
+                Stance::RETURN if !a.gave_up_on(s, by, tick) => pick(by),
+                // An attacker it gave up on does not take it off another.
+                Stance::RETURN => {
+                    let attacker = pick(by);
+                    let seen = attacker.filter(|p| {
+                        looks && {
+                            let clear = clear_lines(run, cache, w, ids[i], me, eye, &[*p], tick);
+                            a.sighted(s, by, clear[0], tick)
+                        }
+                    });
+                    seen.or(held)
+                        .or_else(|| attacker.filter(|_| hit_by.is_some() && a.provoked(s, by, tick)))
+                }
+                _ if a.wary(s, tick) => {
+                    let lost = a.target_kind[s] != target::NONE && held.is_none();
+                    let mut best = held;
+                    if lost || looks {
+                        let stuck = a.blocked_for(s, tick).is_some_and(|t| t >= data::ticks(SETTLE));
+                        // One that will die of what is in flight at it is
+                        // left for any other it can shoot.
+                        let doomed = held.is_some_and(|p| due(&p) >= DOOMED_HELD);
+                        let within = match &held {
+                            Some(p) if !stuck && !doomed => ae_sdk::math::sqrt(apart2(p)),
+                            _ => r,
+                        };
+                        let keeps = held.is_some() && !stuck;
+                        let held = held.map(|p| p.entity);
+                        let mut picks: Vec<Pick> = near
+                            .look(me, at.x, at.y, within, turn / every, |p| {
+                                held == Some(p.entity) || a.gave_up_on(s, p.entity, tick) || !fits(p.domain)
+                            })
+                            .into_iter()
+                            .map(|p| Pick {
+                                entity: p.entity,
+                                radius: p.radius,
+                                x: p.x,
+                                y: p.y,
+                                due: p.due,
+                            })
+                            .collect();
+                        // Those it gave up on, at any distance: whether they
+                        // hide is worth knowing before they are the nearest.
+                        let given_up = a.given_up_by(s, tick).filter(|&e| held != Some(e));
+                        picks.extend(given_up.filter_map(pick).map(|p| Pick { due: due(&p), ..p }));
+                        picks.sort_by(|p, q| apart2(p).total_cmp(&apart2(q)));
+                        let clear = clear_lines(run, cache, w, ids[i], me, eye, &picks, tick);
+                        let (mut found, mut dying) = (None, None);
+                        for (p, clear) in picks.iter().zip(clear) {
+                            let takes = a.sighted(s, p.entity, clear, tick);
+                            if takes && apart2(p) <= within * within {
+                                let first = if p.due < DOOMED { &mut found } else { &mut dying };
+                                *first = first.or(Some(*p));
+                            }
+                        }
+                        // Not from one target to another that is as good as
+                        // dead.
+                        let found = found.or(dying.filter(|_| !keeps));
+                        // The one it leaves is not the next look's answer
+                        // again, and its block not the next one's.
+                        if found.is_some() && stuck {
+                            a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
+                        }
+                        best = found.or(best);
+                    }
+                    best.or_else(|| hit_by.and_then(pick).filter(|p| a.provoked(s, p.entity, tick)))
+                }
+                // The nearest enemy in range that what is in flight will not
+                // kill, else the nearest; ties keep the first seen.
+                _ => {
+                    let held = held.map(|p| p.entity);
+                    let gave_up = |p: &Seen| a.gave_up_on(s, p.entity, tick) || !fits(p.domain);
+                    let doomed = |p: &Seen| {
+                        let most = if held == Some(p.entity) { DOOMED_HELD } else { DOOMED };
+                        p.due >= most
+                    };
+                    near.nearest_enemy(me, at.x, at.y, r, |p| gave_up(p) || doomed(p))
+                        .or_else(|| near.nearest_enemy(me, at.x, at.y, r, gave_up))
+                        .map(|(_, p)| Pick {
+                            entity: p.entity,
+                            radius: p.radius,
+                            x: p.x,
+                            y: p.y,
+                            due: p.due,
+                        })
+                }
+            };
+            let best = match told {
+                Some((p, sure)) if sure < 1.0 => Some(p),
+                // As good as dead: another, if the stance has one.
+                _ => by_stance(a, &mut cache).or(told.map(|t| t.0)),
+            };
+            let Some(p) = best else {
+                if a.target_kind[s] != target::NONE {
+                    a.clear(s);
+                    if s == 0 {
+                        posts[i].post(LOST);
+                    }
+                }
+                continue;
+            };
+            let new = a.target_kind[s] != target::OBJECT || a.target[s] != p.entity;
+            let ask = new || (ids[i].0 + tick).is_multiple_of(AIM_EVERY);
+            // The chest, on a new target, a tick the slot is asked and one it
+            // may fire in (its cooldown over in this tick's `fire`, which
+            // fires at its point); between those the height seen last.
+            // A beam that is on follows it every tick.
+            if !ask && a.cooldown[s] > 1 && !a.beam_was_on(s, tick) {
+                let y = a.point(s)[1];
+                a.set_object(s, p.entity, [p.x, y, p.y]);
+                continue;
+            }
+            let from = || {
+                let (l, o) = (&layers[i], &orientations[i]);
+                bone_world(ids[i], l.model, aim_from, tick, &at, &b, o, &grounds[i]).pos
+            };
+            let dips = w.collide & w.line() & collide::WATER != 0;
+            let chest = aim_point(run, &mut cache, &p, tick, || dips.then(|| from()[1]));
+            a.set_object(s, p.entity, chest);
+            if new {
+                a.arc[s] = arc::LOW;
+            }
+            if !ask {
+                continue;
+            }
+            let d = sub3(chest, from());
+            // A flying shot leaves where it will meet the target from.
+            let launch = w.flight.as_ref().and_then(|f| {
+                let high = takes_high(f, a.arc[s]);
+                departure(f, d, drift(run, p.entity, f.lead), high)
+            });
+            let w = &mut weapons[i];
+            w.ask(s, launch.map_or(d, |(_, l)| l.vel));
+            if s == 0 {
+                posts[i].post(callin::AIM);
+            } else {
+                // The other slots turn on their own, like turrets (until
+                // weapons have arcs): aimed when asked, with no callin to
+                // wake the script.
+                w.set_aimed(s, w.asked[s]);
+            }
         }
-        let tg = run.get_of::<Ground>(p.entity).unwrap_or_default();
-        let chest = match (
-            run.get_of::<Layers>(p.entity),
-            run.get_of::<Position>(p.entity),
-            run.get_of::<Body>(p.entity),
-            run.get_of::<Orientation>(p.entity),
-        ) {
-            (Some(l), Some(tp), Some(tb), Some(to)) => match cache.of(l.model) {
-                Some(n) => bone_world(p.entity, l.model, n.spine2, tick, &tp, &tb, &to, &tg).pos,
-                None => [p.x, tg.y + p.radius * 0.5, p.y],
-            },
-            _ => [p.x, tg.y + p.radius * 0.5, p.y],
-        };
-        let w = &mut weapons[i];
-        let from = bone_world(
-            ids[i],
-            layers[i].model,
-            w.aim_from[0],
-            tick,
-            &at,
-            &b,
-            &orientations[i],
-            &grounds[i],
-        )
-        .pos;
-        w.ask(0, [chest[0] - from[0], chest[1] - from[1], chest[2] - from[2]]);
-        posts[i].post(callin::AIM);
     }
 }
 
+/// Whether the line of fire of weapon `w` to each of `picks` is clear, for a
+/// shooter `who` of allyteam `ally` at `eye` (above where it stands, at the
+/// height it aims from; asked only with a pick): what would block its shot
+/// ([`blocks`]) is not in the way. Told from the rays' kinds alone: they pass
+/// every unit the weapon does not avoid.
+#[allow(clippy::too_many_arguments)]
+fn clear_lines(
+    run: &Run,
+    cache: &mut NameCache,
+    w: &data::WeaponDef,
+    who: Entity,
+    ally: u32,
+    eye: impl Fn() -> [f32; 3],
+    picks: &[Pick],
+    tick: u64,
+) -> Vec<bool> {
+    // A weapon without a line of fire is never blocked.
+    if w.target_only || picks.is_empty() {
+        return vec![true; picks.len()];
+    }
+    let eye = eye();
+    let dips = w.collide & w.line() & collide::WATER != 0;
+    let lines: Vec<Ray> = picks
+        .iter()
+        .map(|p| Ray {
+            from: eye,
+            to: aim_point(run, cache, p, tick, || dips.then_some(eye[1])),
+            skip: who,
+            flags: w.collide & w.line() & (!collide::UNITS | w.avoid),
+            ally,
+        })
+        .collect();
+    let clear = |high: bool| {
+        let mut paths = Paths::default();
+        for line in &lines {
+            paths.add(line, w.flight.as_ref(), high);
+        }
+        paths.cast();
+        (0..lines.len())
+            .map(|k| {
+                paths
+                    .first(k)
+                    .is_some_and(|(ray, h, last)| h.kind != HIT_UNIT && stops(ray, h, last).is_none())
+            })
+            .collect::<Vec<bool>>()
+    };
+    match &w.flight {
+        Some(f) if f.arc == data::Arc::Auto => {
+            let high = clear(true);
+            clear(false).into_iter().zip(high).map(|(a, b)| a || b).collect()
+        }
+        Some(f) => clear(f.arc == data::Arc::High),
+        None => clear(false),
+    }
+}
+
+/// Whether a shot of `f` takes the high arc, with its slot's choice `chosen`
+/// (an `ae_sdk::weapons::arc`).
+fn takes_high(f: &data::Flight, chosen: u32) -> bool {
+    match f.arc {
+        _ if f.climbs => true,
+        data::Arc::Low => false,
+        data::Arc::High => true,
+        data::Arc::Auto => chosen == arc::HIGH,
+    }
+}
+
+/// How a shot of `f` leaves for a point `d` from its muzzle that moves with
+/// `drift`, and where it is aimed at (from the muzzle): where it will meet it
+/// ([`shots::lead`]); as far towards it as the weapon throws; or, for one that
+/// climbs first, half way up over it.
+fn departure(f: &data::Flight, d: [f32; 3], drift: [f32; 3], high: bool) -> Option<([f32; 3], Launch)> {
+    let flat = ae_sdk::math::sqrt(d[0] * d[0] + d[2] * d[2]);
+    if f.climbs && flat > 0.1 {
+        let (along, up) = (f.speed * DIAGONAL / flat, f.speed * DIAGONAL);
+        let launch = Launch {
+            vel: [d[0] * along, up, d[2] * along],
+            time: ae_sdk::math::sqrt(dot3(d, d)) / f.speed,
+        };
+        return Some((d, launch));
+    }
+    if f.throw > 0.0 && flat > f.throw {
+        let to = thrown(f, d);
+        return shots::solve(to, f.speed, f.gravity, high).map(|l| (to, l));
+    }
+    shots::lead(d, drift, f.speed, f.gravity, high)
+}
+
+/// Where a shot of `f` at a point `d` from its muzzle is aimed at: as far
+/// towards it as the weapon throws, or at it.
+fn thrown(f: &data::Flight, d: [f32; 3]) -> [f32; 3] {
+    let flat = ae_sdk::math::sqrt(d[0] * d[0] + d[2] * d[2]);
+    match f.throw > 0.0 && flat > f.throw {
+        true => [d[0] * (f.throw / flat), d[1], d[2] * (f.throw / flat)],
+        false => d,
+    }
+}
+
+/// How a target moves, for a shot that aims ahead by `lead` of it: metres a
+/// second, along the slope it stands on.
+fn drift(run: &Run, e: Entity, lead: f32) -> [f32; 3] {
+    let Some(b) = run.get_of::<Body>(e) else {
+        return [0.0; 3];
+    };
+    let up = run.get_of::<Ground>(e).map_or(0.0, |g| {
+        let ny2 = 1.0 - g.nx * g.nx - g.nz * g.nz;
+        // Upright enough to stand on; a fresh row's normal may be anything.
+        match ny2 > 0.04 {
+            true => -(g.nx * b.vx + g.nz * b.vy) / ae_sdk::math::sqrt(ny2),
+            false => 0.0,
+        }
+    });
+    [b.vx * lead, up * lead, b.vy * lead]
+}
+
+/// The paths shots would take, each as the straight pieces that stand for it
+/// (one, or an arc's [`shots::chords`]), cast in one `rays` call.
+#[derive(Default)]
+struct Paths {
+    rays: Vec<Ray>,
+    hits: Vec<RayHit>,
+    /// Where each path's pieces are in `rays`; `None`: out of reach.
+    of: Vec<Option<(usize, usize)>>,
+}
+
+impl Paths {
+    /// The path along `line` (its ends; its `skip`, `flags` and `ally` for
+    /// every piece) of a shot that flies as `flight` says, or straight.
+    fn add(&mut self, line: &Ray, flight: Option<&data::Flight>, high: bool) {
+        let Some(f) = flight.filter(|f| f.gravity > 0.0) else {
+            self.of.push(Some((self.rays.len(), 1)));
+            self.rays.push(*line);
+            return;
+        };
+        let mut line = *line;
+        let mut to = sub3(line.to, line.from);
+        if f.throw > 0.0 {
+            to = thrown(f, to);
+            line.to = [line.from[0] + to[0], line.from[1] + to[1], line.from[2] + to[2]];
+        }
+        let launch = shots::solve(to, f.speed, f.gravity, high);
+        self.add_arc(&line, launch.as_ref(), f.gravity, high);
+    }
+
+    /// [`Paths::add`] for a launch already solved (`None`: out of reach).
+    fn add_arc(&mut self, line: &Ray, launch: Option<&Launch>, gravity: f32, high: bool) {
+        let Some(l) = launch else {
+            self.of.push(None);
+            return;
+        };
+        let at = self.rays.len();
+        let mut from = line.from;
+        for &k in shots::chords(gravity, high) {
+            let to = match k < 1.0 {
+                true => shots::at(line.from, l.vel, gravity, k * l.time),
+                false => line.to,
+            };
+            self.rays.push(Ray { from, to, ..*line });
+            from = to;
+        }
+        self.of.push(Some((at, self.rays.len() - at)));
+    }
+
+    fn cast(&mut self) {
+        self.hits = vec![RayHit::default(); self.rays.len()];
+        if !self.rays.is_empty() {
+            ae_sdk::spatial::rays(&self.rays, &mut self.hits);
+        }
+    }
+
+    /// What path `k` meets first: the piece, the hit, and whether that is the
+    /// last piece (which meets nothing, if none does). `None`: there is no
+    /// such path, it is out of reach.
+    fn first(&self, k: usize) -> Option<(&Ray, &RayHit, bool)> {
+        let (at, n) = self.of[k]?;
+        let j = (at..at + n)
+            .find(|&j| self.hits[j].kind != HIT_NONE)
+            .unwrap_or(at + n - 1);
+        Some((&self.rays[j], &self.hits[j], j == at + n - 1))
+    }
+
+    /// Why a shot along path `k` would not get there ([`blocks`]).
+    fn blocked(&self, run: &Run, k: usize, avoid: u32) -> Option<u32> {
+        match self.first(k) {
+            Some((ray, h, last)) => blocks(run, ray, h, last, avoid),
+            None => Some(blocked::REACH),
+        }
+    }
+}
+
+/// Where a shot at `p` aims: on the axis the target stands along (up, as its
+/// `Orientation` tilts it) at its chest's height, so inside its volume; half
+/// its radius up without a model. From above the water (`above`, asked only
+/// for a target in water: the shooter's height, for a weapon whose shots
+/// the water stops) at a target
+/// whose chest is under the surface but whose volume reaches out of it, half
+/// way up what is out. The water is the map's as it starts ([`site`]).
+fn aim_point(run: &Run, cache: &mut NameCache, p: &Pick, tick: u64, above: impl Fn() -> Option<f32>) -> [f32; 3] {
+    let ground = run.get_of::<Ground>(p.entity).unwrap_or_default();
+    let base = [p.x, ground.y, p.y];
+    // `top`: how far its volume reaches up that axis ([`fit_volumes`]).
+    let (mut up, mut height, mut top) = ([0.0, 1.0, 0.0], p.radius * 0.5, 2.0 * p.radius);
+    if let (Some(l), Some(tp), Some(tb), Some(to)) = (
+        run.get_of::<Layers>(p.entity),
+        run.get_of::<Position>(p.entity),
+        run.get_of::<Body>(p.entity),
+        run.get_of::<Orientation>(p.entity),
+    ) && let Some(n) = cache.of(l.model)
+    {
+        let chest = bone_world(p.entity, l.model, n.spine2, tick, &tp, &tb, &to, &ground).pos;
+        up = to.to_world(up);
+        height = dot3(sub3(chest, base), up);
+        if let Some(m) = anim::model_info(l.model).filter(|m| m.footprint > 0.0) {
+            top = m.stance_max[1] * p.radius / m.footprint;
+        }
+    }
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+    let (cx, cy) = (cell(p.x), cell(p.y));
+    if start_water(cx, cy) > 0 {
+        let surface = start_ground(cx, cy) as f32 / 10.0;
+        let top = base[1] + top * up[1];
+        if base[1] + up[1] * height < surface + WADE
+            && top > surface + 2.0 * WADE
+            && above().is_some_and(|from| from > surface)
+        {
+            height = ((surface + top) * 0.5 - base[1]) / up[1];
+        }
+    }
+    [
+        base[0] + up[0] * height,
+        base[1] + up[1] * height,
+        base[2] + up[2] * height,
+    ]
+}
+
+/// How far out of the water a target's aim point must be, metres, to be
+/// shot at from above it.
+const WADE: f32 = 0.1;
+
 /// Every unit's script and, once it is killed, its death.
 #[system(
-    read(Position, Body, Orientation, Layers, Death),
+    read(Position, Body, Orientation, Layers, Death, Arms),
     write(Script, Callins, Weapons),
     get(BoneId, BoneAnim),
     emits(AnimCmd)
@@ -1198,163 +2207,1130 @@ fn scripts(run: &Run) {
     script::resume_with_death(run, unit, death, CAP_MS);
 }
 
-/// A weapon off cooldown, with a target and its aim answered by the
-/// script, fires: a `DamageRequest`, its `fire` effect at the muzzle, and
-/// `FIRED`.
+/// Each armed unit's slots: a slot off cooldown, with a target and its aim
+/// answered by the script, that its hooks let fire
+/// ([`UnitHooks::can_fire`](ae_sdk::weapons::UnitHooks::can_fire)) fires
+/// its weapon's [`Explosion`] (the weapon's damage, blast, collide mask and
+/// `handled`; `direct` the target entity, `point` the slot's target point),
+/// which the `prepare` hook may change first. Then, unless the weapon hits
+/// its target alone (`target_only`: the explosion on the target), the shot
+/// is physical (`ae_sdk::spatial::rays`, this tick's units and ground):
+/// * **The muzzle**: the fire-from bone in the world (on the shooter's
+///   `Ground`), [`FLASH_OFFSET`] ahead along where it points (the muzzle
+///   effect's place).
+/// * **The line of fire**: a ray from the muzzle to the explosion's point
+///   that collides with what the explosion does, so only what its shots
+///   would hit is in the way ([`blocks`]): an ally the weapon avoids
+///   (`avoid`), the ground or the water more than [`LOF_SLACK`] before the
+///   point. An ally its shots pass, or ground they pass, never is.
+/// * **A blocked slot** does not fire: it stays off cooldown and tries
+///   again next tick ([`Arms::block`]). Once slot 0 has been blocked for
+///   [`SETTLE`], a unit that may move for it (attack-moving, or with no
+///   orders, at will and on a `leash`; never holding its position) is found
+///   a place to shoot from ([`find_spots`]), which `orders` sends it to. A
+///   slot blocked for its unit's `Engage::patience` (twice that on its way
+///   to a place) gives up on its target for [`GIVE_UP_FOR`]
+///   ([`Arms::give_up`]): `acquire` takes the next one it can shoot, and
+///   slot 0 posts [`LOST`]. One the water blocks gives up after [`SETTLE`],
+///   unless it is on its way: no place helps. Only a clear line, losing the
+///   target, its death and giving up end a block, so a slot is never held longer by targets or
+///   reasons that change (one not aimed meanwhile gives up in `acquire`).
+/// * **The shot**: a ray from the muzzle toward the point, turned by an
+///   angle drawn uniformly over the ellipse of the slot's spread
+///   half-angles (`spread_h`, `spread_v`, plus `spread_moving` on both
+///   while the shooter moves faster than [`STAND_BELOW`]) from
+///   `shot_hash(shooter, tick, slot, 0)`, as long as the slot's reach
+///   ([`data::reach`]), at least [`SHOT_REACH`] times the distance to the
+///   point, colliding with what the explosion does. A unit hit is the
+///   explosion's `direct`, at the hit point; the ground or the water,
+///   `direct` 0 at the hit point taken [`SURFACE_BACKOFF`] back along the
+///   shot; nothing, no explosion (the shot is lost; its muzzle effect still
+///   shows).
+/// * **A beam** (`Arms::beam`): its row, which [`beams`](mod@beams) lets burn for
+///   the weapon's `duration`; the reload runs from its end. Fired again in
+///   the tick it would go off it stays on, without waiting for the gun to be
+///   aimed, but with a clear line. What the `prepare` hook makes of its
+///   explosion holds from when it comes on (not its point: it follows the
+///   slot's); the slot's damage and range factors, while it is on. With the unit on hold fire and no target
+///   it goes off at once.
+///
+/// The explosion is emitted with its [`medium`] (what a shot along a ray
+/// hit; else by its height, [`site`]); the `fire` effect shows at the
+/// muzzle, slot 0 posts `FIRED`, and the slot waits its reload, records the
+/// shot (`Arms::shots`, `Arms::outcome`) and tells its hooks
+/// ([`UnitHooks::fire`](ae_sdk::weapons::UnitHooks::fire)).
+///
+/// A call collects its rows' firing slots (the `prepare` hook runs then),
+/// asks the lines of fire in one `rays` call, the shots of those that fire
+/// in a second, and emits in the order it collected (row, then slot); the
+/// units that look for a place take two more. Each ray stands alone, so the
+/// result does not depend on how rows fall in calls.
 #[system(
     serial,
-    read(Team, Position, Body, Layers, Orientation, Weapons, Aim, Weapon),
-    write(WeaponCooldown, Callins),
-    get(BoneId, BoneAnim),
-    emits(DamageRequest),
+    read(Team, Position, Body, Layers, Orientation, Weapons, Queue, Stance, Engage),
+    write(Arms, Callins, Seek),
+    get(Position, Ground, Body, Team, NavAgent, BoneId, BoneAnim, ShotMotion),
+    emits(Explosion),
     without(Dying)
 )]
 fn fire(run: &Run) {
-    let (teams, positions, bodies, layers, orientations, aimed, aims, weapons, cooldowns, posts, ids) = (
+    let (teams, positions, bodies, layers, orientations, aimed, arms, posts, ids) = (
         run.read::<Team>(),
         run.read::<Position>(),
         run.read::<Body>(),
         run.read::<Layers>(),
         run.read::<Orientation>(),
         run.read::<Weapons>(),
-        run.read::<Aim>(),
-        run.read::<Weapon>(),
-        run.write::<WeaponCooldown>(),
+        run.write::<Arms>(),
         run.write::<Callins>(),
         run.entities(),
     );
+    let (queues, stances, engages, seeks) = (
+        run.read::<Queue>(),
+        run.read::<Stance>(),
+        run.read::<Engage>(),
+        run.write::<Seek>(),
+    );
     let tick = run.tick();
+    let hooks = hooks();
     let mut cache = NameCache::new();
+    // The call's firing slots, in row and slot order.
+    let mut shots: Vec<Firing> = Vec::new();
     for i in run.rows() {
-        let cooldown = &mut cooldowns[i].ticks;
-        if *cooldown > 0 {
-            *cooldown -= 1;
+        let a = &mut arms[i];
+        for s in 0..(a.count as usize).min(ae_sdk::weapons::SLOTS) {
+            if a.cooldown[s] > 0 {
+                a.cooldown[s] -= 1;
+            }
+            let kind = a.target_kind[s];
+            // Told to hold its fire, a beam goes off at once.
+            if kind == target::NONE && stances[i].fire == Stance::HOLD && a.beam_was_on(s, tick) {
+                a.beam_off(s);
+                // Its reload runs from now.
+                let reload = data::scaled(data::weapon(a.weapon[s]).reload, a.reload[s]);
+                a.cooldown[s] = a.cooldown[s].min(reload);
+            }
+            if a.cooldown[s] > 0 {
+                continue;
+            }
+            // A beam that is on turns on its own: it need not go off while
+            // the gun catches up.
+            if kind == target::NONE || !(aimed[i].is_aimed(s) || a.beam_was_on(s, tick)) {
+                continue;
+            }
+            // An arc is several rays: a blocked one is looked at again now and
+            // then, not every tick. Counted from its last look: a fixed tick
+            // could be one it is never aimed in, as it turns on every ask.
+            if !a.at_shot(s)
+                && data::weapon(a.weapon[s]).flight.is_some()
+                && a.blocked[s] != blocked::NONE
+                && tick < a.looked_at[s] + data::ticks(SEARCH_EVERY)
+            {
+                continue;
+            }
+            let ctx = Ctx {
+                run,
+                row: i,
+                entity: ids[i],
+            };
+            if !hooks.can_fire(ctx, a, s) {
+                continue;
+            }
+            let id = a.weapon[s];
+            let w = data::weapon(id);
+            let mut x = Explosion {
+                owner: ids[i],
+                direct: if kind == target::OBJECT { a.target[s] } else { Entity(0) },
+                weapon: id,
+                point: a.point(s),
+                radius: w.explosion.radius,
+                edge: w.explosion.edge,
+                impulse: w.explosion.impulse,
+                damage: data::scaled(w.damage, a.damage[s]),
+                ally: teams[i].ally,
+                slot: s as u32,
+                handled: w.explosion.handled as u32,
+                flags: w.collide,
+                medium: medium::GROUND,
+                hit: HIT_NONE,
+                beam: 0,
+            };
+            hooks.prepare(ctx, a, s, &mut x);
+            // A shot it is to shoot down: along rays always hit, else met by
+            // one that flies to it.
+            let at_shot = w.targets & domain::PROJECTILE != 0
+                && x.direct != Entity(0)
+                && run.get_of::<ShotMotion>(x.direct).is_some();
+            if at_shot {
+                x.flags |= collide::PROJECTILE;
+                // Where it is: it has moved since `acquire`.
+                x.point = run.get_of::<ShotMotion>(x.direct).map_or(x.point, |m| m.pos);
+            }
+            let physical = !w.target_only && !(at_shot && w.flight.is_none());
+            let muzzle = (w.fire.is_some() || w.trace.is_some() || physical).then(|| {
+                muzzle(
+                    &mut cache,
+                    ids[i],
+                    layers[i].model,
+                    aimed[i].fire_from[s],
+                    tick,
+                    &positions[i],
+                    &bodies[i],
+                    &orientations[i],
+                    &run.get_of::<Ground>(ids[i]).unwrap_or_default(),
+                )
+            });
+            // A point at the muzzle has no line: hit as `target_only`.
+            let line = muzzle.as_ref().map_or([0.0; 3], |m| sub3(x.point, m.world));
+            let physical = physical && dot3(line, line) > 1e-6;
+            shots.push(Firing {
+                row: i,
+                slot: s,
+                target: x.direct,
+                x,
+                reload: data::scaled(w.reload, a.reload[s]) + w.beam.map_or(0, |b| b.duration as u32),
+                beam: w.beam.as_ref(),
+                effect: w.fire,
+                trace: w.trace,
+                muzzle,
+                physical,
+                at_shot,
+                seen: x.point,
+                end: x.point,
+                avoid: w.avoid,
+                line: w.line(),
+                medium: w.phases.first().filter(|_| w.dives()).map(|p| p.medium),
+                flight: w.flight.as_ref().filter(|_| physical),
+                high: w.flight.as_ref().is_some_and(|f| takes_high(f, a.arc[s])),
+                launch: None,
+                life: 0.0,
+                range: data::reach(a, s),
+                blocked: false,
+                held: false,
+                outcome: outcome::TARGET,
+            });
+        }
+    }
+    if shots.is_empty() {
+        return;
+    }
+    // The lines of fire, in one call.
+    let rays_of = |f: &Firing, to: [f32; 3], flags: u32| Ray {
+        from: f.muzzle.as_ref().expect("a physical shot has a muzzle").world,
+        to,
+        skip: f.x.owner,
+        flags: flags & collide::ALL,
+        ally: f.x.ally,
+    };
+    aim_ahead(run, &mut shots, |f| f.high);
+    let mut lines = Paths::default();
+    for f in shots.iter().filter(|f| f.physical) {
+        lines.add_shot(f, &rays_of(f, f.x.point, f.x.flags & f.line), f.high);
+    }
+    lines.cast();
+    let mut whys: Vec<Option<u32>> = shots
+        .iter()
+        .filter(|f| f.physical)
+        .enumerate()
+        .map(|(k, f)| {
+            let from = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+            match f.medium {
+                Some(m) if flight::submerged(from) != (m == data::Medium::Water) => Some(blocked::WATER),
+                _ => lines.blocked(run, k, f.avoid),
+            }
+        })
+        .collect();
+    // Those that may go over what is in the way: a third call, rarely.
+    let over = |f: &Firing, why: Option<u32>| {
+        !f.high && matches!(why, Some(blocked::GROUND)) && f.flight.is_some_and(|f| f.arc == data::Arc::Auto)
+    };
+    let mut lobs: Vec<(usize, Firing)> = shots
+        .iter()
+        .filter(|f| f.physical)
+        .enumerate()
+        .filter(|&(k, f)| over(f, whys[k]))
+        .map(|(k, f)| {
+            (
+                k,
+                Firing {
+                    high: true,
+                    ..f.clone()
+                },
+            )
+        })
+        .collect();
+    if !lobs.is_empty() {
+        let mut high: Vec<Firing> = lobs.iter().map(|l| l.1.clone()).collect();
+        aim_ahead(run, &mut high, |_| true);
+        let mut paths = Paths::default();
+        for (l, f) in lobs.iter_mut().zip(high) {
+            paths.add_shot(&f, &rays_of(&f, f.x.point, f.x.flags & f.line), true);
+            l.1 = f;
+        }
+        paths.cast();
+        for (n, (k, f)) in lobs.into_iter().enumerate() {
+            if paths.blocked(run, n, f.avoid).is_none() {
+                // Once the gun points that way (`acquire` asks for it).
+                let a = &mut arms[f.row];
+                a.arc[f.slot] = arc::HIGH;
+                if !f.at_shot {
+                    a.unblock(f.slot);
+                }
+                whys[k] = None;
+            }
+        }
+    }
+    // The units whose slot 0 looks for a place to shoot from.
+    let mut seekers: Vec<Seeker> = Vec::new();
+    for (f, why) in shots.iter_mut().filter(|f| f.physical).zip(whys) {
+        let (i, s) = (f.row, f.slot);
+        let Some(why) = why else {
+            // A steep shot waits for the gun to be raised.
+            if let (Some(l), Some(flight)) = (&f.launch, f.flight)
+                && takes_high(flight, arms[i].arc[s])
+            {
+                f.held = !f.high || aimed[i].dir(s)[1] < l.vel[1] / flight.speed - RAISED;
+            }
+            continue;
+        };
+        f.blocked = true;
+        // `acquire` looks for another shot by itself.
+        if f.at_shot {
             continue;
         }
-        let target = aims[i].target;
-        if target == Entity(0) || !aimed[i].is_aimed(0) {
+        let (a, g, k, q) = (&mut arms[i], &engages[i], &seeks[i], &queues[i]);
+        a.block(s, why, tick);
+        a.looked_at[s] = tick;
+        let waited = a.blocked_for(s, tick).unwrap_or(0);
+        let settle = data::ticks(SETTLE);
+        let going = s == 0 && matches!(k.state, seek::FOUND | seek::GOING);
+        let patience = match why {
+            _ if going => 2 * data::ticks(g.patience),
+            blocked::WATER => settle,
+            // It went for a place and is still blocked: time to look on from
+            // there.
+            _ if s == 0 && k.tried != 0 => 2 * data::ticks(g.patience),
+            _ => data::ticks(g.patience),
+        };
+        if waited >= patience {
+            a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
+            if s == 0 {
+                posts[i].post(LOST);
+            }
             continue;
         }
-        let w = data::weapon(weapons[i].weapon);
-        emit(&DamageRequest {
-            target,
-            amount: w.damage,
-            ally: teams[i].ally,
-            weapon: weapons[i].weapon,
-        });
-        *cooldown = w.reload;
-        if let Some(effect) = w.fire {
+        // Attacking, or with no orders: at will, on its leash.
+        let attacking = q.len > 0
+            && g.mode != Engage::NONE
+            && match q.kind[0] {
+                command::ATTACK => true,
+                // Not for what it shoots at on its way.
+                command::ATTACK_UNIT => a.target[0] == q.units[0],
+                _ => false,
+            };
+        let idle = q.len == 0 && stances[i].fire == Stance::AT_WILL && g.leash > 0.0;
+        let looks = !going && (k.searched == 0 || tick >= k.searched + data::ticks(SEARCH_EVERY));
+        if s == 0
+            && why != blocked::WATER
+            && waited >= settle
+            && (attacking || idle)
+            && stances[i].flags & Stance::HOLD_POSITION == 0
+            && looks
+        {
+            let at = [positions[i].x, positions[i].y];
+            let (dx, dy) = (at[0] - k.from_x, at[1] - k.from_y);
+            seekers.push(Seeker {
+                row: i,
+                at,
+                home: match k.state {
+                    seek::NONE => at,
+                    _ => [k.home_x, k.home_y],
+                },
+                leash: if attacking { f32::INFINITY } else { g.leash },
+                rise: f.muzzle.as_ref().expect("a physical shot has a muzzle").rise,
+                range: f.range,
+                avoid: f.avoid,
+                afloat: floats(run, ids[i]),
+                // From elsewhere every place is new.
+                tried: match dx * dx + dy * dy <= CELL_SIZE * CELL_SIZE {
+                    true => k.tried,
+                    false => 0,
+                },
+                flight: f.flight,
+                high: f.high,
+                // Each place throws from where it is.
+                line: match f.flight {
+                    Some(flight) if flight.throw > 0.0 => rays_of(f, f.seen, f.x.flags & f.line),
+                    _ => rays_of(f, f.x.point, f.x.flags & f.line),
+                },
+            });
+        }
+    }
+    if !seekers.is_empty() {
+        for (who, spot) in seekers.iter().zip(find_spots(run, &seekers)) {
+            let k = &mut seeks[who.row];
+            (k.searched, k.tried) = (tick, who.tried);
+            (k.from_x, k.from_y) = (who.at[0], who.at[1]);
+            if let Some((place, [x, y])) = spot {
+                *k = Seek {
+                    x,
+                    y,
+                    home_x: who.home[0],
+                    home_y: who.home[1],
+                    state: seek::FOUND,
+                    tried: k.tried | 1 << place,
+                    ..*k
+                };
+            }
+        }
+    }
+    // The shots of those that fire, in a second call.
+    let mut fired: Vec<Ray> = Vec::new();
+    for f in shots.iter_mut().filter(|f| f.physical && !f.blocked && !f.held) {
+        let a = &arms[f.row];
+        let s = f.slot;
+        let from = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+        let line = sub3(f.x.point, from);
+        if f.beam.is_some() {
+            f.outcome = outcome::BEAM;
+            continue;
+        }
+        let dist = ae_sdk::math::sqrt(dot3(line, line));
+        let length = f.range.max(dist * SHOT_REACH);
+        let b = bodies[f.row];
+        let moving = if b.vx * b.vx + b.vy * b.vy > STAND_BELOW * STAND_BELOW {
+            a.spread_moving[s]
+        } else {
+            0.0
+        };
+        let (h, v) = (a.spread_h[s] + moving, a.spread_v[s] + moving);
+        if let (Some(flight), Some(l)) = (f.flight, &mut f.launch) {
+            let hash = shot_hash(f.x.owner, tick, s as u32, 0);
+            if h > 0.0 || v > 0.0 {
+                let (dh, dv) = spread(hash, h, v);
+                l.vel = turned(l.vel, dh, dv).map(|c| c * flight.speed);
+            }
+            let mut speed = flight.speed;
+            if a.speed_spread[s] > 0.0 {
+                // The bits `spread` leaves: from -1 to 1.
+                let k = (hash & 0xFFFF) as f32 / 32768.0 - 1.0;
+                let k = 1.0 + a.speed_spread[s] * k;
+                l.vel = l.vel.map(|c| c * k);
+                speed *= k;
+            }
+            // A straight one ends at its range.
+            f.life = length / speed;
+            f.outcome = outcome::FLYING;
+            continue;
+        }
+        let to = if h > 0.0 || v > 0.0 {
+            let (dh, dv) = spread(shot_hash(f.x.owner, tick, s as u32, 0), h, v);
+            let d = turned(line, dh, dv);
+            [
+                from[0] + d[0] * length,
+                from[1] + d[1] * length,
+                from[2] + d[2] * length,
+            ]
+        } else {
+            // Unspread: along the line itself, through the point.
+            let k = length / dist;
+            [from[0] + line[0] * k, from[1] + line[1] * k, from[2] + line[2] * k]
+        };
+        fired.push(rays_of(f, to, f.x.flags));
+    }
+    let mut hits = vec![RayHit::default(); fired.len()];
+    if !fired.is_empty() {
+        ae_sdk::spatial::rays(&fired, &mut hits);
+    }
+    let mut next = fired.iter().zip(&hits);
+    for f in shots
+        .iter_mut()
+        .filter(|f| f.physical && !f.blocked && !f.held && f.flight.is_none() && f.beam.is_none())
+    {
+        let (ray, h) = next.next().expect("a shot a firing");
+        f.x.hit = h.kind;
+        f.outcome = match h.kind {
+            HIT_UNIT => {
+                f.x.direct = h.entity;
+                f.x.point = h.point;
+                if h.entity == f.target {
+                    outcome::TARGET
+                } else {
+                    let them = run.get_of::<Team>(h.entity).map(|t| t.ally);
+                    match ae_sdk::abi::collide::relation(f.x.owner.0, f.x.ally, h.entity.0, them) {
+                        collide::ALLY => outcome::ALLY,
+                        collide::NEUTRAL => outcome::NEUTRAL,
+                        _ => outcome::ENEMY,
+                    }
+                }
+            }
+            HIT_GROUND | HIT_WATER => {
+                // Just short of the surface, on the side the shot came from.
+                let d = sub3(ray.to, ray.from);
+                let k = SURFACE_BACKOFF / ae_sdk::math::sqrt(dot3(d, d));
+                f.x.direct = Entity(0);
+                f.x.point = [h.point[0] - d[0] * k, h.point[1] - d[1] * k, h.point[2] - d[2] * k];
+                if h.kind == HIT_GROUND {
+                    outcome::GROUND
+                } else {
+                    outcome::WATER
+                }
+            }
+            _ => {
+                f.x.direct = Entity(0);
+                f.end = ray.to;
+                outcome::LOST
+            }
+        };
+        if f.outcome != outcome::LOST {
+            f.end = f.x.point;
+        }
+    }
+    // Emitted in the order collected.
+    for f in &mut shots {
+        if f.blocked || f.held {
+            continue;
+        }
+        let (i, s) = (f.row, f.slot);
+        let a = &mut arms[i];
+        // One that stays on neither flashes nor kicks again.
+        let mut starts = true;
+        if let (Some(beam), Some(m)) = (f.beam, &f.muzzle) {
+            f.outcome = outcome::BEAM;
+            starts = a.beam(s, tick, beam.duration);
+            if starts {
+                spawn_beam(&f.x, m.world, a.damage[s], tick);
+            }
+        } else if let (Some(flight), Some(l)) = (f.flight, &f.launch) {
+            let x = &f.x;
+            let w = data::weapon(x.weapon);
+            let pos = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+            let mut shot = Shot {
+                owner: x.owner,
+                target: f.target,
+                weapon: x.weapon,
+                born: tick,
+                damage: x.damage,
+                ally: x.ally,
+                slot: x.slot,
+                flags: x.flags,
+                radius: x.radius,
+                edge: x.edge,
+                impulse: x.impulse,
+                handled: x.handled,
+                health: w.health,
+                aim: f.seen,
+                ..Shot::default()
+            };
+            flight::enter(&mut shot, w, 0, tick, pos, l.vel[1]);
+            let first = &w.phases[0];
+            if w.phases.len() == 1 && first.turn_rate == 0.0 && first.time == 0 {
+                shot.ends = match flight.gravity > 0.0 {
+                    true => shot.ends.min(tick + data::ticks(2.0 * l.time + 600.0) + 1),
+                    false => tick + data::ticks(f.life) + 1,
+                };
+            }
+            Spawn::new().with(&shot).with(&ShotMotion { pos, vel: l.vel }).submit();
+        } else if f.outcome != outcome::LOST {
+            go_off(run, &mut f.x);
+        }
+        a.cooldown[s] = f.reload;
+        a.shots[s] = a.shots[s].wrapping_add(1);
+        a.outcome[s] = f.outcome;
+        // One at a shot says nothing of the units it shoots at.
+        if !f.at_shot {
+            a.unblock(s);
+            a.answered(s);
+            a.stay_wary(s, tick, tick + f.reload as u64 + data::ticks(WARY_AFTER));
+        }
+        let ctx = Ctx {
+            run,
+            row: i,
+            entity: ids[i],
+        };
+        hooks.fire(ctx, a, s);
+        if !starts {
+            continue;
+        }
+        if let (Some(effect), Some(m)) = (f.effect, &f.muzzle) {
             let r = bodies[i].radius;
-            let bone = aimed[i].fire_from[0];
-            let model = layers[i].model;
-            // Ahead of the muzzle along where it points: forward for a
-            // head, along the arm (as it is at rest) for a gun arm.
-            let pointing = cache.of(model).map_or(Axis::FORWARD, |n| n.muzzle().1);
-            // Above the unit's ground point: the client lifts an effect by
-            // the terrain under it.
-            let at = bone_world(
-                ids[i],
-                model,
-                bone,
-                tick,
-                &positions[i],
-                &bodies[i],
-                &orientations[i],
-                &Ground::default(),
-            );
-            let o = at.point(pointing.v.map(|v| v * FLASH_OFFSET * r));
-            let pos = [at.pos[0] + o[0], at.pos[1] + o[1], at.pos[2] + o[2]];
-            let local = fx::local(&positions[i], &orientations[i], pos);
-            let seed = fx::seed(ids[i], tick, effect as u64, bone);
+            let local = fx::local(&positions[i], &orientations[i], m.pos);
+            // The slot in the effect's high bits, so slots firing the same
+            // effect from one bone differ (slot 0 as before).
+            let seed = fx::seed(ids[i], tick, effect as u64 | (s as u64) << 32, m.bone);
             effect::spawn(
                 tick,
                 effect,
                 effect::At {
-                    dir: at.dir(pointing),
-                    to: target,
-                    ..effect::At::new(pos, r, seed).on(ids[i], local)
+                    dir: m.dir,
+                    to: f.x.direct,
+                    ..effect::At::new(m.pos, r, seed).on(ids[i], local)
                 },
             );
         }
-        posts[i].post(callin::FIRED);
-    }
-}
-
-/// Each request on one of this range's rows, reduced by its armor. (A
-/// system runs once per row range, serial or not, so it emits only for its
-/// own rows; a request for a unit without `Armor` is dropped.)
-#[system(serial, read(Armor), reads_events(DamageRequest), emits(Damage))]
-fn armor(run: &Run) {
-    let (armors, ids) = (run.read::<Armor>(), run.entities());
-    let requests = run.events::<DamageRequest>();
-    let mut by_target: Vec<(u64, usize)> = requests.iter().enumerate().map(|(k, r)| (r.target.0, k)).collect();
-    by_target.sort_unstable();
-    for i in run.rows() {
-        let e = ids[i].0;
-        let from = by_target.partition_point(|t| t.0 < e);
-        for &(_, k) in by_target[from..].iter().take_while(|t| t.0 == e) {
-            let r = requests[k];
-            emit(&Damage {
-                target: r.target,
-                amount: r.amount.saturating_sub(armors[i].value).max(1),
-                ally: r.ally,
-                weapon: r.weapon,
-            });
+        if let (Some(trace), Some(m)) = (f.trace, &f.muzzle) {
+            let seed = fx::seed(ids[i], tick, trace as u64 | (s as u64) << 32, m.bone);
+            // As far as it goes when nothing stops it.
+            let way = sub3(f.end, m.world);
+            let long = ae_sdk::math::sqrt(dot3(way, way)).max(1e-3);
+            let k = (f.range / long - 1.0).max(0.0);
+            let on = [way[0] * k, way[1] * k, way[2] * k];
+            // One at a shot does not stop there: what it hits is gone, or
+            // flies on.
+            let (end, on, met) = match f.outcome {
+                _ if f.at_shot => ([f.end[0] + on[0], f.end[1] + on[1], f.end[2] + on[2]], [0.0; 3], None),
+                outcome::LOST => (f.end, on, None),
+                _ => (f.end, on, Some(f.x.direct)),
+            };
+            effect::line(tick, trace, m.world, end, on, met, seed);
+        }
+        // The script recoils for slot 0 only.
+        if s == 0 {
+            posts[i].post(callin::FIRED);
         }
     }
 }
 
-/// This tick's damage: `(target, shooter's allyteam, amount, shooter's
-/// weapon)`, sorted.
-fn hits(run: &Run) -> Vec<(u64, u32, u32, u64)> {
-    let mut hits: Vec<(u64, u32, u32, u64)> = run
-        .events::<Damage>()
-        .iter()
-        .map(|d| (d.target.0, d.ally, d.amount, d.weapon))
-        .collect();
-    hits.sort_unstable();
-    hits
+/// The row of a beam that comes on in tick `tick`, from `from` at the point of
+/// `x`, what it does at a damage factor of `factor` (`beams` takes it from
+/// here).
+fn spawn_beam(x: &Explosion, from: [f32; 3], factor: f32, tick: u64) {
+    let d = sub3(x.point, from);
+    let beam = Beam {
+        owner: x.owner,
+        weapon: x.weapon,
+        born: tick,
+        slot: x.slot,
+        ally: x.ally,
+        flags: x.flags,
+        damage: x.damage,
+        radius: x.radius,
+        edge: x.edge,
+        impulse: x.impulse,
+        handled: x.handled,
+        factor,
+        dir: shots::steer(d, d, 0.0, 1.0),
+        ..Beam::default()
+    };
+    Spawn::new().with(&beam).with(&BeamLine { from, to: x.point }).submit();
 }
 
-/// The hits `e` takes from enemies of `ally` this tick.
-fn hits_on(hits: &[(u64, u32, u32, u64)], e: u64, ally: u32) -> impl Iterator<Item = &(u64, u32, u32, u64)> {
-    let from = hits.partition_point(|h| h.0 < e);
-    hits[from..]
-        .iter()
-        .take_while(move |h| h.0 == e)
-        .filter(move |h| h.1 != ally)
+/// Whether the `n`th tick of a beam (`Explosion::beam`; 0: no beam, always) is
+/// one of those `every` seconds apart.
+pub fn beam_shows(n: u32, every: f32) -> bool {
+    n == 0 || (n as u64).wrapping_sub(1).is_multiple_of(data::ticks(every).max(1))
 }
 
-/// The damage `e` takes from enemies of `ally` this tick.
-fn taken(hits: &[(u64, u32, u32, u64)], e: u64, ally: u32) -> u32 {
-    hits_on(hits, e, ally).map(|h| h.2).fold(0, u32::saturating_add)
+/// Emit `x`, with the medium it goes off in, from its point and what it met.
+fn go_off(run: &Run, x: &mut Explosion) {
+    let at = site(run, x);
+    // A hit on a unit takes the medium the unit stands in (at its ground: a
+    // ship on the surface, a walker on the bed), not the height of its chest;
+    // one on a shot, where that was.
+    let y = match run.get_of::<Position>(x.direct) {
+        Some(_) => at.ground,
+        None => x.point[1],
+    };
+    x.medium = match x.hit {
+        // The ground and the water a ray met are the map's as they stand, not
+        // `site`'s: what it hit says where it went off.
+        HIT_WATER => medium::WATER,
+        HIT_GROUND if at.surface.is_some_and(|s| y < s) => medium::UNDERWATER,
+        HIT_GROUND => medium::GROUND,
+        _ => medium::of(y, at.ground, at.surface, x.radius),
+    };
+    emit(x);
 }
 
-/// Damage lowers health; a unit without a script (a building) at 0
-/// explodes and is despawned (a scripted one is killed by `react`).
-#[system(
-    serial,
-    read(Team),
-    write(Health),
-    get(Script, Position, Body, Death),
-    reads_events(Damage)
-)]
-fn apply(run: &Run) {
-    let (teams, health, ids) = (run.read::<Team>(), run.write::<Health>(), run.entities());
-    let hits = hits(run);
-    for i in run.rows() {
-        let total = taken(&hits, ids[i].0, teams[i].ally);
-        if total == 0 {
+/// Solve the launches of those of `shots` that fly: at where their target
+/// will be. How far it will have climbed by then is the ground's to say: one
+/// ray down where each is expected, for all in one call.
+fn aim_ahead(run: &Run, shots: &mut [Firing], high: impl Fn(&Firing) -> bool) {
+    let from = |f: &Firing| f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+    let mut down: Vec<Ray> = Vec::new();
+    let mut of: Vec<usize> = Vec::new();
+    for (k, f) in shots.iter_mut().enumerate() {
+        let Some(flight) = f.flight else { continue };
+        let at = from(f);
+        let at_shot = f.x.flags & collide::PROJECTILE != 0;
+        let drift = match f.x.direct {
+            Entity(0) => [0.0; 3],
+            e if at_shot => run
+                .get_of::<ShotMotion>(e)
+                .map_or([0.0; 3], |m| m.vel.map(|v| v * flight.lead)),
+            e => drift(run, e, flight.lead),
+        };
+        // One it would meet only far off, if ever, is out of its reach.
+        let met = departure(flight, sub3(f.seen, at), drift, high(f))
+            .filter(|(d, _)| dot3(*d, *d) <= 4.0 * data::MAX_RANGE * data::MAX_RANGE);
+        f.launch = met.map(|m| m.1);
+        f.x.point = met.map_or(f.seen, |(d, _)| [at[0] + d[0], at[1] + d[1], at[2] + d[2]]);
+        if met.is_none() || (drift == [0.0; 3] && flight.throw == 0.0) {
+            f.x.point = f.seen;
             continue;
         }
-        health[i].hp = health[i].hp.saturating_sub(total);
-        if health[i].hp == 0 && run.get_of::<Script>(ids[i]).is_none() {
-            if let (Some(p), Some(b)) = (run.get_of::<Position>(ids[i]), run.get_of::<Body>(ids[i])) {
-                let death = run.get_of::<Death>(ids[i]).map(|d| d.weapon);
-                explode(ids[i], death, run.tick(), [p.x, 1.0, p.y], b.radius, 0);
-            }
-            despawn(ids[i]);
+        if at_shot || flight.climbs || flight.throw > 0.0 {
+            continue;
         }
+        let [x, _, y] = f.x.point;
+        of.push(k);
+        down.push(Ray {
+            from: [x, SKY, y],
+            to: [x, -SKY, y],
+            skip: f.x.owner,
+            flags: match floats(run, f.x.direct) {
+                true => collide::GROUND | collide::WATER,
+                false => collide::GROUND,
+            },
+            ally: f.x.ally,
+        });
+    }
+    if down.is_empty() {
+        return;
+    }
+    let mut grounds = vec![RayHit::default(); down.len()];
+    ae_sdk::spatial::rays(&down, &mut grounds);
+    for (k, g) in of.into_iter().zip(&grounds) {
+        let f = &mut shots[k];
+        // Off the map there is no ground: the slope it is on will do.
+        if let (Some(flight), Some(stands)) = (f.flight, run.get_of::<Ground>(f.x.direct))
+            && g.kind != HIT_NONE
+        {
+            f.x.point[1] = g.point[1] + (f.seen[1] - stands.y);
+            f.launch = shots::solve(sub3(f.x.point, from(f)), flight.speed, flight.gravity, high(f));
+        }
+    }
+}
+
+/// Whether `e` moves on the water's surface, not on the bed.
+fn floats(run: &Run, e: Entity) -> bool {
+    run.get_of::<NavAgent>(e)
+        .and_then(|n| MOVERS.get(n.profile as usize))
+        .is_some_and(|c| c.on_surface())
+}
+
+/// Where a shot leaves unit `e` from: ahead of its fire-from bone `bone` along
+/// where its gun points (forward for a head, along the arm as it is at rest
+/// for a gun arm), above the unit's ground point for the effect (the client
+/// lifts an effect by the terrain under it), in the world for the rays.
+#[allow(clippy::too_many_arguments)]
+fn muzzle(
+    cache: &mut NameCache,
+    e: Entity,
+    model: u64,
+    bone: u16,
+    tick: u64,
+    p: &Position,
+    b: &Body,
+    o: &Orientation,
+    ground: &Ground,
+) -> Muzzle {
+    let pointing = cache.of(model).map_or(Axis::FORWARD, |n| n.muzzle().1);
+    let at = bone_world(e, model, bone, tick, p, b, o, &Ground::default());
+    let o = at.point(pointing.v.map(|v| v * FLASH_OFFSET * b.radius));
+    let pos = [at.pos[0] + o[0], at.pos[1] + o[1], at.pos[2] + o[2]];
+    // `bone_world` on the real ground: the same sums with its height for 0
+    // (`0 + h` is `h`, so these are its bits).
+    let world = [pos[0], (ground.y + at.pos[1]) + o[1], pos[2]];
+    Muzzle {
+        pos,
+        world,
+        rise: world[1] - ground.y,
+        dir: at.dir(pointing),
+        bone,
+    }
+}
+
+/// Where a slot's shot leaves from.
+#[derive(Clone)]
+struct Muzzle {
+    /// Above the unit's ground point (the effect's place).
+    pos: [f32; 3],
+    /// In the world (the rays').
+    world: [f32; 3],
+    /// Above the unit's ground, metres.
+    rise: f32,
+    /// Where it points.
+    dir: [f32; 3],
+    bone: u16,
+}
+
+/// A slot that fires (or tries to) in a call of [`fire`].
+#[derive(Clone)]
+struct Firing {
+    row: usize,
+    slot: usize,
+    /// Whom it is fired at (0: a point), as the `prepare` hook left it.
+    target: Entity,
+    x: Explosion,
+    reload: u32,
+    effect: Option<u32>,
+    /// The effect along its line.
+    trace: Option<u32>,
+    muzzle: Option<Muzzle>,
+    /// Along rays (not `target_only`, and the point is off the muzzle).
+    physical: bool,
+    /// At a shot, not a unit.
+    at_shot: bool,
+    /// The weapon's `avoid` mask.
+    avoid: u32,
+    /// Its [`data::WeaponDef::line`].
+    line: u32,
+    /// For a weapon whose shots enter or leave the water: where its muzzle
+    /// must be.
+    medium: Option<data::Medium>,
+    /// The point it is fired at, as it is now (`x.point` is where a flying
+    /// shot meets it).
+    seen: [f32; 3],
+    /// Where a ray's shot ended: what it met, or as far as it went.
+    end: [f32; 3],
+    /// It is a beam.
+    beam: Option<&'static data::BeamDef>,
+    /// Its shots fly, by the high arc or not: how it leaves (`None`: the
+    /// point is out of reach), and the seconds a straight one flies.
+    flight: Option<&'static data::Flight>,
+    high: bool,
+    launch: Option<Launch>,
+    life: f32,
+    /// Metres ([`data::reach`]).
+    range: f32,
+    /// Something is in its line of fire: it does not fire this tick.
+    blocked: bool,
+    /// Nothing is, but the gun is not raised yet.
+    held: bool,
+    outcome: u32,
+}
+
+impl Paths {
+    /// The path of `f`'s shot along `line`, by its launch if it flies.
+    fn add_shot(&mut self, f: &Firing, line: &Ray, high: bool) {
+        match (f.flight, &f.launch) {
+            (Some(flight), l) if flight.gravity > 0.0 || l.is_none() => {
+                self.add_arc(line, l.as_ref(), flight.gravity, high)
+            }
+            _ => self.add(line, None, false),
+        }
+    }
+}
+
+/// Why a shot along `ray` (muzzle to aim point, with the weapon's collide
+/// mask as its flags) that first meets `h` would not get there, for a
+/// weapon that avoids `avoid` (an `ae_sdk::weapons::blocked`): an avoided
+/// unit, or the ground or the water more than [`LOF_SLACK`] before the
+/// point. An enemy in the way is as good a target.
+fn blocks(run: &Run, ray: &Ray, h: &RayHit, last: bool, avoid: u32) -> Option<u32> {
+    match h.kind {
+        HIT_UNIT => {
+            let them = run.get_of::<Team>(h.entity).map(|t| t.ally);
+            let relation = ae_sdk::abi::collide::relation(ray.skip.0, ray.ally, h.entity.0, them);
+            (avoid & relation != 0).then_some(blocked::ALLY)
+        }
+        _ => stops(ray, h, last),
+    }
+}
+
+/// [`blocks`], of the ground and the water alone. `last`: `ray` ends at the
+/// point; on an earlier piece of an arc they are in the way wherever they are
+/// met.
+fn stops(ray: &Ray, h: &RayHit, last: bool) -> Option<u32> {
+    match h.kind {
+        HIT_GROUND | HIT_WATER => {
+            let d = sub3(ray.to, ray.from);
+            let len = ae_sdk::math::sqrt(dot3(d, d));
+            let why = if h.kind == HIT_WATER {
+                blocked::WATER
+            } else {
+                blocked::GROUND
+            };
+            (!last || h.toi * len < len - LOF_SLACK).then_some(why)
+        }
+        _ => None,
+    }
+}
+
+/// A unit that looks for a place to shoot from.
+struct Seeker {
+    row: usize,
+    /// Where it is and, for `leash`, its place (nav x, y).
+    at: [f32; 2],
+    home: [f32; 2],
+    /// How far from `home` it may go (infinite: attack-moving).
+    leash: f32,
+    /// Its muzzle above its ground, metres.
+    rise: f32,
+    /// Its weapon's reach, metres, and what it avoids.
+    range: f32,
+    avoid: u32,
+    /// It stands on the water's surface, not on the bed
+    /// ([`MovementClass::on_surface`]).
+    afloat: bool,
+    /// The places not to look at ([`Seek::tried`]).
+    tried: u32,
+    /// How its shots fly, if they do, and by the high arc.
+    flight: Option<&'static data::Flight>,
+    high: bool,
+    /// Its line of fire from where it is.
+    line: Ray,
+}
+
+/// For each of `seekers` the place it should go for a clear line of fire:
+/// of those [`SEEK_STEPS`] metres away in each of [`SEEK_TURNS`] off its
+/// target's direction (at cells' centres, so neighbours share them), on the
+/// map, within [`SEEK_WITHIN`] of its range and its leash, the nearest from
+/// which nothing blocks a shot from its muzzle's height (the first of
+/// equals); with none, an attack-moving one's next [`ADVANCE`] toward its
+/// target, if that gets it closer. Each place with its bit in
+/// [`Seek::tried`]. `None`: nowhere to go. Whether it can get there is nav's
+/// to say: one it could not get to is passed by the next time, and the slot
+/// gives up in time.
+///
+/// Two `rays` calls: what the unit stands on at every place (the ground, for
+/// one afloat the water's surface), then the lines of fire from there.
+fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
+    /// The bit of the fallback, after the steps' by the turns'.
+    const FALLBACK: u32 = (SEEK_STEPS.len() * SEEK_TURNS.len()) as u32;
+    let centre = |v: f32| (ae_sdk::math::floor(v / CELL_SIZE) + 0.5) * CELL_SIZE;
+    let apart2 = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]);
+    // Each place: its seeker and its bit.
+    let mut places: Vec<(usize, [f32; 2], u32)> = Vec::new();
+    for (n, who) in seekers.iter().enumerate() {
+        let to = [who.line.to[0], who.line.to[2]];
+        let d = ae_sdk::math::sqrt(apart2(to, who.at));
+        let ahead = if d > 1.0 {
+            [(to[0] - who.at[0]) / d, (to[1] - who.at[1]) / d]
+        } else {
+            [1.0, 0.0]
+        };
+        let here = [centre(who.at[0]), centre(who.at[1])];
+        for (j, step) in SEEK_STEPS.into_iter().enumerate() {
+            for (k, (c, s)) in SEEK_TURNS.into_iter().enumerate() {
+                let bit = (j * SEEK_TURNS.len() + k) as u32;
+                if who.tried & 1 << bit != 0 {
+                    continue;
+                }
+                let p = [
+                    centre(who.at[0] + (ahead[0] * c - ahead[1] * s) * step),
+                    centre(who.at[1] + (ahead[0] * s + ahead[1] * c) * step),
+                ];
+                let reach = who.range * SEEK_WITHIN;
+                if p != here && apart2(p, to) <= reach * reach && apart2(p, who.home) <= who.leash * who.leash {
+                    places.push((n, p, bit));
+                }
+            }
+        }
+        if who.leash == f32::INFINITY && d > 2.0 * ADVANCE && who.tried & 1 << FALLBACK == 0 {
+            let p = [
+                centre(who.at[0] + ahead[0] * ADVANCE),
+                centre(who.at[1] + ahead[1] * ADVANCE),
+            ];
+            places.push((n, p, FALLBACK));
+        }
+    }
+    let down: Vec<Ray> = places
+        .iter()
+        .map(|&(n, [x, y], _)| Ray {
+            from: [x, SKY, y],
+            to: [x, -SKY, y],
+            flags: match seekers[n].afloat {
+                true => collide::GROUND | collide::WATER,
+                false => collide::GROUND,
+            },
+            ..seekers[n].line
+        })
+        .collect();
+    let mut grounds = vec![RayHit::default(); down.len()];
+    if !down.is_empty() {
+        ae_sdk::spatial::rays(&down, &mut grounds);
+    }
+    // Off the map there is no ground.
+    let mut k = 0;
+    places.retain(|_| {
+        k += 1;
+        grounds[k - 1].kind != HIT_NONE
+    });
+    grounds.retain(|g| g.kind != HIT_NONE);
+    let mut lines = Paths::default();
+    for (&(n, [x, y], _), g) in places.iter().zip(&grounds) {
+        let who = &seekers[n];
+        let line = Ray {
+            from: [x, g.point[1] + who.rise, y],
+            ..who.line
+        };
+        lines.add(&line, who.flight, who.high);
+    }
+    lines.cast();
+    // Per seeker, the least by (a fallback, distance), the first of equals.
+    let mut best: Vec<Option<(bool, f32, u32, [f32; 2])>> = vec![None; seekers.len()];
+    for (k, &(n, p, bit)) in places.iter().enumerate() {
+        let fallback = bit == FALLBACK;
+        if !fallback && lines.blocked(run, k, seekers[n].avoid).is_some() {
+            continue;
+        }
+        let d = apart2(p, seekers[n].at);
+        if best[n].is_none_or(|(f, bd, ..)| (fallback, d) < (f, bd)) {
+            best[n] = Some((fallback, d, bit, p));
+        }
+    }
+    best.into_iter().map(|b| b.map(|(.., bit, p)| (bit, p))).collect()
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The ground under an explosion's point and the water's surface there
+/// (world heights, metres).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Site {
+    pub ground: f32,
+    /// `None`: no water there as the map starts.
+    pub surface: Option<f32>,
+}
+
+/// Where explosion `x` goes off: on its direct target, the target's
+/// [`Ground`] and the map's starting water at the cell it stands in; with
+/// none (or one gone), the map's starting ground and water at its point's
+/// cell (off the map, the nearest cell on it). The calling system declares `get(Position, Ground)`. The water is
+/// the map's as it starts until the sim can ask for the ground as it
+/// stands.
+pub fn site(run: &Run, x: &Explosion) -> Site {
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+    let on = match x.direct {
+        Entity(0) => None,
+        d => run.get_of::<Position>(d).zip(run.get_of::<Ground>(d)),
+    };
+    let (cx, cy, ground) = match on {
+        Some((p, g)) => (cell(p.x), cell(p.y), Some(g.y)),
+        None => (cell(x.point[0]), cell(x.point[2]), None),
+    };
+    let water = start_water(cx, cy);
+    let start = || start_ground(cx, cy);
+    let surface = (water > 0).then(|| start() as f32 / 10.0);
+    let ground = ground.unwrap_or_else(|| (start() - water) as f32 / 10.0);
+    Site { ground, surface }
+}
+
+/// The hits that reach each row with `Health` this tick ([`Reach`]: the
+/// explosions on it directly, in full, and the blasts whose sphere reaches
+/// its body, a sphere of its radius standing on its ground, with their
+/// falloff), handed to its hooks in event order
+/// ([`UnitHooks::on_hit`](ae_sdk::weapons::UnitHooks::on_hit); Skirmish's:
+/// [`hooks::Standard`]). Rows without `Armor` or `Ground` take nothing
+/// (every def with `Health` has both).
+#[system(
+    serial,
+    read(Team, Position, Body, Ground, Armor),
+    write(Health, Callins, Attacked),
+    get(Script, Death, Layers, Orientation, Dying, BoneId, BoneAnim, Position),
+    reads_events(Explosion)
+)]
+fn on_hit(run: &Run) {
+    let (teams, positions, bodies, grounds, ids) = (
+        run.read::<Team>(),
+        run.read::<Position>(),
+        run.read::<Body>(),
+        run.read::<Ground>(),
+        run.entities(),
+    );
+    let all = run.events::<Explosion>();
+    if all.is_empty() {
+        return;
+    }
+    let reach = Reach::new(all);
+    let hooks = hooks();
+    let mut hits = Vec::new();
+    for i in run.rows() {
+        let (p, r) = (positions[i], bodies[i].radius);
+        reach.hits(ids[i], teams[i].ally, [p.x, grounds[i].y + r, p.y], r, &mut hits);
+        if hits.is_empty() {
+            continue;
+        }
+        let ctx = Ctx {
+            run,
+            row: i,
+            entity: ids[i],
+        };
+        hooks.on_hit(ctx, &hits);
+    }
+}
+
+/// The automatic handling of the tick's explosions that no custom code
+/// handles (`handled` 0), in event order: one without a direct target, or
+/// with a radius, shows its weapon's effect for its [`medium`] at its point
+/// (a direct hit of radius 0 shows only the victim's impact, `on_hit`'s);
+/// one with a crater that met dry ground, or that met no surface and whose
+/// point is within the crater's radius of the ground, on dry ground
+/// ([`site`]), digs it ([`impact_crater`]), for
+/// `host(ground)` to commit next tick, as [`craters`]' are.
+#[system(get(Position, Ground), reads_events(Explosion), emits(TerrainCrater))]
+fn blasts(run: &Run) {
+    let tick = run.tick();
+    let percent = crater_percent(run.param2());
+    for (k, x) in run.events::<Explosion>().iter().enumerate() {
+        if x.handled != 0 {
+            continue;
+        }
+        let blast = &data::weapon(x.weapon).explosion;
+        let effect = ((x.direct == Entity(0) || x.radius > 0.0) && beam_shows(x.beam, BEAM_SHOWN))
+            .then(|| blast.effect(x.medium))
+            .flatten();
+        if effect.is_none() && blast.crater.is_none() {
+            continue;
+        }
+        let at = site(run, x);
+        if let Some(effect) = effect {
+            // Heights above the ground (or the water's surface) under it;
+            // under the water, its depth below the surface.
+            let base = at.surface.unwrap_or(at.ground);
+            let (height, depth) = match (x.medium, at.surface) {
+                (medium::UNDERWATER, Some(s)) => (0.0, s - x.point[1]),
+                // On the surface a shot met, as it stands.
+                _ if matches!(x.hit, HIT_GROUND | HIT_WATER) => (0.0, 0.0),
+                _ => ((x.point[1] - base).max(0.0), 0.0),
+            };
+            // The event's index in the effect's high bits, the slot as the
+            // bone: two blasts of one owner in a tick differ.
+            let seed = fx::seed(x.owner, tick, effect as u64 | (k as u64) << 32, x.slot as u16);
+            effect::spawn(
+                tick,
+                effect,
+                effect::At {
+                    depth,
+                    ..effect::At::new([x.point[0], height, x.point[2]], x.radius.max(1.0), seed)
+                },
+            );
+        }
+        let digs = |c: &data::CraterDef| match x.hit {
+            HIT_GROUND => x.medium == medium::GROUND,
+            HIT_WATER => false,
+            _ => at.surface.is_none() && x.point[1] - at.ground <= c.radius,
+        };
+        // A beam's is `beams`' to dig.
+        if let Some(c) = blast.crater.filter(|c| x.beam == 0 && digs(c)) {
+            emit(&impact_crater(&c, x.point[0], x.point[2], percent));
+        }
+    }
+}
+
+/// An explosion's crater `c` at `(x, y)`, its depth and rim times `percent`
+/// / 100, within `TerrainCrater`'s ranges as [`crater`]'s.
+pub fn impact_crater(c: &data::CraterDef, x: f32, y: f32, percent: u32) -> TerrainCrater {
+    let scale = percent as f32 / 100.0;
+    TerrainCrater {
+        x,
+        y,
+        radius: c.radius.min(16.0 * CELL_SIZE),
+        depth: (c.depth * scale).min(240.0),
+        rim: (c.rim * scale).min(240.0),
+        ejecta: c.ejecta,
+        retention: c.retention,
+        flags: 0,
+        max_step: CRATER_MAX_STEP,
+        reserved: 0,
     }
 }
 
@@ -1364,9 +3340,10 @@ fn explosion_scale(radius: f32) -> f32 {
 }
 
 /// `unit`'s death weapon (`death`, a [`Death::weapon`]) fires where it
-/// dies: its `hit` effect at `pos`, sized by the unit's `radius`.
+/// dies: its explosion's ground effect at `pos`, sized by the unit's
+/// `radius`.
 fn explode(unit: Entity, death: Option<u64>, tick: u64, pos: [f32; 3], radius: f32, bone: u16) {
-    let Some(effect) = death.and_then(|w| data::weapon(w).hit) else {
+    let Some(effect) = death.and_then(|w| data::weapon(w).explosion.effect(medium::GROUND)) else {
         return;
     };
     let seed = fx::seed(unit, tick, effect as u64, bone);
@@ -1393,61 +3370,6 @@ fn crater(p: Position, b: Body, percent: u32) -> TerrainCrater {
         flags: 0,
         max_step: CRATER_MAX_STEP,
         reserved: 0,
-    }
-}
-
-/// A scripted unit hit this tick: an impact (fire and sparks) at its
-/// chest and `HIT`; at 0 health it is killed (`life::kill`: its death
-/// script runs), and `craters` gives it its [`crater`].
-#[system(
-    serial,
-    read(Team, Health, Position, Body, Layers, Orientation),
-    write(Callins),
-    get(Dying, BoneId, BoneAnim),
-    reads_events(Damage),
-    without(Dying)
-)]
-fn react(run: &Run) {
-    let (teams, health, positions, bodies, layers, orientations, posts, ids) = (
-        run.read::<Team>(),
-        run.read::<Health>(),
-        run.read::<Position>(),
-        run.read::<Body>(),
-        run.read::<Layers>(),
-        run.read::<Orientation>(),
-        run.write::<Callins>(),
-        run.entities(),
-    );
-    let hits = hits(run);
-    let mut cache = NameCache::new();
-    let tick = run.tick();
-    for i in run.rows() {
-        // The first hit's weapon shows its impact (the hits sort by
-        // allyteam, amount and weapon).
-        let Some(&(_, _, _, weapon)) = hits_on(&hits, ids[i].0, teams[i].ally).next() else {
-            continue;
-        };
-        let r = bodies[i].radius;
-        let model = layers[i].model;
-        if let (Some(n), Some(effect)) = (cache.of(model), data::weapon(weapon).hit) {
-            let at = fx::at_bone(
-                ids[i],
-                model,
-                tick,
-                n.spine2,
-                [0.0; 3],
-                &positions[i],
-                &bodies[i],
-                &orientations[i],
-            );
-            let seed = fx::seed(ids[i], tick, effect as u64, n.spine2);
-            let at = effect::At::new(at.pos, r, seed).on(ids[i], at.local);
-            effect::spawn(tick, effect, at);
-        }
-        posts[i].post(callin::HIT);
-        if health[i].hp == 0 {
-            life::kill(ids[i], &mut posts[i], run.tick(), 0);
-        }
     }
 }
 
@@ -1530,6 +3452,8 @@ async fn or_callin<T>(u: Unit, wait: impl Future<Output = T>) -> u32 {
 
 /// How long a bone the script gives back to the clips fades over, ms.
 const RELEASE_MS: u32 = 200;
+/// How often a gun with no target looks whether its beam has gone off, ms.
+const BEAM_WAIT_MS: u32 = 100;
 
 /// `dir` (in the unit's frame) as `bone` sees it ([`anim::dir_in`]).
 fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
@@ -1538,15 +3462,17 @@ fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
 
 /// A unit's script (the gait is `face`'s): it aims weapon 0 when asked,
 /// recoils when it fires, flinches when hit while not aiming, and gives
-/// its aim bones back to the clips when its target is lost.
+/// its aim bones back to the clips when its target is lost. Its other
+/// weapons turn on their own, like turrets (`acquire` answers them).
 async fn unit(u: Unit) {
     let n = names_of(u);
     // Aimed from the chest (a stable origin), fired from the head or the
     // gun arm's palm (the muzzle): the head's forward, or the upper arm,
-    // follows the chest-to-target line.
+    // follows the chest-to-target line. The other weapons from the same
+    // bones.
     u.update(|w: &mut Weapons| {
-        w.aim_from[0] = n.spine2;
-        w.fire_from[0] = n.arm.map_or(n.head, |a| a.palm);
+        w.aim_from = [n.spine2; ae_sdk::aim::WEAPONS];
+        w.fire_from = [n.arm.map_or(n.head, |a| a.palm); ae_sdk::aim::WEAPONS];
     });
     let mut next = 0;
     loop {
@@ -1570,7 +3496,17 @@ async fn unit(u: Unit) {
             next |= flinch(u, n).await;
         }
         if c & LOST != 0 {
-            next |= relax(u, n).await;
+            // Its beam is still on: the gun stays up till it goes off.
+            // (Asked before the match: else a copy of `Arms` stays in every
+            // script's slot over the waits.)
+            let on = u.get::<Arms>().beam_was_on(0, u.tick());
+            next |= match on {
+                true => match or_callin(u, u.sleep(BEAM_WAIT_MS)).await {
+                    k if k & callin::AIM != 0 => k,
+                    k => k | LOST,
+                },
+                false => relax(u, n).await,
+            };
         }
         if u.get::<Weapons>().wants_aim(0) {
             // A request the head already points along (a re-ask at the same
@@ -1770,8 +3706,9 @@ async fn death(u: Unit) -> Fate {
 }
 
 /// Each [`VOLUME_FIT`] volume fitted (once its row exists): a box around
-/// the model's rest bounds scaled as the renderer draws it (`radius /
-/// footprint`), or without a model an upright cylinder of the body's
+/// the model as it stands (its stance's bounds: a T-pose's arms are not
+/// part of it) scaled as the renderer draws it (`radius / footprint`), or
+/// without a model an upright cylinder of the body's
 /// radius, as tall as it is wide.
 #[system(read(Body), write(Volume), get(Layers))]
 fn fit_volumes(run: &Run) {
@@ -1790,8 +3727,8 @@ fn fit_volumes(run: &Run) {
                 let k = r / m.footprint;
                 Volume {
                     shape: VOLUME_BOX,
-                    centre: core::array::from_fn(|a| (m.min[a] + m.max[a]) * 0.5 * k),
-                    half: core::array::from_fn(|a| (m.max[a] - m.min[a]) * 0.5 * k),
+                    centre: core::array::from_fn(|a| (m.stance_min[a] + m.stance_max[a]) * 0.5 * k),
+                    half: core::array::from_fn(|a| (m.stance_max[a] - m.stance_min[a]) * 0.5 * k),
                 }
             }
             None => Volume {
@@ -1834,18 +3771,26 @@ schedule!(
     host(ground_fixed),
     host(spatial),
     scan,
+    incoming,
     sort_seen,
+    guide,
+    host(shots),
+    mount,
+    engage,
     orders,
     face,
     acquire,
     scripts,
     animate,
     bones,
+    impacts,
     fire,
-    armor,
-    apply,
-    react,
+    beam_aims,
+    beams,
+    shoot_down,
+    on_hit,
     craters,
+    blasts,
     census,
     judge,
     expire,
@@ -1853,6 +3798,8 @@ schedule!(
     host(sensors),
     view_rows,
     view_bones,
+    view_shots,
+    view_beams,
     view_fx,
     view_fx_lasting
 );

@@ -1,39 +1,143 @@
 {
-  "version": 1,
+  "version": 2,
   "weapons": {
     "fox_gun": {
+      "family": "instant",
       "range": 160.0,
       "damage": 24,
       "reload": 0.4,
-      "fire": "muzzle_flash",
-      "hit": "impact"
+      "fire": "laser_muzzle",
+      "trace": "laser_flash",
+      "explosion": {
+        "effect": {
+          "ground": "laser_hit"
+        }
+      }
     },
     "big_fox_gun": {
+      "family": "projectile",
+      "speed": 100.0,
+      "gravity": 20.0,
+      "arc": "low",
       "range": 220.0,
       "damage": 60,
       "reload": 1.0,
       "fire": "muzzle_flash",
-      "hit": "impact"
+      "spread_h": 0.006,
+      "spread_v": 0.003,
+      "explosion": {
+        "radius": 6.0,
+        "edge": 0.3,
+        "crater": {
+          "radius": 8.0,
+          "depth": 0.2,
+          "rim": 0.05,
+          "ejecta": 2.0,
+          "retention": 0.6
+        },
+        "effect": {
+          "ground": "impact",
+          "water": "water_hit"
+        }
+      }
+    },
+    "big_fox_mg": {
+      "family": "instant",
+      "targets": [
+        "ground",
+        "surface",
+        "underwater",
+        "projectile"
+      ],
+      "range": 160.0,
+      "damage": 8,
+      "reload": 0.2,
+      "fire": "laser_muzzle",
+      "trace": "laser_bolts",
+      "spread_h": 0.02,
+      "spread_v": 0.02,
+      "explosion": {}
     },
     "marsh_fox_gun": {
+      "family": "instant",
       "range": 180.0,
       "damage": 34,
       "reload": 0.6,
       "fire": "muzzle_flash",
-      "hit": "impact"
+      "explosion": {
+        "effect": {
+          "ground": "impact"
+        }
+      }
+    },
+    "marsh_fox_rockets": {
+      "family": "projectile",
+      "phases": [
+        {
+          "speed": 35.0,
+          "turn_rate": 2.5,
+          "fuel": 0.5,
+          "height": 15.0,
+          "time": 0.4
+        },
+        {
+          "speed": 80.0,
+          "accel": 60.0,
+          "turn_rate": 2.5,
+          "fuel": 6.0,
+          "height": 15.0,
+          "gravity": 20.0
+        }
+      ],
+      "health": 16,
+      "retarget": 60.0,
+      "range": 240.0,
+      "damage": 45,
+      "reload": 3.0,
+      "fire": "rocket_launch",
+      "explosion": {
+        "radius": 4.0,
+        "edge": 0.4,
+        "effect": {
+          "ground": "rocket_hit",
+          "water": "water_hit"
+        }
+      }
     },
     "gunner_gun": {
+      "family": "beam",
+      "duration": 1.0,
+      "sweep": 1.5,
       "range": 200.0,
-      "damage": 30,
-      "reload": 0.5,
-      "fire": "muzzle_flash",
-      "hit": "impact"
+      "damage": 60,
+      "reload": 0.0,
+      "fire": "laser_muzzle",
+      "explosion": {
+        "crater": {
+          "radius": 8.0,
+          "depth": 0.2,
+          "rim": 0.05,
+          "ejecta": 2.0,
+          "retention": 0.6
+        },
+        "effect": {
+          "ground": "burn"
+        }
+      }
     },
     "unit_death": {
-      "hit": "explosion"
+      "explosion": {
+        "effect": {
+          "ground": "explosion"
+        }
+      }
     },
     "structure_death": {
-      "hit": "explosion"
+      "explosion": {
+        "effect": {
+          "ground": "explosion"
+        }
+      }
     }
   }
 }

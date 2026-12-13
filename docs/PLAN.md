@@ -4818,8 +4818,8 @@ Design:
     - SDK `ae_sdk::script` (feature `script`): the module declares a slot arena
       (`script_slots!(slot_bytes, slots)`, data record `script.slots`); the runtime claims it in
       the shared memory, zeroes it for each world and publishes it (`ae_lookup` scope
-      `script`). A unit's slot is its entity index (no allocation, the same at any worker
-      count). Component `Script { state, polls, due, size, … }` (engine id `…0010`).
+      `script`). A unit's slot was its entity index; since 2026-12-13 the runtime gives slots out
+      (§ Weapons design, Stage 3a). Component `Script { state, polls, due, size, … }` (engine id `…0010`).
     - `script::resume(run, script)` runs in an ordinary parallel system over the `Script` rows
       (the fixed work ranges): a new row's future is written into its slot, a due row is polled
       once (noop waker), a finished one is dropped and its slot zeroed. `Unit` reads and writes
@@ -4850,7 +4850,7 @@ Design:
       reused: harmless while futures own no heap); save→load of the arena waits for M9.
     - Slot = entity index makes the arena as large as the highest index times the slot size,
       counting entities with no script (sparks here, projectiles later): 100k entities at 512
-      bytes are about 51 MB. A slot allocator (serial, or at the command apply) fixes it.
+      bytes are about 51 MB. Fixed by the slot allocator (§ Weapons design, Stage 3a).
     - The slot arena's equal hashes are observed, not guaranteed: a new future is copied into
       its slot with whatever its padding held on the making instance's stack. If they ever
       differ, look there first, not at the sim's determinism.
@@ -12959,6 +12959,840 @@ effect that reached the client was in sight. The caps (64 a tick, 64 held) rest 
 dropouts at the device (no count of them was taken, and nobody listened: the runs were at volume
 0), a slower CPU, or the movement hum's ranking on its own.
 
+## Weapons design (2026-12-12, agreed; all five stages built)
+
+Agreed with the user on 2026-12-12 in a question-by-question review. Recoil's weapons and
+projectiles pages (`~/RecoilEngine/docs/engine-functional/03-simulation/weapons.md`,
+`projectiles-and-explosions.md`) were read for ideas, not mirrored. Taken from them: a weapon and
+the shot it fires are separate things; shots fly in the sim with deterministic randomness; hits are
+found by sweeping each shot's step; one shared explosion handles every impact; fire states.
+
+What exists before this work: one weapon per unit (`Weapon`, `WeaponCooldown`, one `Aim`), instant
+damage (`fire` emits a `DamageRequest`, then `armor`, `apply`, `react`), `range`, `damage`,
+`reload` and two effects per weapon (`content/data/weapons.json`), a crater per kill, and
+`ae_sdk::aim::Weapons` with 4 slots of aim state.
+
+### Boundary
+
+- Weapons are game code: Skirmish, with reusable parts and defaults in `ae-sdk`. The engine adds
+  only the heavy queries (CLAUDE.md's first reason): segments against unit volumes and against the
+  ground, for shots, line of fire, instant rays and beams.
+- **Shots** are sim rows with their own components (`Shot { owner, weapon, slot, target, born,
+  phase }`, `ShotMotion { pos[3], vel[3] }`, interpolated), never `Position`, `Body` or `Team`, so
+  `view_rows`, `host(spatial)` and the client's unit feed do not take them for units. Game systems
+  run guidance and phase logic and write `ShotMotion.vel`; a native **`host(shots)`** in
+  `ae_services` then integrates the step (gravity, drag), sweeps it against volumes and ground,
+  finds medium changes (water entry) and emits impact and transition events, which game systems
+  turn into explosions and next phases.
+  - Why native: the user measured Parry 0.31.1's BVH under Wasmtime 51 against native on a Ryzen 9
+    5900X (`~/Phys/bench/wasm_gap/README.md`): refit 2.05× (1.58× after source fixes), rays
+    1.18–1.29× (about 1.1× with Cranelift inlining and a branchless select), the cause partly
+    Cranelift's float selects.
+  - Script slots follow the entity index (32,768 in Skirmish, `script.rs` asserts it); live shots
+    would push indices past them. A slot allocator comes first.
+- **Collision basis.** The broad phase starts as `ae_spatial`'s grid (rebuilt each tick,
+  deterministic by construction), extended with a 3D segment query: 2D cells, the height checked by
+  the exact test. Exact segment tests against sphere, box, cylinder and ellipsoid in the unit's
+  frame are ported from `client/skirmish/src/pick.rs` to `ae_math`; a ground ray march over the
+  ground's samples goes into `ae_ground`. Hits are ordered by `(toi, entity)`, never by a tree's
+  shape. Guests ask for rays through a batched `ae_query` op. `Volume` moves from Skirmish into
+  `ae-sdk` as an engine-known component.
+  - Parry's BVH (build, refit, ray and AABB traversal; about 1,000–1,500 lines for that subset,
+    without incremental optimisation, rebuilt periodically from rows in entity order) is ported only
+    if a crowded-battle measurement shows the grid losing. In `~/Phys` (uniform scenes) a rebuilt
+    grid was 1.4–1.5× cheaper to update than Parry's refit at 1M volumes, and faster on rays for
+    box, sphere and cylinder; battles crowd units, which was not measured. Parry stays a test
+    oracle (a dev-dependency).
+  - Why not Parry itself in the sim: with `enhanced-determinism`, 0.31.1 still calls the platform's
+    `log2f` (`bvh_optimize.rs`, on `optimize_incremental`) and `acosf` (rapier#1054, parry#468
+    open); the BVH's shape depends on its history, and `cast_ray` keeps the first of equally distant
+    hits in tree order, so a peer that loaded a save could pick another unit on a tie; no ellipsoid
+    primitive; a heightfield cannot be edited in place; queries have no determinism tests upstream.
+
+### Slots, targets and decisions
+
+- Up to 32 weapon slots a unit; empty slots do no work. One capacity per game, a constant
+  (`ae_sdk::weapons::SLOTS`, aim's 4 for now); systems loop to the slot `count`. Capacity tiers
+  (`Weapons4`, `Weapons8`, `Weapons32`) were agreed first and dropped while building stage 1a: a
+  query has no optional or alternative terms, systems and components cannot be generic, and the
+  script system needs its component on every row, so each tier would have needed its own copy of
+  every slot system. A
+  holds aim state, its target, cooldown and salvo state, beam state, and runtime copies of the
+  fields upgrades and veterancy change (horizontal, vertical and moving spread, speed spread, range,
+  reload and damage factors), filled from the definition when mounted.
+- **Target**: `None | Point(x, y, z) | Object(Entity)`. An object's kind (unit; later projectile
+  and prop) follows from its row's components. An object is aimed at its aim point (a bone or its
+  volume's centre); a point target is fixed in the world.
+- **Hooks**: synchronous functions per unit type in the game module, called inline by the game's
+  systems: `can_fire` / `fire` (any game condition, resources, barrel swaps), `on_hit` (damage,
+  death, velocity change), `engage`. `ae-sdk` has defaults, so a plain unit defines none. The
+  coroutine script animates, woken by `FIRED` and `HIT`. A hook writes only what its system
+  declares. No armour types or damage tables: `on_hit` decides.
+- **Columns any system may overwrite through a plain query**: each slot's target (filled first by
+  a default `acquire`: the ordered target, then the nearest valid one), `Engage { none |
+  hold_at(d) | close_to(d) | kite(min, max) }` (from the `engage` hook or a game system; `orders`
+  stays the one writer of nav orders), and a guided shot's target (retargeted by a default system).
+  A helper `reach(slot, target)` gives the effective range against a target.
+- **`Stance { fire: hold | return | at_will, flags: stand_off | close_in | hold_position }`**:
+  unit state, set by a `UnitCommand`, read by `acquire`, hooks and systems. `on_hit` records the
+  last attacker, which `return` fire uses.
+- No unit tags and no priority weights: target choice is scripted.
+- A weapon's **`targets`** is a domain mask: ground, surface (on water), underwater, air, projectile.
+  A unit's domain is worked out each tick from its movement class and the water at its aim point.
+  Any medium may target any other (air to underwater, surface to underwater); where a weapon may
+  fire from is its first phase's medium.
+
+### Weapons
+
+- **Families**: instant (hits on the tick it fires, with a tracer), beam, projectile (phases),
+  area (blasts, death weapons).
+- **Hits are physical**: a shot or ray hits the first thing its path meets under the weapon's
+  **`collide`** mask (enemy, ally, own, neutral, ground, water, projectile; by default enemy,
+  neutral, ground, water). `target_only` lets a shot hit its target alone. A shot never hits its
+  shooter on its first tick.
+- **Range** is measured from the aim-from bone to the target's aim point: `range` (horizontal),
+  optional `range_up` and `range_down`, `shape: sphere | cylinder | ellipsoid`. A single-phase
+  ballistic weapon's reach follows from its muzzle speed, gravity and the height difference, capped
+  by `range`, with `arc: low | high | auto` (auto: low, then high when terrain blocks the low one).
+  A multi-phase weapon uses its declared range and shape.
+- **Accuracy**: angular spread, uniform over a disc (horizontal, vertical, plus `moving_spread`),
+  and `speed_spread` for ballistic shots. The random value is `hash(entity, tick, slot, k)`, `k` the
+  shot's index in this tick's firing of the slot: no stored counter, so the result does not depend
+  on order or worker count. Lead: aim at the predicted intercept from the target's `Body` velocity,
+  2 fixed iterations, scaled by `lead: 0..1`. No veterancy yet; the runtime copies allow it.
+- **Cadence** (all in seconds): `reload`, `salvo { count, interval }`, beam `duration`. A shot
+  leaves from the fire-from bone the script writes. A weapon fires when aimed and `can_fire` allows.
+- **Line of fire**: checked against the ground before firing (ballistic weapons check their arc);
+  `avoid: ally` cancels a shot friendlies would block. A blocked unit moves to where its line is
+  clear, or gives up on the target after a fixed time (agreed 2026-12-12; § Stage 2b, "A blocked
+  unit").
+- **Phases**: a projectile is an ordered list of phases, each with a medium (air, water), a motion
+  (ballistic, straight, guided, drop), speed, drag, turn rate, a collide mask, a fuse, and the
+  transition that ends it (water entry, a timer, a point). A shell is one ballistic phase; a depth
+  charge drop, sink, then a timer or proximity fuse; an air-dropped torpedo drop, water entry, a
+  guided run at a depth. Leaving the medium a phase needs is a miss.
+- **Guided shots**: `turn_rate`, optional `climb`, fuel in seconds, then unguided.
+- **Interception**: a weapon marks its shots `interceptable`; they join the `projectile` domain.
+  Interceptors use `target_only` and `fuse_radius`.
+- **Beam**: an ordinary weapon with duration, reload, damage, area of effect, impulse and
+  cratering, which stays on while it moves from one target to the next (the game keeps it on, or
+  on long enough, to sweep). While on, each tick casts a ray from the fire-from bone along the
+  barrel's axis to its range; damage, impulse and crater depth are per second, applied at the hit
+  point at `rate × dt`; digging builds up per ground cell and one `TerrainCrater` is emitted when
+  the beam leaves the cell or turns off (a crater a tick would swamp nav's repairs). `pierce: n` is
+  optional.
+- **Resources**: none built; `can_fire` / `fire` are the hooks for them. `stockpile` is a
+  reserved name.
+
+### Explosions and damage
+
+- An **explosion** is a tick event: point, radius, edge fraction (linear falloff), impulse, crater
+  (`radius`, `depth`, `rim`, `ejecta`, `retention`, mapped onto `TerrainCrater`), effect by medium
+  (`ground`, `water`, `underwater`, `air`, falling back to `ground`), owner, weapon and slot, and
+  a `direct` target (full damage even at radius 0). Its **`handled`** field, copied from the
+  weapon's explosion definition or set by the `fire` hook, marks those handled by custom code;
+  the automatic handling skips them. Ground hits are read from the explosions.
+- **Fan-out from the target's side**: a system sorts this tick's explosions into cells (as
+  `sort_seen` does `Presence`); the `on_hit` system runs over every row with `Health`, looks up
+  the cells its volume's bounds overlap and calls `on_hit` once with the explosions that reach it
+  (falloff to the volume's surface, direction), in the tick they happen. No `Hit` records. To be
+  measured against a fan-out from each explosion, with the user's consent.
+- `on_hit` is universal: units, buildings and props (buildings and props get scripts later). A
+  query has no optional terms, so every row with `Health` carries what the `on_hit` system writes
+  (`Callins`, `Attacked`), buildings too.
+- Terrain does not block a blast for now.
+- **Impulse** becomes a knockback velocity term in nav (decided 2026-12-12, after stage 1a's
+  survey): each unit keeps an external velocity beside steering, nav adds it to the step and lets
+  it decay by friction; with the term at zero nav's golden and reference tests stay bit-equal.
+  Writing `Body` from `on_hit` (agreed first) does not work: nav's `steer_units`, before it moves
+  the units, zeroes a standing unit's velocity and steers a moving one's back by at most
+  `accel × dt` a tick (`ae_nav` `service.rs`). Until the term exists, `on_hit` gets the impulse and
+  nothing applies it; `ae-sdk`'s default will apply `impulse × falloff / mass` through the term.
+- **Cratering**: a crater per impact on the ground, none from an airburst higher than the crater's
+  radius or under water. Death weapons use the same explosion. `armor`, `apply`, `react` and
+  `DamageRequest` go.
+- A shot outlives its owner; `owner` is kept only for attribution, and a dead owner's hooks fall
+  back to the defaults.
+
+### Stages
+
+1. Slots and hooks: slot tiers, per-slot targets and runtime fields, hooks, `Stance`, `Engage`,
+   explosions with `handled`, the target-side fan-out, craters per impact, effects by medium.
+   Instant weapons resolve against their own target (`target_only`) until stage 2.
+2. Collision queries: `Volume` in `ae-sdk`, the grid's 3D segment query, exact volume tests, the
+   ground march, the `ae_query` ray op; line of fire; instant weapons become physical.
+3. Shots as rows: the script slot allocator, `host(shots)`, ballistic and straight flight, the arc
+   solve, lead.
+4. Phases, guidance and retargeting, interception.
+5. The beam.
+
+Each stage is a code commit and its `docs:` commit. The golden bot match is re-pinned on purpose at
+stage 1 and again later. Test content in Skirmish: the Heavy a ballistic cannon and a machine gun
+(two weapons), the Gunner the beam, the Ship a torpedo and a deck gun, the Hover guided rockets, the
+Scout an instant gun, the Amphibious a depth charge.
+
+### Stage 1a, built (2026-12-12): structure only, behaviour unchanged
+
+Stage 1 is split in two: 1a changes the structure and keeps what happens in a match; 1b (blast
+radius, a crater per impact, effects by medium, the weapon data) changes behaviour and re-pins.
+
+- `ae-sdk`'s `weapons` module (feature `weapons`): `Arms` (per slot: weapon, target kind, entity
+  and point, cooldown, the runtime spread and factor fields; then `count`; 264 bytes at 4 slots),
+  `Loadout { w0..w3 }` (array fields cannot be set from data, so a def names its weapons in
+  scalars), `Stance`, `Engage`, `Attacked { by, at }`, the `Explosion` event (72 bytes: owner,
+  direct, weapon, point, radius, edge, impulse, damage, ally, slot, handled, flags, medium),
+  `Direct` (a tick's explosions grouped by direct target), and `UnitHooks` (`can_fire`, `fire`,
+  `on_hit`, `engage`, with default bodies) over a `Ctx { run, row, entity }`. No `ae_abi::engine`
+  ids: no engine code looks these types up.
+- Skirmish: `mount` fills `Arms` from `Loadout` in the spawn tick; `engage` writes `Engage` from
+  the hooks (Skirmish's `Standard`: hold at 0.9 of slot 0's range, look out to `ACQUIRE` times
+  it); `orders` diverts and holds by `Engage` and takes `STANCE` commands; `acquire` fills each
+  slot's target by the stance (hold: none; return: `Attacked.by` if in range; at will: the nearest
+  enemy in range) and asks each slot's aim; `fire` loops the slots through `can_fire` and `fire`
+  and emits an `Explosion` (radius 0, `direct` the target); `on_hit`, one system over every row
+  with `Health`, hands each row the unhandled explosions that hit it to `Standard::on_hit`, which
+  does what `armor`, `apply` and `react` did. `Weapon`, `WeaponCooldown`, `Aim`, `DamageRequest`,
+  `Damage` and those three systems are gone. `UnitCommand` kind `STANCE` = 4 carries the stance in
+  `append` (fire in bits 0..8, flags above), so the 24-byte layout and replays stand;
+  `ae_bot::stance_command` builds one. The schedule packs into 13 layers (was 15).
+- Checks: the golden bot match (`ae_services --test skirmish`) still ends with allyteam 0 winning
+  at tick 10,586 at 4, 1 and 2 workers, and every digest part the change did not touch (Health,
+  Dying, Queue, Position, Weapons and the rest) is bit-equal to the old pins; the digest
+  (`464a7290…`) and `ae-headless --test packages`'s total (`2c5fdc7e…`) are re-pinned for the
+  schema. `unit_commands_queue_and_advance` sends a STANCE and checks it; `skirmish_stream`'s
+  `never` list follows the new components. A three-lens review (determinism, declared terms,
+  parity) found no defect; its nits were fixed (the default handling skips `handled` explosions,
+  `fire` reads the target the `fire` hook leaves, a slot above 0 seeds its muzzle effect apart).
+  Not run: the 10,000-fox aim test (it decodes `Weapons`, whose layout is unchanged), the full
+  suites.
+- Known limits: `acquire` uses 8 `get` terms, the engine's maximum. `Stance` flags and the `KITE`
+  mode exist but nothing acts on them (`KITE` holds like `HOLD_AT`). Only slot 0 posts `LOST`
+  (the script aims slot 0 only). `on_hit` spawns building and unit effects in row-range order;
+  it matches the old `apply`-then-`react` order only while building archetypes are created
+  before unit ones and impacts stay channel effects (deterministic either way).
+
+### Stage 1b, built (2026-12-12): blasts, collide masks, impact craters, effects by medium
+
+- **Data** (`content/data/weapons.json`, version 2; `deny_unknown_fields`, other versions
+  refused): `family` (`instant` only), `range`, `damage`, `reload`, `fire`, the spreads,
+  `collide` (names → `ae_sdk::weapons::collide` bits; default enemy, neutral, ground, water),
+  `target_only` (stored, nothing reads it yet), and `explosion { radius (0..=128 m), edge, impulse,
+  handled, crater { radius, depth, rim, ejecta, retention } (checked against `TerrainCrater`'s
+  ranges), effect { ground, water, underwater, air } (each missing one falls back to ground) }`.
+  The old `hit` effect is `explosion.effect.ground`, its one place; the death weapons keep their
+  effect and the death flow is unchanged (unifying it with the explosion is left, TODO).
+- **The explosion record** carries the blast (radius, edge, impulse, handled), the collide mask
+  (`flags`) and the medium. Its point is the target's aim point in 3D (`acquire` stores the
+  chest's world height, refreshed on a new target, on an aim tick and while the slot is off
+  cooldown). The `fire` hook gets the explosion before it is emitted (`&mut Explosion`) and may
+  change it. A direct hit takes the medium the target stands in (its ground: a ship on the
+  surface, a walker on the bed); other points by height: under water, on the water within
+  `max(radius, 1 m)` of the surface, in the air above that over the ground, else ground. The
+  surface and water come from the map's start (`start_ground`, `start_water`) until stage 2's
+  ground query.
+- **Fan-out from the target's side** (`on_hit`): `Reach` enters each unhandled blast with
+  `radius > 0` in every 64 m cell its padded square touches (keys as `Near`'s) and gives a row the
+  blasts that reach its body, a sphere of `Body.radius` at `Ground.y + radius` (exact volumes come
+  with stage 2), deduplicated, in event order, with the direct hits. The share is
+  `1 − (1 − edge) · d / radius` for `d < radius` (`d` from the point to the sphere's surface); the
+  amount `damage · share` truncated, at least 1, and `damage` itself at a full share (no trip
+  through f32). The mask decides: enemy (another allyteam), ally (the same, not the owner), own
+  (the owner). A direct target is not also splashed. Armour applies per hit as before.
+- **`blasts`** (row-less, once a tick, after `fire`): for each unhandled explosion, the effect
+  by medium at its point when it has no direct target or a radius (a direct hit keeps its impact
+  at the victim's chest), and a `TerrainCrater` when it has a crater, its cell is dry and the
+  point is within the crater's radius of the ground, scaled by the crater parameter as kills'
+  are; `host(ground)` takes it next tick.
+- **Content**: the Heavy's (`big_fox`, `orc`) cannon has a 6 m blast (edge 0.3) and an 8 m crater
+  0.2 m deep; slot 1 is a machine gun (`big_fox_mg`: 160 m, 8 damage, 0.2 s). Until weapons have
+  firing arcs, slots above 0 aim like turrets: `acquire` answers their requests at once, with no
+  callin, and only slot 0 posts `FIRED` (the recoil). A first build woke the script with slot 1's
+  `AIM` and `FIRED` too: the machine gun interrupted the cannon's aim and played its recoil, and
+  the golden match ran to tick 23,797 with allyteam 1 winning; answering slot 1 in `acquire`
+  brought it back to its old shape.
+- Checks: `ae-sdk` unit tests for the falloff, the mask, a blast on a cell border and the media.
+  The golden bot match is re-pinned on purpose: allyteam 0 wins at tick 10,718 (was 10,586,
+  digest `1d1fbe8f…`), the same at 4, 1 and 2 workers, with 224 kills, 494 impact craters, 848
+  blasts and 484 splash hits; no step steeper than allowed, no shot while dying; the test now
+  asserts blasts, splash hits and impact craters. A control run of the new code with the old
+  content reproduced the old match exactly. `ae-headless --test packages` is re-pinned
+  (`2454e682…`); `ground_feed`, `skirmish_stream`'s sight test and the unit commands test pass.
+  Reviews (determinism, logic, terms) found no defect; their nits are fixed. The 10,000-fox aim
+  test passes after 1b (10,000 against 120 for 600 ticks, the same at 4 and 1 workers, under a
+  12 GB cap; a sixth of them Heavies with the machine gun and blasts). Not run: the full suites.
+
+### Stage 2a, built (2026-12-12): collision queries, behaviour unchanged
+
+Stage 2 is split like stage 1: 2a adds the engine's queries and changes no match; 2b makes instant
+weapons physical and re-pins.
+
+- **`Volume` in `ae-sdk`** (`ae_sdk::spatial`, feature `spatial`): the same name, layout and view
+  class, so its id and digest part are unchanged; `ae_abi::engine::VOLUME` and the shape constants
+  `ae_abi::volume::{FIT, SPHERE, BOX, CYLINDER, ELLIPSOID}`. Skirmish's components crate re-exports
+  it, and `fit_volumes` stays in Skirmish.
+- **Exact segment tests** (`ae_spatial::solid`): a `Solid` is a shape (sphere, box, cylinder,
+  ellipsoid) at a centre in the unit's frame (x forward, y up, z right, from its ground point),
+  turned by its `Orientation`; `Solid::enter` gives the least t in 0..=1 (closed: a tangent hits; a
+  start inside hits at +0). Ported from the client's picking (`client/skirmish/src/pick.rs`) to the
+  sim's float rules. The curved shapes take their discriminant without cancellation
+  (`a·r² − |o×d|²`, the 2D and scaled forms for the cylinder and ellipsoid): the first form, about
+  the segment's start, missed a 1 m ball 3 km away in a float32 emulation. A `FIT` (not yet fitted)
+  volume is an upright cylinder of `Body.radius`, as `fit_volumes` makes for a body with no model,
+  and so is one with a value that is not finite or beyond ±65,536 m.
+- **The 3D segment query** (`ae_spatial::solid::Solids`): its own grid over the ground points, each
+  item's radius a bound that holds the solid however it turns; candidates come from the 2D walk
+  (`Grid::sweep`'s, shared) and are tested exactly; hits in `(toi, id, item)` order, or the first
+  only, which stops once a bounding disc is entered past the best hit. The discs are padded per
+  query by `2^-18` of the ray's coordinates, length and largest bound (about 0.2 m at 20 km), so the
+  cull and the early stop never drop a hit `enter` finds. `Grid::sweep`'s disc test takes the
+  same cancellation-free form (its bits changed; only benches and tests use it).
+- **The ground march** (`ae_ground::ray::march`): it walks the 8 m cells the segment's horizontal
+  projection crosses and solves, per cell, where the segment meets the bilinear blend of the cell's
+  corners (the heights `sample::bed` gives, bit for bit; `sample::height` is the same without the
+  normal). Water is hit where the segment enters the level from above over a bed below it; the bed
+  wins a tie. The segment is clipped to the map; nothing off the map is hit.
+- **`host(spatial)`** keeps its query (`Position`, `Body`, without `Dying`) and reads `Ground`,
+  `Orientation` and `Volume` as optional components (`HostDecl::optional`, `Chunk::optional`: reads
+  for layering, not query terms; a row without `Ground` or `Volume` is no solid, one without
+  `Orientation` is upright). It takes the ground from `host(ground)` through a world-scoped shared
+  map (`HostCtx::share`, `shared`) and runs after it where a module schedules both
+  (`HostDecl::after_scheduled`, an `after` edge only when the other end is scheduled). The rays see
+  this tick's positions, `Ground` and ground commit, and the last tick's `Orientation` and `Volume`
+  (`face` and `fit_volumes` run later).
+- **The `spatial:rays` query** (`ae_abi::query::SPATIAL_RAYS`, `ae_sdk::spatial::rays`): 40 bytes a
+  ray in (from, to, a `skip` entity, flags; since stage 2b a `collide` mask and the shooter's allyteam), 32 bytes out (entity, toi, kind, point), the first hit by `(toi, kind, entity)`; 102 rays a call (the wrapper
+  splits a batch). A coordinate that is not finite or beyond `RAY_LIMIT` (65,536 m), an unknown
+  flag or too many rays traps. Answered per world and build (`SpatialIndex::{ops, answers}`;
+  `ae_query` asks stream answers, then the batch's index, then the plugins): a system in a layer
+  after `host(spatial)` sees this tick's build, one in or before its layer the last.
+- **Schedule**: `spatial` reads `Ground`, so it follows `ground_fixed`, and `face` (it writes
+  `Orientation`) follows it: 14 layers (were 13), the same order, the golden unchanged.
+- Checks:
+  - `ae_spatial`: each shape against 4,000-sample f64 sampling (1,500 cases a shape, turned and
+    tilted); sphere, box and cylinder against Parry 0.31.1 (a dev-dependency of `ae_spatial` only;
+    `Cargo.lock` gained 15 packages); the grid against brute force over `Solid::enter`, exactly,
+    for all hits and the first, at 1 and 8 threads; on long rays (300 m to 20 km, 2,400 a range,
+    rims of solids that touch their bound, the FIT cylinder) against an f64 solve, every case within
+    a band of 1e-6 of the distance (the worst needed 1.6e-7), and the grid against brute force
+    with pairs of solids whose entries differ by millimetres. Before the fix both long-ray tests
+    failed at 300 m.
+  - `ae_ground`: the march against 20,000-sample brute force on rough and cratered ground (600
+    segments each), a dip inside a cell, off the map, water entry.
+  - `ae_services --test skirmish`: `rays_hit_units_and_the_ground` turns a box fox and hits its box
+    just inside its long axis and misses just outside, skips it to reach the ground, and checks a
+    level ray into a hill. The golden match is unchanged: allyteam 0 at tick 10,718, digest
+    `1d1fbe8f…`, every part, at 4, 2 and 1 workers; 224 kills, 494 impact craters, 484 splash hits.
+    The 10,000-fox aim test passes (it ran once by mistake in the fixes' run, under a 6 GB cap).
+    `engine_ids`, `ground_feed`, `skirmish_stream`'s sight test and `ae-headless --test packages`
+    (total unchanged, `2454e682…`) pass; the client module builds for WASM; clippy, fmt,
+    `check-math` and the guests' clippy are clean.
+  - Reviews (geometry, determinism and engine rules, integration) found the cancellation, a NaN in
+    a guest-written `Volume` reaching native `sqrt` (an abort), and the ground depending on
+    schedule order without an edge; all three are fixed and verified (a float32 harness of 20,000
+    rays a range up to 120 km, the cull checked with its pad forced to 0 failing).
+- Known limits: `host(spatial)` builds a second grid each tick, its cost unmeasured.
+
+### Stage 2b, built (2026-12-12): instant weapons along rays, line of fire, spread
+
+- **The ray op filters by relation**: a ray's flags are a weapon's `collide` mask as it is, and its
+  former padding the shooter's allyteam (still 40 bytes). `host(spatial)` reads `Team` as an
+  optional component and the first-hit walk passes through units whose relation is not in the mask
+  (`Solids::segment_one_where`, `segments_where`). The bits and the rule (`ae_abi::collide`, with
+  `relation`) are one source for rays and explosions. `OWN` matches nothing in a ray (the shooter is
+  never hit); a row without a `Team` is neutral to a ray, and `on_hit` (which reads `Team`) does not
+  see it. The water's surface stops a ray from either side.
+- **`fire`** collects the call's firing slots (the `prepare` hook runs then, without side effects),
+  asks their lines of fire in one `rays` call and the shots of those that fire in a second, emits in
+  the order it collected and tells the `fire` hook of each shot made. Rays leave from the muzzle (the
+  fire-from bone on the shooter's `Ground`, `FLASH_OFFSET` ahead). A shot goes as far as its range
+  (at least 1.05 times the distance to its point) and goes off on the first unit, ground or water
+  its weapon collides with (1 cm short of a surface), or is lost; what it met sets its medium and
+  whether it digs. `target_only` weapons keep stage 1's hits: no ray, line of fire or spread.
+- **Aim points** lie on the target's own axis at its chest's height, so inside its volume however it
+  leans; for one whose chest is under water but whose top is not, half way up what is out, seen from
+  above. `fit_volumes` fits boxes to the model's standing pose (`ModelInfo::stance_min`,
+  `stance_max`), not its T-pose, which was 1.5 to 1.7 times too wide for three mechs.
+- **Spread**: uniform over the ellipse of `spread_h` and `spread_v` (half-angles, radians, at most
+  0.5, measured across the aim), plus `spread_moving` while the shooter moves, from
+  `ae_sdk::weapons::shot_hash(entity, tick, slot, k)` (splitmix64's finaliser, chained). Content: the
+  Heavy's cannon 0.006, its machine gun 0.02, the others 0.
+- **Line of fire**: blocked by an ally, if the weapon avoids allies (`avoid: ["ally"]`, the default)
+  and its shots would hit them, or by the ground or water more than 1 m before the point. No content
+  weapon's shots hit allies, so none is held for one. A blocked slot never fires.
+- **A blocked unit** (agreed with the user on 2026-12-12):
+  - Once slot 0 has been blocked for 0.5 s (`SETTLE`), `fire` looks for a place to shoot from
+    (`find_spots`): 21 places 16, 32 and 64 m away in seven directions, inside 0.85 of the range,
+    each tested with a ray from the muzzle's height above what the unit stands on there (the bed of
+    a lake, for a class that does not float). The nearest clear one goes into `Seek`, and `orders`
+    sends the unit there. With none clear an attack-moving unit goes 32 m closer and looks again.
+    It looks every 0.5 s, and again from where it arrives; a place it could not get to is not tried
+    again from there (`Seek::tried`).
+  - Who moves: units on an attack order, and units with no orders at will, the latter within 40 m of
+    their post (`Engage::leash`), to which they return 1 s after they last had a target. "Hold
+    position" stops both, also on their way. Units on a plain move keep going.
+  - Giving up: after 5 s blocked (`Engage::patience`; 10 s on the way to a place, 0.5 s when the
+    water blocks, as no place helps) the slot leaves that target alone for 15 s. Until those are over
+    it is *wary* (`Arms::wary`): every 0.5 s it casts lines of fire to eight of its enemies, nearest
+    first, the next eight the next time, and takes the nearest clear one; a target blocked for 0.5 s
+    it gives up on as soon as another is clear. While it fires it stays wary (its reload and 1 s
+    after each shot), so it does not leave an enemy it hits for one it cannot see. With none clear it
+    has no target: an attack order goes on, a unit away from its post goes home. Then it tries the
+    nearest again, and the unit may look for a place.
+  - Back before the 15 s are over (agreed with the user on 2026-12-13): the wary looks take in the
+    targets given up on too, and one that was seen hidden since and no longer is may be taken again
+    (`Arms::sighted`). One whose line looked clear all along was blocked by what the looks do not
+    see (they start above the unit's axis, not at its muzzle), so it stays given up on. One that hits
+    the unit is taken back at once, blocked or not, when the slot has no target (`Arms::provoked`):
+    once, so one that shoots from where it cannot be shot does not hold the unit up for good (until
+    the slot has shot at it). Return fire does the same with its attacker, and keeps the target it
+    has when one it gave up on hits it. The first look follows a give-up at once.
+  - A block is the slot's, whatever the reason or target, so changing ones do not prolong it; a
+    clear line, giving up, its target's death and having no target end it. A target that leaves the
+    range alive hands its time on to the next.
+  - State: `Arms::{blocked, blocked_at, given_up, given_up_until, wary_until, shots, outcome}` and
+    `Seek`. All times are ticks of the sim and all searches are in a fixed order, so the same at any
+    worker count.
+- An attack order stops and chases only for what the unit's stance may shoot (agreed with the user on
+  2026-12-13): at will as before; on return fire for the target its slot 0 has, its attacker; told to
+  hold its fire it walks on to its point.
+- A unit gets one nav order a tick, the last it was given: nav applies a tick's orders by group, so
+  a stop and then a move in one tick could leave a unit standing.
+- Checks:
+  - Control run (the first version): with every weapon `target_only`, the new code gives stage 1's
+    match (allyteam 0 at tick 10,718), every digest part equal but `Arms`, whose layout grew.
+  - The golden bot match: allyteam 1 at tick 19,547 (it was allyteam 0 at 10,718 before stage 2b, at
+    12,132 in its first version), digest `68b3b964…`, at 4, 2 and 1 workers; 491 kills, 1,263 impact
+    craters, 272 splash hits. Of 3,897 shots 3,881 hit their target, 3 another enemy, 4 the ground, 9
+    nothing, none an ally; the ground blocked 11 slot-ticks, allies none, and no slot gave up. Its
+    length and winner swing with any rule change, so they do not rank the rules. The test no longer
+    asserts that it ends before half its cap of 30,000 ticks; a match with no winner is an error.
+  - As the golden armies rarely meet across a hill, `fight` tests place single units around one
+    (`ae_services --test skirmish`): a unit finds a place and hits; holds its position, gives up and
+    takes the next target; goes out and home again with no orders, and stops when told to on its
+    way; looks again from where it went; fires at the one enemy in the open past five hidden ones (the same at 1 and 4
+    workers, over ranges of two rows); turns to one of two others when its target hides;
+    goes on with its attack order, or home, when all are hidden; passes by a place it cannot reach
+    and one on a lake's bed; gives the next target its own time when one dies; steps aside for an ally
+    its shots would hit and fires at once past one they would not; shoots neither into nor out of
+    the water; misses with a wide spread and digs. Each of the last round's fixes had its test fail
+    before it. Ten deliberate breaks of the first version were each caught, three of them only after
+    the tests were tightened.
+  - Reviews: three of the first version and two of the seeking units, each with a verifier, and one
+    of the fixes; the confirmed findings are fixed but for the limits under TODO. Two more (2026-12-13)
+    read the last changes and the attack orders by stance: five findings, confirmed and fixed (a dead
+    target counted as given up on, and others' hits took return fire off its target, among them).
+  - `ae-headless --test packages` is re-pinned (`a260b996…`). `skirmish` (all 23, with the 10,000-fox
+    aim test), `skirmish_stream`, `engine_ids`, `ae-headless`'s `replay` and `lockstep` pass; the
+    client module compiles for WASM; clippy, fmt, `check-math` and the guests' clippy are clean. Not
+    run: the full suites, the client, the GPU tests, any measurement.
+
+### Stage 3a, built (2026-12-13): script slots given out by the runtime
+
+- A script's slot was its entity index, so every shot in the air would have pushed units' indices
+  toward the arena's end. Now `Script::slot` holds it (slot + 1; 0: waiting; `RELEASED`: finished),
+  given by the runtime between layers, before each layer with a system that writes `Script`: the
+  lowest free slots, to the waiting rows in the order of their entities. The slots in use are read
+  from the rows each time, so there is no allocator state to save, and a slot is free once its row is
+  gone, however it went. The `script.slots` record names the component and the field, so the engine
+  names neither. `script_slots!` now bounds the units with an unfinished script at once, not the
+  entity indices; one too many is an error that says so.
+- The field is not hashed (it decides an address alone): the golden match, the packages digest and the
+  `coroutines` digests did not move. `coroutines` runs 3,750 units in 3,800 slots with entity indices
+  past them, checks that the slots held are distinct and within the most units there were at once,
+  compares the arena's bytes at 1, 2, 4 and 8 workers, and runs out of slots on purpose.
+- Costs one pass over the `Script` rows a tick (not measured).
+
+### Stage 3b, built (2026-12-13): shots that fly
+
+- **Rows**: `ae_sdk::shots` (feature `shots`): `Shot` (its owner, target, weapon, when it was fired and
+  ends, what it may hit, its gravity, and what its explosion will be, fixed as it is fired: its owner
+  may die), never streamed as it names its owner and target; `ShotMotion { pos, vel }`, interpolated;
+  the event `ShotImpact`. The module also has the arithmetic of flight, which the game aims by and the
+  engine flies by: one parabola-exact step, the launch for a point (low or high, solved for the time),
+  the lead (exact without gravity; else two fixed iterations and one Aitken step) and the chords that
+  stand for an arc.
+- **`host(shots)`** (`ae_services::shots`, offered by `SpatialPlugin`, right after `host(spatial)`)
+  steps every shot and sweeps the step against that build's solids, the ground and the water, by the
+  rule of `spatial:rays`; each unit where it was meanwhile (`Solids::segment_moving_where`, from the
+  `.prev` columns of `Position` and `Ground`; one that moved over 4 m on an axis counts as put there).
+  One that meets something, is past its end or whose numbers are broken emits one impact; the game
+  despawns it. No state between ticks.
+- **Skirmish**: a weapon's `family: "projectile"` with `speed`, `gravity` (0: straight), `arc` (`low`,
+  `high`, `auto`), `lead` and `speed_spread`. `fire` aims at where the target will be (its velocity; the
+  height from a ray down to the ground there), checks the line of fire along the arc's chords (8 flat,
+  7 steep), and spawns the shot; `impacts` (before `fire`) turns the impacts into explosions and
+  despawns the shots. Out of the shots' reach is a block (`blocked::REACH`). With `auto`, the ground in
+  the flat arc's way sends it over (`Arms::arc`), once the gun is raised. Wary looks and the search for
+  a place follow the arc. A blocked projectile slot looks again 0.5 s after its last look (`Arms::looked_at`), as an
+  arc is several rays.
+  A unit that went for a place keeps its target for 10 s in all, not only until it arrives.
+- A shot fired in tick T first moves in T+1. The schedule has 14 layers still.
+- Against the design: drag waits for stage 4's phases; gravity is each weapon's; the lead has the
+  extrapolation; `Shot` carries its explosion's fields.
+- **Seen by the player**: `view_shots`, a stream system, sends `ShotMotion` (and its `.prev`) of the
+  observer's own side's shots and of those in its line of sight where they are; radar shows none. The
+  client module (`client/skirmish/src/shells.rs`) draws each as a streak of glowing one-particle bursts
+  (the kind `shell` in `effects.json`), 6 a tick of flight at fixed moments, so it looks the same at any
+  frame rate. At most 512 bursts a frame: past about 170 shells in view at 60 frames a second the
+  streaks thin out.
+- **Content**: the Heavy's cannon: 100 m/s, gravity 20 m/s², the flat arc, spread 0.006 across and 0.003
+  up. Its machine gun and the other weapons are instant still.
+- Checks:
+  - `ae-sdk`'s unit tests: launches pass through their point, steps keep to the arc
+    (the flat one within 2 cm 2 km from the origin and 15 cm at 18 km, the high one within 5 and 60), a
+    led shot meets a target at 26 m/s within 0.5 m, a straight one exactly or not at all.
+  - `ae_services --test shots` (its own guest): 393 lanes where a shot and a ball at 26 m/s meet or
+    pass, against an f64 solve, to 10 cm; broken motions, lifetimes and falling; an ally in
+    the way, a unit put across the path, one that sinks past it; 1, 2 and 4 workers.
+    With the units taken as standing it fails. `ae_spatial`: the moving sweep against brute force.
+  - Control: with the code in and no weapon using it, the golden match was the same but for `Arms`' new
+    field, the event cursors and the two empty parts.
+  - `fight` tests: shells arrive after their flight and hit; lead a walking target, and fall behind it
+    without the lead; go over a hill with `auto` and are stopped by it with `low`; a shelling unit finds
+    a place (its looks are more than 102 rays). The earlier tests about lines of fire keep the cannon
+    instant (`of_rays`).
+  - The golden match, re-pinned: allyteam 1 at tick 27,106, digest `1f10f887…`, at 4, 2 and 1 workers;
+    its cap is 45,000 ticks now. 5,067 of 10,184 shots were shells, at most 44 in the air at once.
+    Tracked once, shell by shell: of 5,058 that ended, 3,730 (74%) came down after their target had
+    died in the flight; of the rest 99% were on a target that stood and all on one that kept its course,
+    69% on one 3 to 8 m off it, 43% on one farther off.
+  - `packages` is re-pinned (`04d3ebb7…`); `skirmish` (33), `skirmish_stream`, `lockstep`, `replay` pass.
+- Reviewed by three agents, their findings checked by three more: 15 confirmed, 14 distinct, all fixed,
+  each behaviour one with a test that failed before:
+  - a shell whose shooter had died took a unit on return fire off the enemy that still shot at it (2 s
+    without a target in the test): only an attacker that lives is recorded (`Attacked`);
+  - shells sent high by their spread or uphill ended in the air: a falling shot now lives until it is
+    past all ground, a straight one by the speed its spread gave it;
+  - a blocked gun looked in fixed ticks, whether aimed or not;
+  - content could stop a match midway: a `high` or `auto` weapon that climbs past 32,768 m is refused at
+    load, and a meeting point more than 32,768 m off counts as out of reach;
+  - none of it changed the golden match's course (re-pinned for `Arms`' new field, `Attacked` and the
+    shots' ends);
+  - the tests: splash, the damage of a direct hit and the raised gun are checked on their own now.
+
+### Stage 4, built (2026-12-13): overkill, phases, guidance, interception
+
+- **Overkill.** `incoming` adds up what the shots in flight at each target will likely do to it: the
+  damage less the armour, times the chance of a hit. A steering shot is nearly sure; a falling one is the
+  less sure the faster its target walks and the farther it has to go. `Seen::due` is that over the
+  target's health. A slot that chooses for itself takes targets at 0.75 or more last (the one it already
+  has, at 1.0 or more), never not at all.
+  - The user's rule: this is for automatic choice only. An explicit order to attack a unit may be passed
+    over only where its death is as good as certain (a slow target, closely homing rockets): the order
+    below, with `Seen::sure`.
+  - `orders`' choice of whom to chase leaves `due` out on purpose, or units would hover between holding
+    and chasing.
+  - Shooters that fire in the same tick do not see each other's shots.
+- **An order to attack a unit** (`command::ATTACK_UNIT`, `UnitCommand::target`; the queue keeps the unit
+  beside the point). A right click on an enemy gives it (ctrl+right click is still the attack-move):
+  the HUD module answers the click with `Command::Target`, so the right button stays the camera's.
+  - `orders` goes after the target until a weapon that may shoot it is in reach, and holds there. If the
+    weapon finds no clear shot, the unit goes closer, unless its stance is to hold position. One that
+    arrives out of range (its place in a large group was, or the target is off the shore) goes again from
+    there. The order ends when the target is gone, or when going again got the unit no nearer. One that
+    names no live enemy the unit can shoot is ignored and leaves the queue as it was.
+  - `acquire` takes the ordered target before any the stance names, also on hold fire. It leaves it only
+    when `Seen::sure` is 1.0 or more and the stance names another: `sure` counts only shots that still
+    steer, hit with a chance of 0.95 or more and cannot be shot down. `marsh_fox_rockets`, the content's
+    one homing weapon, can be, so with today's content an ordered target is never left. If the target
+    lives, the slot returns to it. A gun that shoots down rockets still does that first.
+  - A click on a dying unit is for the ground there (the client's rows carry `dead`, from `Health`).
+  - A target a slot gave up on before the order is taken again when its time is up, or once the slot has
+    seen it hidden and then clear: up to 15 s, when it was an ally that stood in the way.
+  - An attack-move's chase still has the large group's problem: a unit whose place is out of range waits
+    there until the enemy moves.
+  - The target is followed out of sight: the sim's targeting does not look at vision yet.
+  - The golden match keeps its course (no bot gives the order); only `Queue`'s digest part changed, with
+    its layout.
+- **Phases** (`phases` in `weapons.json`; the format is described at the top of
+  `games/skirmish/src/data.rs`): each with a medium, `speed`, `accel`, `gravity`, `drag`, `turn_rate`
+  with `fuel`, `height`, `fuse` and `time`. One ends by its time or at the water's surface. `impacts` puts
+  a shot into its next phase in place, or turns it into its explosion.
+- **Guidance.** `guide` (before `host(shots)`) turns each steering shot toward where it will meet its
+  target, by at most its turn rate. With a `height` it cruises above the ground (or under the surface) and
+  comes down at the end. With `retarget`, one whose target is gone takes the nearest enemy near that place;
+  without, it comes down there. Out of fuel it falls.
+- **Interception.** A weapon's `health` makes its shots targets; a weapon that `targets` `projectile`
+  takes them before units: the nearest in the open that its shots can meet. A shot along rays always hits
+  one; a flying one must come within 0.5 m, or its fuse. Such a turn at a shot stops the clock of a block
+  without ending it. `shoot_down` takes the damage off.
+- **`targets`**: `ground`, `surface`, `underwater`, `projectile`. `acquire` and an attack-move pass by
+  what the weapon does not pick.
+- **Engine**: `Shot` has `drag`, `fuse`, `health`, `aim` and `fuel`; `host(shots)` does the drag, the fuse
+  (it goes off where the shot passes nearest the middle of a unit, or leaves the fuse's reach) and shots
+  that meet shots. `ae_spatial`'s `Solid::grown` and `Solid::leave` are for the fuse.
+- **Content**: the Amphibious carries `marsh_fox_rockets` in slot 1 (240 m, 45 damage, every 3 s, 15 m up,
+  16 health, retargeting within 60 m), and the Heavy's machine gun also picks rockets. Torpedoes,
+  depth charges and flying interceptors are in tests only.
+- **Against the design**:
+  - Content: the agreed list gives the Amphibious a depth charge, the Hover guided rockets and the Ship a
+    torpedo. There are no Hover and Ship units, and no unit in the matches is under water, so the
+    Amphibious got the rockets.
+  - Interception: a weapon's `health` takes the place of `interceptable`, and `targets: projectile` with a
+    phase's `fuse` that of `target_only` and `fuse_radius`.
+  - Phases: one `collide` mask a weapon, not one a phase; none ends at a point (a `height` brings a
+    steering shot down near its target instead). Leaving the water with no phase for the air loses the
+    shot, as agreed.
+- The schedule has 16 layers (were 14).
+- **Seen by the player**: rockets are drawn as shells are.
+- Checks:
+  - Golden match, re-pinned: allyteam 1 at tick 23,908, digest `007d1f28…`, the same at 4, 2 and 1
+    workers. Of the cannon's shells 48% (1,802 of 3,717) came down after their target had died; with the
+    overkill rule off, 68% (2,572 of 3,795; another course, allyteam 0 wins). The 74% of stage 3b was before
+    there were rockets.
+  - `fight` tests: the overkill rule, of a wary slot too; rockets that follow a turning target, climb over
+    a hill, take the next target (the nearer first) and fall out of fuel; torpedoes at two depths; depth
+    charges by fuse and by time; rockets shot down along rays, by rockets and by straight shells; an
+    attack-move past what the gun does not pick; a gun that rockets pass and that still gives up on a
+    hidden enemy. `ae_services --test shots`: drag, the fuse (beside a ball
+    and past a long box's corner), a shot that meets a shot.
+  - `packages` is re-pinned (`048c1802…`); `skirmish` (43, and the one about passing rockets added since), `skirmish_stream`, `shots`, `ae_spatial`'s
+    solids, `lockstep`, `replay`, `ground_feed`, `input` and the client module's host tests pass. Not run: the GPU tests,
+    `check-math`, the whole workspace's suites (they wait for the merge).
+  - Offscreen, `ae-client --battle --units 1000` drew the fight at 1:31, 1:41, 1:51 and 2:01 with no
+    validation message.
+- Reviewed by three agents, their findings checked by three more. All were confirmed, and the faults in the
+  code are fixed. Two touched the shipped content: a machine gun looked only at the nearest rocket, so one
+  behind a ridge hid the others; and every rocket passing by started the clock of a blocked line again, so
+  the gun never gave up on a hidden enemy. The others needed content that only tests have.
+- Without a test of their own: a machine gun choosing a visible rocket over a nearer hidden one; a throwing
+  weapon's clear lines and places to shoot from; the air effect of an interception; a shot that is shot
+  down in the tick it lands; a shot that leaves the water with no phase for the air; a flying interceptor
+  passing over shots it cannot meet; guns along rays not seeing shots under water; a first slot's turn at a
+  shot not stopping the unit; `guide` passing over targets that will die anyway.
+
+### Stage 5, built (2026-12-13): the beam
+
+- **The weapon.** `"family": "beam"` with `duration` (seconds on for a shot), `sweep` (radians a second it
+  turns by at most) and `reload`, which runs from its end. With a `reload` of 0 it is fired again in the tick
+  it would go off and stays the same beam, from one target to the next, while its line of fire is clear.
+  `damage`, `impulse` and the crater's `depth` and `rim` are a second's. Spreads, `target_only` and
+  `projectile` (as a target or in `collide`) are refused.
+- **In the sim.** `Arms::beam_from` and `beam_until` say whether a slot's beam is on; `fire` sets them and
+  spawns a `Beam` and an interpolated `BeamLine { from, to }` for a new one. Each tick `beam_aims` sends
+  every beam that is on its muzzle, its slot's target point, range and damage factor (over the living units,
+  so a dying shooter's gets none and goes off), and `beams` turns it, casts its ray and emits an `Explosion`.
+  - `Explosion::beam` is the beam's tick number (0: not a beam). `on_hit` takes the armour off a second's
+    damage, once, and does the tick's share of the rest (`tick_share`: whole numbers that add up over any
+    second). Effects show every 0.1 s, `HIT` is posted every 0.5 s.
+  - With its unit on hold fire and no target a beam goes off at once. With no target otherwise it stays as it
+    points until its time is up, and the gun arm stays up with it.
+  - What it digs within half its crater's radius becomes one crater: when it burns the ground elsewhere,
+    goes off, or after a second once that makes 0.1 m.
+- **Other than designed.**
+  - It points where it turned to itself, not along the barrel's axis: the arm aims from the chest, to within
+    2 degrees, and fires from the palm, which at 200 m misses a unit.
+  - It digs by distance, not by ground cell, so that a burn on a border between cells is one crater.
+  - No `pierce`: the ray query gives one hit.
+- **Seen by the player.** `view_beams` sends a `BeamLine` to its own side and to whom sees its muzzle or the
+  place it burns, whole: what it burns in sight shows where it comes from. The far end of one that meets
+  nothing does not count. The client module's `beams` pass draws a ribbon each (at most 8,192, the nearest),
+  over the scene and the particles, and the 64 nearest light what is round them (`Light::beam_raw`).
+- **Content.** The Gunner's and the Demon's gun is a beam: 60 damage a second, range 200 m, always on
+  (`reload` 0), 1.5 rad/s.
+- **Checks.** `ae_services --test skirmish`: damage by the second at 190 m, with and without a reload; no
+  break and no faster turn than its `sweep` from a dead target to the next; off with hold fire and with its
+  shooter's death; digging, a slow one too; refused weapon files. `skirmish_stream`: who sees which beam.
+  `ae_render --test skirmish beams_glow_along_their_lines`: drawn between ticks, at its place alone. The
+  `.dot` goldens have the new pass. The golden bot match has the same
+  winner, at tick 21,925 (23,908 before), at 1, 2 and 4 workers; it and `packages` are re-pinned
+  (`857780b7…`, `e451af25…`).
+  - Offscreen, `ae-client --battle --units 60` drew the Gunners' fight with no validation message.
+  - Reviewed by one agent. Fixed: a copy of `Arms` in every script slot (1,328 bytes a slot; 352 again); a gun
+    that waited out its beam's time after hold fire; damage and range factors that did not reach a beam that
+    stays on; a beam into the air that showed its hidden shooter; slow digging thrown away.
+  - Without a test of their own: changing factors while a beam is on, and the beam into the air seen from its
+    far end.
+  - Not run: the other GPU tests, `check-math`, the whole workspace's suites (they wait for the merge); no
+    time was measured.
+
+**The Scout's laser flash** (2026-12-13). An `instant` weapon may name a `trace`, an effect of no `life` drawn
+from its muzzle to where the shot ends. `fire` sends it as an `FxRecord` with `FX_LINE` (its ends in `pos` and
+`local`), so no shot is an entity and the digests are as before. `view_fx` sends it to whom sees either end; the
+far end of a shot that met nothing (`FX_MISSED`) does not count. In `effects.json` a `line` layer has a `width` (of a
+beam's) and a `life` in seconds; the client draws it in the `beams` pass, fading, where it was fired. The Scout's
+and the Alien's gun has `laser_flash` (1.4, 0.2 s). Offscreen, `ae-client --battle --units 60` drew it with no
+validation message. No test has a line seen from its far end alone, and no time was measured.
+
+**The Heavy's laser bolts** (2026-12-13). A `line` layer has either a `life` (a flash) or a `speed` and a `length`:
+a bolt that flies along the shot's line, and an optional `color`. A layer with `arrives` fires where and when the
+effect's first bolt gets there, if the shot met something. The Heavy's and the Orc's machine gun has `laser_bolts`:
+three red bolts a shot, 67 ms apart (15 a second), 12 m long, at 350 m/s, then sparks. `beams.frag` draws a bolt apart from a
+beam: a white-hot middle in a saturated red glow that covers the scene (light only added washes out on grass) and
+blooms, thinning out to its tail; from afar the middle is spread over a pixel. A bolt gives 0.35 of a beam's
+light. `LIGHT_BEAM` is a capsule: until 2026-12-13 it faded to nothing at its ends, a bar on the ground under a bolt. Only the picture flies: the
+shot hits in the tick it is fired, up to 0.46 s before its bolt arrives at 160 m, and a rocket it destroys is gone by
+then. A bolt follows the unit its shot met as that moves. One that
+met nothing, was shot at a rocket, or whose target died over 0.2 s before it gets there flies on, fades from 60% of
+the shot's length (the record's `dir` has what is left of it) and ends at 90 to 115% of it, with no sparks. The digests are unchanged. No time was measured.
+
+**Bolts of plasma** (2026-12-13). `effects.json` has `plasmas` by name (at most 8), and a bolt's `line` names one
+(`"plasma": "blaster"`); it keeps its `width`, `length`, `speed` and `color`. A plasma has three glows, each with its
+brightness, its falloff and its own shape from tail to nose (`u^tail * sqrt(1 - u^nose)`, of its greatest): the `core`,
+the `envelope` and the `corona`; one without a `color` takes the bolt's. Besides them: the envelope's `hot` colour, the
+brighter head, the wake, how much it covers and blooms, its `turbulence` and its `filaments`. `bolts.vert` draws a box
+round each and `bolts.frag` looks through it: the core, the corona and the filaments are integrated along the ray at
+once, the envelope is marched in 5 to 14 steps through noise displaced by noise, which streams back from the nose. The
+noise is anchored to the bolt's true nose and aged by its own flight, with a seed a bolt, so it holds while the game is
+paused and does not stretch as the bolt leaves the gun or enters its target. Noise and filaments finer than a few
+pixels give way to their mean, and the core is spread over a pixel. The bolts are drawn after the ribbons in the
+`beams` pass, the farthest first. The plain bolts they replaced are gone. A box's far faces alone are drawn, so a
+pixel is shaded once (both were, at first; the picture is the same to 2/255).
+`--bolts-show N` hangs N bolts about the camera's target; their captures repeat bit for bit. Offscreen, near, far, end
+on and in a battle: no validation message. Not looked at in a window, and the cost was not measured: a bolt that fills
+much of the screen is marched at every pixel of it.
+
+(Since thinner, and their patterns scaled to keep their size: § Both ends of a laser.)
+
+**Beams of plasma** (2026-12-13). `effects.json` has `beams`, looks by name (at most 8; `"like"` takes another's and
+changes some of it): `classic`, `ion_stream`, `confined`, `pulse`, `unstable`, `heavy_sweep`. A flash's `line` names
+one (`"beam"`; the Scout's is `confined`); `steady` names the one of the beams that stay on (`unstable`; `heavy_sweep` at first), since the
+sim sends no weapon with a `BeamLine`. A look has a core, a sheath coloured by its density, swells and packets that
+run to the target, a torn corona, a faint halo, filaments, arcs (off but in `unstable`), brighter ends, its ignition
+and shutdown, what it leaves as it turns, and its light.
+
+- **Over its life** (`rays.rs`, the client's alone). Each beam is kept by entity: its seed, its stream's clock, and a
+  direction across it that turns with it by the shortest way. It is there at full length at once, flares, opens its
+  sheath and settles; when its row is gone its core goes first and a glow is left for under 0.1 s. One already on when
+  the observer begins to look has no ignition. A flash has the same phases, quicker if its `life` is short.
+- **Drawn, at first** (`rays.vert`, `rays.frag`; one way is left since, § One way to draw them). A box each. Patterns are in metres from the muzzle, so they keep their size as
+  the beam's length changes. The modes: `legacy` (the ribbon as it was, to 1/255), `ribbon` (the noise seen once, on
+  the near side), `analytic` (each layer's Gaussian in closed form along the eye's ray between the beam's ends and the
+  scene, the noise at three places), `marched` (all by steps), `hybrid` (the default: closed form but for the sheath,
+  which is marched). Marched at 8 steps the core is lost and at 16 the filaments are beads; the hybrid at 8 looks as at
+  16. Unless the LOD is off a beam under 9 pixels a radius is `analytic` at most, under 4 `ribbon`.
+- **As it turns** (`sweep.vert`, `sweep.frag`): a sheet between where it is and where it was 0.05 s ago, and, off in
+  all looks, a fading trail of such sheets.
+- **Light.** The capsule light follows the beam's life and a slow swell; `beams.line_light` sums the inverse square
+  along the line instead (off). The nearest 64 light, bolts with them.
+- **The panel** (gone since, with `beams.mode`, `steps`, `lod` and `panel`): K opened it: look, mode, steps, LOD, speed (down to frozen), light, and a switch for each of 13
+  layers. The same as settings: `--set beams.mode=marched`, `beams.steps`, `beams.look` (a name, `own` or `each`),
+  `beams.layers` (bits), `beams.speed`, `beams.lod`, `beams.lights`, `beams.panel`; `beams.show=N` draws N beams about
+  the focus that stand, turn, change their length and go off and on.
+- **Checked**: module host tests (a side that never flips all round, the phase and seed while it turns, the life);
+  `beams_glow_along_their_lines` in every mode; the panel through the HUD's test; captures near, far, end on, of 1,000
+  beams and in a battle, with no validation message. **Not**: in a window; any time measured; a metal unit close by or
+  night.
+- **Known**: bolts are drawn over beams whatever their depth, beams of one look and the particles as before (TODO).
+
+**Both ends of a laser** (2026-12-13). Bolts are 0.42 as wide as they were (`width` 0.5), the Scout's flash 0.36
+(0.5), the Gunner's beam 0.42 (0.42), and at least 1.6 pixels a radius on the screen where it was 2.5. What happens at
+their ends is the catalogue's: `sparks` (at most 12 kinds) and `bursts` (at most 8; `"like"` as for beams), which a
+`line` and `steady` name as their `muzzle` and `impact`. A burst has a flare, sprays of sparks, vapour and heat, each
+of the last three with the surfaces it shows on (`ground`, `unit`, `water`). `flares.rs` runs them.
+
+- **Flare** (`flares.vert`, `flares.frag`). A box marched front to back: tongues of plasma displaced by noise, coloured
+  by how dense it is, with three uneven hot spots, and arcs. At a gun it is thrown forward; where a shot burns it comes
+  off the surface and leans the way the shot bounces, orange where the target burns and the weapon's colour inside. A
+  shot's grows, cools and goes; a beam's stays, its size and brightness stirred by smooth noise, with short gushes and
+  the beam's own swell.
+- **Sparks** (`sparks.vert`, `sparks.frag`) have no state: a spray is a place, a way, a seed and a time, and the vertex
+  shader finds each spark from its age (gravity and drag in closed form; molten ones come to rest on the ground). So
+  they stay where they were born while the beam goes on. A beam sends sprays off 30 times a second, spread along the way
+  its end went. Each is drawn as long as it went in 0.02 to 0.035 s.
+- **Heat**. A mark on the ground (`Decals::burn`, at most 512, the oldest go first) that glows white to red along its
+  line as it cools and stays dark for 6 s (a bolt's) or 20 s. One where a beam stays is laid again, hotter.
+- **What a beam burns**. The sim sends only a beam's ends. That the ground burns there is the sim's own `burn` effect,
+  ten times a second, which now says only that; heat is laid only between two such places. A unit, a building or a wreck
+  is the row whose radius the end is in. Otherwise the beam ends in the air and nothing burns.
+- **Light**: a point light a flare, off the surface, the 64 nearest; those within 3 m of each other share one's.
+- **Modes, at first** (only the last is left, § One way to draw them; K panel, or `--set bursts.mode=`): `legacy` (the particles there were, layers marked `"legacy"`),
+  `sprites` (three flat samples), `volume` (the hot spots marched too), `hybrid` (the default: those in closed form).
+  15 parts switch (`bursts.parts`, bits). Under 6 pixels a radius a flare takes three samples; sprays thin out with
+  distance.
+- **The sim** is as it was: the lasers' `fire` and `impact` effects have names of their own (`laser_muzzle`,
+  `laser_hit`), and effects of no lifetime are only sent to the client. The bot match's pinned digest holds.
+- **Checked**: module host tests (marks, contacts, a shot's life); the GPU tests of bolts, beams and decals; the bot
+  match; captures in a battle near and far, of 1,000 beams, and of consecutive frames, with no validation message.
+  **Not**: in a window; a beam on a building or on water; night.
+- **Known**: the client has no normal of a unit's surface (a flare on one points back along the shot and away from its
+  middle) and no materials but ground, unit and water; units keep no heat; the panel's speed holds the plasma of beams,
+  not sparks or bolts' flashes (pausing the game holds all). Flares and sparks are drawn after the beams, unsorted with
+  the particles.
+
+**Both ends of a laser, measured** (2026-12-13; RTX 3060 Ti, driver 620.85.02, release, offscreen at 1280x720, 300
+frames a run, two rounds of every case in turn, each round's median given where they differ by 1% or less, as all
+`gpu_total`s do; GPU at 1,950 to 1,965 MHz in most samples; a desktop and a browser were open). `ae-client --bench`
+has two scenes for it, `lasers` (the beams' range) and `live-mech` (1,000 mechs a side from tick 2600, the sim
+running), and takes `--set`, `--bolts-show`, `--client-module` and `--content`. "Before" is the client module and
+content of 46d9cf0, with the wide lasers.
+
+| `live-mech`, ms | before | `legacy` | `hybrid` | `bursts.parts=0` |
+|---|---|---|---|---|
+| far (500 m): GPU | 2.43 | 2.31 | 2.27 | 2.22 |
+| far: `beams` pass | 0.18 | 0.08 | 0.11 | 0.09 |
+| far: render thread's CPU | 0.69 | 0.83 | 0.97 | 0.84 |
+| near (120 m): GPU | 3.46 | 2.93 | 2.75 | 2.69 |
+| near: `beams` pass | 0.64 | 0.15 | 0.22 | 0.16 |
+| near: render thread's CPU | 0.71 | 0.83 | 1.13 | 0.86 |
+
+| `lasers`, GPU / CPU ms | no beams | `legacy` | `hybrid` |
+|---|---|---|---|
+| 100 beams, 40 m | 1.11 / 0.25 | 1.42 / 0.33 | 1.87 / 0.62 |
+| 100 beams, 130 m | 1.13 / 0.25 | 1.40 / 0.33 | 1.84 / 0.60 |
+| 500 beams, 1,100 m (all in view) | 1.14 / 0.25 | 1.23 / 0.54 | 1.55 / 0.99 |
+| 1,000 beams, 1,100 m | 1.14 / 0.25 | 1.27 / 0.75 | 1.67 / 1.48 |
+
+- **The modes of the ends**, 100 beams at 40 m, `beams` pass: `sprites` 0.16 ms, `volume` 0.23, `hybrid` 0.23. At
+  1,100 m all three are 0.24 to 0.25 (the LOD draws them alike).
+- **The modes of the beams**, ends off, 100 beams at 40 m: `legacy` 0.03 ms, `ribbon` 0.10, `analytic` 0.12, `hybrid`
+  0.12, `marched` 0.13. 1,000 at 1,100 m: `legacy` 0.06, all others 0.125.
+- **What each part costs** (the GPU total without it, 100 beams at 40 m / 1,000 at 1,100 m): vapour 0.15 / 0.19 ms,
+  heat and scorch 0.10 / 0.04, flares 0.08 / 0.08, lights 0.04 / 0.01, sparks 0.02 / 0.04. Vapour's is nearly all the particle passes'
+  fixed cost, which a battle pays anyway. Sparks are 0.2 ms of CPU for 100 beams and 0.3 for 1,000.
+- **Bolts**, at 130 m, `beams` pass: 100 take 0.04 ms, 1,000 take 0.10.
+- **Old marks**: `scorched` takes 1.1% longer than before (3.92 to 3.97 ms; its `terrain` pass 1.84 to 1.88), little
+  more than its rounds differ (0.3%; `terrain` 1%).
+- **Limits of it**: counts at 500 and 1,000 are capped (sprays at 8,192, burns at 512, lights at 64), so more beams
+  look cheaper than they are; a fourth of the range's beams go off and on and a hill hides a few; medians, so no
+  spikes; no larger resolution, where what covers pixels costs more.
+
+**The render thread's CPU, cut** (2026-12-13; the same machine, sizes and scenes, after the rebase onto c11c4be; two
+rounds, the module before and after in turn). A spray's sparks are written when it starts, into one of two rings (6,144
+places for lives under 0.6 s, 2,048 for longer), once per frame in flight, and drawn by ranges; `sparks.vert` takes
+the age from the clock. Nearest-first sorting moves indices, and a beam keeps only the sweep its trail can show.
+
+| Render thread's CPU, ms | before | after |
+|---|---|---|
+| `lasers`, 100 beams | 0.63 | 0.40 |
+| `lasers`, 1,000 beams | 1.42 | 0.93 |
+| `live-mech`, near | 1.17 to 1.28 | 0.79 to 0.81 |
+| `live-mech`, far | 1.05 to 1.24 | 0.80 to 0.85 |
+
+The near battle now takes the CPU of the `legacy` effects (0.82 to 0.85). The GPU's totals are unchanged.
+
+**The beams' modes, measured** (2026-12-13; the same machine, ends off, two rounds that agree to 2%). The `beams`
+pass, ms; "12 m" and "40 m" are 100 beams of `lasers`, "battle" is `live-mech` near:
+
+| Mode (steps) | 12 m, 720p | 40 m, 720p | 12 m, 1440p | battle, 1440p |
+|---|---|---|---|---|
+| `legacy` | 0.06 | 0.03 | 0.22 | 0.27 |
+| `ribbon` | 0.13 | 0.10 | 0.47 | 1.11 |
+| `analytic` | 0.15 | 0.11 | 0.54 | 1.31 |
+| `hybrid` (8) | 0.20 | 0.11 | 0.73 | 1.31 |
+| `hybrid` (12, the default) | 0.22 | 0.11 | 0.88 | 1.31 |
+| `hybrid` (24) | 0.30 | 0.11 | 1.14 | 1.30 |
+| `marched` (8) | 0.31 | 0.12 | 1.16 | 1.31 |
+| `marched` (12) | 0.43 | 0.13 | 1.61 | 1.31 |
+| `marched` (24) | 0.80 | 0.16 | 2.95 | 1.31 |
+
+- The battle's beams are small enough for the LOD to draw all but `ribbon` alike. `legacy` is cheaper there because it
+  shades 1.3 million pixels against 7.6 million. Without the LOD `hybrid` takes 1.44 ms.
+- In captures at 1600x900 and 12 m, `hybrid` at 8, 12 and 24 steps differs by at most 1 level of 255, in all six looks.
+  `marched` at 12 steps loses much of the core's white; at 24 it looks near `hybrid`. `analytic` is `hybrid` with
+  three samples of the sheath's noise, and near it in looks.
+
+**One way to draw them** (2026-12-13, the user's choice after the table above). Beams and both their ends are drawn the
+hybrid way; the other modes, the K panel, `beams.mode`, `beams.steps`, `beams.lod`, `beams.panel`, `bursts.mode` and the
+effects' `"legacy"` layers are gone, so the tables above name modes that no longer exist. The look of `marched`, which
+the user liked best, was carried over: the corona is torn by the sheath's own noise, the filaments are as bright as
+marched and not dimmed on the far side, and a ridge is weighed by the density. The noise is taken at 6 to 8 places, 3
+under 9 pixels of radius and 1 under 4. In captures at 1600x900 and 12 m the `unstable` look's mean difference from
+`marched` at 64 steps fell from 1.70 to 0.30 levels of 255 (`marched` at 24 steps: 0.26). The steady beam's look is `unstable`, which has no blur as it sweeps. The cost
+of this version is not measured.
+
+Open items are under TODO, "Weapons".
+
 ## TODO (open, not a priority now)
 
 - **Sound** (§ Sound: our own mixer over SDL3, HRTF from the `hrtf` crate; built and measured,
@@ -12968,8 +13802,9 @@ dropouts at the device (no count of them was taken, and nobody listened: the run
   - The user's choice left from step 9: the budgets. And the proposals not
     yet confirmed (the section's second list). No open question
     remains: the last, the HRIR set, was decided on 2026-12-12.
-  - Skirmish's eleven sounds are synthesised placeholders, not tuned by ear; so are the sound
-    table's levels, `near` and `far`, priorities, budgets and limits, the listener's 0.7 (§ After the first listening), the field's level gains, the limiter's
+  - Skirmish's first eleven sounds are synthesised placeholders, not tuned by ear. The weapons' (laser, blaster, beam,
+    rocket) are mixed from CC0 recordings (`games/skirmish/sounds/SOURCES.md`) and not yet judged by ear. Untuned too
+    are the sound table's levels, `near` and `far`, priorities, budgets and limits, the listener's 0.7 (§ After the first listening), the field's level gains, the limiter's
     values (2 ms, 100 ms, −1 dBFS) and the steal and pause fades.
   - The voice limit under load (over half a frame's period: down by an eighth, floor 32; up 32
     after a second) and the underrun count have run only on a test clock: no frame ran over
@@ -12988,6 +13823,65 @@ dropouts at the device (no count of them was taken, and nobody listened: the run
   - The movement hum (§ Step 8 progress): its numbers (12 voices, 0.5 m/s, 50 to 800 m, the keep rules, the fades, the 1 s retry and stale time) are untuned, and its
     ranking's cost in a big battle is not measured on its own; one loop serves every unit, with no per-class sound and no pitch or gain from speed. While the window is
     minimized the module's voices end (§ Step 8 review fixes); no test minimizes a window.
+
+- **Weapons** (§ Weapons design):
+  - Aircraft and altitude, anti-air; until then no weapon fires from the air.
+  - Targeting limited by what an allyteam sees: `host(sensors)` runs outside the tick, so it needs
+    coverage in the tick first.
+  - Shields.
+  - A `trace` for the Amphibious's gun; a look per beam weapon that stays on (all have `steady`'s: a
+    `BeamLine` does not say whose it is).
+  - Beams, flashes and bolts are not sorted with the particles: their pass runs after, so one shines
+    through the smoke and fire before it (the user's choice over a pass before them). To fix: the packets also give, a pixel, how much light the particles nearer
+    than the beam let through, and the beams are drawn after them by that (the cost to measure, with the user's
+    consent).
+  - Beams: `pierce`; shooting at `projectile`s.
+  - Not measured (with the user's consent): the sim's `beam_aims` and `beams` in a battle of thousands; the lasers
+    with 10,000 a side.
+  - The render thread could also skip effects off the screen, and look burns up by place.
+  - Lasers, not built: refraction about beams and flares; flares from painted flipbooks (there are none); heat on
+    units; shadows from their light.
+  - Multi-phase weapons use their declared range; nothing checks that their fuel lasts for it.
+  - Ship and Hover units, for the torpedo and the rockets.
+  - A shot that meets a shot is looked up by its target alone: no shot hits another by chance.
+  - Shots cruise over the ground as the map starts, not over what craters have made of it.
+  - Not measured (with the user's consent): `incoming`, `guide`, `shoot_down`, and `acquire`'s looks at
+    rockets.
+  - Nav's knockback velocity term, and `ae-sdk`'s default impulse through it.
+  - Death weapons through the explosion (their blast, crater and effect by medium), in place of
+    `craters` and the scripted `explode`.
+  - Per-slot callins: `AIM` and `FIRED` are per unit, so slots above 0 aim like turrets in
+    `acquire` and do not wake the script.
+  - Water, underwater and air blasts are covered only by unit tests: the golden map is dry land.
+  - What `site()`'s host queries in `fire` and `blasts` and `acquire`'s chest refresh cost in a
+    battle (with the user's consent).
+  - A slot capacity above 4: `ae_sdk::aim::Weapons` (aim state) holds 4 slots; raising
+    `weapons::SLOTS` means growing it too.
+  - Measure, with the user's consent: shot spawn and despawn churn through the WASM command path;
+    the target-side fan-out against one from each explosion; the grid against a ported BVH in a
+    crowded battle; `host(spatial)`'s second grid (the solids) and its optional-column lookups.
+  - Line of fire: `avoid` takes `ally` alone. A weapon whose shots hit allies may still hit one
+    beside or behind its target with a spread or a shot that goes past it.
+  - Ten or more enemies whose lines look clear and are blocked at the muzzle, all nearer than one it
+    can shoot, would still keep a slot going round them (it remembers eight).
+  - A unit set to return fire keeps a target it took at will while its attacker is given up on.
+  - While wary (up to 15 s after giving up), an attack-moving unit does not chase enemies out of its
+    range.
+  - With no clear place, an attack-moving amphibian's 32 m closer may be into a lake.
+  - A weapon of the default `targets` still takes a wholly submerged target, is blocked by the water and
+    gives up on it after 0.5 s.
+  - A falling shot's path far from the map's origin is as coarse as f32 there: a high arc at 20 km may
+    end up to 1 m off (the flat one 10 cm).
+  - `auto` goes back to the flat arc only with a new target.
+  - `clear_lines` and `find_spots` take the target where it is, without the lead.
+  - Not measured (with the user's consent): `host(shots)`, its spawns and despawns, the arcs' rays.
+  - Not measured (with the user's consent): the `rays` calls of `fire`, `find_spots` and a wary
+    slot's looks, and the flow field of each unit that goes for a place.
+  - The rays see the last tick's `Orientation` and `Volume` (`face` and `fit_volumes` run after
+    `host(spatial)`): a turning unit's box lags a tick.
+  - Pre-existing: a NaN `Position` or `Body.radius` still aborts natively in `Grid::rebuild`.
+  - Found while designing: `relax`'s doc (`games/skirmish/src/lib.rs`) says callins that come
+    during its sleep wait in `Callins`, but `script::resume` drops callins nobody waits for.
 
 - **Render scale and sharpening** (§ RG12, Built):
   - The game's material samplers get no mip LOD bias for the render scale (NIS's guide:
@@ -13567,10 +14461,13 @@ this choice is the first task of that work, before each feature grows its own co
   need no determinism at all.
   - The blocker is determinism, not capability. A digest must be identical at any worker count, in
     dev and release, on Linux x86-64/aarch64 and Windows. Parry and Rapier make no guarantee that
-    matches: their `enhanced-determinism` feature turns SIMD off and routes float maths through
-    `libm`, which is close to our rules (no FMA, `libm` transcendentals, NaN canonicalised) but has
-    to be tested, and the `parallel` feature's result at different thread counts has to be checked
-    against the sim's own worker counts.
+    matches: their `enhanced-determinism` feature routes float maths through `libm` and turns off
+    glam's SSE2/NEON paths, which is close to our rules (no FMA, `libm` transcendentals, NaN
+    canonicalised) but has to be tested, and the `parallel` feature's result at different thread
+    counts has to be checked against the sim's own worker counts. (Corrected 2026-12-12: since
+    parry 0.30 and rapier 0.35 the 4-lane `wide` SIMD stays on under the feature, only `simd8` is
+    refused; and 0.31.1 still calls the platform's `log2f` and `acosf` with it on, rapier#1054.
+    § Weapons design has the rest.)
   - Integration options, to be settled by the survey:
     1. Use Rapier view-side only (debris, ragdolls, presentation physics) from the observer's stream
        on the render thread, where nothing reaches the digest and only the per-frame cost matters,

@@ -1,0 +1,144 @@
+//! Skirmish's unit hooks (`ae_sdk::weapons::UnitHooks`): one kind,
+//! [`Standard`], for every unit and building ([`hooks`]); per-def dispatch
+//! comes with a second kind. It fires whenever `fire` lets it (the
+//! defaults), holds at 0.9 of its first weapon's range
+//! ([`Standard::engage`]) and takes each hit's share of the damage less its armour
+//! ([`Standard::on_hit`]).
+
+use crate::{
+    ACQUIRE, Armor, BEAM_FELT, BEAM_SHOWN, Death, HOLD_WITHIN, Health, LEASH, PATIENCE, beam_shows, data, effect,
+    explode, names,
+};
+use ae_sdk::aim::Orientation;
+use ae_sdk::anim::Layers;
+use ae_sdk::fx;
+use ae_sdk::life::{self, Dying};
+use ae_sdk::nav::{Body, Position, Team};
+use ae_sdk::script::{Callins, Script, callin};
+use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Hit, UnitHooks, collide, medium, tick_share};
+use ae_sdk::{Entity, despawn};
+
+/// The hooks of the row's kind (one for now).
+pub fn hooks() -> &'static dyn UnitHooks {
+    &Standard
+}
+
+/// Every unit and building.
+pub struct Standard;
+
+impl UnitHooks for Standard {
+    /// Hold at 0.9 of slot 0's reach; attack-moves look for enemies out to
+    /// [`ACQUIRE`] times it. A target out of the line of fire is kept for
+    /// [`PATIENCE`] (`fire` doubles it while the unit is on its way to a
+    /// clear one); with no orders the unit goes up to [`LEASH`] for one.
+    fn engage(&self, _ctx: Ctx, arms: &Arms) -> Engage {
+        if arms.count == 0 {
+            return Engage::default();
+        }
+        let range = data::reach(arms, 0);
+        Engage {
+            mode: Engage::HOLD_AT,
+            a: range * HOLD_WITHIN,
+            b: range * ACQUIRE,
+            patience: PATIENCE,
+            leash: LEASH,
+        }
+    }
+
+    /// The hits that reach the row ([`Hit`]s) that no custom code handles
+    /// (`handled` 0) and that may hurt it (each explosion's collide mask:
+    /// enemies by default): each does its share of the damage
+    /// (`Hit::amount`: the damage times its falloff, truncated, at least 1)
+    /// less the row's [`Armor`] (at least 1); the tick's first hit by
+    /// (allyteam, amount, weapon, owner) shows its weapon's impact, and the
+    /// first such from an enemy that lives (a shell may land after its
+    /// shooter died) is recorded ([`Attacked`]). A building at
+    /// 0 health explodes (its [`Death`] weapon) and is despawned. A unit
+    /// (with a script) that is not dying shows the impact at its chest and
+    /// gets `HIT`; at 0 health it is killed (`life::kill`: its death script
+    /// runs). A dying unit only loses health. A beam's hit
+    /// (`Explosion::beam`) is a second's damage less the armour, of which
+    /// the tick does its share; it shows every [`BEAM_SHOWN`] and gives `HIT`
+    /// every [`BEAM_FELT`].
+    ///
+    /// The calling system (`on_hit`) declares `read(Team, Position, Body,
+    /// Ground, Armor)`, `write(Health, Callins, Attacked)` and `get(Script,
+    /// Death, Layers, Orientation, Dying, BoneId, BoneAnim, Position)`.
+    fn on_hit(&self, ctx: Ctx, hits: &[Hit]) {
+        let (run, i, e) = (ctx.run, ctx.row, ctx.entity);
+        let ally = run.read::<Team>()[i].ally;
+        let armor = run.read::<Armor>()[i].value;
+        // The hits: their total, the first by (allyteam, amount, weapon,
+        // owner), whose weapon shows its impact, and the first from an
+        // enemy that lives, who is recorded.
+        let lives = |e: Entity| run.get_of::<Position>(e).is_some() && run.get_of::<Dying>(e).is_none();
+        let mut total = 0u32;
+        // A beam hits every tick: it shows and is felt only now and then.
+        let (mut hurt, mut felt) = (false, false);
+        let mut first: Option<(u32, u32, u64, u64)> = None;
+        let mut enemy: Option<(u32, u32, u64, u64)> = None;
+        for h in hits {
+            let x = &h.x;
+            if x.handled != 0 || x.flags & collide::relation(x.owner, x.ally, e, ally) == 0 {
+                continue;
+            }
+            let amount = h.amount().saturating_sub(armor).max(1);
+            // A beam's is a second's, less the armour once.
+            total = total.saturating_add(match x.beam {
+                0 => amount,
+                n => tick_share(amount, n, ae_sdk::tick_hz()),
+            });
+            (hurt, felt) = (true, felt | beam_shows(x.beam, BEAM_FELT));
+            let k = (x.ally, amount, x.weapon, x.owner.0);
+            if beam_shows(x.beam, BEAM_SHOWN) && first.is_none_or(|f| k < f) {
+                first = Some(k);
+            }
+            if x.ally != ally && enemy.is_none_or(|f| k < f) && lives(x.owner) {
+                enemy = Some(k);
+            }
+        }
+        if !hurt {
+            return;
+        }
+        let tick = run.tick();
+        let health = &mut run.write::<Health>()[i];
+        health.hp = health.hp.saturating_sub(total);
+        let hp = health.hp;
+        if let Some((.., owner)) = enemy {
+            run.write::<Attacked>()[i] = Attacked {
+                by: Entity(owner),
+                at: tick,
+            };
+        }
+        if run.get_of::<Script>(e).is_none() {
+            if hp == 0 {
+                let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
+                let death = run.get_of::<Death>(e).map(|d| d.weapon);
+                explode(e, death, tick, [p.x, 1.0, p.y], b.radius, 0);
+                despawn(e);
+            }
+            return;
+        }
+        if run.get_of::<Dying>(e).is_some() {
+            return;
+        }
+        let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e)) else {
+            return;
+        };
+        let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
+        let effect = first.and_then(|(_, _, weapon, _)| data::weapon(weapon).explosion.effect(medium::GROUND));
+        if let (Some(n), Some(effect)) = (names(l.model), effect) {
+            let at = fx::at_bone(e, l.model, tick, n.spine2, [0.0; 3], &p, &b, &o);
+            let seed = fx::seed(e, tick, effect as u64, n.spine2);
+            let at = effect::At::new(at.pos, b.radius, seed).on(e, at.local);
+            effect::spawn(tick, effect, at);
+        }
+        let posts: &mut Callins = &mut run.write::<Callins>()[i];
+        if felt {
+            posts.post(callin::HIT);
+        }
+        if hp == 0 {
+            life::kill(e, posts, tick, 0);
+        }
+    }
+}

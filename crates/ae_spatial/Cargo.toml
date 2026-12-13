@@ -12,6 +12,9 @@ rayon.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+# A test oracle for the exact segment tests (ball, cuboid, cylinder), not
+# used by the engine (docs/PLAN.md § Weapons design, Boundary).
+parry3d = { version = "=0.31.1", default-features = false, features = ["required-features", "std"] }
 
 [[bench]]
 name = "spatial"

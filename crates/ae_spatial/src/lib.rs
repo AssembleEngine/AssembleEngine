@@ -14,8 +14,14 @@
 //! rayon pool and are concatenated in chunk order, so the output is the same
 //! for any thread count. Items or queries outside the grid bounds are
 //! clamped into the edge cells for lookup but always tested exactly.
+//!
+//! [`solid`]: units' volumes placed in the world, exact segment tests
+//! against them and [`solid::Solids`], 3D segment queries over a grid of
+//! them, hits in `(toi, id)` order.
 
 use rayon::prelude::*;
+
+pub mod solid;
 
 /// Queries per parallel chunk. Fixed, so chunking never depends on threads.
 pub const CHUNK: usize = 256;
@@ -319,53 +325,58 @@ impl Grid {
     /// along the segment, 0..=1, item index); `values` holds entry times.
     pub fn sweep(&self, queries: &[Segment], out: &mut Hits) {
         self.batch("spatial.sweep", queries.len(), out, true, |q, items, values| {
-            let s = queries[q];
-            let reach = s.pad + self.max_radius;
-            let (dx, dy) = (s.x1 - s.x0, s.y1 - s.y0);
-            let len2 = dx * dx + dy * dy;
             let mut hits: Vec<(f32, u32)> = Vec::new();
-            // Rows of cells the capsule crosses, and per row the x extent of
-            // the segment within that row's slab (plus reach).
-            let (y_lo, y_hi) = (s.y0.min(s.y1) - reach, s.y0.max(s.y1) + reach);
-            for row in self.row(y_lo)..=self.row(y_hi) {
-                // Edge rows also hold items beyond the bounds: open slabs.
-                let base = self.bounds.min_y + row as f32 * self.cell;
-                let slab_lo = if row == 0 { f32::NEG_INFINITY } else { base - reach };
-                let slab_hi = if row == self.rows - 1 {
-                    f32::INFINITY
-                } else {
-                    base + self.cell + reach
-                };
-                let (mut x_lo, mut x_hi) = (s.x0.min(s.x1), s.x0.max(s.x1));
-                if dy != 0.0 {
-                    let ta = ((slab_lo - s.y0) / dy).clamp(0.0, 1.0);
-                    let tb = ((slab_hi - s.y0) / dy).clamp(0.0, 1.0);
-                    let (xa, xb) = (s.x0 + dx * ta, s.x0 + dx * tb);
-                    x_lo = xa.min(xb);
-                    x_hi = xa.max(xb);
-                }
-                for col in self.col(x_lo - reach)..=self.col(x_hi + reach) {
-                    for &i in self.cell_items(col, row) {
-                        if let Some(t) = entry_time(
-                            &s,
-                            dx,
-                            dy,
-                            len2,
-                            self.x[i as usize],
-                            self.y[i as usize],
-                            s.pad + self.radius[i as usize],
-                        ) {
-                            hits.push((t, i));
-                        }
-                    }
-                }
-            }
+            self.sweep_candidates(&queries[q], &mut hits);
             hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             for (t, i) in hits {
                 items.push(i);
                 values.push(t);
             }
         });
+    }
+
+    /// Appends `(entry time, item)` of every item whose disc the swept
+    /// circle `s` touches, in no particular order (each item once).
+    fn sweep_candidates(&self, s: &Segment, hits: &mut Vec<(f32, u32)>) {
+        let reach = s.pad + self.max_radius;
+        let (dx, dy) = (s.x1 - s.x0, s.y1 - s.y0);
+        let len2 = dx * dx + dy * dy;
+        // Rows of cells the capsule crosses, and per row the x extent of
+        // the segment within that row's slab (plus reach).
+        let (y_lo, y_hi) = (s.y0.min(s.y1) - reach, s.y0.max(s.y1) + reach);
+        for row in self.row(y_lo)..=self.row(y_hi) {
+            // Edge rows also hold items beyond the bounds: open slabs.
+            let base = self.bounds.min_y + row as f32 * self.cell;
+            let slab_lo = if row == 0 { f32::NEG_INFINITY } else { base - reach };
+            let slab_hi = if row == self.rows - 1 {
+                f32::INFINITY
+            } else {
+                base + self.cell + reach
+            };
+            let (mut x_lo, mut x_hi) = (s.x0.min(s.x1), s.x0.max(s.x1));
+            if dy != 0.0 {
+                let ta = ((slab_lo - s.y0) / dy).clamp(0.0, 1.0);
+                let tb = ((slab_hi - s.y0) / dy).clamp(0.0, 1.0);
+                let (xa, xb) = (s.x0 + dx * ta, s.x0 + dx * tb);
+                x_lo = xa.min(xb);
+                x_hi = xa.max(xb);
+            }
+            for col in self.col(x_lo - reach)..=self.col(x_hi + reach) {
+                for &i in self.cell_items(col, row) {
+                    if let Some(t) = entry_time(
+                        s,
+                        dx,
+                        dy,
+                        len2,
+                        self.x[i as usize],
+                        self.y[i as usize],
+                        s.pad + self.radius[i as usize],
+                    ) {
+                        hits.push((t, i));
+                    }
+                }
+            }
+        }
     }
 
     /// Run `n` queries in fixed chunks on the current rayon pool. Each query
@@ -422,6 +433,13 @@ impl Grid {
 
 /// First time t in [0, 1] at which the point (x0, y0) + t (dx, dy) is
 /// within `r` of (px, py), if any.
+///
+/// With `f` the start's offset from the point, the discriminant
+/// `b² - len2 c` (`b = f·d`, `c = |f|² - r²`) is taken as
+/// `len2 r² - (f × d)²`, the same value: the first form cancels when `f`
+/// is long (about 1e-7 `|f|²` of `r²` lost), the second is good to about
+/// 1e-7 `|f|` of the segment's distance from the point. The root is
+/// `c / (-b + sqrt(disc))`, which does not cancel either.
 #[inline]
 fn entry_time(s: &Segment, dx: f32, dy: f32, len2: f32, px: f32, py: f32, r: f32) -> Option<f32> {
     let (fx, fy) = (s.x0 - px, s.y0 - py);
@@ -436,11 +454,14 @@ fn entry_time(s: &Segment, dx: f32, dy: f32, len2: f32, px: f32, py: f32, r: f32
     if b >= 0.0 {
         return None;
     }
-    let disc = b * b - len2 * c;
-    if disc < 0.0 {
+    let cross = fx * dy - fy * dx;
+    let disc = len2 * (r * r) - cross * cross;
+    // (A NaN, from products past f32's range, is a miss: never into
+    // `sqrt`.)
+    if disc.is_nan() || disc < 0.0 {
         return None;
     }
-    let t = (-b - ae_math::sqrt(disc)) / len2;
+    let t = c / (-b + ae_math::sqrt(disc));
     (t <= 1.0).then_some(t)
 }
 

@@ -2578,6 +2578,209 @@ fn units_render_over_terrain() {
     assert_clean(&gpu);
 }
 
+/// The beams that are on are drawn from the render world's `BeamLine` rows:
+/// bright along their line, between the last tick's ends and this one's, and
+/// nowhere else; not through the ground.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn beams_glow_along_their_lines() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::Headless;
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use ae_store::ComponentId;
+    use glam::{Vec2, Vec4};
+
+    let gpu = gpu();
+    // Flat ground at 50.
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let mut components = unit_components();
+    for name in ["BeamLine", "BeamLine.prev"] {
+        components.push(ae_store::render::RenderComponent {
+            name: name.into(),
+            id: ae_abi::name_id(name),
+            size: 24,
+            align: 4,
+        });
+    }
+    // Two beams along x, a tick ago and now: one 5 m over the ground that
+    // moved from z 440 to 480, one 5 m under it at z 560.
+    let line = |y: f32, z: f32| -> Vec<u8> {
+        [430.0, y, z, 590.0, y, z]
+            .iter()
+            .flat_map(|v: &f32| v.to_le_bytes())
+            .collect()
+    };
+    let beams = [
+        (line(55.0, 440.0), line(55.0, 480.0)),
+        (line(45.0, 560.0), line(45.0, 560.0)),
+    ];
+    let render = |beams: Vec<(Vec<u8>, Vec<u8>)>| -> (Vec<u8>, glam::Mat4) {
+        let link = ae_render::units::RenderLink::new(components.clone()).with_frame(move |w| {
+            let mut frame = w.begin();
+            for (k, (prev, now)) in beams.iter().enumerate() {
+                let id = |name: &str| ComponentId(ae_abi::name_id(name));
+                frame
+                    .push(
+                        k as u64 + 1,
+                        &[(id("BeamLine"), &now[..]), (id("BeamLine.prev"), &prev[..])],
+                    )
+                    .expect("a beam's row");
+            }
+            // Half way through its tick for as long as the test runs.
+            frame.publish_stamp(ae_store::render::Stamp {
+                tick: 7,
+                published: Instant::now() - Duration::from_secs(1800),
+                period: Duration::from_secs(3600),
+                observer: 0,
+            });
+        });
+        let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            world: Arc::new(link),
+            looks: 0,
+            posed: Vec::new(),
+            capacity: 64,
+            tick_hz: 30,
+            classes: vec![UnitClass {
+                color: [1.0; 3],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: false,
+            }],
+            min_pixels: 28.0,
+            models: Vec::new(),
+        });
+        let camera = {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.4;
+            view.camera.distance = 300.0;
+            view.fog = false;
+            view.camera
+        };
+        let mut run = Headless::new(&gpu, &mut app, target(640, 480), config()).unwrap();
+        run.frames(&mut app, 12).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        run.finish().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        (pixels, lod_view(&source, &camera, 640, 480).view_proj)
+    };
+    let (dark, _) = render(Vec::new());
+    let (lit, view_proj) = render(beams.to_vec());
+    capture("beams", &lit, 640, 480);
+    // How much brighter the brightest of the pixels about a place got.
+    let gain = |x: f32, y: f32, z: f32| -> i32 {
+        let clip = view_proj * Vec4::new(x, y, z, 1.0);
+        let (u, v) = (
+            ((clip.x / clip.w * 0.5 + 0.5) * 640.0) as usize,
+            ((clip.y / clip.w * 0.5 + 0.5) * 480.0) as usize,
+        );
+        assert!(
+            (1..639).contains(&u) && (1..479).contains(&v),
+            "({x}, {z}) is in the view"
+        );
+        let sum = |p: &[u8], i: usize| p[4 * i..4 * i + 3].iter().map(|&c| c as i32).sum::<i32>();
+        (v - 1..=v + 1)
+            .flat_map(|v| (u - 1..=u + 1).map(move |u| v * 640 + u))
+            .map(|i| sum(&lit, i) - sum(&dark, i))
+            .max()
+            .unwrap()
+    };
+    // Half way between the ticks, from end to end.
+    for x in [440.0, 512.0, 580.0] {
+        let g = gain(x, 55.0, 460.0);
+        assert!(g > 100, "bright at x {x}: {g}");
+    }
+    for (what, x, z) in [
+        ("past its end", 620.0, 460.0),
+        ("where it was", 512.0, 436.0),
+        ("where it goes", 512.0, 484.0),
+    ] {
+        let g = gain(x, 55.0, z);
+        assert!(g < 40, "{what}: {g}");
+    }
+    let g = gain(512.0, 45.0, 560.0);
+    assert!(g < 150, "through the ground: {g}");
+    assert_clean(&gpu);
+}
+
+/// A bolt of plasma (`bolts.show`: one that hangs at the focus) is white hot
+/// in its middle and red about it, over a bright ground too.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_bolt_of_plasma_is_white_in_red() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use ae_render::thread::Headless;
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let render = |settings: &str| -> Vec<u8> {
+        let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            world: Arc::new(ae_render::units::RenderLink::new(unit_components())),
+            looks: 0,
+            posed: Vec::new(),
+            capacity: 64,
+            tick_hz: 30,
+            classes: vec![UnitClass {
+                color: [1.0; 3],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: false,
+            }],
+            min_pixels: 28.0,
+            models: Vec::new(),
+        });
+        app.settings += settings;
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.2;
+            view.camera.distance = 30.0;
+            view.fog = false;
+        }
+        let mut run = Headless::new(&gpu, &mut app, target(640, 480), config()).unwrap();
+        run.frames(&mut app, 12).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        run.finish().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    // How many pixels are white hot, and how many are red.
+    let count = |p: &[u8]| {
+        let of = |is: fn(&[u8]) -> bool| p.as_chunks::<4>().0.iter().filter(|c| is(*c)).count();
+        (
+            of(|c| c[0] > 245 && c[1] > 235 && c[2] > 200),
+            of(|c| c[0] > 200 && c[1] < 120 && c[2] < 90),
+        )
+    };
+    let bare = render("");
+    let plasma = render("bolts.show=1\n");
+    capture("bolt_plasma", &plasma, 640, 480);
+    assert_eq!(count(&bare), (0, 0));
+    let (white, red) = count(&plasma);
+    assert!(white > 100 && red > 2 * white, "{white} white, {red} red");
+    assert_clean(&gpu);
+}
+
 /// Terrain edits reach the GPU while rendering: a raised, re-materialled
 /// square uploaded as texture regions (`TerrainEditor` →
 /// `TerrainApp::terrain_edits`) lifts the unit standing in it to the new

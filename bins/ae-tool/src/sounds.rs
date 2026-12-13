@@ -33,6 +33,7 @@ fn lines(table: &Table, listener: f32, at: &[f32]) -> Vec<String> {
     // Each sound's name, level, near and far.
     let mut sounds: Vec<(&str, f32, f32, f32)> = (table.effects.iter())
         .map(|(name, e)| (name.as_str(), e.level, e.near, e.far))
+        .chain(table.beams.iter().map(|b| ("beams", b.level, b.near, b.far)))
         .chain(table.movement.iter().map(|m| ("movement", m.level, m.near, m.far)))
         .chain(table.din.iter().map(|d| ("din", d.level, d.near, d.far)))
         .collect();

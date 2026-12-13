@@ -85,7 +85,8 @@ They sit in the game's schedule beside its WASM systems and follow the same read
   material, the ground evened out so no step blocks a unit) and change costs while units move. Navigation repairs
   its paths at most every 2 s, for all the edits since, and moves buried units out. The renderer
   patches its heightfield in place the tick an edit is made.
-- **Spatial index** (`ae_spatial`): batched radius, box, nearest-k and sweep queries.
+- **Spatial index** (`ae_spatial`): batched radius, box, nearest-k and sweep queries, and rays
+  against units' exact volumes and the ground (`spatial:rays`).
 - **Sensors** (`ae_sensors`): line-of-sight and radar grids for each team, the basis of fog of war.
 
 10,000 units cross a 2,560-cell water map in 4.6–4.75 ms per tick on 8 workers, with the same
@@ -115,7 +116,7 @@ that a player owns the units it orders.
 
 `games/skirmish` is the one game, and it is defined by data: units, buildings and weapons are JSON
 files checked against the game's schema. Two teams have bases, factories, weapons, armour and command
-queues (move, attack-move, stop). Host-side bots play either side through the same commands a player
+queues (move, attack-move, attack a unit, stop). Host-side bots play either side through the same commands a player
 sends. Allyteam 0 fields four mechs from Quaternius' Animated Mech Pack (CC0); allyteam 1 fields
 four of Quaternius' monsters (CC0), each with the stats of the mech it stands in for. They aim
 their gun arm or head before they fire, shoot while running, and play a death animation.
@@ -202,13 +203,13 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/` and `audio/`) | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
-| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
+| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, attack a unit, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `games/alloc` | Guest heap allocation probe for `tests/guest_alloc.rs` | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |
-| `crates/ae_ground` | The map's ground and its edits: fields on copy-on-write 64 × 64 pages (`page::Paged`), ground versions and the store that commits edits and digests them by pages (`version::{GroundVersion, GroundStore}`; nav's terrain holds a version; the `ground` host system, before `nav`, commits each tick's terrain edits into its world's store and, given an `out::GroundOut`, publishes the versions for readers outside the sim), the cell edits (`edit::{CellEdit, Material, apply_ground}`), the ground under a point as the renderer draws it, under the sim's float rules (`sample::{bed, surface}`, each unit's `Ground`) and the crater code (`crater::Crater`, over any grid through `GroundCells`); `ae_nav` re-exports the edits and craters | new (carved from `ae_nav`) |
+| `crates/ae_ground` | The map's ground and its edits: fields on copy-on-write 64 × 64 pages (`page::Paged`), ground versions and the store that commits edits and digests them by pages (`version::{GroundVersion, GroundStore}`; nav's terrain holds a version; the `ground` host system, before `nav`, commits each tick's terrain edits into its world's store and, given an `out::GroundOut`, publishes the versions for readers outside the sim), the cell edits (`edit::{CellEdit, Material, apply_ground}`), the ground under a point as the renderer draws it, under the sim's float rules (`sample::{bed, surface}`, each unit's `Ground`), the ray march over it (`ray::march`) and the crater code (`crater::Crater`, over any grid through `GroundCells`); `ae_nav` re-exports the edits and craters | new (carved from `ae_nav`) |
 | `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim | pathsim (`reference` unchanged; service carved from it) |
-| `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams | new |
+| `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams; exact segment tests against volumes and the 3D segment query (`solid`) | new |
 | `crates/ae_framegraph` | Frame graph declare/bake/barriers (colour, depth, several writers per resource), plus the declaration decoder | ecs_sim `frame_graph` |
 | `crates/ae_ui` | RmlUi documents and data models over a C ABI, the imports and calls of a client module's UI half, and the engine text backend | new |
 | `sdk/ae-ui-sdk`, `client/` | The client module's UI API, and Skirmish's client module (`client/skirmish`: HUD, intelligence panel and scene renderer) | new |
@@ -461,7 +462,8 @@ panel; **Show intelligence** shows it again. `I` does the same as the button. Th
 belongs to the module: a click selects the own unit whose volume (a box around its model, tilted
 with it) the click's ray meets first, else the nearest within 24 px; a drag selects own units
 whose volume's centre is in the box it draws, and Shift adds to the selection; the panel counts the selected units. The right button
-still orders the selection to the ground point (Ctrl attack-moves, Shift queues), and the right or
+still orders the selection to the ground point, or at the enemy under the cursor (Ctrl
+attack-moves, Shift queues), and the right or
 middle drag still turns the camera. Launch with `--observer 1` to see the other team's view.
 
 Skirmish's documents are [`games/skirmish/content/ui/`](games/skirmish/content/ui/) and its UI

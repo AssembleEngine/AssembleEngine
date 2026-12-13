@@ -6,7 +6,7 @@
 //!
 //! | Query | Input after the id | Output |
 //! |---|---|---|
-//! | [`Op::Info`] | — | bones, clips, footprint, min (3 f32), max (3 f32) |
+//! | [`Op::Info`] | — | bones, clips, footprint, min (3 f32), max (3 f32), then the box of the pose it stands in, min (3 f32), max (3 f32) (the first again when its rest pose is one) |
 //! | [`Op::Clip`] | clip (from 1) | duration, tracks (nothing: no such clip) |
 //! | [`Op::Chain`] | bone | count, then from the bone to the root: index, rest local as 12 f32 (3x4, rows first) |
 //! | [`Op::Bone`] | bone | parent (`u32::MAX`: a root), translation (3), rotation (4), scale (3) |
@@ -84,6 +84,9 @@ pub fn query(m: &Model, op: Op, input: &[u8], out: &mut [u8]) -> Result<usize> {
             o.f32s(&[m.footprint()]);
             o.f32s(&m.bounds.min);
             o.f32s(&m.bounds.max);
+            let stance = m.stance.as_ref().unwrap_or(&m.bounds);
+            o.f32s(&stance.min);
+            o.f32s(&stance.max);
         }
         Op::Clip => {
             let Some(c) = (word(input, 2)? as usize).checked_sub(1).and_then(|c| m.clips.get(c)) else {

@@ -397,8 +397,8 @@ pub mod terrain {
 /// The map's ground height at cell `(x, y)` in decimetres, as the map
 /// starts (no [`TerrainEdit`] counts): content, the same on every peer and
 /// at any point in a tick. Under water this is the water's surface (the
-/// ground there is this less [`start_water`]). A cell off the map traps; the
-/// engine's nav service answers it (`nav:ground`).
+/// ground there is this less [`start_water`]). A cell off the map is clamped
+/// to it; the engine's nav service answers it (`nav:ground`).
 pub fn start_ground(x: i32, y: i32) -> i32 {
     let mut input = [0u8; 8];
     input[..4].copy_from_slice(&x.to_le_bytes());
@@ -505,6 +505,14 @@ pub struct MovementClass {
     pub max_depth: u32,
     /// Floats over water of any depth (and still crosses land).
     pub hover: bool,
+}
+
+impl MovementClass {
+    /// Its units stand on the water's surface (a hovercraft, a ship); the
+    /// others on the bed under it (`Ground::y` is either).
+    pub const fn on_surface(&self) -> bool {
+        self.hover || self.min_depth > 0
+    }
 }
 
 /// [`MovementClass::max_depth`]: no limit.

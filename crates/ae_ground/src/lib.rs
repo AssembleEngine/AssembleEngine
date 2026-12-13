@@ -14,10 +14,13 @@
 //!   terrain holds one).
 //! - [`sample`]: the ground under a point (height and normal) as the
 //!   renderer draws it, under the sim's float rules.
+//! - [`ray`]: where a segment first meets that ground, or enters the
+//!   water, under the same rules.
 
 pub mod crater;
 pub mod edit;
 pub mod out;
 pub mod page;
+pub mod ray;
 pub mod sample;
 pub mod version;

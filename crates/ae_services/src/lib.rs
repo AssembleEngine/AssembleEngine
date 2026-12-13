@@ -9,7 +9,11 @@
 //!   ([`ground`]), before `nav`, commits the terrain edits to the world's
 //!   ground store and carries its digest.
 //! * [`spatial::SpatialPlugin`]: `spatial` rebuilds the spatial index from
-//!   every `Body`, for module systems' `ae_sdk::spatial_radius` queries.
+//!   every `Body`, for module systems' `ae_sdk::spatial_radius` queries,
+//!   and with it the answers to `spatial:rays` (`ae_sdk::spatial::rays`):
+//!   segments against the bodies' volumes, the ground and the water.
+//!   With it comes `shots` ([`shots`]), which flies the module's shots
+//!   (`ae_sdk::shots`) through the same build.
 //! * [`catalog::CatalogPlugin`]: `catalog_spawn` spawns catalogue defs
 //!   from `SpawnRequest` events, with their allyteam and position, and
 //!   it answers `content:read` with the content's data files.
@@ -25,4 +29,5 @@ pub mod ground;
 pub mod model;
 pub mod nav;
 pub mod sensors;
+pub mod shots;
 pub mod spatial;

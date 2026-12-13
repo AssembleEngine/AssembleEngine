@@ -5,16 +5,19 @@
 //! as long as it lasts.
 
 use crate::data;
-use crate::{FX_ATTACHED, FX_CHANNEL, Fx, FxRecord};
+use crate::{FX_ATTACHED, FX_CHANNEL, FX_LINE, FX_MISSED, Fx, FxRecord};
 use ae_sdk::expire::Expires;
 use ae_sdk::{Entity, Spawn};
 
 /// Where an effect starts and what varies it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct At {
-    /// World nav x, the height above the ground point, nav y.
+    /// World nav x, the height above the ground point, nav y (under the
+    /// water, with `depth`: added to the height `depth` below the surface).
     pub pos: [f32; 3],
     pub dir: [f32; 3],
+    /// Metres below the water's surface (0: at or above it).
+    pub depth: f32,
     /// Multiplies its layers' sizes (game code's: a unit's radius, an
     /// explosion's size).
     pub scale: f32,
@@ -33,6 +36,7 @@ impl At {
         Self {
             pos,
             dir: [0.0; 3],
+            depth: 0.0,
             scale,
             seed,
             from: Entity(0),
@@ -55,6 +59,28 @@ impl At {
     }
 }
 
+/// Show a shot's line, effect `effect` (one of no lifetime), from `from` to
+/// `to` (world heights); `met`: what it ended at (0: the ground or water;
+/// `None`: nothing), and `on` how much farther it would have gone from there.
+pub fn line(tick: u64, effect: u32, from: [f32; 3], to: [f32; 3], on: [f32; 3], met: Option<Entity>, seed: u32) {
+    ae_sdk::channel::send_value(
+        FX_CHANNEL,
+        &FxRecord {
+            start: tick,
+            expires: tick + 1,
+            pos: from,
+            dir: on,
+            scale: 1.0,
+            effect,
+            seed,
+            flags: FX_LINE | if met.is_some() { 0 } else { FX_MISSED },
+            local: to,
+            to: met.map_or(0, |e| e.0),
+            ..FxRecord::default()
+        },
+    );
+}
+
 /// Start effect `effect` (an index, [`data::effect_id`]) at `tick`. A
 /// system that starts a lasting one issues a spawn command.
 pub fn spawn(tick: u64, effect: u32, at: At) {
@@ -70,7 +96,7 @@ pub fn spawn(tick: u64, effect: u32, at: At) {
                 pos: at.pos,
                 scale: at.scale,
                 dir: at.dir,
-                depth: 0.0,
+                depth: at.depth,
                 from: at.from.0,
                 to: at.to.0,
                 effect,
@@ -87,7 +113,7 @@ pub fn spawn(tick: u64, effect: u32, at: At) {
             pos: at.pos,
             scale: at.scale,
             dir: at.dir,
-            depth: 0.0,
+            depth: at.depth,
             from: at.from,
             to: at.to,
             effect,

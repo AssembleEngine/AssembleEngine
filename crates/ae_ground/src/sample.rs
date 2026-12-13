@@ -30,7 +30,7 @@ pub struct Sample {
 
 /// World height of corner `(cx, cy)` (clamped to `0..=cells`): the mean of
 /// the cells around it, metres.
-fn corner(v: &GroundVersion, cx: i32, cy: i32) -> f32 {
+pub(crate) fn corner(v: &GroundVersion, cx: i32, cy: i32) -> f32 {
     let (cx, cy) = (cx.clamp(0, v.cells_x), cy.clamp(0, v.cells_y));
     let (mut sum, mut n) = (0.0f32, 0.0f32);
     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -83,6 +83,17 @@ pub fn bed(v: &GroundVersion, cell_size: f32, x: f32, y: f32) -> Sample {
         nx: -sx / len,
         nz: -sz / len,
     }
+}
+
+/// The height of the bed at world `(x, y)`: [`bed`]'s `y`, the same bits,
+/// without its normal.
+pub fn height(v: &GroundVersion, cell_size: f32, x: f32, y: f32) -> f32 {
+    let gx = (x / cell_size).clamp(0.0, v.cells_x as f32);
+    let gy = (y / cell_size).clamp(0.0, v.cells_y as f32);
+    let (ix, iy) = ((gx as i32).min(v.cells_x - 1), (gy as i32).min(v.cells_y - 1));
+    let (fx, fy) = (gx - ix as f32, gy - iy as f32);
+    let c = |i: i32, j: i32| corner(v, ix + i, iy + j);
+    lerp(lerp(c(0, 0), c(1, 0), fx), lerp(c(0, 1), c(1, 1), fx), fy)
 }
 
 /// What a surface mover (a ship, a hovercraft) stands on at world

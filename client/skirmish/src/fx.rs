@@ -23,13 +23,18 @@
 //! done. What a frame starts ([`Started`]) goes to the particles, the
 //! decals and the waves.
 
-use crate::effects::{Catalogue, FILE, Layer, LayerKind, surface};
+use crate::beams::Ribbon;
+use crate::effects::{Catalogue, FILE, Layer, LayerKind, Line, Shows, surface};
 use crate::feed::{
     ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X, ATTR_VIEW, ATTR_WATER, ATTR_X,
     ATTR_Y, Feed, VIEW_SEEN,
 };
+use crate::flares::{Shot, Site};
 use crate::particles::Burst;
-use ae_skirmish_components::{FX_ATTACHED, FX_CHANNEL, FX_RADAR, FX_WATER, FxRecord, fx_read, fx_write};
+use crate::rays;
+use ae_skirmish_components::{
+    FX_ATTACHED, FX_CHANNEL, FX_LINE, FX_MISSED, FX_RADAR, FX_WATER, FxRecord, fx_read, fx_write,
+};
 use glam::{Quat, Vec2, Vec3};
 
 /// The client's shells: on land, on the water.
@@ -40,6 +45,14 @@ pub const MOTION_TICKS: u64 = 5;
 
 pub use ae_render_sdk::abi::module::SHELL_WATER;
 
+/// A bolt whose target died longer ago than this, seconds, as it gets there
+/// flies on.
+const FALLS_FOR: f32 = 0.2;
+/// One that meets nothing fades from this share of its way on, and ends within
+/// these shares of the shot's length.
+const FADES_FROM: f32 = 0.6;
+const ENDS: [f32; 2] = [0.9, 1.15];
+
 /// What a frame starts.
 #[derive(Debug, Default, PartialEq)]
 pub struct Started {
@@ -49,6 +62,12 @@ pub struct Started {
     /// Blasts in the waves: where (x, z), the crater radius, the seed, and
     /// how long ago it went off (seconds).
     pub blasts: Vec<([f32; 2], f32, u32, f32)>,
+    /// The shots' lines as bright as they still are, drawn this frame only.
+    pub lines: Vec<Ribbon>,
+    /// What the lasers set off at their ends.
+    pub shots: Vec<Shot>,
+    /// Where the sim says a beam burns the ground.
+    pub burns: Vec<Vec2>,
 }
 
 impl Started {
@@ -56,7 +75,50 @@ impl Started {
         self.bursts.clear();
         self.scars.clear();
         self.blasts.clear();
+        self.lines.clear();
+        self.shots.clear();
+        self.burns.clear();
     }
+}
+
+/// `n` of the game's first plasma bolts that hang in the air about `focus` and
+/// stream there, each its own way (the `bolts.show` setting).
+pub fn hang(n: u32, focus: Vec3, now: f32) -> Vec<Ribbon> {
+    let bolt = catalogue()
+        .effects
+        .iter()
+        .flat_map(|e| &e.layers)
+        .find_map(|l| match l.kind {
+            LayerKind::Line(
+                line @ Line {
+                    shows: Shows::Bolt { length, plasma, .. },
+                    ..
+                },
+            ) => Some((line, length, plasma)),
+            _ => None,
+        });
+    let Some((line, length, p)) = bolt else {
+        return Vec::new();
+    };
+    let wide = (n as f32).sqrt().ceil().max(1.0) as u32;
+    (0..n)
+        .map(|k| {
+            let place = |i: u32, n: u32| i as f32 - 0.5 * (n - 1) as f32;
+            let (x, z) = (place(k % wide, wide), place(k / wide, n.div_ceil(wide)));
+            let at = focus + Vec3::new(x * 1.2 * length, 4.0, z * 0.5 * length);
+            let turn = 0.35 * k as f32;
+            let half = Vec3::new(turn.cos(), 0.12 * (1.7 * k as f32).sin(), turn.sin()) * (0.5 * length);
+            let (from, to) = ((at - half).to_array(), (at + half).to_array());
+            Ribbon::new(from, to, 1.0, line.width, line.color).plasma(
+                p,
+                k.wrapping_mul(0x9e37_79b9),
+                now,
+                (at + half - (at - half)).length(),
+                0.0,
+                100.0,
+            )
+        })
+        .collect()
 }
 
 /// The game's catalogue (read at the first call; empty, with a warning,
@@ -97,6 +159,12 @@ pub struct Placed {
     pub local: Option<[f32; 3]>,
     /// The record's `pos` (where it is when its unit is not drawn).
     pub sent: [f32; 3],
+    /// A shot's line ([`FX_LINE`]): its far end (its near one is `sent`).
+    pub end: Option<[f32; 3]>,
+    /// The shot met something there.
+    pub met: bool,
+    /// How much farther it would have gone, metres.
+    pub on: f32,
 }
 
 impl Placed {
@@ -129,6 +197,9 @@ impl Placed {
             to: r.to,
             local: attached.then_some(r.local),
             sent: pos,
+            end: (r.flags & FX_LINE != 0).then_some(r.local),
+            met: r.flags & (FX_LINE | FX_MISSED) == FX_LINE,
+            on: Vec3::from(r.dir).length(),
         }
     }
 
@@ -144,6 +215,9 @@ impl Placed {
             to: 0,
             local: None,
             sent: [x, y, z],
+            end: None,
+            met: false,
+            on: 0.0,
         }
     }
 }
@@ -162,6 +236,11 @@ struct Running {
     /// Its scars and blasts are already on the ground and in the waves (a
     /// lasting effect started again for a new observer).
     marked: bool,
+    /// Where the unit its shot met was when it started (a bolt goes to
+    /// where that has got to).
+    target: Option<Vec2>,
+    /// The effect's time when that was first seen dying or gone.
+    lost: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -357,6 +436,8 @@ impl Fx {
             fired: vec![false; e.layers.len()],
             emitted: vec![None; e.layers.len()],
             marked: false,
+            target: None,
+            lost: None,
         });
     }
 
@@ -393,18 +474,130 @@ impl Fx {
             let e = &cat.effects[r.effect as usize];
             let t = now - r.t0;
             let mut done = true;
+            let bolt = e.bolt();
+            // A bolt's target moves on while it flies.
+            if bolt.is_some()
+                && let Some(end) = &mut r.at.end
+            {
+                let there = entity_at(feed, r.at.to, alpha);
+                if let Some(p) = there {
+                    let moved = p - r.target.replace(p).unwrap_or(p);
+                    (end[0], end[2]) = (end[0] + moved.x, end[2] + moved.y);
+                }
+                let dead = match there {
+                    Some(_) => feed.is_some_and(|f| f.is_dying(r.at.to)),
+                    None => r.target.is_some(),
+                };
+                if dead {
+                    r.lost.get_or_insert(t);
+                }
+            }
+            let (met, lost) = (r.at.met, r.lost);
+            // Whether what gets to its end at `at` stops there.
+            let stops = |at: f32| met && lost.is_none_or(|lost| at - lost <= FALLS_FOR);
             for (k, l) in e.layers.iter().enumerate() {
                 let mark = matches!(l.kind, LayerKind::Scar(_) | LayerKind::Blast(_));
                 if l.on & r.at.surface == 0 || (mark && r.marked) {
                     continue;
                 }
-                let since = t - l.delay;
+                let mut since = t - l.delay;
+                if let LayerKind::Line(line) = l.kind {
+                    let Some(to) = r.at.end else { continue };
+                    let (from, way) = (Vec3::from(r.at.sent), Vec3::from(to) - Vec3::from(r.at.sent));
+                    let long = way.length();
+                    // The part of it that shows, metres along, and how bright.
+                    let (a, b, bright, life) = match line.shows {
+                        Shows::Flash { life, .. } => (0.0, long, (1.0 - since / life).powi(2), life),
+                        Shows::Bolt { speed, length, .. } => {
+                            let head = since * speed;
+                            if stops(l.delay + long / speed) {
+                                let a = (head - length).clamp(0.0, long);
+                                (a, head.clamp(0.0, long), 1.0, (long + length) / speed)
+                            } else {
+                                // Not all at one distance.
+                                let h = (r.at.seed ^ k as u32).wrapping_mul(0x9e37_79b9) >> 16;
+                                let share = ENDS[0] + (ENDS[1] - ENDS[0]) * h as f32 / 65535.0;
+                                let reach = (long + r.at.on) * share;
+                                let x = ((head / reach - FADES_FROM) / (1.0 - FADES_FROM)).clamp(0.0, 1.0);
+                                let bright = 1.0 - x * x * (3.0 - 2.0 * x);
+                                ((head - length).max(0.0), head, bright, reach / speed)
+                            }
+                        }
+                    };
+                    // What it sets off at the gun, and where it burns as it
+                    // gets there: once each, unless it is long past.
+                    let dir = way.normalize_or(Vec3::X);
+                    let mut go = |burst: Option<u8>, site: Site, ago: f32| {
+                        if let Some(burst) = burst.filter(|_| ago < 0.5) {
+                            out.shots.push(Shot {
+                                burst,
+                                site,
+                                seed: (r.at.seed ^ (k as u32 + 1).wrapping_mul(0x9e37_79b9)) ^ site.met as u32,
+                                color: line.color,
+                                age: ago,
+                            });
+                        }
+                    };
+                    if since >= 0.0 && !std::mem::replace(&mut r.fired[k], true) {
+                        go(line.bursts.muzzle, Site::muzzle(from, dir, line.width), since);
+                    }
+                    let gets = match line.shows {
+                        Shows::Flash { .. } => 0.0,
+                        Shows::Bolt { speed, .. } => long / speed,
+                    };
+                    if since >= gets && r.emitted[k].is_none() {
+                        r.emitted[k] = Some(0);
+                        let hits = match line.shows {
+                            Shows::Flash { .. } => met,
+                            Shows::Bolt { .. } => stops(l.delay + gets),
+                        };
+                        if hits {
+                            let end = Vec3::from(to);
+                            let site = match r.at.to {
+                                0 => Site::ground(end, dir, line.width),
+                                unit => Site::unit(end, dir, entity_at(feed, unit, alpha), line.width),
+                            };
+                            go(line.bursts.impact, site, since - gets);
+                        }
+                    }
+                    if (0.0..life).contains(&since) {
+                        let at = |d: f32| (from + way * (d / long.max(1e-6))).to_array();
+                        let mut ribbon = Ribbon::new(at(a), at(b), bright, line.width, line.color);
+                        let t = rays::tuning();
+                        if let Shows::Flash { life, look } = line.shows {
+                            let which = rays::picked(t.pick, look, r.at.seed as usize, cat);
+                            let s = rays::flash_shown(&cat.looks[which as usize].life, since, life);
+                            let side = rays::side_of(way.normalize_or(Vec3::X));
+                            ribbon = Ribbon::new(at(a), at(b), 1.0, line.width, line.color)
+                                .ray(which, r.at.seed, since, side, &s);
+                        }
+                        if let Shows::Bolt { speed, length, plasma } = line.shows {
+                            let seed = r.at.seed ^ (k as u32 + 1).wrapping_mul(0x9e37_79b9);
+                            ribbon = ribbon.plasma(plasma, seed, since, length, since * speed - b, a);
+                        }
+                        out.lines.push(ribbon);
+                    }
+                    done &= since >= life;
+                    continue;
+                }
+                let mut place = r.at;
+                if l.arrives {
+                    let (Some(to), Some(speed), true) = (r.at.end, bolt, r.at.met) else {
+                        continue;
+                    };
+                    let arrives = Vec3::from(r.at.sent).distance(Vec3::from(to)) / speed;
+                    if !stops(arrives) {
+                        continue;
+                    }
+                    since -= arrives;
+                    (place.pos, place.sent, place.ground) = (to, to, false);
+                }
                 if l.rate > 0.0 {
                     let due = (l.rate * since.clamp(0.0, l.duration)) as u32;
                     // A late start skips what it would have emitted.
                     let from = *r.emitted[k].get_or_insert(due);
                     if due > from {
-                        fire(cat, l, &r.at, due - from, 0.0, feed, alpha, out);
+                        fire(cat, l, &place, due - from, 0.0, feed, alpha, out);
                         r.emitted[k] = Some(due);
                     }
                     done &= since >= l.duration;
@@ -415,7 +608,7 @@ impl Fx {
                     }
                     r.fired[k] = true;
                     let n = count(l, r.at.scale);
-                    fire(cat, l, &r.at, n, since, feed, alpha, out);
+                    fire(cat, l, &place, n, since, feed, alpha, out);
                 }
             }
             !done
@@ -534,6 +727,11 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
         (x, z) = (p.x, p.y);
     }
     match l.kind {
+        // `advance` draws it, every frame of its life.
+        LayerKind::Line(_) => {}
+        // (On a unit it says so only for some: `Rays::stand` finds them.)
+        LayerKind::Burns if at.local.is_some() => {}
+        LayerKind::Burns => out.burns.push(Vec2::new(x, z)),
         LayerKind::Scar(size) => out.scars.push(([x, z], size * at.scale, seed)),
         LayerKind::Blast(radius) => out.blasts.push(([x, z], radius * at.scale, seed, age)),
         LayerKind::Particles(kind) => {
@@ -577,10 +775,10 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    fn cat() -> &'static Catalogue {
+    pub fn cat() -> &'static Catalogue {
         static CAT: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
         CAT.get_or_init(|| {
             let path = concat!(
@@ -626,6 +824,7 @@ mod tests {
         }
         feed.entities.push(7);
         feed.shown.push(crate::feed::Shown::Own);
+        feed.dying.push(false);
         let mut r = record(1, "muzzle_flash", FX_ATTACHED, 0.0);
         (r.from, r.local) = (7, [2.0, 1.0, 0.0]);
         let at = Placed::of(&r, None);
@@ -706,6 +905,126 @@ mod tests {
         assert!(!kinds(&out).contains(&c.kind("flash").unwrap()));
         assert!(out.bursts.iter().all(|b| (b.age - 0.5).abs() < 1e-4));
         assert_eq!(out.scars.len(), 1, "on land, its scar");
+    }
+
+    #[test]
+    fn a_shots_line_fades_where_it_was_fired() {
+        let mut fx = Fx::with(cat());
+        let mut out = Started::default();
+        let mut r = record(10, "laser_flash", FX_LINE, 0.0);
+        r.local = [90.0, 4.0, 20.0];
+        fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+        fx.advance(5.0, None, 0.0, &mut out);
+        assert_eq!(out.lines.len(), 1);
+        let first = out.lines[0];
+        assert_eq!(
+            (&first.from[..3], &first.to[..3]),
+            (&r.pos[..], &r.local[..]),
+            "all of it at once"
+        );
+        assert_eq!((first.to[3], first.life[0]), (0.5, 1.0));
+        assert!(first.flight[1] > 0.0, "it flashes");
+        assert!(out.bursts.is_empty());
+        // At its end a glow with no core; then nothing.
+        out.clear();
+        fx.advance(5.17, None, 0.0, &mut out);
+        assert!(
+            out.lines[0].life[0] == 0.0 && out.lines[0].life[2] > 0.0,
+            "{:?}",
+            out.lines
+        );
+        out.clear();
+        fx.advance(5.25, None, 0.0, &mut out);
+        assert!(out.lines.is_empty() && fx.running.is_empty());
+    }
+
+    #[test]
+    fn bolts_fly_to_their_target_and_spark_there() {
+        let mut feed = Feed::default();
+        let mut words = [0u32; crate::feed::ATTRIBUTE_COUNT];
+        (words[ATTR_X], words[ATTR_PREV_X]) = (115f32.to_bits(), 110f32.to_bits());
+        for (c, w) in feed.columns.iter_mut().zip(words) {
+            c.push(w);
+        }
+        feed.entities.push(7);
+        feed.shown.push(crate::feed::Shown::Own);
+        feed.dying.push(false);
+        let hits = |out: &Started| -> Vec<Site> { out.shots.iter().map(|s| s.site).filter(|s| s.met != 0).collect() };
+        let mut fx = Fx::with(cat());
+        let mut out = Started::default();
+        // 100 m along x, at a unit that moves 5 m on.
+        let mut r = record(10, "laser_bolts", FX_LINE, 0.0);
+        (r.to, r.local) = (7, [110.0, 2.0, 20.0]);
+        fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+        fx.advance(5.0, Some(&feed), 0.0, &mut out);
+        // It flashes at the gun, the way it goes.
+        assert_eq!((out.shots.len(), out.shots[0].site.met), (1, 0));
+        assert_eq!(
+            (out.shots[0].site.at, out.shots[0].site.axis),
+            (Vec3::from(r.pos), Vec3::X)
+        );
+        out.clear();
+        fx.advance(5.15, Some(&feed), 1.0, &mut out);
+        assert_eq!(out.lines.len(), 3, "a burst of them");
+        let first = out.lines[0];
+        assert!(first.from[0] > 10.0 && first.to[0] < 100.0, "on its way: {first:?}");
+        assert!(first.from[0] > out.lines[1].to[0], "apart");
+        // All of the first is on its way; its plasma is as old as its flight.
+        assert!(
+            (first.flight[0] - 0.15).abs() < 1e-3 && first.flight[2].abs() < 1e-3,
+            "{first:?}"
+        );
+        assert_eq!(first.flight[1], 12.0);
+        assert_eq!(first.look[0], 1);
+        assert_ne!(first.look[1], out.lines[1].look[1], "not alike");
+        assert!(hits(&out).is_empty(), "not there yet");
+        assert_eq!(out.shots.len(), 2, "a flash a bolt");
+        out.clear();
+        fx.advance(5.4, Some(&feed), 1.0, &mut out);
+        let hit = hits(&out)[0];
+        assert_eq!(
+            (hit.at, hit.met),
+            (Vec3::new(115.0, 2.0, 20.0), crate::effects::met::UNIT)
+        );
+        assert!(hit.axis.x < 0.0, "back at the gun");
+        fx.advance(5.5, Some(&feed), 1.0, &mut out);
+        fx.advance(6.0, Some(&feed), 1.0, &mut out);
+        assert_eq!(hits(&out).len(), 3, "each of them once");
+        assert!(fx.running.is_empty());
+        // Its target dies well before they get there: they fly on and fade
+        // out, 60 m farther or so, with no sparks.
+        r.dir = [60.0, 0.0, 0.0];
+        let flies_on = |fx: &mut Fx, feed: &Feed, t: f32| {
+            let mut out = Started::default();
+            fx.advance(t, Some(feed), 1.0, &mut out);
+            assert!(hits(&out).is_empty());
+            out.lines
+        };
+        fx.from_records(&[r], 11, 0.0, 0, 7.0, None);
+        assert!(flies_on(&mut fx, &feed, 7.0).iter().all(|b| b.from[3] == 1.0));
+        feed.dying[0] = true;
+        flies_on(&mut fx, &feed, 7.03);
+        let past = flies_on(&mut fx, &feed, 7.35);
+        assert!(
+            past[0].to[0] > 115.0 && (0.01..0.95).contains(&past[0].from[3]),
+            "{past:?}"
+        );
+        assert!(flies_on(&mut fx, &feed, 7.9).is_empty() && fx.running.is_empty());
+        // Dead just as they get there: they hit it.
+        feed.dying[0] = false;
+        fx.from_records(&[r], 11, 0.0, 0, 8.0, None);
+        fx.advance(8.2, Some(&feed), 1.0, &mut out);
+        feed.dying[0] = true;
+        out.clear();
+        fx.advance(8.25, Some(&feed), 1.0, &mut out);
+        fx.advance(8.4, Some(&feed), 1.0, &mut out);
+        assert!(!hits(&out).is_empty());
+        fx.advance(9.0, Some(&feed), 1.0, &mut out);
+        // One that met nothing flies on too.
+        r.flags |= FX_MISSED;
+        feed.dying[0] = false;
+        fx.from_records(&[r], 11, 0.0, 0, 10.0, None);
+        assert!(flies_on(&mut fx, &feed, 10.35)[0].to[0] > 115.0);
     }
 
     #[test]
@@ -1024,6 +1343,7 @@ mod tests {
             }
             feed.entities.push(k as u64 + 1);
             feed.shown.push(Shown::Own);
+            feed.dying.push(false);
         }
         let mut fx = Fx::with(cat());
         let mut out = Started::default();

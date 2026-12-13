@@ -33,17 +33,38 @@ pub struct SkirmishBot {
 pub const MOVE: u32 = 1;
 pub const ATTACK: u32 = 2;
 pub const STOP: u32 = 3;
+/// Sets the unit's stance (`ae_sdk::weapons::Stance`); [`stance_command`]
+/// builds it.
+pub const STANCE: u32 = 4;
+/// Attacks one enemy; [`attack_command`] builds it.
+pub const ATTACK_UNIT: u32 = 5;
 const NEW: u32 = 0;
 
-/// A skirmish `UnitCommand { entity, kind, append, x, y }` from `player`
-/// on `stream` (the game's `UnitCommand` id).
+/// A skirmish `UnitCommand { entity, kind, append, x, y, target }` (no
+/// target) from `player` on `stream` (the game's `UnitCommand` id).
 pub fn unit_command(player: u32, stream: u64, entity: u64, kind: u32, append: bool, x: f32, y: f32) -> Command {
-    let mut bytes = Vec::with_capacity(24);
+    let mut bytes = Vec::with_capacity(32);
     bytes.extend_from_slice(&entity.to_le_bytes());
     for w in [kind, append as u32, x.to_bits(), y.to_bits()] {
         bytes.extend_from_slice(&w.to_le_bytes());
     }
+    bytes.extend_from_slice(&0u64.to_le_bytes());
     Command { player, stream, bytes }
+}
+
+/// A skirmish [`ATTACK_UNIT`] command: `entity` is to attack `target`.
+pub fn attack_command(player: u32, stream: u64, entity: u64, target: u64, append: bool) -> Command {
+    let mut c = unit_command(player, stream, entity, ATTACK_UNIT, append, 0.0, 0.0);
+    c.bytes[24..32].copy_from_slice(&target.to_le_bytes());
+    c
+}
+
+/// A skirmish [`STANCE`] command: the stance's `fire` and `flags` in its
+/// `append` field (bits 0..8 and 8..32).
+pub fn stance_command(player: u32, stream: u64, entity: u64, fire: u32, flags: u32) -> Command {
+    let mut c = unit_command(player, stream, entity, STANCE, false, 0.0, 0.0);
+    c.bytes[12..16].copy_from_slice(&((fire & 0xFF) | (flags << 8)).to_le_bytes());
+    c
 }
 
 fn field(rt: &Runtime, component: &str, name: &str) -> Result<usize> {

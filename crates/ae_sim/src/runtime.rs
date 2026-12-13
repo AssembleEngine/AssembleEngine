@@ -39,6 +39,9 @@ struct ScriptArena {
     offset: u32,
     slot_bytes: u32,
     slots: u32,
+    /// The component whose rows hold slots, and where in it the slot is.
+    component: ComponentId,
+    field: u32,
 }
 
 impl ScriptArena {
@@ -160,6 +163,9 @@ pub struct Runtime {
     events_at: u32,
     /// The module's coroutine slot arena (`ae_abi::script`), if it declares one.
     scripts: Option<ScriptArena>,
+    /// Per layer: a system of it writes the arena's component, so the rows
+    /// that wait for a slot get one before it ([`Runtime::give_slots`]).
+    gives_slots: Vec<bool>,
     events_len: usize,
     /// Profiler zone and `ae_profile::par` section name per layer.
     layer_labels: Vec<Arc<str>>,
@@ -218,6 +224,8 @@ pub struct World {
     /// State of each host system (by host slot).
     hosts: Vec<Box<dyn HostSystem>>,
     spatial: Option<Arc<SpatialIndex>>,
+    /// What the host systems hand each other (`HostCtx::share`).
+    shared: crate::host::Shared,
     /// The tick whose stream host systems last ran, and their answers.
     streamed: Option<u64>,
     answers: Arc<StreamQueries>,
@@ -227,11 +235,21 @@ pub struct World {
     view_classes: HashMap<u64, u32>,
     /// One single-term query per hashed component.
     hash_queries: Vec<(usize, Query, [Term; 1])>,
+    /// The rows that hold script slots ([`ScriptArena`]).
+    scripts: Option<(Query, [Term; 1])>,
     applier: Applier,
     events: EventStore,
     pub tick: u64,
     pub param: u64,
     pub param2: u64,
+}
+
+impl World {
+    /// The spatial index a host system published last (`host(spatial)`),
+    /// as a module system that runs after it sees it.
+    pub fn spatial(&self) -> Option<Arc<SpatialIndex>> {
+        self.spatial.clone()
+    }
 }
 
 /// Digest of a world: total and per component (by name), plus held events.
@@ -272,6 +290,16 @@ impl Runtime {
         // stable ids, once.
         let mut systems = Vec::new();
         let mut hosts = Vec::new();
+        // Every system the module schedules, for host systems' `after`s
+        // that hold only where their other end is scheduled.
+        let scheduled: std::collections::BTreeSet<&str> = schema
+            .order
+            .iter()
+            .map(|slot| match slot {
+                Slot::Module(i) => schema.systems[*i].name.as_str(),
+                Slot::Host(name) => name.as_str(),
+            })
+            .collect();
         for slot in &schema.order {
             match slot {
                 Slot::Module(i) => {
@@ -349,6 +377,21 @@ impl Runtime {
                             "host system `{name}` queries component {id:#x}, which the module does not declare"
                         );
                     }
+                    for &id in &decl.optional {
+                        ensure!(
+                            !decl.query.iter().any(|q| q.0 == id),
+                            "host system `{name}` lists component {id:#x} as a query term and as optional"
+                        );
+                    }
+                    // An optional component the module does not declare is
+                    // never there: no read to order (`Chunk::optional` finds
+                    // no column for it).
+                    let optional_reads: Vec<u64> = decl
+                        .optional
+                        .iter()
+                        .copied()
+                        .filter(|&id| schema.component(id).is_some_and(|c| !c.event))
+                        .collect();
                     for &id in decl.emits.iter().chain(&decl.reads_events) {
                         ensure!(
                             schema.component(id).is_some_and(|c| c.event),
@@ -377,8 +420,10 @@ impl Runtime {
                         terms,
                         emits: decl.emits.clone(),
                         reads_events: decl.reads_events.clone(),
-                        gets: Vec::new(),
-                        after: decl.after.clone(),
+                        // Optional components are read like `get`s: reads
+                        // for ordering, not terms.
+                        gets: optional_reads,
+                        after: decl.after_edges(|n| scheduled.contains(n)),
                         mode: if decl.stream { Mode::Stream } else { Mode::Serial },
                         cadence: decl.cadence,
                     };
@@ -406,13 +451,26 @@ impl Runtime {
         );
         let script_decl = match schema.data.get(ae_abi::script::DATA) {
             Some(d) => {
-                ensure!(d.len() >= 8, "`{}` record is {} bytes", ae_abi::script::DATA, d.len());
-                let (slot_bytes, slots) = (ae_abi::get_u32(d, 0), ae_abi::get_u32(d, 4));
+                ensure!(
+                    d.len() >= ae_abi::script::DATA_BYTES,
+                    "`{}` record is {} bytes (build the module against this engine's ae-sdk)",
+                    ae_abi::script::DATA,
+                    d.len()
+                );
+                let u32_at = |at: usize| ae_abi::get_u32(d, at);
+                let (slot_bytes, slots, field) = (u32_at(0), u32_at(4), u32_at(16));
+                let component = u32_at(8) as u64 | (u32_at(12) as u64) << 32;
+                ensure!(
+                    schema
+                        .component(component)
+                        .is_some_and(|c| !c.event && field.is_multiple_of(4) && c.align >= 4 && field + 4 <= c.size),
+                    "the script slots' component {component:#x} has no slot field at {field}"
+                );
                 ensure!(
                     slot_bytes > 0 && slot_bytes.is_multiple_of(ae_abi::script::SLOT_ALIGN) && slots > 0,
                     "bad script slot arena: {slots} slots of {slot_bytes} bytes"
                 );
-                Some((slot_bytes, slots))
+                Some((slot_bytes, slots, ComponentId(component), field))
             }
             None => None,
         };
@@ -451,13 +509,25 @@ impl Runtime {
         }
         let events_at = take(cfg.event_pages * PAGE_BYTES, "event staging")?;
         let scripts = match script_decl {
-            Some((slot_bytes, slots)) => Some(ScriptArena {
+            Some((slot_bytes, slots, component, field)) => Some(ScriptArena {
                 offset: take(slot_bytes as u64 * slots as u64, "script slots")?,
                 slot_bytes,
                 slots,
+                component,
+                field,
             }),
             None => None,
         };
+        let gives_slots = schedule
+            .layers
+            .iter()
+            .map(|layer| {
+                scripts.as_ref().is_some_and(|a| {
+                    let writes = |t: &Term| t.component == a.component && t.access == Access::Write;
+                    layer.iter().any(|&i| systems[i].decl.terms.iter().any(writes))
+                })
+            })
+            .collect();
         let stacks = |bytes: u32| take(bytes as u64, "a worker's stack or TLS");
         let mut set = InstanceSetBuilder {
             module: &module,
@@ -523,6 +593,7 @@ impl Runtime {
             crew,
             events_at,
             scripts,
+            gives_slots,
             events_len: (cfg.event_pages * PAGE_BYTES) as usize,
             layer_labels,
             pool,
@@ -689,6 +760,16 @@ impl Runtime {
                 hash_queries.push((i, world.create_query(&terms)?, terms));
             }
         }
+        let scripts = match &self.scripts {
+            Some(a) => {
+                let terms = [Term {
+                    component: a.component,
+                    access: Access::Write,
+                }];
+                Some((world.create_query(&terms)?, terms))
+            }
+            None => None,
+        };
         let mut events = EventStore::default();
         for c in self.schema.components.iter().filter(|c| c.event) {
             events.declare(c.id, c.size as usize);
@@ -738,8 +819,10 @@ impl Runtime {
             tables: Arc::new(ids),
             queries,
             hash_queries,
+            scripts,
             hosts,
             spatial: None,
+            shared: Default::default(),
             streamed: None,
             answers: Arc::default(),
             view_classes,
@@ -812,6 +895,10 @@ impl Runtime {
         for layer in 0..self.schedule.layers.len() {
             let _layer = ae_profile::zone_dyn(&self.layer_labels[layer]);
             let started = Instant::now();
+            if self.gives_slots[layer] {
+                self.give_slots(w)
+                    .with_context(|| format!("tick {tick}, layer {layer}"))?;
+            }
             let batch = {
                 ae_profile::zone!("prepare");
                 self.prepare(w, layer, tick)?
@@ -836,15 +923,18 @@ impl Runtime {
             let jobs: Vec<HostJob> = hosts.iter().map(|&i| self.host_job(w, i)).collect::<Result<_>>()?;
             let (crew_outs, host_outs) = {
                 let World {
+                    world,
                     hosts: states,
                     events: store,
                     tables: ids,
                     spatial,
+                    shared,
                     param,
                     ..
                 } = &mut *w;
                 let (memory, param) = (self.memory, *param);
-                let run = move || run_hosts(jobs, memory, tick, param, states, store, ids, spatial);
+                let world = WorldPtr(&**world);
+                let run = move || run_hosts(jobs, memory, tick, param, states, store, ids, spatial, world, shared);
                 match batch {
                     None => (None, run()),
                     Some(batch) => {
@@ -941,6 +1031,66 @@ impl Runtime {
         ae_profile::plot!("sim events", stats.events);
         ae_profile::frame_mark!("sim");
         Ok(stats)
+    }
+
+    /// Give every script row that waits for a slot one (`ae_abi::script`):
+    /// the lowest free ones, in the order of the rows' entities. The slots in
+    /// use are read from the rows each time, so there is no other state, and
+    /// a slot is free once its row is gone, whatever removed it.
+    fn give_slots(&self, w: &mut World) -> Result<()> {
+        use ae_abi::script::{RELEASED, UNASSIGNED};
+        let (Some(arena), Some((query, terms))) = (&self.scripts, &w.scripts) else {
+            return Ok(());
+        };
+        let mut used = vec![0u64; (arena.slots as usize).div_ceil(64)];
+        let mut waiting: Vec<(u64, *mut u32)> = Vec::new();
+        let size = w.world.component_size(arena.component)?;
+        // SAFETY: between layers nothing else reads or writes the columns;
+        // the field lies inside the component, aligned (checked at load).
+        unsafe {
+            w.world.for_each_chunk(*query, terms, |chunk| {
+                let ids = std::slice::from_raw_parts(chunk.entities, chunk.count);
+                for (r, &id) in ids.iter().enumerate() {
+                    let field = chunk.fields[0].add(r * size + arena.field as usize).cast::<u32>();
+                    match *field {
+                        UNASSIGNED => waiting.push((id, field)),
+                        RELEASED => {}
+                        n => {
+                            let k = n as usize - 1;
+                            ensure!(
+                                k < arena.slots as usize,
+                                "entity {id:#x} has script slot {k} of {}",
+                                arena.slots
+                            );
+                            let bit = 1u64 << (k % 64);
+                            ensure!(
+                                used[k / 64] & bit == 0,
+                                "entity {id:#x} has script slot {k}, which another has too (a copied component?)"
+                            );
+                            used[k / 64] |= bit;
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        waiting.sort_unstable_by_key(|w| w.0);
+        let mut word = 0;
+        for &(id, field) in &waiting {
+            while word < used.len() && used[word] == u64::MAX {
+                word += 1;
+            }
+            let k = word * 64 + used.get(word).map_or(0, |u| u.trailing_ones() as usize);
+            ensure!(
+                k < arena.slots as usize,
+                "no script slot for entity {id:#x}: all {} are in use (raise the module's `script_slots!`)",
+                arena.slots
+            );
+            used[word] |= 1 << (k % 64);
+            // SAFETY: as above; the pointers are from this call's walk.
+            unsafe { *field = k as u32 + 1 };
+        }
+        Ok(())
     }
 
     /// Work ranges, staged events and jobs of one layer; `None` if no
@@ -1222,6 +1372,9 @@ impl Runtime {
                 ids: &w.tables,
                 spatial: &mut w.spatial,
                 answers: Some(&mut answers),
+                world: WorldPtr(&*w.world),
+                optional: &job.optional,
+                shared: &mut w.shared,
             };
             w.hosts[job.slot]
                 .run(&mut ctx)
@@ -1280,6 +1433,7 @@ impl Runtime {
             sizes,
             reads: decl.reads_events.clone(),
             emits: decl.emits.clone(),
+            optional: decl.optional.clone(),
         })
     }
 
@@ -1545,6 +1699,7 @@ struct HostJob {
     sizes: Vec<usize>,
     reads: Vec<u64>,
     emits: Vec<u64>,
+    optional: Vec<u64>,
 }
 
 /// Run a layer's host systems in schedule order: per system, its runtime
@@ -1559,6 +1714,8 @@ fn run_hosts(
     events: &mut EventStore,
     ids: &SchemaTables,
     spatial: &mut Option<Arc<SpatialIndex>>,
+    world: WorldPtr,
+    shared: &mut crate::host::Shared,
 ) -> Result<Vec<(usize, HostOut, u64)>> {
     let mut out = Vec::with_capacity(jobs.len());
     for job in jobs {
@@ -1580,6 +1737,9 @@ fn run_hosts(
             ids,
             spatial,
             answers: None,
+            world,
+            optional: &job.optional,
+            shared,
         };
         states[job.slot]
             .run(&mut ctx)

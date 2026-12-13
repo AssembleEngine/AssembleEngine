@@ -6,7 +6,7 @@
 // bits, decal capacity), the decals (17 words each: centre x, z, half-sizes
 // x, z, cos, sin, layer, opacity, start time, 1 / fade-in, end time (0:
 // none), 1 / fade-out (0: none), glow, height range, 1 / glow life (0: no glow),
-// blend (0 replace, 1 modulate), conservative clearance), one word
+// blend (0 replace, 1 modulate, 2 a laser's burn), conservative clearance), one word
 // per bucket of the spatial hash of world cells (first index << 8 | count),
 // the indices.
 
@@ -99,6 +99,16 @@ const float MODULATE = 4.594794;
 // material (roughness, metallic) and the glow (linear, added after
 // lighting).
 struct Decals { vec3 albedo; vec3 normal; float roughness; float metallic; vec3 glow; };
+
+// What a laser burnt (decals.rs `Decals::burn`), `heat` hot (0 to 1) at `p`
+// metres from the middle of its mark, which is half.x by half.y: white-hot
+// along the line it took, orange and red beside it and as it cools.
+vec3 burnGlow(vec2 p, vec2 half_, float heat, float mask) {
+    vec2 off = vec2(max(abs(p.x) - (half_.x - half_.y), 0.0), p.y) / half_.y;
+    float h = heat * (0.75 + 0.5 * mask) * exp(-11.0 * dot(off, off));
+    vec3 c = mix(vec3(0.35, 0.008, 0.0), vec3(1.0, 0.2, 0.015), smoothstep(0.08, 0.45, h));
+    return mix(c, vec3(1.0, 0.72, 0.3), smoothstep(0.5, 0.95, h)) * (2.6 * h * h + 0.35 * h);
+}
 
 vec3 decalTangentNormal(vec2 xy) {
     return vec3(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
@@ -401,7 +411,7 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
         float shown = b.w * (1.0 - smoothstep(0.85, 1.0, r)) * fades.y;
         float opacity = shown * fades.x;
         float cover = s.a * opacity;
-        vec3 colour = g.w > 0.5 ? o.albedo * MODULATE * s.rgb : s.rgb;
+        vec3 colour = g.w > 0.5 && g.w < 1.5 ? o.albedo * MODULATE * s.rgb : s.rgb;
         o.albedo = mix(o.albedo, colour, cover);
         o.roughness = mix(o.roughness, m.b, cover);
         o.metallic = mix(o.metallic, mat.x + mat.y * m.g, cover);
@@ -422,7 +432,10 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
         // Recoil's decay: the glow less the time since placement over the
         // glow life (a weaker glow ends sooner).
         float heat = g.z > 0.0 ? g.x - (time - f.x) * g.z : 0.0;
-        if (heat > 0.0) {
+        if (heat > 0.0 && g.w > 1.5) {
+            // One line: where two marks overlap it is no hotter.
+            o.glow = max(o.glow, burnGlow(q * a.zw, a.zw, heat, s.a) * (1.0 - smoothstep(0.85, 1.0, r)));
+        } else if (heat > 0.0) {
             heat += smoothstep(0.75, 1.0, heat) * 0.2 * abs(sin(0.6 * time));
             // Held to the centre by the unfolded distance (round), over
             // Recoil's half-diagonal sqrt(hx^2 + hz^2 + height^2), the

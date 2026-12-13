@@ -43,6 +43,8 @@ pub const SCAR_HEIGHT_RATIO: f32 = 4.0 * DEFAULT_HEIGHT_RATIO;
 /// The damage a scar's explosion stands for, per unit of its scale (the
 /// client's `DAMAGE_PER_SCALE` on master).
 pub const DAMAGE_PER_SCALE: f32 = 250.0;
+/// The most marks of the lasers' at once.
+pub const MOST_BURNS: usize = 512;
 const HEADER_WORDS: usize = 4;
 const DECAL_WORDS: usize = 17;
 const CELLS_PER_DECAL: usize = 9;
@@ -87,6 +89,8 @@ pub enum Blend {
     Replace,
     /// The ground's colour times the decal's (Recoil's explosion scars).
     Modulate,
+    /// As `Replace`, and it glows along its length (a laser's burn).
+    Burn,
 }
 
 impl Decal {
@@ -338,6 +342,7 @@ impl DecalSet {
         let blend = match d.blend {
             Blend::Replace => 0.0,
             Blend::Modulate => 1.0,
+            Blend::Burn => 2.0,
         };
         let width = 2.0 * d.half[0].max(1e-3);
         let height_range = match d.relief {
@@ -801,6 +806,8 @@ pub struct Decals {
     /// This frame's: the relief mode the terrain draws decals with, or
     /// none on screen.
     pub live: Option<u32>,
+    /// What the lasers burnt, the oldest first ([`Self::burn`]).
+    burns: VecDeque<(u64, DecalId)>,
 }
 
 impl Decals {
@@ -844,6 +851,7 @@ impl Decals {
             scars,
             pending: parse_decals(env.setting("decals.place").unwrap_or_default()),
             live: None,
+            burns: VecDeque::new(),
         })
     }
 
@@ -855,6 +863,7 @@ impl Decals {
             self.set = old.set;
             self.set.set_debug(self.debug);
             self.set.rewrite();
+            self.burns = old.burns;
         }
         self.pending = old.pending;
     }
@@ -901,6 +910,46 @@ impl Decals {
             layer,
             blend,
         ));
+    }
+
+    /// What a laser burnt, from one place to another: a dark mark that glows
+    /// as it cools, in the place of the one it names. The oldest of them make
+    /// room ([`MOST_BURNS`]).
+    pub fn burn(&mut self, m: &crate::flares::Mark, time: f32) {
+        if let Some(key) = m.instead
+            && let Some(k) = self.burns.iter().rposition(|b| b.0 == key)
+            && let Some((_, id)) = self.burns.remove(k)
+        {
+            self.set.remove(id);
+        }
+        if self.burns.len() == MOST_BURNS
+            && let Some((_, id)) = self.burns.pop_front()
+        {
+            self.set.remove(id);
+        }
+        let (middle, way) = ((m.from + m.to) * 0.5, m.to - m.from);
+        let long = way.length();
+        // Along its way; one that went nowhere, any way round.
+        let angle = match long > 0.2 * m.radius {
+            true => way.y.atan2(way.x),
+            false => (m.seed & 0xffff) as f32 / 65535.0 * core::f32::consts::TAU,
+        };
+        let decal = Decal {
+            half: [m.radius + 0.5 * long, m.radius],
+            angle,
+            opacity: 0.65,
+            fade_in: 0.0,
+            life: m.stays.max(0.1),
+            fade_out: 0.5 * m.stays.max(0.1),
+            glow: m.glow,
+            glow_life: m.cools,
+            blend: Blend::Burn,
+            relief: Relief::World(0.0),
+            ..Decal::scorch(middle.to_array(), m.radius, m.seed)
+        };
+        if let Some(id) = self.set.insert(decal, time) {
+            self.burns.push_back((m.key, id));
+        }
     }
 
     /// Place the pending decals, expire the ended ones, write the list

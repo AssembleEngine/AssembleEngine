@@ -493,6 +493,86 @@ pub mod engine {
     /// `RotationSnap { sequence: u32 }`: a change skips interpolation into a
     /// unit's current rotation (`ae_sdk::rotation::RotationSnap`).
     pub const ROTATION_SNAP: u64 = super::name_id("RotationSnap");
+    /// `Volume { shape: u32, centre, half: [f32; 3] }`: a unit's or
+    /// building's solid in its frame, from its ground point; the shapes are
+    /// [`super::volume`]'s (`ae_sdk::spatial::Volume`). `host(spatial)`
+    /// reads it where a row has one, for [`super::query::SPATIAL_RAYS`].
+    pub const VOLUME: u64 = super::name_id("Volume");
+    /// `Shot { owner, target, weapon: u64, .. }`: a shot in flight
+    /// (`ae_sdk::shots::Shot`), which `host(shots)` reads.
+    pub const SHOT: u64 = super::name_id("Shot");
+    /// `ShotMotion { pos, vel: [f32; 3] }`: its place and velocity, which
+    /// `host(shots)` steps.
+    pub const SHOT_MOTION: u64 = super::name_id("ShotMotion");
+    /// Event `ShotImpact { shot, hit: u64, point, vel: [f32; 3], kind,
+    /// reserved: u32 }`: a shot's flight ended.
+    pub const SHOT_IMPACT: u64 = super::name_id("ShotImpact");
+}
+
+/// [`engine::VOLUME`]'s shapes (`Volume::shape`). In the unit's frame (x
+/// forward, y up, z right, from its ground point), centred at `centre`.
+pub mod volume {
+    /// Not fitted yet (the default, all zeros): the game fits it. The
+    /// engine takes it as an upright [`CYLINDER`] of the body's radius, as
+    /// tall as it is wide, its base on the ground point.
+    pub const FIT: u32 = 0;
+    /// A ball of radius `half[0]`.
+    pub const SPHERE: u32 = 1;
+    /// A box of half extents `half`.
+    pub const BOX: u32 = 2;
+    /// A cylinder about the unit's up: radius `half[0]`, half height
+    /// `half[1]`.
+    pub const CYLINDER: u32 = 3;
+    /// An ellipsoid of semi-axes `half`.
+    pub const ELLIPSOID: u32 = 4;
+}
+
+/// What a shot, a ray or an explosion may hit, by how a row stands to its
+/// owner (the shooter), and the ground and the water: a weapon's `collide`
+/// mask, which [`query::SPATIAL_RAYS`] takes as a ray's flags as it is
+/// (`ae_sdk::weapons::collide` re-exports these). One rule for both
+/// ([`relation`]), so a ray never stops on a unit of an allyteam that an
+/// explosion of the same mask would not hurt. (A row of no allyteam is
+/// [`NEUTRAL`](collide::NEUTRAL) to both; whether a game's explosions reach
+/// such a row at all is the game's.)
+pub mod collide {
+    /// Rows of another allyteam than the owner's.
+    pub const ENEMY: u32 = 1;
+    /// Rows of the owner's allyteam, the owner aside.
+    pub const ALLY: u32 = 2;
+    /// The owner itself. A ray never hits its `skip` entity (the shooter),
+    /// so in a ray's mask this bit matches nothing.
+    pub const OWN: u32 = 4;
+    /// Rows of no allyteam (without a `Team`; none exist yet).
+    pub const NEUTRAL: u32 = 8;
+    /// The ground (a ray: the ground's surface, or the bed under water).
+    pub const GROUND: u32 = 16;
+    /// The water's surface (a ray: where it crosses it, into the water or
+    /// out of it).
+    pub const WATER: u32 = 32;
+    /// Other shots: a flying shot (`ae_sdk::shots`) meets the one it was
+    /// fired at. A ray's matches nothing.
+    pub const PROJECTILE: u32 = 64;
+    /// Every unit bit.
+    pub const UNITS: u32 = ENEMY | ALLY | OWN | NEUTRAL;
+    /// Every bit there is.
+    pub const ALL: u32 = UNITS | GROUND | WATER | PROJECTILE;
+
+    /// The bit that decides whether a shot or an explosion of `owner`
+    /// (allyteam `owner_ally`) may hit row `row` (allyteam `ally`, `None`
+    /// for a row without one): [`OWN`] for the owner itself, [`ALLY`] for
+    /// the owner's allyteam, [`NEUTRAL`] for a row of none, else [`ENEMY`].
+    pub const fn relation(owner: u64, owner_ally: u32, row: u64, ally: Option<u32>) -> u32 {
+        if row == owner {
+            OWN
+        } else {
+            match ally {
+                Some(a) if a == owner_ally => ALLY,
+                Some(_) => ENEMY,
+                None => NEUTRAL,
+            }
+        }
+    }
 }
 
 /// The sim's own names (`ae_lookup` scope [`SCOPE`](sim::SCOPE)), the same
@@ -506,9 +586,14 @@ pub mod sim {
 
 /// Unit coroutines (M14, `ae_sdk::script`). A module that runs them
 /// declares its slot arena in a [`DATA`](script::DATA) record (payload:
-/// `u32 slot_bytes, u32 slots`); the host claims it in the shared memory,
-/// zeroes it for every new world, and publishes where it is as names in
-/// scope [`SCOPE`](script::SCOPE) (`ae_lookup`).
+/// `u32 slot_bytes, u32 slots, u64 component, u32 offset, u32 reserved`);
+/// the host claims it in the shared memory, zeroes it for every new world,
+/// and publishes where it is as names in scope [`SCOPE`](script::SCOPE)
+/// (`ae_lookup`). It gives out the slots too: in each row of `component` the
+/// `u32` at `offset` is the row's slot plus one, [`UNASSIGNED`] until the
+/// host gives it one (before the next layer with a system that writes the
+/// component), or [`RELEASED`] once the row needs none. A slot is free again
+/// when no row holds it.
 pub mod script {
     pub const DATA: &str = "script.slots";
     /// The lookup scope: `name_id("script")`.
@@ -521,6 +606,12 @@ pub mod script {
     pub const SLOTS: u64 = super::name_id("slots");
     /// Slot alignment.
     pub const SLOT_ALIGN: u32 = 16;
+    /// Bytes of the [`DATA`] payload.
+    pub const DATA_BYTES: usize = 24;
+    /// A row's slot field: it waits for one.
+    pub const UNASSIGNED: u32 = 0;
+    /// A row's slot field: it needs none (any more).
+    pub const RELEASED: u32 = u32::MAX;
 }
 
 /// Name lookups (`ae_lookup(scope, name)`): host plugins publish names in
@@ -572,7 +663,9 @@ pub mod query {
     /// A model's shape (`ae_services::model`; content, read once at
     /// load). Input: the model id (`u64`). Output: bones (`u32`), clips
     /// (`u32`), the footprint (`f32`, `ae_model::footprint` of the rest
-    /// bounds), then the rest bounds' min and max (6 × `f32`): 36 bytes.
+    /// bounds), then the rest bounds' min and max (6 × `f32`), then those of
+    /// the pose it stands in (6 × `f32`; the rest bounds again when its rest
+    /// pose is one): 60 bytes, as many as fit.
     /// An unknown model writes nothing (0 bytes).
     pub const MODEL_INFO: &str = "model:info";
     /// A clip. Input: the model id (`u64`), the clip (`u32`, from 1).
@@ -599,7 +692,8 @@ pub mod query {
     pub const MODEL_TRACK: &str = "model:track";
     /// The map's ground height at a cell as the map starts (content: no
     /// `TerrainEdit` counts). Input: the cell's x and y (2 × `i32`);
-    /// output: the height in decimetres (`i32`). A cell off the map traps.
+    /// output: the height in decimetres (`i32`). A cell off the map is
+    /// clamped to it.
     pub const NAV_GROUND: &str = "nav:ground";
     /// The water's depth at a cell as the map starts (content, as
     /// [`NAV_GROUND`], whose height is the water's surface there). Input:
@@ -630,4 +724,51 @@ pub mod query {
     pub const COVER_LOS: u8 = 1;
     pub const COVER_RADAR: u8 = 2;
     pub const COVER_SONAR: u8 = 4;
+    /// Segments against the units' volumes, the ground and the water
+    /// (`ae_services::spatial`, built by `host(spatial)` each time it runs:
+    /// a system in a later layer of the tick sees this tick's positions,
+    /// one before it the last build). World points are `[x, height, y]`:
+    /// the nav plane's x, the height, the nav plane's y (the renderer's x,
+    /// y, z; `Orientation`'s world).
+    ///
+    /// Input: rays of [`RAY_BYTES`] each, little-endian: `from` and `to`
+    /// (2 × 3 × `f32`), `skip` (`u64`, an entity never hit: the shooter; 0
+    /// for none), `flags` (`u32`, a [`super::collide`] mask: what may be
+    /// hit, a weapon's `collide` as it is), `ally` (`u32`, the shooter's
+    /// allyteam). A unit is hit only when its relation to the shooter
+    /// ([`super::collide::relation`], `skip` the owner; a row without a
+    /// `Team` is [`super::collide::NEUTRAL`]) is in `flags`:
+    /// [`super::collide::OWN`] matches nothing, as `skip` is never hit, and
+    /// [`super::collide::PROJECTILE`] nothing yet. Output: per
+    /// ray, in order, its first hit in [`HIT_BYTES`]: `entity` (`u64`, the
+    /// unit; 0 for the ground, the water or no hit), `toi` (`f32`, where
+    /// along the segment, 0..=1), `kind` (`u32`, [`HIT_NONE`],
+    /// [`HIT_UNIT`], [`HIT_GROUND`] or [`HIT_WATER`]), `point` (3 ×
+    /// `f32`, `from + (to - from) * toi`), 4 bytes of padding. The first
+    /// hit is the least by (`toi`, `kind`, `entity`). A segment that starts
+    /// inside a volume or under the ground hits it at 0; the water is hit
+    /// where the segment crosses its surface, from above or from below.
+    ///
+    /// At most [`MAX_RAYS`] rays a call (the 4096-byte query limit).
+    /// Non-finite or huge coordinates (beyond ±[`RAY_LIMIT`]) and a flag
+    /// outside [`super::collide::ALL`] trap, as does asking before
+    /// `host(spatial)` has run.
+    pub const SPATIAL_RAYS: &str = "spatial:rays";
+    pub const RAY_BYTES: usize = 40;
+    pub const HIT_BYTES: usize = 32;
+    pub const MAX_RAYS: usize = 4096 / RAY_BYTES;
+    /// The largest coordinate a ray may have, world units: 65,536 (2^16;
+    /// maps reach about 20 km). The answers are accurate to about 1e-6 of
+    /// a ray's length and coordinates (millimetres at map scale), not
+    /// beyond.
+    pub const RAY_LIMIT: f32 = 65_536.0;
+    pub const HIT_NONE: u32 = 0;
+    pub const HIT_UNIT: u32 = 1;
+    pub const HIT_GROUND: u32 = 2;
+    pub const HIT_WATER: u32 = 3;
+    /// A flying shot's fuse (`ae_sdk::shots`; never a ray's): a unit came
+    /// within it.
+    pub const HIT_NEAR: u32 = 4;
+    /// Another flying shot, the one it was fired at (never a ray's).
+    pub const HIT_SHOT: u32 = 5;
 }

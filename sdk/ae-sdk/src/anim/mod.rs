@@ -732,13 +732,17 @@ pub struct ModelInfo {
     /// Its rest bounds.
     pub min: [f32; 3],
     pub max: [f32; 3],
+    /// The bounds of the pose it stands in (its rest bounds when its rest
+    /// pose is one; a T-pose's arms reach far past how it stands).
+    pub stance_min: [f32; 3],
+    pub stance_max: [f32; 3],
 }
 
 /// Model `model`'s shape, or `None` when the engine does not have it.
 pub fn model_info(model: u64) -> Option<ModelInfo> {
-    let mut out = [0u32; 9];
+    let mut out = [0u32; 15];
     let [lo, hi] = model_words(model);
-    if query(abi::query::MODEL_INFO, &[lo, hi], &mut out) < 9 {
+    if query(abi::query::MODEL_INFO, &[lo, hi], &mut out) < 15 {
         return None;
     }
     let f = |k: usize| f32::from_bits(out[k]);
@@ -748,6 +752,8 @@ pub fn model_info(model: u64) -> Option<ModelInfo> {
         footprint: f(2),
         min: [f(3), f(4), f(5)],
         max: [f(6), f(7), f(8)],
+        stance_min: [f(9), f(10), f(11)],
+        stance_max: [f(12), f(13), f(14)],
     })
 }
 

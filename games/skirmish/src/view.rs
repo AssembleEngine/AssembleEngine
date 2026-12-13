@@ -43,13 +43,15 @@
 //! by a hash of (observer seed, entity, tick bucket), blended over
 //! [`WOBBLE_TICKS`], so blips drift instead of jittering.
 
-use crate::{FX_CHANNEL, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
+use crate::{Beam, BeamLine, FX_CHANNEL, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
 use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
 use ae_sdk::anim::BoneId;
 use ae_sdk::channel;
 use ae_sdk::expire::Expires;
 use ae_sdk::level::{HIDDEN, OWN, RADAR, SIGHT};
 use ae_sdk::nav::{CELL_SIZE, COVER_POINTS, Position, Team, cover, start_water};
+use ae_sdk::shots::{Shot, ShotMotion};
+use ae_sdk::spatial::HIT_NONE;
 use ae_sdk::{Degraded, Entity, Run, parent, system};
 
 /// The observer that sees everything (no allyteam).
@@ -177,6 +179,48 @@ fn unit_level(run: &Run, ally: u32, unit: Entity) -> u8 {
     if bits[0] & COVER_LOS != 0 { SIGHT } else { HIDDEN }
 }
 
+/// Every shot in flight: its own side's, and those in the observer's line of
+/// sight where they are now (a shell comes into view and goes out of it).
+/// Radar shows none. Its `Shot` stays here: it names its owner and target.
+#[system(stream, read(Shot, ShotMotion))]
+pub fn view_shots(run: &Run) {
+    let (ally, shots, motions) = (run.observer(), run.read::<Shot>(), run.read::<ShotMotion>());
+    let points: Vec<[f32; 2]> = motions.iter().map(|m| [m.pos[0], m.pos[2]]).collect();
+    let levels: Vec<u8> = sight(ally, &points)
+        .into_iter()
+        .zip(shots)
+        .map(|(how, shot)| match how {
+            _ if ally == SPECTATOR || shot.ally == ally => OWN,
+            Sight::Seen => SIGHT,
+            _ => HIDDEN,
+        })
+        .collect();
+    run.stream_view(&levels, &[]);
+}
+
+/// Every beam that is on: its own side's, and those the observer has line of
+/// sight to either end of, whole (so one burning in sight shows where it comes
+/// from). The far end of one that meets nothing is only a point in the air: it
+/// does not count. Its `Beam` stays here.
+#[system(stream, read(Beam, BeamLine))]
+pub fn view_beams(run: &Run) {
+    let (ally, beams, lines) = (run.observer(), run.read::<Beam>(), run.read::<BeamLine>());
+    let ends = |f: fn(&BeamLine) -> [f32; 3]| -> Vec<[f32; 2]> { lines.iter().map(|l| [f(l)[0], f(l)[2]]).collect() };
+    let levels: Vec<u8> = sight(ally, &ends(|l| l.from))
+        .into_iter()
+        .zip(sight(ally, &ends(|l| l.to)))
+        .zip(beams)
+        .map(
+            |((from, to), b)| match from == Sight::Seen || (to == Sight::Seen && b.hit != HIT_NONE) {
+                _ if ally == SPECTATOR || b.ally == ally => OWN,
+                true => SIGHT,
+                false => HIDDEN,
+            },
+        )
+        .collect();
+    run.stream_view(&levels, &[]);
+}
+
 /// How the observer has an effect's point.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sight {
@@ -242,13 +286,23 @@ pub fn view_fx(run: &Run) {
     // Sends of ticks no stream took (a sim that ran ahead) are past.
     let sent: Vec<FxRecord> = turn.sent_values::<FxRecord>().filter(|r| r.expires >= now).collect();
     let points: Vec<[f32; 2]> = sent.iter().map(|r| [r.pos[0], r.pos[2]]).collect();
+    // A shot's line is seen from its far end too, as a beam is.
+    let lines = |r: &FxRecord| r.flags & (FX_LINE | FX_MISSED) == FX_LINE;
+    let ends: Vec<[f32; 2]> = sent
+        .iter()
+        .filter(|r| lines(r))
+        .map(|r| [r.local[0], r.local[2]])
+        .collect();
+    let mut ends = sight(ally, &ends).into_iter();
     let mut radar = 0;
-    for (r, sight) in sent.iter().zip(sight(ally, &points)) {
+    for (r, near) in sent.iter().zip(sight(ally, &points)) {
+        let far = lines(r) && ends.next() == Some(Sight::Seen);
         let full = || FxRecord {
             flags: r.flags | water_flag(r.pos),
             ..*r
         };
-        match sight {
+        match near {
+            _ if far => records.push(full()),
             Sight::Seen => records.push(full()),
             Sight::Radar if radar < RADAR_FX_TICK => {
                 radar += 1;

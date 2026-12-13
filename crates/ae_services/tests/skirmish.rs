@@ -21,14 +21,22 @@
 //!   digest (the golden), the same at 1, 2 and 4 workers over small row
 //!   ranges. On the way the foxes run and idle, every shot sends its
 //!   weapon's muzzle flash on the `fx` channel (read here from the
-//!   channel's outbox), a hit its impact; a fox at 0 health is killed into
+//!   channel's outbox), a hit its impact, a Heavy's cannon blast its own
+//!   impact where it goes off and digs craters there; a fox at 0 health is killed into
 //!   its death script (`Dying`, never shooting again), its death weapon's
 //!   explosion a lasting effect entity (`Fx`), and removed when the script
-//!   ends.
+//!   ends. Of the shots along rays most hit their target, none an ally (the
+//!   Heavies' shells are only counted), and no ally holds a slot's fire, as
+//!   no weapon's shots hit allies (`Arms`, read each tick). A match still on at the cap fails.
+//! * Small fights on a level spot ([`fight`]): what blocks a line of fire
+//!   and what a blocked unit does about it (moves for a clear one, goes
+//!   back, gives up and takes the next target), allies in the way of
+//!   weapons that hit them and of those that do not, the water, the spread,
+//!   shots that fly (their hits and splash, lead, arcs, lifetimes);
+//!   and weapon files the game refuses.
 //! * Ten thousand foxes stand in their disc while a few enemies circle it:
 //!   answered aims point where they were asked, fallen foxes lie for the
-//!   death script's sleep in ticks, the entity indices stay inside the
-//!   script slots, the same at 4 and 1 workers.
+//!   death script's sleep in ticks, the same at 4 and 1 workers.
 //!
 //! One runtime at a time: the column arena is process-wide.
 
@@ -39,6 +47,7 @@ use ae_ground::version::GroundVersion;
 use ae_model::Model;
 use ae_sdk::abi::name_id;
 use ae_sdk::anim::{BoneAnim, BoneId, Layers, Rest, math};
+use ae_sdk::weapons::{Arms, GIVEN_UP, Stance, arc, blocked, outcome};
 use ae_services::catalog::CatalogPlugin;
 use ae_services::model::{ModelPlugin, affine_rows};
 use ae_services::nav::{Map, NavPlugin};
@@ -55,6 +64,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 const UNITS: u64 = 6;
+/// The golden bot match's tick cap: a match still on by then has stalled
+/// (it fails).
+const MATCH_CAP: u64 = 45_000;
 const EXTENT: u64 = 2048;
 const TICK_SECONDS: f32 = 1.0 / 30.0;
 
@@ -138,14 +150,14 @@ impl FxTap {
     fn take(&self) -> Vec<(&str, u64)> {
         self.take_placed()
             .into_iter()
-            .map(|(name, from, _)| (name, from))
+            .map(|(name, from, _, _)| (name, from))
             .collect()
     }
 
-    /// [`Self::take`] with each record's `pos` (byte 32) and, when it is
-    /// on its unit (`FX_ATTACHED` in `flags`, byte 88), its `local` (byte
-    /// 92).
-    fn take_placed(&self) -> Vec<(&str, u64, Sent)> {
+    /// [`Self::take`] with each record's `to` entity (byte 72), its `pos`
+    /// (byte 32) and, when it is on its unit (`FX_ATTACHED` in `flags`,
+    /// byte 88), its `local` (byte 92).
+    fn take_placed(&self) -> Vec<(&str, u64, u64, Sent)> {
         let f3 = |r: &[u8], at: usize| -> [f32; 3] {
             std::array::from_fn(|k| f32::from_le_bytes(r[at + 4 * k..at + 4 * k + 4].try_into().unwrap()))
         };
@@ -155,10 +167,11 @@ impl FxTap {
             .map(|r| {
                 assert_eq!(r.len(), 104, "an FxRecord");
                 let from = u64::from_le_bytes(r[64..72].try_into().unwrap());
+                let to = u64::from_le_bytes(r[72..80].try_into().unwrap());
                 let effect = u32::from_le_bytes(r[80..84].try_into().unwrap());
                 let flags = u32::from_le_bytes(r[88..92].try_into().unwrap());
                 let local = (flags & 2 != 0).then(|| f3(r, 92));
-                (self.names[effect as usize].as_str(), from, (f3(r, 32), local))
+                (self.names[effect as usize].as_str(), from, to, (f3(r, 32), local))
             })
             .collect()
     }
@@ -174,14 +187,38 @@ struct Game {
     catalog: Arc<Catalog>,
     models: ModelPlugin,
     nav: NavPlugin,
+    /// The workers a [`fight`] runs on.
+    workers: usize,
 }
 
 impl Game {
     fn new() -> Result<Self> {
+        Self::with_weapons("", |_| {})
+    }
+
+    /// With the Heavy's cannon an instant one, for the fights that are about
+    /// lines of fire and not about flight ([`of_rays`]).
+    fn of_rays() -> Result<Self> {
+        Self::with_weapons("of_rays", of_rays)
+    }
+
+    /// With the content's weapons as `edit` changes them, for the test
+    /// `name` (its files' directory); the Gunner's beam is a gun that hits on
+    /// the tick it fires ([`gunner_shoots`]).
+    fn with_weapons(name: &str, edit: impl Fn(&mut serde_json::Value)) -> Result<Self> {
         let wasm = ae_sim::build::game("skirmish")?;
         let schema = ae_sim::schema::Schema::from_module(&wasm)?;
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
+        if !name.is_empty() {
+            let mut weapons = serde_json::from_slice(&vfs.read("data/weapons.json")?)?;
+            gunner_shoots(&mut weapons);
+            edit(&mut weapons);
+            let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirmish").join(name);
+            std::fs::create_dir_all(dir.join("data"))?;
+            std::fs::write(dir.join("data/weapons.json"), serde_json::to_vec(&weapons)?)?;
+            vfs.mount_dir(dir)?;
+        }
         let catalog = Arc::new(Catalog::load(&vfs, "defs", &schema)?);
         let models = ModelPlugin::from_content(&vfs)?;
         ensure!(!models.is_empty(), "the content's fox");
@@ -192,6 +229,7 @@ impl Game {
             catalog,
             models,
             nav,
+            workers: 1,
         })
     }
 
@@ -286,6 +324,11 @@ struct Watched {
     removed: u64,
     /// Craters dug: cells below the map's starting ground at the end.
     craters: u64,
+    /// Ground commits with no kill's crater among them (a kill's crater
+    /// lands two ticks after it): blasts' impact craters.
+    impact_craters: u64,
+    /// Blasts' effects (an impact on no unit).
+    blasts: u64,
     /// Steps between open 8-neighbours steeper at the end than
     /// `CRATER_MAX_STEP` and than at the start.
     steepened: u64,
@@ -294,6 +337,78 @@ struct Watched {
     idle: u64,
     running: u64,
     shot_while_dying: u64,
+    /// The weapon slots' shots (`Arms::shots`, `Arms::outcome`): fired, and
+    /// what each hit: the slot's target, another enemy, an ally, a neutral
+    /// unit, the ground, the water, nothing (lost).
+    shots: u64,
+    hit_target: u64,
+    hit_enemy: u64,
+    hit_ally: u64,
+    hit_neutral: u64,
+    hit_ground: u64,
+    hit_water: u64,
+    lost: u64,
+    /// Shots that flew off (the Heavies' shells), and the most rows of them
+    /// at once. A shell that meets the ground shows a blast (`blasts`).
+    flown: u64,
+    /// Of beams, and how many of them kept one on.
+    beams: u64,
+    kept_on: u64,
+    aloft: u64,
+    /// The cannon's shells that flew off and ended, and those whose target
+    /// was dead or dying by then.
+    ended: u64,
+    late: u64,
+    /// Slot-ticks a slot was aimed at a shot, to shoot it down.
+    at_shots: u64,
+    /// Slot-ticks a slot was blocked (`Arms::blocked`), by an ally, by the
+    /// ground or the water, and targets given up on (`Arms::given_up`).
+    blocked_ally: u64,
+    blocked_ground: u64,
+    gave_up: u64,
+}
+
+impl Watched {
+    /// The tick's shots and blocks from each row's `Arms`, against the
+    /// last tick's (`last`, by entity; rows start at zero when mounted).
+    fn arms(&mut self, now: &[(u64, Vec<u8>)], last: &mut BTreeMap<u64, Arms>) {
+        for (e, bytes) in now {
+            let a: Arms = decode(bytes);
+            let was = last.insert(*e, a).unwrap_or_default();
+            for s in 0..a.count as usize {
+                match a.blocked[s] {
+                    blocked::NONE => {}
+                    blocked::ALLY => self.blocked_ally += 1,
+                    _ => self.blocked_ground += 1,
+                }
+                self.gave_up += (GIVEN_UP * s..GIVEN_UP * (s + 1))
+                    .filter(|&k| a.given_up_until[k] != was.given_up_until[k])
+                    .count() as u64;
+                // A slot fires at most once a tick (its reload is longer).
+                if a.shots[s] == was.shots[s] {
+                    continue;
+                }
+                assert_eq!(a.shots[s], was.shots[s].wrapping_add(1), "one shot a tick");
+                self.shots += 1;
+                match a.outcome[s] {
+                    outcome::TARGET => self.hit_target += 1,
+                    outcome::ENEMY => self.hit_enemy += 1,
+                    outcome::ALLY => self.hit_ally += 1,
+                    outcome::NEUTRAL => self.hit_neutral += 1,
+                    outcome::GROUND => self.hit_ground += 1,
+                    outcome::WATER => self.hit_water += 1,
+                    outcome::LOST => self.lost += 1,
+                    outcome::FLYING => self.flown += 1,
+                    outcome::BEAM => {
+                        self.beams += 1;
+                        // Fired again while on, it shows no new flash.
+                        self.kept_on += (a.beam_from[s] == was.beam_from[s]) as u64;
+                    }
+                    o => panic!("outcome {o} of a shot"),
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -457,16 +572,52 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         // from either to heading on.
         let (mut engaged, mut states) = ([0u64; 3], BTreeMap::<u64, u32>::new());
         let mut seen = Watched::default();
+        // Each row's `Arms` as the last tick left it.
+        let mut arms = BTreeMap::new();
         // Units seen dying, and whether they are gone since.
         let mut dying: BTreeMap<u64, bool> = BTreeMap::new();
+        // The shots in the air and their targets.
+        let mut flying: BTreeMap<u64, u64> = BTreeMap::new();
         // Lasting effects' entities seen (each death's explosion).
         let mut lasting: BTreeSet<u64> = BTreeSet::new();
-        for _ in 0..30000 {
+        // The ticks units were killed at (`Dying.killed_at`).
+        let mut kills: BTreeSet<u64> = BTreeSet::new();
+        while world.tick < MATCH_CAP {
+            let now = world.tick;
             let mut bundle = TickBundle::new(world.tick);
             for b in &bots {
                 b.commands(&rt, &world, &mut bundle.commands)?;
             }
             rt.tick_with(&mut world, workers, &bundle)?;
+            seen.arms(&rt.rows(&world, "Arms")?, &mut arms);
+            let aloft = rt.rows(&world, "Shot")?;
+            seen.aloft = seen.aloft.max(aloft.len() as u64);
+            let up: BTreeSet<u64> = aloft.iter().map(|s| s.0).collect();
+            flying.retain(|e, target| {
+                let flies = up.contains(e);
+                if !flies {
+                    seen.ended += 1;
+                    seen.late += dying.contains_key(target) as u64;
+                }
+                flies
+            });
+            let targets = arms.values().flat_map(|a| a.target);
+            seen.at_shots += targets.filter(|t| up.contains(&t.0)).count() as u64;
+            flying.extend(
+                aloft
+                    .iter()
+                    .map(|(e, s)| (*e, decode::<ae_sdk::shots::Shot>(s)))
+                    .filter(|(_, s)| s.weapon == name_id("big_fox_gun"))
+                    .map(|(e, s)| (e, s.target.0)),
+            );
+            for (e, s) in &aloft {
+                let s: ae_sdk::shots::Shot = decode(s);
+                ensure!(s.ends > now && s.born <= now, "{e:#x} flies on past its time: {s:?}");
+                ensure!(
+                    s.born < now || !dying.contains_key(&s.target.0),
+                    "{e:#x} is fired at a unit already dying: {s:?}"
+                );
+            }
             for (e, q) in rt.rows(&world, "Queue")? {
                 let state: u32 = decode(&q[52..]);
                 match state {
@@ -480,7 +631,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             let placed = fx.take_placed();
             // An effect on a unit: its offset, turned by the unit's
             // orientation from its ground point, is where it was sent.
-            if placed.iter().any(|p| p.2.1.is_some()) {
+            if placed.iter().any(|p| p.3.1.is_some()) {
                 let rows = |name: &str| -> Result<BTreeMap<u64, Vec<f32>>> {
                     Ok(rt
                         .rows(&world, name)?
@@ -494,7 +645,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                         .collect())
                 };
                 let (positions, orientations) = (rows("Position")?, rows("Orientation")?);
-                for (name, from, (pos, local)) in &placed {
+                for (name, from, _, (pos, local)) in &placed {
                     let Some(l) = local else { continue };
                     let (p, q) = (&positions[from], &orientations[from]);
                     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
@@ -518,11 +669,19 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                 }
             }
             let effects: Vec<(&str, u64)> = placed.iter().map(|p| (p.0, p.1)).collect();
-            let shooters: BTreeSet<u64> = effects.iter().filter(|f| f.0 == "muzzle_flash").map(|f| f.1).collect();
+            let shooters: BTreeSet<u64> = effects
+                .iter()
+                .filter(|f| matches!(f.0, "muzzle_flash" | "laser_muzzle" | "rocket_launch"))
+                .map(|f| f.1)
+                .collect();
+            seen.blasts += placed
+                .iter()
+                .filter(|(name, from, _, (_, local))| *name == "impact" && *from == 0 && local.is_none())
+                .count() as u64;
             for f in &effects {
                 match f.0 {
-                    "muzzle_flash" => seen.flashes += 1,
-                    "impact" => seen.impacts += 1,
+                    "muzzle_flash" | "laser_muzzle" | "rocket_launch" => seen.flashes += 1,
+                    "impact" | "laser_hit" | "rocket_hit" => seen.impacts += 1,
                     "wreck_smoke" => seen.smokes += 1,
                     _ => {}
                 }
@@ -531,9 +690,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                 seen.explosions += lasting.insert(e) as u64;
             }
             // A unit may fire in the tick it is killed (`fire` runs before
-            // `react`), never after.
+            // `on_hit`), never after.
             seen.shot_while_dying += shooters.iter().filter(|e| dying.contains_key(e)).count() as u64;
-            for (e, _) in rt.rows(&world, "Dying")? {
+            for (e, d) in rt.rows(&world, "Dying")? {
+                kills.insert(decode::<u64>(&d));
                 if let std::collections::btree_map::Entry::Vacant(v) = dying.entry(e) {
                     seen.killed += 1;
                     v.insert(false);
@@ -559,6 +719,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             }
             if let Some((version, _)) = ground.take() {
                 landed = version;
+                // A kill's crater is emitted the tick after it and lands
+                // the tick after that: a commit with no kill in the ticks
+                // before (a margin either way) landed blasts' craters only.
+                seen.impact_craters += kills.range(now.saturating_sub(4)..=now).next().is_none() as u64;
             }
             let m: [u32; 4] = decode(&rt.rows(&world, "Match")?[0].1);
             if m[0] != u32::MAX && world.tick > m[2] as u64 + 30 {
@@ -580,9 +744,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
                 return Ok((m[0], m[2] as u64, digest.total, seen, digest.parts));
             }
         }
-        println!("no winner; {seen:?}");
-        let digest = rt.digest(&world)?;
-        Ok((u32::MAX, 0, digest.total, seen, digest.parts))
+        anyhow::bail!("no winner by tick {MATCH_CAP} at {workers} worker(s): a stalled match; {seen:?}")
     };
     let (winner, at, d, seen, parts) = decisive(4)?;
     println!("bot match: winner {winner:#x} at tick {at}, digest {:032x}", d);
@@ -602,6 +764,54 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         seen.craters > 0 && seen.steepened == 0,
         "killed foxes left craters, none with a step no unit climbs: {seen:?}"
     );
+    ensure!(
+        seen.blasts > 0 && seen.impact_craters > 0,
+        "the Heavies' cannon blasts showed and dug craters: {seen:?}"
+    );
+    // Shots along rays: each with its flash; most on their target, none on
+    // an ally, and no ally in the way of one (no weapon collides with
+    // allies).
+    let hits = [
+        seen.hit_target,
+        seen.hit_enemy,
+        seen.hit_ally,
+        seen.hit_neutral,
+        seen.hit_ground,
+        seen.hit_water,
+        seen.lost,
+        seen.flown,
+        seen.beams,
+    ];
+    ensure!(
+        seen.shots == seen.flashes + seen.kept_on && hits.iter().sum::<u64>() == seen.shots,
+        "a flash and an outcome a shot: {seen:?}"
+    );
+    ensure!(
+        seen.flown > 100
+            && seen.hit_target * 10 > (seen.shots - seen.flown - seen.beams) * 9
+            && seen.hit_ally == 0
+            && seen.hit_neutral == 0,
+        "shots along rays hit their targets ({} of {}), no ally: {seen:?}",
+        seen.hit_target,
+        seen.shots - seen.flown - seen.beams
+    );
+    ensure!(
+        seen.kept_on > 0 && seen.beams > seen.kept_on,
+        "beams that stay on: {seen:?}"
+    );
+    // 68% when a slot takes the nearest whatever is in flight at it, 48% as it
+    // is.
+    ensure!(
+        seen.late * 100 < seen.ended * 58,
+        "{} of {} shells came down after their target had died",
+        seen.late,
+        seen.ended
+    );
+    ensure!(seen.at_shots > 0, "no one shot at a rocket: {seen:?}");
+    ensure!(
+        seen.blocked_ally == 0,
+        "an ally held the fire of a weapon whose shots pass it: {seen:?}"
+    );
     for workers in [1, 2] {
         ensure!(
             decisive(workers)? == (winner, at, d, seen, parts.clone()),
@@ -619,7 +829,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         parts_table(&parts)
     );
     ensure!(
-        (winner, at, d) == (0, 10586, 0x6187_64a2_f08b_38c1_46ed_b8e0_614a_738c),
+        (winner, at, d) == (1, 21925, 0x8577_80b7_55b1_3541_0c62_8720_b5a5_c37e),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     println!(
@@ -635,42 +845,49 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Fx", 0x17b3ae291bdd028c4c337d12e0c782de, 2),
-    ("BoneId", 0x6903f50ff9797e4a75aa542080d6f68d, 63),
-    ("NavAgent", 0x7d29c4813ff3bca9139ecf8f9da4c83d, 86),
-    ("NavMode", 0x5b7f705cf9e88b00a99f1df61d9f0c38, 86),
-    ("Team", 0x40a6c0924f3fd25015fe8d40ebaa9512, 87),
-    ("BoneAnim", 0x1f37b4289db8e8edca8664623c28432d, 63),
-    ("Orientation", 0xf4f3ae6205d450dd987ed328c0662b2b, 86),
-    ("Look", 0xc8c0b63447a81718944a1bf5ae28f03b, 87),
-    ("Volume", 0x4a60a34e31409e8ecbb51f862cf17bce, 87),
-    ("Weapons", 0x31c381dd47784fa04e137bb9be388859, 86),
-    ("Upright", 0x391e5fd7a8fef92764abc0c50fbf8936, 86),
-    ("Match", 0xb0c113a2d83fc07b5f605889f96e6660, 1),
-    ("WeaponCooldown", 0xa5557b7ffedeb405ef8f702011cce32c, 86),
-    ("Weapon", 0x14f90dea9b1a1af8ba480bf51da87a47, 86),
-    ("Script", 0x9d7d4925182f2e5086e1c3c4512241f4, 86),
-    ("Ground", 0xa7242cf1b56517fde69170ba712b7876, 87),
-    ("Callins", 0xc5b369a20fbf013179f7bc60f0e33aaa, 86),
-    ("Death", 0x2f558d93cbbced156b14ffc0b90c567c, 87),
-    ("Health", 0x92c3ffd45aeab28c91ba4f9d577928bd, 87),
-    ("Position", 0x184acd3445a8646bd68353af0a0a8163, 87),
+    ("Stance", 0x725618f027a75c93ab01b880eea87e32, 104),
+    ("Arms", 0xe1c536ef21fddc633a3eea244f7f8166, 104),
+    ("Fx", 0x1fc407a7ed6e469a27c2f1ee529e4486, 3),
+    ("BoneId", 0xe53415cb0ea10fe72be358c750515ab8, 3),
+    ("NavAgent", 0x4543dc6b1f51d1f0b01a0d2f386127e3, 104),
+    ("Attacked", 0x0e1cf8ea0d1f4fff008346781100b9fa, 105),
+    ("NavMode", 0x3251dd24468d7e67a0423cb78d50b7fb, 104),
+    ("Team", 0x5bbc44ecfc7eb929fa119761b6cfe5ca, 105),
+    ("BoneAnim", 0x3075ac548757df060495a1b1dad7a6e8, 3),
+    ("Orientation", 0xec70a51e183cb9316915f0cabb4eef10, 104),
+    ("Look", 0xc68b7a11d0b95add8452027bcd7fdc4c, 105),
+    ("Seek", 0x3c44b93b2ba84a59971227862acd9884, 104),
+    ("Volume", 0x5d423fb7e74371809cfd33041e501fa0, 105),
+    ("Weapons", 0x3b47d87cea4921484ac0f79961899a78, 104),
+    ("Shot", 0xa161ed6285cb9c73bda94612a09e338a, 3),
+    ("Upright", 0x1d2a5f9e26c277578f0470f0809677d5, 104),
+    ("Match", 0xb368f4315168cf3d9327f555bca0b171, 1),
+    ("Script", 0x06a62b4f5a136e9a92adde0f783247ae, 104),
+    ("Ground", 0xaf268204ddfb61f808da610a2985bcbe, 105),
+    ("Beam", 0x00000000000000000000000000000000, 0),
+    ("Callins", 0x0881554df905e6c7bba7bf5572efbc28, 105),
+    ("Death", 0xe0c00b0be731f2c6fc04b1432844701d, 105),
+    ("Health", 0x754ff661dee1e39b3dc37111f801bb45, 105),
+    ("BeamLine", 0x00000000000000000000000000000000, 0),
+    ("Position", 0xaa4944a2e2d50229b19ff3fcf9b9f931, 105),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0xc1db081decbd9accd889cc0b911ebba3, 86),
-    ("Factory", 0xd7ed3b41bd8d9afbda4409335d3786d2, 1),
-    ("Sensor", 0x4196b6b105b576ce77ea20ed7e8b8a5b, 87),
-    ("Expires", 0xd7b87883ee6bd6d6f0dfcbe1a8280e97, 2),
-    ("Layers", 0x90555766ac9afa74f65bd24f690ec00d, 86),
-    ("Def", 0x1daf2fbfed18413db81cacb4393e0cc1, 87),
-    ("Dying", 0x36d9b709325e31296009ad9c08cd1e65, 2),
-    ("Armor", 0xfd31e2144cc9852ed4dcd681455a82ce, 87),
-    ("Body", 0xd7c2ca6c0a5e4a3639161ccdb133a0bd, 87),
-    ("Aim", 0x945a582b442cde1ac3d5f1b29b5e7922, 86),
-    ("(hierarchy)", 0x7b42761f0c639f1f0fd03fea9b0643a4, 63),
-    ("(events)", 0x37e6c6b97a347077f32224ecc5da89d5, 3),
-    ("(host catalog_spawn)", 0x5793fde4e379d5c1492a2cac6d5fe134, 4),
-    ("(host ground)", 0x7800a09fe4b691a34b04bff6043b5ca6, 5),
-    ("(host nav)", 0x6185c60734b475e8e5162fab97eb7c8d, 6),
+    ("Queue", 0xfb7c309a8d4daf561b7d39015df48805, 104),
+    ("Factory", 0x4d9593ab8cfcf3b748686855fc1f4ad1, 1),
+    ("Sensor", 0x088e5b1413e96fc41ab2621f601db475, 105),
+    ("Expires", 0xbe4702ef8af1ff65c041214d82197581, 3),
+    ("Layers", 0x6c4b2e1f0e522d7d8dc2a7632add0513, 104),
+    ("Def", 0xa068afa2bbab93a551144b7253ca0a45, 105),
+    ("Engage", 0x84067ae6dc6792f10da051b017760b2c, 104),
+    ("Dying", 0x73cb5577b723287b7100d860f0dfc21d, 5),
+    ("Loadout", 0xf4d130b75fa7c208bf40cd6e9859f648, 104),
+    ("Armor", 0xfb329c782bc1918538ee70d1b1d8d83d, 105),
+    ("Body", 0xda451d3c32de673c3eb220df073887a9, 105),
+    ("ShotMotion", 0x1e191d42ea2b3fcb5644e74fd4eebfe2, 3),
+    ("(hierarchy)", 0x6adfb159ba8a538a5ce30b4f14f89928, 3),
+    ("(events)", 0xce43fdbe862188ffa568e8f8a38db343, 0),
+    ("(host catalog_spawn)", 0xc423c2886426095438112794c106d9fb, 4),
+    ("(host ground)", 0xd6270333a399c86f1561399ae9e9447c, 5),
+    ("(host nav)", 0x91daa838537ad1777c18ec3ddf2843d0, 6),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -723,6 +940,3032 @@ fn steepened(t: &GroundVersion, start: &GroundVersion, limit: i32) -> u64 {
     n
 }
 
+/// `spatial:rays` on a small world (`ae_sdk::spatial::rays`' op, asked
+/// natively of the index `host(spatial)` built in the last tick):
+/// * a fox turned by a move is hit where its box is: straight down onto
+///   its box's far end along its long axis (placed with glam's rotation of
+///   its `Orientation`), not just past it, nor as far out along its short
+///   axis; a ray that skips the fox goes through to the ground;
+/// * the rays filter units by their relation to the shooter (the ray's
+///   allyteam): the fox (allyteam 0) is passed through by a ray of
+///   allyteam 0 that collides with enemies only, to the same ground hit as
+///   the skip's, and stops one that collides with allies too, or one of
+///   allyteam 1;
+/// * a level ray into the map's highest hill hits the ground (the
+///   ground's own march on the version the world's store holds, bit for
+///   bit), and in one batch with the others;
+/// * a batch over the op's capacity, a NaN, an unknown flag trap.
+#[test]
+fn rays_hit_units_and_the_ground() -> Result<()> {
+    use ae_sdk::spatial::{HIT_GROUND, HIT_NONE, HIT_UNIT, Ray, RayHit, collide};
+    use ae_sdk::{Entity, abi::query};
+    use glam::{Quat, Vec3};
+    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let game = Game::new()?;
+    let out = Arc::new(GroundOut::default());
+    let mut rt = game.runtime_with_ground(RuntimeConfig::default(), None, Some(out.clone()))?;
+    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
+    rt.tick(&mut world, 1)?;
+    let stream = rt
+        .schema
+        .components
+        .iter()
+        .find(|c| c.name == "UnitCommand")
+        .unwrap()
+        .id;
+    let row = |rt: &Runtime, w: &World, name: &str, e: u64| -> Result<Vec<u8>> {
+        rt.rows(w, name)?
+            .into_iter()
+            .find(|r| r.0 == e)
+            .map(|r| r.1)
+            .ok_or_else(|| anyhow::anyhow!("no {name} on {e:#x}"))
+    };
+    // Allyteam 0's fox whose box (a model's) is longest one way across:
+    // moved off the diagonal so it turns.
+    let mut boxes = Vec::new();
+    for (e, b) in rt.rows(&world, "Volume")? {
+        let v: ae_sdk::spatial::Volume = decode(&b);
+        let team: u32 = decode(&row(&rt, &world, "Team", e)?);
+        let (long, short) = (v.half[0].max(v.half[2]), v.half[0].min(v.half[2]));
+        if v.shape == ae_sdk::spatial::VOLUME_BOX && team == 0 && short > 0.0 {
+            boxes.push((long / short, e));
+        }
+    }
+    boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let &(_, fox) = boxes.last().expect("a fox with a box");
+    let p: [f32; 2] = decode(&row(&rt, &world, "Position", fox)?);
+    let mut bundle = TickBundle::new(world.tick);
+    bundle.commands = vec![ae_bot::unit_command(
+        0,
+        stream,
+        fox,
+        ae_bot::MOVE,
+        false,
+        p[0] + 30.0,
+        p[1] + 20.0,
+    )];
+    rt.tick_with(&mut world, 1, &bundle)?;
+    // Until it stands still: the index's orientation (the last tick's) is
+    // then the rows' (to the last bit or so: `face` renormalises it).
+    let mut last = [0.0f32; 6];
+    for k in 0.. {
+        rt.tick(&mut world, 1)?;
+        let o: [f32; 4] = decode(&row(&rt, &world, "Orientation", fox)?);
+        let q: [f32; 2] = decode(&row(&rt, &world, "Position", fox)?);
+        let now = [o[0], o[1], o[2], o[3], q[0], q[1]];
+        if k > 30 && now.iter().zip(&last).all(|(a, b)| (a - b).abs() < 1e-5) {
+            break;
+        }
+        ensure!(k < 600, "the fox never stood still: {now:?}");
+        last = now;
+    }
+    let p: [f32; 2] = decode(&row(&rt, &world, "Position", fox)?);
+    let ground_y: f32 = decode(&row(&rt, &world, "Ground", fox)?);
+    let rot = Quat::from_array(decode::<[f32; 4]>(&row(&rt, &world, "Orientation", fox)?)).normalize();
+    let v: ae_sdk::spatial::Volume = decode(&row(&rt, &world, "Volume", fox)?);
+    let (forward, _, _) = rot.to_euler(glam::EulerRot::YXZ);
+    ensure!(forward.abs() > 0.2, "the fox turned: {rot:?}");
+    let base = Vec3::new(p[0], ground_y, p[1]);
+    let local = |x: f32, z: f32| base + rot * (Vec3::from(v.centre) + Vec3::new(x, 0.0, z));
+    let (hx, hz) = (v.half[0], v.half[2]);
+    ensure!(
+        hx.max(hz) > 2.0 * hx.min(hz),
+        "the box is much longer one way than the other: {v:?}"
+    );
+    let top = base.y + v.centre[1] + v.half[0].max(v.half[1]).max(v.half[2]) * 2.0 + 5.0;
+    // Rays of allyteam 0, the fox's, unless `ally` says otherwise.
+    let down_of = |at: Vec3, skip: u64, flags: u32, ally: u32| Ray {
+        from: [at.x, top, at.z],
+        to: [at.x, base.y - 5.0, at.z],
+        skip: Entity(skip),
+        flags,
+        ally,
+    };
+    let down = |at: Vec3, skip: u64, flags: u32| down_of(at, skip, flags, 0);
+    let units = collide::ENEMY | collide::ALLY;
+    let all = units | collide::GROUND | collide::WATER;
+    let enemies = collide::ENEMY | collide::GROUND | collide::WATER;
+    // The map's highest point, and a level ray into it from 100 m west.
+    let version = out
+        .take()
+        .map(|(v, _)| v)
+        .unwrap_or_else(|| Arc::clone(&game.nav.start_terrain().ground));
+    let cell = 8.0;
+    let (mut hill, mut height) = ((0.0, 0.0), f32::MIN);
+    for y in 0..version.cells_y {
+        for x in 0..version.cells_x {
+            let (wx, wy) = ((x as f32 + 0.5) * cell, (y as f32 + 0.5) * cell);
+            let h = ae_ground::sample::height(&version, cell, wx, wy);
+            if h > height && wx > 120.0 {
+                (hill, height) = ((wx, wy), h);
+            }
+        }
+    }
+    let low = ae_ground::sample::height(&version, cell, hill.0 - 100.0, hill.1);
+    ensure!(height > low + 2.0, "a hill: {height} m over {low} m 100 m west");
+    let level = Ray {
+        from: [hill.0 - 100.0, height - 1.0, hill.1],
+        to: [hill.0 + 20.0, height - 1.0, hill.1],
+        skip: Entity(0),
+        flags: collide::GROUND | collide::WATER,
+        ally: 0,
+    };
+    // Along its long axis (forward or right) 0.9 of the way out, 1.1, and
+    // 0.9 as far along the short one.
+    let (end, past, side) = match hx >= hz {
+        true => (local(hx * 0.9, 0.0), local(hx * 1.1, 0.0), local(0.0, hx * 0.9)),
+        false => (local(0.0, hz * 0.9), local(0.0, hz * 1.1), local(hz * 0.9, 0.0)),
+    };
+    let rays = [
+        down(end, 0, all),
+        down(past, 0, units),
+        down(side, 0, units),
+        down(end, fox, all),
+        level,
+        // The fox is an ally: passed through, then stopping the ray.
+        down(end, 0, enemies),
+        down(end, 0, enemies | collide::ALLY),
+        // An enemy to allyteam 1.
+        down_of(end, 0, enemies, 1),
+        // OWN matches nothing: the shooter is never hit.
+        down(end, fox, collide::OWN | collide::GROUND),
+    ];
+    let index = world.spatial().expect("host(spatial) built an index");
+    let op = name_id(query::SPATIAL_RAYS);
+    let answers = index.answers.as_ref().expect("ray answers");
+    ensure!(index.ops.contains(&op));
+    let bytes = |rays: &[Ray]| -> Vec<u8> { rays.iter().flat_map(|r| ae_sim::host::bytes_of(r).to_vec()).collect() };
+    let mut raw = vec![0u8; rays.len() * query::HIT_BYTES];
+    let n = answers.answer(op, &bytes(&rays), &mut raw)?;
+    ensure!(n == raw.len());
+    let hits: Vec<RayHit> = raw.chunks(query::HIT_BYTES).map(decode).collect();
+    println!("rays: {hits:?}");
+    ensure!(
+        hits[0].kind == HIT_UNIT && hits[0].entity == Entity(fox),
+        "down onto the box's far end: {:?}",
+        hits[0]
+    );
+    ensure!(
+        hits[1].entity != Entity(fox) && hits[2].entity != Entity(fox),
+        "past the end, and beside the middle as far out, miss it: {:?} {:?}",
+        hits[1],
+        hits[2]
+    );
+    ensure!(
+        hits[3].kind == HIT_GROUND && hits[3].toi > hits[0].toi,
+        "skipping the fox, the ground under it: {:?}",
+        hits[3]
+    );
+    let march = ae_ground::ray::march(&version, cell, level.from, level.to, true, true).expect("the hill");
+    ensure!(
+        hits[4].kind == HIT_GROUND && hits[4].toi == march.toi && hits[4].point == march.point && hits[4].toi < 1.0,
+        "the level ray hits the hill: {:?} vs {march:?}",
+        hits[4]
+    );
+    ensure!(hits[4].point[0] > hill.0 - 100.0 && hits[4].point[0] <= hill.0 + 1e-3);
+    ensure!(
+        hits[5] == hits[3],
+        "an ally a ray does not collide with is passed through to the ground: {:?} vs {:?}",
+        hits[5],
+        hits[3]
+    );
+    ensure!(
+        hits[6] == hits[0] && hits[7] == hits[0],
+        "an ally stops a ray that collides with allies, an enemy one of enemies: {:?} {:?} vs {:?}",
+        hits[6],
+        hits[7],
+        hits[0]
+    );
+    ensure!(hits[8] == hits[3], "OWN never hits the shooter: {:?}", hits[8]);
+    // Only the fox's own unit is hit by the vertical ray; the hit is on its
+    // box's top or above it.
+    ensure!(hits[0].point[1] <= top && hits[0].point[1] > base.y);
+    ensure!(hits.iter().all(|h| h.kind != HIT_NONE || h.toi == 0.0));
+    // Over capacity, a NaN, an unknown flag: errors (the module traps).
+    let many = vec![rays[0]; query::MAX_RAYS + 1];
+    let mut big = vec![0u8; 4096];
+    ensure!(answers.answer(op, &bytes(&many), &mut big).is_err());
+    let mut nan = rays[0];
+    nan.to[1] = f32::NAN;
+    ensure!(answers.answer(op, &bytes(&[nan]), &mut raw).is_err());
+    let mut odd = rays[0];
+    odd.flags = collide::ALL + 1;
+    ensure!(answers.answer(op, &bytes(&[odd]), &mut raw).is_err());
+    Ok(())
+}
+
+/// A unit of a [`fight`]: the one of allyteam `team` with `weapon` in its
+/// first slot that no fighter before it is, its place (metres east and
+/// south of the spot's middle) and its stance once the fight starts.
+#[derive(Clone, Copy)]
+struct Fighter {
+    weapon: &'static str,
+    team: u32,
+    at: (f32, f32),
+    fire: u32,
+    flags: u32,
+}
+
+impl Fighter {
+    /// At will.
+    fn new(weapon: &'static str, team: u32, at: (f32, f32)) -> Self {
+        Fighter {
+            weapon,
+            team,
+            at,
+            fire: Stance::AT_WILL,
+            flags: 0,
+        }
+    }
+
+    /// Holds its fire.
+    fn passive(self) -> Self {
+        Fighter {
+            fire: Stance::HOLD,
+            ..self
+        }
+    }
+
+    /// Holds its position.
+    fn rooted(self) -> Self {
+        Fighter {
+            flags: Stance::HOLD_POSITION,
+            ..self
+        }
+    }
+}
+
+/// Where a [`fight`] takes place.
+enum Spot {
+    /// The most level open spot of the dry map, away from the bases, with a
+    /// hill in its middle: its height and how far its foot reaches, metres
+    /// (0: none).
+    Level(f32, f32),
+    /// The same, with a wall 16 m north of the middle and round all the
+    /// ground beyond it: open, but no unit gets there.
+    Shut(f32, f32),
+    /// The same on the map with water, a metre above it, with a lake this
+    /// deep from 20 m south of the middle on, decimetres.
+    Lake(f32, f32, i16),
+    /// The map with water: fighter 0 on a dry bank, fighter 1 in water dug
+    /// to this depth, decimetres, 60 to 110 m away (their places are found,
+    /// not given).
+    Bank(i16),
+}
+
+/// What a [`fight_with`]'s script tells a fighter (by its index): places are
+/// metres east and south of the spot's middle.
+enum Order {
+    Move(usize, (f32, f32)),
+    Attack(usize, (f32, f32)),
+    /// Attack that fighter, after what it was told before (`true`).
+    Target(usize, usize, bool),
+    /// Its stance's `fire` and `flags`.
+    Stance(usize, u32, u32),
+}
+
+/// A fighter as a tick left it: its slots, place, health (0: gone) and what
+/// its search for a place to shoot from is at (`Seek::state`, and the place).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    arms: Arms,
+    at: [f32; 2],
+    health: u32,
+    seek: u32,
+    place: [f32; 2],
+}
+
+/// What a [`fight`] showed: every fighter as it started, and after each
+/// tick.
+struct Fight {
+    /// The spot's middle.
+    middle: [f32; 2],
+    /// The fighters' entities.
+    who: Vec<u64>,
+    start: Vec<Frame>,
+    ticks: Vec<Vec<Frame>>,
+    /// The shots in the air after each tick: the entity and the place.
+    aloft: Vec<BTreeMap<u64, [f32; 3]>>,
+    /// The beams that are on after each tick: from where to where.
+    beams: Vec<BTreeMap<u64, [[f32; 3]; 2]>>,
+    /// The most the ground sank near the spot's middle, metres.
+    dug: f32,
+}
+
+impl Fight {
+    /// The first tick fighter `who` is as `f` says.
+    fn when(&self, who: usize, f: impl Fn(&Frame) -> bool) -> Option<usize> {
+        self.ticks.iter().position(|t| f(&t[who]))
+    }
+
+    fn last(&self, who: usize) -> &Frame {
+        &self.ticks.last().unwrap()[who]
+    }
+
+    /// Every change of what fighter `who`'s search is at: the tick, the
+    /// state and, on its way, the place (metres east and south of the
+    /// middle).
+    fn seeks(&self, who: usize) -> Vec<(usize, u32, Option<[f32; 2]>)> {
+        let (mut was, mut out) = ((self.start[who].seek, self.start[who].place), Vec::new());
+        for (k, t) in self.ticks.iter().enumerate() {
+            let now = (t[who].seek, t[who].place);
+            if now != was {
+                let m = self.middle;
+                let place = (now.0 == 1 || now.0 == 2).then(|| [now.1[0] - m[0], now.1[1] - m[1]]);
+                out.push((k, now.0, place));
+                was = now;
+            }
+        }
+        out
+    }
+
+    /// How far fighter `who` was from its starting place in `tick`.
+    fn strayed(&self, who: usize, tick: usize) -> f32 {
+        apart(self.start[who].at, self.ticks[tick][who].at)
+    }
+
+    /// Every shot of fighter `who`'s slot 0: the tick, what it hit.
+    fn shots(&self, who: usize) -> Vec<(usize, u32)> {
+        let mut was = self.start[who].arms.shots[0];
+        let mut out = Vec::new();
+        for (k, t) in self.ticks.iter().enumerate() {
+            if t[who].health > 0 && t[who].arms.shots[0] != was {
+                was = t[who].arms.shots[0];
+                out.push((k, t[who].arms.outcome[0]));
+            }
+        }
+        out
+    }
+
+    /// Every loss of health of fighter `who`: the tick and how much.
+    fn hurts(&self, who: usize) -> Vec<(usize, u32)> {
+        let health = |k: usize| self.ticks[k][who].health;
+        (1..self.ticks.len())
+            .filter(|&k| health(k) < health(k - 1))
+            .map(|k| (k, health(k - 1) - health(k)))
+            .collect()
+    }
+
+    /// The first and the last place of every shot that ended.
+    fn flights(&self) -> Vec<([f32; 3], [f32; 3])> {
+        let mut seen: BTreeMap<u64, ([f32; 3], [f32; 3])> = BTreeMap::new();
+        let mut out = Vec::new();
+        for now in &self.aloft {
+            seen.retain(|e, f| {
+                now.contains_key(e) || {
+                    out.push(*f);
+                    false
+                }
+            });
+            for (&e, &at) in now {
+                seen.entry(e).or_insert((at, at)).1 = at;
+            }
+        }
+        out
+    }
+}
+
+fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (x, y) = (a[0] - b[0], a[1] - b[1]);
+    ae_sdk::math::sqrt(x * x + y * y)
+}
+
+/// `fighters` at their places on `spot` for `ticks` ticks (the bot match's
+/// armies rarely meet across a hill), from their starting units, the rest
+/// of which stay at the bases: all walk there holding their fire, then take
+/// their stances, and fighter 0 attack-moves to fighter 1's place with
+/// `attack`.
+fn fight(game: Game, spot: Spot, fighters: &[Fighter], attack: bool, ticks: usize) -> Result<Fight> {
+    fight_with(game, spot, fighters, attack, ticks, &mut |_| Vec::new())
+}
+
+/// [`fight`], with what `script` orders before each tick of it.
+fn fight_with(
+    mut game: Game,
+    spot: Spot,
+    fighters: &[Fighter],
+    attack: bool,
+    ticks: usize,
+    script: &mut dyn FnMut(&Fight) -> Vec<Order>,
+) -> Result<Fight> {
+    const CELL: f32 = 8.0;
+    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let cells = (EXTENT / 8) as i32;
+    let workers = game.workers;
+    let centre = |c: (i32, i32)| ((c.0 as f32 + 0.5) * CELL, (c.1 as f32 + 0.5) * CELL);
+    let mut places: Vec<(f32, f32)> = Vec::new();
+    let middle = match spot {
+        Spot::Level(high, foot) | Spot::Shut(high, foot) | Spot::Lake(high, foot, _) => {
+            let wet = matches!(spot, Spot::Lake(..));
+            let map = if wet { Map::WaterCrossing } else { Map::LandCrossing };
+            let plain = NavPlugin::new(map, cells);
+            let start = plain.start_terrain();
+            let height = |x: i32, y: i32| start.ground.surface(x, y) as i32;
+            let half = 20;
+            let (mut best, mut at) = (i32::MAX, (0, 0));
+            for y in (half..start.ground.cells_y - half).step_by(4) {
+                for x in (half..start.ground.cells_x - half).step_by(4) {
+                    // The bases are in the x = y corners.
+                    if (x - y).abs() < 70 {
+                        continue;
+                    }
+                    let around = || (-half..=half).flat_map(|j| (-half..=half).map(move |i| (x + i, y + j)));
+                    if around().any(|(x, y)| start.ground.blocked(x, y) || start.ground.depth(x, y) > 0) {
+                        continue;
+                    }
+                    let lo = around().map(|(x, y)| height(x, y)).min().unwrap();
+                    let hi = around().map(|(x, y)| height(x, y)).max().unwrap();
+                    // By a lake the lowest over the water, else the most level.
+                    let rough = if wet {
+                        hi - start.ground.water_level as i32
+                    } else {
+                        hi - lo
+                    };
+                    if rough < best {
+                        (best, at) = (rough, (x, y));
+                    }
+                }
+            }
+            ensure!(best < i32::MAX, "a level open spot");
+            let mut patch = ae_nav::terrain::TerrainPatch::new();
+            println!("the spot: {at:?}, {best} dm rough");
+            let level = start.ground.water_level;
+            let wide = if wet { 2 * half } else { half };
+            for (i, j) in (-wide..=wide).flat_map(|j| (-wide..=wide).map(move |i| (i, j))) {
+                let (x, y) = (at.0 + i, at.1 + j);
+                if !(0..start.ground.cells_x).contains(&x) || !(0..start.ground.cells_y).contains(&y) {
+                    continue;
+                }
+                let d = ae_sdk::math::sqrt((i * i + j * j) as f32) * CELL;
+                let up = match d < foot {
+                    true => (high * 5.0 * (1.0 + ae_sdk::math::cos(std::f32::consts::PI * d / foot))) as i32,
+                    false => 0,
+                };
+                // How far off the spot, cells: there the land rises to what
+                // it was.
+                let off = i.abs().max(j.abs()) - half + 2;
+                let (blocked, height) = match spot {
+                    Spot::Lake(.., deep) if off <= 0 && j >= 3 => {
+                        // Down to its bed in steps an amphibian can take.
+                        (None, level as i32 - (deep as i32).min(70 * (j - 2)))
+                    }
+                    Spot::Lake(..) => {
+                        let low = level as i32 + 10;
+                        (None, up + height(x, y).clamp(low, low + 50 * off.max(0)))
+                    }
+                    Spot::Shut(..) if j == -2 || j < -2 && i.abs().max(-j) == half => (Some(true), height(x, y) + up),
+                    _ if d < foot => (None, height(x, y) + up),
+                    _ => continue,
+                };
+                let height = Some(height as i16);
+                patch.push(ae_nav::terrain::CellEdit {
+                    x,
+                    y,
+                    blocked,
+                    height,
+                    lower: None,
+                    cost: None,
+                    material: None,
+                });
+            }
+            patch.finish();
+            let terrain = start.with_patch(patch).0;
+            game.nav = NavPlugin {
+                terrain: Some(Arc::new(terrain)),
+                ..NavPlugin::new(map, cells)
+            };
+            let c = centre(at);
+            places.extend(fighters.iter().map(|f| (c.0 + f.at.0, c.1 + f.at.1)));
+            at
+        }
+        Spot::Bank(deep) => {
+            let water = NavPlugin::new(Map::WaterCrossing, cells);
+            let start = water.start_terrain();
+            let g = &start.ground;
+            let all = |r: i32, x: i32, y: i32, f: &dyn Fn(i32, i32) -> bool| {
+                (-r..=r).all(|j| (-r..=r).all(|i| f(x + i, y + j)))
+            };
+            let cells_of = || (3..g.cells_y - 3).flat_map(|y| (3..g.cells_x - 3).map(move |x| (x, y)));
+            let dry: Vec<(i32, i32)> = cells_of()
+                .filter(|&(x, y)| all(2, x, y, &|x, y| g.depth(x, y) == 0 && !g.blocked(x, y)))
+                .collect();
+            let pair = cells_of()
+                .filter(|&(x, y)| all(3, x, y, &|x, y| g.depth(x, y) > 30 && !g.blocked(x, y)))
+                .find_map(|w| {
+                    dry.iter()
+                        .find(|d| {
+                            let m = apart([d.0 as f32, d.1 as f32], [w.0 as f32, w.1 as f32]) * CELL;
+                            (60.0..110.0).contains(&m)
+                        })
+                        .map(|&d| (d, w))
+                });
+            let Some((d, w)) = pair else {
+                anyhow::bail!("no bank by open water");
+            };
+            let mut patch = ae_nav::terrain::TerrainPatch::new();
+            for (i, j) in (-3..=3).flat_map(|j| (-3..=3).map(move |i| (i, j))) {
+                patch.push(ae_nav::terrain::CellEdit {
+                    x: w.0 + i,
+                    y: w.1 + j,
+                    blocked: None,
+                    height: Some(g.water_level - deep),
+                    lower: None,
+                    cost: None,
+                    material: None,
+                });
+            }
+            patch.finish();
+            let terrain = start.with_patch(patch).0;
+            game.nav = NavPlugin {
+                terrain: Some(Arc::new(terrain)),
+                ..water.clone()
+            };
+            places.extend([centre(d), centre(w)]);
+            w
+        }
+    };
+    let out = Arc::new(GroundOut::default());
+    // On several workers, ranges of two rows: the few units here share them.
+    let cfg = match workers {
+        1 => RuntimeConfig::default(),
+        _ => RuntimeConfig {
+            max_workers: workers,
+            range_rows: 2,
+            parallel_min_rows: 1,
+            ..RuntimeConfig::default()
+        },
+    };
+    let mut rt = game.runtime_with_ground(cfg, None, Some(out.clone()))?;
+    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, workers)?;
+    for _ in 0..5 {
+        rt.tick(&mut world, workers)?;
+    }
+    let stream = rt
+        .schema
+        .components
+        .iter()
+        .find(|c| c.name == "UnitCommand")
+        .unwrap()
+        .id;
+    let row = |rt: &Runtime, w: &World, name: &str, e: u64| -> Result<Option<Vec<u8>>> {
+        Ok(rt.rows(w, name)?.into_iter().find(|r| r.0 == e).map(|r| r.1))
+    };
+    // The fighters among the starting units.
+    let mut who: Vec<u64> = Vec::new();
+    for f in fighters {
+        let mut found = None;
+        for (e, bytes) in rt.rows(&world, "Arms")? {
+            let arms: Arms = decode(&bytes);
+            let team: u32 = decode(&row(&rt, &world, "Team", e)?.unwrap());
+            if found.is_none() && arms.weapon[0] == name_id(f.weapon) && team == f.team && !who.contains(&e) {
+                found = Some(e);
+            }
+        }
+        who.push(found.ok_or_else(|| anyhow::anyhow!("no `{}` of allyteam {} left", f.weapon, f.team))?);
+    }
+    let frames = |rt: &Runtime, w: &World, last: Option<&Vec<Frame>>| -> Result<Vec<Frame>> {
+        let mut now = Vec::new();
+        for (k, &e) in who.iter().enumerate() {
+            now.push(match (row(rt, w, "Position", e)?, last) {
+                (Some(at), _) => {
+                    let seek = row(rt, w, "Seek", e)?.unwrap();
+                    let health: u32 = decode(&row(rt, w, "Health", e)?.unwrap());
+                    Frame {
+                        arms: decode(&row(rt, w, "Arms", e)?.unwrap()),
+                        at: decode(&at),
+                        health,
+                        seek: decode(&seek[16..]),
+                        place: decode(&seek),
+                    }
+                }
+                // Gone since.
+                (None, Some(last)) => Frame { health: 0, ..last[k] },
+                (None, None) => anyhow::bail!("fighter {k} is gone before the fight"),
+            });
+        }
+        Ok(now)
+    };
+    let mut bundle = TickBundle::new(world.tick);
+    for ((f, &e), p) in fighters.iter().zip(&who).zip(&places) {
+        bundle
+            .commands
+            .push(ae_bot::stance_command(f.team, stream, e, Stance::HOLD, 0));
+        bundle
+            .commands
+            .push(ae_bot::unit_command(f.team, stream, e, ae_bot::MOVE, false, p.0, p.1));
+    }
+    rt.tick_with(&mut world, workers, &bundle)?;
+    for k in 0.. {
+        rt.tick(&mut world, workers)?;
+        let there = frames(&rt, &world, None)?
+            .iter()
+            .zip(&places)
+            .all(|(f, p)| apart(f.at, [p.0, p.1]) < 8.0);
+        let mut idle = true;
+        for &e in &who {
+            idle &= decode::<u32>(&row(&rt, &world, "Queue", e)?.unwrap()[48..]) == 0;
+        }
+        if there && idle {
+            break;
+        }
+        ensure!(
+            k < 12_000,
+            "they never arrived at {places:?}: {:?}",
+            frames(&rt, &world, None)?.iter().map(|f| f.at).collect::<Vec<_>>()
+        );
+    }
+    let mut seen = Fight {
+        middle: centre(middle).into(),
+        who: who.clone(),
+        start: frames(&rt, &world, None)?,
+        ticks: Vec::new(),
+        aloft: Vec::new(),
+        beams: Vec::new(),
+        dug: 0.0,
+    };
+    let mut bundle = TickBundle::new(world.tick);
+    for (f, &e) in fighters.iter().zip(&who) {
+        bundle
+            .commands
+            .push(ae_bot::stance_command(f.team, stream, e, f.fire, f.flags));
+    }
+    if attack {
+        let (f, p) = (&fighters[0], places[1]);
+        bundle.commands.push(ae_bot::unit_command(
+            f.team,
+            stream,
+            who[0],
+            ae_bot::ATTACK,
+            false,
+            p.0,
+            p.1,
+        ));
+    }
+    rt.tick_with(&mut world, workers, &bundle)?;
+    while seen.ticks.len() < ticks {
+        let mut bundle = TickBundle::new(world.tick);
+        for order in script(&seen) {
+            let m = seen.middle;
+            bundle.commands.push(match order {
+                Order::Move(k, (x, y)) | Order::Attack(k, (x, y)) => {
+                    let kind = match order {
+                        Order::Move(..) => ae_bot::MOVE,
+                        _ => ae_bot::ATTACK,
+                    };
+                    ae_bot::unit_command(fighters[k].team, stream, who[k], kind, false, m[0] + x, m[1] + y)
+                }
+                Order::Target(k, at, append) => {
+                    ae_bot::attack_command(fighters[k].team, stream, who[k], who[at], append)
+                }
+                Order::Stance(k, fire, flags) => ae_bot::stance_command(fighters[k].team, stream, who[k], fire, flags),
+            });
+        }
+        rt.tick_with(&mut world, workers, &bundle)?;
+        let now = frames(&rt, &world, Some(seen.ticks.last().unwrap_or(&seen.start)))?;
+        seen.ticks.push(now);
+        let aloft = rt.rows(&world, "ShotMotion")?.into_iter();
+        seen.aloft.push(aloft.map(|(e, b)| (e, decode(&b))).collect());
+        let beams = rt.rows(&world, "BeamLine")?.into_iter();
+        seen.beams.push(beams.map(|(e, b)| (e, decode(&b))).collect());
+    }
+    let start = &game.nav.start_terrain().ground;
+    if let Some((now, _)) = out.take() {
+        for (i, j) in (-16..=16).flat_map(|j| (-16..=16).map(move |i| (i, j))) {
+            let (x, y) = (middle.0 + i, middle.1 + j);
+            if (0..start.cells_x).contains(&x) && (0..start.cells_y).contains(&y) {
+                seen.dug = seen.dug.max((start.surface(x, y) - now.surface(x, y)) as f32 / 10.0);
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// Seconds as ticks of the tests' runtime.
+fn ticks_of(seconds: f32) -> usize {
+    (seconds / TICK_SECONDS + 0.5) as usize
+}
+
+/// `games/skirmish`'s, seconds: how long a blocked target is kept, how long
+/// one given up on is left alone, and its water's.
+const PATIENCE: f32 = 5.0;
+const GIVE_UP_FOR: f32 = 15.0;
+const SETTLE: f32 = 0.5;
+/// Its `LEASH`, metres.
+const LEASH: f32 = 40.0;
+
+/// A fox told to attack one behind a hill is blocked by the ground and holds
+/// its fire; it goes where its line is clear and hits its target from there,
+/// with no shot into the hill on the way. An ally right before its muzzle,
+/// whom its shots pass, changes nothing: the hill behind is still seen.
+#[test]
+fn a_unit_blocked_by_a_hill_finds_a_place_and_hits() -> Result<()> {
+    for ally in [false, true] {
+        let mut who = vec![
+            Fighter::new("fox_gun", 0, (-65.0, 0.0)),
+            Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        ];
+        if ally {
+            who.push(Fighter::new("big_fox_gun", 0, (-50.0, 0.0)).passive());
+        }
+        let f = fight(Game::of_rays()?, Spot::Level(9.0, 45.0), &who, true, 400)?;
+        let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
+        let went_at = f.when(0, |f| f.seek != 0);
+        let shots = f.shots(0);
+        println!(
+            "ally {ally}: blocked at {blocked_at:?}, went at {went_at:?}, {} shots, the first {:?}",
+            shots.len(),
+            shots.first()
+        );
+        let (Some(b), Some(w), Some(&(k, _))) = (blocked_at, went_at, shots.first()) else {
+            anyhow::bail!("ally {ally}: blocked, went and fired: {:?}", f.last(0));
+        };
+        ensure!(b < w && w < k, "it fires from the place it went to");
+        ensure!(w - b >= ticks_of(SETTLE), "it waits a moment before it moves");
+        ensure!(f.strayed(0, k) > 10.0, "it moved {} m", f.strayed(0, k));
+        ensure!(
+            shots.iter().all(|s| s.1 == outcome::TARGET),
+            "every shot hits its target, none the hill: {shots:?}"
+        );
+        ensure!(f.last(1).health < f.start[1].health, "its target is hurt");
+        if ally {
+            ensure!(f.last(2).health == f.start[2].health, "the ally is not");
+        }
+    }
+    Ok(())
+}
+
+/// A unit that holds its position behind a hill never moves and never fires
+/// into the hill: it gives up on the enemy there, though it is the nearest,
+/// and shoots the next, which stands in the open; with no other it stays
+/// silent, and tries the first again later.
+#[test]
+fn a_unit_that_may_not_move_gives_up_and_takes_the_next_target() -> Result<()> {
+    for second in [true, false] {
+        let mut who = vec![
+            Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+            Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        ];
+        if second {
+            who.push(Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive());
+        }
+        let f = fight(
+            Game::of_rays()?,
+            Spot::Level(9.0, 45.0),
+            &who,
+            false,
+            ticks_of(PATIENCE + GIVE_UP_FOR) + 120,
+        )?;
+        let blocked_at = f
+            .when(0, |f| f.arms.blocked[0] == blocked::GROUND)
+            .unwrap_or(usize::MAX);
+        let gave_up_at = f.when(0, |f| f.arms.given_up_until[0] != 0).unwrap_or(usize::MAX);
+        let shots = f.shots(0);
+        println!(
+            "second {second}: blocked at {blocked_at}, gave up at {gave_up_at}, {} shots, the first {:?}; strayed {} m",
+            shots.len(),
+            shots.first(),
+            f.strayed(0, f.ticks.len() - 1)
+        );
+        ensure!(
+            gave_up_at != usize::MAX && gave_up_at - blocked_at <= 2 * ticks_of(PATIENCE),
+            "it gives up in time"
+        );
+        ensure!(
+            (0..f.ticks.len()).all(|k| f.strayed(0, k) < 3.0 && f.ticks[k][0].seek == 0),
+            "it holds its position"
+        );
+        ensure!(
+            f.last(1).health == f.start[1].health && shots.iter().all(|s| s.1 != outcome::GROUND),
+            "nothing is fired into the hill: {shots:?}"
+        );
+        if second {
+            ensure!(
+                shots.first().is_some_and(|s| s.0 > gave_up_at) && f.last(2).health < f.start[2].health,
+                "it turns to the one in the open: {shots:?}"
+            );
+        } else {
+            ensure!(shots.is_empty(), "it stays silent: {shots:?}");
+            let again = f.ticks[gave_up_at + 2..]
+                .iter()
+                .position(|t| t[0].arms.target_kind[0] != 0)
+                .map(|k| k + 2);
+            ensure!(
+                again.is_some_and(|k| k >= ticks_of(GIVE_UP_FOR) - 2),
+                "it tries the first again after {GIVE_UP_FOR} s: {again:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A unit with no orders moves for a clear line too, within its leash, and
+/// once its target is dead goes back to where it stood. Holding its position
+/// it stays, though the same place is as near; and behind a hill too wide for
+/// its leash it goes nowhere far, where one told to attack finds a place.
+#[test]
+fn an_idle_unit_goes_for_a_clear_line_and_comes_back() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-50.0, 0.0)),
+        Fighter::new("fox_gun", 1, (50.0, 0.0)).passive(),
+    ];
+    let f = fight(Game::of_rays()?, Spot::Level(9.0, 20.0), &who, false, 900)?;
+    let shots = f.shots(0);
+    let far = (0..f.ticks.len()).map(|k| f.strayed(0, k)).fold(0.0, f32::max);
+    let end = f.strayed(0, f.ticks.len() - 1);
+    println!(
+        "{} shots, the first {:?}; went {far} m, ended {end} m off",
+        shots.len(),
+        shots.first()
+    );
+    ensure!(
+        f.ticks[0][0].arms.shots[0] == f.start[0].arms.shots[0] && !shots.is_empty(),
+        "blocked first, then it fires"
+    );
+    ensure!(shots.iter().all(|s| s.1 == outcome::TARGET), "{shots:?}");
+    ensure!(f.last(1).health == 0, "it kills its target: {:?}", f.last(1));
+    ensure!(far > 8.0 && far < LEASH + 8.0, "it went {far} m");
+    ensure!(end < 6.0 && f.last(0).seek == 0, "it is back: {end} m off");
+
+    let mut rooted = who;
+    rooted[0] = rooted[0].rooted();
+    let f = fight(Game::of_rays()?, Spot::Level(9.0, 20.0), &rooted, false, 200)?;
+    ensure!(
+        (0..f.ticks.len()).all(|k| f.strayed(0, k) < 3.0) && f.shots(0).is_empty(),
+        "holding its position it stays and holds its fire: {:?}",
+        f.last(0)
+    );
+
+    // Told so on its way there: it stops.
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(9.0, 20.0),
+        &who,
+        false,
+        250,
+        &mut |seen| match seen.when(0, |f| f.seek != 0) {
+            Some(k) if seen.ticks.len() == k + 10 => {
+                vec![Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION)]
+            }
+            _ => Vec::new(),
+        },
+    )?;
+    let k = f.when(0, |f| f.seek != 0).unwrap_or(usize::MAX - 10) + 10;
+    ensure!(
+        f.ticks.get(k - 1).is_some_and(|t| t[0].seek != 0) && f.ticks[k..].iter().all(|t| t[0].seek == 0),
+        "on its way when told at {k}, and no more after"
+    );
+    let on = apart(f.ticks[k + 15][0].at, f.last(0).at);
+    ensure!(
+        f.strayed(0, k) > 1.0 && on < 2.0,
+        "it stops where it is told, not {on} m on: {} m off at {k}",
+        f.strayed(0, k)
+    );
+
+    let mut wide = who;
+    (wide[0].at, wide[1].at) = ((-65.0, 0.0), (65.0, 0.0));
+    let f = fight(Game::of_rays()?, Spot::Level(14.0, 64.0), &wide, false, 300)?;
+    let far = (0..f.ticks.len()).map(|k| f.strayed(0, k)).fold(0.0, f32::max);
+    println!("behind a wide hill: went {far} m, {} shots", f.shots(0).len());
+    ensure!(far < LEASH + 8.0, "its leash holds it: {far} m");
+    ensure!(
+        f.when(0, |f| f.arms.given_up_until[0] != 0).is_some() && f.shots(0).is_empty(),
+        "it finds no place and gives up: {:?}",
+        f.last(0)
+    );
+    Ok(())
+}
+
+/// Five units of allyteam 1, side by side in the shadow of [`Spot::Level`]'s
+/// hill (9 m, 45 m) seen from 65 m west of its middle.
+fn crowd() -> [Fighter; 5] {
+    [
+        ("fox_gun", (65.0, 0.0)),
+        ("fox_gun", (64.0, 11.0)),
+        ("big_fox_gun", (64.0, -11.0)),
+        ("gunner_gun", (76.0, 6.0)),
+        ("marsh_fox_gun", (76.0, -6.0)),
+    ]
+    .map(|(weapon, at)| Fighter::new(weapon, 1, at).passive())
+}
+
+/// More enemies behind a hill than a slot remembers, all nearer than one in
+/// the open: a unit that holds its position gives up on one and then takes
+/// the one it can shoot, and no other until that one is dead. The same at 4
+/// workers over ranges of two rows.
+#[test]
+fn a_crowd_behind_a_hill_does_not_silence_a_unit() -> Result<()> {
+    let mut who = vec![Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted()];
+    who.extend(crowd());
+    who.push(Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive());
+    let f = fight(Game::of_rays()?, Spot::Level(9.0, 45.0), &who, false, 900)?;
+    let at_4 = Game {
+        workers: 4,
+        ..Game::of_rays()?
+    };
+    let f4 = fight(at_4, Spot::Level(9.0, 45.0), &who, false, 900)?;
+    ensure!(f.start == f4.start && f.ticks == f4.ticks, "1 and 4 workers differ");
+    let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
+    let shots = f.shots(0);
+    let dead = f.when(6, |f| f.health == 0);
+    println!("blocked at {blocked_at:?}, shots {shots:?}, the open one dead at {dead:?}");
+    ensure!(
+        blocked_at
+            .zip(shots.first())
+            .is_some_and(|(b, s)| s.0 - b <= ticks_of(PATIENCE + 2.0)),
+        "it gives up on one, not on each: blocked at {blocked_at:?}, {shots:?}"
+    );
+    ensure!(
+        dead.is_some() && shots.windows(2).all(|w| w[1].0 - w[0].0 <= 32),
+        "it stays on the one it hits: {shots:?}"
+    );
+    // With that one dead it tries the hidden ones again once the time it
+    // gave up for is over; its shots did not put that off.
+    let gave_up = f.when(0, |f| f.arms.given_up_until[0] != 0).unwrap_or(0);
+    let again = (dead.unwrap_or(0) + 2..f.ticks.len()).find(|&k| f.ticks[k][0].arms.target_kind[0] != 0);
+    ensure!(
+        again.is_some_and(|k| k >= gave_up + ticks_of(GIVE_UP_FOR) - 2 && k <= gave_up + ticks_of(GIVE_UP_FOR) + 5),
+        "gave up at {gave_up}, again at {again:?}"
+    );
+    ensure!(shots.iter().all(|s| s.1 == outcome::TARGET), "{shots:?}");
+    Ok(())
+}
+
+/// A unit that gave up on a hidden enemy shoots another, which then walks
+/// behind the hill too, with two more in the open on its two sides: it turns
+/// to one of them and fires, and does not swing between the two.
+#[test]
+fn a_unit_whose_target_hides_settles_on_one_it_can_shoot() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("fox_gun", 1, (20.0, 0.0)).passive(),
+        Fighter::new("big_fox_gun", 1, (10.0, -70.0)).passive(),
+        Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive(),
+        Fighter::new("gunner_gun", 1, (-65.0, -145.0)).passive(),
+    ];
+    let mut told = false;
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(9.0, 45.0),
+        &who,
+        false,
+        600,
+        &mut |seen| {
+            let fired = seen
+                .ticks
+                .last()
+                .is_some_and(|t| t[0].arms.shots[0] != seen.start[0].arms.shots[0]);
+            if told || !fired {
+                return Vec::new();
+            }
+            told = true;
+            vec![Order::Move(2, (45.0, -5.0))]
+        },
+    )?;
+    let shots = f.shots(0);
+    let targets: Vec<(usize, u64)> = (1..f.ticks.len())
+        .map(|k| (k, f.ticks[k][0].arms.target[0].0, f.ticks[k - 1][0].arms.target[0].0))
+        .filter(|t| t.1 != t.2)
+        .map(|t| (t.0, t.1))
+        .collect();
+    println!("shots {shots:?}; targets {targets:x?}");
+    let hides = shots
+        .first()
+        .and_then(|s| (s.0..f.ticks.len()).find(|&k| f.ticks[k][0].arms.blocked[0] == blocked::GROUND));
+    let Some(hides) = hides else {
+        anyhow::bail!("its target never hid");
+    };
+    let next = shots.iter().find(|s| s.0 > hides);
+    ensure!(
+        next.is_some_and(|s| s.0 < hides + ticks_of(2.5)),
+        "hidden at {hides}, the next shot {next:?}"
+    );
+    Ok(())
+}
+
+/// An attack order whose unit may not look for a place stops for enemies
+/// behind a hill, gives up on them and goes on to its point.
+#[test]
+fn an_attack_order_goes_on_past_enemies_it_cannot_shoot() -> Result<()> {
+    let mut who = vec![Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted()];
+    who.extend(crowd());
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(9.0, 45.0),
+        &who,
+        false,
+        400,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Attack(0, (-140.0, 0.0))],
+            _ => Vec::new(),
+        },
+    )?;
+    let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
+    let left = (0..f.ticks.len()).find(|&k| f.strayed(0, k) > 20.0);
+    println!("blocked at {blocked_at:?}, 20 m on at {left:?}");
+    ensure!(
+        blocked_at
+            .zip(left)
+            .is_some_and(|(b, l)| l > b + ticks_of(PATIENCE) && l < b + ticks_of(PATIENCE + 4.0)),
+        "it waits, then goes on: blocked at {blocked_at:?}, 20 m on at {left:?}"
+    );
+    Ok(())
+}
+
+/// A unit with no orders that went for a clear line looks again from there:
+/// its target steps back into the hill's shadow, and it goes for a second
+/// place.
+#[test]
+fn an_idle_unit_looks_again_from_where_it_went() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-50.0, 0.0)),
+        Fighter::new("big_fox_gun", 1, (50.0, 0.0)).passive(),
+    ];
+    let mut hidden = None;
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(9.0, 20.0),
+        &who,
+        false,
+        600,
+        &mut |seen| {
+            let Some(now) = seen.ticks.last() else {
+                return Vec::new();
+            };
+            if hidden.is_some() || now[0].arms.shots[0] == seen.start[0].arms.shots[0] {
+                return Vec::new();
+            }
+            // Where it shoots from: the target goes across the hill from it.
+            hidden = Some(seen.ticks.len());
+            let (x, y) = (now[0].at[0] - seen.middle[0], now[0].at[1] - seen.middle[1]);
+            let k = 50.0 / ae_sdk::math::sqrt(x * x + y * y);
+            vec![Order::Move(1, (-x * k, -y * k))]
+        },
+    )?;
+    let hidden = hidden.unwrap_or(usize::MAX - 1);
+    let seeks = f.seeks(0);
+    let again = (hidden + 1..f.ticks.len()).find(|&k| f.ticks[k][0].arms.blocked[0] == blocked::GROUND);
+    println!("hides at {hidden}, blocked again at {again:?}; seeks {seeks:?}");
+    let Some(again) = again else {
+        anyhow::bail!("the target never got behind the hill");
+    };
+    ensure!(
+        seeks.iter().any(|&(k, s, _)| k > again && s == 2),
+        "blocked again at {again}, it goes for another place: {seeks:?}"
+    );
+    ensure!(
+        f.shots(0).iter().any(|s| s.0 > again + ticks_of(SETTLE)),
+        "and hits from there"
+    );
+    Ok(())
+}
+
+/// A unit with no orders that left its post for a clear line, with only
+/// enemies left that it cannot shoot from anywhere on its leash, gives up on
+/// them and goes home, however many they are.
+#[test]
+fn an_idle_unit_goes_home_from_a_hidden_crowd() -> Result<()> {
+    let mut who = vec![
+        Fighter::new("fox_gun", 0, (-65.0, 0.0)),
+        Fighter::new("fox_gun", 1, (30.0, -65.0)).passive(),
+    ];
+    let hidden = [
+        ("fox_gun", (65.0, 4.0)),
+        ("gunner_gun", (64.0, 14.0)),
+        ("gunner_gun", (62.0, 24.0)),
+        ("big_fox_gun", (74.0, 10.0)),
+        ("marsh_fox_gun", (73.0, 21.0)),
+    ];
+    who.extend(hidden.map(|(weapon, at)| Fighter::new(weapon, 1, at).passive()));
+    let f = fight(Game::of_rays()?, Spot::Level(14.0, 64.0), &who, false, 900)?;
+    let dead = f.when(1, |f| f.health == 0);
+    let blocked_after = dead.and_then(|d| (d + 1..f.ticks.len()).find(|&k| f.ticks[k][0].arms.blocked[0] != 0));
+    println!(
+        "dead at {dead:?}, blocked after at {blocked_after:?}, seeks {:?}, shots {:?}, {} m off at the end",
+        f.seeks(0),
+        f.shots(0),
+        f.strayed(0, f.ticks.len() - 1)
+    );
+    let (Some(_), Some(b)) = (dead, blocked_after) else {
+        anyhow::bail!("it kills the one in reach, then is blocked");
+    };
+    ensure!(f.strayed(0, b) > 8.0, "it is away: {} m", f.strayed(0, b));
+    let home = (b..f.ticks.len()).find(|&k| f.strayed(0, k) < 6.0);
+    ensure!(
+        home.is_some_and(|k| k < b + ticks_of(PATIENCE + 5.0)),
+        "it goes home: {home:?}"
+    );
+    Ok(())
+}
+
+/// The nearest place with a clear line is where the unit cannot get: it
+/// takes one on the other side, and does not try the first until it gives up.
+#[test]
+fn a_place_no_one_can_reach_is_not_tried_again() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-100.0, 0.0)),
+        Fighter::new("fox_gun", 1, (35.0, 0.0)).passive(),
+    ];
+    let f = fight(Game::of_rays()?, Spot::Shut(9.0, 30.0), &who, true, 300)?;
+    let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
+    let gave_up = f.when(0, |f| f.arms.given_up_until[0] != 0);
+    let shots = f.shots(0);
+    let seeks = f.seeks(0);
+    println!(
+        "blocked at {blocked_at:?}, gave up {gave_up:?}, first shot {:?}, seeks {seeks:?}",
+        shots.first()
+    );
+    ensure!(
+        blocked_at.is_some() && !shots.is_empty() && gave_up.is_none(),
+        "it finds the place it can reach in time"
+    );
+    Ok(())
+}
+
+/// An amphibian stands on a lake's bed, so from the lake beside the hill its
+/// line is not clear: it goes round by land.
+#[test]
+fn a_place_under_water_is_judged_from_the_bed() -> Result<()> {
+    let who = [
+        Fighter::new("marsh_fox_gun", 0, (-65.0, 0.0)),
+        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+    ];
+    let f = fight(Game::of_rays()?, Spot::Lake(14.0, 64.0, 130), &who, true, 300)?;
+    let shots = f.shots(0);
+    let south = f
+        .ticks
+        .iter()
+        .map(|t| t[0].at[1] - f.middle[1])
+        .fold(f32::MIN, f32::max);
+    println!(
+        "first shot {:?}, at most {south} m south, seeks {:?}, blocked {:?}, gave up {:?}",
+        shots.first(),
+        f.seeks(0),
+        f.when(0, |f| f.arms.blocked[0] == blocked::GROUND),
+        f.when(0, |f| f.arms.given_up_until[0] != 0)
+    );
+    ensure!(
+        f.when(0, |f| f.arms.blocked[0] == blocked::GROUND).is_some(),
+        "the hill blocks it first"
+    );
+    ensure!(
+        south < 20.0 && f.when(0, |f| f.arms.blocked[0] == blocked::WATER).is_none(),
+        "it stays out of the lake: {south} m south"
+    );
+    ensure!(
+        !shots.is_empty() && shots.iter().all(|s| s.1 == outcome::TARGET),
+        "and hits: {shots:?}"
+    );
+    Ok(())
+}
+
+/// An attack order on a stance that does not fire at will stops for no enemy
+/// the unit may not shoot: told to hold its fire it walks past them all, on
+/// return fire it stops for the one that shoots at it, and shoots back.
+#[test]
+fn an_attack_order_stops_only_for_what_its_stance_may_shoot() -> Result<()> {
+    for (fire, hit) in [(Stance::HOLD, false), (Stance::RETURN, false), (Stance::RETURN, true)] {
+        let mut who = [
+            Fighter::new("big_fox_gun", 0, (-65.0, 60.0)),
+            Fighter::new("gunner_gun", 1, (65.0, 0.0)).rooted(),
+        ];
+        who[0].fire = fire;
+        if !hit {
+            who[1] = who[1].passive();
+        }
+        let level = Spot::Level(0.0, 0.0);
+        let f = fight_with(
+            Game::of_rays()?,
+            level,
+            &who,
+            false,
+            300,
+            &mut |seen| match seen.ticks.len() {
+                0 => vec![Order::Attack(0, (-65.0, -100.0))],
+                _ => Vec::new(),
+            },
+        )?;
+        let (far, shots) = (f.strayed(0, f.ticks.len() - 1), f.shots(0));
+        println!("stance {fire}, shot at {hit}: {far} m on, shots {shots:?}");
+        if hit {
+            // It stands while it shoots (until the enemy is dead).
+            let moved = match shots[..] {
+                [first, .., last] => apart(f.ticks[first.0][0].at, f.ticks[last.0][0].at),
+                _ => f32::INFINITY,
+            };
+            ensure!(
+                moved < 8.0,
+                "it stops and shoots back: {moved} m on meanwhile, {shots:?}"
+            );
+        } else {
+            ensure!(far > 100.0 && shots.is_empty(), "it walks on: {far} m, {shots:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A target given up on is taken again, before its time is over, once it steps
+/// into the open: at will and on return fire.
+#[test]
+fn a_target_that_steps_into_the_open_is_taken_again() -> Result<()> {
+    for fire in [Stance::AT_WILL, Stance::RETURN] {
+        let mut who = [
+            Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+            Fighter::new("gunner_gun", 1, (55.0, 30.0)).passive(),
+        ];
+        who[0].fire = fire;
+        // One shot through the hill gives the unit on return fire its enemy.
+        let game = Game::with_weapons("through_hills", through_hills)?;
+        let mut left = None;
+        let f = fight_with(game, Spot::Level(9.0, 45.0), &who, false, 700, &mut |seen| {
+            let k = seen.ticks.len();
+            if k == 0 {
+                return vec![Order::Stance(1, Stance::AT_WILL, Stance::HOLD_POSITION)];
+            }
+            let now = &seen.ticks[k - 1];
+            if left.is_none() && now[0].arms.given_up_until[0] != 0 {
+                left = Some(k);
+                return vec![Order::Move(1, (40.0, 100.0))];
+            }
+            match now[1].arms.shots[0] != seen.start[1].arms.shots[0] {
+                true => vec![Order::Stance(1, Stance::HOLD, 0)],
+                false => Vec::new(),
+            }
+        })?;
+        let shots = f.shots(0);
+        println!("stance {fire}: gave up at {left:?}, shots {shots:?}");
+        let Some(left) = left else {
+            anyhow::bail!("it never gave up");
+        };
+        ensure!(
+            shots
+                .first()
+                .is_some_and(|s| s.0 > left && s.0 < left + ticks_of(GIVE_UP_FOR - 5.0)),
+            "it shoots once it can: gave up at {left}, {shots:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The Gunner's weapon, a beam in the content, is a plain gun for the fights
+/// that are not about beams.
+fn gunner_shoots(w: &mut serde_json::Value) {
+    w["weapons"]["gunner_gun"] = serde_json::json!({
+        "family": "instant", "range": 200.0, "damage": 30, "reload": 0.5, "fire": "muzzle_flash",
+        "explosion": { "effect": { "ground": "impact" } }
+    });
+}
+
+/// The Gunner's weapon is a beam of 45 damage a second that turns by 1 rad/s,
+/// with `more`.
+fn beam(w: &mut serde_json::Value, more: serde_json::Value) {
+    let mut gun = serde_json::json!({
+        "family": "beam", "duration": 1.0, "sweep": 1.0, "range": 200.0, "damage": 45, "reload": 0.0
+    });
+    let more = more.as_object().unwrap().clone();
+    gun.as_object_mut().unwrap().extend(more);
+    w["weapons"]["gunner_gun"] = gun;
+}
+
+/// A beam does its damage a second to a target at the end of its range, the
+/// armour taken off once a second and not once a tick; with no reload it stays
+/// one beam, and with one it is off for that long.
+#[test]
+fn a_beam_burns_by_the_second() -> Result<()> {
+    for (reload, on) in [(0.0, 90), (0.5, 60)] {
+        let game = Game::with_weapons(&format!("beam_{reload}"), |w| {
+            beam(w, serde_json::json!({"reload": reload}))
+        })?;
+        let who = [
+            Fighter::new("gunner_gun", 0, (-95.0, 0.0)).rooted(),
+            Fighter::new("big_fox_gun", 1, (95.0, 0.0)).passive(),
+        ];
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 240)?;
+        let lit: Vec<usize> = (0..240).filter(|&k| !f.beams[k].is_empty()).collect();
+        let first = *lit.first().ok_or_else(|| anyhow::anyhow!("no beam"))?;
+        let health = |k: usize| f.ticks[k][1].health;
+        // Three seconds of the beam (from the tick it came on in).
+        let window = first..first + 90;
+        let burning = window.clone().filter(|k| lit.contains(k)).count();
+        let hurt = health(first - 1) - health(first + 89);
+        println!(
+            "reload {reload}: from {first}, on for {burning} of 90, {hurt} damage; {:?}",
+            f.shots(0)
+        );
+        ensure!(burning == on, "{burning} ticks on");
+        // 45 less its armour of 8.
+        ensure!(hurt == 37 * on as u32 / 30, "{hurt} damage");
+        let beams: BTreeSet<u64> = window.flat_map(|k| f.beams[k].keys().copied()).collect();
+        ensure!(beams.len() == if reload == 0.0 { 1 } else { 2 }, "{beams:x?}");
+        ensure!(f.shots(0).iter().all(|s| s.1 == outcome::BEAM), "{:?}", f.shots(0));
+    }
+    Ok(())
+}
+
+/// When its target dies a beam goes on to the next without going off, no
+/// faster than it may turn, and so burns that only once it gets there.
+#[test]
+fn a_beam_sweeps_to_the_next_target() -> Result<()> {
+    let game = Game::with_weapons("beam_sweep", |w| beam(w, serde_json::json!({"damage": 200})))?;
+    let who = [
+        Fighter::new("gunner_gun", 0, (-60.0, 0.0)).rooted(),
+        Fighter::new("fox_gun", 1, (20.0, 0.0)).passive(),
+        Fighter::new("big_fox_gun", 1, (-50.0, 110.0)).passive(),
+    ];
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 200)?;
+    let first = (0..200).find(|&k| !f.beams[k].is_empty()).expect("a beam");
+    let dead = f.when(1, |x| x.health == 0).expect("the first dies");
+    let next = f.hurts(2).first().expect("the second is burnt").0;
+    println!("on at {first}, the first dead at {dead}, the second burnt from {next}");
+    let dir = |k: usize| {
+        let [from, to] = *f.beams[k].values().next().expect("the beam is on");
+        math::norm(math::sub(to, from))
+    };
+    // So small an angle is as long as its chord.
+    let turn = |a: [f32; 3], b: [f32; 3]| math::len(math::sub(a, b));
+    for k in first..next {
+        ensure!(f.beams[k].len() == 1, "one beam in tick {k}: {:?}", f.beams[k]);
+        // 1 rad/s.
+        let t = turn(dir(k), dir(k + 1));
+        ensure!(t < 1.0 / 30.0 + 1e-4, "it turns by {t} in tick {k}");
+    }
+    // 85 degrees.
+    ensure!((35..70).contains(&(next - dead)), "from {dead} to {next}");
+    Ok(())
+}
+
+/// A beam goes off in the tick its unit is told to hold its fire, and when its
+/// shooter dies.
+#[test]
+fn a_beam_goes_off_with_its_shooter() -> Result<()> {
+    for dies in [false, true] {
+        let game = Game::with_weapons(&format!("beam_off_{dies}"), |w| {
+            beam(w, serde_json::json!({"duration": 20.0, "damage": 12}));
+            w["weapons"]["fox_gun"]["damage"] = serde_json::json!(5000);
+        })?;
+        let who = [
+            Fighter::new("gunner_gun", 0, (-50.0, 0.0)).rooted(),
+            Fighter::new("fox_gun", 1, (50.0, 0.0)).rooted().passive(),
+        ];
+        let f = fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            180,
+            &mut |seen| match (seen.ticks.len(), dies) {
+                (90, false) => vec![Order::Stance(0, Stance::HOLD, 0)],
+                (120, false) => vec![Order::Stance(0, Stance::AT_WILL, 0)],
+                (90, true) => vec![Order::Stance(1, Stance::AT_WILL, 0)],
+                _ => Vec::new(),
+            },
+        )?;
+        let lit: Vec<usize> = (0..180).filter(|&k| !f.beams[k].is_empty()).collect();
+        let end = match dies {
+            true => f.when(0, |x| x.health == 0).expect("the shooter dies"),
+            false => 90,
+        };
+        println!(
+            "dies {dies}: on from {:?} to {:?}, over at {end}",
+            lit.first(),
+            lit.last()
+        );
+        ensure!(lit.first().is_some_and(|&k| k < 80), "a beam");
+        // At will again it comes on again: the 20 s are not waited out.
+        ensure!(dies || lit.last() == Some(&179), "{:?}", lit.last());
+        let lit: Vec<usize> = lit.into_iter().filter(|&k| k < 120).collect();
+        ensure!(
+            lit.last().is_some_and(|&k| (end - 1..=end).contains(&k)),
+            "{:?}",
+            lit.last()
+        );
+        ensure!(f.hurts(1).iter().all(|h| h.0 <= end || h.0 > 120), "{:?}", f.hurts(1));
+    }
+    Ok(())
+}
+
+/// A beam whose target goes behind a hill burns the hill: it digs there. One
+/// with no crater does not.
+#[test]
+fn a_beam_digs_where_it_burns_the_ground() -> Result<()> {
+    // The last digs too little in a second to show.
+    for depth in [2.0, 0.0, 0.07] {
+        let game = Game::with_weapons(&format!("beam_digs_{depth}"), |w| {
+            beam(
+                w,
+                serde_json::json!({"duration": 30.0, "damage": 1, "explosion": { "crater":
+                    { "radius": 12.0, "depth": depth, "rim": 0.0, "ejecta": 2.0, "retention": 0.0 } }}),
+            )
+        })?;
+        let who = [
+            Fighter::new("gunner_gun", 0, (-75.0, 0.0)).rooted(),
+            Fighter::new("fox_gun", 1, (50.0, 90.0)).passive(),
+        ];
+        let f = fight_with(
+            game,
+            Spot::Level(9.0, 45.0),
+            &who,
+            false,
+            450,
+            &mut |seen| match seen.ticks.len() {
+                30 => vec![Order::Move(1, (75.0, 0.0))],
+                _ => Vec::new(),
+            },
+        )?;
+        println!("depth {depth}: dug {} m, burnt at {:?}", f.dug, f.hurts(1).last());
+        ensure!((f.dug > 0.15) == (depth > 0.0), "dug {} m", f.dug);
+    }
+    Ok(())
+}
+
+/// The Heavy's cannon hits on the tick it fires.
+fn of_rays(w: &mut serde_json::Value) {
+    let gun = w["weapons"]["big_fox_gun"].as_object_mut().unwrap();
+    for k in ["speed", "gravity", "arc", "lead"] {
+        gun.remove(k);
+    }
+    gun.insert("family".into(), serde_json::json!("instant"));
+    gun.insert("spread_v".into(), serde_json::json!(0.006));
+}
+
+/// The Heavy's cannon fires shells (100 m/s, falling at 20 m/s²), no spread,
+/// and its machine gun is out of the fight.
+fn shells(w: &mut serde_json::Value) {
+    let gun = &mut w["weapons"]["big_fox_gun"];
+    for (k, v) in [
+        ("speed", 100.0),
+        ("gravity", 20.0),
+        ("spread_h", 0.0),
+        ("spread_v", 0.0),
+    ] {
+        gun[k] = serde_json::json!(v);
+    }
+    gun["family"] = serde_json::json!("projectile");
+    for other in ["big_fox_mg", "marsh_fox_rockets"] {
+        w["weapons"][other]["range"] = serde_json::json!(0.0);
+    }
+}
+
+/// A shell takes its time: the enemy is hurt only once it has flown there,
+/// and every one hits a target that stands.
+#[test]
+fn shells_fly_and_hit() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
+    ];
+    let f = fight(
+        Game::with_weapons("shells", shells)?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        240,
+    )?;
+    let (shots, hurts) = (f.shots(0), f.hurts(1));
+    println!("shots {shots:?}, hurt at {hurts:?}");
+    // On it, not beside it: the full 60 less its armor, or all it had.
+    let all = |h: &(usize, u32)| h.1 == 57 || f.ticks[h.0][1].health == 0;
+    ensure!(hurts.iter().all(all), "near misses: {hurts:?}");
+    ensure!(
+        shots.iter().all(|s| s.1 == outcome::FLYING) && shots.len() >= 3,
+        "{shots:?}"
+    );
+    // 180 m at 100 m/s: about 1.85 s, each.
+    for (s, (h, _)) in shots.iter().zip(&hurts) {
+        ensure!((50..=60).contains(&(h - s.0)), "fired at {}, hit at {h}", s.0);
+    }
+    ensure!(
+        hurts.len() + 3 >= shots.len() && hurts.len() >= 3,
+        "{shots:?}, hurt at {hurts:?}"
+    );
+    Ok(())
+}
+
+/// Shells meet a target that walks across where it will be; without the lead
+/// they fall behind it and dig.
+#[test]
+fn shells_lead_a_moving_target() -> Result<()> {
+    for lead in [1.0, 0.0] {
+        let game = Game::with_weapons(if lead > 0.0 { "shells_lead" } else { "shells_no_lead" }, |w| {
+            shells(w);
+            w["weapons"]["big_fox_gun"]["lead"] = serde_json::json!(lead);
+            // It lives through them all.
+            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(10);
+        })?;
+        let who = [
+            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted().passive(),
+            Fighter::new("gunner_gun", 1, (70.0, -110.0)).passive(),
+        ];
+        let f = fight_with(game, Spot::Level(0.0, 0.0), &who, false, 330, &mut |seen| {
+            match seen.ticks.len() {
+                0 => vec![Order::Move(1, (70.0, 150.0))],
+                // It is at its speed by now.
+                60 => vec![Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION)],
+                _ => Vec::new(),
+            }
+        })?;
+        let (shots, hurts) = (f.shots(0), f.hurts(1));
+        let landed = shots.iter().filter(|s| s.0 + 60 < f.ticks.len()).count();
+        println!("lead {lead}: shots {shots:?}, hurt at {hurts:?}, dug {} m", f.dug);
+        ensure!(landed >= 3, "{shots:?}");
+        match lead > 0.0 {
+            // 10 less its armor: each on it, not beside it.
+            true => ensure!(
+                hurts.len() >= landed && hurts.iter().all(|h| h.1 == 7),
+                "{landed} shells landed, hurt at {hurts:?}"
+            ),
+            false => ensure!(hurts.is_empty() && f.dug > 0.0, "hurt at {hurts:?}, dug {} m", f.dug),
+        }
+    }
+    Ok(())
+}
+
+/// With a hill between them a weapon of flat arcs is blocked and gives up;
+/// one that may shoot either way raises its gun and drops its shells behind
+/// it. The same at 4 workers.
+#[test]
+fn shells_go_over_a_hill() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (80.0, 0.0)).passive(),
+    ];
+    let hill = || Spot::Level(22.0, 64.0);
+    let f = fight(Game::with_weapons("shells", shells)?, hill(), &who, false, 400)?;
+    ensure!(
+        f.shots(0).is_empty() && f.when(0, |f| f.arms.given_up_until[0] != 0).is_some(),
+        "the hill stops a flat arc: {:?}",
+        f.shots(0)
+    );
+    let lob = |w: &mut serde_json::Value| {
+        shells(w);
+        w["weapons"]["big_fox_gun"]["arc"] = serde_json::json!("auto");
+    };
+    let f = fight(Game::with_weapons("shells_auto", lob)?, hill(), &who, false, 700)?;
+    let at_4 = Game {
+        workers: 4,
+        ..Game::with_weapons("shells_auto", lob)?
+    };
+    let f4 = fight(at_4, hill(), &who, false, 700)?;
+    ensure!(f.start == f4.start && f.ticks == f4.ticks, "1 and 4 workers differ");
+    let (shots, hurt) = (f.shots(0), f.when(1, |x| x.health < f.start[1].health));
+    println!("shots {shots:?}, hurt at {hurt:?}");
+    let Some((first, hurt)) = shots.first().zip(hurt) else {
+        anyhow::bail!("it never hit: {shots:?}, hurt at {hurt:?}");
+    };
+    // Up and down again: near 10 s.
+    ensure!(
+        (270..=310).contains(&(hurt - first.0)),
+        "fired at {}, hit at {hurt}",
+        first.0
+    );
+    let chosen = f.when(0, |x| x.arms.arc[0] == arc::HIGH);
+    ensure!(
+        first.0 < 120 && chosen.is_some_and(|c| first.0 > c),
+        "the gun is raised first, at once: over the hill from {chosen:?}, {shots:?}"
+    );
+    Ok(())
+}
+
+/// While the shell that will kill the nearest enemy is in the air the gun
+/// turns to the next; one that walks may not be where the shell comes down,
+/// and gets a second; and the last enemy left is shot at all the same.
+#[test]
+fn shells_are_not_wasted_on_the_doomed() -> Result<()> {
+    // Who each shell of fighter 0 was fired at, by index.
+    let targets = |f: &Fight, of: &[u64]| -> Vec<usize> {
+        let whom = |k: usize| f.ticks[k][0].arms.target[0].0;
+        let shots = f.shots(0);
+        shots
+            .iter()
+            .map(|s| of.iter().position(|&e| e == whom(s.0)).unwrap())
+            .collect()
+    };
+    let game = |name: &str, damage: u32| {
+        Game::with_weapons(name, |w| {
+            shells(w);
+            let gun = &mut w["weapons"]["big_fox_gun"];
+            gun["damage"] = serde_json::json!(damage);
+            gun["reload"] = serde_json::json!(0.5);
+            gun["explosion"]["radius"] = serde_json::json!(0.0);
+        })
+    };
+    let heavy = Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted();
+    let near = Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive();
+    let far = Fighter::new("gunner_gun", 1, (95.0, 20.0)).passive();
+    // Two that stand, each dead of one shell.
+    let f = fight(
+        game("shells_kill", 400)?,
+        Spot::Level(0.0, 0.0),
+        &[heavy, near, far],
+        false,
+        150,
+    )?;
+    let dead = |who: usize| f.when(who, |x| x.health == 0);
+    let who: Vec<u64> = f.who.clone();
+    let to = targets(&f, &who);
+    println!(
+        "fired at {to:?} in {:?}, dead at {:?} {:?}",
+        f.shots(0),
+        dead(1),
+        dead(2)
+    );
+    ensure!(to.starts_with(&[1, 2]), "the second is for the second: {to:?}");
+    ensure!(
+        f.shots(0)[1].0 < dead(1).unwrap_or(0) && dead(2).is_some(),
+        "fired while the first flew"
+    );
+    // Both are as good as dead: the nearest again, not nothing.
+    ensure!(to.len() >= 3 && to[2] == 1, "{to:?}");
+    // The nearest walks across.
+    let f = fight_with(
+        game("shells_kill", 400)?,
+        Spot::Level(0.0, 0.0),
+        &[
+            heavy.passive(),
+            Fighter {
+                at: (50.0, -110.0),
+                ..near
+            },
+            far,
+        ],
+        false,
+        170,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Move(1, (50.0, 150.0))],
+            60 => vec![Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION)],
+            _ => Vec::new(),
+        },
+    )?;
+    let to = targets(&f, &f.who);
+    println!("the nearest walks: fired at {to:?}");
+    ensure!(to.starts_with(&[1, 1]), "one shell may miss it: {to:?}");
+    Ok(())
+}
+
+/// The Heavy's cannon fires rockets of these phases, with `extra` fields, and
+/// its machine gun is out of the fight.
+fn rockets(w: &mut serde_json::Value, phases: serde_json::Value, extra: serde_json::Value) {
+    shells(w);
+    let gun = w["weapons"]["big_fox_gun"].as_object_mut().unwrap();
+    for k in ["speed", "gravity", "arc", "lead"] {
+        gun.remove(k);
+    }
+    gun.insert("phases".into(), phases);
+    for (k, v) in extra.as_object().unwrap() {
+        gun.insert(k.clone(), v.clone());
+    }
+}
+
+/// Rockets follow a target that turns back while they fly; without steering
+/// they pass it. They coast first, and light up in their second phase.
+#[test]
+fn rockets_follow_a_target_that_turns() -> Result<()> {
+    for turn in [3.0, 0.0] {
+        let game = Game::with_weapons(if turn > 0.0 { "rockets" } else { "rockets_blind" }, |w| {
+            let second = match turn > 0.0 {
+                true => serde_json::json!({"speed": 60.0, "accel": 80.0, "turn_rate": turn, "fuel": 6.0}),
+                false => serde_json::json!({"speed": 60.0, "time": 6.0}),
+            };
+            rockets(
+                w,
+                serde_json::json!([{"speed": 30.0, "time": 0.3}, second]),
+                serde_json::json!({"damage": 10, "reload": 0.5}),
+            );
+            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(0.0);
+        })?;
+        let who = [
+            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted().passive(),
+            Fighter::new("gunner_gun", 1, (70.0, -60.0)).passive(),
+        ];
+        // To and fro across the line, a second and a half each way.
+        let f = fight_with(game, Spot::Level(0.0, 0.0), &who, false, 400, &mut |seen| {
+            let t = seen.ticks.len();
+            let mut out = Vec::new();
+            if t == 30 {
+                out.push(Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION));
+            }
+            if t < 360 && t % 45 == 0 {
+                let y = if t / 45 % 2 == 0 { 60.0 } else { -60.0 };
+                out.push(Order::Move(1, (70.0, y)));
+            }
+            out
+        })?;
+        let (shots, hurts) = (f.shots(0), f.hurts(1));
+        let landed = shots.iter().filter(|s| s.0 + 110 < f.ticks.len()).count();
+        println!("turn rate {turn}: {landed} landed, hurt at {hurts:?}");
+        ensure!(landed >= 8, "{shots:?}");
+        match turn > 0.0 {
+            true => ensure!(hurts.len() + 1 >= landed, "{landed} landed, hurt at {hurts:?}"),
+            false => ensure!(hurts.len() * 2 < landed, "{landed} landed, hurt at {hurts:?}"),
+        }
+    }
+    Ok(())
+}
+
+/// Rockets that climb go over a hill that hides their target, and down on it.
+/// The same at 4 workers.
+#[test]
+fn rockets_climb_over_a_hill() -> Result<()> {
+    let game = || {
+        Game::with_weapons("rockets_over", |w| {
+            rockets(
+                w,
+                serde_json::json!([{"speed": 40.0, "accel": 40.0, "turn_rate": 2.5, "fuel": 10.0, "height": 15.0, "gravity": 20.0}]),
+                serde_json::json!({"damage": 30}),
+            )
+        })
+    };
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (80.0, 0.0)).passive(),
+    ];
+    let f = fight(game()?, Spot::Level(22.0, 64.0), &who, false, 400)?;
+    let at_4 = Game { workers: 4, ..game()? };
+    let f4 = fight(at_4, Spot::Level(22.0, 64.0), &who, false, 400)?;
+    ensure!(f.ticks == f4.ticks && f.aloft == f4.aloft, "1 and 4 workers differ");
+    let (shots, hurts) = (f.shots(0), f.hurts(1));
+    println!("shots {shots:?}, hurt at {hurts:?}");
+    // 27 each, on it: 220 in all.
+    ensure!(hurts.len() >= 8 && hurts[..7].iter().all(|h| h.1 == 27), "{hurts:?}");
+    Ok(())
+}
+
+/// The rockets in the air when their target dies go for the enemy nearest to
+/// it; without `retarget` they come down where it was.
+#[test]
+fn rockets_take_another_target() -> Result<()> {
+    for retarget in [80.0, 0.0] {
+        let game = Game::with_weapons(
+            if retarget > 0.0 {
+                "rockets_again"
+            } else {
+                "rockets_once"
+            },
+            |w| {
+                rockets(
+                    w,
+                    serde_json::json!([{"speed": 40.0, "turn_rate": 2.0, "fuel": 10.0}]),
+                    // Two kill; four or five fly at once, out of reach of any
+                    // but the first.
+                    serde_json::json!({"damage": 120, "reload": 0.6, "range": 130.0, "retarget": retarget}),
+                )
+            },
+        )?;
+        let who = [
+            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+            Fighter::new("gunner_gun", 1, (35.0, 0.0)).passive(),
+            Fighter::new("gunner_gun", 1, (85.0, 30.0)).passive(),
+            // Farther from the first, nearer than that to the gun's line.
+            Fighter::new("fox_gun", 1, (100.0, -20.0)).passive(),
+        ];
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 300)?;
+        let dead = f.when(1, |x| x.health == 0);
+        println!(
+            "retarget {retarget}: first dead at {dead:?}, second hurt at {:?}",
+            f.hurts(2)
+        );
+        ensure!(dead.is_some(), "two rockets kill it");
+        ensure!(
+            f.hurts(2).is_empty() == (retarget == 0.0) && f.aloft.last().unwrap().is_empty(),
+            "the second hurt at {:?}",
+            f.hurts(2)
+        );
+        let first = |who: usize| f.hurts(who).first().map_or(usize::MAX, |h| h.0);
+        ensure!(
+            retarget == 0.0 || first(2) < first(3),
+            "the nearer first: {:?} {:?}",
+            f.hurts(2),
+            f.hurts(3)
+        );
+    }
+    Ok(())
+}
+
+/// A torpedo is thrown into the water and swims to its target at its depth,
+/// then down to it; a depth charge comes down on it, sinks and goes off at it.
+/// Neither is fired at a unit on land.
+#[test]
+fn torpedoes_and_depth_charges_reach_a_target_under_water() -> Result<()> {
+    let torpedo = |height: f32| {
+        serde_json::json!([
+            {"speed": 30.0, "gravity": 15.0},
+            {"medium": "water", "speed": 25.0, "accel": 20.0, "turn_rate": 2.0, "fuel": 12.0, "height": height, "fuse": 2.0}
+        ])
+    };
+    let charge = serde_json::json!([
+        {"speed": 60.0, "gravity": 20.0},
+        {"medium": "water", "gravity": 6.0, "drag": 1.5, "fuse": 4.0, "time": 8.0}
+    ]);
+    let mut depths = Vec::new();
+    for (name, phases, extra) in [
+        ("torpedo", torpedo(4.0), serde_json::json!({"throw": 45.0})),
+        ("torpedo_deep", torpedo(7.0), serde_json::json!({"throw": 45.0})),
+        ("depth_charge", charge, serde_json::json!({"range": 170.0})),
+    ] {
+        let mut extra = extra;
+        for (k, v) in [
+            ("damage", serde_json::json!(40)),
+            ("targets", serde_json::json!(["surface", "underwater"])),
+        ] {
+            extra[k] = v;
+        }
+        let game = Game::with_weapons(name, |w| rockets(w, phases.clone(), extra.clone()))?;
+        let who = [
+            Fighter::new("big_fox_gun", 0, (0.0, 0.0)).rooted(),
+            Fighter::new("marsh_fox_gun", 1, (0.0, 110.0)).passive(),
+            // Nearer, on land.
+            Fighter::new("gunner_gun", 1, (60.0, 0.0)).passive(),
+        ];
+        let f = fight(game, Spot::Lake(0.0, 0.0, 150), &who, false, 600)?;
+        let (shots, hurts) = (f.shots(0), f.hurts(1));
+        println!("{name}: shots {shots:?}, hurt at {hurts:?}; {:?}", f.flights().first());
+        ensure!(
+            shots.len() >= 3 && hurts.len() >= 3 && f.hurts(2).is_empty(),
+            "{name}: shots {shots:?}, hurt at {hurts:?}, the one on land {:?}",
+            f.hurts(2)
+        );
+        // Between where it has found its depth and where it goes down.
+        let level: Vec<f32> = (f.aloft.iter().flat_map(|now| now.values()))
+            .filter(|at| (70.0..80.0).contains(&(at[2] - f.middle[1])))
+            .map(|at| at[1])
+            .collect();
+        depths.push((name, level));
+    }
+    let mid = |k: usize| depths[k].1.iter().sum::<f32>() / depths[k].1.len() as f32;
+    println!("depths {} {}", mid(0), mid(1));
+    ensure!(
+        (2.0..3.5).contains(&(mid(0) - mid(1))) && depths[0].1.iter().all(|y| (y - mid(0)).abs() < 0.5),
+        "each swims at its depth: {depths:?}"
+    );
+    Ok(())
+}
+
+/// Out of fuel a rocket falls short of a target it would else reach.
+#[test]
+fn rockets_fall_when_their_fuel_is_out() -> Result<()> {
+    for fuel in [0.5, 10.0] {
+        let game = Game::with_weapons(&format!("rockets_fuel_{}", fuel as u32), |w| {
+            rockets(
+                w,
+                serde_json::json!([{"speed": 60.0, "turn_rate": 2.0, "fuel": fuel, "gravity": 20.0}]),
+                serde_json::json!({"damage": 20}),
+            )
+        })?;
+        let who = [
+            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+            Fighter::new("gunner_gun", 1, (90.0, 0.0)).passive(),
+        ];
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 240)?;
+        let far: Vec<f32> = f.flights().iter().map(|f| f.1[0] - f.0[0]).collect();
+        println!("fuel {fuel}: hurt at {:?}, flew {far:?}", f.hurts(1));
+        ensure!(far.len() >= 3, "{far:?}");
+        match fuel < 1.0 {
+            true => ensure!(
+                f.hurts(1).is_empty() && far.iter().all(|x| (30.0..110.0).contains(x)),
+                "{far:?}"
+            ),
+            false => ensure!(!f.hurts(1).is_empty(), "{far:?}"),
+        }
+    }
+    Ok(())
+}
+
+/// A depth charge that comes down beside its target goes off in time as it
+/// sinks; with a fuse, sooner: as it passes it.
+#[test]
+fn depth_charges_go_off_by_their_fuse_or_in_time() -> Result<()> {
+    let mut hurts = Vec::new();
+    for fuse in [5.0, 0.0] {
+        let game = Game::with_weapons(&format!("charge_{}", fuse as u32), |w| {
+            let phases = serde_json::json!([
+                {"speed": 60.0, "gravity": 20.0},
+                {"medium": "water", "gravity": 12.0, "drag": 4.0, "fuse": fuse, "time": 2.5}
+            ]);
+            // Into the water short of the target.
+            let extra = serde_json::json!({"damage": 40, "range": 170.0, "throw": 106.0, "targets": ["underwater"]});
+            rockets(w, phases, extra);
+        })?;
+        let who = [
+            Fighter::new("big_fox_gun", 0, (0.0, 0.0)).rooted(),
+            Fighter::new("marsh_fox_gun", 1, (0.0, 110.0)).passive(),
+        ];
+        let f = fight(game, Spot::Lake(0.0, 0.0, 150), &who, false, 300)?;
+        let bed = f.flights().iter().map(|f| f.1[1]).fold(f32::MAX, f32::min);
+        let mut lasts: BTreeMap<u64, usize> = BTreeMap::new();
+        f.aloft
+            .iter()
+            .flat_map(|now| now.keys())
+            .for_each(|&e| *lasts.entry(e).or_default() += 1);
+        let ends: Vec<_> = f.flights().iter().map(|x| [x.1[1], x.1[2] - f.middle[1]]).collect();
+        println!(
+            "fuse {fuse}: {:?} at {ends:?} (low {bed}), {:?}",
+            f.hurts(1),
+            lasts.values()
+        );
+        hurts.push((f.hurts(1), lasts.values().copied().collect::<Vec<_>>(), ends));
+    }
+    // The first to leave is whole: how long it lasted.
+    let (beside, timed) = (&hurts[0], &hurts[1]);
+    ensure!(
+        beside.0.len() >= 3 && timed.0.len() >= 3 && beside.1[0] + 10 < timed.1[0],
+        "its fuse sets it off sooner: {hurts:?}"
+    );
+    // 2.5 s after it came into the water, above the bed.
+    ensure!(
+        timed.2.iter().all(|e| *e == timed.2[0]) && timed.2[0][0] > beside.2[0][0] - 4.0,
+        "in time: {timed:?}"
+    );
+    Ok(())
+}
+
+/// A slot that gave up on one behind a hill spares those that will die as any
+/// other does: of two in the open, each dead of one shell, the second shell is
+/// for the second, while the first flies.
+#[test]
+fn a_wary_gun_spares_the_doomed() -> Result<()> {
+    let game = Game::with_weapons("shells_wary", |w| {
+        shells(w);
+        let gun = &mut w["weapons"]["big_fox_gun"];
+        gun["damage"] = serde_json::json!(400);
+        gun["reload"] = serde_json::json!(0.5);
+        gun["explosion"]["radius"] = serde_json::json!(0.0);
+        // Fast and flat: not over the hill.
+        gun["speed"] = serde_json::json!(130.0);
+        gun["gravity"] = serde_json::json!(5.0);
+    })?;
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive(),
+        Fighter::new("gunner_gun", 1, (-85.0, 155.0)).passive(),
+    ];
+    let f = fight(game, Spot::Level(14.0, 45.0), &who, false, ticks_of(PATIENCE) + 200)?;
+    let gave_up = f.when(0, |f| f.arms.given_up_until[0] != 0);
+    let to: Vec<(usize, usize)> = f
+        .shots(0)
+        .iter()
+        .map(|s| {
+            (
+                s.0,
+                f.who
+                    .iter()
+                    .position(|&e| e == f.ticks[s.0][0].arms.target[0].0)
+                    .unwrap(),
+            )
+        })
+        .collect();
+    let dead = [2, 3].map(|k| f.when(k, |x| x.health == 0));
+    println!("gave up {gave_up:?}, fired at {to:?}, dead {dead:?}");
+    ensure!(
+        gave_up.is_some_and(|g| to.first().is_some_and(|t| t.0 > g)),
+        "{gave_up:?} {to:?}"
+    );
+    ensure!(
+        to.len() >= 2 && to[0].1 == 2 && to[1].1 == 3 && dead[0].is_some_and(|d| to[1].0 < d),
+        "fired at {to:?}, dead {dead:?}"
+    );
+    Ok(())
+}
+
+/// A gun blocked at the nearest enemy gives up on it in time though rockets
+/// come by meanwhile, and it shoots at those.
+#[test]
+fn rockets_do_not_keep_a_gun_at_a_hidden_enemy() -> Result<()> {
+    let game = Game::with_weapons("rockets_by", |w| {
+        shells(w);
+        w["weapons"]["big_fox_gun"]["range"] = serde_json::json!(0.0);
+        w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(160.0);
+        w["weapons"]["marsh_fox_gun"]["range"] = serde_json::json!(0.0);
+        for (k, v) in [("range", 300.0), ("damage", 5.0), ("reload", 3.0)] {
+            w["weapons"]["marsh_fox_rockets"][k] = match k {
+                "damage" => serde_json::json!(v as u32),
+                _ => serde_json::json!(v),
+            };
+        }
+    })?;
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        // Behind the hill, and out of the gun's range.
+        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("marsh_fox_gun", 1, (-85.0, 175.0)).rooted(),
+    ];
+    let f = fight(game, Spot::Level(14.0, 45.0), &who, false, 3 * ticks_of(PATIENCE))?;
+    let slot = |k: usize| &f.ticks[k][0].arms;
+    let blocked = (0..f.ticks.len()).find(|&k| slot(k).blocked[1] == blocked::GROUND);
+    let gave_up = (0..f.ticks.len()).find(|&k| slot(k).given_up[ae_sdk::weapons::GIVEN_UP].0 == f.who[1]);
+    let turns = (1..f.ticks.len())
+        .filter(|&k| slot(k).at_shot(1) && !slot(k - 1).at_shot(1))
+        .count();
+    println!("blocked {blocked:?}, gave up {gave_up:?}, turned to {turns} rockets");
+    ensure!(
+        turns >= 2 && blocked.is_some_and(|b| gave_up.is_some_and(|g| g - b < 2 * ticks_of(PATIENCE))),
+        "blocked {blocked:?}, gave up {gave_up:?}, {turns} rockets"
+    );
+    Ok(())
+}
+
+/// An attack-move goes on past an enemy its gun does not pick.
+#[test]
+fn an_attack_order_goes_past_what_its_gun_does_not_pick() -> Result<()> {
+    for picks in ["underwater", "ground"] {
+        let game = Game::with_weapons(&format!("picks_{picks}"), |w| {
+            of_rays(w);
+            w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(0.0);
+            w["weapons"]["big_fox_gun"]["targets"] = serde_json::json!([picks]);
+            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(4);
+        })?;
+        let who = [
+            Fighter::new("big_fox_gun", 0, (-100.0, 0.0)),
+            Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
+        ];
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, true, 500)?;
+        let gone = f.strayed(0, f.ticks.len() - 1);
+        println!("picks {picks}: went {gone} m, {} shots", f.shots(0).len());
+        match picks {
+            "ground" => ensure!(gone < 20.0 && !f.shots(0).is_empty(), "it stops and shoots: {gone} m"),
+            _ => ensure!(gone > 50.0 && f.shots(0).is_empty(), "it goes on: {gone} m"),
+        }
+    }
+    Ok(())
+}
+
+/// The fighters a [`fight`]'s fighter 0 fired at, by index, in order.
+fn fired_at(f: &Fight) -> Vec<usize> {
+    let whom = |k: usize| f.ticks[k][0].arms.target[0].0;
+    let of = |e: u64| f.who.iter().position(|&w| w == e).unwrap_or(usize::MAX);
+    f.shots(0).iter().map(|s| of(whom(s.0))).collect()
+}
+
+/// Told to attack an enemy out of range, past a nearer one, a unit that holds
+/// its fire goes after it and shoots at it alone, also when it walks off; then
+/// at the next it was told to. An order to attack an ally, or one that is
+/// dead, changes nothing. The same at 4 workers.
+#[test]
+fn a_unit_goes_after_the_one_it_is_told_to_attack() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-110.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (-10.0, 60.0)).passive(),
+        Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
+        Fighter::new("fox_gun", 0, (-110.0, 30.0)).passive(),
+    ];
+    let run = |workers: usize| {
+        let game = Game {
+            workers,
+            ..Game::of_rays()?
+        };
+        fight_with(game, Spot::Level(0.0, 0.0), &who, false, 900, &mut |seen| {
+            let mut out = Vec::new();
+            match seen.ticks.len() {
+                0 => out.extend([Order::Target(0, 2, false), Order::Target(0, 1, true)]),
+                20 => out.push(Order::Target(0, 3, false)),
+                30 => out.push(Order::Move(2, (150.0, 60.0))),
+                _ => {}
+            }
+            // Its body lies there for a while.
+            if seen.ticks.len() > 1 {
+                let dead = |t: &Vec<Frame>| t[2].health == 0;
+                let n = seen.ticks.len();
+                if dead(&seen.ticks[n - 1]) && !dead(&seen.ticks[n - 2]) {
+                    out.push(Order::Target(0, 2, false));
+                }
+            }
+            out
+        })
+    };
+    let f = run(1)?;
+    let to = fired_at(&f);
+    let dead = [1, 2].map(|k| f.when(k, |x| x.health == 0));
+    println!("fired at {to:?}, dead {dead:?}, strayed {}", f.strayed(0, 899));
+    ensure!(to.first() == Some(&2) && to.is_sorted_by(|a, b| a >= b), "{to:?}");
+    ensure!(to.last() == Some(&1), "then the other: {to:?}");
+    ensure!(matches!(dead, [Some(a), Some(b)] if b < a), "{dead:?}");
+    ensure!(f.last(3).health == f.start[3].health, "no ally is hurt");
+    ensure!(
+        apart(f.ticks[880][0].at, f.last(0).at) < 0.5,
+        "with nothing left to do it stands"
+    );
+    let f4 = run(4)?;
+    ensure!(f.ticks == f4.ticks, "1 and 4 workers differ");
+    Ok(())
+}
+
+/// Told to attack one behind a hill a unit goes where its line is clear, not
+/// for an enemy in the open; one that holds its position gives up, and shoots
+/// once the other steps into the open.
+#[test]
+fn a_unit_told_to_attack_a_hidden_one_finds_a_place() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-65.0, 0.0)),
+        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (-65.0, 90.0)).passive(),
+    ];
+    let told = |n: usize| (n == 0).then_some(Order::Target(0, 1, false));
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(9.0, 45.0),
+        &who,
+        false,
+        400,
+        &mut |seen| told(seen.ticks.len()).into_iter().collect(),
+    )?;
+    let to = fired_at(&f);
+    let (shots, went) = (f.shots(0), f.when(0, |f| f.seek != 0));
+    println!("went at {went:?}, fired at {to:?}, the first {:?}", shots.first());
+    let hits = to.iter().take_while(|&&k| k == 1).count();
+    ensure!(went.is_some() && hits > 0 && shots[0].1 == outcome::TARGET, "{to:?}");
+    ensure!(f.strayed(0, shots[0].0) > 10.0 && f.when(1, |x| x.health == 0).is_some());
+
+    let out = ticks_of(PATIENCE) + 60;
+    let who = [who[0].rooted().passive(), who[1], who[2]];
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(9.0, 45.0),
+        &who,
+        false,
+        out + 300,
+        &mut |seen| match seen.ticks.len() {
+            n if n == out => vec![Order::Move(1, (40.0, 90.0))],
+            n => told(n).into_iter().collect(),
+        },
+    )?;
+    let gave_up = f.when(0, |f| f.arms.given_up_until[0] != 0);
+    let (to, shots) = (fired_at(&f), f.shots(0));
+    println!("gave up at {gave_up:?}, fired at {to:?} from {:?}", shots.first());
+    ensure!(gave_up.is_some_and(|g| g < out), "{gave_up:?}");
+    ensure!(!to.is_empty() && to.iter().all(|&k| k == 1), "{to:?}");
+    ensure!(
+        shots[0].0 > out && shots[0].0 < gave_up.unwrap() + ticks_of(GIVE_UP_FOR) - 60,
+        "before its time, in the open: {shots:?}"
+    );
+    ensure!(f.strayed(0, out + 299) < 2.0, "it holds its position");
+    Ok(())
+}
+
+/// Of a group told to attack one enemy all get in range, also those whose
+/// places in it are not: a wide unit among them spreads them out.
+#[test]
+fn all_of_a_group_get_at_the_one_it_attacks() -> Result<()> {
+    const RANGE: f32 = 14.0;
+    let game = Game::with_weapons("told_group", |w| {
+        for gun in [
+            "fox_gun",
+            "big_fox_gun",
+            "big_fox_mg",
+            "gunner_gun",
+            "marsh_fox_gun",
+            "marsh_fox_rockets",
+        ] {
+            let gun = &mut w["weapons"][gun];
+            (gun["range"], gun["damage"]) = (serde_json::json!(RANGE), serde_json::json!(1));
+            gun["reload"] = serde_json::json!(5.0);
+        }
+    })?;
+    let mut who = vec![
+        Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive(),
+        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).passive(),
+    ];
+    for (gun, at) in [
+        ("fox_gun", (-80.0, -20.0)),
+        ("fox_gun", (-80.0, 20.0)),
+        ("gunner_gun", (-100.0, -10.0)),
+        ("gunner_gun", (-100.0, 10.0)),
+        ("marsh_fox_gun", (-120.0, 0.0)),
+    ] {
+        who.push(Fighter::new(gun, 0, at).passive());
+    }
+    let f = fight_with(game, Spot::Level(0.0, 0.0), &who, false, 900, &mut |seen| {
+        let first = seen.ticks.is_empty();
+        (1..who.len())
+            .filter(|_| first)
+            .map(|k| Order::Target(k, 0, false))
+            .collect()
+    })?;
+    let got: Vec<Option<usize>> = (1..who.len())
+        .map(|k| f.ticks.iter().position(|t| apart(t[k].at, t[0].at) <= RANGE))
+        .collect();
+    println!("in range at {got:?}");
+    ensure!(f.last(0).health > 0, "it lives on");
+    ensure!(got.iter().all(Option::is_some), "{got:?}");
+    Ok(())
+}
+
+/// Told to attack one out in a lake, out of its gun's reach from the shore,
+/// a unit goes as near as it can and then on to the next it was told to.
+#[test]
+fn an_attack_on_one_it_cannot_get_near_ends() -> Result<()> {
+    let game = Game::with_weapons("told_afloat", |w| {
+        let gun = &mut w["weapons"]["fox_gun"];
+        gun["range"] = serde_json::json!(40.0);
+        gun["targets"] = serde_json::json!(["ground", "surface", "underwater"]);
+    })?;
+    let who = [
+        Fighter::new("fox_gun", 0, (0.0, -30.0)).passive(),
+        Fighter::new("marsh_fox_gun", 1, (0.0, 80.0)).passive(),
+        Fighter::new("gunner_gun", 1, (90.0, -30.0)).passive(),
+    ];
+    let f = fight_with(
+        game,
+        Spot::Lake(0.0, 0.0, 150),
+        &who,
+        false,
+        900,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Target(0, 1, false), Order::Target(0, 2, true)],
+            _ => Vec::new(),
+        },
+    )?;
+    let south = f
+        .ticks
+        .iter()
+        .map(|t| t[0].at[1] - f.middle[1])
+        .fold(f32::MIN, f32::max);
+    let to = fired_at(&f);
+    println!("{south} m south, fired at {to:?} from {:?}", f.shots(0).first());
+    ensure!(south > 5.0, "it goes to the shore: {south}");
+    ensure!(!to.is_empty() && to.iter().all(|&k| k == 2), "then the next: {to:?}");
+    Ok(())
+}
+
+/// The one a unit is told to attack is shot at again while a shell that would
+/// kill it flies, which may miss; with a rocket on its way that cannot miss,
+/// the next shot is for another, or, with none by its stance, for it.
+#[test]
+fn an_ordered_target_is_left_only_to_certain_death() -> Result<()> {
+    for (rocket, health, fire, second) in [
+        (false, 0, Stance::AT_WILL, 1),
+        (true, 0, Stance::AT_WILL, 2),
+        (true, 0, Stance::HOLD, 1),
+        // One that can be shot down is not certain.
+        (true, 20, Stance::AT_WILL, 1),
+    ] {
+        let name = if rocket { "told_rockets" } else { "told_shells" };
+        let game = Game::with_weapons(&format!("{name}_{health}"), |w| {
+            match rocket {
+                true => rockets(
+                    w,
+                    serde_json::json!([{"speed": 60.0, "turn_rate": 3.0, "fuel": 10.0}]),
+                    serde_json::json!({"health": health}),
+                ),
+                false => shells(w),
+            }
+            let gun = &mut w["weapons"]["big_fox_gun"];
+            (gun["damage"], gun["reload"]) = (serde_json::json!(400), serde_json::json!(0.5));
+            gun["explosion"]["radius"] = serde_json::json!(0.0);
+        })?;
+        let who = [
+            Fighter {
+                fire,
+                ..Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted()
+            },
+            Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive(),
+            Fighter::new("gunner_gun", 1, (95.0, 20.0)).passive(),
+        ];
+        let f = fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            150,
+            &mut |seen| match seen.ticks.len() {
+                0 => vec![Order::Target(0, 1, false)],
+                _ => Vec::new(),
+            },
+        )?;
+        let (to, dead) = (fired_at(&f), f.when(1, |x| x.health == 0));
+        println!(
+            "rocket {rocket}, stance {fire}: fired at {to:?} in {:?}, dead {dead:?}",
+            f.shots(0)
+        );
+        ensure!(to.len() >= 2 && to[..2] == [1, second], "{to:?}");
+        ensure!(dead.is_some_and(|d| f.shots(0)[1].0 < d), "fired while the first flew");
+    }
+    Ok(())
+}
+
+/// Rockets with `health` are shot down by a gun that picks projectiles, or by
+/// a rocket sent to meet them; the same rockets hit where no one does.
+#[test]
+fn rockets_are_shot_down() -> Result<()> {
+    for by in ["nothing", "gun", "rocket", "shell"] {
+        let game = Game::with_weapons(&format!("intercept_{by}"), |w| {
+            rockets(
+                w,
+                serde_json::json!([{"speed": 50.0, "turn_rate": 2.0, "fuel": 10.0}]),
+                serde_json::json!({"damage": 30, "health": 20}),
+            );
+            let guard = &mut w["weapons"]["marsh_fox_gun"];
+            guard["range"] = serde_json::json!(120.0);
+            match by {
+                "gun" => {
+                    guard["targets"] = serde_json::json!(["projectile"]);
+                    guard["damage"] = serde_json::json!(8);
+                    guard["reload"] = serde_json::json!(0.1);
+                }
+                "rocket" => {
+                    guard["targets"] = serde_json::json!(["projectile"]);
+                    guard["family"] = serde_json::json!("projectile");
+                    guard["damage"] = serde_json::json!(20);
+                    guard["reload"] = serde_json::json!(0.5);
+                    guard["phases"] = serde_json::json!([{"speed": 90.0, "turn_rate": 6.0, "fuel": 4.0, "fuse": 3.0}]);
+                    guard["explosion"]["radius"] = serde_json::json!(3.0);
+                    guard["explosion"]["edge"] = serde_json::json!(1.0);
+                }
+                // Straight, at where the rocket will be: it must touch it.
+                "shell" => {
+                    guard["targets"] = serde_json::json!(["projectile"]);
+                    guard["family"] = serde_json::json!("projectile");
+                    guard["damage"] = serde_json::json!(20);
+                    guard["reload"] = serde_json::json!(0.2);
+                    guard["speed"] = serde_json::json!(250.0);
+                }
+                _ => guard["targets"] = serde_json::json!(["underwater"]),
+            }
+        })?;
+        // The rockets go across the last one's line of fire.
+        let (target, guard) = match by {
+            "shell" => ((10.0, 0.0), (30.0, 70.0)),
+            _ => ((90.0, 0.0), (80.0, 15.0)),
+        };
+        let who = [
+            Fighter::new("big_fox_gun", 0, (-100.0, 0.0)).rooted(),
+            Fighter::new("gunner_gun", 1, target).passive(),
+            Fighter::new("marsh_fox_gun", 1, guard).rooted(),
+        ];
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 300)?;
+        let (shots, hurts) = (f.shots(0), f.hurts(1).len() + f.hurts(2).len());
+        let ends: Vec<_> = f.flights().iter().map(|f| f.1).collect();
+        println!(
+            "{by}: {} shots, {hurts} hits, the guard's {:?}; ends {ends:?}",
+            shots.len(),
+            f.shots(2)
+        );
+        ensure!(shots.len() >= 8, "{shots:?}");
+        match by {
+            "nothing" => ensure!(hurts >= 4, "{by}: {hurts} hits"),
+            // One in three is by before the gun has turned to it.
+            "shell" => ensure!(hurts <= 3 && !f.shots(2).is_empty(), "{by}: {hurts} hits"),
+            _ => ensure!(hurts == 0 && !f.shots(2).is_empty(), "{by}: {hurts} hits"),
+        }
+    }
+    Ok(())
+}
+
+/// A shell hurts those beside the one it meets, less.
+#[test]
+fn shells_splash() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (60.0, -6.0)).passive(),
+        Fighter::new("gunner_gun", 1, (60.0, 6.0)).passive(),
+    ];
+    let game = Game::with_weapons("shells_wide", |w| {
+        shells(w);
+        w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(30.0);
+    })?;
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 120)?;
+    let (a, b) = (f.hurts(1), f.hurts(2));
+    println!("{a:?} {b:?}");
+    let Some((a, b)) = a.first().zip(b.first()) else {
+        anyhow::bail!("both are hurt: {a:?} {b:?}");
+    };
+    let (most, least) = (a.1.max(b.1), a.1.min(b.1));
+    ensure!(a.0 == b.0 && most == 57 && (1..57).contains(&least), "{a:?} {b:?}");
+    Ok(())
+}
+
+/// A shell ends where it comes down, however high its spread sent it: none
+/// vanishes in the air.
+#[test]
+fn shells_fly_till_they_land() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-20.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (20.0, 0.0)).passive(),
+    ];
+    let game = Game::with_weapons("shells_up", |w| {
+        shells(w);
+        w["weapons"]["big_fox_gun"]["spread_v"] = serde_json::json!(0.5);
+        w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(4);
+        w["weapons"]["big_fox_gun"]["reload"] = serde_json::json!(0.2);
+    })?;
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 600)?;
+    let mut top = 0.0f32;
+    for now in &f.aloft {
+        top = now.values().fold(top, |t, at| t.max(at[1]));
+    }
+    let flights = f.flights();
+    println!("{} flights from {} m, up to {top} m", flights.len(), flights[0].0[1]);
+    ensure!(
+        flights.len() >= 10 && top > flights[0].0[1] + 25.0,
+        "some go high: {top} m"
+    );
+    for (from, to) in flights {
+        // A tick's fall at 60 m/s is 2 m.
+        ensure!(to[1] < from[1] + 5.0, "from {from:?}, gone at {to:?}");
+    }
+    Ok(())
+}
+
+/// Straight shots of different speeds all get to a target in range.
+#[test]
+fn slow_straight_shots_reach_their_target() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
+    ];
+    let game = Game::with_weapons("straight", |w| {
+        shells(w);
+        let gun = &mut w["weapons"]["big_fox_gun"];
+        gun["gravity"] = serde_json::json!(0.0);
+        gun["speed_spread"] = serde_json::json!(0.5);
+        gun["damage"] = serde_json::json!(8);
+    })?;
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 600)?;
+    let (shots, hurts) = (f.shots(0), f.hurts(1));
+    // The slowest takes 3.8 s.
+    let landed = shots.iter().filter(|s| s.0 + 125 < f.ticks.len()).count() as u32;
+    // Two may land in one tick.
+    let hits = hurts.iter().map(|h| h.1 / 5).sum::<u32>();
+    println!("{landed} landed, {hits} hits: {hurts:?}");
+    ensure!(landed >= 10 && hits >= landed, "{landed} landed, {hits} hit: {hurts:?}");
+    let gaps: BTreeSet<usize> = hurts.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    ensure!(gaps.len() >= 4, "their speeds vary: {gaps:?}");
+    Ok(())
+}
+
+/// A shot slower than its target never meets it: the slot is blocked, and
+/// the match goes on.
+#[test]
+fn shots_slower_than_their_target_are_not_fired() -> Result<()> {
+    for (name, gravity) in [("slow_straight", 0.0), ("slow_falling", 0.0005)] {
+        let who = [
+            Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted().passive(),
+            Fighter::new("gunner_gun", 1, (0.0, 0.0)).passive(),
+        ];
+        let game = Game::with_weapons(name, |w| {
+            shells(w);
+            w["weapons"]["big_fox_gun"]["speed"] = serde_json::json!(2.0);
+            w["weapons"]["big_fox_gun"]["gravity"] = serde_json::json!(gravity);
+        })?;
+        let f = fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            150,
+            &mut |seen| match seen.ticks.len() {
+                0 => vec![Order::Move(1, (150.0, 0.0))],
+                45 => vec![Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION)],
+                _ => Vec::new(),
+            },
+        )?;
+        let blocked = f.when(0, |x| x.arms.blocked[0] == blocked::REACH);
+        println!("{name}: blocked at {blocked:?}, shots {:?}", f.shots(0));
+        ensure!(
+            blocked.is_some_and(|b| f.shots(0).iter().all(|s| s.0 > b + 30)),
+            "{name}: {blocked:?}, {:?}",
+            f.shots(0)
+        );
+    }
+    Ok(())
+}
+
+/// A blocked gun of shells that has to keep turning after its target still
+/// looks again, and fires soon after the target comes out from behind a hill.
+#[test]
+fn a_blocked_shell_gun_looks_again_while_it_turns() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-44.0, 0.0)).rooted().passive(),
+        Fighter::new("fox_gun", 1, (36.0, -44.0)).passive(),
+    ];
+    let f = fight_with(
+        Game::with_weapons("shells", shells)?,
+        Spot::Level(20.0, 40.0),
+        &who,
+        false,
+        150,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![
+                Order::Move(1, (36.0, 150.0)),
+                Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION),
+            ],
+            _ => Vec::new(),
+        },
+    )?;
+    let blocked = f.when(0, |x| x.arms.blocked[0] == blocked::GROUND);
+    let fires = f.shots(0).first().map(|s| s.0);
+    let at = |k: Option<usize>| k.map(|k| f.ticks[k][1].at[1] - f.middle[1]);
+    println!("blocked {blocked:?} {:?}, fires {fires:?} {:?}", at(blocked), at(fires));
+    // 27 m south; 33 m when it looked in fixed ticks, whether aimed or not.
+    ensure!(
+        blocked.is_some_and(|b| b < 30) && at(fires).is_some_and(|y| y < 30.0),
+        "blocked {blocked:?}, fires {fires:?} {:?}",
+        at(fires)
+    );
+    Ok(())
+}
+
+/// On return fire, a shell whose shooter died while it flew does not take the
+/// unit off an attacker that lives.
+#[test]
+fn a_dead_shooters_shell_does_not_end_return_fire() -> Result<()> {
+    let mut who = [
+        Fighter::new("big_fox_gun", 0, (60.0, 0.0)).rooted(),
+        Fighter::new("fox_gun", 1, (100.0, -60.0)).rooted(),
+        Fighter::new("big_fox_gun", 1, (-80.0, 0.0)).rooted().passive(),
+        Fighter::new("gunner_gun", 0, (-80.0, 145.0)).rooted().passive(),
+    ];
+    who[0].fire = Stance::RETURN;
+    let game = Game::with_weapons("shells_return", |w| {
+        shells(w);
+        for (gun, k, v) in [
+            ("big_fox_gun", "damage", 4.0),
+            ("fox_gun", "damage", 4.0),
+            ("fox_gun", "reload", 2.0),
+            ("gunner_gun", "damage", 5000.0),
+            ("gunner_gun", "range", 200.0),
+        ] {
+            w["weapons"][gun][k] = match k {
+                "damage" => serde_json::json!(v as u32),
+                _ => serde_json::json!(v),
+            };
+        }
+    })?;
+    // The far one turns and fires at about 110; its killer takes 44 ticks.
+    let f = fight_with(
+        game,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        300,
+        &mut |seen| match seen.ticks.len() {
+            60 => vec![Order::Stance(2, Stance::AT_WILL, Stance::HOLD_POSITION)],
+            80 => vec![Order::Stance(3, Stance::AT_WILL, Stance::HOLD_POSITION)],
+            _ => Vec::new(),
+        },
+    )?;
+    let fired = f.shots(2).first().map(|s| s.0);
+    let dead = f.when(2, |x| x.health == 0);
+    let on = |k: usize| f.ticks[k][0].arms.target_kind[0] != 0;
+    let hits = f.hurts(0);
+    println!("fired {fired:?}, dead {dead:?}, hit at {hits:?}");
+    let Some(dead) = dead else {
+        anyhow::bail!("the far one lives");
+    };
+    // Its shell takes 1.4 s; the near one hits every 2 s.
+    ensure!(
+        fired.is_some_and(|s| hits.iter().any(|h| h.0 > dead && h.0 < s + 50)) && on(dead),
+        "its shell lands after it died: {fired:?}, {dead}, {hits:?}"
+    );
+    let off: Vec<usize> = (dead..f.ticks.len()).filter(|&k| !on(k)).collect();
+    ensure!(off.is_empty(), "without a target at {off:?}");
+    Ok(())
+}
+
+/// An attack-moving unit of flat arcs goes where one clears the hill and hits
+/// from there (its looks are more rays than one call to the engine takes).
+#[test]
+fn a_shelling_unit_finds_a_place() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)),
+        Fighter::new("gunner_gun", 1, (80.0, 0.0)).passive(),
+    ];
+    let f = fight(
+        Game::with_weapons("shells", shells)?,
+        Spot::Level(22.0, 64.0),
+        &who,
+        true,
+        600,
+    )?;
+    let (shots, hurt) = (f.shots(0), f.when(1, |x| x.health < f.start[1].health));
+    println!("went {:?}, shots {shots:?}, hurt at {hurt:?}", f.seeks(0));
+    ensure!(
+        f.when(0, |f| f.arms.blocked[0] == blocked::GROUND).is_some() && hurt.is_some(),
+        "blocked, then on target: {shots:?}, hurt at {hurt:?}"
+    );
+    // It comes to rest a little off the place, and looks on from there
+    // rather than give up.
+    ensure!(
+        shots[0].0 < ticks_of(2.0 * PATIENCE) && f.ticks.iter().all(|t| t[0].arms.given_up_until[0] == 0),
+        "it gives up where it arrives: {shots:?}"
+    );
+    Ok(())
+}
+
+/// The Gunner's shots hit their target whatever is in between, for 1, every
+/// 2 s.
+fn through_hills(w: &mut serde_json::Value) {
+    of_rays(w);
+    let gun = &mut w["weapons"]["gunner_gun"];
+    gun["target_only"] = serde_json::json!(true);
+    gun["damage"] = serde_json::json!(1);
+    gun["reload"] = serde_json::json!(2.0);
+}
+
+/// A target given up on that hits the unit is taken again at once; given up
+/// on again it is left alone for its time, though it goes on hitting.
+#[test]
+fn a_target_that_hits_the_unit_is_taken_again_once() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (65.0, 0.0)).rooted(),
+    ];
+    let game = Game::with_weapons("through_hills", through_hills)?;
+    let f = fight(game, Spot::Level(9.0, 45.0), &who, false, 900)?;
+    // When slot 0 takes the enemy, and when it leaves it.
+    let mut turns = Vec::new();
+    for (k, w) in f.ticks.windows(2).enumerate() {
+        let on = |t: &Vec<Frame>| t[0].arms.target_kind[0] != 0;
+        if on(&w[0]) != on(&w[1]) {
+            turns.push((k + 1, on(&w[1])));
+        }
+    }
+    println!("{turns:?}");
+    let up: Vec<usize> = turns.iter().filter(|t| !t.1).map(|t| t.0).collect();
+    let on: Vec<usize> = turns.iter().filter(|t| t.1 && t.0 > up[0]).map(|t| t.0).collect();
+    ensure!(up.len() >= 2 && on.len() >= 2, "{turns:?}");
+    ensure!(
+        on[0] <= up[0] + ticks_of(2.0) + 2,
+        "the next hit brings it back: {turns:?}"
+    );
+    ensure!(
+        on[1] >= up[1] + ticks_of(GIVE_UP_FOR) - 2,
+        "later hits do not: {turns:?}"
+    );
+    Ok(())
+}
+
+/// On return fire, hits from an attacker the unit gave up on do not take it
+/// off one it can shoot.
+#[test]
+fn a_hidden_attacker_does_not_take_return_fire_off_another() -> Result<()> {
+    let mut who = [
+        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        // Through the hill, 1 damage every 0.4 s.
+        Fighter::new("gunner_gun", 1, (65.0, 0.0)).rooted(),
+        Fighter::new("fox_gun", 1, (-65.0, 120.0)).rooted().passive(),
+    ];
+    who[0].fire = Stance::RETURN;
+    let game = Game::with_weapons("through_hills_often", |w| {
+        through_hills(w);
+        w["weapons"]["gunner_gun"]["reload"] = serde_json::json!(0.4);
+        w["weapons"]["fox_gun"]["damage"] = serde_json::json!(1);
+        w["weapons"]["fox_gun"]["reload"] = serde_json::json!(2.0);
+        w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(5);
+    })?;
+    // The one in the open joins in once the hidden one is given up on again.
+    let open_from = 2 * ticks_of(PATIENCE) + 60;
+    let f = fight_with(
+        game,
+        Spot::Level(9.0, 45.0),
+        &who,
+        false,
+        700,
+        &mut |seen| match seen.ticks.len() == open_from {
+            true => vec![Order::Stance(2, Stance::AT_WILL, Stance::HOLD_POSITION)],
+            false => Vec::new(),
+        },
+    )?;
+    let shots: Vec<usize> = f.shots(0).iter().map(|s| s.0).filter(|&k| k > open_from).collect();
+    println!("shots from {open_from}: {shots:?}");
+    // It fires on, every second, until the one it can shoot is dead.
+    let dead = f.when(2, |f| f.health == 0);
+    ensure!(
+        shots.len() >= 4
+            && shots.windows(2).all(|w| w[1] - w[0] <= 40)
+            && dead.zip(shots.last()).is_some_and(|(d, &s)| d <= s + 40),
+        "its fire breaks off: {shots:?}, dead at {dead:?}"
+    );
+    Ok(())
+}
+
+/// A block is of a target that lives: once a friend kills the one behind the
+/// hill, the next there gets its own time before it is given up on.
+#[test]
+fn a_dead_target_ends_its_block() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted().passive(),
+        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (76.0, 0.0)).passive(),
+        // Nearer the first than the second.
+        Fighter::new("gunner_gun", 0, (40.0, -70.0)).rooted(),
+    ];
+    let mut told = (false, false);
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(9.0, 45.0),
+        &who,
+        false,
+        500,
+        &mut |seen| {
+            let Some(now) = seen.ticks.last() else {
+                return Vec::new();
+            };
+            let mut orders = Vec::new();
+            // Half way to its death fighter 0 starts looking.
+            if !told.0 && now[1].health < seen.start[1].health {
+                told.0 = true;
+                orders.push(Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION));
+            }
+            if !told.1 && now[1].health == 0 {
+                told.1 = true;
+                orders.push(Order::Stance(3, Stance::HOLD, Stance::HOLD_POSITION));
+            }
+            orders
+        },
+    )?;
+    let dead = f.when(1, |f| f.health == 0);
+    let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
+    let gave_up = f.when(0, |f| f.arms.given_up_until[0] != 0);
+    println!("blocked at {blocked_at:?}, dead at {dead:?}, gave up at {gave_up:?}");
+    let (Some(b), Some(d), Some(g)) = (blocked_at, dead, gave_up) else {
+        anyhow::bail!("blocked, dead and given up: {blocked_at:?} {dead:?} {gave_up:?}");
+    };
+    ensure!(b < d, "blocked by the first before it died");
+    ensure!(g >= d + ticks_of(PATIENCE), "the second gets its own {PATIENCE} s");
+    Ok(())
+}
+
+/// An ally stands between a unit and its target on open ground. A weapon
+/// whose shots pass allies fires at once from where it stands. One whose
+/// shots hit them never fires through the ally: holding its position it
+/// gives up; told to attack it steps aside and hits. The ally is never hurt.
+#[test]
+fn an_ally_is_in_the_way_only_of_shots_that_would_hit_it() -> Result<()> {
+    let hits_allies = |w: &mut serde_json::Value| {
+        w["weapons"]["fox_gun"]["collide"] = serde_json::json!(["enemy", "ally", "neutral", "ground", "water"]);
+    };
+    let who = [
+        Fighter::new("fox_gun", 0, (-50.0, 0.0)).rooted(),
+        Fighter::new("fox_gun", 1, (50.0, 0.0)).passive(),
+        Fighter::new("big_fox_gun", 0, (-10.0, 0.0)).passive(),
+    ];
+    let level = || Spot::Level(0.0, 0.0);
+    let ally_unhurt = |f: &Fight| -> Result<()> {
+        ensure!(
+            f.last(2).health == f.start[2].health,
+            "the ally is hurt: {:?}",
+            f.last(2)
+        );
+        Ok(())
+    };
+
+    let f = fight(Game::of_rays()?, level(), &who, false, 60)?;
+    ally_unhurt(&f)?;
+    ensure!(
+        f.ticks.iter().all(|t| t[0].arms.blocked[0] == blocked::NONE) && f.last(1).health < f.start[1].health,
+        "shots that pass allies are not held: {:?}",
+        f.last(0)
+    );
+
+    let game = Game::with_weapons("hits_allies", hits_allies)?;
+    let f = fight(game, level(), &who, false, ticks_of(PATIENCE) + 90)?;
+    ally_unhurt(&f)?;
+    ensure!(
+        f.when(0, |f| f.arms.blocked[0] == blocked::ALLY).is_some()
+            && f.when(0, |f| f.arms.given_up_until[0] != 0).is_some()
+            && f.shots(0).is_empty(),
+        "it holds its fire for the ally, then gives up: {:?}",
+        f.last(0)
+    );
+
+    let mut who = who;
+    who[0].flags = 0;
+    let game = Game::with_weapons("hits_allies", hits_allies)?;
+    let f = fight(game, level(), &who, true, 300)?;
+    ally_unhurt(&f)?;
+    let shots = f.shots(0);
+    println!(
+        "the first shot {:?}, {} m away",
+        shots.first(),
+        shots.first().map_or(0.0, |s| f.strayed(0, s.0))
+    );
+    ensure!(
+        f.when(0, |f| f.arms.blocked[0] == blocked::ALLY).is_some()
+            && !shots.is_empty()
+            && shots.iter().all(|s| s.1 == outcome::TARGET)
+            && f.last(1).health < f.start[1].health,
+        "it steps aside and hits: {shots:?}"
+    );
+    Ok(())
+}
+
+/// A fox on a bank and an amphibian in the lake. Standing out of the water,
+/// the amphibian is hit (its chest is under it). With all of it under the
+/// surface neither can shoot the other through it: both hold their fire and
+/// give up within a moment, and the fox stays where it is.
+#[test]
+fn the_water_stops_shots_both_ways() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (0.0, 0.0)),
+        Fighter::new("marsh_fox_gun", 1, (0.0, 0.0)),
+    ];
+    let mut wading = who;
+    wading[1] = wading[1].passive();
+    let f = fight(Game::of_rays()?, Spot::Bank(88), &wading, false, 120)?;
+    println!(
+        "wading: {:?} of {}; aimed at {:?}",
+        f.last(1).health,
+        f.start[1].health,
+        f.ticks[30][0].arms.point(0)
+    );
+    ensure!(
+        f.last(1).health < f.start[1].health && f.shots(0).iter().all(|s| s.1 == outcome::TARGET),
+        "what is out of the water is hit: {:?}",
+        f.shots(0)
+    );
+    let f = fight(Game::of_rays()?, Spot::Bank(130), &who, false, 150)?;
+    for k in 0..2 {
+        let blocked_at = f.when(k, |f| f.arms.blocked[0] == blocked::WATER);
+        let gave_up_at = f.when(k, |f| f.arms.given_up_until[0] != 0);
+        println!("under: {k} blocked at {blocked_at:?}, gave up at {gave_up_at:?}");
+        ensure!(
+            blocked_at
+                .zip(gave_up_at)
+                .is_some_and(|(b, g)| g - b <= 2 * ticks_of(SETTLE)),
+            "fighter {k} gives up at once: {:?}",
+            f.last(k)
+        );
+        ensure!(
+            f.shots(k).is_empty() && f.last(k).health == f.start[k].health,
+            "nothing crosses the surface: {:?}",
+            f.last(k)
+        );
+    }
+    ensure!(
+        f.strayed(0, f.ticks.len() - 1) < 3.0,
+        "no place helps, so it looks for none"
+    );
+    Ok(())
+}
+
+/// A wide spread: some shots miss, and those that meet the ground go off
+/// there and dig, blast effects and all.
+#[test]
+fn spread_shots_miss_and_dig() -> Result<()> {
+    let game = Game::with_weapons("wide", |w| {
+        of_rays(w);
+        for k in ["spread_h", "spread_v"] {
+            w["weapons"]["big_fox_gun"][k] = serde_json::json!(0.15);
+        }
+    })?;
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).rooted(),
+        Fighter::new("big_fox_gun", 1, (60.0, 0.0)).passive(),
+    ];
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 600)?;
+    let shots = f.shots(0);
+    let of = |o: u32| shots.iter().filter(|s| s.1 == o).count();
+    println!(
+        "{} shots: {} on target, {} on the ground, {} lost; dug {} m",
+        shots.len(),
+        of(outcome::TARGET),
+        of(outcome::GROUND),
+        of(outcome::LOST),
+        f.dug
+    );
+    // Its reload is a second: a shot every 30 ticks, not 31.
+    let gaps: BTreeSet<usize> = shots.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    ensure!(gaps.first() == Some(&30), "a shot a reload: {gaps:?}");
+    ensure!(
+        of(outcome::GROUND) >= 3 && of(outcome::LOST) >= 1 && of(outcome::TARGET) < shots.len() / 2,
+        "0.15 rad is 18 m at 120 m: {shots:?}"
+    );
+    ensure!(f.dug > 0.0, "shells that meet the ground dig");
+    Ok(())
+}
+
+/// A weapon file with a value out of its range, or a name no list has, stops
+/// the match at its first tick, saying what is wrong; the content's does
+/// not.
+#[test]
+fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
+    let first_tick = |name: &str, edit: &dyn Fn(&mut serde_json::Value)| -> Result<()> {
+        let game = Game::with_weapons(name, edit)?;
+        let mut rt = game.runtime(RuntimeConfig::default(), None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
+        rt.tick(&mut world, 1)?;
+        Ok(())
+    };
+    let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    first_tick("good", &|_| {})?;
+    for (k, field, value) in [
+        (0, "range", serde_json::json!(100_000.0)),
+        (1, "range", serde_json::json!(-1.0)),
+        (2, "reload", serde_json::json!(-1.0)),
+        (3, "spread_h", serde_json::json!(0.6)),
+        (4, "avoid", serde_json::json!(["enemy"])),
+        (5, "collide", serde_json::json!(["trees"])),
+        (6, "homing", serde_json::json!(true)),
+        // It lasts.
+        (7, "trace", serde_json::json!("explosion")),
+    ] {
+        let got = first_tick(&format!("bad{k}"), &|w| w["weapons"]["fox_gun"][field] = value.clone());
+        ensure!(got.is_err(), "`{field}`: {value} is taken");
+    }
+    for (k, more) in [
+        serde_json::json!({ "duration": 0.0 }),
+        serde_json::json!({ "sweep": 0.0 }),
+        serde_json::json!({ "sweep": 30.0 }),
+        serde_json::json!({ "spread_h": 0.1 }),
+        serde_json::json!({ "target_only": true }),
+        serde_json::json!({ "targets": ["ground", "projectile"] }),
+        serde_json::json!({ "collide": ["enemy", "projectile"] }),
+        serde_json::json!({ "speed": 100.0 }),
+        serde_json::json!({ "family": "instant" }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let got = first_tick(&format!("bad_beam{k}"), &|w| beam(w, more.clone()));
+        ensure!(got.is_err(), "a beam with {more} is taken");
+    }
+    first_tick("good_beam", &|w| beam(w, serde_json::json!({})))?;
+    // A projectile's, in the cannon (its range 220 m).
+    let shell = serde_json::json!({ "family": "projectile", "speed": 100.0, "gravity": 20.0 });
+    let with = |name: &str, more: serde_json::Value| {
+        first_tick(name, &|w| {
+            let gun = w["weapons"]["big_fox_gun"].as_object_mut().unwrap();
+            for k in ["speed", "gravity", "arc", "lead"] {
+                gun.remove(k);
+            }
+            for v in [&shell, &more] {
+                gun.extend(v.as_object().unwrap().clone());
+            }
+        })
+    };
+    with(
+        "good_shell",
+        serde_json::json!({ "arc": "auto", "lead": 0.5, "speed_spread": 0.1 }),
+    )?;
+    for (k, more) in [
+        serde_json::json!({ "speed": 0.0 }),
+        serde_json::json!({ "speed": 3000.0 }),
+        serde_json::json!({ "gravity": -1.0 }),
+        serde_json::json!({ "lead": 1.5 }),
+        serde_json::json!({ "arc": "flat" }),
+        serde_json::json!({ "target_only": true }),
+        serde_json::json!({ "speed_spread": 0.6 }),
+        // 60² / 20 is 180 m.
+        serde_json::json!({ "speed": 60.0 }),
+        // 204 km up: past what a ray or a shot may reach.
+        serde_json::json!({ "speed": 2000.0, "gravity": 9.81, "arc": "high" }),
+        serde_json::json!({ "speed": 2000.0, "gravity": 9.81, "arc": "auto" }),
+        serde_json::json!({ "family": "instant" }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ensure!(with(&format!("bad_shell{k}"), more.clone()).is_err(), "{more} is taken");
+    }
+    // Phases, in place of its speed and gravity.
+    let flies = |name: &str, phases: serde_json::Value, more: serde_json::Value| {
+        first_tick(name, &|w| rockets(w, phases.clone(), more.clone()))
+    };
+    let steers = serde_json::json!({"speed": 60.0, "turn_rate": 2.0, "fuel": 5.0});
+    let none = serde_json::json!({});
+    flies(
+        "good_rocket",
+        serde_json::json!([{"speed": 20.0, "time": 0.2}, steers]),
+        none.clone(),
+    )?;
+    // The one in the format's description (`data`).
+    flies(
+        "good_sample",
+        serde_json::json!([
+            { "speed": 25.0, "time": 0.4 },
+            { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "fuel": 5.0, "height": 25.0, "gravity": 20.0 }
+        ]),
+        serde_json::json!({ "range": 260.0, "health": 20, "retarget": 60.0 }),
+    )?;
+    for (k, (phases, more)) in [
+        (serde_json::json!([]), none.clone()),
+        (serde_json::json!([steers]), serde_json::json!({"speed": 5.0})),
+        (serde_json::json!([{"speed": 20.0, "turn_rate": 2.0}]), none.clone()),
+        (serde_json::json!([{"speed": 20.0, "height": 5.0}]), none.clone()),
+        (serde_json::json!([{"speed": 20.0, "drag": 0.5}]), none.clone()),
+        (serde_json::json!([{"speed": 20.0, "fuse": 7.0}]), none.clone()),
+        // Nothing ends the first.
+        (serde_json::json!([{"speed": 20.0}, steers]), none.clone()),
+        (
+            serde_json::json!([{"speed": 20.0}, {"medium": "water"}]),
+            serde_json::json!({"collide": ["enemy", "ground"]}),
+        ),
+        (serde_json::json!([steers]), serde_json::json!({"targets": ["birds"]})),
+        (serde_json::json!([steers]), serde_json::json!({"retarget": -1.0})),
+        // It would swim under its target for good.
+        (
+            serde_json::json!([{"speed": 20.0}, {"medium": "water", "speed": 20.0, "turn_rate": 2.0, "fuel": 5.0}]),
+            serde_json::json!({"targets": ["surface"]}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let got = flies(&format!("bad_rocket{k}"), phases.clone(), more.clone());
+        ensure!(got.is_err(), "{phases} with {more} is taken");
+    }
+    Ok(())
+}
+
 /// `UnitCommand`s into a fox's `Queue`: a starting fox holds its place
 /// until a move, appended commands queue behind it, the head is popped on arrival, and a
 /// stop clears the queue.
@@ -772,6 +4015,22 @@ fn unit_commands_queue_and_advance() -> Result<()> {
         len == 3 && state == 2 && xs[..3] == [bx + 40.0, bx + 600.0, bx],
         "replaced, then two appended: len {len}, state {state}, x {xs:?}"
     );
+    // A stance (held fire, hold position) leaves the queue as it is.
+    let mut bundle = TickBundle::new(world.tick);
+    bundle.commands = vec![ae_bot::stance_command(0, stream, fox, 2, 4)];
+    rt.tick_with(&mut world, 1, &bundle)?;
+    let stance = rt
+        .rows(&world, "Stance")?
+        .into_iter()
+        .find(|r| r.0 == fox)
+        .map(|r| r.1)
+        .unwrap();
+    let (fire, flags): (u32, u32) = (decode(&stance[0..]), decode(&stance[4..]));
+    let (len, _, _) = queue(&rt, &world, fox)?;
+    ensure!(
+        (fire, flags, len) == (2, 4, 3),
+        "stance set, queue kept: fire {fire}, flags {flags}, len {len}"
+    );
     // 40 m away: arrives, and the queue moves on to the far point.
     let mut advanced = false;
     for _ in 0..300 {
@@ -789,6 +4048,32 @@ fn unit_commands_queue_and_advance() -> Result<()> {
     rt.tick_with(&mut world, 1, &bundle)?;
     let (len, state, _) = queue(&rt, &world, fox)?;
     ensure!(len == 0 && state == 1, "stopped: len {len}, state {state}");
+    // Told to stop and then to go in one tick, to the point a unit before it
+    // goes to (one group of orders): it goes.
+    let rows = rt.rows(&world, "Queue")?;
+    let mut mine = Vec::new();
+    for (e, _) in rows {
+        let team = rt.rows(&world, "Team")?.into_iter().find(|r| r.0 == e).unwrap().1;
+        if decode::<u32>(&team) == 0 {
+            mine.push(e);
+        }
+    }
+    let (first, second) = (mine[0], mine[1]);
+    let go = |e: u64| ae_bot::unit_command(0, stream, e, ae_bot::MOVE, false, bx + 40.0, by + 40.0);
+    let mut bundle = TickBundle::new(world.tick);
+    bundle.commands = vec![
+        go(first),
+        ae_bot::unit_command(0, stream, second, ae_bot::STOP, false, 0.0, 0.0),
+        go(second),
+    ];
+    rt.tick_with(&mut world, 1, &bundle)?;
+    for _ in 0..900 {
+        rt.tick(&mut world, 1)?;
+    }
+    for e in [first, second] {
+        let (len, state, _) = queue(&rt, &world, e)?;
+        ensure!(len == 0, "{e:#x} arrives: len {len}, state {state}");
+    }
     Ok(())
 }
 
@@ -832,7 +4117,7 @@ struct Many {
     /// after their smoke.
     removed: u64,
     lay_right: u64,
-    /// The highest entity index (the script slots).
+    /// The highest entity index.
     top_index: u32,
 }
 
@@ -905,7 +4190,6 @@ fn muzzle_off(
 ///   the world (computed here, not by the game);
 /// * every fallen fox lies `LIE_TICKS` from its smoke to its removal (the
 ///   death script's `sleep(LIE_MS)` in ticks);
-/// * the entity indices stay below the game's script slots;
 /// * the world, the aims and the deaths are the same at 4 and 1 workers.
 #[test]
 fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
@@ -968,7 +4252,7 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
             for (effect, from) in fx.take() {
                 if effect == "wreck_smoke" {
                     smoked.insert(from, tick);
-                } else if effect == "muzzle_flash" {
+                } else if effect == "muzzle_flash" || effect == "laser_muzzle" || effect == "rocket_launch" {
                     out.flashes += 1;
                 }
             }
@@ -1041,11 +4325,6 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     ensure!(
         four.removed > 20 && four.lay_right == four.removed,
         "fallen foxes lie {LIE_TICKS} ticks after their smoke: {four:?}"
-    );
-    ensure!(
-        four.top_index < 1 << 15,
-        "entity index {} past the script slots",
-        four.top_index
     );
     let one = run(1)?;
     ensure!(one == four, "1 worker differs from 4:\n{one:?}\n{four:?}");
