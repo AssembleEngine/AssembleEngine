@@ -13853,9 +13853,16 @@ works and its settings.
   more than 2 and by more than 4 of 255: one beam at 40 m and 100 beams none (3 at most), 200 at one place 0.14% and 12
   pixels (20 at most), the battle of 3,000 a side at tick 2250 (1920x800) 0.018% and 23 pixels (18 at most). No
   fragment of a ray above the cutoff was dropped in these. What it saves is not measured.
-- **Known**: when the pool is full, the farthest beams and the sweeps are behind all puffs, and which of two crossing
-  beams is in front may change. The timings below are from before the last six changes (zooming, colour, blocks, lasers that
-  went out, depth, too faint).
+- **Blocks again, and the pool's cut** (2026-12-14). Seen low along the front (60 to 130 m, pitch 0.16 to 0.22, 1920x800,
+  2 s of the running battle from ticks 2250, 2310 and 2400), the battle of 3,000 a side asks for 3.3 to over 4 fragments a
+  pixel, where the pool has 2.5 at 3840x1600 and 3 in a window; the same battle standing still, its flares and smoke gone,
+  asks for 1.9. Now a cut follows what the last frame asked for (`effects_budget.comp`), and the faintest are blended behind
+  the rest, softly. With 2.5 a pixel all nine views overflowed before and none does now. The battle standing still with 1.1
+  a pixel, pixels that differ by more than 24 of 255 from a pool that holds everything: 66,731 before and 4,323 now (of
+  1600x900; 57 at most); between two runs, 107 at most before and 5 now. With room for all, no pixel changes.
+- **Known**: when more is asked for than the pool has, the faint parts of beams are behind all puffs. A sudden jump (a cut
+  of the camera) may overflow it for some frames, until the cut has risen. The timings below are from before the last seven
+  changes (zooming, colour, blocks, lasers that went out, depth, too faint, the cut).
 
 **The merge, measured** (2026-12-14; RTX 3060 Ti, driver 620.85.02, release, offscreen, 300 frames a run, three rounds in
 changing order, the middle one given; a desktop and a browser were open). "First 12" is the branch at 32cb495, a pixel

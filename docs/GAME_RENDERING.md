@@ -474,8 +474,12 @@ module both need rebuilding to enable capture.
 - `effects.fragments` allocates four bytes per pixel plus a shared pool of 16-byte
   fragments, up to three per screen pixel on average, with a 256 MiB total limit (2.5 per
   pixel at 3840x1600), or 128 MiB without `DECLARE_LARGE_BUFFERS`. It is a `State` buffer: the frames in
-  flight share one copy. A fragment that gives and hides less than 0.004 takes none of it and
-  blends into the background.
+  flight share one copy. A fragment that gives and hides at most 1/255 of the display's
+  white is not drawn.
+- The pool is kept from running out by a cut (`effects_budget.comp`, the third word): over nine tenths of it asked for
+  by the last frame, the cut rises by up to three stops a frame, and under about three quarters it falls by a twentieth
+  of one. A fragment under the cut is blended into the background, one of twice as much is captured, and one in
+  between is split between the two, so there is no edge.
   The first two words count attempted pool allocations and overflows. Fragments beyond
   the pool blend directly into the background, behind all puffs. Sparks are submitted first,
   then flares, rockets, bolts and beams (the nearest bolts and beams first), and sweeps last, so those are mostly
