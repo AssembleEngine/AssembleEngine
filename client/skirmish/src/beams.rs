@@ -407,7 +407,7 @@ fn parted(all: &[Ribbon], order: &[u32]) -> (Vec<Ribbon>, [u32; KINDS]) {
 const NODE_BYTES: u64 = 16;
 
 /// Sparse lists shared by the effect draws and full-resolution packet walk.
-/// Two counters, one flag per tile, a head per pixel, then a pool
+/// Two counters, the cut, one flag per tile, a head per pixel, then a pool
 /// of four-word nodes shared across the screen (effects_oit.glsl).
 #[derive(Clone, Copy)]
 pub struct Capture {
@@ -422,7 +422,7 @@ impl Capture {
     pub fn new<M>(g: &mut Graph<M>, (w, h): (u32, u32), most: u64) -> Option<Self> {
         let pixels = u64::from(w) * u64::from(h);
         let tiles = u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
-        let tile_bytes = 4 * (2 + tiles);
+        let tile_bytes = 4 * (3 + tiles);
         let header_bytes = tile_bytes + 4 * pixels;
         // At very large extents even the header may not fit, so use the
         // overlay.
@@ -434,7 +434,8 @@ impl Capture {
             "effects.fragments",
             header_bytes + NODE_BYTES * nodes,
             vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST,
-            // Nothing is kept: one copy for all the frames in flight.
+            // Only the count and the cut are kept, for the next frame: one
+            // copy for all the frames in flight.
             Class::State,
         );
         Some(Self {
@@ -593,9 +594,28 @@ impl Beams {
             .uniform(table, ShaderStage::Graphics)
             .read(list, ShaderStage::Vertex);
         if let Some(c) = capture {
+            let budget = g.pipeline(&Pipeline::Compute {
+                name: "effects budget",
+                code: spirv!("effects_budget.comp"),
+                flags: 0,
+                spec: Vec::new(),
+            });
+            g.add_pass(
+                Pass::compute("effects budget")
+                    .read_write(c.buffer, ShaderStage::Compute)
+                    .executes(move |_: &mut M, r| {
+                        let push = Push {
+                            words: [r.storage_buffer(c.buffer), c.nodes, 0, 0],
+                            ..Push::default()
+                        };
+                        r.bind(budget);
+                        r.push(&push);
+                        r.dispatch(1, 1, 1);
+                    }),
+            );
             g.add_pass(
                 Pass::transfer("effects clear")
-                    .discard(c.buffer, Role::TransferDst)
+                    .transfer_dst(c.buffer)
                     .executes(move |m: &mut M, r| {
                         // Empty tiles never read pixel heads.
                         let bytes = if get(m).capturing() {
@@ -603,7 +623,9 @@ impl Beams {
                         } else {
                             c.tile_bytes
                         };
-                        r.fill(c.buffer, 0, bytes, 0);
+                        // All but the cut.
+                        r.fill(c.buffer, 0, 8, 0);
+                        r.fill(c.buffer, 12, bytes - 12, 0);
                     }),
             );
             // It only reads the exposure, the last frame's: as a writer it

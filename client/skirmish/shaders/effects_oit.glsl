@@ -4,7 +4,14 @@
 // which fragments a limit kept would depend on the order they arrive in, and
 // differ from frame to frame.
 //
-// A node is four words: the next one and the alpha above it (8 bits), the view
+// The pool must not run out: what finds it full is blended behind the rest,
+// in the blocks the GPU draws in. So the header has a cut
+// (effects_budget.comp), which rises with what the last frame asked for: a
+// fragment under it is blended behind all, one of twice as much is captured,
+// and between them it is some of each, so that there is no edge.
+//
+// The header: nodes asked for, those refused, the cut, a flag a tile, a head a
+// pixel. A node is four words: the next one and the alpha above it (8 bits), the view
 // depth, the colour and the glow (shared exponents).
 #ifdef EFFECT_OIT
 #ifdef EFFECT_CAPTURE
@@ -19,12 +26,12 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Effe
 #define fxWords effectLists[AE_BUF(EFFECT_TABLE_SLOT)].words
 
 uint effectTile(uvec2 px, uvec2 size) {
-    return 2u + (px.y / 16u) * ((size.x + 15u) / 16u) + px.x / 16u;
+    return 3u + (px.y / 16u) * ((size.x + 15u) / 16u) + px.x / 16u;
 }
 
 uint effectPixels(uvec2 size) {
     uvec2 tiles = (size + 15u) / 16u;
-    return 2u + tiles.x * tiles.y;
+    return 3u + tiles.x * tiles.y;
 }
 uint effectHead(uvec2 px, uvec2 size) {
     return effectPixels(size) + px.y * size.x + px.x;
@@ -54,10 +61,13 @@ vec3 unpackLight(uint v) {
 }
 
 #ifdef EFFECT_CAPTURE
-// The original scene attachments double as the overflow layer behind
-// the sorted stream. Successful captures must not blend there as well.
-void submitEffect(float z, vec4 color, vec3 glow) {
-    if (gl_HelperInvocation || faint(color.rgb, glow, color.a)) discard;
+// The scene attachments are the layer behind the sorted stream: what is left
+// in `color` and `glow` is blended there, and what is captured is not.
+void submitEffect(float z, inout vec4 color, inout vec3 glow) {
+    float seen = strength(color.rgb, glow, color.a);
+    if (gl_HelperInvocation || seen <= FAINT) discard;
+    float part = clamp(seen / max(uintBitsToFloat(fxWords[2]), 0.5 * FAINT) - 1.0, 0.0, 1.0);
+    if (part <= 0.0) return;
     uvec2 size = uvec2(textureSize(AE_PROGRAM_IMAGE(0), 0));
     uvec2 px = uvec2(gl_FragCoord.xy);
     uint slot = atomicAdd(fxWords[0], 1u);
@@ -68,11 +78,13 @@ void submitEffect(float z, vec4 color, vec3 glow) {
     uint node = effectNode(slot + 1u, size);
     atomicOr(fxWords[effectTile(px, size)], 1u);
     uint next = atomicExchange(fxWords[effectHead(px, size)], slot + 1u);
-    fxWords[node] = next | uint(clamp(color.a, 0.0, 1.0) * 255.0 + 0.5) << 24;
+    fxWords[node] = next | uint(clamp(color.a * part, 0.0, 1.0) * 255.0 + 0.5) << 24;
     fxWords[node + 1u] = floatBitsToUint(z);
-    fxWords[node + 2u] = packLight(color.rgb);
-    fxWords[node + 3u] = packLight(glow);
-    discard;
+    fxWords[node + 2u] = packLight(color.rgb * part);
+    fxWords[node + 3u] = packLight(glow * part);
+    if (part >= 1.0) discard;
+    color *= 1.0 - part;
+    glow *= 1.0 - part;
 }
 #else
 // Colour and what it covers, and glow, of the node at `i`.

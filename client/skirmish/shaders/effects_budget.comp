@@ -1,0 +1,28 @@
+#version 460
+// The cut of the effects' pool (effects_oit.glsl), before the header is
+// cleared: from what the last frame asked for, by as much as that is over
+// nine tenths of the pool, and slowly down again once it is well under. In
+// between it stays, so a still picture is still.
+// Push: words.x the lists, words.y how many nodes the pool has.
+#include "bindless.glsl"
+
+layout(local_size_x = 1) in;
+
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer EffectHeader { uint words[]; } ae_EffectHeader[];
+#define header ae_EffectHeader[ae.words.x].words
+
+const float LEAST = 0.5 / 255.0; // captures all that is drawn
+const float MOST = 64.0;         // captures next to nothing
+
+void main() {
+    float used = float(header[0]) / (0.9 * float(ae.words.y));
+    float stops = 0.0;
+    if (used > 1.0) {
+        stops = min(4.0 * (used - 1.0), 3.0);
+    } else if (used < 0.85) {
+        stops = -0.05;
+    }
+    float cut = uintBitsToFloat(header[2]);
+    cut = cut >= LEAST && cut <= MOST ? cut : LEAST;
+    header[2] = floatBitsToUint(clamp(cut * exp2(stops), LEAST, MOST));
+}

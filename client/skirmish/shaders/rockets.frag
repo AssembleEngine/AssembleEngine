@@ -13,6 +13,6 @@ void main() {
     outColor = vec4(color, 1.);
     outGlow = vec4(glow, 1.);
 #ifdef EFFECT_OIT
-    submitEffect(1. / gl_FragCoord.w, outColor, glow);
+    submitEffect(1. / gl_FragCoord.w, outColor, outGlow.rgb);
 #endif
 }

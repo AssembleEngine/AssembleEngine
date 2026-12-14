@@ -89,7 +89,8 @@ float most3(vec3 c) {
 #ifdef EFFECT_OIT
 layout(rgba32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly image2D ae_exposures[];
 #endif
-bool faint(vec3 light, vec3 glow, float hidden) {
+const float FAINT = 1.0 / 255.0;
+float strength(vec3 light, vec3 glow, float hidden) {
 #ifdef EFFECT_OIT
     float ev = imageLoad(ae_exposures[AE_BUF(6)], ivec2(0)).x;
     float shown = ev > 0.0 && ev < 64.0 ? clamp(exp2(u.pixel.w - ev), 1.0 / 256.0, 256.0) : 1.0;
@@ -97,7 +98,10 @@ bool faint(vec3 light, vec3 glow, float hidden) {
     const float LEAST_EV = 10.0; // lighting.rs `MIN_EV100`
     float shown = max(exp2(u.pixel.w - LEAST_EV), 1.0);
 #endif
-    return max(most3(max(light, glow)) * shown, hidden) <= 1.0 / 255.0;
+    return max(most3(max(light, glow)) * shown, hidden);
+}
+bool faint(vec3 light, vec3 glow, float hidden) {
+    return strength(light, glow, hidden) <= FAINT;
 }
 
 struct Beam {
