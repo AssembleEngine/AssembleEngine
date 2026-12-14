@@ -383,6 +383,8 @@ pixel once. A separate shader handles the remaining tiles without the per-pixel
 sorting arrays. It traces one pixel in each 2×2 block, interpolates smooth areas
 and queues additional samples where exposed colour or opacity changes sharply,
 scene depth steps under smoke, or a small puff could fall between samples.
+A tile's last blocks are sampled at its outer pixels, so every skipped pixel lies
+between two samples of its own tile and no colour is carried on to the border.
 The repair queue holds at most 192 pixels per tile. Both shaders write the
 full-resolution colour and glow targets.
 
