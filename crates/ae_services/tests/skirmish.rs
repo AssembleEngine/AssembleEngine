@@ -1328,6 +1328,8 @@ struct Frame {
     health: u32,
     seek: u32,
     place: [f32; 2],
+    /// Its script holds the bone it aims with (a gun arm: it is up).
+    up: bool,
 }
 
 /// What a [`fight`] showed: every fighter as it started, and after each
@@ -1620,6 +1622,7 @@ fn fight_with(
     }
     let frames = |rt: &Runtime, w: &World, last: Option<&Vec<Frame>>| -> Result<Vec<Frame>> {
         let mut now = Vec::new();
+        let custom = custom_bones(rt, w)?;
         for (k, &e) in who.iter().enumerate() {
             now.push(match (row(rt, w, "Position", e)?, last) {
                 (Some(at), _) => {
@@ -1631,6 +1634,14 @@ fn fight_with(
                         health,
                         seek: decode(&seek[16..]),
                         place: decode(&seek),
+                        up: {
+                            let model = decode::<Layers>(&row(rt, w, "Layers", e)?.unwrap()).model;
+                            let bone = game.rig(model).muzzle as u16;
+                            custom
+                                .get(&e)
+                                .and_then(|c| c.get(&bone))
+                                .is_some_and(|b| !b.is_released())
+                        },
                     }
                 }
                 // Gone since.
@@ -3044,6 +3055,41 @@ fn rockets_do_not_keep_a_gun_at_a_hidden_enemy() -> Result<()> {
     ensure!(
         turns >= 2 && blocked.is_some_and(|b| gave_up.is_some_and(|g| g - b < 2 * ticks_of(PATIENCE))),
         "blocked {blocked:?}, gave up {gave_up:?}, {turns} rockets"
+    );
+    Ok(())
+}
+
+/// A machine gun whose cannon has nothing to shoot at raises the arm both
+/// fire from before it shoots: the sim knows where the hand is only while the
+/// script holds the arm. The arm goes down when the enemy is dead.
+#[test]
+fn a_second_gun_raises_the_arm_before_it_shoots() -> Result<()> {
+    let game = Game::with_weapons("second_gun", |w| {
+        w["weapons"]["big_fox_gun"]["range"] = serde_json::json!(0.0);
+    })?;
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-50.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (50.0, 0.0)).passive(),
+    ];
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 600)?;
+    let shots = |k: usize| f.ticks[k][0].arms.shots[1];
+    let fired: Vec<usize> = (1..f.ticks.len()).filter(|&k| shots(k) != shots(k - 1)).collect();
+    let down = fired.iter().filter(|&&k| !f.ticks[k][0].up).count();
+    let dead = f.when(1, |x| x.health == 0);
+    println!(
+        "{} shots from tick {:?}, {down} with the arm down; dead {dead:?}",
+        fired.len(),
+        fired.first()
+    );
+    ensure!(
+        fired.len() > 10 && down == 0,
+        "{down} of {} shots with the arm down",
+        fired.len()
+    );
+    ensure!(
+        dead.is_some() && !f.last(0).up,
+        "dead {dead:?}, the arm is up: {}",
+        f.last(0).up
     );
     Ok(())
 }

@@ -236,6 +236,11 @@ struct Running {
     /// Its scars and blasts are already on the ground and in the waves (a
     /// lasting effect started again for a new observer).
     marked: bool,
+    /// Per layer, of a bolt that has left: how far the firing unit had moved
+    /// by then.
+    left: Vec<Option<Vec2>>,
+    /// How far it has moved since the effect started.
+    carried: Vec2,
     /// Previous interpolated positions of the firing unit and contact.
     source: Option<Vec2>,
     target: Option<Vec2>,
@@ -437,6 +442,8 @@ impl Fx {
             t0,
             fired: vec![false; e.layers.len()],
             emitted: vec![None; e.layers.len()],
+            left: vec![None; e.layers.len()],
+            carried: Vec2::ZERO,
             marked: false,
             source: None,
             target: None,
@@ -480,14 +487,17 @@ impl Fx {
             let mut done = true;
             let bolt = e.bolt();
             // Keep a flash attached while it burns. A flying bolt retains
-            // its launch point. Ground contacts remain in world space.
+            // its launch point, where the unit was as it left. Ground
+            // contacts remain in world space.
             if let Some(end) = &mut r.at.end {
-                if bolt.is_none()
-                    && let Some(p) = contact_at(feed, r.at.from, alpha)
-                {
+                if let Some(p) = contact_at(feed, r.at.from, alpha) {
                     let moved = p - r.source.replace(p).unwrap_or(p);
-                    r.at.sent[0] += moved.x;
-                    r.at.sent[2] += moved.y;
+                    if bolt.is_none() {
+                        r.at.sent[0] += moved.x;
+                        r.at.sent[2] += moved.y;
+                    } else {
+                        r.carried += moved;
+                    }
                 }
                 if let Some(p) = contact_at(feed, r.at.to, alpha) {
                     let moved = p - r.target.replace(p).unwrap_or(p);
@@ -516,7 +526,12 @@ impl Fx {
                 let mut since = t - l.delay;
                 if let LayerKind::Line(line) = l.kind {
                     let Some(to) = r.at.end else { continue };
-                    let (from, way) = (Vec3::from(r.at.sent), Vec3::from(to) - Vec3::from(r.at.sent));
+                    if since >= 0.0 {
+                        r.left[k].get_or_insert(r.carried);
+                    }
+                    let carried = r.left[k].unwrap_or(r.carried);
+                    let from = Vec3::from(r.at.sent) + Vec3::new(carried.x, 0.0, carried.y);
+                    let way = Vec3::from(to) - from;
                     let long = way.length();
                     // The part of it that shows, metres along, and how bright.
                     let (a, b, bright, life) = match line.shows {
@@ -1000,6 +1015,31 @@ pub mod tests {
         out.clear();
         fx.advance(5.2, Some(&feed), 1.0, &mut out);
         assert_eq!((out.lines[0].from[0], out.lines[0].to[0]), (14.0, 94.0));
+    }
+
+    #[test]
+    fn each_bolt_leaves_from_where_its_unit_is_then() {
+        let mut feed = Feed::default();
+        feed.entities.push(6);
+        feed.dying.push(false);
+        for column in &mut feed.columns {
+            column.push(0);
+        }
+        feed.columns[ATTR_X][0] = 4f32.to_bits();
+        let mut fx = Fx::with(cat());
+        let mut out = Started::default();
+        let mut r = record(10, "laser_bolts", FX_LINE, 0.0);
+        (r.from, r.local) = (6, [110.0, 2.0, 20.0]);
+        fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+        // The unit goes 2 m, then 2 m more; the second bolt leaves between.
+        for (now, alpha) in [(5.0, 0.0), (5.07, 0.5), (5.1, 1.0)] {
+            fx.advance(now, Some(&feed), alpha, &mut out);
+        }
+        let at: Vec<f32> = out.shots.iter().map(|s| s.site.at.x).collect();
+        assert_eq!(at, [r.pos[0], r.pos[0] + 2.0]);
+        // They do not move with it once they have left.
+        let first = out.lines.last().unwrap();
+        assert_eq!(first.from[0], r.pos[0] + 2.0);
     }
 
     #[test]

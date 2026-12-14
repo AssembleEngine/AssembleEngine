@@ -85,8 +85,8 @@
 //!   for a weapon that picks `projectile`; and before the stance's, the one
 //!   its unit is told to attack) and asks
 //!   its aim to point from its aim-from bone at the target's chest, on a
-//!   new target and every [`AIM_EVERY`] ticks (posting `AIM`); slot 0
-//!   losing its target posts [`LOST`].
+//!   new target and every [`AIM_EVERY`] ticks (posting `AIM`); the last
+//!   slot to lose its target posts [`LOST`].
 //! * `scripts`: every fox's script and death (`resume_with_death`).
 //! * `animate`: the tick's `AnimCmd`s folded into each unit's clip layers
 //!   (`Layers`) and its custom bones, child entities with a `BoneId` and a
@@ -1599,6 +1599,22 @@ struct Pick {
     due: f32,
 }
 
+/// Slot `s` has lost its target: [`LOST`], unless another has one (the arm
+/// stays up for it: `acquire` asks the script to aim at that one's).
+fn lose(a: &Arms, s: usize, posts: &mut Callins) {
+    let others = (0..a.count as usize).any(|o| o != s && a.target_kind[o] != target::NONE);
+    if !others {
+        posts.post(LOST);
+    }
+}
+
+/// Whether the script holds the bones the shots leave from: it has answered
+/// an aim since it last gave them to the clips ([`relax`]). Before, the sim
+/// takes a gun arm to be as at rest, straight out, not where it is drawn.
+fn raised(w: &Weapons) -> bool {
+    w.aimed[0] != 0
+}
+
 /// Each armed unit's slots' targets, by its [`Stance`]. A slot whose weapon
 /// picks `projectile` takes an enemy shot that can be shot down first, under
 /// every stance but hold: the one it has or the nearest, of those in range,
@@ -1629,7 +1645,9 @@ struct Pick {
 /// target, and every [`AIM_EVERY`] ticks (staggered by entity), the slot is
 /// asked to point from its aim-from bone at the target's chest (its
 /// `b_Spine02_03` if it has a model, else half its radius up) and `AIM` is
-/// posted; slot 0's target lost posts [`LOST`] (the script aims slot 0).
+/// posted; the last target lost posts [`LOST`]. The script aims slot 0: while
+/// that has no target, it is asked to point where the first other slot that has
+/// one is (that fires once the gun is up, [`raised`]).
 /// The slot's target point ([`aim_point`]) is on the target's own axis at
 /// its chest's height, so inside its volume however it leans, or above the
 /// water where its chest is under it (taken again on those ticks and on any
@@ -1663,6 +1681,8 @@ fn acquire(run: &Run) {
     let mut cache = NameCache::new();
     for i in run.rows() {
         let (me, at, b, a) = (teams[i].ally, positions[i], bodies[i], &mut arms[i]);
+        // The slots asked to aim, at a new target or in their turn.
+        let mut asked = [false; ae_sdk::weapons::SLOTS];
         for s in 0..(a.count as usize).min(ae_sdk::weapons::SLOTS) {
             let r = data::reach(a, s);
             // What blocked the line to one that is dead ends with it.
@@ -1678,9 +1698,7 @@ fn acquire(run: &Run) {
                 .is_some_and(|t| t >= 2 * patience.max(data::ticks(SETTLE)))
             {
                 a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
-                if s == 0 {
-                    posts[i].post(LOST);
-                }
+                lose(a, s, &mut posts[i]);
             }
             let w = data::weapon(a.weapon[s]);
             // Above its own axis (it may turn to fire) at the height it aims
@@ -1758,6 +1776,7 @@ fn acquire(run: &Run) {
                             &grounds[i],
                         );
                         weapons[i].ask(s, sub3(to, from.pos));
+                        asked[s] = new || (ids[i].0 + tick).is_multiple_of(AIM_EVERY);
                         match s {
                             0 => posts[i].post(callin::AIM),
                             _ => weapons[i].set_aimed(s, weapons[i].asked[s]),
@@ -1907,9 +1926,7 @@ fn acquire(run: &Run) {
             let Some(p) = best else {
                 if a.target_kind[s] != target::NONE {
                     a.clear(s);
-                    if s == 0 {
-                        posts[i].post(LOST);
-                    }
+                    lose(a, s, &mut posts[i]);
                 }
                 continue;
             };
@@ -1945,6 +1962,7 @@ fn acquire(run: &Run) {
             });
             let w = &mut weapons[i];
             w.ask(s, launch.map_or(d, |(_, l)| l.vel));
+            asked[s] = true;
             if s == 0 {
                 posts[i].post(callin::AIM);
             } else {
@@ -1952,6 +1970,15 @@ fn acquire(run: &Run) {
                 // weapons have arcs): aimed when asked, with no callin to
                 // wake the script.
                 w.set_aimed(s, w.asked[s]);
+            }
+        }
+        // With nothing for slot 0, the gun points at another's target.
+        if a.count > 1 && a.target_kind[0] == target::NONE {
+            let lead = (1..(a.count as usize).min(ae_sdk::weapons::SLOTS)).find(|&s| a.target_kind[s] != target::NONE);
+            if let Some(s) = lead.filter(|&s| asked[s]) {
+                let w = &mut weapons[i];
+                w.ask(0, w.dir(s));
+                posts[i].post(callin::AIM);
             }
         }
     }
@@ -2318,6 +2345,10 @@ fn fire(run: &Run) {
             if kind == target::NONE || !(aimed[i].is_aimed(s) || a.beam_was_on(s, tick)) {
                 continue;
             }
+            // The others turn on their own, but leave from the same gun.
+            if s > 0 && !raised(&aimed[i]) && !a.beam_was_on(s, tick) {
+                continue;
+            }
             // An arc is several rays: a blocked one is looked at again now and
             // then, not every tick. Counted from its last look: a fixed tick
             // could be one it is never aimed in, as it turns on every ask.
@@ -2514,9 +2545,7 @@ fn fire(run: &Run) {
         };
         if waited >= patience {
             a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
-            if s == 0 {
-                posts[i].post(LOST);
-            }
+            lose(a, s, &mut posts[i]);
             continue;
         }
         // Attacking, or with no orders: at will, on its leash.
@@ -3463,7 +3492,8 @@ fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
 /// A unit's script (the gait is `face`'s): it aims weapon 0 when asked,
 /// recoils when it fires, flinches when hit while not aiming, and gives
 /// its aim bones back to the clips when its target is lost. Its other
-/// weapons turn on their own, like turrets (`acquire` answers them).
+/// weapons turn on their own, like turrets (`acquire` answers them), once the
+/// gun is up; with nothing for weapon 0 it is asked to point at theirs.
 async fn unit(u: Unit) {
     let n = names_of(u);
     // Aimed from the chest (a stable origin), fired from the head or the
