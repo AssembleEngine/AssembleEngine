@@ -452,11 +452,12 @@ module both need rebuilding to enable capture.
   clamped to the visible integration interval. A long volume seen end-on can still cross
   a puff within that interval.
 - The packet walk picks the 16 nearest fragments of each pixel's list and merges them with
-  puffs in ascending view depth. Those past them are blended together between one puff and
-  the next: their mean colour by what they cover together. The choice goes by depth, not by
-  the order fragments arrive in, so a frame drawn twice is the same but for rounding.
+  puffs in ascending view depth. Those past them are added up in eight bins by depth, and a
+  bin is blended at its mean depth: its mean colour by what it covers together. So a list is
+  walked twice at most. The choice goes by depth, not by the order fragments arrive in, so a
+  frame drawn twice is the same but for rounding.
   Foreground opacity attenuates both light and glow.
-  Tiles with captured fragments trace both checkerboard parities.
+  A skipped checkerboard pixel is traced where it or a neighbour has a captured fragment.
 - `effects.fragments` allocates four bytes per pixel plus a shared pool of 24-byte
   fragments, up to two per screen pixel on average, with a 128 MiB total limit.
   The first two words count attempted pool allocations and overflows. Fragments beyond

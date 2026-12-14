@@ -13800,8 +13800,8 @@ works and its settings.
   (`effects_oit.glsl`), and the full-resolution packet walk blends them with the puffs by depth, so smoke before a beam
   hides it. It needs `DECLARE_FRAGMENT_STORES`; `particles.effect_oit=0` is the overlay there was.
 - **No limit a pixel.** At first a pixel kept the 12 fragments that came first. Which those were differed from run to run,
-  so overlapping effects would flicker. Now all are kept, the nearest 16 are blended in order and the rest together
-  between puffs.
+  so overlapping effects would flicker. Now all are kept: the nearest 16 are blended in order, the rest in eight bins by
+  depth, each at its mean depth. A pixel's list is walked twice at most.
 - **Lights**: 512 beams and 512 flares (64 and 64 before), nearest to the orbit target. A cluster lists up to 1,024
   lights, as a tile does, where 256 cut the lists of many beams at one place.
 - **Looks**: the steady beam's is `heavy_sweep`, with blur and a 220 ms wake; flashes and flares follow the units they
@@ -13823,25 +13823,29 @@ works and its settings.
   full, and what it refuses is drawn behind all puffs, in blocks that may change from frame to frame.
 
 **The merge, measured** (2026-12-14; RTX 3060 Ti, driver 620.85.02, release, offscreen, 300 frames a run, three rounds in
-changing order, the middle one given; rounds differ by at most 2% in GPU total; a desktop and a browser were open).
-"First 12" is the branch at 32cb495, a pixel keeping 12 fragments and a cluster 256 lights; "overlay" is
-`particles.effect_oit=0`. The battle is `live-mech`, 1,000 mechs a side, far at 500 m and near at 120 m.
+changing order, the middle one given; a desktop and a browser were open). "First 12" is the branch at 32cb495, a pixel
+keeping 12 fragments and a cluster 256 lights; "walks" is 4b1f8ac, which walked the list past the nearest 16 again
+between puffs; "bins" is what there is now. "Overlay" is `particles.effect_oit=0`, from a session an hour earlier whose
+"first 12" totals are within 1% of these. Rounds differ by at most 4% in GPU total, but for "walks" with 529 beams (41 to
+53 ms). The battle is `live-mech`, 1,000 mechs a side, far at 500 m and near at 120 m.
 
-| GPU total (`particles packets` pass), ms | first 12 | now | overlay |
-|---|---|---|---|
-| battle, far, 720p | 5.09 (2.23) | 6.58 (3.78) | 2.73 (0.19) |
-| battle, near, 720p | 6.28 (1.36) | 5.67 (1.41) | 4.00 (0.17) |
-| battle, near, 1440p | 20.93 (4.77) | 16.54 (2.41) | 13.13 (0.43) |
-| `lasers`, 100 beams, 720p | 2.54 (0.39) | 2.45 (0.31) | 2.14 (0.09) |
-| `lasers`, 100 beams, 1440p | 7.60 (0.88) | 7.51 (0.86) | 6.59 (0.23) |
-| `lasers`, 200 at one place, 720p | 6.99 (2.06) | 40.58 (35.20) | 5.71 (0.76) |
-| `lasers`, 529 at one place, 720p | 13.46 (4.07) | 39.93 (28.40) | 12.42 (1.57) |
+| GPU total (`particles packets` pass), ms | first 12 | walks | bins | overlay |
+|---|---|---|---|---|
+| battle, far, 720p | 5.11 (2.25) | 6.62 (3.81) | 5.36 (2.54) | 2.73 (0.19) |
+| battle, near, 720p | 6.25 (1.37) | 5.68 (1.42) | 5.35 (1.08) | 4.00 (0.17) |
+| battle, near, 1440p | 20.88 (4.75) | 16.47 (2.38) | 16.16 (2.07) | 13.13 (0.43) |
+| `lasers`, 100 beams, 720p | 2.53 (0.39) | 2.45 (0.31) | 2.45 (0.31) | 2.14 (0.09) |
+| `lasers`, 100 beams, 1440p | 7.60 (0.88) | 7.51 (0.86) | 7.40 (0.75) | 6.59 (0.24) |
+| `lasers`, 200 at one place, 720p | 6.99 (2.06) | 40.53 (35.16) | 20.08 (14.94) | 5.70 (0.76) |
+| `lasers`, 529 at one place, 720p | 13.49 (4.08) | 52.06 (40.50) | 18.88 (7.75) | 12.42 (1.57) |
 
-- Where many effects overlap behind many puffs, the walk of the whole list between puffs (`blendRest`) is the likely
-  cost: the battle from afar is 29% slower than with 12 fragments, and 200 beams at one place are not playable.
-- Near, the `beams` pass is cheaper than before (2.04 to 1.38 ms at 720p, 7.94 to 5.79 at 1440p).
-- The longer light lists show in the `terrain` pass with many beams at one place (1.74 to 2.11 ms with 200, 3.09 to 4.87
+- The merge about doubles the battle's GPU time from afar against the overlay, with 12 fragments a pixel too.
+- Many beams at one place are still 2.9 times (200) and 1.4 times (529) as slow as with 12 fragments.
+- Near, the `beams` pass is cheaper than with 12 fragments (2.03 to 1.39 ms at 720p, 7.89 to 5.82 at 1440p).
+- The longer light lists show in the `terrain` pass with many beams at one place (1.74 to 1.91 ms with 200, 3.08 to 4.44
   with 529) and not in the battle.
+- The bins against all fragments in exact order, pixels that differ by more than 8 of 255 at 1280x720: 21 with 100
+  beams, 93 with 200 at one place, 1,002 with 529. Two runs of the bins differ in 0 to 3.
 
 Open items are under TODO, "Weapons".
 
@@ -13923,8 +13927,8 @@ time, without compiling (but with 17 s of building the client module) and withou
   - Beams, flashes and bolts are sorted with the particles only in the full-resolution packets
     (§ Effects merged with the particles). With the sorted and half-resolution blends their pass runs after, so one
     shines through the smoke and fire before it.
-  - The merge's cost where many effects overlap (§ The merge, measured): the battle from afar, and many beams at one
-    place. The fragments past the sorted ones need a bounded number of walks, still chosen by depth and not by arrival.
+  - The merge's cost (§ The merge, measured): in the battle from afar it is about half of the GPU's time, and many beams
+    at one place are slower than with 12 fragments a pixel.
   - Beams: `pierce`; shooting at `projectile`s.
   - Not measured (with the user's consent): the sim's `beam_aims` and `beams` in a battle of thousands; the lasers
     with 10,000 a side.
