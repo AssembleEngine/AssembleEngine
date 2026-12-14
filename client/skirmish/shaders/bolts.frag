@@ -11,6 +11,7 @@
 #define EFFECT_CAPTURE
 #include "effects_oit.glsl"
 #include "plasma_noise.glsl"
+#include "march.glsl"
 
 layout(location = 0) in vec3 inPlace;
 layout(location = 1) flat in vec4 inTail;
@@ -23,7 +24,7 @@ layout(location = 1) out vec4 outGlow;
 
 const float REACH = 2.0;   // the corona's
 const float THICK = 1.3;   // the envelope's: nothing of it is seen farther out
-const int MOST_STEPS = 14;
+const float MOST_STEPS = 14.0;
 
 // How wide a layer is, of its widest, `v` of the way from tail to nose:
 // v^tail * sqrt(1 - v^nose), which is greatest where v^nose is 2 tail /
@@ -149,10 +150,13 @@ void main() {
         m1 = min(m1, max(ends.x, ends.y));
     }
     if (r2 < THICK * THICK && m1 > m0) {
-        int steps = clamp(int(5.0 + 0.35 * detail), 5, MOST_STEPS);
-        float dt = (m1 - m0) / float(steps);
-        for (int k = 0; k < steps; ++k) {
-            float s = m0 + (float(k) + 0.5) * dt;
+        March march = marchOver(mid, m0, m1, min(5.0 + 0.35 * detail, MOST_STEPS));
+        for (int k = march.first; k <= march.last; ++k) {
+            float dt;
+            float s = marchAt(march, k, dt);
+            if (dt <= 0.0) {
+                continue;
+            }
             float sx = ox + s * dx;
             float sv = sx / len;
             if (sv <= 0.0 || sv >= 1.0) {

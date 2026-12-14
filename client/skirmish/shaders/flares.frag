@@ -11,6 +11,7 @@
 #define EFFECT_CAPTURE
 #include "effects_oit.glsl"
 #include "plasma_noise.glsl"
+#include "march.glsl"
 
 layout(location = 0) in vec3 inPlace;
 layout(location = 1) flat in vec4 inAt;
@@ -146,15 +147,19 @@ void main() {
     // The plasma.
     float fine = smoothstep(10.0, 28.0, detail);
     float reach = gun ? inAxis.w : 1.0;
-    int steps = detail < 6.0 ? 3 : clamp(int(4.0 + 0.45 * detail), 5, 24);
+    float count = clamp(min(4.0 + 0.45 * detail, 0.9 + 0.97 * detail), 3.0, 24.0);
     float m0 = max(t0, mid - 1.7 - 0.6 * reach), m1 = min(t1, mid + 1.7 + 0.6 * reach);
-    float dt = max(m1 - m0, 0.0) / float(steps);
+    March march = marchOver(mid, m0, m1, count);
     vec3 light = vec3(0.0), bloom = vec3(0.0);
     float clear = 1.0;
     vec3 own_ = f.mid.rgb + inTint.rgb * f.mid.w;
     float on = inSide.w * parts.y;
-    for (int i = 0; i < steps && dt > 0.0 && on > 0.0 && clear > 0.02; ++i) {
-        vec3 p = o + d * (m0 + (float(i) + 0.5) * dt);
+    for (int i = march.first; i <= march.last && on > 0.0 && clear > 0.02; ++i) {
+        float dt;
+        vec3 p = o + d * marchAt(march, i, dt);
+        if (dt <= 0.0) {
+            continue;
+        }
         vec3 s = plasma(f, p, t, seed, gun, lean, inAxis.w, fine);
         if (s.x <= 0.0) {
             continue;
@@ -249,6 +254,8 @@ void main() {
     outColor = vec4(all, hidden * inTint.w * mix(0.2, 1.0, smoothstep(0.15, 0.7, bright)));
     outGlow = vec4((bloom * power + own_ * core * inTint.w * 0.8 + f.corona.rgb * corona * power) * f.hot.w, 0.0);
 #ifdef EFFECT_OIT
-    submitEffect(clamp(mid, t0, t1) * radius / (far * gl_FragCoord.w), outColor, outGlow.rgb);
+    // At its near side, not its middle: a beam ends in there, about as deep,
+    // and which of them was before the other would change with the view.
+    submitEffect(clamp(mid - 1.0, t0, t1) * radius / (far * gl_FragCoord.w), outColor, outGlow.rgb);
 #endif
 }

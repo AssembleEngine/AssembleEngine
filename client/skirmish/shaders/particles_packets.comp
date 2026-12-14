@@ -122,11 +122,13 @@ const float EFFECT_EPS = 1e-4;
 // By positive view depth, then packed colour and glow for coincident hits.
 // Only identical fragments depend on the allocation order.
 bool effectBefore(uint a, uint b) {
-    for (uint i = 1u; i <= 5u; ++i) {
+    for (uint i = 1u; i <= 3u; ++i) {
         uint x = fxWords[a + i];
         uint y = fxWords[b + i];
         if (x != y) return x < y;
     }
+    uint x = fxWords[a] >> 24, y = fxWords[b] >> 24;
+    if (x != y) return x < y;
     return a < b;
 }
 
@@ -141,7 +143,8 @@ void gatherEffects(inout Pixel p) {
     p.ordered = 0u;
     p.more = false;
     p.farthest = 0.0;
-    for (uint i = p.head; i != 0u; i = fxWords[i]) {
+    uvec2 size = uvec2(ae.width, ae.height);
+    for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
         float z = uintBitsToFloat(fxWords[i + 1u]);
         p.farthest = max(p.farthest, z);
         uint k = p.gathered;
@@ -174,14 +177,14 @@ void binEffects(Pixel p) {
     uint last = nearNodes[EFFECTS_ORDERED - 1u];
     float from = nearDepths[EFFECTS_ORDERED - 1u];
     float scale = float(EFFECT_BINS) / max(p.farthest - from, 1e-3);
-    for (uint i = p.head; i != 0u; i = fxWords[i]) {
+    uvec2 size = uvec2(ae.width, ae.height);
+    for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
         if (!effectBefore(last, i)) continue;
         float z = uintBitsToFloat(fxWords[i + 1u]);
         uint b = uint(clamp((z - from) * scale, 0.0, float(EFFECT_BINS - 1u)));
-        vec4 c = vec4(unpackHalf2x16(fxWords[i + 2u]), unpackHalf2x16(fxWords[i + 3u]));
-        c.a = clamp(c.a, 0.0, 1.0);
+        vec4 c = effectColor(i);
         binColor[b] += c;
-        binGlow[b].rgb += vec3(unpackHalf2x16(fxWords[i + 4u]), unpackHalf2x16(fxWords[i + 5u]).x);
+        binGlow[b].rgb += effectGlow(i);
         binGlow[b].a *= 1.0 - c.a;
         binDepth[b] += vec2(z, 1.0);
     }
@@ -216,9 +219,9 @@ void blendEffects(inout Pixel p, float depth) {
         float clear;
         if (p.ordered < EFFECTS_ORDERED) {
             uint i = p.node;
-            c = vec4(unpackHalf2x16(fxWords[i + 2u]), unpackHalf2x16(fxWords[i + 3u]));
-            g = vec3(unpackHalf2x16(fxWords[i + 4u]), unpackHalf2x16(fxWords[i + 5u]).x);
-            clear = 1.0 - clamp(c.a, 0.0, 1.0);
+            c = effectColor(i);
+            g = effectGlow(i);
+            clear = 1.0 - c.a;
         } else {
             // Their mean colour by what they cover together (those that
             // cover nothing just add).
@@ -259,7 +262,11 @@ Pixel startPixel(uvec2 px, bool wanted) {
     p.transmittance = 1.0;
 #ifdef EFFECT_OIT
     p.head = 0u;
-    if (effectsInTile && p.live) p.head = fxWords[effectHead(px, uvec2(ae.width, ae.height))];
+    if (effectsInTile && p.live) {
+        uvec2 size = uvec2(ae.width, ae.height);
+        uint k = fxWords[effectHead(px, size)];
+        p.head = k != 0u ? effectNode(k, size) : 0u;
+    }
     gatherEffects(p);
 #endif
     return p;

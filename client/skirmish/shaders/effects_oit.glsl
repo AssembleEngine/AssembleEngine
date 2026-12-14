@@ -1,7 +1,11 @@
-// Sparse per-pixel lists. Capture::new reserves up to two nodes per screen pixel
-// globally. Only the header is cleared. Offsets are in uints, zero ends a list.
-// A pixel's list has no limit of its own: which fragments a limit kept would
-// depend on the order they arrive in, and differ from frame to frame.
+// Sparse per-pixel lists. Capture::new reserves a pool of nodes for the whole
+// screen. Only the header is cleared. A pixel's head is its list's first node,
+// counted from one; zero ends a list. A pixel's list has no limit of its own:
+// which fragments a limit kept would depend on the order they arrive in, and
+// differ from frame to frame.
+//
+// A node is four words: the next one and the alpha above it (8 bits), the view
+// depth, the colour and the glow (shared exponents).
 #ifdef EFFECT_OIT
 #ifdef EFFECT_CAPTURE
 #define EFFECT_TABLE_SLOT 4
@@ -26,36 +30,68 @@ uint effectHead(uvec2 px, uvec2 size) {
     return effectPixels(size) + px.y * size.x + px.x;
 }
 
+// The first word of the node `k`.
+uint effectNode(uint k, uvec2 size) {
+    return effectPixels(size) + size.x * size.y + 4u * (k - 1u);
+}
+
+// Nine bits a channel under one exponent of five, as E5B9G9R9.
+uint packLight(vec3 c) {
+    c = clamp(c, 0.0, 65408.0);
+    float most = max(max(c.r, c.g), c.b);
+    int e = max(-16, findMSB(uint(most * 65536.0)) - 16) + 16;
+    float unit_ = exp2(float(e - 24));
+    if (uint(most / unit_ + 0.5) == 512u) {
+        ++e;
+        unit_ *= 2.0;
+    }
+    uvec3 m = min(uvec3(c / unit_ + 0.5), uvec3(511u));
+    return uint(e) << 27 | m.b << 18 | m.g << 9 | m.r;
+}
+
+vec3 unpackLight(uint v) {
+    return vec3(v & 511u, (v >> 9) & 511u, (v >> 18) & 511u) * exp2(float(int(v >> 27) - 24));
+}
+
 #ifdef EFFECT_CAPTURE
+// Dimmer than this in all it gives and hides, a fragment is not worth a
+// node: it blends into the scene behind the puffs.
+const float EFFECT_FAINT = 0.004;
+
 // The original scene attachments double as the overflow layer behind
 // the sorted stream. Successful captures must not blend there as well.
 void submitEffect(float z, vec4 color, vec3 glow) {
     if (gl_HelperInvocation || (color == vec4(0.0) && glow == vec3(0.0))) discard;
+    vec3 most = max(color.rgb, glow);
+    if (max(max(most.r, most.g), max(most.b, color.a)) < EFFECT_FAINT) return;
     uvec2 size = uvec2(textureSize(AE_PROGRAM_IMAGE(0), 0));
     uvec2 px = uvec2(gl_FragCoord.xy);
-    uint head = effectHead(px, size);
-#ifdef EFFECT_POOL_SHARE
-    // Leave the rest of the pool to the other effects.
-    if (atomicAdd(fxWords[0], 0u) >= uint(float(AE_BUF(5)) * EFFECT_POOL_SHARE)) {
-        atomicAdd(fxWords[1], 1u);
-        return;
-    }
-#endif
     uint slot = atomicAdd(fxWords[0], 1u);
-    uint pixels = size.x * size.y;
     if (slot >= AE_BUF(5)) {
         atomicAdd(fxWords[1], 1u);
         return;
     }
-    uint node = effectPixels(size) + pixels + 6u * slot;
+    uint node = effectNode(slot + 1u, size);
     atomicOr(fxWords[effectTile(px, size)], 1u);
-    fxWords[node] = atomicExchange(fxWords[head], node);
+    uint next = atomicExchange(fxWords[effectHead(px, size)], slot + 1u);
+    fxWords[node] = next | uint(clamp(color.a, 0.0, 1.0) * 255.0 + 0.5) << 24;
     fxWords[node + 1u] = floatBitsToUint(z);
-    fxWords[node + 2u] = packHalf2x16(color.rg);
-    fxWords[node + 3u] = packHalf2x16(color.ba);
-    fxWords[node + 4u] = packHalf2x16(glow.rg);
-    fxWords[node + 5u] = packHalf2x16(vec2(glow.b, 0.0));
+    fxWords[node + 2u] = packLight(color.rgb);
+    fxWords[node + 3u] = packLight(glow);
     discard;
+}
+#else
+// Colour and what it covers, and glow, of the node at `i`.
+vec4 effectColor(uint i) {
+    return vec4(unpackLight(fxWords[i + 2u]), float(fxWords[i] >> 24) / 255.0);
+}
+vec3 effectGlow(uint i) {
+    return unpackLight(fxWords[i + 3u]);
+}
+// The node after the one at `i`, 0: none.
+uint effectNext(uint i, uvec2 size) {
+    uint k = fxWords[i] & 0xffffffu;
+    return k != 0u ? effectNode(k, size) : 0u;
 }
 #endif
 #endif

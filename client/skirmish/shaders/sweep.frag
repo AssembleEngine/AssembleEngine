@@ -3,8 +3,6 @@
 // hides nothing.
 #include "beams.glsl"
 #define EFFECT_CAPTURE
-// Wide and faint: the sheets may not crowd out the beams and flares.
-#define EFFECT_POOL_SHARE 0.75
 #include "effects_oit.glsl"
 #include "plasma_noise.glsl"
 

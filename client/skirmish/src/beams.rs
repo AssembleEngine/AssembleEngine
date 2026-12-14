@@ -309,12 +309,20 @@ pub fn read() -> Rows {
 
 impl Rows {
     /// The beams as they are `alpha` of the way from the last tick to this
-    /// one, by entity.
+    /// one, by entity. One that something stopped at its gun in either of them
+    /// is as long as it is in the other: it neither shrinks nor grows.
     pub fn at(&self, alpha: f32) -> impl Iterator<Item = (u64, [f32; 3], [f32; 3])> {
-        let lerp = move |a: [f32; 3], b: [f32; 3]| Vec3::from(a).lerp(Vec3::from(b), alpha).to_array();
-        self.0
-            .iter()
-            .map(move |(e, was, now)| (*e, lerp(was.from, now.from), lerp(was.to, now.to)))
+        let way = |l: &BeamLine| Vec3::from(l.to) - Vec3::from(l.from);
+        self.0.iter().map(move |(e, was, now)| {
+            let from = Vec3::from(was.from).lerp(Vec3::from(now.from), alpha);
+            let (a, b) = (way(was), way(now));
+            let way = match (rays::stopped(a), rays::stopped(b)) {
+                (true, false) => b,
+                (false, true) => a,
+                _ => a.lerp(b, alpha),
+            };
+            (*e, from.to_array(), (from + way).to_array())
+        })
     }
 }
 
@@ -379,8 +387,7 @@ fn lights<'a>(
     made.take(t.lights).collect()
 }
 
-/// By what they are, the farthest of each first, as they cover each other. How
-/// many of each.
+/// By what they are, each in `order`. How many of each.
 fn parted(all: &[Ribbon], order: &[u32]) -> (Vec<Ribbon>, [u32; KINDS]) {
     let mut counts = [0; KINDS];
     for &k in order {
@@ -389,14 +396,17 @@ fn parted(all: &[Ribbon], order: &[u32]) -> (Vec<Ribbon>, [u32; KINDS]) {
     let mut out = Vec::with_capacity(order.len());
     for kind in (0..KINDS as u32).filter(|k| counts[*k as usize] > 0) {
         let of = |k: &&u32| all[**k as usize].look[2] == kind;
-        out.extend(order.iter().rev().filter(of).map(|&k| all[k as usize]));
+        out.extend(order.iter().filter(of).map(|&k| all[k as usize]));
     }
     (out, counts)
 }
 
+/// A fragment's in a [`Capture`].
+const NODE_BYTES: u64 = 16;
+
 /// Sparse lists shared by the effect draws and full-resolution packet walk.
 /// Two counters, one flag per tile, a head per pixel, then a pool
-/// of six-word nodes shared across the screen (effects_oit.glsl).
+/// of four-word nodes shared across the screen (effects_oit.glsl).
 #[derive(Clone, Copy)]
 pub struct Capture {
     pub buffer: BufferId,
@@ -406,22 +416,24 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn new<M>(g: &mut Graph<M>, (w, h): (u32, u32)) -> Option<Self> {
+    /// At most `most` bytes: what the device's shaders may bind.
+    pub fn new<M>(g: &mut Graph<M>, (w, h): (u32, u32), most: u64) -> Option<Self> {
         let pixels = u64::from(w) * u64::from(h);
         let tiles = u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
         let tile_bytes = 4 * (2 + tiles);
         let header_bytes = tile_bytes + 4 * pixels;
-        // Stay within the minimum Vulkan storage buffer range. At very
-        // large extents even the header may not fit, so use the overlay.
-        let nodes = (2 * pixels).min((128u64 << 20).saturating_sub(header_bytes) / 24);
+        // At very large extents even the header may not fit, so use the
+        // overlay.
+        let nodes = (3 * pixels).min(most.saturating_sub(header_bytes) / NODE_BYTES);
         if nodes == 0 {
             return None;
         }
         let buffer = g.buffer(
             "effects.fragments",
-            header_bytes + 24 * nodes,
+            header_bytes + NODE_BYTES * nodes,
             vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST,
-            Class::Transient,
+            // Nothing is kept: one copy for all the frames in flight.
+            Class::State,
         );
         Some(Self {
             buffer,
@@ -584,14 +596,24 @@ impl Beams {
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let s = get(m);
             let mut first = 0;
-            for ((pipeline, vertices), count) in s.pipelines.into_iter().zip(s.drawn) {
+            let mut draws = [(0, 0); KINDS];
+            for (draw, count) in draws.iter_mut().zip(s.drawn) {
+                *draw = (first, count);
+                first += count;
+            }
+            let kind = |r: &mut Recorder<'_>, k: usize| {
+                let ((pipeline, vertices), (first, count)) = (s.pipelines[k], draws[k]);
                 if count > 0 {
                     r.bind(pipeline);
                     let words = [r.uniform(s.frame), r.sampler(s.sampler), r.uniform(s.table), first];
                     r.push_words(0, &words);
                     r.draw(vertices, count);
                 }
-                first += count;
+            };
+            // Each over those before it; captured, the first are the last to
+            // find the pool full, so the wide faint sheets go last.
+            if s.capture.is_none() {
+                (0..KINDS).for_each(|k| kind(r, k));
             }
             let (pipeline, vertices) = s.pipelines[SPARK as usize];
             for &(at, count) in &s.sprays {
@@ -604,6 +626,9 @@ impl Beams {
                 ];
                 r.push_words(0, &words);
                 r.draw(vertices, count);
+            }
+            if s.capture.is_some() {
+                (0..KINDS).rev().for_each(|k| kind(r, k));
             }
         }));
         Self {
@@ -679,10 +704,16 @@ impl Beams {
         let (cat, t) = (crate::fx::catalogue(), rays::tuning());
         let mut ribbons = flashes.to_vec();
         self.rays.draw(cat, &mut ribbons);
-        let order = nearest(&ribbons, [f.eye[0], f.eye[1], f.eye[2]]);
+        let mut order = nearest(&ribbons, [f.eye[0], f.eye[1], f.eye[2]]);
         let near = order.iter().map(|&k| &ribbons[k as usize]);
         let focus = Vec3::from_slice(&f.focus);
         lit.extend(lights(near, focus, &cat.looks, &t, |glow| c.working.unit_tint(glow)));
+        // The farthest first, as they cover each other; but the nearest where
+        // they are captured and sorted later: what finds the pool full is
+        // drawn behind the rest, and then it is behind.
+        if self.capture.is_none() {
+            order.reverse();
+        }
         let (mut ribbons, drawn) = parted(&ribbons, &order);
         self.drawn = drawn;
         let flares = self.flares.draw(cat, &t, focus, |glow| c.working.unit_tint(glow), lit);
@@ -812,7 +843,9 @@ mod tests {
         crowded.push(ray(20.0));
         assert!(nearest(&crowded, [0.0; 3]).contains(&(MOST as u32)));
         let all = [bolt(10.0), ray(20.0), sheet(30.0), bolt(50.0), sheet(5.0), ray(40.0)];
-        let (all, counts) = parted(&all, &nearest(&all, [0.0; 3]));
+        let mut order = nearest(&all, [0.0; 3]);
+        order.reverse();
+        let (all, counts) = parted(&all, &order);
         assert_eq!(counts, [2, 2, 2, 0, 0]);
         let order: Vec<f32> = all.iter().map(|r| r.from[2]).collect();
         assert_eq!(order, [30.0, 5.0, 40.0, 20.0, 50.0, 10.0]);

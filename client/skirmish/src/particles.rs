@@ -758,9 +758,9 @@ impl Particles {
         );
     }
 
-    pub fn capture_effects<M>(&mut self, g: &mut Graph<M>) -> Option<crate::beams::Capture> {
+    pub fn capture_effects<M>(&mut self, g: &mut Graph<M>, most: u64) -> Option<crate::beams::Capture> {
         let pk = self.packets.as_mut().filter(|_| self.downscale == 1)?;
-        pk.capture = crate::beams::Capture::new(g, pk.extent);
+        pk.capture = crate::beams::Capture::new(g, pk.extent, most);
         pk.capture
     }
 

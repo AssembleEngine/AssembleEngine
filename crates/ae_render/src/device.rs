@@ -279,6 +279,8 @@ pub struct GpuDevice {
     /// `fragmentStoresAndAtomics` is enabled (the particles' exact
     /// per-pixel reference, tests only).
     pub fragment_stores: bool,
+    /// The most bytes of a storage buffer that a shader may bind.
+    pub storage_buffer_range: u32,
     /// `textureCompressionBC` is enabled (BC1–BC7 model textures).
     pub texture_compression_bc: bool,
     /// `pipelineStatisticsQuery` is enabled (the profiler counts each
@@ -592,6 +594,7 @@ impl GpuDevice {
             fill_mode_non_solid,
             max_sampler_anisotropy: sampler_anisotropy.then_some(properties.limits.max_sampler_anisotropy),
             fragment_stores,
+            storage_buffer_range: properties.limits.max_storage_buffer_range,
             texture_compression_bc,
             pipeline_statistics,
             compute_subgroups_32,

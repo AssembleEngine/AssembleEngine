@@ -485,7 +485,13 @@ impl SceneModule for Scene {
             && env.has(ae_render_sdk::abi::module::DECLARE_FRAGMENT_STORES)
             && env.setting_or("particles.effect_oit", 1u8) != 0
         {
-            particles.as_mut().and_then(|p| p.capture_effects(g))
+            use ae_render_sdk::abi::module::{DECLARE_LARGE_BUFFERS, LARGE_BUFFER};
+            let most = if env.has(DECLARE_LARGE_BUFFERS) {
+                LARGE_BUFFER
+            } else {
+                LARGE_BUFFER / 2
+            };
+            particles.as_mut().and_then(|p| p.capture_effects(g, most))
         } else {
             None
         };

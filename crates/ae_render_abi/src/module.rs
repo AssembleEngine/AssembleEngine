@@ -61,6 +61,10 @@ pub const DECLARE_WATER_VOLUME: u32 = 1 << 8;
 pub const DECLARE_SUBGROUP_32: u32 = 1 << 9;
 /// Fragment shaders may write storage buffers and issue atomics.
 pub const DECLARE_FRAGMENT_STORES: u32 = 1 << 10;
+/// A shader may bind a storage buffer of [`LARGE_BUFFER`] bytes (every device
+/// binds half as much).
+pub const DECLARE_LARGE_BUFFERS: u32 = 1 << 11;
+pub const LARGE_BUFFER: u64 = 256 << 20;
 
 /// How the output image encodes the display's light ([`DeclareInput::encoding`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

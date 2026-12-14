@@ -8,13 +8,15 @@
 // is a Gaussian about the line, so what the eye's ray gathers of it between
 // the beam's ends and the scene has a closed form (`through`). The sheath's
 // noise has none: it is taken along the ray, where the sheath and the corona
-// are, at 6 to 8 places; at 3 where the beam is small on the screen, and once,
-// on the side that faces the eye, where it is smaller yet.
+// are, at about 8 places; at 3 where the beam is small on the screen, and once,
+// on the side that faces the eye, where it is smaller yet. One way fades into
+// the next.
 // What is finer than a pixel gives way to its mean.
 #include "beams.glsl"
 #define EFFECT_CAPTURE
 #include "effects_oit.glsl"
 #include "plasma_noise.glsl"
+#include "march.glsl"
 
 layout(location = 0) in vec3 inPlace;
 layout(location = 1) flat in vec4 inFrom;
@@ -166,7 +168,8 @@ void main() {
     }
 
     // Simpler the smaller it is: there is nothing finer to see.
-    int samples = detail < 4.0 ? 1 : detail < 9.0 ? 3 : clamp(int(4.0 + 0.4 * detail), 6, 8);
+    float count = clamp(3.0 + 0.9 * (detail - 4.0), 3.0, 8.0);
+    float flat_ = 1.0 - smoothstep(3.2, 5.0, detail);
 
     // From end on, a place inside it, not its very tip.
     float inside = min(0.5 * (t1 - t0), 1.5 * (1.0 / across - 1.0));
@@ -212,9 +215,9 @@ void main() {
     uint threadCount = uint(l.threads.w);
     float seen = smoothstep(2.0, 5.0, detail) * smoothstep(0.1, 0.4, across) * inLife.w;
 
-    float core, sheath, corona, halo, ridge, threads = 0.0;
+    float core = 0.0, sheath = 0.0, corona = 0.0, halo = 0.0, ridge = 0.0, threads = 0.0;
     vec2 n;
-    if (samples == 1) {
+    if (flat_ > 0.0) {
         // As if it were a ribbon: once, on the skin that faces the eye.
         float clear = smoothstep(-0.5, 0.5, scene - mid) / max(across, 0.4);
         core = exp(-coreSoft * dot(q, q)) * clear;
@@ -225,7 +228,12 @@ void main() {
         n = plasma(l, x, q - into * sqrt(skin) * exp(-0.5 * r2 / skin), t, own, middle, fine, seed);
         n.y /= max(n.x, 0.05);
         corona *= mix(1.0, shreds(n.x), l.flow.w);
-    } else {
+        sheath *= n.x;
+        ridge = n.y;
+    }
+    if (flat_ < 1.0) {
+        vec4 skin = vec4(core, sheath, corona, halo);
+        float skinRidge = ridge;
         core = through(coreSoft);
         sheath = through(sheathK);
         corona = through(coronaK);
@@ -237,13 +245,17 @@ void main() {
         float m0 = max(mid - half_, t0), m1 = min(mid + half_, t1);
         n = vec2(0.0);
         float torn = 0.0, sum = 1e-5, round_ = 1e-5;
-        float dt = (m1 - m0) / float(samples);
-        for (int i = 0; i < samples && dt > 0.0 && max(sheath, corona) > 0.002; ++i) {
-            float s = m0 + (float(i) + 0.5) * dt;
+        March march = marchOver(mid, m0, m1, count);
+        for (int i = march.first; i <= march.last && max(sheath, corona) > 0.002; ++i) {
+            float dt;
+            float s = marchAt(march, i, dt);
+            if (dt <= 0.0) {
+                continue;
+            }
             vec2 p = o + d * s;
             float p2 = dot(p, p);
             vec2 here = plasma(l, (ox + s * dx) * radius, p, t, own, middle, fine, seed);
-            float dense = exp(-sheathK * p2), thin = exp(-coronaK * p2);
+            float dense = dt * exp(-sheathK * p2), thin = dt * exp(-coronaK * p2);
             n += dense * here;
             sum += dense;
             torn += thin * shreds(here.x);
@@ -251,9 +263,14 @@ void main() {
         }
         n = vec2(n.x / sum, n.y / max(n.x, 1e-4));
         corona *= mix(1.0, torn / round_, l.flow.w);
+        sheath *= n.x;
+        ridge = mix(n.y, skinRidge, flat_);
+        vec4 volume = mix(vec4(core, sheath, corona, halo), skin, flat_);
+        core = volume.x;
+        sheath = volume.y;
+        corona = volume.z;
+        halo = volume.w;
     }
-    sheath *= n.x;
-    ridge = n.y;
     // The filaments: where the ray passes each nearest, in closed form.
     float mx = (ox + mid * dx) * radius;
     for (int k = 0; k < int(threadCount) && seen > 0.0; ++k) {

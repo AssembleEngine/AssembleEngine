@@ -341,6 +341,10 @@ impl SceneApp {
         if self.gpu.as_ref().is_some_and(|g| g.fragment_stores) {
             flags |= ae_render_abi::module::DECLARE_FRAGMENT_STORES;
         }
+        let large = |g: &GpuDevice| u64::from(g.storage_buffer_range) >= ae_render_abi::module::LARGE_BUFFER;
+        if self.gpu.as_ref().is_some_and(|g| large(g)) {
+            flags |= ae_render_abi::module::DECLARE_LARGE_BUFFERS;
+        }
         DeclareTarget {
             width: extent.width,
             height: extent.height,

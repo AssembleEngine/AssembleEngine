@@ -34,6 +34,8 @@ void main() {
     outColor = vec4(inTint.rgb * shown, min(shown * 1.6, 1.0) * 0.55);
     outGlow = vec4(inTint.rgb * (0.28 * shown), 0.0);
 #ifdef EFFECT_OIT
-    submitEffect(1.0 / gl_FragCoord.w, outColor, outGlow.rgb);
+    // Before the flare they fly out of, which is as deep as its near side.
+    float far = 1.0 / gl_FragCoord.w;
+    submitEffect(max(far - 4.0, 0.5 * far), outColor, outGlow.rgb);
 #endif
 }

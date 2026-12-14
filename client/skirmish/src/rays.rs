@@ -216,6 +216,8 @@ struct Ray {
     /// Where it was, the newest last: how long ago, its ends.
     was: VecDeque<(f32, Vec3, Vec3)>,
     seen: bool,
+    /// How long it has been stopped at its gun ([`stopped`]), seconds.
+    held: f32,
     /// Its two ends: at the gun and where it burns.
     muzzle: End,
     impact: End,
@@ -243,6 +245,16 @@ const SAID_BEFORE: f32 = 0.09;
 /// How far apart the places where a beam was are kept, seconds, however fast
 /// the frames come (the last frame's is always kept).
 const WAS_APART: f32 = 0.004;
+/// How long a beam that is stopped at its gun is drawn as it was, seconds. In
+/// a crowd others brush past the muzzle for some ticks at a time: the sim's
+/// beam is on and ends where it starts, and drawn so it would go off, and
+/// flash as it came on again.
+const HOLDS: f32 = 0.3;
+
+/// Whether a beam of this length and way ends at its gun.
+pub fn stopped(way: Vec3) -> bool {
+    way.length_squared() < 1e-4
+}
 
 impl Rays {
     /// The beams `lines` (by entity) at `now`, as `observer` sees them. Those
@@ -266,7 +278,15 @@ impl Rays {
             r.seen = false;
         }
         for (entity, from, to) in lines {
-            let (from, to) = (Vec3::from(from), Vec3::from(to));
+            let (from, mut to) = (Vec3::from(from), Vec3::from(to));
+            let mut held = 0.0;
+            if stopped(to - from) {
+                let Some(r) = self.rays.get(&entity).filter(|r| r.off.is_none() && r.held < HOLDS) else {
+                    continue;
+                };
+                held = r.held + dt;
+                to = from + (r.to - r.from);
+            }
             let Some(dir) = (to - from).try_normalize() else {
                 continue;
             };
@@ -281,6 +301,7 @@ impl Rays {
                 side: side_of(dir),
                 was: VecDeque::new(),
                 seen: true,
+                held: 0.0,
                 muzzle: End::default(),
                 impact: End::default(),
             });
@@ -306,7 +327,7 @@ impl Rays {
                     r.was.pop_front();
                 }
             }
-            (r.from, r.to, r.dir, r.seen) = (from, to, dir, true);
+            (r.from, r.to, r.dir, r.seen, r.held) = (from, to, dir, true, held);
         }
         for r in self.rays.values_mut().filter(|r| !r.seen) {
             r.off = Some(r.off.map_or(0.0, |off| off + dt));
@@ -653,6 +674,29 @@ mod tests {
         let back = turned(side, dir, -dir);
         assert!(back.is_finite() && back.dot(dir).abs() < 1e-4);
         assert!(turned(side, dir, dir).dot(side) > 0.9999);
+    }
+
+    #[test]
+    fn a_beam_stopped_at_its_gun_for_a_moment_stays_on() {
+        let mut rays = Rays::default();
+        let dt = 1.0 / 60.0;
+        let stopped = vec![(7, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0])];
+        let mut now = 0.0;
+        let mut go = |rays: &mut Rays, line: &[(u64, [f32; 3], [f32; 3])], frames: u32| {
+            for _ in 0..frames {
+                now += dt;
+                rays.follow(now, 0, line.to_vec());
+            }
+        };
+        go(&mut rays, &at(0.0), 60);
+        let age = rays.rays[&7].age;
+        go(&mut rays, &stopped, 8);
+        let r = &rays.rays[&7];
+        assert_eq!((r.off, r.from, r.to), (None, Vec3::X, Vec3::new(91.0, 0.0, 0.0)));
+        go(&mut rays, &at(0.0), 1);
+        assert!(rays.rays[&7].age > age, "it did not come on again");
+        go(&mut rays, &stopped, 30);
+        assert!(rays.rays[&7].off.is_some(), "stopped for good it goes off");
     }
 
     #[test]
