@@ -1,6 +1,6 @@
 // The beams' blocks (src/beams.rs): the table's slots are 0 the scene's
 // depth, 1 the frame block, 2 the beams, 3 the ground's slopes, 6 the last frame's
-// exposure, where the effects are captured.
+// exposure where effects are captured, 7 and 8 the noise tile and sampler.
 #define AE_DECLARE_PUSH 0
 #include "bindless.glsl"
 #include "program.glsl"

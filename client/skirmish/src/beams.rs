@@ -459,6 +459,8 @@ pub struct Beams {
     table: BufferId,
     list: BufferId,
     sampler: SamplerId,
+    noise: AssetId,
+    noise_sampler: SamplerId,
     depth: ImageId,
     slopes: ImageId,
     exposure: ImageId,
@@ -466,6 +468,30 @@ pub struct Beams {
     /// fly, after it.
     drawn: [u32; KINDS],
     sprays: Vec<(u32, u32)>,
+}
+
+// Two independent fields in RG. BA is the same pair one slice ahead:
+// a bilinear lookup and a mix give two trilinear samples (plasma_noise.glsl).
+const NOISE_SIDE: u32 = 256;
+
+fn plasma_noise() -> Vec<u8> {
+    let pair = |x: u32, y: u32| {
+        let mut h = x % NOISE_SIDE + (y % NOISE_SIDE) * NOISE_SIDE;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7feb_352d);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x846c_a68b);
+        h ^= h >> 16;
+        [h as u8, (h >> 8) as u8]
+    };
+    let mut pixels = Vec::with_capacity((4 * NOISE_SIDE * NOISE_SIDE) as usize);
+    for y in 0..NOISE_SIDE {
+        for x in 0..NOISE_SIDE {
+            pixels.extend(pair(x, y));
+            pixels.extend(pair(x + 37, y + 17));
+        }
+    }
+    pixels
 }
 
 impl Beams {
@@ -585,6 +611,25 @@ impl Beams {
             max_lod: 0.0,
             border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
         });
+        let noise = g.texels(
+            "beams.noise",
+            vk::FORMAT_R8G8B8A8_UNORM,
+            NOISE_SIDE,
+            NOISE_SIDE,
+            0,
+            &plasma_noise(),
+        );
+        let noise_sampler = g.sampler(&Sampler {
+            mag: tvk::FILTER_LINEAR,
+            min: tvk::FILTER_LINEAR,
+            mipmap: tvk::MIPMAP_NEAREST,
+            address: [tvk::ADDRESS_REPEAT; 3],
+            compare: None,
+            anisotropy: 0.0,
+            min_lod: 0.0,
+            max_lod: 0.0,
+            border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
+        });
         let mut pass = Pass::raster("beams")
             .color(targets.scene, LoadOp::Load)
             .color(targets.glow, LoadOp::Load)
@@ -689,6 +734,8 @@ impl Beams {
             table,
             list,
             sampler,
+            noise,
+            noise_sampler,
             depth: targets.depth,
             slopes,
             exposure,
@@ -840,6 +887,8 @@ impl Beams {
             table[5] = c.nodes;
             table[6] = ix.storage_image(self.exposure);
         }
+        table[7] = ix.asset(self.noise)[0];
+        table[8] = ix.sampler(self.noise_sampler);
         up.write_pod(self.table, 0, &table);
     }
 

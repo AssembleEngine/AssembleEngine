@@ -33,7 +33,9 @@ use glam::{Mat4, Vec2, Vec3};
 pub const TILES_X: u32 = 40;
 pub const TILES_Y: u32 = 24;
 pub const TILES: u32 = TILES_X * TILES_Y;
-pub const SLICES: u32 = 16;
+/// Thin depth slices keep long beam lights out of unrelated surfaces.
+/// Matches LIGHT_SLICES in lights.glsl.
+pub const SLICES: u32 = 48;
 pub const CLUSTERS: u32 = TILES * SLICES;
 pub const PER_TILE: u32 = 1024;
 pub const INDEX_CAPACITY: u32 = CLUSTERS * 32;

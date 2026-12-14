@@ -9,6 +9,10 @@
 // "over", with the sorted draw's per-particle glow. The depth is the
 // blend's (half or full).
 //
+// QUAD traces one pixel per 2x2 and repairs from a tile-local queue.
+// With SPLIT, the two dispatches use the same 16x16 capture bit:
+// QUAD for smoke alone, full sampling and depth sorting for effects.
+//
 // CHECKERBOARD (particles_packets_checker.comp, full resolution;
 // ~/particles' --packet-checkerboard-repair): a packet is 8x8 pixels and a
 // lane shades one pixel of each horizontal pair, (x, 2 row + (x & 1)), a
@@ -45,7 +49,10 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Pack
 // pipeline pins the subgroup size to 32 with full subgroups, which needs
 // the X size a multiple of 32: the pixels come from the subgroup's ids,
 // not the local invocation's).
-#ifdef CHECKERBOARD
+#ifdef QUAD
+layout(local_size_x = 64) in;
+const uint PACKET_H = 8u;
+#elif defined(CHECKERBOARD)
 layout(local_size_x = 128) in;
 const uint PACKET_H = 8u;
 #else
@@ -62,7 +69,7 @@ shared uint chunkRanks[CHUNK];
 shared uint groupCounts[8];
 shared uint groupLive[8];
 
-#ifdef CHECKERBOARD
+#if defined(CHECKERBOARD) || defined(QUAD)
 // A puff whose mip is at least this is at most 4 pixels across
 // (particles_bins.comp: lod = log2(128 / diameter)): it may cover a skipped
 // pixel and none of the shaded ones around it.
@@ -74,10 +81,18 @@ const float CONTRAST = 0.1;
 // has the skipped pixel traced (an edge the neighbours cannot show).
 const float DEPTH_STEP = 0.03;
 
+#ifdef QUAD
+shared vec4 coarseColor[64];
+shared vec4 coarseGlow[64];
+shared uint refine[64];
+shared uint repairs[192];
+shared uint repairCount;
+#else
 // The shaded pixels of the tile, 8 a row (tile x / 2): colour and cover;
 // glow and the scene's view depth.
 shared vec4 shadedColor[128];
 shared vec4 shadedGlow[128];
+#endif
 #endif
 
 struct Pixel {
@@ -404,7 +419,15 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 }
                 PackedPuff p = puffs[chunkRanks[batch + bit]];
                 float inv = p.geom.w;
-#ifdef CHECKERBOARD
+#ifdef QUAD
+                // A small puff could miss the sample but cover any of
+                // the other three pixels. Test the quad's rectangle.
+                if (p.ext.z >= SMALL_LOD) {
+                    vec2 d = max(abs((pix.ray + partner) * 0.5 * p.geom.z - p.geom.xy)
+                               - abs(partner - pix.ray) * (0.5 * p.geom.z), vec2(0.0)) * inv;
+                    small = small || dot(d, d) < 1.0;
+                }
+#elif defined(CHECKERBOARD)
                 if (p.ext.z >= SMALL_LOD) {
                     vec2 o = (partner * p.geom.z - p.geom.xy) * inv;
                     small = small || dot(o, o) < 1.0;
@@ -456,7 +479,7 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
 
 void store(uvec2 px, vec4 color, vec3 glow) {
     if (px.x < ae.width && px.y < ae.height) {
-#ifdef EFFECT_OIT
+#if defined(EFFECT_OIT) || defined(SPLIT)
         // Expose before FP16 storage so hot cores cannot overflow.
         color.rgb *= u.photometry.x;
         glow *= u.photometry.x;
@@ -466,7 +489,7 @@ void store(uvec2 px, vec4 color, vec3 glow) {
     }
 }
 
-#ifdef CHECKERBOARD
+#if defined(CHECKERBOARD) || defined(QUAD)
 // What the eye sees of a shaded result: exposed radiance mapped by
 // x / (1 + x), and its cover.
 vec4 seen(vec4 c) {
@@ -479,6 +502,8 @@ float difference(vec4 a, vec4 b) {
     return max(max(d.r, d.g), max(d.b, d.a));
 }
 
+#endif
+#ifdef CHECKERBOARD
 // The shaded neighbours of the skipped pixel p (tile coordinates) along
 // one axis: their sum weighted as ~/particles does (a pair that differs
 // less weighs more; one alone a quarter), and its weight. Raises
@@ -538,16 +563,89 @@ void rebuild(ivec2 p, ivec2 extent, float scene, out vec4 color, out vec3 glow, 
 }
 #endif
 
+#ifdef QUAD
+// One sample per 2x2 in smooth smoke. Queue only the skipped pixels
+// that need a trace, packing them into whole subgroups before re-walking.
+void adaptive(uvec2 tile) {
+    uint i = gl_SubgroupID * 32u + gl_SubgroupInvocationID;
+    if (i == 0u) repairCount = 0u;
+    uvec2 q = uvec2(i % 8u, i / 8u);
+    uvec2 px = tile + q * 2u;
+    uint base = binBase(tile);
+    uvec2 origin = tile + uvec2(0u, gl_SubgroupID * 8u);
+    vec2 a = rayOf(origin), b = rayOf(origin + uvec2(15u, 7u));
+    Pixel p = startPixel(px, true);
+    bool small = false;
+    walk(p, base, min(a, b), max(a, b), rayOf(px + 1u), small);
+    vec4 c = vec4(p.color, 1.0 - p.transmittance);
+    store(px, c, p.glow);
+    coarseColor[i] = c;
+    coarseGlow[i] = vec4(p.glow, p.scene);
+    refine[i] = uint(small);
+    barrier();
+
+    // Clamp the bilinear footprint to this tile, including partial
+    // tiles. Each lane can queue at most three of the 192 repairs.
+    uvec2 end = min(uvec2(7u), (uvec2(ae.width, ae.height) - tile - 1u) / 2u);
+    for (uint k = 1u; k <= 3u; ++k) {
+        uvec2 off = uvec2(k & 1u, k >> 1u);
+        uvec2 dst = px + off;
+        if (dst.x >= ae.width || dst.y >= ae.height) continue;
+        uint x = off.x * uint(q.x < end.x);
+        uint y = off.y * 8u * uint(q.y < end.y);
+        vec4 cx = coarseColor[i + x], cy = coarseColor[i + y], cd = coarseColor[i + x + y];
+        vec4 gx = coarseGlow[i + x], gy = coarseGlow[i + y], gd = coarseGlow[i + x + y];
+        vec4 approx = (c + cx + cy + cd) * 0.25;
+        float z = startPixel(dst, true).scene;
+        vec4 gaps = abs(vec4(p.scene, gx.w, gy.w, gd.w) - z);
+        bool edge = any(greaterThan(gaps, vec4(DEPTH_STEP * z)));
+        bool tiny = (refine[i] | refine[i + x] | refine[i + y] | refine[i + x + y]) != 0u;
+        float diff = max(difference(c, cd), max(difference(c, cx), difference(c, cy)));
+        if (tiny || diff > CONTRAST || (edge && any(greaterThan(approx, vec4(0.0))))) {
+            repairs[atomicAdd(repairCount, 1u)] = (dst.y - tile.y) * 16u + dst.x - tile.x;
+        } else {
+            store(dst, approx, (p.glow + gx.rgb + gy.rgb + gd.rgb) * 0.25);
+        }
+    }
+    barrier();
+    for (uint first = 0u; first < repairCount; first += 64u) {
+        bool wanted = first + i < repairCount;
+        uint at = wanted ? repairs[first + i] : 0u;
+        uvec2 dst = tile + uvec2(at % 16u, at / 16u);
+        Pixel exact = startPixel(dst, wanted);
+        vec2 lo = subgroupMin(wanted ? exact.ray : vec2(1e30));
+        vec2 hi = subgroupMax(wanted ? exact.ray : vec2(-1e30));
+        bool unused = false;
+        walk(exact, base, lo, hi, exact.ray, unused);
+        if (wanted) store(dst, vec4(exact.color, 1.0 - exact.transmittance), exact.glow);
+    }
+}
+#endif
+
 void main() {
     g_size = vec2(ae.width, ae.height);
     vec4 pr = u.viewProj * vec4(u.camPos.xyz + u.camForward.xyz + u.camRight.xyz, 1.0);
     vec4 pu = u.viewProj * vec4(u.camPos.xyz + u.camForward.xyz + u.camUp.xyz, 1.0);
     g_proj = vec2(pr.x / pr.w, pu.y / pu.w);
 
+    uvec2 tile = gl_WorkGroupID.xy * 16u;
+#if defined(EFFECT_OIT) || defined(SPLIT)
+    bool captured = fxWords[effectTile(tile, uvec2(ae.width, ae.height))] != 0u;
+#ifdef EFFECT_OIT
+    effectsInTile = captured;
+#endif
+#if defined(SPLIT) && defined(QUAD)
+    if (captured) return;
+#elif defined(SPLIT)
+    if (!captured) return;
+#endif
+#endif
+#ifdef QUAD
+    adaptive(tile);
+#else
     uint lane = gl_SubgroupInvocationID;
     uint packet = gl_SubgroupID;
     const uint packetsX = 16u / PACKET_W;
-    uvec2 tile = gl_WorkGroupID.xy * 16u;
     uvec2 origin = tile + uvec2((packet % packetsX) * PACKET_W, (packet / packetsX) * PACKET_H);
     uvec2 offset = uvec2(lane % PACKET_W, lane / PACKET_W);
 #ifdef CHECKERBOARD
@@ -556,9 +654,6 @@ void main() {
     // The lane's packet pixel (not its linear workgroup invocation, which
     // belongs to another packet of the same tile).
     uvec2 px = origin + offset;
-#ifdef EFFECT_OIT
-    effectsInTile = fxWords[effectTile(tile, uvec2(ae.width, ae.height))] != 0u;
-#endif
     Pixel pix = startPixel(px, true);
 
     // The packet's pixel centres bound its rays; a candidate outside that
@@ -615,5 +710,6 @@ void main() {
     bool unused = false;
     walk(pix, base, rayLo, rayHi, pix.ray, unused);
     store(px, vec4(pix.color, 1.0 - pix.transmittance), pix.glow);
+#endif
 #endif
 }

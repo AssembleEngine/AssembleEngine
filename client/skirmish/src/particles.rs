@@ -20,9 +20,9 @@
 //! * `particles ...`: the draw by `particles.blend` (`packets` by default,
 //!   or `sorted`; sorted where the device cannot pin 32-lane subgroups) at
 //!   full resolution (`particles.full=0`: half), then the composite over
-//!   the scene. The packets at full resolution shade a checkerboard and
-//!   rebuild or trace the other half (`particles.checkerboard=0`: every
-//!   pixel).
+//!   the scene. At full resolution, merged effects use adaptive 2x2
+//!   sampling. Without capture the default is a checkerboard. Override
+//!   with `particles.quad=0|1` or trace all (`particles.checkerboard=0`).
 //!
 //! A burst's light (its effect's `light`) is a point light in the frame's
 //! list while it lasts; on the ground it is lifted on the GPU.
@@ -342,9 +342,10 @@ struct PacketTargets {
     masks: BufferId,
     puffs: BufferId,
     words: [u32; 6],
-    /// Shades half the pixels and rebuilds or traces the rest
-    /// (`particles_packets.comp` CHECKERBOARD; full resolution only).
-    checkerboard: bool,
+    /// Reconstruction is only available at full resolution.
+    reconstruct: bool,
+    /// Default to 2x2 reconstruction when sorting captured fragments.
+    quad: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -620,7 +621,11 @@ impl Particles {
                     Class::Transient,
                 ),
                 words: [extent.0, extent.1, bin_size, bins_x, summary_words, mask_words],
-                checkerboard: downscale == 1 && env.setting_or("particles.checkerboard", 1u8) != 0,
+                quad: env
+                    .setting("particles.quad")
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .map(|v| v != 0),
+                reconstruct: downscale == 1 && env.setting_or("particles.checkerboard", 1u8) != 0,
             }
         });
         Self {
@@ -874,9 +879,13 @@ impl Particles {
             flags: 0,
             spec: Vec::new(),
         });
+        let capture = pk.capture.is_some();
+        let quad = pk.reconstruct && pk.quad.unwrap_or(capture);
         let blend = g.pipeline(&Pipeline::Compute {
             name: "particles packets",
-            code: match (pk.capture.is_some(), pk.checkerboard) {
+            code: match (capture, pk.reconstruct) {
+                (true, true) if quad => code(spirv!("particles_packets_dense.comp")),
+                (false, true) if quad => code(spirv!("particles_packets_quad.comp")),
                 (true, true) => code(spirv!("particles_packets_checker_oit.comp")),
                 (true, false) => code(spirv!("particles_packets_oit.comp")),
                 (false, true) => code(spirv!("particles_packets_checker.comp")),
@@ -884,6 +893,16 @@ impl Particles {
             },
             flags: PIPELINE_SUBGROUP_32,
             spec: Vec::new(),
+        });
+        // Only tiles containing captured fragments run the sort. Keep
+        // its private arrays out of the lower-density smoke shader.
+        let coarse = (capture && quad).then(|| {
+            g.pipeline(&Pipeline::Compute {
+                name: "particles quads",
+                code: code(spirv!("particles_packets_quad_oit.comp")),
+                flags: PIPELINE_SUBGROUP_32,
+                spec: Vec::new(),
+            })
         });
         let b = self.b;
         let rw = Role::StorageBufferReadWrite(cs);
@@ -920,9 +939,13 @@ impl Particles {
                 r.dispatch(s.capacity.div_ceil(64), 1, 1);
                 r.barrier(Barrier::compute());
             }
-            r.bind(blend);
-            r.push(&push);
-            r.dispatch(pk.extent.0.div_ceil(16), pk.extent.1.div_ceil(16), 1);
+            // The two dispatches own disjoint tiles, selected by the
+            // same immutable capture mask.
+            for pipeline in Some(blend).into_iter().chain(coarse) {
+                r.bind(pipeline);
+                r.push(&push);
+                r.dispatch(pk.extent.0.div_ceil(16), pk.extent.1.div_ceil(16), 1);
+            }
         }));
     }
 

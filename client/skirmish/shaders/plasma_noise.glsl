@@ -17,16 +17,12 @@ vec2 noise3(vec3 p, uint seed) {
     vec3 cell = floor(p);
     vec3 f = p - cell;
     f = f * f * (3.0 - 2.0 * f);
-    uvec3 c = uvec3(ivec3(cell));
-    vec2 at[8];
-    for (int k = 0; k < 8; ++k) {
-        uvec3 o = c + uvec3(k & 1, (k >> 1) & 1, k >> 2);
-        uint h = scramble(o.x * 0x9e3779b1u ^ o.y * 0x85ebca77u ^ o.z * 0xc2b2ae3du ^ seed);
-        at[k] = vec2(h & 0xffffu, h >> 16) / 65535.0;
-    }
-    vec2 a = mix(mix(at[0], at[1], f.x), mix(at[2], at[3], f.x), f.y);
-    vec2 b = mix(mix(at[4], at[5], f.x), mix(at[6], at[7], f.x), f.y);
-    return mix(a, b, f.z);
+    // Each z step advances through a repeating tile. The four channels
+    // give the two xy interpolants at z and at z+1 (beams.rs).
+    vec2 shift = vec2(seed & 255u, (seed >> 8u) & 255u);
+    vec2 uv = (cell.xy + shift + cell.z * vec2(37.0, 17.0) + f.xy + 0.5) / 256.0;
+    vec4 v = textureLod(AE_S2D_AT(AE_BUF(7), AE_BUF(8)), uv, 0.0);
+    return mix(v.rg, v.ba, f.z);
 }
 
 float noise1(float p, uint seed) {

@@ -372,9 +372,19 @@ sets off N explosions around the first frame's focus, seeded as master's `--expl
 passes `--explode`, `--particle-blend`, `--particles-full`/`--particles-half`,
 `--no-particle-checkerboard` as settings; `--particle-blend` takes `packets`, the default since
 `542be3d` at full resolution, or `sorted`: the moments, slices, froxels, reference and volume
-blends were removed in `3e9d510`; without `DECLARE_SUBGROUP_32` the module draws sorted). The packets at full
-resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
-PLAN.md "Packets, second step").
+blends were removed in `3e9d510`; without `DECLARE_SUBGROUP_32` the module draws sorted). At full resolution, packets use adaptive 2×2 sampling when merging effects and
+a checkerboard otherwise. Use `--set particles.quad=1` to force 2×2 reconstruction or
+`--set particles.quad=0` for the checkerboard. `--no-particle-checkerboard` overrides
+both and traces every pixel. `--particles-half` still downsamples the entire buffer
+and uses the direct overlay.
+
+With adaptive sampling, each 16×16 tile containing captured effects traces every
+pixel once. A separate shader handles the remaining tiles without the per-pixel
+sorting arrays. It traces one pixel in each 2×2 block, interpolates smooth areas
+and queues additional samples where exposed colour or opacity changes sharply,
+scene depth steps under smoke, or a small puff could fall between samples.
+The repair queue holds at most 192 pixels per tile. Both shaders write the
+full-resolution colour and glow targets.
 
 - Contract: `AssetKind::Texels` (`Graph::texels`): a texture the module made (the puff), mipped
   by the engine's mip generator and kept while its bytes are the same. A graphics pass may write
@@ -454,6 +464,13 @@ interpolated velocity. The streamed position is the tip. The nozzle emits
 These world-space particles share the shell tracer budget and age independently
 after the shot ends. Other shots keep their `shell` tracer.
 
+The beam box turns its narrow face towards the eye while the material keeps its
+original orientation. Plasma draws two smooth noise fields from a repeating 256×256
+texture. RG and BA store adjacent slices so a bilinear fetch and a mix interpolate
+all three dimensions. This changes the fine pattern of plasma. The clustered lights
+use 48 depth slices and test beam capsules against the cluster box on its axes and
+their cross products with the beam direction. The number of lights is unchanged.
+
 Full-resolution packets also composite beams, bolts, rockets, flares, sparks and sweeps when the
 device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
 with the direct overlay used by sorted and half-resolution rendering. The host and client
@@ -470,7 +487,7 @@ module both need rebuilding to enable capture.
   walked twice at most. The choice goes by depth, not by the order fragments arrive in, so a
   frame drawn twice is the same but for rounding.
   Foreground opacity attenuates both light and glow.
-  A skipped checkerboard pixel is traced where it or a neighbour has a captured fragment.
+  In checkerboard mode a skipped pixel is traced where it or a neighbour has a captured fragment.
 - `effects.fragments` allocates four bytes per pixel plus a shared pool of 16-byte
   fragments, up to three per screen pixel on average, with a 256 MiB total limit (2.5 per
   pixel at 3840x1600), or 128 MiB without `DECLARE_LARGE_BUFFERS`. It is a `State` buffer: the frames in

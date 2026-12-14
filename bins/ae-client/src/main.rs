@@ -58,7 +58,7 @@
 //! water a shell throws up a column of spray instead; `--no-particles`
 //! turns them off; they draw tile-binned (`--particle-blend sorted`: sorted
 //! back to front) at full resolution (`--particles-half`: half), where the
-//! packets shade a checkerboard and rebuild the rest
+//! packets adapt their sampling to contrast, depth and effect coverage
 //! (`--no-particle-checkerboard`: every pixel)) and leave a scar on the ground (a decal,
 //! relit by its micro-height, its centre glowing like hot metal for up to
 //! two seconds; `--no-decals`). The scars are Recoil's
@@ -330,8 +330,8 @@ struct Options {
     /// Particles at full resolution (`--particles-half` clears it;
     /// `--particles-full` sets it, the default).
     particles_full: bool,
-    /// The packets at full resolution shade a checkerboard and rebuild the
-    /// rest (`--no-particle-checkerboard`: every pixel).
+    /// Reconstruct smooth regions at full resolution.
+    /// `--no-particle-checkerboard` traces every pixel.
     particle_checkerboard: bool,
     /// `--particle-blend sorted|packets` (packets by default; the module
     /// draws sorted where the device cannot pin 32-lane subgroups).
@@ -2031,6 +2031,7 @@ fn run(o: Options) -> Result<ExitCode> {
         return bench::run(&bench::BenchOptions {
             record_threads: o.record_threads,
             particles_full: o.particles_full,
+            msaa: o.msaa,
             particle_checkerboard: o.particle_checkerboard,
             particle_blend: o.particle_blend,
             unit_lod_pixels: o.unit_lod_pixels,

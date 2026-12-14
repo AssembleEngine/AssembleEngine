@@ -2622,7 +2622,7 @@ fn beams_glow_along_their_lines() {
         (line(55.0, 440.0), line(55.0, 480.0)),
         (line(45.0, 560.0), line(45.0, 560.0)),
     ];
-    let render = |beams: Vec<(Vec<u8>, Vec<u8>)>, smoke: Option<(f32, bool)>| -> (Vec<u8>, glam::Mat4) {
+    let render = |beams: Vec<(Vec<u8>, Vec<u8>)>, smoke: Option<(f32, bool, bool)>| -> (Vec<u8>, glam::Mat4) {
         let link = ae_render::units::RenderLink::new(components.clone()).with_frame(move |w| {
             let mut frame = w.begin();
             for (k, (prev, now)) in beams.iter().enumerate() {
@@ -2665,7 +2665,7 @@ fn beams_glow_along_their_lines() {
             view.fog = false;
             view.camera
         };
-        if let Some((offset, checker)) = smoke {
+        if let Some((offset, checker, quad)) = smoke {
             let at = glam::Vec3::new(512.0, 90.0, 460.0);
             let toward_eye = (camera.eye(|_| 50.0) - at).normalize();
             let burst = Burst {
@@ -2693,7 +2693,11 @@ fn beams_glow_along_their_lines() {
                 fade_in: 0.0,
                 light: None,
             };
-            app.settings += &format!("particles.checkerboard={}\n", u8::from(checker));
+            app.settings += &format!(
+                "particles.checkerboard={}\nparticles.quad={}\n",
+                u8::from(checker),
+                u8::from(quad)
+            );
             app = app.with_particle_setup(&[burst], &[black], 1, ParticleBlend::Packets);
         }
         let mut run = Headless::new(&gpu, &mut app, target(640, 480), config()).unwrap();
@@ -2745,22 +2749,22 @@ fn beams_glow_along_their_lines() {
         let clip = view_proj * Vec4::new(512.0, 90.0, 460.0, 1.0);
         let x = ((clip.x / clip.w * 0.5 + 0.5) * 640.0) as usize;
         let y = ((clip.y / clip.w * 0.5 + 0.5) * 480.0) as usize;
-        let peak = |offset, checker| {
+        let peak = |offset, checker, quad| {
             let beam = line(90.0, 460.0);
-            let (image, _) = render(vec![(beam.clone(), beam)], Some((offset, checker)));
-            capture(&format!("beam-smoke-{offset}-{checker}"), &image, 640, 480);
+            let (image, _) = render(vec![(beam.clone(), beam)], Some((offset, checker, quad)));
+            capture(&format!("beam-smoke-{offset}-{checker}-{quad}"), &image, 640, 480);
             (y - 2..=y + 2)
                 .flat_map(|row| (x - 2..=x + 2).map(move |col| 4 * (row * 640 + col)))
                 .map(|i| image[i..i + 3].iter().map(|&v| i32::from(v)).sum::<i32>())
                 .max()
                 .unwrap()
         };
-        for checker in [true, false] {
-            let behind = peak(-20.0, checker);
-            let front = peak(20.0, checker);
+        for (checker, quad) in [(true, false), (false, false), (true, true)] {
+            let behind = peak(-20.0, checker, quad);
+            let front = peak(20.0, checker, quad);
             assert!(
                 behind > front + 150,
-                "checker {checker}, smoke behind {behind}, in front {front}"
+                "checker {checker}, quad {quad}, smoke behind {behind}, in front {front}"
             );
         }
     }
@@ -8567,6 +8571,16 @@ fn particles_packets_both_resolutions() {
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn particles_packets_checkerboard() {
+    check_particle_reconstruction(false);
+}
+
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn particles_packets_quad() {
+    check_particle_reconstruction(true);
+}
+
+fn check_particle_reconstruction(quad: bool) {
     use ae_render::terrain::camera::Camera;
     use ae_render::terrain::heightmap::Heightmap;
     use ae_render::terrain::info::TerrainInfo;
@@ -8584,8 +8598,8 @@ fn particles_packets_checkerboard() {
     let info = TerrainInfo::new(&heightmap, cell, scale, 0.0, None);
     let source = Arc::new(TerrainSource::corners(heightmap, info));
     let extent = vk::Extent2D {
-        width: 320,
-        height: 240,
+        width: if quad { 321 } else { 320 },
+        height: if quad { 243 } else { 240 },
     };
     let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
     camera = Camera {
@@ -8603,6 +8617,7 @@ fn particles_packets_checkerboard() {
             bloom: 0.0,
             ..Default::default()
         });
+        app.settings += &format!("particles.quad={}\n", u8::from(quad));
         app.settings += &format!("particles.checkerboard={}\n", u8::from(checkerboard));
         app = app.with_particle_setup(bursts, effects, 1, ParticleBlend::Packets);
         {
@@ -8620,6 +8635,11 @@ fn particles_packets_checkerboard() {
         pixels
     };
     let save = |name: &str, pixels: &[u8]| {
+        let name = if quad {
+            name.replace("checker", "quad")
+        } else {
+            name.to_string()
+        };
         if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
             let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
             ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
@@ -8754,6 +8774,7 @@ fn particles_packets_checkerboard() {
             bloom: 0.0,
             ..Default::default()
         });
+        app.settings += &format!("particles.quad={}\n", u8::from(quad));
         app.settings += &format!(
             "particles.capacity=4096\nparticles.checkerboard={}\n",
             u8::from(checkerboard)

@@ -30,9 +30,14 @@ void main() {
     int i = 1 << gl_VertexIndex;
     vec3 c = vec3((0x287a & i) != 0, (0x02af & i) != 0, (0x31e3 & i) != 0);
     vec3 side = b.side.xyz;
-    vec3 up = cross(side, dir);
+    // Turn only the bounding box towards the eye. Its diagonal can
+    // otherwise cost up to sqrt(2) times the cylinder's projected width.
+    // The material keeps the original side so the plasma never rotates.
+    vec3 normal = cross(dir, u.camPos.xyz - b.from.xyz);
+    vec3 edge = dot(normal, normal) > 1e-8 ? normalize(normal) : side;
+    vec3 up = cross(edge, dir);
     float reach = l.arcs.w * max(b.side.w, 1.0) * radius;
-    vec3 place = b.from.xyz + dir * (len * c.x) + (side * (2.0 * c.y - 1.0) + up * (2.0 * c.z - 1.0)) * reach;
+    vec3 place = b.from.xyz + dir * (len * c.x) + (edge * (2.0 * c.y - 1.0) + up * (2.0 * c.z - 1.0)) * reach;
     gl_Position = len < 1e-3 ? vec4(2.0, 2.0, 2.0, 1.0) : u.viewProj * vec4(place, 1.0);
     outPlace = place;
     outFrom = vec4(b.from.xyz, radius);

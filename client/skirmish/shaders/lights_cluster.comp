@@ -34,12 +34,17 @@ bool reaches(Light l) {
     vec3 p = toView(l.position);
     float light = lightReach(l);
     if (l.kind == LIGHT_BEAM) {
-        // The segment's nearest point to the box's centre, against the
-        // box's bounding sphere (conservative).
+        // A depth slice can be much longer than its tile is wide.
+        // Reject on the box axes and their crosses with the segment,
+        // expanding the projection by the capsule radius on each axis.
         vec3 axis = toViewDir(l.direction);
-        vec3 q = p + axis * clamp(dot(c - p, axis), -l.halfLength, l.halfLength);
-        float reach = light + boxRadius;
-        return dot(c - q, c - q) <= reach * reach;
+        vec3 d = p - c;
+        vec3 h = 0.5 * (boxMax - boxMin);
+        vec3 a = abs(axis);
+        if (any(greaterThan(abs(d), h + l.halfLength * a + light))) return false;
+        vec3 radius = h.yzx * a.zxy + h.zxy * a.yzx;
+        vec3 norm = sqrt(a.yzx * a.yzx + a.zxy * a.zxy);
+        return all(lessThanEqual(abs(cross(d, axis)), radius + light * norm));
     }
     if (boxDistance2(p) > light * light) {
         return false;

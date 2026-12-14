@@ -29,7 +29,7 @@
 #define LIGHT_TILES_X 40u
 #define LIGHT_TILES_Y 24u
 #define LIGHT_TILES (LIGHT_TILES_X * LIGHT_TILES_Y)
-#define LIGHT_SLICES 16u
+#define LIGHT_SLICES 48u
 #define LIGHT_CLUSTERS (LIGHT_TILES * LIGHT_SLICES)
 // A tile's list (lights_tiles.comp) and the clusters' index list
 // (lights.rs PER_TILE, INDEX_CAPACITY).
@@ -162,7 +162,7 @@ vec3 lightIlluminance(Light l, vec3 p, out vec3 L) {
     }
     vec3 toLight = source - p;
     float d2 = dot(toLight, toLight);
-    if (d2 <= 0.0 || l.profile.w <= 0.0) {
+    if (d2 <= 0.0 || l.profile.w <= 0.0 || (l.range > 0.0 && d2 >= l.range * l.range)) {
         L = vec3(0.0, 1.0, 0.0);
         return vec3(0.0);
     }
@@ -332,6 +332,7 @@ vec3 lightsSurface(uint cluster, vec3 p, vec3 n, vec3 v, SurfaceBRDF s) {
         Light l = lights[unculled ? k : lightIndex[range.x + k]];
         vec3 L;
         vec3 E = lightIlluminance(l, p, L);
+        if (E == vec3(0.0)) continue;
         float NdotL = max(dot(n, L), 0.0);
         sum += (diffuse + brdfSpecular(s, n, v, L)) * (NdotL * E);
     }

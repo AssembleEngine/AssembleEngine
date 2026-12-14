@@ -13,7 +13,7 @@
 // The header: nodes asked for, those refused, the cut, a flag a tile, a head a
 // pixel. A node is four words: the next one and the alpha above it (8 bits), the view
 // depth, the colour and the glow (shared exponents).
-#ifdef EFFECT_OIT
+#if defined(EFFECT_OIT) || defined(SPLIT)
 #ifdef EFFECT_CAPTURE
 #define EFFECT_TABLE_SLOT 4
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer EffectLists {

@@ -46,6 +46,17 @@ fn main() {
         "particles_packets_checker.comp",
         "CHECKERBOARD",
     );
+    s = s.variant("particles_packets.comp", "particles_packets_quad.comp", "QUAD");
+    s = s.variant(
+        "particles_packets.comp",
+        "particles_packets_quad_oit.comp",
+        "QUAD,SPLIT",
+    );
+    s = s.variant(
+        "particles_packets.comp",
+        "particles_packets_dense.comp",
+        "EFFECT_OIT,SPLIT",
+    );
     for effect in ["rays", "bolts", "rockets", "flares", "sparks", "sweep"] {
         s = s.variant(&format!("{effect}.frag"), &format!("{effect}_oit.frag"), "EFFECT_OIT");
     }

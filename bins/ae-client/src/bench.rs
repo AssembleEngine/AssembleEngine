@@ -37,6 +37,8 @@
 //! half|full` selects the reflection targets' divisor, for the M16.21 tier
 //! and reflection comparisons. The client's `--camera X,Z,DIST,YAW,PITCH`
 //! replaces a scene's camera, and `--no-shadows` turns the shadows off.
+//! `--msaa N` selects the scene sample count. Multisampled records
+//! append `-msaaN` to distinguish them from the default single sample.
 //! `--set KEY=VALUE` and `--bolts-show N` reach the module as in the window
 //! (a record's name does not say so: give each its `--label`), and
 //! `--client-module FILE.wasm --content DIR` measures another build of it.
@@ -119,6 +121,8 @@ pub struct BenchOptions {
     pub record_threads: usize,
     /// `--particles-full` (the default), `--particles-half`.
     pub particles_full: bool,
+    /// Scene sample count from --msaa.
+    pub msaa: u32,
     /// `--no-particle-checkerboard` clears it.
     pub particle_checkerboard: bool,
     /// `--particle-blend`.
@@ -174,6 +178,7 @@ impl Default for BenchOptions {
             save: true,
             record_threads: 1,
             particles_full: true,
+            msaa: 1,
             particle_checkerboard: true,
             particle_blend: "packets",
             unit_lod_pixels: 2.0,
@@ -753,6 +758,7 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
         }
     }
     o.particles_full = b.particles_full;
+    o.msaa = b.msaa;
     o.particle_checkerboard = b.particle_checkerboard;
     o.particle_blend = b.particle_blend;
     o.unit_lod_pixels = b.unit_lod_pixels;
@@ -1076,7 +1082,12 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         OutputEncoding::Hdr10Pq => "-hdr10",
         OutputEncoding::ScRgb => "-scrgb",
     };
-    let mut report = Report::new(&format!("gpu-{}{suffix}", scene.name));
+    let samples = if b.msaa > 1 {
+        format!("-msaa{}", b.msaa)
+    } else {
+        String::new()
+    };
+    let mut report = Report::new(&format!("gpu-{}{suffix}{samples}", scene.name));
     if let Some(s) = sim_options(&o).filter(|_| scene.fox) {
         report.time_with_tolerance("model_setup", model_setup(gpu, &s)?, CPU_TOLERANCE);
     }
