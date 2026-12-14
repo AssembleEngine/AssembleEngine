@@ -96,6 +96,9 @@ struct Pixel {
     // How many of the nearest were sorted, and blended one by one.
     uint gathered;
     uint ordered;
+    // There are more than those, the last at `farthest`.
+    bool more;
+    float farthest;
 #endif
 };
 
@@ -103,11 +106,18 @@ struct Pixel {
 bool effectsInTile;
 
 // The nearest fragments of a pixel are blended in exact order: one walk of
-// its list picks them (gatherEffects). Those past them are blended together
-// between one puff and the next (blendRest), a walk each time.
+// its list picks them (gatherEffects). A second adds up those past them by
+// depth (binEffects), and each bin is blended at its mean depth. So a list is
+// walked twice at most, however many puffs it meets.
 const uint EFFECTS_ORDERED = 16u;
+const uint EFFECT_BINS = 8u;
 uint nearNodes[EFFECTS_ORDERED];
 float nearDepths[EFFECTS_ORDERED];
+vec4 binColor[EFFECT_BINS]; // summed colour; what they cover, summed
+vec4 binGlow[EFFECT_BINS];  // summed glow; what they let through together
+vec2 binDepth[EFFECT_BINS]; // summed depth, how many
+// Light this much dimmed is not worth more puffs, plasma's neither.
+const float EFFECT_EPS = 1e-4;
 
 // By positive view depth, then packed colour and glow for coincident hits.
 // Only identical fragments depend on the allocation order.
@@ -129,15 +139,18 @@ bool effectNearer(float z, uint i, uint k) {
 void gatherEffects(inout Pixel p) {
     p.gathered = 0u;
     p.ordered = 0u;
+    p.more = false;
+    p.farthest = 0.0;
     for (uint i = p.head; i != 0u; i = fxWords[i]) {
         float z = uintBitsToFloat(fxWords[i + 1u]);
+        p.farthest = max(p.farthest, z);
         uint k = p.gathered;
         if (k < EFFECTS_ORDERED) {
             ++p.gathered;
-        } else if (effectNearer(z, i, k - 1u)) {
-            --k;
         } else {
-            continue;
+            p.more = true;
+            if (!effectNearer(z, i, k - 1u)) continue;
+            --k;
         }
         for (; k > 0u && effectNearer(z, i, k - 1u); --k) {
             nearNodes[k] = nearNodes[k - 1u];
@@ -150,69 +163,79 @@ void gatherEffects(inout Pixel p) {
     p.nextDepth = p.gathered > 0u ? nearDepths[0] : 1e38;
 }
 
+// The fragments past the sorted ones, by depth from the last of those to
+// the farthest. The list's order changes only the sums' rounding.
+void binEffects(Pixel p) {
+    for (uint b = 0u; b < EFFECT_BINS; ++b) {
+        binColor[b] = vec4(0.0);
+        binGlow[b] = vec4(0.0, 0.0, 0.0, 1.0);
+        binDepth[b] = vec2(0.0);
+    }
+    uint last = nearNodes[EFFECTS_ORDERED - 1u];
+    float from = nearDepths[EFFECTS_ORDERED - 1u];
+    float scale = float(EFFECT_BINS) / max(p.farthest - from, 1e-3);
+    for (uint i = p.head; i != 0u; i = fxWords[i]) {
+        if (!effectBefore(last, i)) continue;
+        float z = uintBitsToFloat(fxWords[i + 1u]);
+        uint b = uint(clamp((z - from) * scale, 0.0, float(EFFECT_BINS - 1u)));
+        vec4 c = vec4(unpackHalf2x16(fxWords[i + 2u]), unpackHalf2x16(fxWords[i + 3u]));
+        c.a = clamp(c.a, 0.0, 1.0);
+        binColor[b] += c;
+        binGlow[b].rgb += vec3(unpackHalf2x16(fxWords[i + 4u]), unpackHalf2x16(fxWords[i + 5u]).x);
+        binGlow[b].a *= 1.0 - c.a;
+        binDepth[b] += vec2(z, 1.0);
+    }
+}
+
+// The next of the sorted fragments, then of the bins; `node` is 0 past all.
 void advanceEffect(inout Pixel p) {
-    if (++p.ordered < p.gathered) {
+    ++p.ordered;
+    if (p.ordered < p.gathered) {
         p.node = nearNodes[p.ordered];
         p.nextDepth = nearDepths[p.ordered];
         return;
     }
-    // The first of those past the sorted ones, if there are any.
-    uint next = 0u;
-    if (p.gathered == EFFECTS_ORDERED) {
-        for (uint i = p.head; i != 0u; i = fxWords[i]) {
-            if (effectBefore(p.node, i) && (next == 0u || effectBefore(i, next))) next = i;
+    if (p.more) {
+        if (p.ordered == EFFECTS_ORDERED) binEffects(p);
+        for (; p.ordered < EFFECTS_ORDERED + EFFECT_BINS; ++p.ordered) {
+            vec2 d = binDepth[p.ordered - EFFECTS_ORDERED];
+            if (d.y > 0.0) {
+                p.nextDepth = d.x / d.y;
+                return;
+            }
         }
     }
-    p.node = next;
-    p.nextDepth = next == 0u ? 1e38 : uintBitsToFloat(fxWords[next + 1u]);
-}
-
-// Blend all the fragments left up to `depth` in one walk of the list: their
-// mean colour by what they cover together (those that cover nothing just
-// add). The list's order changes only the sums' rounding.
-void blendRest(inout Pixel p, float depth) {
-    uint next = 0u;
-    vec3 color = vec3(0.0), glow = vec3(0.0);
-    float cover = 0.0, clear = 1.0;
-    for (uint i = p.head; i != 0u; i = fxWords[i]) {
-        if (effectBefore(i, p.node)) continue;
-        if (uintBitsToFloat(fxWords[i + 1u]) > depth) {
-            if (next == 0u || effectBefore(i, next)) next = i;
-            continue;
-        }
-        vec4 c = vec4(unpackHalf2x16(fxWords[i + 2u]), unpackHalf2x16(fxWords[i + 3u]));
-        float a = clamp(c.a, 0.0, 1.0);
-        color += c.rgb;
-        glow += vec3(unpackHalf2x16(fxWords[i + 4u]), unpackHalf2x16(fxWords[i + 5u]).x);
-        cover += a;
-        clear *= 1.0 - a;
-    }
-    float weight = p.transmittance / u.photometry.x * (cover > 1e-4 ? (1.0 - clear) / cover : 1.0);
-    p.color += weight * color;
-    p.glow += weight * glow;
-    p.transmittance *= clear;
-    p.node = next;
-    p.nextDepth = next == 0u ? 1e38 : uintBitsToFloat(fxWords[next + 1u]);
-    p.live = p.transmittance > (next != 0u ? 0.0 : EPS);
+    p.node = 0u;
+    p.nextDepth = 1e38;
 }
 
 void blendEffects(inout Pixel p, float depth) {
     while (p.live && p.node != 0u && p.nextDepth <= depth) {
-        if (p.ordered == EFFECTS_ORDERED) {
-            blendRest(p, depth);
-            return;
+        vec4 c;
+        vec3 g;
+        float clear;
+        if (p.ordered < EFFECTS_ORDERED) {
+            uint i = p.node;
+            c = vec4(unpackHalf2x16(fxWords[i + 2u]), unpackHalf2x16(fxWords[i + 3u]));
+            g = vec3(unpackHalf2x16(fxWords[i + 4u]), unpackHalf2x16(fxWords[i + 5u]).x);
+            clear = 1.0 - clamp(c.a, 0.0, 1.0);
+        } else {
+            // Their mean colour by what they cover together (those that
+            // cover nothing just add).
+            uint b = p.ordered - EFFECTS_ORDERED;
+            clear = binGlow[b].a;
+            float mean = binColor[b].a > 1e-4 ? (1.0 - clear) / binColor[b].a : 1.0;
+            c = binColor[b] * mean;
+            g = binGlow[b].rgb * mean;
         }
-        uint i = p.node;
-        vec4 c = vec4(unpackHalf2x16(fxWords[i + 2u]), unpackHalf2x16(fxWords[i + 3u]));
-        vec3 g = vec3(unpackHalf2x16(fxWords[i + 4u]), unpackHalf2x16(fxWords[i + 5u]).x);
         // Effect shaders emit exposed light. Accumulate in the same
         // physical units as puffs. Opacity masks both colour and bloom.
         float weight = p.transmittance / u.photometry.x;
         p.color += weight * c.rgb;
         p.glow += weight * g;
-        p.transmittance *= 1.0 - clamp(c.a, 0.0, 1.0);
+        p.transmittance *= clear;
         advanceEffect(p);
-        p.live = p.transmittance > (p.node != 0u ? 0.0 : EPS);
+        p.live = p.transmittance > (p.node != 0u ? EFFECT_EPS : EPS);
     }
 }
 #endif
@@ -407,7 +430,7 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 pix.transmittance *= 1.0 - c.a;
 #ifdef EFFECT_OIT
                 // Bright plasma may still show through nearly opaque smoke.
-                pix.live = pix.transmittance > (pix.node != 0u ? 0.0 : EPS);
+                pix.live = pix.transmittance > (pix.node != 0u ? EFFECT_EPS : EPS);
 #else
                 pix.live = pix.transmittance > EPS;
 #endif
@@ -557,9 +580,18 @@ void main() {
     vec3 glow;
     rebuild(ivec2(partnerPx - tile), extent, skipped.scene, color, glow, repair);
 #ifdef EFFECT_OIT
-    // Reconstruction samples only this tile. Trace both parities wherever
-    // an effect could be missed or leak into a neighbouring pixel.
-    repair = repair || effectsInTile;
+    // Trace where an effect would be missed, or would leak in from one of
+    // the shaded neighbours.
+    if (effectsInTile && skipped.live) {
+        uvec2 size = uvec2(ae.width, ae.height);
+        uvec2 lo = max(partnerPx, uvec2(1u)) - 1u;
+        uvec2 hi = min(partnerPx + 1u, size - 1u);
+        repair = repair || (skipped.head
+                            | fxWords[effectHead(uvec2(lo.x, partnerPx.y), size)]
+                            | fxWords[effectHead(uvec2(hi.x, partnerPx.y), size)]
+                            | fxWords[effectHead(uvec2(partnerPx.x, lo.y), size)]
+                            | fxWords[effectHead(uvec2(partnerPx.x, hi.y), size)]) != 0u;
+    }
 #endif
     repair = repair && skipped.live;
     // The whole workgroup walks (barriers); it returns at once where no
