@@ -13218,8 +13218,9 @@ radius, a crater per impact, effects by medium, the weapon data) changes behavio
   when the last slot loses its target. While the cannon has a target nothing more wakes the
   script. In a test with the cannon out of range 43 of 43 shots left with the arm down, now none
   of 44, the first 14 ticks later (`a_second_gun_raises_the_arm_before_it_shoots`). The golden
-  bot match has not been run since and is to be re-pinned. The client draws each bolt of a salvo
-  from where its unit has got to as the bolt leaves; all three left from the first one's place.
+  bot match is re-pinned on purpose: allyteam 1 wins at tick 21,731 (was 21,925), digest
+  `74cbe2c5…`, the same at 4 workers and at 1. The client draws each bolt of a salvo from where
+  its unit has got to as the bolt leaves; all three left from the first one's place.
 - Checks: `ae-sdk` unit tests for the falloff, the mask, a blast on a cell border and the media.
   The golden bot match is re-pinned on purpose: allyteam 0 wins at tick 10,718 (was 10,586,
   digest `1d1fbe8f…`), the same at 4, 1 and 2 workers, with 224 kills, 494 impact craters, 848
