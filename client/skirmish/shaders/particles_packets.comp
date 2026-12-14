@@ -564,19 +564,44 @@ void rebuild(ivec2 p, ivec2 extent, float scene, out vec4 color, out vec3 glow, 
 #endif
 
 #ifdef QUAD
+// Where the 2x2 block `q` of a tile is sampled, along one axis (tile
+// coordinates; `extent`: the tile's pixels on the screen): at its first pixel,
+// but the last block at the tile's last pixel. So a skipped pixel is between
+// two samples, and no colour is carried on to the tile's border.
+uint sampleAt(uint q, uint extent) {
+    return 2u * q + uint(2u * q + 2u == extent);
+}
+
+// The other block a skipped pixel is between, from its own `q`, and that one's
+// share. A tile of two pixels has none: `alone`.
+int acrossFrom(uint q, uint at, uint extent, out float share, inout bool alone) {
+    uint own = sampleAt(q, extent);
+    share = 0.0;
+    if (at == own) return 0;
+    if (at < own && q == 0u) {
+        alone = true;
+        return 0;
+    }
+    int way = at < own ? -1 : 1;
+    float other = float(sampleAt(uint(int(q) + way), extent));
+    share = (float(at) - float(own)) / (other - float(own));
+    return way;
+}
+
 // One sample per 2x2 in smooth smoke. Queue only the skipped pixels
 // that need a trace, packing them into whole subgroups before re-walking.
 void adaptive(uvec2 tile) {
     uint i = gl_SubgroupID * 32u + gl_SubgroupInvocationID;
     if (i == 0u) repairCount = 0u;
     uvec2 q = uvec2(i % 8u, i / 8u);
-    uvec2 px = tile + q * 2u;
+    uvec2 extent = min(uvec2(ae.width, ae.height) - tile, uvec2(16u));
+    uvec2 px = tile + uvec2(sampleAt(q.x, extent.x), sampleAt(q.y, extent.y));
     uint base = binBase(tile);
     uvec2 origin = tile + uvec2(0u, gl_SubgroupID * 8u);
     vec2 a = rayOf(origin), b = rayOf(origin + uvec2(15u, 7u));
     Pixel p = startPixel(px, true);
     bool small = false;
-    walk(p, base, min(a, b), max(a, b), rayOf(px + 1u), small);
+    walk(p, base, min(a, b), max(a, b), rayOf(px ^ 1u), small);
     vec4 c = vec4(p.color, 1.0 - p.transmittance);
     store(px, c, p.glow);
     coarseColor[i] = c;
@@ -584,27 +609,29 @@ void adaptive(uvec2 tile) {
     refine[i] = uint(small);
     barrier();
 
-    // Clamp the bilinear footprint to this tile, including partial
-    // tiles. Each lane can queue at most three of the 192 repairs.
-    uvec2 end = min(uvec2(7u), (uvec2(ae.width, ae.height) - tile - 1u) / 2u);
+    // The block's other pixels, each from the samples about it, all in this
+    // tile. Each lane can queue at most three of the 192 repairs.
     for (uint k = 1u; k <= 3u; ++k) {
         uvec2 off = uvec2(k & 1u, k >> 1u);
-        uvec2 dst = px + off;
+        uvec2 dst = px ^ off;
         if (dst.x >= ae.width || dst.y >= ae.height) continue;
-        uint x = off.x * uint(q.x < end.x);
-        uint y = off.y * 8u * uint(q.y < end.y);
-        vec4 cx = coarseColor[i + x], cy = coarseColor[i + y], cd = coarseColor[i + x + y];
-        vec4 gx = coarseGlow[i + x], gy = coarseGlow[i + y], gd = coarseGlow[i + x + y];
-        vec4 approx = (c + cx + cy + cd) * 0.25;
+        vec2 share;
+        bool alone = false;
+        int x = acrossFrom(q.x, dst.x - tile.x, extent.x, share.x, alone);
+        int y = 8 * acrossFrom(q.y, dst.y - tile.y, extent.y, share.y, alone);
+        uint ix = uint(int(i) + x), iy = uint(int(i) + y), id = uint(int(i) + x + y);
+        vec4 cx = coarseColor[ix], cy = coarseColor[iy], cd = coarseColor[id];
+        vec4 gx = coarseGlow[ix], gy = coarseGlow[iy], gd = coarseGlow[id];
+        vec4 approx = mix(mix(c, cx, share.x), mix(cy, cd, share.x), share.y);
         float z = startPixel(dst, true).scene;
         vec4 gaps = abs(vec4(p.scene, gx.w, gy.w, gd.w) - z);
         bool edge = any(greaterThan(gaps, vec4(DEPTH_STEP * z)));
-        bool tiny = (refine[i] | refine[i + x] | refine[i + y] | refine[i + x + y]) != 0u;
+        bool tiny = (refine[i] | refine[ix] | refine[iy] | refine[id]) != 0u;
         float diff = max(difference(c, cd), max(difference(c, cx), difference(c, cy)));
-        if (tiny || diff > CONTRAST || (edge && any(greaterThan(approx, vec4(0.0))))) {
+        if (alone || tiny || diff > CONTRAST || (edge && any(greaterThan(approx, vec4(0.0))))) {
             repairs[atomicAdd(repairCount, 1u)] = (dst.y - tile.y) * 16u + dst.x - tile.x;
         } else {
-            store(dst, approx, (p.glow + gx.rgb + gy.rgb + gd.rgb) * 0.25);
+            store(dst, approx, mix(mix(p.glow, gx.rgb, share.x), mix(gy.rgb, gd.rgb, share.x), share.y));
         }
     }
     barrier();

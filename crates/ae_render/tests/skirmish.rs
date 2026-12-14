@@ -8663,6 +8663,20 @@ fn check_particle_reconstruction(quad: bool) {
         mean < 0.5,
         "the checkerboard strays from the traced explosion: mean {mean:.3}"
     );
+    if quad {
+        // A tile's last column and row have no sample past them in the tile:
+        // they must be as good as the rest, or smoke shows a 16-pixel grid.
+        let off = diffs
+            .chunks(4)
+            .enumerate()
+            .filter(|(i, p)| {
+                let (x, y) = (*i as u32 % extent.width, *i as u32 / extent.width);
+                (x % 16 == 15 || y % 16 == 15) && p[..3].iter().any(|&d| d > 3)
+            })
+            .count();
+        println!("explosion, the tiles' last columns and rows: {off} pixels over 3");
+        assert!(off <= 5, "the explosion's tiles show at their borders: {off} pixels");
+    }
 
     // A spark about 1.5 pixels across, centred on a pixel's centre.
     let centre = Vec3::new(128.0, 40.0, 128.0);
