@@ -57,7 +57,7 @@ mod part {
 /// The most flares and sprays a frame draws, and flares that light.
 pub const MOST_FLARES: usize = 2048;
 pub const MOST_SPRAYS: usize = 8192;
-const MOST_LIGHTS: usize = 64;
+pub const MOST_LIGHTS: usize = 512;
 /// The most sparks of a spray (`sparks.vert` draws as many quads).
 pub const SPARKS: u32 = 12;
 /// A beam sends off sparks so many times a second, each time for all of that
@@ -786,7 +786,7 @@ impl Flares {
             .collect();
         candidates.sort_unstable_by(|(a, i), (b, j)| a.total_cmp(b).then(i.cmp(j)));
         for (_, i) in candidates {
-            if shone.len() == MOST_LIGHTS {
+            if shone.len() == t.flare_lights {
                 break;
             }
             let (r, burst, site, bright) = &all[i];
@@ -796,7 +796,10 @@ impl Flares {
                 continue;
             }
             // Many beams on one spot do not light it as many times over.
-            let beside = shone.iter().filter(|p| p.distance(site.at) < LIGHTS_APART).count();
+            let beside = shone
+                .iter()
+                .filter(|p| p.distance_squared(site.at) < LIGHTS_APART * LIGHTS_APART)
+                .count();
             shone.push(site.at);
             let bright = bright / (1 + beside) as f32;
             // The weapon's light and the burning target's.

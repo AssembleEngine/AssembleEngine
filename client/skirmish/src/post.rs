@@ -43,6 +43,7 @@ struct Meter {
 /// What the post chain reads from the scene.
 #[derive(Clone, Copy)]
 pub struct Inputs {
+    pub stats: Option<crate::lights::LightBuffers>,
     pub scene: ImageId,
     /// The water volume's image (`water.volume.out`), read in place of the
     /// scene on the frames the volume is drawn.
@@ -151,7 +152,12 @@ impl Post {
         let downsample = Program::declare(g, "bloom downsample", spirv!("bloom_downsample.frag"), BLOOM_FORMAT, 16);
         let blur_x = Program::declare(g, "bloom blur x", spirv!("bloom_blur_x.frag"), BLOOM_FORMAT, 0);
         let blur_y = Program::declare(g, "bloom blur y", spirv!("bloom_blur_y.frag"), BLOOM_FORMAT, 0);
-        let tonemap = Program::declare(g, "tonemap", spirv!("tonemap.frag"), DISPLAY_FORMAT, 80);
+        let shader: &[u8] = if inputs.stats.is_some() {
+            spirv!("tonemap_lights.frag")
+        } else {
+            spirv!("tonemap.frag")
+        };
+        let tonemap = Program::declare(g, "tonemap", shader, DISPLAY_FORMAT, 80);
         let cs = ShaderStage::Compute;
         let fs = ShaderStage::Fragment;
         g.add_pass(
@@ -216,9 +222,13 @@ impl Post {
                     p.blur_y.record(r, r.sampler(p.sampler))
                 }),
         );
+        let mut pass = tonemap.reads(Pass::raster("tonemap"));
+        if let Some(stats) = inputs.stats {
+            pass = stats.reads(pass, fs);
+        }
         g.add_pass(
             inputs
-                .sampled(tonemap.reads(Pass::raster("tonemap")), fs)
+                .sampled(pass, fs)
                 .sampled(bloom[0], fs)
                 .sampled(exposure, fs)
                 .color(display, LoadOp::DontCare)
@@ -321,6 +331,7 @@ impl Post {
         }
         let out = c.working.gamut().luminance_row();
         tone.extend_from_slice(&[out[0], out[1], out[2], 0.0]);
+        let stats = self.inputs.stats.map(|s| s.handles(ix)).unwrap_or_default();
         self.tonemap.write(
             up,
             slice_bytes(&tone),
@@ -328,6 +339,9 @@ impl Post {
                 ix.sampled(self.inputs.shown(volume_drawn)),
                 ix.sampled(self.bloom[0]),
                 ix.sampled(self.exposure),
+                stats[0],
+                stats[1],
+                stats[2],
             ],
         );
     }

@@ -379,8 +379,22 @@ PLAN.md "Packets, second step").
 Smoke and dust sample clustered lights at each puff's centre. Fire and sparks emit
 their own light. The client prioritises beam segments and flare sites closest to the
 camera's orbit target so turning around a battle keeps both sides eligible. By default
-64 beams (`beams.lights`) and 64 flares can light the scene. More can be visible.
+512 beams (`beams.lights`) and 512 flares (`bursts.lights`) can light the scene. More can be visible.
 The same selection applies to particles and surfaces in every rendering mode.
+
+Use `--set lights.stats=1` to see four GPU counters at the bottom left, in order.
+
+- **L** counts lights on the frame list, including offscreen entries (capacity 8,192).
+- **P** shows peak demand in one cluster before the 256-light cap, after the
+  tile candidate limit of 1,024.
+- **I** counts requested indices after the cluster cap. The shared pool holds 491,520.
+- **O** counts truncated tile and cluster lists, including clusters cut short by the
+  shared pool. A nonzero value appears red. Each affected list counts once.
+
+Compare `--bench lasers --set beams.show=529` with the same command plus
+`--set beams.converge=1` to aim every beam at the camera target. Use
+`--set beams.lights=64 --set bursts.lights=64` for the previous budgets.
+For timing, leave the counters off to skip the peak tracking and overlay.
 
 Full-resolution packets also composite beams, bolts, flares, sparks and sweeps when the
 device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare

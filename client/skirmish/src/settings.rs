@@ -69,6 +69,7 @@ pub struct Config {
     pub bolts_show: u32,
     /// And beams (`beams.show`).
     pub beams_show: u32,
+    pub converge: bool,
     /// The decals are drawn (`decals=CAPACITY`, with the engine's atlas),
     /// and their relief (`decals.*`; master's defaults when unset).
     pub decals: bool,
@@ -157,6 +158,7 @@ impl Config {
             shadow_lod: crate::shadows::ShadowLod::new(env),
             particles: env.has(m::DECLARE_PARTICLES),
             bolts_show: env.setting_or("bolts.show", 0),
+            converge: env.setting_or("beams.converge", 0u8) != 0,
             beams_show: env.setting_or("beams.show", 0),
             decals: env.setting_or("decals", 0u32) > 0,
             listener: Some(env.setting_or("audio.listener", 0.7f32))

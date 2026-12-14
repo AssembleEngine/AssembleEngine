@@ -70,6 +70,7 @@ pub struct Tuning {
     pub line_light: bool,
     /// How many light what is round them.
     pub lights: usize,
+    pub flare_lights: usize,
     /// Which parts of the plasma at the ends of the lasers are drawn
     /// ([`flares::PARTS`]).
     pub parts: u32,
@@ -83,6 +84,7 @@ impl Default for Tuning {
             speed: 1.0,
             line_light: false,
             lights: crate::beams::MOST_LIGHTS,
+            flare_lights: flares::MOST_LIGHTS,
             parts: (1 << flares::PARTS.len()) - 1,
         }
     }
@@ -110,6 +112,7 @@ pub fn start(env: &ae_render_sdk::scene::Env, cat: &Catalogue) {
         speed: env.setting_or("beams.speed", d.speed),
         line_light: env.setting_or("beams.line_light", 0u8) != 0,
         lights: env.setting_or("beams.lights", d.lights).min(crate::lights::MAX_LIGHTS),
+        flare_lights: env.setting_or("bursts.lights", d.flare_lights).min(flares::MOST_FLARES),
         parts: env.setting_or("bursts.parts", d.parts),
     };
     TUNING.set(Some(t));
@@ -529,7 +532,17 @@ fn shown_on(entity: u64) -> Option<u8> {
 /// `n` beams about `focus` that go through it all (the `beams.show` setting),
 /// as the sim would send them: they stand, turn, change their length and go
 /// off and on.
-pub fn show(n: u32, focus: Vec3, now: f32) -> Vec<(u64, [f32; 3], [f32; 3])> {
+pub fn show(n: u32, focus: Vec3, now: f32, converge: bool) -> Vec<(u64, [f32; 3], [f32; 3])> {
+    // Stress overlapping light volumes with a ring firing at one spot.
+    if converge {
+        return (0..n)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / n as f32;
+                let from = focus + Vec3::new(60.0 * a.cos(), 8.0, 60.0 * a.sin());
+                (u64::MAX - k as u64, from.into(), focus.into())
+            })
+            .collect();
+    }
     let wide = (n as f32).sqrt().ceil().max(1.0) as u32;
     (0..n)
         .filter(|k| k % 4 != 3 || (now + 0.3 * *k as f32) % 2.0 < 1.6)

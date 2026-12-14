@@ -3,6 +3,8 @@
 
 fn main() {
     let mut s = ae_render_sdk::build::Shaders::new("shaders");
+    s = s.variant("tonemap.frag", "tonemap_lights.frag", "LIGHT_STATS");
+    s = s.variant("lights_cluster.comp", "lights_cluster_stats.comp", "LIGHT_STATS");
     s = s.variant("cbt_prepare.comp", "cbt_prepare_mirror.comp", "MIRROR");
     s = s.variant("cbt_update.comp", "cbt_update_mirror.comp", "MIRROR");
     s = s.variant("terrain.vert", "terrain_mirror.vert", "MIRROR");

@@ -505,6 +505,7 @@ impl SceneModule for Scene {
             _ => None,
         };
         let post_inputs = post::Inputs {
+            stats: (env.setting_or("lights.stats", 0u8) != 0).then_some(lights.buffers),
             scene,
             volume,
             depth,

@@ -90,6 +90,9 @@ void main() {
     barrier();
     uint count = 0u;
     bool cut = false;
+#ifdef LIGHT_STATS
+    uint demand = 0u;
+#endif
     for (uint first = 0u; first < candidates; first += 64u) {
         uint k = first + lane;
         uint i = k < candidates ? tileLights[tile * LIGHT_PER_TILE + k] : 0u;
@@ -103,11 +106,17 @@ void main() {
         if (hit && place < MAX_PER_CLUSTER) {
             picked[place] = i;
         }
+#ifdef LIGHT_STATS
+        demand += sum;
+#endif
         cut = cut || count + sum > MAX_PER_CLUSTER;
         count = min(count + sum, MAX_PER_CLUSTER);
     }
     barrier();
     if (lane == 0u) {
+#ifdef LIGHT_STATS
+        if (demand > 0u) atomicMax(peakCluster, demand);
+#endif
         uint at = count > 0u ? atomicAdd(indexCount, count) : 0u;
         uint fits = at < LIGHT_INDEX_CAPACITY ? min(count, LIGHT_INDEX_CAPACITY - at) : 0u;
         if (cut || fits < count) {

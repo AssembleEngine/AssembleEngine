@@ -32,9 +32,10 @@ pub const MOST: usize = 8192;
 const SPRAYS: usize = MOST + MOST_FLARES;
 /// The most of them that light what is round them: a long light reaches many
 /// clusters.
-pub const MOST_LIGHTS: usize = 64;
+pub const MOST_LIGHTS: usize = 512;
 /// Half a beam's width, its glow's, metres.
 pub const WIDTH: f32 = 0.6;
+#[cfg(test)]
 pub use crate::effects::LINE_COLOR as HALO;
 const HALO_NITS: f32 = 14_000.0;
 /// The light along it: candela, how far it reaches and its radius, metres.
@@ -637,7 +638,7 @@ impl Beams {
         let (cat, t) = (crate::fx::catalogue(), rays::tuning());
         let shown = match c.beams_show {
             0 => Vec::new(),
-            n => rays::show(n, Vec3::from_slice(&f.focus), now),
+            n => rays::show(n, Vec3::from_slice(&f.focus), now, c.converge),
         };
         if self.rays.follow(now, observer, self.rows.at(alpha).chain(shown)) {
             self.flares.clear();
@@ -811,11 +812,11 @@ mod tests {
         let (looks, t) = (&crate::fx::tests::cat().looks, Tuning::default());
         let long = |z: f32, to: f32| Ribbon::new([0.0, 2.0, z], [to, 2.0, z], 1.0, 1.0, HALO);
         let lit = |r: &[Ribbon], t: &Tuning| -> Vec<Light> { lights(r.iter(), Vec3::ZERO, looks, t, |_| [1.0; 3]) };
-        let ribbons: Vec<Ribbon> = (0..100)
+        let ribbons: Vec<Ribbon> = (0..MOST_LIGHTS + 1)
             .map(|k| long(k as f32, 40.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0))
             .collect();
         let all = lit(&ribbons, &t);
-        assert_eq!((ribbons.len(), all.len()), (100, MOST_LIGHTS));
+        assert_eq!((ribbons.len(), all.len()), (MOST_LIGHTS + 1, MOST_LIGHTS));
         assert_eq!((all[0].position, all[0].half_length), ([20.0, 2.0, 0.0], 20.0));
         assert_eq!(all[0].direction, [1.0, 0.0, 0.0]);
         // Both views must light the same two beams straddling the target,

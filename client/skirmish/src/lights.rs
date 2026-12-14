@@ -511,7 +511,12 @@ impl Lights {
         };
         let bounds = compute(g, "lights bounds", spirv!("lights_bounds.comp"));
         let tiles = compute(g, "lights tiles", spirv!("lights_tiles.comp"));
-        let cull = compute(g, "lights cluster", spirv!("lights_cluster.comp"));
+        let shader: &[u8] = if env.setting_or("lights.stats", 0u8) != 0 {
+            spirv!("lights_cluster_stats.comp")
+        } else {
+            spirv!("lights_cluster.comp")
+        };
+        let cull = compute(g, "lights cluster", shader);
         let lift = compute(g, "lights ground", spirv!("lights_ground.comp"));
         let mut set = LightSet::default();
         for light in points(env) {

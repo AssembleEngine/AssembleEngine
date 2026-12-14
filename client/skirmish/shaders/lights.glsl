@@ -75,14 +75,14 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) LIGHTS_ACCESS buffer
     uint lightCount;
     uint indexCount;
     uint overflow;
-    uint dropped;
+    uint peakCluster;
     Light lights[];
 } ae_LightList[];
 #define AE_LIGHT_LIST ae_LightList[AE_BUF(AE_LIGHT_BASE + 1)]
 #define lightCount AE_LIGHT_LIST.lightCount
 #define indexCount AE_LIGHT_LIST.indexCount
 #define overflow AE_LIGHT_LIST.overflow
-#define dropped AE_LIGHT_LIST.dropped
+#define peakCluster AE_LIGHT_LIST.peakCluster
 #define lights AE_LIGHT_LIST.lights
 
 // Per cluster (offset, count) into lightIndex; per light its tiles and
