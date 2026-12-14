@@ -1,5 +1,6 @@
 // The beams' blocks (src/beams.rs): the table's slots are 0 the scene's
-// depth, 1 the frame block, 2 the beams, 3 the ground's slopes.
+// depth, 1 the frame block, 2 the beams, 3 the ground's slopes, 6 the last frame's
+// exposure, where the effects are captured.
 #define AE_DECLARE_PUSH 0
 #include "bindless.glsl"
 #include "program.glsl"
@@ -66,7 +67,8 @@ struct Spark {
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform BeamFrame {
     mat4 viewProj;
     vec4 camPos;  // xyz eye; w near plane (infinite reverse-Z: depth = near / z)
-    vec4 pixel;   // x: metres a pixel covers at a depth of 1 m; y: the clock of the sprays; z: half a beam's width, metres
+    vec4 pixel;   // x: metres a pixel covers at a depth of 1 m; y: the clock of the sprays; z: half a beam's width, metres;
+                  // w: the EV100 the scene is stored at
     Plasma plasmas[8];
     Look looks[8];
     Flare flares[8];
@@ -75,6 +77,28 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform BeamF
     vec4 ground;         // the ground's cell, 1 / its corners
 } ae_uniforms[];
 #define u AE_UNIFORMS
+
+float most3(vec3 c) {
+    return max(c.r, max(c.g, c.b));
+}
+
+// Too faint to draw: at most 1/255 of the display's white in what it gives and
+// 1/255 in what it hides. The tonemap scales the scene by the exposure, whose
+// EV moves little from one frame to the next; where the last frame's is not to
+// be had, it is taken to brighten as much as it can.
+#ifdef EFFECT_OIT
+layout(rgba32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly image2D ae_exposures[];
+#endif
+bool faint(vec3 light, vec3 glow, float hidden) {
+#ifdef EFFECT_OIT
+    float ev = imageLoad(ae_exposures[AE_BUF(6)], ivec2(0)).x;
+    float shown = ev > 0.0 && ev < 64.0 ? clamp(exp2(u.pixel.w - ev), 1.0 / 256.0, 256.0) : 1.0;
+#else
+    const float LEAST_EV = 10.0; // lighting.rs `MIN_EV100`
+    float shown = max(exp2(u.pixel.w - LEAST_EV), 1.0);
+#endif
+    return max(most3(max(light, glow)) * shown, hidden) <= 1.0 / 255.0;
+}
 
 struct Beam {
     vec4 from;  // w: how bright, of 1

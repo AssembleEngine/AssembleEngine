@@ -458,6 +458,7 @@ pub struct Beams {
     sampler: SamplerId,
     depth: ImageId,
     slopes: ImageId,
+    exposure: ImageId,
     /// How many of each kind are in the list, and where the sprays are that
     /// fly, after it.
     drawn: [u32; KINDS],
@@ -469,6 +470,7 @@ impl Beams {
         g: &mut Graph<M>,
         targets: Targets,
         slopes: ImageId,
+        exposure: ImageId,
         capture: Option<Capture>,
         get: impl Fn(&mut M) -> &Beams + Copy + 'static,
     ) -> Self {
@@ -591,7 +593,11 @@ impl Beams {
                         r.fill(c.buffer, 0, bytes, 0);
                     }),
             );
-            pass = pass.read_write(c.buffer, ShaderStage::Fragment);
+            // It only reads the exposure, the last frame's: as a writer it
+            // comes before the metering, which a reader would follow.
+            pass = pass
+                .read_write(c.buffer, ShaderStage::Fragment)
+                .image_read_write(exposure, ShaderStage::Fragment);
         }
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let s = get(m);
@@ -649,6 +655,7 @@ impl Beams {
             sampler,
             depth: targets.depth,
             slopes,
+            exposure,
             drawn: [0; KINDS],
             sprays: Vec::new(),
         }
@@ -756,7 +763,12 @@ impl Beams {
         let ubo = FrameUbo {
             view_proj: f.view_proj,
             cam_pos: [f.eye[0], f.eye[1], f.eye[2], f.clip[0]],
-            pixel: [2.0 / (tall.max(1e-6) * f.height.max(1) as f32), f.lod[1], WIDTH, 0.0],
+            pixel: [
+                2.0 / (tall.max(1e-6) * f.height.max(1) as f32),
+                f.lod[1],
+                WIDTH,
+                c.ev100,
+            ],
             plasmas,
             looks,
             flares,
@@ -786,6 +798,7 @@ impl Beams {
         if let Some(c) = self.capture {
             table[4] = ix.storage_buffer(c.buffer);
             table[5] = c.nodes;
+            table[6] = ix.storage_image(self.exposure);
         }
         up.write_pod(self.table, 0, &table);
     }

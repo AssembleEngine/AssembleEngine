@@ -95,19 +95,25 @@ pub struct Post {
     volume_drawn: bool,
 }
 
+/// The eased EV100, kept from frame to frame: what draws before the metering
+/// finds the last frame's in it.
+pub fn exposure<M>(g: &mut Graph<M>) -> ImageId {
+    g.image(
+        "exposure",
+        ImageSpec::color_2d(EXPOSURE_FORMAT, 1, 1, vk::USAGE_SAMPLED | vk::USAGE_STORAGE),
+        Class::State,
+    )
+}
+
 impl Post {
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
         c: &Config,
         inputs: Inputs,
+        exposure: ImageId,
         display: ImageId,
         get: impl Fn(&mut M) -> &mut Post + Copy + 'static,
     ) -> Self {
-        let exposure = g.image(
-            "exposure",
-            ImageSpec::color_2d(EXPOSURE_FORMAT, 1, 1, vk::USAGE_SAMPLED | vk::USAGE_STORAGE),
-            Class::State,
-        );
         let histogram = g.buffer(
             "exposure.histogram",
             EXPOSURE_BINS as u64 * 4,

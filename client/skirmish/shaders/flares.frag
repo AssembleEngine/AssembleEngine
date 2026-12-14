@@ -64,20 +64,27 @@ vec3 plasma(Flare f, vec3 p, float t, uint seed, bool gun, vec2 lean, float stre
     vec2 l = noise3(way * 2.1 + vec3(-0.6 * beat, 0.3 * beat, 0.4 * beat) + 20.0, seed ^ 0x41u);
     float tongue = 1.0 - abs(2.0 * l.y - 1.0);
     float edge = 0.62 + f.reach.x * (1.1 * (l.x - 0.5) + 0.9 * tongue * tongue * tongue);
+    // Noise eats its edge more than its middle. Where the most of it (1)
+    // leaves nothing, the rest of it is not worth taking.
+    float out_ = r / max(edge, 0.15), eaten = 0.7 * f.stir.y;
+    if (out_ - 0.5 * eaten >= 1.0) {
+        return vec3(0.0, 0.0, out_);
+    }
     vec3 q = p * f.stir.x - vec3(f.stir.w * f.stir.x * t, 0.0, 0.0);
     vec2 bend = noise3(q * 0.6 + 11.0, seed ^ 0xa3u) * 2.0 - 1.0;
     q += vec3(bend.x, bend.yx) * f.stir.z * f.stir.x;
     vec2 m = noise3(q, seed ^ 0x1fu);
     float n = m.x;
     float ridge = 1.0 - abs(2.0 * m.y - 1.0);
+    if (out_ + eaten * (0.5 - mix(n, 0.62 * n + 0.38, fine)) >= 1.0) {
+        return vec3(0.0, 0.0, out_);
+    }
     if (fine > 0.0) {
         vec2 g = noise3(q * 2.3 + 5.0, seed ^ 0x77u);
         n = mix(n, 0.62 * n + 0.38 * g.x, fine);
         ridge = mix(ridge, 1.0 - abs(2.0 * mix(m.y, g.y, 0.45) - 1.0), fine);
     }
-    // Noise eats its edge more than its middle.
-    float out_ = r / max(edge, 0.15);
-    float body = 1.0 - smoothstep(0.45, 1.0, out_ + f.stir.y * 0.7 * (0.5 - n));
+    float body = 1.0 - smoothstep(0.45, 1.0, out_ + eaten * (0.5 - n));
     if (!gun) {
         float chunks = smoothstep(0.26, 0.66, n + 0.18 * ridge);
         body *= mix(1.0, chunks, smoothstep(0.2, 0.8, out_));

@@ -21,6 +21,9 @@ void main() {
     float ends = smoothstep(0.0, 3.0, inPlace.x) * smoothstep(0.0, 1.5, inEdges.z - inPlace.x);
     float bright = mix(inEdges.x, inEdges.y, inPlace.y) * streaks * ends * soft;
     vec3 tint = inGlow.rgb;
+    // The most the wake's noise can make of it.
+    float fade = (1.0 - inWake.w) * (1.0 - inWake.w);
+    if (faint(tint * bright * (inWake.w > 0.0 ? 2.3 * 1.5 * fade : 1.0), vec3(0.0), 0.0)) discard;
     if (inWake.w > 0.0) {
         // Anchor the eddies in the air across strip boundaries. The hotter
         // strands persist as the surrounding haze disperses.
@@ -35,10 +38,9 @@ void main() {
         float width = 0.09 + 0.15 * age;
         float wisps = exp(-ridge * ridge / (width * width));
         float haze = smoothstep(0.05, 0.9, swirl.x + 0.3 * fine.y - age);
-        bright *= (0.45 + haze * (0.6 + 1.25 * wisps)) * (1.0 - age) * (1.0 - age);
+        bright *= (0.45 + haze * (0.6 + 1.25 * wisps)) * fade;
         tint *= mix(vec3(1.5, 1.4, 1.0), vec3(0.8, 0.4, 0.85), age);
     }
-    if (bright < 0.001) discard;
     outColor = vec4(tint * bright, 0.0);
     outGlow = outColor * 0.1;
 #ifdef EFFECT_OIT

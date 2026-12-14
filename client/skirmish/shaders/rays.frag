@@ -12,6 +12,9 @@
 // on the side that faces the eye, where it is smaller yet. One way fades into
 // the next.
 // What is finer than a pixel gives way to its mean.
+// A place where all the noise could make of it is too faint to see is not
+// drawn, and where that is so of the sheath and the corona alone the noise is
+// not taken.
 #include "beams.glsl"
 #define EFFECT_CAPTURE
 #include "effects_oit.glsl"
@@ -215,15 +218,67 @@ void main() {
     uint threadCount = uint(l.threads.w);
     float seen = smoothstep(2.0, 5.0, detail) * smoothstep(0.1, 0.4, across) * inLife.w;
 
+    // The layers without their noise (core, sheath, corona, halo): as if it
+    // were a ribbon, and through it.
+    vec4 ribbon = vec4(0.0), volume = vec4(0.0);
+    if (flat_ > 0.0) {
+        float clear = smoothstep(-0.5, 0.5, scene - mid) / max(across, 0.4);
+        ribbon = clear * exp(-vec4(coreSoft * dot(q, q), vec3(sheathK, coronaK, l.halo.w) * r2));
+    }
+    if (flat_ < 1.0) {
+        volume = vec4(through(coreSoft), through(sheathK), through(coronaK), through(l.halo.w));
+    }
+    // What each is times, but for the noise.
+    vec3 own_ = l.mid.rgb + inTint.rgb * l.mid.w;
+    float coreGain = pow(coreSoft / coreK, 0.32) * (1.0 + l.flow.z * (0.6 * swell + 0.5 * packet) + 0.6 * burn + 1.5 * flash) * inLife.x * lead;
+    float sheathGain = gain * inLife.y * lead;
+    float coronaGain = window * (1.0 + 0.5 * l.waves.w * swell + 0.5 * flash + burn) * inLife.z * lead;
+    float haloGain = window * inLife.z * lead;
+    float threadGain = window * seen * (0.75 + 0.5 * swell + 0.8 * packet * min(l.packets.w, 1.0)) * lead;
+    float arcGain = seen * l.arcs.x;
+    float hides = l.hot.w * mix(0.25, 1.0, inLife.x);
+
+    // The most that can be here: `plasma` and `shreds` at their greatest, and
+    // a filament and an arc as far out as they go.
+    bool noisy;
+    {
+        vec4 layers = mix(volume, ribbon, flat_);
+        float high = 1.0 + 1.6 * l.stir.w;
+        float dense = min(layers.y * mix(1.0, high * sqrt(high), middle), most) * sheathGain;
+        float torn = min(layers.z * (1.0 + l.flow.w), most) * coronaGain;
+        vec3 plasmaLight = max(max(l.cold.rgb, own_), l.hot.rgb) * dense * 2.25 + l.corona.rgb * torn;
+        float plasmaHides = hides * (1.7 * dense + 0.7 * torn);
+        noisy = !faint(plasmaLight * inShown.y, plasmaLight * (l.torn.z * inShown.y), plasmaHides * inShown.y);
+
+        float coreMost = min(layers.x, 2.0 * most) * coreGain;
+        float farThread = 2.45 * l.wind.x * spread, farArc = 0.5 * l.wind.x + 1.4 * l.arcs.y + 0.27;
+        float lean = 1.0 + pow(farThread * l.wind.z * radius / own, 2.0);
+        vec2 gap = max(abs(off) - vec2(farThread, farArc), 0.0);
+        vec2 thick = vec2(7.84 * l.wind.y * l.wind.y, 0.0009) + 0.4 * px * px;
+        float strands = dot(exp(-gap * gap / (thick * vec2(lean, 1.0))), vec2(l.threads.w * threadGain / across, l.torn.w * arcGain));
+        vec3 all = l.core.rgb * coreMost + plasmaLight + l.halo.rgb * min(layers.w, most) * haloGain + l.threads.rgb * strands;
+        vec3 blooms = (plasmaLight + own_ * (0.6 * coreMost + strands)) * l.torn.z;
+        if (faint(all * inShown.y, blooms * inShown.y, plasmaHides * inShown.y)) {
+            discard;
+        }
+    }
+
     float core = 0.0, sheath = 0.0, corona = 0.0, halo = 0.0, ridge = 0.0, threads = 0.0;
     vec2 n;
-    if (flat_ > 0.0) {
-        // As if it were a ribbon: once, on the skin that faces the eye.
-        float clear = smoothstep(-0.5, 0.5, scene - mid) / max(across, 0.4);
-        core = exp(-coreSoft * dot(q, q)) * clear;
-        sheath = exp(-sheathK * r2) * clear;
-        corona = exp(-coronaK * r2) * clear;
-        halo = exp(-l.halo.w * r2) * clear;
+    if (!noisy) {
+        vec4 layers = mix(volume, ribbon, flat_);
+        core = layers.x;
+        sheath = layers.y;
+        corona = layers.z;
+        halo = layers.w;
+        ridge = 0.3;
+    }
+    if (noisy && flat_ > 0.0) {
+        // Once, on the skin that faces the eye.
+        core = ribbon.x;
+        sheath = ribbon.y;
+        corona = ribbon.z;
+        halo = ribbon.w;
         float skin = 0.5 / sheathK;
         n = plasma(l, x, q - into * sqrt(skin) * exp(-0.5 * r2 / skin), t, own, middle, fine, seed);
         n.y /= max(n.x, 0.05);
@@ -231,13 +286,11 @@ void main() {
         sheath *= n.x;
         ridge = n.y;
     }
-    if (flat_ < 1.0) {
+    if (noisy && flat_ < 1.0) {
         vec4 skin = vec4(core, sheath, corona, halo);
         float skinRidge = ridge;
-        core = through(coreSoft);
-        sheath = through(sheathK);
-        corona = through(coronaK);
-        halo = through(l.halo.w);
+        sheath = volume.y;
+        corona = volume.z;
         // The noise along the ray, through where the sheath is and what
         // of the corona is seen: the sheath's mean is weighed by how
         // dense that is there, the corona's by its own.
@@ -265,11 +318,11 @@ void main() {
         corona *= mix(1.0, torn / round_, l.flow.w);
         sheath *= n.x;
         ridge = mix(n.y, skinRidge, flat_);
-        vec4 volume = mix(vec4(core, sheath, corona, halo), skin, flat_);
-        core = volume.x;
-        sheath = volume.y;
-        corona = volume.z;
-        halo = volume.w;
+        vec4 layers = mix(vec4(volume.x, sheath, corona, volume.w), skin, flat_);
+        core = layers.x;
+        sheath = layers.y;
+        corona = layers.z;
+        halo = layers.w;
     }
     // The filaments: where the ray passes each nearest, in closed form.
     float mx = (ox + mid * dx) * radius;
@@ -315,24 +368,23 @@ void main() {
 
     // Spread wider it is dimmer (not by all of it: it is what is seen from
     // afar), or a distant beam would be white.
-    core = min(core, 2.0 * most) * pow(coreSoft / coreK, 0.32) * (1.0 + l.flow.z * (0.6 * swell + 0.5 * packet) + 0.6 * burn + 1.5 * flash) * inLife.x * lead;
+    core = min(core, 2.0 * most) * coreGain;
     // How dense the sheath is: its colour goes by it, so it whitens nowhere.
-    float dense = min(sheath, most) * gain * inLife.y * lead;
+    float dense = min(sheath, most) * sheathGain;
     float heat = dense * (0.45 + 1.6 * ridge);
-    vec3 own_ = l.mid.rgb + inTint.rgb * l.mid.w;
     vec3 body = mix(l.cold.rgb, own_, smoothstep(0.05, 0.55, heat));
     body = mix(body, l.hot.rgb, smoothstep(0.75, 1.9, heat));
     body *= dense * (0.35 + 1.9 * ridge) / (1.0 + 0.25 * dense);
-    corona = min(corona, most) * window * (1.0 + 0.5 * l.waves.w * swell + 0.5 * flash + burn) * inLife.z * lead;
-    halo = min(halo, most) * window * inLife.z * lead;
-    threads *= window * seen * (0.75 + 0.5 * swell + 0.8 * packet * min(l.packets.w, 1.0)) * lead;
-    arcs *= seen * l.arcs.x;
+    corona = min(corona, most) * coronaGain;
+    halo = min(halo, most) * haloGain;
+    threads *= threadGain;
+    arcs *= arcGain;
 
     vec3 light = l.core.rgb * core + body + l.corona.rgb * corona + l.halo.rgb * halo + l.threads.rgb * (threads + arcs);
     // The sheath hides what is behind it, whose light would wash its colour
     // out; the corona a little.
     // What is left of one that is off is a glow, and hides little.
-    float hidden = 1.0 - exp(-l.hot.w * mix(0.25, 1.0, inLife.x) * (1.7 * dense + 0.7 * corona));
+    float hidden = 1.0 - exp(-hides * (1.7 * dense + 0.7 * corona));
     outColor = vec4(light, hidden) * inShown.y;
     // The plasma blooms, in its colour; the core hardly.
     outGlow = vec4((body + l.corona.rgb * corona + own_ * (0.6 * core + threads + arcs)) * (l.torn.z * inShown.y), 0.0);

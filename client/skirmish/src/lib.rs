@@ -495,7 +495,9 @@ impl SceneModule for Scene {
         } else {
             None
         };
-        let draw_beams = |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, capture, beams_of);
+        let exposure = post::exposure(g);
+        let draw_beams =
+            |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, exposure, capture, beams_of);
         let mut beams = capture.map(|_| draw_beams(g));
         if let Some(p) = &particles {
             if refraction.is_none() {
@@ -518,7 +520,7 @@ impl SceneModule for Scene {
             glow,
             vision: c.vision.map(|_| received.vision),
         };
-        let post = post::Post::declare(g, &c, post_inputs, display, |s: &mut Scene| &mut s.post);
+        let post = post::Post::declare(g, &c, post_inputs, exposure, display, |s: &mut Scene| &mut s.post);
         let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
         rays::start(env, fx::catalogue());
         let mut scene = Scene {

@@ -54,16 +54,10 @@ vec3 unpackLight(uint v) {
 }
 
 #ifdef EFFECT_CAPTURE
-// Dimmer than this in all it gives and hides, a fragment is not worth a
-// node: it blends into the scene behind the puffs.
-const float EFFECT_FAINT = 0.004;
-
 // The original scene attachments double as the overflow layer behind
 // the sorted stream. Successful captures must not blend there as well.
 void submitEffect(float z, vec4 color, vec3 glow) {
-    if (gl_HelperInvocation || (color == vec4(0.0) && glow == vec3(0.0))) discard;
-    vec3 most = max(color.rgb, glow);
-    if (max(max(most.r, most.g), max(most.b, color.a)) < EFFECT_FAINT) return;
+    if (gl_HelperInvocation || faint(color.rgb, glow, color.a)) discard;
     uvec2 size = uvec2(textureSize(AE_PROGRAM_IMAGE(0), 0));
     uvec2 px = uvec2(gl_FragCoord.xy);
     uint slot = atomicAdd(fxWords[0], 1u);

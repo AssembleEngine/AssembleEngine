@@ -151,6 +151,7 @@ digraph frame_graph {
   p27 -> p29 [label="effects.fragments"];
   p27 -> p30 [label="scene"];
   p27 -> p30 [label="glow"];
+  p27 -> p33 [label="exposure"];
   p28 -> p15 [label="particles.state"];
   p28 -> p15 [label="particles.keys"];
   p28 -> p15 [label="particles.indirect"];
