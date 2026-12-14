@@ -3591,7 +3591,7 @@ Steps (commit and stop for compaction after each):
     - Every list is in light order, compacted by a workgroup prefix sum, so sums are the same
       every run. Cuts are counted (`LightStats`): at most 1024 lights a tile and a cluster
       (256 a cluster until 2026-12-14), 8192 a frame.
-  - The grid: 40×24 tiles (about 32 px at 1280×720) × 16 slices. The slices are spaced
+  - The grid: 40×24 tiles (about 32 px at 1280×720) × 16 slices (48 since 2026-12-14). The slices are spaced
     exponentially over the depths the map's height range (plus 80 m) can occupy in view
     (`lights::depth_range`, from the frustum's corner rays), not over a fixed near and far.
     `AE_LIGHT_SLICES` overrides the slice count, to measure.
@@ -13861,8 +13861,8 @@ works and its settings.
   a pixel, pixels that differ by more than 24 of 255 from a pool that holds everything: 66,731 before and 4,323 now (of
   1600x900; 57 at most); between two runs, 107 at most before and 5 now. With room for all, no pixel changes.
 - **Known**: when more is asked for than the pool has, the faint parts of beams are behind all puffs. A sudden jump (a cut
-  of the camera) may overflow it for some frames, until the cut has risen. The timings below are from before the last seven
-  changes (zooming, colour, blocks, lasers that went out, depth, too faint, the cut).
+  of the camera) may overflow it for some frames, until the cut has risen. The timings of the next table are from before the
+  last seven changes (zooming, colour, blocks, lasers that went out, depth, too faint, the cut); those after it are newer.
 
 **The merge, measured** (2026-12-14; RTX 3060 Ti, driver 620.85.02, release, offscreen, 300 frames a run, three rounds in
 changing order, the middle one given; a desktop and a browser were open). "First 12" is the branch at 32cb495, a pixel
@@ -13888,6 +13888,40 @@ between puffs; "bins" is what there is now. "Overlay" is `particles.effect_oit=0
   with 529) and not in the battle.
 - The bins against all fragments in exact order, pixels that differ by more than 8 of 255 at 1280x720: 21 with 100
   beams, 93 with 200 at one place, 1,002 with 529. Two runs of the bins differ in 0 to 3.
+
+**Sampling by tile, thinner light slices, cheaper plasma, measured** (2026-12-14; the same machine, driver and method, the
+same host program with three client modules, one warm-up run and three rounds in changing order, the middle one given).
+"Before" is 6045899, "cut" is 0a49c8d (the pool's cut, above) and "now" is 729f6d1. What changed from "cut" to "now"
+(GAME_RENDERING.md § The move has how it works): tiles with captured effects trace every pixel and the others one of each
+2x2 block, the clusters have 48 depth slices for 16 and a closer test for beams, the plasma's noise is read from a
+texture, and a beam's box turns to the eye. "Checkerboard" is "now" with `particles.quad=0`. The battle is `live-mech`,
+1,000 mechs a side: far at 500 m, near at 120 m, close at 60 m.
+
+| GPU total, ms | before | cut | now | now against cut | checkerboard |
+|---|---|---|---|---|---|
+| battle, far, 720p | 4.42 | 4.49 | 3.59 | -20% | 4.41 |
+| battle, near, 720p | 5.73 | 5.46 | 4.44 | -19% | 4.94 |
+| battle, near, 1440p | 17.87 | 17.01 | 12.95 | -24% | 13.50 |
+| battle, close, 1440p, 4x MSAA | 16.36 | 15.25 | 12.32 | -19% | 12.67 |
+| `lasers`, 100 beams, 1440p | 7.25 | 7.26 | 6.16 | -15% | 6.29 |
+| `battle` (explosions, no beams), 1440p | 5.93 | 5.92 | 5.66 | -4% | 5.88 |
+| `lights-1000`, 720p | 1.57 | 1.58 | 1.59 | +1% | not taken |
+| `lights-4000`, 720p | 2.25 | 2.25 | 2.12 | -6% | not taken |
+
+| Pass in the battle, near, 1440p, ms | before | cut | now |
+|---|---|---|---|
+| `terrain` | 4.65 | 4.65 | 2.63 |
+| `beams` | 6.40 | 6.03 | 4.52 |
+| `particles packets` | 3.27 | 2.73 | 2.13 |
+| `units` | 0.42 | 0.42 | 0.27 |
+| `lights` | 0.19 | 0.19 | 0.46 |
+
+- The slices and the beams' test save 2.0 ms of `terrain` there and cost 0.27 ms of `lights`.
+- The cut makes the battle near and close 5 to 7% faster and from afar 1.6% slower.
+- The render thread's CPU is the same within its noise.
+- Rounds agree to about 1%, but for the first run of "before" (6.08 against 5.73 ms).
+- **Not measured**: 3840x1600, 10,000 a side, single slow frames (these are medians), many beams at one place, and the
+  beams' box and the noise texture each alone.
 
 Open items are under TODO, "Weapons".
 
@@ -13969,8 +14003,9 @@ time, without compiling (but with 17 s of building the client module) and withou
   - Beams, flashes and bolts are sorted with the particles only in the full-resolution packets
     (§ Effects merged with the particles). With the sorted and half-resolution blends their pass runs after, so one
     shines through the smoke and fire before it.
-  - The merge's cost (§ The merge, measured): in the battle from afar it is about half of the GPU's time, and many beams
-    at one place are slower than with 12 fragments a pixel.
+  - The merge's cost (§ The merge, measured): in the battle from afar it was about half of the GPU's time, and many beams
+    at one place were slower than with 12 fragments a pixel. The battle is faster since (the tables after it); neither
+    the overlay nor many beams at one place were measured again.
   - Beams: `pierce`; shooting at `projectile`s.
   - Not measured (with the user's consent): the sim's `beam_aims` and `beams` in a battle of thousands; the lasers
     with 10,000 a side.
