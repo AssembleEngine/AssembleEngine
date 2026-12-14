@@ -13835,9 +13835,18 @@ works and its settings.
   in the same 5 s.
 - **A beam's end and its flare** were about as deep, so which covered the other changed with the view. A flare's depth is
   now its near side's, and sparks are 4 m before theirs.
+- **Too faint to draw** (2026-12-14). A fragment of a beam, flare, bolt, spark or sweep that gives and hides at most 1/255
+  of the display's white is dropped; before, one under 0.004 took no node and was blended behind the puffs. The cutoff
+  follows the exposure, the last frame's (auto-exposure is on in the window, off in captures unless `--auto-exposure`).
+  `rays.frag` bounds what the noise could make of a place before it takes any, and drops the place, or draws it without
+  the noise where only the sheath and the corona are too faint. A flare's plasma stops at the first noise that shows the
+  place is empty, which changes nothing. Captures with auto-exposure on, against the build before, pixels that differ by
+  more than 2 and by more than 4 of 255: one beam at 40 m and 100 beams none (3 at most), 200 at one place 0.14% and 12
+  pixels (20 at most), the battle of 3,000 a side at tick 2250 (1920x800) 0.018% and 23 pixels (18 at most). No
+  fragment of a ray above the cutoff was dropped in these. What it saves is not measured.
 - **Known**: when the pool is full, the farthest beams and the sweeps are behind all puffs, and which of two crossing
-  beams is in front may change. The timings below are from before the last five changes (zooming, colour, blocks, lasers that
-  went out, depth).
+  beams is in front may change. The timings below are from before the last six changes (zooming, colour, blocks, lasers that
+  went out, depth, too faint).
 
 **The merge, measured** (2026-12-14; RTX 3060 Ti, driver 620.85.02, release, offscreen, 300 frames a run, three rounds in
 changing order, the middle one given; a desktop and a browser were open). "First 12" is the branch at 32cb495, a pixel
