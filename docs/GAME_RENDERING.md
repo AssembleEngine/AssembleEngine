@@ -408,6 +408,11 @@ over 130 ms. Its muzzle flare lasts 340 ms and its impact 460 ms. That leaves
 a visible break in the beam between the Fox's shots while sparks cool across
 shots. Continuous beams still follow the simulation's on/off signal.
 
+Continuous beams are green, with a muzzle and an impact of their own (`steady_muzzle`,
+`steady_impact`); the instant lasers stay blue. The plasma of beams, bolts and flares is
+marched at places that hold still as the camera zooms (`march.glsl`): a step that a closer
+view adds fades in, so the noise does not jump.
+
 Continuous beams use `heavy_sweep`. A turn leaves 50 ms of motion blur and
 a 220 ms wake at any frame rate. The renderer samples up to eight intervals of beam history,
 clips each to the shorter of the two lengths and shades the wake with
@@ -450,7 +455,8 @@ module both need rebuilding to enable capture.
 - Each effect shader submits its exposed colour, opacity and independent glow to
   `effects_oit.glsl`. Each plasma volume uses one representative view depth per pixel,
   clamped to the visible integration interval. A long volume seen end-on can still cross
-  a puff within that interval.
+  a puff within that interval. A flare's depth is its near side's and a spark's is 4 m nearer
+  than it is, so that a beam ends inside its flare and the sparks fly before it from any view.
 - The packet walk picks the 16 nearest fragments of each pixel's list and merges them with
   puffs in ascending view depth. Those past them are added up in eight bins by depth, and a
   bin is blended at its mean depth: its mean colour by what it covers together. So a list is
@@ -458,12 +464,15 @@ module both need rebuilding to enable capture.
   frame drawn twice is the same but for rounding.
   Foreground opacity attenuates both light and glow.
   A skipped checkerboard pixel is traced where it or a neighbour has a captured fragment.
-- `effects.fragments` allocates four bytes per pixel plus a shared pool of 24-byte
-  fragments, up to two per screen pixel on average, with a 128 MiB total limit.
+- `effects.fragments` allocates four bytes per pixel plus a shared pool of 16-byte
+  fragments, up to three per screen pixel on average, with a 256 MiB total limit (2.5 per
+  pixel at 3840x1600), or 128 MiB without `DECLARE_LARGE_BUFFERS`. It is a `State` buffer: the frames in
+  flight share one copy. A fragment that gives and hides less than 0.004 takes none of it and
+  blends into the background.
   The first two words count attempted pool allocations and overflows. Fragments beyond
-  the pool blend directly into the background, behind all puffs, and which ones depends on
-  their order of arrival. Sweeps stop at three quarters of the pool, so that they do not
-  crowd out beams and flares. The overlay is used if the header cannot fit.
+  the pool blend directly into the background, behind all puffs. Sparks are submitted first,
+  then flares, bolts and beams (the nearest bolts and beams first), and sweeps last, so those are mostly
+  what lies behind the rest anyway. The overlay is used if the header cannot fit.
 - The GPU test `beams_glow_along_their_lines` swaps opaque smoke from behind a beam
   to in front of it. `ae-client --bench lasers` exercises moving beams and their impacts.
 

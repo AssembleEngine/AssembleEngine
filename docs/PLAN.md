@@ -13806,6 +13806,10 @@ works and its settings.
   lights, as a tile does, where 256 cut the lists of many beams at one place.
 - **Looks**: the steady beam's is `heavy_sweep`, with blur and a 220 ms wake; flashes and flares follow the units they
   touch; instant lasers last 230 ms and fade over 130.
+- **Zooming** (2026-12-14). The flares, beams and bolts took a whole number of steps by their size on the screen, so
+  each change of it moved every sample and the noise jumped. `march.glsl` keeps the places, a power of two apart, and
+  fades the ones between in and out.
+- **Colour**: beams that stay on are green, to tell them from the instant lasers.
 - **Checked** (RTX 3060 Ti, offscreen at 1280x720, 20 units, validation on, no message). The same capture twice, pixels
   that differ by more than 8 of 255:
 
@@ -13819,8 +13823,21 @@ works and its settings.
   tests: the wake at 30 to 1,000 Hz, a bolt whose target goes out of sight. Golden:
   `skirmish_effects_capture_present`. The GPU tests of beams, bolts and lights. **Not**: in a window; the full
   GPU suite.
-- **Known**: past two fragments a pixel over the whole screen (less above about 1440p, by the 128 MiB limit) the pool is
-  full, and what it refuses is drawn behind all puffs, in blocks that may change from frame to frame.
+- **Blocks in beams and flares** (2026-12-14). At 3840x1600 the pool held 0.74 fragments a pixel, and a battle of 3,000
+  a side, seen from 38 to 90 m, asks for 1.0 to 2.5 (ticks 2100 to 2700). Once it was full, what came later was drawn
+  behind the rest, in the blocks the GPU draws in, other ones each frame: beams showed through their flares. Now
+  fragments too faint to see take no place (1.4 to 1.6 a pixel in the two densest views), one takes 16 bytes and not 24,
+  the nearest beams come first and the sweeps last, and the frames in flight share one pool of at most 256 MiB where
+  each had its own of 128: 2.5 a pixel at 3840x1600.
+- **Lasers that went out for a moment** (2026-12-14). In a crowd others brush past a gun's muzzle for 1 to 8 ticks; the
+  sim's beam is then on and of no length, and the client took it for one that went off, and lit it again with its flash:
+  6 times in 5 s of the battle among some 350 beams. It is now drawn as it was for up to 0.3 s (`rays.rs`, `HOLDS`): none
+  in the same 5 s.
+- **A beam's end and its flare** were about as deep, so which covered the other changed with the view. A flare's depth is
+  now its near side's, and sparks are 4 m before theirs.
+- **Known**: when the pool is full, the farthest beams and the sweeps are behind all puffs, and which of two crossing
+  beams is in front may change. The timings below are from before the last five changes (zooming, colour, blocks, lasers that
+  went out, depth).
 
 **The merge, measured** (2026-12-14; RTX 3060 Ti, driver 620.85.02, release, offscreen, 300 frames a run, three rounds in
 changing order, the middle one given; a desktop and a browser were open). "First 12" is the branch at 32cb495, a pixel
