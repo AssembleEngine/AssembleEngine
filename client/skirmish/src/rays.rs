@@ -240,8 +240,9 @@ pub struct Rays {
 /// How long before a beam as drawn gets there the sim says that it burns a
 /// place, seconds: two ticks and a frame.
 const SAID_BEFORE: f32 = 0.09;
-/// The most of where a beam was that is kept.
-const MOST_WAS: usize = 48;
+/// How far apart the places where a beam was are kept, seconds, however fast
+/// the frames come (the last frame's is always kept).
+const WAS_APART: f32 = 0.004;
 
 impl Rays {
     /// The beams `lines` (by entity) at `now`, as `observer` sees them. Those
@@ -295,9 +296,13 @@ impl Rays {
                 for w in &mut r.was {
                     w.0 += dt;
                 }
+                let n = r.was.len();
+                if n > 1 && r.was[n - 2].0 - r.was[n - 1].0 < WAS_APART {
+                    r.was.pop_back();
+                }
                 r.was.push_back((dt, r.from, r.to));
                 // One from before what is drawn, to find where it was then.
-                while r.was.len() > MOST_WAS || r.was.get(1).is_some_and(|w| w.0 >= self.keeps) {
+                while r.was.get(1).is_some_and(|w| w.0 >= self.keeps) {
                     r.was.pop_front();
                 }
             }
@@ -653,7 +658,7 @@ mod tests {
     #[test]
     fn a_sweep_cools_at_the_same_rate_across_frame_rates() {
         let cat = crate::fx::tests::cat();
-        for hz in [30, 60, 144] {
+        for hz in [30, 60, 144, 240, 1000] {
             let mut rays = Rays::default();
             let mut out = Vec::new();
             for frame in 0..=hz {
@@ -661,6 +666,7 @@ mod tests {
                 rays.follow(now, 0, at(now.min(0.5)));
                 out.clear();
                 rays.draw(cat, &mut out);
+                assert!(rays.rays[&7].was.len() < 64, "{hz} Hz: {}", rays.rays[&7].was.len());
                 if frame == hz / 2 {
                     let wake: Vec<_> = out
                         .iter()

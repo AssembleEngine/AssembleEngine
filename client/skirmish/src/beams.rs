@@ -395,7 +395,7 @@ fn parted(all: &[Ribbon], order: &[u32]) -> (Vec<Ribbon>, [u32; KINDS]) {
 }
 
 /// Sparse lists shared by the effect draws and full-resolution packet walk.
-/// Two counters, one flag per tile, count and head per pixel, then a pool
+/// Two counters, one flag per tile, a head per pixel, then a pool
 /// of six-word nodes shared across the screen (effects_oit.glsl).
 #[derive(Clone, Copy)]
 pub struct Capture {
@@ -410,10 +410,10 @@ impl Capture {
         let pixels = u64::from(w) * u64::from(h);
         let tiles = u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
         let tile_bytes = 4 * (2 + tiles);
-        let header_bytes = tile_bytes + 8 * pixels;
+        let header_bytes = tile_bytes + 4 * pixels;
         // Stay within the minimum Vulkan storage buffer range. At very
         // large extents even the header may not fit, so use the overlay.
-        let nodes = pixels.min((128u64 << 20).saturating_sub(header_bytes) / 24);
+        let nodes = (2 * pixels).min((128u64 << 20).saturating_sub(header_bytes) / 24);
         if nodes == 0 {
             return None;
         }

@@ -239,6 +239,8 @@ struct Running {
     /// Previous interpolated positions of the firing unit and contact.
     source: Option<Vec2>,
     target: Option<Vec2>,
+    /// The contact's unit has had a row (seen, or on the radar).
+    known: bool,
     /// The effect's time when that was first seen dying or gone.
     lost: Option<f32>,
 }
@@ -438,6 +440,7 @@ impl Fx {
             marked: false,
             source: None,
             target: None,
+            known: false,
             lost: None,
         });
     }
@@ -486,14 +489,17 @@ impl Fx {
                     r.at.sent[0] += moved.x;
                     r.at.sent[2] += moved.y;
                 }
-                let there = contact_at(feed, r.at.to, alpha);
-                if let Some(p) = there {
+                if let Some(p) = contact_at(feed, r.at.to, alpha) {
                     let moved = p - r.target.replace(p).unwrap_or(p);
                     (end[0], end[2]) = (end[0] + moved.x, end[2] + moved.y);
                 }
+                // Out of sight but on the radar it still stands: the end
+                // stays where it was last seen, and the shot gets there.
+                let there = entity_at(feed, r.at.to, alpha).is_some();
+                r.known |= there;
                 let dead = match there {
-                    Some(_) => feed.is_some_and(|f| f.is_dying(r.at.to)),
-                    None => r.target.is_some(),
+                    true => feed.is_some_and(|f| f.is_dying(r.at.to)),
+                    false => r.known,
                 };
                 if dead {
                     r.lost.get_or_insert(t);
@@ -1078,6 +1084,28 @@ pub mod tests {
         fx.advance(8.4, Some(&feed), 1.0, &mut out);
         assert!(!hits(&out).is_empty());
         fx.advance(9.0, Some(&feed), 1.0, &mut out);
+        // It drives out of sight, still on the radar: they hit where it was
+        // last seen. Gone from there too, they fly on.
+        feed.dying[0] = false;
+        for (gone, t) in [(false, 20.0), (true, 30.0)] {
+            fx.from_records(&[r], 11, 0.0, 0, t, None);
+            fx.advance(t, Some(&feed), 1.0, &mut out);
+            feed.columns[ATTR_VIEW][0] = VIEW_SEEN + 1;
+            feed.columns[ATTR_X][0] = 300f32.to_bits();
+            out.clear();
+            fx.advance(t + 0.03, Some(&feed), 1.0, &mut out);
+            if gone {
+                feed.entities[0] = 8;
+                fx.advance(t + 0.04, Some(&feed), 1.0, &mut out);
+            }
+            fx.advance(t + 0.4, Some(&feed), 1.0, &mut out);
+            assert_eq!(hits(&out).is_empty(), gone);
+            assert!(hits(&out).iter().all(|s| s.at.x == 110.0), "{:?}", hits(&out));
+            fx.advance(t + 1.0, Some(&feed), 1.0, &mut out);
+            feed.columns[ATTR_VIEW][0] = VIEW_SEEN;
+            feed.columns[ATTR_X][0] = 115f32.to_bits();
+            feed.entities[0] = 7;
+        }
         // One that met nothing flies on too.
         r.flags |= FX_MISSED;
         feed.dying[0] = false;

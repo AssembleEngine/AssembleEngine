@@ -68,6 +68,8 @@ struct Case {
     encoding: OutputEncoding,
     /// The depth prepass's samples a pixel (`msaa`).
     msaa: u32,
+    /// The device lets fragment shaders write storage buffers.
+    stores: bool,
 }
 
 impl Case {
@@ -79,6 +81,7 @@ impl Case {
             output,
             encoding,
             msaa: 1,
+            stores: false,
         }
     }
 
@@ -90,6 +93,7 @@ impl Case {
             output: Output::Present,
             encoding: OutputEncoding::Sdr,
             msaa: 1,
+            stores: false,
         }
     }
 
@@ -132,7 +136,13 @@ impl Case {
             height: EXTENT.height,
             color_format: vk::Format::B8G8R8A8_SRGB,
             // A device that pins 32-lane subgroups (the packets).
-            flags: inputs.flags() | ae_render_abi::module::DECLARE_SUBGROUP_32,
+            flags: inputs.flags()
+                | ae_render_abi::module::DECLARE_SUBGROUP_32
+                | if self.stores {
+                    ae_render_abi::module::DECLARE_FRAGMENT_STORES
+                } else {
+                    0
+                },
             encoding: self.encoding,
             levels: LEVELS,
             working: Default::default(),
@@ -197,6 +207,13 @@ fn baked_plans_match_the_golden_dot_files() {
     let cases = [
         ("skirmish_present", Case::land(Output::Present, OutputEncoding::Sdr)),
         ("skirmish_readback", Case::land(Output::Readback, OutputEncoding::Sdr)),
+        (
+            "skirmish_effects_capture_present",
+            Case {
+                stores: true,
+                ..Case::land(Output::Present, OutputEncoding::Sdr)
+            },
+        ),
         (
             "skirmish_hdr10_present",
             Case::land(Output::Present, OutputEncoding::Hdr10Pq),

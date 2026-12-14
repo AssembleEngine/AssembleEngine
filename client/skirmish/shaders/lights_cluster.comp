@@ -9,7 +9,8 @@
 // counted.
 #include "lights_cull.glsl"
 
-#define MAX_PER_CLUSTER 256u
+// All of a tile's: only a tile's list or the index list cuts a cluster's.
+#define MAX_PER_CLUSTER LIGHT_PER_TILE
 
 shared uint picked[MAX_PER_CLUSTER];
 shared vec3 boxMin;
