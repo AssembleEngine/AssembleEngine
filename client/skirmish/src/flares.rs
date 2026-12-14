@@ -718,11 +718,12 @@ impl Flares {
     }
 
     /// The flares there are to draw, the farthest first, and the lights of the
-    /// nearest. `tint` takes a colour to the working space.
+    /// ones closest to the camera target. `tint` takes a colour to the working space.
     pub fn draw(
         &mut self,
         cat: &Catalogue,
         t: &Tuning,
+        focus: Vec3,
         tint: impl Fn([f32; 3]) -> [f32; 3],
         lit: &mut Vec<Light>,
     ) -> Vec<Ribbon> {
@@ -774,7 +775,21 @@ impl Flares {
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         order.truncate(MOST_FLARES);
         let mut shone: Vec<Vec3> = Vec::new();
-        for (r, burst, site, bright) in order.iter().take(MOST_LIGHTS).map(|o| &all[o.1 as usize]) {
+        // Keep the eye order for drawing. Choose lights independently, including
+        // the order in which overlapping impacts share their brightness.
+        let mut candidates: Vec<_> = order
+            .iter()
+            .map(|o| {
+                let i = o.1 as usize;
+                (all[i].2.at.distance_squared(focus), i)
+            })
+            .collect();
+        candidates.sort_unstable_by(|(a, i), (b, j)| a.total_cmp(b).then(i.cmp(j)));
+        for (_, i) in candidates {
+            if shone.len() == MOST_LIGHTS {
+                break;
+            }
+            let (r, burst, site, bright) = &all[i];
             let f = &cat.bursts[*burst as usize].flare;
             let bit = if site.met == 0 { part::MUZZLE_LIGHT } else { part::LIGHT };
             if t.parts & bit == 0 || f.light * bright <= 0.0 {
@@ -1048,6 +1063,34 @@ mod tests {
     }
 
     #[test]
+    fn impact_lighting_stays_on_the_target_when_the_eye_moves() {
+        let cat = crate::fx::tests::cat();
+        let t = Tuning::default();
+        for x in [-500.0, 500.0] {
+            let mut f = Flares::default();
+            f.begin(5.0, Vec3::new(x, 20.0, 0.0), 900.0, None);
+            for i in 0..=MOST_LIGHTS {
+                f.shot(
+                    cat,
+                    &t,
+                    Shot {
+                        burst: cat.burst("blaster_impact").unwrap(),
+                        site: at(i as f32 * 5.0),
+                        seed: i as u32,
+                        color: [1.0, 0.0, 0.0],
+                        age: 0.0,
+                    },
+                );
+            }
+            let mut lit = Vec::new();
+            let drawn = f.draw(cat, &t, Vec3::ZERO, |c| c, &mut lit);
+            assert_eq!(drawn.len(), MOST_LIGHTS + 1);
+            assert_eq!(lit.len(), MOST_LIGHTS);
+            assert!(lit[0].position[0].abs() < 5.0);
+        }
+    }
+
+    #[test]
     fn a_shot_goes_off_once_and_is_gone() {
         let cat = crate::fx::tests::cat();
         let t = Tuning::default();
@@ -1062,19 +1105,19 @@ mod tests {
         f.begin(5.0, Vec3::new(0.0, 20.0, 0.0), 900.0, None);
         f.shot(cat, &t, shot);
         let mut lit = Vec::new();
-        let flares = f.draw(cat, &t, |c| c, &mut lit);
+        let flares = f.draw(cat, &t, Vec3::ZERO, |c| c, &mut lit);
         assert_eq!((flares.len(), lit.len()), (1, 1));
         assert!(!f.sprays.all().is_empty());
         // Its core goes before it does, and its sparks last longer.
         let life = cat.bursts[shot.burst as usize].flare.life;
         f.begin(5.0 + 0.8 * life, Vec3::ZERO, 900.0, None);
-        let late = f.draw(cat, &t, |c| c, &mut lit);
+        let late = f.draw(cat, &t, Vec3::ZERO, |c| c, &mut lit);
         assert!(late[0].flight[3] < 0.1 && late[0].to[3] > flares[0].to[3]);
         f.begin(5.0 + 1.1 * life, Vec3::ZERO, 900.0, None);
-        let none = f.draw(cat, &t, |c| c, &mut lit);
+        let none = f.draw(cat, &t, Vec3::ZERO, |c| c, &mut lit);
         assert!(none.is_empty() && !f.sprays.all().is_empty());
         f.begin(20.0, Vec3::ZERO, 900.0, None);
-        assert!(f.draw(cat, &t, |c| c, &mut lit).is_empty() && f.sprays.all().is_empty());
+        assert!(f.draw(cat, &t, Vec3::ZERO, |c| c, &mut lit).is_empty() && f.sprays.all().is_empty());
         // The water gives no sparks, the plasma its shreds.
         f.begin(21.0, Vec3::ZERO, 900.0, Some(1.0));
         f.shot(cat, &t, shot);

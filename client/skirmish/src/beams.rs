@@ -1,6 +1,6 @@
 //! The beams that are on, as the player sees them: a glowing line each from
 //! its gun to where it burns, composited with the particles, and a
-//! light along the nearest of them. The instant lasers' flashes (an effect's
+//! light along those closest to the camera target. The instant lasers' flashes (an effect's
 //! `line` layer, `fx.rs`) and bolts are drawn with them, each in its colour.
 //! A bolt has a plasma (`effects::Plasma`), a volume of it (`bolts.frag`), and
 //! so has a beam (`effects::BeamLook`, `rays.frag`; `rays.rs` has its life).
@@ -322,16 +322,20 @@ fn nearest(all: &[Ribbon], eye: [f32; 3]) -> Vec<u32> {
     order.into_iter().map(|r| r.1).collect()
 }
 
-/// The lights of the nearest of `ribbons`; `tint` takes a glow's colour to the
+/// Rank by distance to the orbit target. Ranking by eye distance starves
+/// the far side of a battle as the camera turns around it. `tint` takes a glow's colour to the
 /// working space.
 fn lights<'a>(
     ribbons: impl Iterator<Item = &'a Ribbon>,
+    focus: Vec3,
     looks: &[BeamLook],
     t: &Tuning,
     tint: impl Fn([f32; 3]) -> [f32; 3],
 ) -> Vec<Light> {
     let lit = |r: &&Ribbon| r.look[2] != SHEET && (r.look[2] == BOLT || t.layers & layer::LIGHT != 0);
-    let made = ribbons.filter(lit).take(t.lights).filter_map(|r| {
+    let mut candidates: Vec<_> = ribbons.filter(lit).map(|r| (r.apart(focus), r)).collect();
+    candidates.sort_unstable_by(|(a, x), (b, y)| a.total_cmp(b).then(x.look[1].cmp(&y.look[1])));
+    let made = candidates.into_iter().filter_map(|(_, r)| {
         let (from, to) = (Vec3::from_slice(&r.from), Vec3::from_slice(&r.to));
         let dir = (to - from).try_normalize()?;
         let (power, range) = match r.look[2] {
@@ -363,7 +367,7 @@ fn lights<'a>(
             }
         })
     });
-    made.collect()
+    made.take(t.lights).collect()
 }
 
 /// By what they are, the farthest of each first, as they cover each other. How
@@ -668,10 +672,11 @@ impl Beams {
         self.rays.draw(cat, &mut ribbons);
         let order = nearest(&ribbons, [f.eye[0], f.eye[1], f.eye[2]]);
         let near = order.iter().map(|&k| &ribbons[k as usize]);
-        lit.extend(lights(near, &cat.looks, &t, |glow| c.working.unit_tint(glow)));
+        let focus = Vec3::from_slice(&f.focus);
+        lit.extend(lights(near, focus, &cat.looks, &t, |glow| c.working.unit_tint(glow)));
         let (mut ribbons, drawn) = parted(&ribbons, &order);
         self.drawn = drawn;
-        let flares = self.flares.draw(cat, &t, |glow| c.working.unit_tint(glow), lit);
+        let flares = self.flares.draw(cat, &t, focus, |glow| c.working.unit_tint(glow), lit);
         self.drawn[FLARE as usize] = flares.len() as u32;
         ribbons.extend(flares);
         // The sprays are written once, whatever is drawn.
@@ -805,7 +810,7 @@ mod tests {
     fn the_nearest_light_what_is_round_them() {
         let (looks, t) = (&crate::fx::tests::cat().looks, Tuning::default());
         let long = |z: f32, to: f32| Ribbon::new([0.0, 2.0, z], [to, 2.0, z], 1.0, 1.0, HALO);
-        let lit = |r: &[Ribbon], t: &Tuning| -> Vec<Light> { lights(r.iter(), looks, t, |_| [1.0; 3]) };
+        let lit = |r: &[Ribbon], t: &Tuning| -> Vec<Light> { lights(r.iter(), Vec3::ZERO, looks, t, |_| [1.0; 3]) };
         let ribbons: Vec<Ribbon> = (0..100)
             .map(|k| long(k as f32, 40.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0))
             .collect();
@@ -813,6 +818,20 @@ mod tests {
         assert_eq!((ribbons.len(), all.len()), (100, MOST_LIGHTS));
         assert_eq!((all[0].position, all[0].half_length), ([20.0, 2.0, 0.0], 20.0));
         assert_eq!(all[0].direction, [1.0, 0.0, 0.0]);
+        // Both views must light the same two beams straddling the target,
+        // even with a zero-length bolt right on it.
+        let focus = Vec3::new(20.0, 2.0, 49.5);
+        let limited = Tuning { lights: 2, ..t };
+        let mut field = ribbons.clone();
+        field.push(Ribbon::new(focus.into(), focus.into(), 1.0, 1.0, HALO).plasma(0, 2, 0.0, 0.0, 0.0, 0.0));
+        for eye in [[0.0; 3], [0.0, 0.0, 100.0]] {
+            let order = nearest(&field, eye);
+            let near = order.iter().map(|&k| &field[k as usize]);
+            let selected = lights(near, focus, looks, &limited, |_| [1.0; 3]);
+            let mut depths: Vec<_> = selected.iter().map(|l| l.position[2] as i32).collect();
+            depths.sort_unstable();
+            assert_eq!(depths, [49, 50]);
+        }
         // What a beam swept gives none; nor does one of no length.
         let bolt = long(0.0, 9.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0);
         assert_eq!(lit(&[bolt], &t)[0].intensity(), LIGHT * BOLT_LIGHT);

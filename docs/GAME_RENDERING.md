@@ -376,6 +376,12 @@ blends were removed in `3e9d510`; without `DECLARE_SUBGROUP_32` the module draws
 resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
 PLAN.md "Packets, second step").
 
+Smoke and dust sample clustered lights at each puff's centre. Fire and sparks emit
+their own light. The client prioritises beam segments and flare sites closest to the
+camera's orbit target so turning around a battle keeps both sides eligible. By default
+64 beams (`beams.lights`) and 64 flares can light the scene. More can be visible.
+The same selection applies to particles and surfaces in every rendering mode.
+
 Full-resolution packets also composite beams, bolts, flares, sparks and sweeps when the
 device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
 with the direct overlay used by sorted and half-resolution rendering. The host and client
