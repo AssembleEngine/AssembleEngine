@@ -447,7 +447,14 @@ Compare `--bench lasers --set beams.show=529` with the same command plus
 `--set beams.lights=64 --set bursts.lights=64` for the previous budgets.
 For timing, leave the counters off to skip the peak tracking and overlay.
 
-Full-resolution packets also composite beams, bolts, flares, sparks and sweeps when the
+Shots stream a public `ShotLook` alongside `ShotMotion`. The launch effect
+`rocket_launch` selects a small procedural mesh (`rockets.vert`) aligned to
+interpolated velocity. The streamed position is the tip. The nozzle emits
+`rocket_flame` six times per tick and `rocket_smoke` three times per tick.
+These world-space particles share the shell tracer budget and age independently
+after the shot ends. Other shots keep their `shell` tracer.
+
+Full-resolution packets also composite beams, bolts, rockets, flares, sparks and sweeps when the
 device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
 with the direct overlay used by sorted and half-resolution rendering. The host and client
 module both need rebuilding to enable capture.
@@ -471,7 +478,7 @@ module both need rebuilding to enable capture.
   blends into the background.
   The first two words count attempted pool allocations and overflows. Fragments beyond
   the pool blend directly into the background, behind all puffs. Sparks are submitted first,
-  then flares, bolts and beams (the nearest bolts and beams first), and sweeps last, so those are mostly
+  then flares, rockets, bolts and beams (the nearest bolts and beams first), and sweeps last, so those are mostly
   what lies behind the rest anyway. The overlay is used if the header cannot fit.
 - The GPU test `beams_glow_along_their_lines` swaps opaque smoke from behind a beam
   to in front of it. `ae-client --bench lasers` exercises moving beams and their impacts.

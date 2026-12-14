@@ -110,6 +110,13 @@ void main() {
     float head = p.flow.y * exp(-lead * lead);
     float energy = smoothstep(0.0, 0.4, v) * (1.0 + head);
 
+    // Bright knots race down the narrowing tail. Keep the nose continuous
+    // and filter the breaks away when foreshortening crowds them together.
+    float ripple = noise1((back - stream) * 0.42, seed ^ 0xd3u);
+    float contrast = smoothstep(0.6, 2.4, detail * across) * (1.0 - smoothstep(0.52, 0.91, v));
+    float knots = mix(1.0, 0.47 + 1.05 * smoothstep(0.33, 0.70, ripple), contrast);
+    energy *= knots;
+
     vec3 tint = inTint.rgb;
     vec3 coreColor = p.core.rgb + tint * p.tinted.x;
     vec3 bodyColor = p.envelope.rgb + tint * p.tinted.y;
@@ -122,7 +129,7 @@ void main() {
     float sharp = p.core.w / (wide * wide);
     float soft = sharp / (1.0 + 0.5 * sharp * px * px);
     float hot = sqrt(soft / sharp) * exp(-soft * near2) * along * clear;
-    hot *= smoothstep(0.05, 0.6, v) * (1.0 - smoothstep(0.94, 0.985, v)) * (0.8 + 0.4 * swell) * (1.0 + 0.5 * head);
+    hot *= knots * smoothstep(0.05, 0.6, v) * (1.0 - smoothstep(0.94, 0.985, v)) * (0.8 + 0.4 * swell) * (1.0 + 0.5 * head);
 
     // The corona, and the wake it leaves.
     wide = max(profile(clamp(v, 0.0, 0.985), p.shape[1].x, p.shape[1].y), 0.1);
@@ -204,7 +211,7 @@ void main() {
     // and there, more so to the tail.
     float threads = 0.0;
     float mid_x = ox + mid * dx;
-    float seen = smoothstep(4.0, 12.0, detail) * smoothstep(0.15, 0.5, across);
+    float seen = smoothstep(1.65, 5.0, detail) * smoothstep(0.15, 0.5, across);
     int count = int(p.threads.w);
     for (int k = 0; k < count && seen > 0.0; ++k) {
         uint own = scramble(seed + uint(k) * 0x9e3779b9u);

@@ -2759,7 +2759,13 @@ fn fire(run: &Run) {
                     false => tick + data::ticks(f.life) + 1,
                 };
             }
-            Spawn::new().with(&shot).with(&ShotMotion { pos, vel: l.vel }).submit();
+            Spawn::new()
+                .with(&shot)
+                .with(&ShotMotion { pos, vel: l.vel })
+                .with(&ShotLook {
+                    launch: w.fire.unwrap_or(u32::MAX),
+                })
+                .submit();
         } else if f.outcome != outcome::LOST {
             go_off(run, &mut f.x);
         }

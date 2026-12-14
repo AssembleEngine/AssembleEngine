@@ -325,6 +325,15 @@ pub struct BeamAim {
     pub point: [f32; 3],
 }
 
+/// Public launch effect for choosing the in-flight model. No shooter or target.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(view = "los")]
+pub struct ShotLook {
+    /// Effect index, or u32::MAX for a plain shell.
+    pub launch: u32,
+}
+
 /// Where a beam goes from and to, as it was last tick and is now: all the
 /// client gets of it. World nav x, height, nav y.
 #[repr(C)]

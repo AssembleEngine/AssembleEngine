@@ -187,7 +187,7 @@ struct Scene {
     started: fx::Started,
     /// The shots in flight, and the particle kind they are drawn with.
     shells: shells::Shells,
-    shell_kind: Option<u32>,
+    shell_kind: Option<shells::Trails>,
     /// The beams that are on (with units).
     beams: Option<beams::Beams>,
     /// Per class: it floats on the water (`units.class.N`'s fourth word,
@@ -547,7 +547,7 @@ impl SceneModule for Scene {
             fx: fx::Fx::default(),
             sim_rate: sound::SimRate::default(),
             shells: shells::Shells::default(),
-            shell_kind: fx::catalogue().kind(shells::KIND),
+            shell_kind: shells::Trails::load(fx::catalogue()),
             started: fx::Started::default(),
             beams,
             floats,
@@ -706,6 +706,9 @@ impl SceneModule for Scene {
         self.fx.shells(&f.shells, now);
         let alpha = shown.map_or(1.0, |s| s.1);
         self.fx.advance(now, self.feed.as_ref(), alpha, &mut self.started);
+        if shown.is_some() {
+            self.shells.models(alpha, &mut self.started.lines);
+        }
         if self.config.bolts_show > 0 {
             let focus = glam::Vec3::new(f.focus[0], f.focus[1], f.focus[2]);
             self.started.lines.extend(fx::hang(self.config.bolts_show, focus, now));

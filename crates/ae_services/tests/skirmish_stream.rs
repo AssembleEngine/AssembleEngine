@@ -526,6 +526,11 @@ fn check_shots(
         frame_rows(view, w, "ShotMotion")?,
         frame_rows(view, w, "ShotMotion.prev")?,
     );
+    let looks = frame_rows(view, w, "ShotLook")?;
+    ensure!(
+        looks.keys().eq(now.keys()),
+        "shot appearance visibility differs from motion"
+    );
     let motions: BTreeMap<u64, Vec<u8>> = rt.rows(world, "ShotMotion")?.into_iter().collect();
     let before: BTreeMap<u64, Vec<u8>> = rt.shadow_rows(world, "ShotMotion")?.into_iter().collect();
     let shots: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Shot")?.into_iter().collect();

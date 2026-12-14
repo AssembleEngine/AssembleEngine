@@ -43,6 +43,7 @@
 //! by a hash of (observer seed, entity, tick bucket), blended over
 //! [`WOBBLE_TICKS`], so blips drift instead of jittering.
 
+use crate::ShotLook;
 use crate::{Beam, BeamLine, FX_CHANNEL, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
 use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
 use ae_sdk::anim::BoneId;
@@ -182,7 +183,7 @@ fn unit_level(run: &Run, ally: u32, unit: Entity) -> u8 {
 /// Every shot in flight: its own side's, and those in the observer's line of
 /// sight where they are now (a shell comes into view and goes out of it).
 /// Radar shows none. Its `Shot` stays here: it names its owner and target.
-#[system(stream, read(Shot, ShotMotion))]
+#[system(stream, read(Shot, ShotMotion, ShotLook))]
 pub fn view_shots(run: &Run) {
     let (ally, shots, motions) = (run.observer(), run.read::<Shot>(), run.read::<ShotMotion>());
     let points: Vec<[f32; 2]> = motions.iter().map(|m| [m.pos[0], m.pos[2]]).collect();

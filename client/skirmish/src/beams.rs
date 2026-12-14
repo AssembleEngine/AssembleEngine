@@ -49,10 +49,11 @@ const BOLT_LIGHT: f32 = 0.35;
 pub const SHEET: u32 = 0;
 pub const RAY: u32 = 1;
 pub const BOLT: u32 = 2;
+pub const ROCKET: u32 = 3;
 /// `flares.rs` has these; their fields are `flares.vert`'s and `sparks.vert`'s.
-pub const FLARE: u32 = 3;
-pub const SPARK: u32 = 4;
-const KINDS: usize = 5;
+pub const FLARE: u32 = 4;
+pub const SPARK: u32 = 5;
+const KINDS: usize = 6;
 /// The sparks' of a spray, a quad each.
 const SPRAY_VERTICES: u32 = 6 * flares::SPARKS;
 
@@ -349,13 +350,14 @@ fn lights<'a>(
     t: &Tuning,
     tint: impl Fn([f32; 3]) -> [f32; 3],
 ) -> Vec<Light> {
-    let lit = |r: &&Ribbon| r.look[2] != SHEET && (r.look[2] == BOLT || t.layers & layer::LIGHT != 0);
+    let lit = |r: &&Ribbon| r.look[2] != SHEET && (matches!(r.look[2], BOLT | ROCKET) || t.layers & layer::LIGHT != 0);
     let mut candidates: Vec<_> = ribbons.filter(lit).map(|r| (r.apart(focus), r)).collect();
     candidates.sort_unstable_by(|(a, x), (b, y)| a.total_cmp(b).then(x.look[1].cmp(&y.look[1])));
     let made = candidates.into_iter().filter_map(|(_, r)| {
         let (from, to) = (Vec3::from_slice(&r.from), Vec3::from_slice(&r.to));
         let dir = (to - from).try_normalize()?;
         let (power, range) = match r.look[2] {
+            ROCKET => (LIGHT * 0.2, 8.0),
             BOLT => (LIGHT * BOLT_LIGHT, LIGHT_RANGE),
             RAY => {
                 // Its core's, its flash's and a slow swell's; none of its noise.
@@ -527,6 +529,17 @@ impl Beams {
             strip,
             tvk::CULL_BACK,
         );
+        let rockets = draws(
+            "rockets",
+            spirv!("rockets.vert"),
+            if capture.is_some() {
+                spirv!("rockets_oit.frag")
+            } else {
+                spirv!("rockets.frag")
+            },
+            tvk::TOPOLOGY_TRIANGLE_LIST,
+            tvk::CULL_BACK,
+        );
         let flares = draws(
             "flares",
             spirv!("flares.vert"),
@@ -646,6 +659,7 @@ impl Beams {
                 (sheets, 4),
                 (rays, 14),
                 (bolts, 14),
+                (rockets, 6 * (10 * 5 + 4 * 2)), // five rings and four two-sided fins
                 (flares, 14),
                 (sparks, SPRAY_VERTICES),
             ],
@@ -782,6 +796,10 @@ impl Beams {
             ],
         };
         for r in &mut ribbons {
+            if r.look[2] == ROCKET {
+                let sun = c.sun_lux * crate::lighting::exposure(c.ev100) / std::f32::consts::PI;
+                r.side = crate::frame::sun_direction().extend(sun).to_array();
+            }
             r.glow = exposed([r.glow[0], r.glow[1], r.glow[2]], HALO_NITS, r.glow[3]);
         }
         up.write(self.frame, 0, bytes_of(&ubo));
@@ -859,7 +877,7 @@ mod tests {
         let mut order = nearest(&all, [0.0; 3]);
         order.reverse();
         let (all, counts) = parted(&all, &order);
-        assert_eq!(counts, [2, 2, 2, 0, 0]);
+        assert_eq!(counts, [2, 2, 2, 0, 0, 0]);
         let order: Vec<f32> = all.iter().map(|r| r.from[2]).collect();
         assert_eq!(order, [30.0, 5.0, 40.0, 20.0, 50.0, 10.0]);
     }

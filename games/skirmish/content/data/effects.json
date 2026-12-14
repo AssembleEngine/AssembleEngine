@@ -379,6 +379,26 @@
       "fade_in": 0.03
     },
     {
+      "name": "rocket_flame",
+      "gamut": "bt709",
+      "color_start": [1.6, 0.89, 0.29, 1.0],
+      "color_end": [1.85, 0.08, 0.008, 0.0],
+      "size": [1.42, 0.87], "life": [0.055, 0.095],
+      "speed": [0.2, 2.5], "up": 0.0, "spread": 0.07,
+      "gravity": 0.0, "drag": 1.0,
+      "emissive": true, "emission": [32000.0, 1800.0], "cover": 0.55, "fade_in": 0.0
+    },
+    {
+      "name": "rocket_smoke",
+      "gamut": "bt709",
+      "color_start": [0.13, 0.115, 0.10, 0.64],
+      "color_end": [0.40, 0.395, 0.38, 0.0],
+      "size": [1.65, 4.4], "life": [0.48, 0.87],
+      "speed": [0.45, 2.6], "up": 0.38, "spread": 0.12,
+      "gravity": -1.8, "drag": 1.1,
+      "emissive": false, "emission": [0.0, 0.0], "cover": 1.0, "fade_in": 0.16
+    },
+    {
       "name": "shell",
       "gamut": "bt709",
       "color_start": [
@@ -423,31 +443,31 @@
     "blaster": {
       "core": {
         "color": [1.0, 0.88, 0.7],
-        "nits": 42000.0,
+        "nits": 45800.0,
         "falloff": 150.0,
         "tail": 0.5,
         "nose": 20.0
       },
       "envelope": {
-        "nits": 10500.0,
-        "falloff": 6.5,
-        "tail": 0.3,
+        "nits": 14800.0,
+        "falloff": 4.7,
+        "tail": 0.46,
         "nose": 16.0
       },
       "corona": {
-        "nits": 3000.0,
+        "nits": 5600.0,
         "falloff": 1.6,
         "tail": 0.6,
         "nose": 24.0
       },
       "hot": [1.0, 0.14, 0.02],
       "hot_nits": 17000.0,
-      "head": 0.45,
+      "head": 0.85,
       "head_length": 0.12,
       "wake": 0.25,
       "wake_bright": 0.16,
       "cover": 0.9,
-      "bloom": 0.8,
+      "bloom": 0.64,
       "turbulence": {
         "amount": 0.9,
         "along": 0.17,
@@ -457,10 +477,10 @@
       },
       "filaments": {
         "count": 4,
-        "color": [1.0, 0.3, 0.1],
+        "color": [1.0, 0.15, 0.04],
         "nits": 20000.0,
-        "radius": 0.3,
-        "width": 0.045,
+        "radius": 0.52,
+        "width": 0.065,
         "pitch": 0.23,
         "spin": 9.0,
         "breakup": 0.8
@@ -837,7 +857,7 @@
       "layers": [
         {
           "line": {
-            "width": 0.5,
+            "width": 0.375,
             "speed": 350.0,
             "length": 12.0,
             "plasma": "blaster",
@@ -852,7 +872,7 @@
         },
         {
           "line": {
-            "width": 0.5,
+            "width": 0.375,
             "speed": 350.0,
             "length": 12.0,
             "plasma": "blaster",
@@ -868,7 +888,7 @@
         },
         {
           "line": {
-            "width": 0.5,
+            "width": 0.375,
             "speed": 350.0,
             "length": 12.0,
             "plasma": "blaster",
