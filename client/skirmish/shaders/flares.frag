@@ -35,7 +35,8 @@ float ball(vec3 o, vec3 d, vec3 c, float k, float t0, float t1) {
     vec3 e = o - c;
     float m = -dot(e, d);
     float s = sqrt(k);
-    return exp(-k * max(dot(e, e) - m * m, 0.0)) * 0.5 * (erf(s * (t1 - m)) - erf(s * (t0 - m)));
+    vec3 across = e + d * m;
+    return exp(-k * dot(across, across)) * 0.5 * (erf(s * (t1 - m)) - erf(s * (t0 - m)));
 }
 
 // The plasma at `p`: how dense, how much of a ridge its noise is there, and
@@ -48,13 +49,15 @@ vec3 plasma(Flare f, vec3 p, float t, uint seed, bool gun, vec2 lean, float stre
     } else {
         // Off the surface: a skirt on it and a plume above.
         float up = max(p.x, 0.0);
-        e = vec3(p.x > 0.0 ? p.x / stretch : p.x * 3.0, (p.yz - lean * up) / mix(1.2, 0.6, smoothstep(0.0, 0.9, up)));
+        e = vec3(p.x > 0.0 ? p.x / stretch : p.x * 1.55, (p.yz - lean * up) / mix(0.85, 0.65, smoothstep(0.0, 0.9, up)));
     }
     float r = length(e);
     if (r > 1.0 + 1.2 * f.reach.x) {
         return vec3(0.0, 0.0, 2.0);
     }
-    vec3 way = e / max(r, 1e-3);
+    // Use a volume for impacts. Pure angular noise stretches one sample
+    // into a spoke all the way from the centre to the rim.
+    vec3 way = gun ? e / max(r, 1e-3) : e * 1.4;
     // Tongues: its edge is far out one way and near another.
     float beat = t * f.reach.y;
     vec2 l = noise3(way * 2.1 + vec3(-0.6 * beat, 0.3 * beat, 0.4 * beat) + 20.0, seed ^ 0x41u);
@@ -74,6 +77,10 @@ vec3 plasma(Flare f, vec3 p, float t, uint seed, bool gun, vec2 lean, float stre
     // Noise eats its edge more than its middle.
     float out_ = r / max(edge, 0.15);
     float body = 1.0 - smoothstep(0.45, 1.0, out_ + f.stir.y * 0.7 * (0.5 - n));
+    if (!gun) {
+        float chunks = smoothstep(0.26, 0.66, n + 0.18 * ridge);
+        body *= mix(1.0, chunks, smoothstep(0.2, 0.8, out_));
+    }
     float clump = max(1.0 + 2.6 * f.stir.y * (n - 0.5) * smoothstep(0.1, 0.6, out_), 0.0);
     return vec3(body * clump, ridge * ridge, out_);
 }
@@ -117,7 +124,7 @@ void main() {
     vec2 jag_ = noise3(normalize(rim + 1e-3) * 2.4 + vec3(0.0, t * 9.0, 3.0), seed ^ 0x61u);
     float coreK = f.core.w / (wide * wide) * (0.55 + 1.9 * jag_.x * jag_.x + 0.9 * jag_.y);
     // At the gun it is ahead of the muzzle, on a surface flat on it.
-    vec3 squeeze = gun ? vec3(0.62, 1.0, 1.0) : vec3(1.5, 0.85, 0.85);
+    vec3 squeeze = gun ? vec3(0.62, 1.0, 1.0) : vec3(0.85, 1.0, 1.0);
     vec3 so = o * squeeze, sd = d * squeeze;
     float stretch = length(sd);
     sd /= stretch;
@@ -139,7 +146,7 @@ void main() {
     // The plasma.
     float fine = smoothstep(10.0, 28.0, detail);
     float reach = gun ? inAxis.w : 1.0;
-    int steps = detail < 6.0 ? 3 : clamp(int(4.0 + 0.3 * detail), 5, 16);
+    int steps = detail < 6.0 ? 3 : clamp(int(4.0 + 0.45 * detail), 5, 24);
     float m0 = max(t0, mid - 1.7 - 0.6 * reach), m1 = min(t1, mid + 1.7 + 0.6 * reach);
     float dt = max(m1 - m0, 0.0) / float(steps);
     vec3 light = vec3(0.0), bloom = vec3(0.0);
@@ -173,12 +180,20 @@ void main() {
     // so the contact breaks up across armour edges and sloping terrain.
     if (!gun && scene <= min(far3.x, min(far3.y, far3.z)) && on > 0.0) {
         vec3 hit = o + d * scene;
-        float r = length(hit);
+        // Reach back along the incoming beam to the rendered armour.
+        // Keep the footprint narrow across it, including at oblique angles.
+        vec3 contactPos = hit;
+        if (inLook.z == MET_UNIT) {
+            contactPos.x *= 0.65;
+        }
+        float r = length(contactPos);
         if (r < 1.35) {
             float grain = noise3(hit * 4.0 + vec3(-2.0 * t, 0.0, 0.0), seed ^ 0x37u).x;
             float hot = 1.0 - smoothstep(0.1, 1.35, r + (0.5 - grain) * 0.65);
             vec3 contact = mix(own_, f.ember.rgb, f.ember.w * smoothstep(0.35, 0.8, grain));
-            vec3 reflected = contact * (on * clear * hot * (0.25 + grain));
+            float weld = exp(-9.0 * r * r) * coreK / (coreK + 8.0);
+            vec3 reflected = (contact * hot * (0.35 + grain) + f.hot.rgb * weld * 2.4)
+                           * on * (0.35 + 0.65 * clear);
             light += reflected;
             bloom += reflected;
         }

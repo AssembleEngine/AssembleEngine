@@ -468,7 +468,7 @@
     }
   },
   "steady": {
-    "beam": "unstable",
+    "beam": "heavy_sweep",
     "width": 0.53,
     "color": [0.05, 0.35, 1.0],
     "muzzle": "beam_muzzle",
@@ -565,8 +565,9 @@
       "like": "blaster_impact",
       "flare": {
         "radius": [3.2, 7.2], "life": 0.46, "cooling": 1.2,
-        "core": {"color": [1.0, 0.97, 0.9], "nits": 60000.0, "radius": 0.15}, "core_life": 0.24,
+        "core": {"color": [1.0, 0.97, 0.9], "nits": 60000.0, "radius": 0.19}, "core_life": 0.24,
         "cold": [0.0, 0.06, 0.85], "hot": [0.2, 0.75, 1.0],
+        "ember_share": 0.31, "waves": 2.6, "warp": 0.32, "stretch": 1.35, "cover": 0.72,
         "corona": {"color": [0.03, 0.16, 1.0], "nits": 1600.0, "radius": 0.6},
         "arcs": {"count": 3, "nits": 22000.0, "reach": 1.0, "life": 0.08},
         "steady": [0.85, 0.95],
@@ -652,7 +653,7 @@
       "corona": {"radius": 0.7},
       "filaments": {"count": 3, "nits": 22000.0},
       "life": {"flash": 1.6, "settle": 0.09, "shutdown": 0.08},
-      "sweep": {"blur": 0.4}
+      "sweep": {"blur": 0.4, "trail": 0.22, "trail_bright": 0.32}
     }
   },
   "effects": [

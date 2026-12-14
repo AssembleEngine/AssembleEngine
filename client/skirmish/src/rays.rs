@@ -360,6 +360,9 @@ impl Rays {
         let steady = cat.steady;
         for (k, (&entity, r)) in self.rays.iter_mut().enumerate() {
             let l = &cat.looks[picked(t.pick, steady.look, k, cat).min(last as u8) as usize];
+            if r.off.is_some_and(|off| off >= lingers(&l.life)) {
+                continue; // Only the wake remains.
+            }
             let s = shown(&l.life, r.age, r.off);
             let time = (self.stream - r.born) as f32;
             let w = std::f32::consts::TAU / l.waves.length;
@@ -410,18 +413,17 @@ impl Rays {
         let Some(last) = cat.looks.len().checked_sub(1) else {
             return;
         };
-        let far = |l: &BeamLook| {
-            if l.sweep.trail > 0.0 {
-                l.sweep.trail
-            } else {
-                l.sweep.exposure
-            }
-        };
-        self.keeps = cat.looks.iter().map(far).fold(0.0, f32::max);
-        self.rays.retain(|_, r| {
-            r.off
-                .is_none_or(|off| off < cat.looks.iter().map(|l| lingers(&l.life)).fold(0.0, f32::max))
-        });
+        self.keeps = cat
+            .looks
+            .iter()
+            .map(|l| l.sweep.trail.max(l.sweep.exposure))
+            .fold(0.0, f32::max);
+        let keep = cat
+            .looks
+            .iter()
+            .map(|l| lingers(&l.life).max(l.sweep.trail))
+            .fold(0.0, f32::max);
+        self.rays.retain(|_, r| r.off.is_none_or(|off| off < keep));
         for (k, r) in self.rays.values().enumerate() {
             let which = picked(t.pick, steady.look, k, cat).min(last as u8);
             let l = &cat.looks[which as usize];
@@ -432,11 +434,11 @@ impl Rays {
             } else {
                 continue;
             };
-            let ribbon = Ribbon::new(r.from.into(), r.to.into(), 1.0, steady.width, steady.color);
-            out.push(ribbon.ray(which, r.seed, (self.stream - r.born) as f32, r.side, &s));
-            if r.off.is_none() {
-                swept(l, r, &t, &steady, out);
+            if r.off.is_none_or(|off| off < lingers(&l.life)) {
+                let ribbon = Ribbon::new(r.from.into(), r.to.into(), 1.0, steady.width, steady.color);
+                out.push(ribbon.ray(which, r.seed, (self.stream - r.born) as f32, r.side, &s));
             }
+            swept(l, r, &t, &steady, out);
         }
     }
 }
@@ -469,7 +471,7 @@ pub fn picked(pick: Pick, own: u8, k: usize, cat: &Catalogue) -> u8 {
 /// was at, and no farther out than the shorter of two.
 fn swept(l: &BeamLook, r: &Ray, t: &Tuning, steady: &Steady, out: &mut Vec<Ribbon>) {
     let radius = crate::beams::WIDTH * steady.width;
-    let mut sheet = |new: (Vec3, Vec3), old: (Vec3, Vec3), bright: [f32; 2], shared: bool| {
+    let mut sheet = |new: (Vec3, Vec3), old: (Vec3, Vec3), bright: [f32; 2], ages: Option<[f32; 2]>| {
         let (a, b) = (new.1 - new.0, old.1 - old.0);
         let long = a.length().min(b.length());
         let (a, b) = (
@@ -477,9 +479,13 @@ fn swept(l: &BeamLook, r: &Ray, t: &Tuning, steady: &Steady, out: &mut Vec<Ribbo
             old.0 + b.normalize_or_zero() * long,
         );
         let apart = a.distance(b);
-        if apart > 0.25 * radius {
+        if apart > 0.02 * radius {
             // A beam's light `shared` by all it swept: the fainter the wider.
-            let k = if shared { (2.0 * radius / apart).min(1.0) } else { 1.0 };
+            let k = if ages.is_none() {
+                (2.0 * radius / apart).min(1.0)
+            } else {
+                1.0
+            };
             out.push(
                 Ribbon::new(
                     new.0.into(),
@@ -488,11 +494,11 @@ fn swept(l: &BeamLook, r: &Ray, t: &Tuning, steady: &Steady, out: &mut Vec<Ribbo
                     bright[1] * k,
                     l.sheath.color.unwrap_or(steady.color),
                 )
-                .sheet(r.seed, old.0.into(), b.into()),
+                .sheet(r.seed, old.0.into(), b.into(), ages),
             );
         }
     };
-    if t.layers & layer::BLUR != 0 && l.sweep.blur > 0.0 {
+    if r.off.is_none() && t.layers & layer::BLUR != 0 && l.sweep.blur > 0.0 {
         // Where it was an exposure ago, between the two it was at about then.
         let mut after = (0.0, r.from, r.to);
         for &w in r.was.iter().rev() {
@@ -506,19 +512,36 @@ fn swept(l: &BeamLook, r: &Ray, t: &Tuning, steady: &Steady, out: &mut Vec<Ribbo
         let far = after.2.distance(r.to);
         let k = (l.sweep.extent / far.max(1e-6)).min(1.0);
         let old = (r.from.lerp(after.1, k), r.to.lerp(after.2, k));
-        sheet((r.from, r.to), old, [l.sweep.blur, 0.0], true);
+        sheet((r.from, r.to), old, [l.sweep.blur, 0.0], None);
     }
     if t.layers & layer::TRAIL != 0 && l.sweep.trail > 0.0 {
-        let fade = |ago: f32| l.sweep.trail_bright * (1.0 - ago / l.sweep.trail).max(0.0).powi(2);
-        let mut new = (0.0, r.from, r.to);
-        for &w in r.was.iter().rev() {
-            if w.0 - new.0 >= l.sweep.trail / 8.0 {
-                sheet((new.1, new.2), (w.1, w.2), [fade(new.0), fade(w.0)], false);
-                new = w;
+        // Sample at equal time intervals independent of the display rate.
+        // After switch-off the history stays put while both edges cool.
+        let off = r.off.unwrap_or_default();
+        let span = l.sweep.trail - off;
+        if span <= 0.0 {
+            return;
+        }
+        let mut recent = (0.0, r.from, r.to);
+        let mut new = recent;
+        let mut history = r.was.iter().rev().copied().peekable();
+        for i in 1..=8 {
+            let ago = (i as f32 * l.sweep.trail / 8.0).min(span);
+            while history.peek().is_some_and(|w| w.0 < ago) {
+                recent = history.next().unwrap();
             }
-            if w.0 > l.sweep.trail {
+            let old = if let Some(w) = history.peek() {
+                let k = (ago - recent.0) / (w.0 - recent.0).max(1e-6);
+                (ago, recent.1.lerp(w.1, k), recent.2.lerp(w.2, k))
+            } else {
+                recent
+            };
+            let ages = [new.0, old.0].map(|age| (age + off) / l.sweep.trail);
+            sheet((new.1, new.2), (old.1, old.2), [l.sweep.trail_bright; 2], Some(ages));
+            if ago >= span || history.peek().is_none() {
                 break;
             }
+            new = old;
         }
     }
 }
@@ -628,11 +651,35 @@ mod tests {
     }
 
     #[test]
+    fn a_sweep_cools_at_the_same_rate_across_frame_rates() {
+        let cat = crate::fx::tests::cat();
+        for hz in [30, 60, 144] {
+            let mut rays = Rays::default();
+            let mut out = Vec::new();
+            for frame in 0..=hz {
+                let now = frame as f32 / hz as f32;
+                rays.follow(now, 0, at(now.min(0.5)));
+                out.clear();
+                rays.draw(cat, &mut out);
+                if frame == hz / 2 {
+                    let wake: Vec<_> = out
+                        .iter()
+                        .filter(|r| r.flight[1] > 0.0 && r.look[2] == crate::beams::SHEET)
+                        .collect();
+                    assert_eq!(wake.len(), 8);
+                    for (i, strip) in wake.iter().enumerate() {
+                        assert!((strip.flight[0] - i as f32 / 8.0).abs() < 1e-5);
+                        assert!((strip.flight[1] - (i + 1) as f32 / 8.0).abs() < 1e-5);
+                    }
+                }
+            }
+            assert_eq!(out.len(), 1, "stationary beam has no wake");
+        }
+    }
+
+    #[test]
     fn a_beam_keeps_its_phase_while_it_turns_and_lingers_when_it_is_off() {
-        // A look that blurs as it sweeps.
-        let mut cat = crate::fx::tests::cat().clone();
-        cat.steady.look = cat.look("heavy_sweep").unwrap();
-        let cat = &cat;
+        let cat = crate::fx::tests::cat();
         let draw = |r: &mut Rays| {
             let mut out = Vec::new();
             r.draw(cat, &mut out);
@@ -660,7 +707,16 @@ mod tests {
         rays.follow(0.64, 0, []);
         rays.follow(0.68, 0, []);
         let off = draw(&mut rays);
-        assert_eq!((off.len(), off[0].life[0]), (1, 0.0));
+        assert_eq!(off[0].life[0], 0.0);
+        assert!(off.len() > 1);
+        assert!(
+            off[1..]
+                .iter()
+                .all(|r| r.look[2] == crate::beams::SHEET && r.flight[1] > r.flight[0] && r.flight[0] > 0.0)
+        );
+        rays.follow(0.79, 0, []);
+        let wake = draw(&mut rays);
+        assert!(!wake.is_empty() && wake.iter().all(|r| r.look[2] == crate::beams::SHEET));
         rays.follow(0.9, 0, []);
         assert!(draw(&mut rays).is_empty());
         // A new observer sees what is on as it is, not coming on.

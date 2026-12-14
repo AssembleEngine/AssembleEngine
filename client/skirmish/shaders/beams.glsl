@@ -90,9 +90,12 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Beam
 
 // A flare's kind, its look's w (src/effects.rs `met`); 0: at the gun.
 const uint MET_GROUND = 1u;
+const uint MET_UNIT = 2u;
 // The box round one: how far either side of its axis, and along it.
 const float FLARE_WIDE = 1.75;
 vec2 flareFar(uint met, float stretch) {
+    // A unit collision hull can stand proud of the visible armour.
+    if (met == MET_UNIT) return vec2(-1.25, 1.5 * stretch);
     return met == 0u ? vec2(-0.8, 1.6 * stretch) : vec2(-0.3, 1.5 * stretch);
 }
 

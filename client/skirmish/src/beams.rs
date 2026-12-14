@@ -114,7 +114,11 @@ impl Ribbon {
 
     /// As what a beam swept since it was from `from` to `to`; how bright it is
     /// there is this one's width.
-    pub fn sheet(mut self, seed: u32, from: [f32; 3], to: [f32; 3]) -> Self {
+    pub fn sheet(mut self, seed: u32, from: [f32; 3], to: [f32; 3], ages: Option<[f32; 2]>) -> Self {
+        // Normalized ages at the two edges. Both zero denotes exposure blur.
+        if let Some([new, old]) = ages {
+            self.flight = [new, old, 0.0, 0.0];
+        }
         self.look = [0, seed, SHEET, 0];
         self.side = Vec3::from(from).extend(0.0).to_array();
         self.life = Vec3::from(to).extend(0.0).to_array();
@@ -314,12 +318,16 @@ impl Rows {
     }
 }
 
-/// The places in `all` of the [`MOST`] nearest `eye`, the nearest first.
+/// Nearest first within each kind. Preserve beams and bolts before filling
+/// the remaining slots with their optional swept surfaces.
 fn nearest(all: &[Ribbon], eye: [f32; 3]) -> Vec<u32> {
     let eye = Vec3::from(eye);
     let mut order: Vec<(f32, u32)> = all.iter().zip(0..).map(|(r, k)| (r.apart(eye), k)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
-    order.truncate(MOST);
+    if order.len() > MOST {
+        order.sort_by_key(|&(_, i)| all[i as usize].look[2] == SHEET);
+        order.truncate(MOST);
+    }
     order.into_iter().map(|r| r.1).collect()
 }
 
@@ -799,7 +807,10 @@ mod tests {
                 &rays::shown(&crate::fx::tests::cat().looks[0].life, 1.0, None),
             )
         };
-        let sheet = |z: f32| at(z).sheet(1, [0.0; 3], [9.0; 3]);
+        let sheet = |z: f32| at(z).sheet(1, [0.0; 3], [9.0; 3], None);
+        let mut crowded = vec![sheet(1.0); MOST];
+        crowded.push(ray(20.0));
+        assert!(nearest(&crowded, [0.0; 3]).contains(&(MOST as u32)));
         let all = [bolt(10.0), ray(20.0), sheet(30.0), bolt(50.0), sheet(5.0), ray(40.0)];
         let (all, counts) = parted(&all, &nearest(&all, [0.0; 3]));
         assert_eq!(counts, [2, 2, 2, 0, 0]);
@@ -839,7 +850,7 @@ mod tests {
         assert!(
             lit(
                 &[
-                    bolt.sheet(1, [0.0; 3], [9.0; 3]),
+                    bolt.sheet(1, [0.0; 3], [9.0; 3], None),
                     long(0.0, 0.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0)
                 ],
                 &t

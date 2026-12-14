@@ -381,6 +381,12 @@ over 130 ms. Its muzzle flare lasts 340 ms and its impact 460 ms. That leaves
 a visible break in the beam between the Fox's shots while sparks cool across
 shots. Continuous beams still follow the simulation's on/off signal.
 
+Continuous beams use `heavy_sweep`. A turn leaves 50 ms of motion blur and
+a 220 ms wake. The renderer samples up to eight intervals of beam history,
+clips each to the shorter of the two lengths and shades the wake with
+world-space noise. Its age keeps advancing after shutdown. Use
+`--set beams.look=unstable` to compare with the previous continuous look.
+
 A shot's `FX_LINE` record carries the firing entity in `from` when the muzzle
 is visible. Seeing only the impact reveals the line but clears `from`.
 Instant beams and their flares follow the interpolated horizontal movement of

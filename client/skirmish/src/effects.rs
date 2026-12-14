@@ -1088,7 +1088,7 @@ mod tests {
         let (plain, confined) = (of("classic"), of("confined"));
         assert_eq!((plain.filaments.count, confined.filaments.count), (0, 4));
         assert_eq!(plain.core.color, confined.core.color);
-        assert_eq!(c.steady.look, c.look("unstable").unwrap());
+        assert_eq!(c.steady.look, c.look("heavy_sweep").unwrap());
         // The machine gun's bolts are of its plasma, in their own colour.
         let LayerKind::Line(l) = c.effects[c.effect("laser_bolts").unwrap() as usize].layers[0].kind else {
             panic!("a line")
