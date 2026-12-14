@@ -338,6 +338,9 @@ impl SceneApp {
         if self.gpu.as_ref().is_some_and(|g| g.compute_subgroups_32) {
             flags |= ae_render_abi::module::DECLARE_SUBGROUP_32;
         }
+        if self.gpu.as_ref().is_some_and(|g| g.fragment_stores) {
+            flags |= ae_render_abi::module::DECLARE_FRAGMENT_STORES;
+        }
         DeclareTarget {
             width: extent.width,
             height: extent.height,

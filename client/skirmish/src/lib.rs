@@ -375,7 +375,7 @@ impl SceneModule for Scene {
             s.lights.record(r, |r| units.is_some_and(|u| u.record_lights(r)));
         }));
         let split = refract && wave_images.is_some();
-        let particles = c
+        let mut particles = c
             .particles
             .then(|| particles::Particles::declare(g, &c, env, ground, samplers, lights.buffers, targets, split));
         // The units' shadows, before anything samples the pool.
@@ -479,19 +479,27 @@ impl SceneModule for Scene {
         if let (Some(u), true) = (&units, refract) {
             u.declare_overlay(g, targets, units_of);
         }
-        // The particles over everything else, sampling the depth the scene
-        // left.
+        // Capture shaded fragments before the packet walk. Other blends
+        // retain the direct overlay after the particles.
+        let capture = if units.is_some()
+            && env.has(ae_render_sdk::abi::module::DECLARE_FRAGMENT_STORES)
+            && env.setting_or("particles.effect_oit", 1u8) != 0
+        {
+            particles.as_mut().and_then(|p| p.capture_effects(g))
+        } else {
+            None
+        };
+        let draw_beams = |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, capture, beams_of);
+        let mut beams = capture.map(|_| draw_beams(g));
         if let Some(p) = &particles {
             if refraction.is_none() {
                 p.declare_sim(g, None, particles_of);
             }
             p.declare_draw(g, particles_of);
         }
-        // The beams over the particles, unsorted: one shines through the smoke
-        // before it rather than drown in the smoke behind it.
-        let beams = units
-            .is_some()
-            .then(|| beams::Beams::declare(g, targets, ground.slopes, beams_of));
+        if units.is_some() && capture.is_none() {
+            beams = Some(draw_beams(g));
+        }
         let volume = match (water.as_mut(), c.tiers.volume) {
             (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of),
             _ => None,
@@ -793,6 +801,9 @@ impl SceneModule for Scene {
         }
         if let Some(b) = self.beams.as_mut() {
             b.update(c, f, &self.started.lines, ix, &mut self.lights.dynamic, up);
+            if let Some(p) = self.particles.as_mut() {
+                p.effects_drawn = b.capturing();
+            }
         }
         self.lights.update(c, f, ix, up);
         let vision = c.vision.filter(|_| f.flags & debug::VISION != 0);

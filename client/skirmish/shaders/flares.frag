@@ -8,6 +8,8 @@
 // which the eye's ray gathers in closed form; the plasma is marched front to
 // back.
 #include "beams.glsl"
+#define EFFECT_CAPTURE
+#include "effects_oit.glsl"
 #include "plasma_noise.glsl"
 
 layout(location = 0) in vec3 inPlace;
@@ -215,4 +217,7 @@ void main() {
     // Cooling it clears, or it would end as dark smoke.
     outColor = vec4(all, hidden * inTint.w * mix(0.2, 1.0, smoothstep(0.15, 0.7, bright)));
     outGlow = vec4((bloom * power + own_ * core * inTint.w * 0.8 + f.corona.rgb * corona * power) * f.hot.w, 0.0);
+#ifdef EFFECT_OIT
+    submitEffect(clamp(mid, t0, t1) * radius / (far * gl_FragCoord.w), outColor, outGlow.rgb);
+#endif
 }

@@ -8,6 +8,8 @@
 // finer than a pixel is spread over one, and noise that would be gives way
 // to its mean, so a distant bolt is smooth and cheap.
 #include "beams.glsl"
+#define EFFECT_CAPTURE
+#include "effects_oit.glsl"
 #include "plasma_noise.glsl"
 
 layout(location = 0) in vec3 inPlace;
@@ -247,4 +249,7 @@ void main() {
     outColor = vec4(light * shown * (2.0 - over), over * (2.0 - over));
     // It is the plasma that blooms, so the bloom has its colour.
     outGlow = vec4((bodyColor * (body * energy + hot + wake) + coronaColor * halo) * (2.0 * p.flow.w * inShown.w), 0.0);
+#ifdef EFFECT_OIT
+    submitEffect(clamp(mid, t0, t1) * radius / (far * gl_FragCoord.w), outColor, outGlow.rgb);
+#endif
 }

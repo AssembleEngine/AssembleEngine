@@ -1,5 +1,5 @@
 //! The beams that are on, as the player sees them: a glowing line each from
-//! its gun to where it burns, drawn over the scene and the particles, and a
+//! its gun to where it burns, composited with the particles, and a
 //! light along the nearest of them. The instant lasers' flashes (an effect's
 //! `line` layer, `fx.rs`) and bolts are drawn with them, each in its colour.
 //! A bolt has a plasma (`effects::Plasma`), a volume of it (`bolts.frag`), and
@@ -381,8 +381,47 @@ fn parted(all: &[Ribbon], order: &[u32]) -> (Vec<Ribbon>, [u32; KINDS]) {
     (out, counts)
 }
 
+/// Sparse lists shared by the effect draws and full-resolution packet walk.
+/// Two counters, one flag per tile, count and head per pixel, then a pool
+/// of six-word nodes shared across the screen (effects_oit.glsl).
+#[derive(Clone, Copy)]
+pub struct Capture {
+    pub buffer: BufferId,
+    header_bytes: u64,
+    tile_bytes: u64,
+    nodes: u32,
+}
+
+impl Capture {
+    pub fn new<M>(g: &mut Graph<M>, (w, h): (u32, u32)) -> Option<Self> {
+        let pixels = u64::from(w) * u64::from(h);
+        let tiles = u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
+        let tile_bytes = 4 * (2 + tiles);
+        let header_bytes = tile_bytes + 8 * pixels;
+        // Stay within the minimum Vulkan storage buffer range. At very
+        // large extents even the header may not fit, so use the overlay.
+        let nodes = pixels.min((128u64 << 20).saturating_sub(header_bytes) / 24);
+        if nodes == 0 {
+            return None;
+        }
+        let buffer = g.buffer(
+            "effects.fragments",
+            header_bytes + 24 * nodes,
+            vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST,
+            Class::Transient,
+        );
+        Some(Self {
+            buffer,
+            header_bytes,
+            tile_bytes,
+            nodes: nodes as u32,
+        })
+    }
+}
+
 /// The pass that draws them.
 pub struct Beams {
+    capture: Option<Capture>,
     pub rows: Rows,
     pub rays: Rays,
     pub flares: Flares,
@@ -405,6 +444,7 @@ impl Beams {
         g: &mut Graph<M>,
         targets: Targets,
         slopes: ImageId,
+        capture: Option<Capture>,
         get: impl Fn(&mut M) -> &Beams + Copy + 'static,
     ) -> Self {
         let mut draws = |name, vertex, fragment, topology, cull| {
@@ -428,31 +468,57 @@ impl Beams {
         let sheets = draws(
             "sweep",
             spirv!("sweep.vert"),
-            spirv!("sweep.frag"),
+            if capture.is_some() {
+                spirv!("sweep_oit.frag")
+            } else {
+                spirv!("sweep.frag")
+            },
             strip,
             tvk::CULL_NONE,
         );
         // A box's far faces alone, so the eye may be in it: each pixel once. (The
         // strip winds so that they are the front ones.)
-        let rays = draws("rays", spirv!("rays.vert"), spirv!("rays.frag"), strip, tvk::CULL_BACK);
+        let rays = draws(
+            "rays",
+            spirv!("rays.vert"),
+            if capture.is_some() {
+                spirv!("rays_oit.frag")
+            } else {
+                spirv!("rays.frag")
+            },
+            strip,
+            tvk::CULL_BACK,
+        );
         let bolts = draws(
             "bolts",
             spirv!("bolts.vert"),
-            spirv!("bolts.frag"),
+            if capture.is_some() {
+                spirv!("bolts_oit.frag")
+            } else {
+                spirv!("bolts.frag")
+            },
             strip,
             tvk::CULL_BACK,
         );
         let flares = draws(
             "flares",
             spirv!("flares.vert"),
-            spirv!("flares.frag"),
+            if capture.is_some() {
+                spirv!("flares_oit.frag")
+            } else {
+                spirv!("flares.frag")
+            },
             strip,
             tvk::CULL_BACK,
         );
         let sparks = draws(
             "sparks",
             spirv!("sparks.vert"),
-            spirv!("sparks.frag"),
+            if capture.is_some() {
+                spirv!("sparks_oit.frag")
+            } else {
+                spirv!("sparks.frag")
+            },
             tvk::TOPOLOGY_TRIANGLE_LIST,
             tvk::CULL_NONE,
         );
@@ -478,7 +544,7 @@ impl Beams {
             max_lod: 0.0,
             border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
         });
-        let pass = Pass::raster("beams")
+        let mut pass = Pass::raster("beams")
             .color(targets.scene, LoadOp::Load)
             .color(targets.glow, LoadOp::Load)
             .sampled(targets.depth, ShaderStage::Fragment)
@@ -486,6 +552,22 @@ impl Beams {
             .uniform(frame, ShaderStage::Graphics)
             .uniform(table, ShaderStage::Graphics)
             .read(list, ShaderStage::Vertex);
+        if let Some(c) = capture {
+            g.add_pass(
+                Pass::transfer("effects clear")
+                    .discard(c.buffer, Role::TransferDst)
+                    .executes(move |m: &mut M, r| {
+                        // Empty tiles never read pixel heads.
+                        let bytes = if get(m).capturing() {
+                            c.header_bytes
+                        } else {
+                            c.tile_bytes
+                        };
+                        r.fill(c.buffer, 0, bytes, 0);
+                    }),
+            );
+            pass = pass.read_write(c.buffer, ShaderStage::Fragment);
+        }
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let s = get(m);
             let mut first = 0;
@@ -512,6 +594,7 @@ impl Beams {
             }
         }));
         Self {
+            capture,
             rows: Rows::default(),
             rays: Rays::default(),
             flares: Flares::default(),
@@ -655,7 +738,15 @@ impl Beams {
             ix.storage_buffer(self.list),
             ix.sampled(self.slopes),
         ]);
+        if let Some(c) = self.capture {
+            table[4] = ix.storage_buffer(c.buffer);
+            table[5] = c.nodes;
+        }
         up.write_pod(self.table, 0, &table);
+    }
+
+    pub fn capturing(&self) -> bool {
+        self.capture.is_some() && (self.drawn.iter().any(|&n| n != 0) || !self.sprays.is_empty())
     }
 }
 

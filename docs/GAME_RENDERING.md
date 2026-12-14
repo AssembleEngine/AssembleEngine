@@ -376,6 +376,26 @@ blends were removed in `3e9d510`; without `DECLARE_SUBGROUP_32` the module draws
 resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
 PLAN.md "Packets, second step").
 
+Full-resolution packets also composite beams, bolts, flares, sparks and sweeps when the
+device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
+with the direct overlay used by sorted and half-resolution rendering. The host and client
+module both need rebuilding to enable capture.
+
+- Each effect shader submits its exposed colour, opacity and independent glow to
+  `effects_oit.glsl`. Each plasma volume uses one representative view depth per pixel,
+  clamped to the visible integration interval. A long volume seen end-on can still cross
+  a puff within that interval.
+- The packet walk selects the next fragment in each pixel's list and merges it with
+  puffs in ascending view depth. Foreground opacity attenuates both light and glow.
+  Tiles with captured fragments trace both checkerboard parities.
+- `effects.fragments` allocates eight bytes per pixel plus a shared pool of 24-byte
+  fragments, up to one per screen pixel on average, with a 128 MiB total limit.
+  The first two words count attempted pool allocations and overflows. Fragments beyond
+  twelve at a pixel or beyond the pool budget blend directly into the background,
+  so their relative depth is approximate. The overlay is used if the header cannot fit.
+- The GPU test `beams_glow_along_their_lines` swaps opaque smoke from behind a beam
+  to in front of it. `ae-client --bench lasers` exercises moving beams and their impacts.
+
 - Contract: `AssetKind::Texels` (`Graph::texels`): a texture the module made (the puff), mipped
   by the engine's mip generator and kept while its bytes are the same. A graphics pass may write
   storage buffers from the fragment stage with no attachment (the lists); its render area is the

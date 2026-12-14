@@ -24,6 +24,7 @@
 #define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint pushPad0; uint aeTable;
 #define AE_TABLE ae.aeTable
 #include "particles_common.glsl"
+#include "effects_oit.glsl"
 
 #define depthTex AE_S2D(0, 0)
 #define puffTex AE_S2D(1, 1)
@@ -88,7 +89,54 @@ struct Pixel {
     float transmittance;
     // Still blending: on the screen, asked for and not yet opaque.
     bool live;
+#ifdef EFFECT_OIT
+    uint head;
+    uint node;
+    float nextDepth;
+#endif
 };
+
+#ifdef EFFECT_OIT
+bool effectsInTile;
+
+// Like the mode 9 packet resolve, retain just the next fragment. Select
+// by positive view depth, then packed colour and glow for coincident hits.
+// Only identical fragments depend on the allocation order.
+bool effectBefore(uint a, uint b) {
+    for (uint i = 1u; i <= 5u; ++i) {
+        uint x = fxWords[a + i];
+        uint y = fxWords[b + i];
+        if (x != y) return x < y;
+    }
+    return a < b;
+}
+
+void advanceEffect(inout Pixel p) {
+    uint best = 0u;
+    for (uint i = p.head; i != 0u; i = fxWords[i]) {
+        if ((p.node == 0u || effectBefore(p.node, i)) &&
+            (best == 0u || effectBefore(i, best))) best = i;
+    }
+    p.node = best;
+    p.nextDepth = best == 0u ? 1e38 : uintBitsToFloat(fxWords[best + 1u]);
+}
+
+void blendEffects(inout Pixel p, float depth) {
+    while (p.live && p.node != 0u && p.nextDepth <= depth) {
+        uint i = p.node;
+        vec4 c = vec4(unpackHalf2x16(fxWords[i + 2u]), unpackHalf2x16(fxWords[i + 3u]));
+        vec3 g = vec3(unpackHalf2x16(fxWords[i + 4u]), unpackHalf2x16(fxWords[i + 5u]).x);
+        // Effect shaders emit exposed light. Accumulate in the same
+        // physical units as puffs. Opacity masks both colour and bloom.
+        float weight = p.transmittance / u.photometry.x;
+        p.color += weight * c.rgb;
+        p.glow += weight * g;
+        p.transmittance *= 1.0 - clamp(c.a, 0.0, 1.0);
+        advanceEffect(p);
+        p.live = p.transmittance > (p.node != 0u ? 0.0 : EPS);
+    }
+}
+#endif
 
 vec2 g_size;
 vec2 g_proj;
@@ -107,6 +155,12 @@ Pixel startPixel(uvec2 px, bool wanted) {
     p.color = vec3(0.0);
     p.glow = vec3(0.0);
     p.transmittance = 1.0;
+#ifdef EFFECT_OIT
+    p.head = 0u;
+    if (effectsInTile && p.live) p.head = fxWords[effectHead(px, uvec2(ae.width, ae.height))];
+    p.node = 0u;
+    advanceEffect(p);
+#endif
     return p;
 }
 
@@ -226,6 +280,14 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 }
             }
             uint visible = subgroupBallot(hit).x;
+#ifdef EFFECT_OIT
+            // The last visible rank bounds the whole batch.
+            bool merge = false;
+            if (visible != 0u && effectsInTile) {
+                uint last = chunkRanks[batch + uint(findMSB(visible))];
+                merge = pix.nextDepth <= puffs[last].geom.z;
+            }
+#endif
             while (visible != 0u) {
                 uint bit = uint(findLSB(visible));
                 visible &= visible - 1u;
@@ -238,6 +300,12 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 if (p.ext.z >= SMALL_LOD) {
                     vec2 o = (partner * p.geom.z - p.geom.xy) * inv;
                     small = small || dot(o, o) < 1.0;
+                }
+#endif
+#ifdef EFFECT_OIT
+                if (merge && pix.nextDepth <= p.geom.z) {
+                    blendEffects(pix, p.geom.z);
+                    if (!pix.live) continue;
                 }
 #endif
                 vec2 local = (pix.ray * p.geom.z - p.geom.xy) * inv;
@@ -259,7 +327,12 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                     pix.glow += c.rgb * pix.transmittance;
                 }
                 pix.transmittance *= 1.0 - c.a;
+#ifdef EFFECT_OIT
+                // Bright plasma may still show through nearly opaque smoke.
+                pix.live = pix.transmittance > (pix.node != 0u ? 0.0 : EPS);
+#else
                 pix.live = pix.transmittance > EPS;
+#endif
             }
         }
         // Every packet is done with the chunk before the next overwrites
@@ -268,10 +341,18 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
             break;
         }
     }
+#ifdef EFFECT_OIT
+    if (pix.node != 0u) blendEffects(pix, 1e38);
+#endif
 }
 
 void store(uvec2 px, vec4 color, vec3 glow) {
     if (px.x < ae.width && px.y < ae.height) {
+#ifdef EFFECT_OIT
+        // Expose before FP16 storage so hot cores cannot overflow.
+        color.rgb *= u.photometry.x;
+        glow *= u.photometry.x;
+#endif
         imageStore(outColorImg, ivec2(px), color);
         imageStore(outGlowImg, ivec2(px), vec4(glow, 1.0));
     }
@@ -367,6 +448,9 @@ void main() {
     // The lane's packet pixel (not its linear workgroup invocation, which
     // belongs to another packet of the same tile).
     uvec2 px = origin + offset;
+#ifdef EFFECT_OIT
+    effectsInTile = fxWords[effectTile(tile, uvec2(ae.width, ae.height))] != 0u;
+#endif
     Pixel pix = startPixel(px, true);
 
     // The packet's pixel centres bound its rays; a candidate outside that
@@ -394,6 +478,11 @@ void main() {
     vec4 color;
     vec3 glow;
     rebuild(ivec2(partnerPx - tile), extent, skipped.scene, color, glow, repair);
+#ifdef EFFECT_OIT
+    // Reconstruction samples only this tile. Trace both parities wherever
+    // an effect could be missed or leak into a neighbouring pixel.
+    repair = repair || effectsInTile;
+#endif
     repair = repair && skipped.live;
     // The whole workgroup walks (barriers); it returns at once where no
     // pixel of the tile needs the trace.

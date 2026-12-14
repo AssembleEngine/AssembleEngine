@@ -2,6 +2,8 @@
 // A faint sheet, fading from the beam's new edge to its old, that adds and
 // hides nothing.
 #include "beams.glsl"
+#define EFFECT_CAPTURE
+#include "effects_oit.glsl"
 #include "plasma_noise.glsl"
 
 layout(location = 0) in vec2 inPlace;
@@ -19,4 +21,7 @@ void main() {
     float bright = mix(inEdges.x, inEdges.y, inPlace.y) * streaks * ends * soft;
     outColor = vec4(inGlow.rgb * bright, 0.0);
     outGlow = outColor * 0.1;
+#ifdef EFFECT_OIT
+    submitEffect(1.0 / gl_FragCoord.w, outColor, outGlow.rgb);
+#endif
 }

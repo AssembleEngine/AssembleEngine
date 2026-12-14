@@ -335,6 +335,7 @@ struct Half {
 /// The packets' targets (half or full resolution).
 #[derive(Clone, Copy)]
 struct PacketTargets {
+    capture: Option<crate::beams::Capture>,
     extent: (u32, u32),
     color: ImageId,
     glow: ImageId,
@@ -386,6 +387,8 @@ pub struct Particles {
     /// cleared first, whether the casters draw, the spawn records and
     /// particles, the push base.
     active: bool,
+    /// Resolve captured effects even when the particle pool is asleep.
+    pub effects_drawn: bool,
     clear: bool,
     /// Clear the pool at the next update ([`Particles::wipe`]).
     wipe: bool,
@@ -600,6 +603,7 @@ impl Particles {
             let bins = bins_x as u64 * extent.1.div_ceil(bin_size) as u64;
             let scratch = storage | vk::BUFFER_TRANSFER_DST;
             PacketTargets {
+                capture: None,
                 extent,
                 color: image(g, "particles.packets.color"),
                 glow: image(g, "particles.packets.glow"),
@@ -643,6 +647,7 @@ impl Particles {
             burst_lights: Vec::new(),
             frames: 0,
             active: false,
+            effects_drawn: false,
             clear: false,
             wipe: false,
             casting: false,
@@ -751,6 +756,12 @@ impl Particles {
                 .draw_reads(pass)
                 .executes(move |m: &mut M, r| get(m).record_underwater(r)),
         );
+    }
+
+    pub fn capture_effects<M>(&mut self, g: &mut Graph<M>) -> Option<crate::beams::Capture> {
+        let pk = self.packets.as_mut().filter(|_| self.downscale == 1)?;
+        pk.capture = crate::beams::Capture::new(g, pk.extent);
+        pk.capture
     }
 
     /// The draw by the blend, then the composite over the scene.
@@ -865,17 +876,18 @@ impl Particles {
         });
         let blend = g.pipeline(&Pipeline::Compute {
             name: "particles packets",
-            code: if pk.checkerboard {
-                code(spirv!("particles_packets_checker.comp"))
-            } else {
-                code(spirv!("particles_packets.comp"))
+            code: match (pk.capture.is_some(), pk.checkerboard) {
+                (true, true) => code(spirv!("particles_packets_checker_oit.comp")),
+                (true, false) => code(spirv!("particles_packets_oit.comp")),
+                (false, true) => code(spirv!("particles_packets_checker.comp")),
+                (false, false) => code(spirv!("particles_packets.comp")),
             },
             flags: PIPELINE_SUBGROUP_32,
             spec: Vec::new(),
         });
         let b = self.b;
         let rw = Role::StorageBufferReadWrite(cs);
-        let pass = Pass::compute("particles packets")
+        let mut pass = Pass::compute("particles packets")
             .read(b.state, cs)
             .read(b.keys, cs)
             .read(b.indirect, cs)
@@ -887,9 +899,12 @@ impl Particles {
             .discard(pk.glow, Role::StorageImageWrite(cs))
             .sampled(depth, cs)
             .sampled(self.ground.shadows, cs);
+        if let Some(c) = pk.capture {
+            pass = pass.read(c.buffer, cs);
+        }
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let s = get(m);
-            if !s.active {
+            if !s.active && !s.effects_drawn {
                 return;
             }
             r.fill(pk.masks, 0, WHOLE_SIZE, 0);
@@ -899,10 +914,12 @@ impl Particles {
             push.words = [pk.words[0], pk.words[1], pk.words[2], pk.words[3]];
             push.words2[0] = pk.words[4];
             push.words2[1] = pk.words[5];
-            r.bind(bin);
-            r.push(&push);
-            r.dispatch(s.capacity.div_ceil(64), 1, 1);
-            r.barrier(Barrier::compute());
+            if s.active {
+                r.bind(bin);
+                r.push(&push);
+                r.dispatch(s.capacity.div_ceil(64), 1, 1);
+                r.barrier(Barrier::compute());
+            }
             r.bind(blend);
             r.push(&push);
             r.dispatch(pk.extent.0.div_ceil(16), pk.extent.1.div_ceil(16), 1);
@@ -919,6 +936,9 @@ impl Particles {
     ) {
         let premul = ae_render_sdk::scene::Blend::Premultiplied;
         let fragment = match (self.blend, self.downscale) {
+            (Blend::Packets, 1) if self.packets.is_some_and(|pk| pk.capture.is_some()) => {
+                code(spirv!("particles_packets_scene_oit.frag"))
+            }
             (Blend::Packets, 1) => code(spirv!("particles_packets_scene.frag")),
             (Blend::Packets, _) => code(spirv!("particles_packets_composite.frag")),
             _ => code(spirv!("particles_composite.frag")),
@@ -954,7 +974,7 @@ impl Particles {
         }
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let s = get(m);
-            if s.active {
+            if s.active || s.effects_drawn {
                 let indices = images.map(|i| r.sampled(i));
                 s.fullscreen(r, pipeline, &indices);
             }
@@ -1162,6 +1182,9 @@ impl Particles {
             table[11] = ix.storage_buffer(pk.puffs);
             table[12] = ix.storage_image(pk.color);
             table[13] = ix.storage_image(pk.glow);
+            if let Some(c) = pk.capture {
+                table[17] = ix.storage_buffer(c.buffer);
+            }
         }
         table[TABLE_LIGHTS..TABLE_LIGHTS + 3].copy_from_slice(&self.lights.handles(ix));
         up.write_pod(b.table, 0, &table);

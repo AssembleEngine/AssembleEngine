@@ -12,6 +12,8 @@
 // on the side that faces the eye, where it is smaller yet.
 // What is finer than a pixel gives way to its mean.
 #include "beams.glsl"
+#define EFFECT_CAPTURE
+#include "effects_oit.glsl"
 #include "plasma_noise.glsl"
 
 layout(location = 0) in vec3 inPlace;
@@ -305,4 +307,7 @@ void main() {
     outColor = vec4(light, hidden) * inShown.y;
     // The plasma blooms, in its colour; the core hardly.
     outGlow = vec4((body + l.corona.rgb * corona + own_ * (0.6 * core + threads)) * (l.torn.z * inShown.y), 0.0);
+#ifdef EFFECT_OIT
+    submitEffect(clamp(mid, t0, t1) * radius / (far * gl_FragCoord.w), outColor, outGlow.rgb);
+#endif
 }

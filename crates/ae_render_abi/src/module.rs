@@ -59,6 +59,8 @@ pub const DECLARE_WATER_VOLUME: u32 = 1 << 8;
 /// pipeline with `table::PIPELINE_SUBGROUP_32` builds (without it, such a
 /// pipeline fails the declare).
 pub const DECLARE_SUBGROUP_32: u32 = 1 << 9;
+/// Fragment shaders may write storage buffers and issue atomics.
+pub const DECLARE_FRAGMENT_STORES: u32 = 1 << 10;
 
 /// How the output image encodes the display's light ([`DeclareInput::encoding`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

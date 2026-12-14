@@ -2,6 +2,8 @@
 // A spark: bright and round in front, thinning and fading to its tail, its
 // outline as ragged as its kind.
 #include "beams.glsl"
+#define EFFECT_CAPTURE
+#include "effects_oit.glsl"
 #include "plasma_noise.glsl"
 
 layout(location = 0) in vec2 inPlace;
@@ -31,4 +33,7 @@ void main() {
     float shown = body * inTint.w;
     outColor = vec4(inTint.rgb * shown, min(shown * 1.6, 1.0) * 0.55);
     outGlow = vec4(inTint.rgb * (0.12 * shown), 0.0);
+#ifdef EFFECT_OIT
+    submitEffect(1.0 / gl_FragCoord.w, outColor, outGlow.rgb);
+#endif
 }

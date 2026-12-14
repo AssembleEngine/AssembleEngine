@@ -44,6 +44,20 @@ fn main() {
         "particles_packets_checker.comp",
         "CHECKERBOARD",
     );
+    for effect in ["rays", "bolts", "flares", "sparks", "sweep"] {
+        s = s.variant(&format!("{effect}.frag"), &format!("{effect}_oit.frag"), "EFFECT_OIT");
+    }
+    s = s.variant("particles_packets.comp", "particles_packets_oit.comp", "EFFECT_OIT");
+    s = s.variant(
+        "particles_packets.comp",
+        "particles_packets_checker_oit.comp",
+        "CHECKERBOARD,EFFECT_OIT",
+    );
+    s = s.variant(
+        "particles_packets_scene.frag",
+        "particles_packets_scene_oit.frag",
+        "EFFECT_OIT",
+    );
     s = s.variant("water.frag", "water_mesh.frag", "WATER_MESH");
     s = s.variant("water.frag", "water_mesh_reflect.frag", "WATER_MESH,REFLECT");
     s = s.variant("water.frag", "water_mesh_refract.frag", "WATER_MESH,REFRACT");

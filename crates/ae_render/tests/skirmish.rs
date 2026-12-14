@@ -2622,7 +2622,7 @@ fn beams_glow_along_their_lines() {
         (line(55.0, 440.0), line(55.0, 480.0)),
         (line(45.0, 560.0), line(45.0, 560.0)),
     ];
-    let render = |beams: Vec<(Vec<u8>, Vec<u8>)>| -> (Vec<u8>, glam::Mat4) {
+    let render = |beams: Vec<(Vec<u8>, Vec<u8>)>, smoke: Option<(f32, bool)>| -> (Vec<u8>, glam::Mat4) {
         let link = ae_render::units::RenderLink::new(components.clone()).with_frame(move |w| {
             let mut frame = w.begin();
             for (k, (prev, now)) in beams.iter().enumerate() {
@@ -2665,6 +2665,37 @@ fn beams_glow_along_their_lines() {
             view.fog = false;
             view.camera
         };
+        if let Some((offset, checker)) = smoke {
+            let at = glam::Vec3::new(512.0, 90.0, 460.0);
+            let toward_eye = (camera.eye(|_| 50.0) - at).normalize();
+            let burst = Burst {
+                pos: (at + offset * toward_eye).to_array(),
+                ground: false,
+                effect: 0,
+                count: 32,
+                scale: 1.0,
+                seed: 17,
+            };
+            let black = EffectDef {
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                color_start: [0.0, 0.0, 0.0, 1.0],
+                color_end: [0.0, 0.0, 0.0, 1.0],
+                size: [12.0; 2],
+                life: [100.0; 2],
+                speed: [0.0; 2],
+                up: 0.0,
+                spread: 0.0,
+                gravity: 0.0,
+                drag: 0.0,
+                emissive: false,
+                emission: [0.0; 2],
+                cover: 0.0,
+                fade_in: 0.0,
+                light: None,
+            };
+            app.settings += &format!("particles.checkerboard={}\n", u8::from(checker));
+            app = app.with_particle_setup(&[burst], &[black], 1, ParticleBlend::Packets);
+        }
         let mut run = Headless::new(&gpu, &mut app, target(640, 480), config()).unwrap();
         run.frames(&mut app, 12).unwrap();
         run.wait().unwrap();
@@ -2673,8 +2704,8 @@ fn beams_glow_along_their_lines() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         (pixels, lod_view(&source, &camera, 640, 480).view_proj)
     };
-    let (dark, _) = render(Vec::new());
-    let (lit, view_proj) = render(beams.to_vec());
+    let (dark, _) = render(Vec::new(), None);
+    let (lit, view_proj) = render(beams.to_vec(), None);
     capture("beams", &lit, 640, 480);
     // How much brighter the brightest of the pixels about a place got.
     let gain = |x: f32, y: f32, z: f32| -> i32 {
@@ -2709,6 +2740,30 @@ fn beams_glow_along_their_lines() {
     }
     let g = gain(512.0, 45.0, 560.0);
     assert!(g < 150, "through the ground: {g}");
+    // Keep the same projected overlap and swap only the depth order.
+    if gpu.fragment_stores && gpu.compute_subgroups_32 {
+        let clip = view_proj * Vec4::new(512.0, 90.0, 460.0, 1.0);
+        let x = ((clip.x / clip.w * 0.5 + 0.5) * 640.0) as usize;
+        let y = ((clip.y / clip.w * 0.5 + 0.5) * 480.0) as usize;
+        let peak = |offset, checker| {
+            let beam = line(90.0, 460.0);
+            let (image, _) = render(vec![(beam.clone(), beam)], Some((offset, checker)));
+            capture(&format!("beam-smoke-{offset}-{checker}"), &image, 640, 480);
+            (y - 2..=y + 2)
+                .flat_map(|row| (x - 2..=x + 2).map(move |col| 4 * (row * 640 + col)))
+                .map(|i| image[i..i + 3].iter().map(|&v| i32::from(v)).sum::<i32>())
+                .max()
+                .unwrap()
+        };
+        for checker in [true, false] {
+            let behind = peak(-20.0, checker);
+            let front = peak(20.0, checker);
+            assert!(
+                behind > front + 150,
+                "checker {checker}, smoke behind {behind}, in front {front}"
+            );
+        }
+    }
     assert_clean(&gpu);
 }
 
@@ -2732,7 +2787,7 @@ fn a_bolt_of_plasma_is_white_in_red() {
     };
     let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, None);
     let source = Arc::new(TerrainSource::corners(heightmap, info));
-    let render = |settings: &str| -> Vec<u8> {
+    let render = |settings: &str, packets: bool| -> Vec<u8> {
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
             world: Arc::new(ae_render::units::RenderLink::new(unit_components())),
             looks: 0,
@@ -2747,6 +2802,10 @@ fn a_bolt_of_plasma_is_white_in_red() {
             min_pixels: 28.0,
             models: Vec::new(),
         });
+        if packets {
+            // No live puffs. Captured fragments alone must drive the resolve.
+            app = app.with_particles();
+        }
         app.settings += settings;
         {
             let view = app.view();
@@ -2772,12 +2831,16 @@ fn a_bolt_of_plasma_is_white_in_red() {
             of(|c| c[0] > 200 && c[1] < 120 && c[2] < 90),
         )
     };
-    let bare = render("");
-    let plasma = render("bolts.show=1\n");
+    let bare = render("", false);
+    let plasma = render("bolts.show=1\n", false);
     capture("bolt_plasma", &plasma, 640, 480);
     assert_eq!(count(&bare), (0, 0));
     let (white, red) = count(&plasma);
     assert!(white > 100 && red > 2 * white, "{white} white, {red} red");
+    let packets = render("bolts.show=1\n", true);
+    capture("bolt_packets", &packets, 640, 480);
+    let (white, red) = count(&packets);
+    assert!(white > 100 && red > 2 * white, "packets {white} white, {red} red");
     assert_clean(&gpu);
 }
 
