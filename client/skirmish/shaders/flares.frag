@@ -168,6 +168,22 @@ void main() {
         clear *= 1.0 - hides;
     }
 
+    // Where the opaque surface cuts through the flare, let the hot gas
+    // cling to its relief. Use the actual depth hit in flare coordinates,
+    // so the contact breaks up across armour edges and sloping terrain.
+    if (!gun && scene <= min(far3.x, min(far3.y, far3.z)) && on > 0.0) {
+        vec3 hit = o + d * scene;
+        float r = length(hit);
+        if (r < 1.35) {
+            float grain = noise3(hit * 4.0 + vec3(-2.0 * t, 0.0, 0.0), seed ^ 0x37u).x;
+            float hot = 1.0 - smoothstep(0.1, 1.35, r + (0.5 - grain) * 0.65);
+            vec3 contact = mix(own_, f.ember.rgb, f.ember.w * smoothstep(0.35, 0.8, grain));
+            vec3 reflected = contact * (on * clear * hot * (0.25 + grain));
+            light += reflected;
+            bloom += reflected;
+        }
+    }
+
     // Round it, the air.
     vec3 at = o + d * clamp(mid, t0, t1);
     vec3 edge = 1.0 - smoothstep(vec3(0.6), vec3(1.0), abs((at - 0.5 * (lo + hi)) / (0.5 * (hi - lo))));

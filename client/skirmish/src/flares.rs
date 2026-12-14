@@ -143,6 +143,8 @@ impl Site {
 /// A shot's end to set off ([`Flares::shot`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
+    /// Unit and interpolated ground position when the flare was last drawn.
+    pub anchor: Option<(u64, Vec2)>,
     pub burst: u8,
     pub site: Site,
     pub seed: u32,
@@ -532,6 +534,20 @@ impl Flares {
                     seed,
                     age: (self.now - s.born).max(0.0),
                 });
+            }
+        }
+    }
+
+    /// Move the hot contact and its light with the unit. Sparks and vapor
+    /// already emitted keep their world-space trajectories.
+    pub fn follow(&mut self, locate: impl Fn(u64) -> Option<Vec2>) {
+        for g in &mut self.shots {
+            if let Some((id, last)) = &mut g.shot.anchor
+                && let Some(p) = locate(*id)
+            {
+                let moved = p - *last;
+                g.shot.site.at += Vec3::new(moved.x, 0.0, moved.y);
+                *last = p;
             }
         }
     }
@@ -1077,6 +1093,7 @@ mod tests {
                     cat,
                     &t,
                     Shot {
+                        anchor: None,
                         burst: cat.burst("blaster_impact").unwrap(),
                         site: at(i as f32 * 5.0),
                         seed: i as u32,
@@ -1094,11 +1111,37 @@ mod tests {
     }
 
     #[test]
+    fn a_moving_contact_leaves_its_sparks_behind() {
+        let cat = crate::fx::tests::cat();
+        let t = Tuning::default();
+        let mut f = Flares::default();
+        f.begin(5.0, Vec3::Y * 20.0, 900.0, None);
+        let shot = Shot {
+            anchor: Some((7, Vec2::ZERO)),
+            burst: cat.burst("beam_impact").unwrap(),
+            site: Site::unit(Vec3::Y, Vec3::X, None, 0.5),
+            seed: 9,
+            color: [0.0, 0.0, 1.0],
+            age: 0.0,
+        };
+        f.shot(cat, &t, shot);
+        let sparks = f.sprays.all();
+        assert!(!sparks.is_empty());
+        f.follow(|_| Some(Vec2::new(2.0, 1.0)));
+        f.follow(|_| Some(Vec2::new(4.0, 3.0)));
+        f.follow(|_| None);
+        let drawn = f.draw(cat, &t, Vec3::ZERO, |c| c, &mut Vec::new());
+        assert_eq!(&drawn[0].from[..3], &[4.0, 1.0, 3.0]);
+        assert_eq!(f.sprays.all()[0].from, sparks[0].from);
+    }
+
+    #[test]
     fn a_shot_goes_off_once_and_is_gone() {
         let cat = crate::fx::tests::cat();
         let t = Tuning::default();
         let mut f = Flares::default();
         let shot = Shot {
+            anchor: None,
             burst: cat.burst("blaster_impact").unwrap(),
             site: at(0.0),
             seed: 9,

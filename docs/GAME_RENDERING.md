@@ -376,6 +376,18 @@ blends were removed in `3e9d510`; without `DECLARE_SUBGROUP_32` the module draws
 resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
 PLAN.md "Packets, second step").
 
+At 1× the instant laser in `effects.json` burns for 230 ms, then fades
+over 130 ms. Its muzzle flare lasts 340 ms and its impact 460 ms. That leaves
+a visible break in the beam between the Fox's shots while sparks cool across
+shots. Continuous beams still follow the simulation's on/off signal.
+
+A shot's `FX_LINE` record carries the firing entity in `from` when the muzzle
+is visible. Seeing only the impact reveals the line but clears `from`.
+Instant beams and their flares follow the interpolated horizontal movement of
+visible units. Ground hits, emitted sparks and vapor stay in world space.
+Flying bolts keep their launch point. The flare shader uses scene depth to
+light the patch of surface intersecting the impact volume.
+
 Smoke and dust sample clustered lights at each puff's centre. Fire and sparks emit
 their own light. The client prioritises beam segments and flare sites closest to the
 camera's orbit target so turning around a battle keeps both sides eligible. By default

@@ -935,7 +935,17 @@ impl FxCheck {
         );
         // Of no lifetime: in sight as sent, radar-only as radar records
         // (the first RADAR_FX_TICK sent), none outside both.
-        let mut want: Vec<_> = sent.iter().filter(|r| how(r).0).map(|r| r.bytes).collect();
+        let mut want: Vec<_> = sent
+            .iter()
+            .filter(|r| how(r).0)
+            .map(|r| {
+                let mut bytes = r.bytes;
+                if !sees(r.pos[0], r.pos[2]).0 {
+                    bytes[64..72].fill(0); // A visible hit alone hides the shooter.
+                }
+                bytes
+            })
+            .collect();
         let radar_only: Vec<(usize, &Rec)> = sent
             .iter()
             .enumerate()

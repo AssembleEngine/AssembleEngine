@@ -707,6 +707,7 @@ impl SceneModule for Scene {
             let observer = shown.map_or(0, |s| s.2);
             let fresh = self.feed.as_ref().filter(|_| ticked);
             let at = (now, alpha, observer);
+            b.flares.follow(|id| fx::contact_at(self.feed.as_ref(), id, alpha));
             b.advance(&self.config, f, at, &started.burns, &started.shots, fresh);
         }
         let left = self.beams.as_ref().map(|b| &b.flares.left);

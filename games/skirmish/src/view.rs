@@ -302,8 +302,9 @@ pub fn view_fx(run: &Run) {
             ..*r
         };
         match near {
-            _ if far => records.push(full()),
             Sight::Seen => records.push(full()),
+            // Seeing only the contact should not identify the shooter.
+            _ if far => records.push(FxRecord { from: 0, ..full() }),
             Sight::Radar if radar < RADAR_FX_TICK => {
                 radar += 1;
                 records.push(full().radar());

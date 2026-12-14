@@ -151,9 +151,9 @@ pub fn shown(l: &Life, age: f32, off: Option<f32>) -> Shown {
     if let Some(off) = off {
         let gone = (off / l.shutdown).clamp(0.0, 1.0);
         let left = 1.0 - gone;
-        s.on[0] *= (1.0 - 2.5 * gone).max(0.0).powi(2);
-        s.on[1] *= 0.6 * left * left;
-        s.on[2] *= 0.8 * (1.0 - off / l.residual).clamp(0.0, 1.0);
+        s.on[0] *= 1.0 - smooth(0.0, 0.4, gone);
+        s.on[1] *= left * left;
+        s.on[2] *= 1.0 - smooth(0.0, l.residual, off);
         s.on[3] *= 1.0 - smooth(0.0, 0.7, gone);
         s.spread *= 1.0 + 0.6 * gone;
         s.flash = 0.0;

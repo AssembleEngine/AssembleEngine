@@ -29,10 +29,10 @@ void main() {
         off *= 1.0 + inShape.y * 1.3 * n;
     }
     float r2 = dot(off, off);
-    float body = exp(-2.8 * r2) * smoothstep(1.0, 0.6, r2 * 0.8) * (1.0 - back) * (1.0 - back * 0.5);
+    float body = exp(-2.8 * r2) * (1.0 - smoothstep(0.6, 1.0, r2 * 0.8)) * (1.0 - back) * (1.0 - back * 0.5);
     float shown = body * inTint.w;
     outColor = vec4(inTint.rgb * shown, min(shown * 1.6, 1.0) * 0.55);
-    outGlow = vec4(inTint.rgb * (0.12 * shown), 0.0);
+    outGlow = vec4(inTint.rgb * (0.28 * shown), 0.0);
 #ifdef EFFECT_OIT
     submitEffect(1.0 / gl_FragCoord.w, outColor, outGlow.rgb);
 #endif

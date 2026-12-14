@@ -62,13 +62,22 @@ impl At {
 /// Show a shot's line, effect `effect` (one of no lifetime), from `from` to
 /// `to` (world heights); `met`: what it ended at (0: the ground or water;
 /// `None`: nothing), and `on` how much farther it would have gone from there.
-pub fn line(tick: u64, effect: u32, from: [f32; 3], to: [f32; 3], on: [f32; 3], met: Option<Entity>, seed: u32) {
+pub fn line(
+    tick: u64,
+    effect: u32,
+    (source, from): (Entity, [f32; 3]),
+    to: [f32; 3],
+    on: [f32; 3],
+    met: Option<Entity>,
+    seed: u32,
+) {
     ae_sdk::channel::send_value(
         FX_CHANNEL,
         &FxRecord {
             start: tick,
             expires: tick + 1,
             pos: from,
+            from: source.0,
             dir: on,
             scale: 1.0,
             effect,

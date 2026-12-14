@@ -236,8 +236,8 @@ struct Running {
     /// Its scars and blasts are already on the ground and in the waves (a
     /// lasting effect started again for a new observer).
     marked: bool,
-    /// Where the unit its shot met was when it started (a bolt goes to
-    /// where that has got to).
+    /// Previous interpolated positions of the firing unit and contact.
+    source: Option<Vec2>,
     target: Option<Vec2>,
     /// The effect's time when that was first seen dying or gone.
     lost: Option<f32>,
@@ -436,6 +436,7 @@ impl Fx {
             fired: vec![false; e.layers.len()],
             emitted: vec![None; e.layers.len()],
             marked: false,
+            source: None,
             target: None,
             lost: None,
         });
@@ -475,11 +476,17 @@ impl Fx {
             let t = now - r.t0;
             let mut done = true;
             let bolt = e.bolt();
-            // A bolt's target moves on while it flies.
-            if bolt.is_some()
-                && let Some(end) = &mut r.at.end
-            {
-                let there = entity_at(feed, r.at.to, alpha);
+            // Keep a flash attached while it burns. A flying bolt retains
+            // its launch point. Ground contacts remain in world space.
+            if let Some(end) = &mut r.at.end {
+                if bolt.is_none()
+                    && let Some(p) = contact_at(feed, r.at.from, alpha)
+                {
+                    let moved = p - r.source.replace(p).unwrap_or(p);
+                    r.at.sent[0] += moved.x;
+                    r.at.sent[2] += moved.y;
+                }
+                let there = contact_at(feed, r.at.to, alpha);
                 if let Some(p) = there {
                     let moved = p - r.target.replace(p).unwrap_or(p);
                     (end[0], end[2]) = (end[0] + moved.x, end[2] + moved.y);
@@ -529,7 +536,10 @@ impl Fx {
                     let dir = way.normalize_or(Vec3::X);
                     let mut go = |burst: Option<u8>, site: Site, ago: f32| {
                         if let Some(burst) = burst.filter(|_| ago < 0.5) {
+                            let unit = if site.met == 0 { r.at.from } else { r.at.to };
+                            let anchor = contact_at(feed, unit, alpha).map(|p| (unit, p));
                             out.shots.push(Shot {
+                                anchor,
                                 burst,
                                 site,
                                 seed: (r.at.seed ^ (k as u32 + 1).wrapping_mul(0x9e37_79b9)) ^ site.met as u32,
@@ -666,6 +676,22 @@ impl Fx {
             });
         }
     }
+}
+
+/// Only attach visible effects to visible models. Radar and last-known
+/// positions can jump away from the point where the shot was last seen.
+pub(crate) fn contact_at(feed: Option<&Feed>, id: u64, alpha: f32) -> Option<Vec2> {
+    if id == 0 {
+        return None;
+    }
+    let feed = feed?;
+    let row = feed.entities.binary_search(&id).ok()?;
+    let c = &feed.columns;
+    if c[ATTR_VIEW][row] > VIEW_SEEN {
+        return None;
+    }
+    let pos = |x: usize, z: usize| Vec2::new(f32::from_bits(c[x][row]), f32::from_bits(c[z][row]));
+    Some(pos(ATTR_PREV_X, ATTR_PREV_Y).lerp(pos(ATTR_X, ATTR_Y), alpha))
 }
 
 /// Where entity `e` is in `feed` at `alpha` (x, z), if it is there.
@@ -927,15 +953,47 @@ pub mod tests {
         assert!(out.bursts.is_empty());
         // At its end a glow with no core; then nothing.
         out.clear();
-        fx.advance(5.17, None, 0.0, &mut out);
+        fx.advance(5.2, None, 0.0, &mut out);
+        assert_eq!(out.lines[0].life[0], 1.0);
+        assert!(out.shots.is_empty());
+        out.clear();
+        fx.advance(5.32, None, 0.0, &mut out);
         assert!(
             out.lines[0].life[0] == 0.0 && out.lines[0].life[2] > 0.0,
             "{:?}",
             out.lines
         );
         out.clear();
-        fx.advance(5.25, None, 0.0, &mut out);
+        fx.advance(5.38, None, 0.0, &mut out);
         assert!(out.lines.is_empty() && fx.running.is_empty());
+    }
+
+    #[test]
+    fn a_flash_follows_visible_units_without_repeating_its_sprays() {
+        let mut feed = Feed::default();
+        feed.entities.extend([6, 7]);
+        feed.dying.extend([false; 2]);
+        for column in &mut feed.columns {
+            column.extend([0; 2]);
+        }
+        feed.columns[ATTR_X].copy_from_slice(&[4f32.to_bits(), 8f32.to_bits()]);
+        let mut fx = Fx::with(cat());
+        let mut out = Started::default();
+        let mut r = record(10, "laser_flash", FX_LINE, 0.0);
+        (r.from, r.to, r.local) = (6, 7, [90.0, 4.0, 20.0]);
+        fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+        fx.advance(5.0, Some(&feed), 0.0, &mut out);
+        assert_eq!(out.shots.len(), 2);
+        assert_eq!(out.shots[0].anchor, Some((6, Vec2::ZERO)));
+        assert_eq!(out.shots[1].anchor, Some((7, Vec2::ZERO)));
+        out.clear();
+        fx.advance(5.1, Some(&feed), 0.5, &mut out);
+        assert_eq!((out.lines[0].from[0], out.lines[0].to[0]), (12.0, 94.0));
+        assert!(out.shots.is_empty());
+        feed.columns[ATTR_VIEW][1] = VIEW_SEEN + 1;
+        out.clear();
+        fx.advance(5.2, Some(&feed), 1.0, &mut out);
+        assert_eq!((out.lines[0].from[0], out.lines[0].to[0]), (14.0, 94.0));
     }
 
     #[test]

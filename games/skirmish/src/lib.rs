@@ -2782,7 +2782,7 @@ fn fire(run: &Run) {
                 outcome::LOST => (f.end, on, None),
                 _ => (f.end, on, Some(f.x.direct)),
             };
-            effect::line(tick, trace, m.world, end, on, met, seed);
+            effect::line(tick, trace, (ids[i], m.world), end, on, met, seed);
         }
         // The script recoils for slot 0 only.
         if s == 0 {

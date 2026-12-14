@@ -106,7 +106,7 @@ vec2 threadAt(Look l, uint own, int k, float x, float t, float radius, float spr
     float run = (x - 0.7 * l.flow.x * t) / radius;
     float angle = x / radius * l.wind.z * sense + t * l.wind.w * (0.6 + 0.8 * unit(own)) * sense + 6.2832 * unit(own >> 16)
                 + 5.0 * (noise1(run * 0.055, own) - 0.5) + 1.2 * (noise1(run * 0.19, own ^ 0x9u) - 0.5);
-    float out_ = l.wind.x * spread * (0.35 + 1.3 * noise1(run * 0.126 + 3.0, own ^ 0x5u));
+    float out_ = l.wind.x * spread * (0.45 + 2.0 * noise1(run * 0.126 + 3.0, own ^ 0x5u));
     turned = out_ * l.wind.z * vec2(-sin(angle), cos(angle));
     return out_ * vec2(cos(angle), sin(angle));
 }
@@ -182,6 +182,11 @@ void main() {
 
     float swell = swells(l.waves, l.torn.y, x, t, seed);
     float packet = l.packets.w > 0.0 ? packetsAt(l.packets, x, t, blur, seed) : 0.0;
+    // Keep travelling knots visible even when the filaments are subpixel.
+    // Filter along the beam in metres so zooming out loses contrast smoothly.
+    float run = (x - t * l.flow.x) / (6.0 * own);
+    float knot = noise1(run, seed ^ 0xbdu);
+    float pulse = (knot - 0.5) * l.torn.y * (1.0 - smoothstep(0.5, 3.0, blur / own));
     float muzzle = l.ends.x * exp(-x / l.ends.z);
     float burn = l.ends.y * exp(-(len - x) / l.ends.z);
     float lead = smoothstep(0.0, 0.8 * own, x);
@@ -192,17 +197,20 @@ void main() {
     // The sheath's width and how bright it is here.
     float wide = spread * max(1.0 + l.waves.z * swell + 0.22 * l.packets.w * packet + 0.35 * burn - 0.2 * muzzle, 0.3) * cap;
     float gain = max(1.0 + l.waves.w * swell, 0.2) + l.packets.w * packet + muzzle + burn + 1.2 * flash;
+    wide *= max(0.45, 1.0 + pulse);
+    gain *= max(0.25, 1.0 + 1.4 * pulse);
     float sheathK = l.cold.w / (wide * wide);
     float coreWide = (1.0 + l.flow.z * (0.5 * swell + 0.3 * packet) + 0.3 * flash) * mix(0.4, 1.0, inLife.x) * cap;
     float coreK = l.core.w / (coreWide * coreWide);
     float coronaWide = spread * (1.0 + 0.5 * l.waves.z * swell + 0.5 * burn) * cap;
+    coronaWide *= max(0.5, 1.0 + pulse);
     float coronaK = l.corona.w / (coronaWide * coronaWide);
     // Narrower than a pixel from afar, the core is spread over one.
     float coreSoft = coreK / (1.0 + 0.5 * coreK * px * px);
 
-    float fine = smoothstep(9.0, 24.0, detail), middle = smoothstep(2.5, 8.0, detail);
+    float fine = smoothstep(9.0, 24.0, detail), middle = smoothstep(1.8, 5.5, detail);
     uint threadCount = uint(l.threads.w);
-    float seen = smoothstep(3.0, 9.0, detail) * smoothstep(0.1, 0.4, across) * inLife.w;
+    float seen = smoothstep(2.0, 5.0, detail) * smoothstep(0.1, 0.4, across) * inLife.w;
 
     float core, sheath, corona, halo, ridge, threads = 0.0;
     vec2 n;
@@ -258,9 +266,13 @@ void main() {
         }
         float lean = dot(turned, beside) * across * radius / own;
         float gap = (dot(place, beside) - off) / sqrt(1.0 + lean * lean);
-        float thick = sqrt(l.wind.y * l.wind.y + 0.4 * px * px);
+        // Short bright beads ride the filaments. Their width and
+        // radiance vary together, and soften below a pixel.
+        float bead = smoothstep(0.62, 0.94, noise1((fx - t * l.flow.x * 0.35) / (2.0 * own), id ^ 0x21u));
+        float width = l.wind.y * (1.0 + 1.8 * bead);
+        float thick = sqrt(width * width + 0.4 * px * px);
         float depthOf = mid + dot(place, into) / across;
-        threads += exp(-gap * gap / (thick * thick)) * (thick / l.wind.y) / across * threadLit(l, id, fx, t, own)
+        threads += exp(-gap * gap / (thick * thick)) * (width / thick) / across * threadLit(l, id, fx, t, own)
                  * step(0.0, fx) * step(fx, len) * smoothstep(-0.2, 0.2, scene - depthOf);
     }
     // Arcs: each lives a moment in its stretch of the beam, out from the
@@ -296,7 +308,7 @@ void main() {
     body *= dense * (0.35 + 1.9 * ridge) / (1.0 + 0.25 * dense);
     corona = min(corona, most) * window * (1.0 + 0.5 * l.waves.w * swell + 0.5 * flash + burn) * inLife.z * lead;
     halo = min(halo, most) * window * inLife.z * lead;
-    threads *= seen * (0.75 + 0.5 * swell + 0.8 * packet * min(l.packets.w, 1.0)) * lead;
+    threads *= window * seen * (0.75 + 0.5 * swell + 0.8 * packet * min(l.packets.w, 1.0)) * lead;
     arcs *= seen * l.arcs.x;
 
     vec3 light = l.core.rgb * core + body + l.corona.rgb * corona + l.halo.rgb * halo + l.threads.rgb * (threads + arcs);
@@ -306,7 +318,7 @@ void main() {
     float hidden = 1.0 - exp(-l.hot.w * mix(0.25, 1.0, inLife.x) * (1.7 * dense + 0.7 * corona));
     outColor = vec4(light, hidden) * inShown.y;
     // The plasma blooms, in its colour; the core hardly.
-    outGlow = vec4((body + l.corona.rgb * corona + own_ * (0.6 * core + threads)) * (l.torn.z * inShown.y), 0.0);
+    outGlow = vec4((body + l.corona.rgb * corona + own_ * (0.6 * core + threads + arcs)) * (l.torn.z * inShown.y), 0.0);
 #ifdef EFFECT_OIT
     submitEffect(clamp(mid, t0, t1) * radius / (far * gl_FragCoord.w), outColor, outGlow.rgb);
 #endif
