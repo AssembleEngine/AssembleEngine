@@ -13211,6 +13211,15 @@ radius, a crater per impact, effects by medium, the weapon data) changes behavio
   `AIM` and `FIRED` too: the machine gun interrupted the cannon's aim and played its recoil, and
   the golden match ran to tick 23,797 with allyteam 1 winning; answering slot 1 in `acquire`
   brought it back to its old shape.
+  Since 2026-12-14 they wait until the gun is up (the script has answered an aim since it last
+  let the arm go): the sim takes an arm the script does not hold to be as at rest, straight out
+  (a T-pose), so the machine gun's shots left from beside the robot whenever the cannon had no
+  target. Then `acquire` asks the script to point where the other slot shoots, and `LOST` comes
+  when the last slot loses its target. While the cannon has a target nothing more wakes the
+  script. In a test with the cannon out of range 43 of 43 shots left with the arm down, now none
+  of 44, the first 14 ticks later (`a_second_gun_raises_the_arm_before_it_shoots`). The golden
+  bot match has not been run since and is to be re-pinned. The client draws each bolt of a salvo
+  from where its unit has got to as the bolt leaves; all three left from the first one's place.
 - Checks: `ae-sdk` unit tests for the falloff, the mask, a blast on a cell border and the media.
   The golden bot match is re-pinned on purpose: allyteam 0 wins at tick 10,718 (was 10,586,
   digest `1d1fbe8f…`), the same at 4, 1 and 2 workers, with 224 kills, 494 impact craters, 848
