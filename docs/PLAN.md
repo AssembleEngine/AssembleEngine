@@ -3589,8 +3589,8 @@ Steps (commit and stop for compaction after each):
     - It lists each cluster's lights from its tile's list, by slice and then the cluster's
       view-space box.
     - Every list is in light order, compacted by a workgroup prefix sum, so sums are the same
-      every run. Cuts are counted (`LightStats`): at most 1024 lights a tile, 256 a cluster,
-      8192 a frame.
+      every run. Cuts are counted (`LightStats`): at most 1024 lights a tile and a cluster
+      (256 a cluster until 2026-12-14), 8192 a frame.
   - The grid: 40×24 tiles (about 32 px at 1280×720) × 16 slices. The slices are spaced
     exponentially over the depths the map's height range (plus 80 m) can occupy in view
     (`lights::depth_range`, from the frustum's corner rays), not over a fixed near and far.
@@ -13674,7 +13674,8 @@ and shutdown, what it leaves as it turns, and its light.
   `beams_glow_along_their_lines` in every mode; the panel through the HUD's test; captures near, far, end on, of 1,000
   beams and in a battle, with no validation message. **Not**: in a window; any time measured; a metal unit close by or
   night.
-- **Known**: bolts are drawn over beams whatever their depth, beams of one look and the particles as before (TODO).
+- **Known**: bolts are drawn over beams whatever their depth, beams of one look and the particles as before (TODO; since
+  2026-12-14 sorted with the particles, § Effects merged with the particles).
 
 **Both ends of a laser** (2026-12-13). Bolts are 0.42 as wide as they were (`width` 0.5), the Scout's flash 0.36
 (0.5), the Gunner's beam 0.42 (0.42), and at least 1.6 pixels a radius on the screen where it was 2.5. What happens at
@@ -13792,6 +13793,56 @@ under 9 pixels of radius and 1 under 4. In captures at 1600x900 and 12 m the `un
 `marched` at 64 steps fell from 1.70 to 0.30 levels of 255 (`marched` at 24 steps: 0.26). The steady beam's look is `unstable`, which has no blur as it sweeps. The cost
 of this version is not measured.
 
+**Effects merged with the particles** (2026-12-14, branch `hybrid-effects-oit`). GAME_RENDERING.md § The move has how it
+works and its settings.
+
+- **The merge.** Beams, bolts, flares, sparks and sweeps write their fragments into a list a pixel
+  (`effects_oit.glsl`), and the full-resolution packet walk blends them with the puffs by depth, so smoke before a beam
+  hides it. It needs `DECLARE_FRAGMENT_STORES`; `particles.effect_oit=0` is the overlay there was.
+- **No limit a pixel.** At first a pixel kept the 12 fragments that came first. Which those were differed from run to run,
+  so overlapping effects would flicker. Now all are kept, the nearest 16 are blended in order and the rest together
+  between puffs.
+- **Lights**: 512 beams and 512 flares (64 and 64 before), nearest to the orbit target. A cluster lists up to 1,024
+  lights, as a tile does, where 256 cut the lists of many beams at one place.
+- **Looks**: the steady beam's is `heavy_sweep`, with blur and a 220 ms wake; flashes and flares follow the units they
+  touch; instant lasers last 230 ms and fade over 130.
+- **Checked** (RTX 3060 Ti, offscreen at 1280x720, 20 units, validation on, no message). The same capture twice, pixels
+  that differ by more than 8 of 255:
+
+  | Scene | first 12 | now | overlay |
+  |---|---|---|---|
+  | 100 beams (`beams.show=100`) | 29 | 0 | 0 |
+  | 200 at one place (`beams.converge=1`), 6 explosions | 1,950 | 2 to 6 | 2 to 3 |
+  | 529 at one place, 6 explosions | not taken | 0 | 4 |
+
+  `lights.stats=1` counts no list cut with 200 and 529 beams at one place and 529 apart (42, 208 and 4 before). Host
+  tests: the wake at 30 to 1,000 Hz, a bolt whose target goes out of sight. Golden:
+  `skirmish_effects_capture_present`. The GPU tests of beams, bolts and lights. **Not**: in a window; the full
+  GPU suite.
+- **Known**: past two fragments a pixel over the whole screen (less above about 1440p, by the 128 MiB limit) the pool is
+  full, and what it refuses is drawn behind all puffs, in blocks that may change from frame to frame.
+
+**The merge, measured** (2026-12-14; RTX 3060 Ti, driver 620.85.02, release, offscreen, 300 frames a run, three rounds in
+changing order, the middle one given; rounds differ by at most 2% in GPU total; a desktop and a browser were open).
+"First 12" is the branch at 32cb495, a pixel keeping 12 fragments and a cluster 256 lights; "overlay" is
+`particles.effect_oit=0`. The battle is `live-mech`, 1,000 mechs a side, far at 500 m and near at 120 m.
+
+| GPU total (`particles packets` pass), ms | first 12 | now | overlay |
+|---|---|---|---|
+| battle, far, 720p | 5.09 (2.23) | 6.58 (3.78) | 2.73 (0.19) |
+| battle, near, 720p | 6.28 (1.36) | 5.67 (1.41) | 4.00 (0.17) |
+| battle, near, 1440p | 20.93 (4.77) | 16.54 (2.41) | 13.13 (0.43) |
+| `lasers`, 100 beams, 720p | 2.54 (0.39) | 2.45 (0.31) | 2.14 (0.09) |
+| `lasers`, 100 beams, 1440p | 7.60 (0.88) | 7.51 (0.86) | 6.59 (0.23) |
+| `lasers`, 200 at one place, 720p | 6.99 (2.06) | 40.58 (35.20) | 5.71 (0.76) |
+| `lasers`, 529 at one place, 720p | 13.46 (4.07) | 39.93 (28.40) | 12.42 (1.57) |
+
+- Where many effects overlap behind many puffs, the walk of the whole list between puffs (`blendRest`) is the likely
+  cost: the battle from afar is 29% slower than with 12 fragments, and 200 beams at one place are not playable.
+- Near, the `beams` pass is cheaper than before (2.04 to 1.38 ms at 720p, 7.94 to 5.79 at 1440p).
+- The longer light lists show in the `terrain` pass with many beams at one place (1.74 to 2.11 ms with 200, 3.09 to 4.87
+  with 529) and not in the battle.
+
 Open items are under TODO, "Weapons".
 
 ## Test run times (2026-12-13)
@@ -13869,10 +13920,11 @@ time, without compiling (but with 17 s of building the client module) and withou
   - Shields.
   - A `trace` for the Amphibious's gun; a look per beam weapon that stays on (all have `steady`'s: a
     `BeamLine` does not say whose it is).
-  - Beams, flashes and bolts are not sorted with the particles: their pass runs after, so one shines
-    through the smoke and fire before it (the user's choice over a pass before them). To fix: the packets also give, a pixel, how much light the particles nearer
-    than the beam let through, and the beams are drawn after them by that (the cost to measure, with the user's
-    consent).
+  - Beams, flashes and bolts are sorted with the particles only in the full-resolution packets
+    (§ Effects merged with the particles). With the sorted and half-resolution blends their pass runs after, so one
+    shines through the smoke and fire before it.
+  - The merge's cost where many effects overlap (§ The merge, measured): the battle from afar, and many beams at one
+    place. The fragments past the sorted ones need a bounded number of walks, still chosen by depth and not by arrival.
   - Beams: `pierce`; shooting at `projectile`s.
   - Not measured (with the user's consent): the sim's `beam_aims` and `beams` in a battle of thousands; the lasers
     with 10,000 a side.

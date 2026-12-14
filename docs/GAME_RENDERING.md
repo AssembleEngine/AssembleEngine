@@ -376,64 +376,6 @@ blends were removed in `3e9d510`; without `DECLARE_SUBGROUP_32` the module draws
 resolution shade a checkerboard and rebuild or trace the other half (`particles.checkerboard`;
 PLAN.md "Packets, second step").
 
-At 1× the instant laser in `effects.json` burns for 230 ms, then fades
-over 130 ms. Its muzzle flare lasts 340 ms and its impact 460 ms. That leaves
-a visible break in the beam between the Fox's shots while sparks cool across
-shots. Continuous beams still follow the simulation's on/off signal.
-
-Continuous beams use `heavy_sweep`. A turn leaves 50 ms of motion blur and
-a 220 ms wake. The renderer samples up to eight intervals of beam history,
-clips each to the shorter of the two lengths and shades the wake with
-world-space noise. Its age keeps advancing after shutdown. Use
-`--set beams.look=unstable` to compare with the previous continuous look.
-
-A shot's `FX_LINE` record carries the firing entity in `from` when the muzzle
-is visible. Seeing only the impact reveals the line but clears `from`.
-Instant beams and their flares follow the interpolated horizontal movement of
-visible units. Ground hits, emitted sparks and vapor stay in world space.
-Flying bolts keep their launch point. The flare shader uses scene depth to
-light the patch of surface intersecting the impact volume.
-
-Smoke and dust sample clustered lights at each puff's centre. Fire and sparks emit
-their own light. The client prioritises beam segments and flare sites closest to the
-camera's orbit target so turning around a battle keeps both sides eligible. By default
-512 beams (`beams.lights`) and 512 flares (`bursts.lights`) can light the scene. More can be visible.
-The same selection applies to particles and surfaces in every rendering mode.
-
-Use `--set lights.stats=1` to see four GPU counters at the bottom left, in order.
-
-- **L** counts lights on the frame list, including offscreen entries (capacity 8,192).
-- **P** shows peak demand in one cluster before the 256-light cap, after the
-  tile candidate limit of 1,024.
-- **I** counts requested indices after the cluster cap. The shared pool holds 491,520.
-- **O** counts truncated tile and cluster lists, including clusters cut short by the
-  shared pool. A nonzero value appears red. Each affected list counts once.
-
-Compare `--bench lasers --set beams.show=529` with the same command plus
-`--set beams.converge=1` to aim every beam at the camera target. Use
-`--set beams.lights=64 --set bursts.lights=64` for the previous budgets.
-For timing, leave the counters off to skip the peak tracking and overlay.
-
-Full-resolution packets also composite beams, bolts, flares, sparks and sweeps when the
-device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
-with the direct overlay used by sorted and half-resolution rendering. The host and client
-module both need rebuilding to enable capture.
-
-- Each effect shader submits its exposed colour, opacity and independent glow to
-  `effects_oit.glsl`. Each plasma volume uses one representative view depth per pixel,
-  clamped to the visible integration interval. A long volume seen end-on can still cross
-  a puff within that interval.
-- The packet walk selects the next fragment in each pixel's list and merges it with
-  puffs in ascending view depth. Foreground opacity attenuates both light and glow.
-  Tiles with captured fragments trace both checkerboard parities.
-- `effects.fragments` allocates eight bytes per pixel plus a shared pool of 24-byte
-  fragments, up to one per screen pixel on average, with a 128 MiB total limit.
-  The first two words count attempted pool allocations and overflows. Fragments beyond
-  twelve at a pixel or beyond the pool budget blend directly into the background,
-  so their relative depth is approximate. The overlay is used if the header cannot fit.
-- The GPU test `beams_glow_along_their_lines` swaps opaque smoke from behind a beam
-  to in front of it. `ae-client --bench lasers` exercises moving beams and their impacts.
-
 - Contract: `AssetKind::Texels` (`Graph::texels`): a texture the module made (the puff), mipped
   by the engine's mip generator and kept while its bytes are the same. A graphics pass may write
   storage buffers from the fragment stage with no attachment (the lists); its render area is the
@@ -457,6 +399,72 @@ module both need rebuilding to enable capture.
   explosions gone off. Not yet tested on a resize (with the window).
 - Master's captures of every configuration above are banked in `~/ae-refcaps/move/`
   (`README.txt` lists each one's arguments), for the comparisons after master's path is deleted.
+
+Lasers, their lights, and effects merged with the particles (done; PLAN.md "Effects merged with
+the particles").
+
+At 1× the instant laser in `effects.json` burns for 230 ms, then fades
+over 130 ms. Its muzzle flare lasts 340 ms and its impact 460 ms. That leaves
+a visible break in the beam between the Fox's shots while sparks cool across
+shots. Continuous beams still follow the simulation's on/off signal.
+
+Continuous beams use `heavy_sweep`. A turn leaves 50 ms of motion blur and
+a 220 ms wake at any frame rate. The renderer samples up to eight intervals of beam history,
+clips each to the shorter of the two lengths and shades the wake with
+world-space noise. Its age keeps advancing after shutdown. Use
+`--set beams.look=unstable` to compare with the previous continuous look.
+
+A shot's `FX_LINE` record carries the firing entity in `from` when the muzzle
+is visible. Seeing only the impact reveals the line but clears `from`.
+Instant beams and their flares follow the interpolated horizontal movement of
+visible units. Ground hits, emitted sparks and vapor stay in world space.
+Flying bolts keep their launch point. One whose target goes out of sight but stays on the
+radar ends where the target was last seen. The flare shader uses scene depth to
+light the patch of surface intersecting the impact volume.
+
+Smoke and dust sample clustered lights at each puff's centre. Fire and sparks emit
+their own light. The client prioritises beam segments and flare sites closest to the
+camera's orbit target so turning around a battle keeps both sides eligible. By default
+512 beams (`beams.lights`) and 512 flares (`bursts.lights`) can light the scene. More can be visible.
+The same selection applies to particles and surfaces in every rendering mode.
+
+Use `--set lights.stats=1` to see four GPU counters at the bottom left, in order.
+
+- **L** counts lights on the frame list, including offscreen entries (capacity 8,192).
+- **P** shows peak demand in one cluster, after the tile candidate limit of 1,024. A cluster
+  holds as many.
+- **I** counts requested indices. The shared pool holds 491,520.
+- **O** counts truncated tile and cluster lists, including clusters cut short by the
+  shared pool. A nonzero value appears red. Each affected list counts once.
+
+Compare `--bench lasers --set beams.show=529` with the same command plus
+`--set beams.converge=1` to aim every beam at the camera target. Use
+`--set beams.lights=64 --set bursts.lights=64` for the previous budgets.
+For timing, leave the counters off to skip the peak tracking and overlay.
+
+Full-resolution packets also composite beams, bolts, flares, sparks and sweeps when the
+device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
+with the direct overlay used by sorted and half-resolution rendering. The host and client
+module both need rebuilding to enable capture.
+
+- Each effect shader submits its exposed colour, opacity and independent glow to
+  `effects_oit.glsl`. Each plasma volume uses one representative view depth per pixel,
+  clamped to the visible integration interval. A long volume seen end-on can still cross
+  a puff within that interval.
+- The packet walk picks the 16 nearest fragments of each pixel's list and merges them with
+  puffs in ascending view depth. Those past them are blended together between one puff and
+  the next: their mean colour by what they cover together. The choice goes by depth, not by
+  the order fragments arrive in, so a frame drawn twice is the same but for rounding.
+  Foreground opacity attenuates both light and glow.
+  Tiles with captured fragments trace both checkerboard parities.
+- `effects.fragments` allocates four bytes per pixel plus a shared pool of 24-byte
+  fragments, up to two per screen pixel on average, with a 128 MiB total limit.
+  The first two words count attempted pool allocations and overflows. Fragments beyond
+  the pool blend directly into the background, behind all puffs, and which ones depends on
+  their order of arrival. Sweeps stop at three quarters of the pool, so that they do not
+  crowd out beams and flares. The overlay is used if the header cannot fit.
+- The GPU test `beams_glow_along_their_lines` swaps opaque smoke from behind a beam
+  to in front of it. `ae-client --bench lasers` exercises moving beams and their impacts.
 
 Decals (done, `4dbb9a3`): the module's `decals.rs` (master's `DecalSet`: the spatial hash, fades,
 glow, the RCSM clearance; the relief settings as `decals.*` settings; since `ce5ba89` the list is a
