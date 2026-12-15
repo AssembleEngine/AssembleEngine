@@ -38,7 +38,7 @@ const uint VIS_OBJECT_BITS = 20u;
 const uint VIS_TRIANGLE_BITS = 18u;
 const uint VIS_OBJECT_MASK = (1u << VIS_OBJECT_BITS) - 1u;
 const uint VIS_TRIANGLE_MASK = (1u << VIS_TRIANGLE_BITS) - 1u;
-// The kinds the classify passes sort by (src/visibility.rs).
+// The kinds the classify pass groups by (src/visibility.rs).
 const uint VIS_KIND_SKY = 0u;
 const uint VIS_KIND_TERRAIN = 1u;
 const uint VIS_KIND_MODEL = 2u;

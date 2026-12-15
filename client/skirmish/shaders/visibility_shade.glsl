@@ -1,5 +1,5 @@
 // The visibility buffer's shading in compute (RESOLVE): an invocation per
-// pixel of one kind, from the pixel list the classify passes wrote
+// pixel of one kind, from the pixel list the classify pass wrote
 // (src/visibility.rs): kind k's pixels are pixels[first .. first + count),
 // with count and first at spans[4k], spans[4k + 1]. The includer defines
 // SHADE_PIXELS and SHADE_SPANS (storage buffer indices), SHADE_SCENE and

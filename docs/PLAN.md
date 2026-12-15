@@ -8719,14 +8719,16 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
     the tiles without a penumbra would save at most part of the floor.
 - **The shading from it** (`visibility.rs`, all compute):
   - `visibility clear`: the scene and the glow (the sky keeps the clear colour).
-  - `visibility count`, `visibility spans`, `visibility scatter`: the pixels grouped by kind, one
-    pass of a counting sort over the kind (the radix sorter's histogram and scatter with three
-    bins: the sky, the terrain, the models). A workgroup takes a 32x32 block in Morton order and counts its kinds in shared
-    memory; the totals give each kind's run and its indirect dispatch, and in the scatter a
-    block takes its run in each kind with one atomic add on the kind's cursor. A kind's pixels
-    lie block by block (the blocks in no fixed order; every pixel is shaded once wherever it
-    lies), Morton order within. The radix sorter's own scatter could not be reused: each of its
-    lanes sums every workgroup's histogram, about 5.6 billion reads a frame at 3089x1546.
+  - `visibility scatter`, `visibility spans`: the pixels grouped by kind (the sky, the terrain,
+    the models) in one pass over the image. A workgroup takes a 32x32 block in Morton order, sums
+    its lanes' counts with a subgroup scan and takes the block's run in each kind with one atomic
+    add on the kind's count. The terrain's runs grow from the list's start and the models' back
+    from its end, so neither needs the other's total; `spans` then writes the indirect
+    dispatches. A kind's pixels lie block by block (the blocks in no fixed order; every pixel is
+    shaded once wherever it lies), Morton order within. Until 2026-12-16 a `visibility count`
+    pass found the totals first (§ MSAA on the visibility buffer). The radix sorter's own scatter
+    could not be reused: each of its lanes sums every workgroup's histogram, about 5.6 billion
+    reads a frame at 3089x1546.
   - `terrain`: one invocation per terrain pixel (`terrain.frag`'s RESOLVE, compiled as compute
     through `#pragma shader_stage(compute)`). The position comes from the prepass's depth, the
     leaf's depth from the buffer, and the texture gradients from the neighbouring pixels' rays
@@ -9139,21 +9141,37 @@ whole reconcile 0.31 → 0.05 ms.
 - **Copy.** A fullscreen raster pass, `visibility msaa copy`, writes sample 0 of each into the
   single-sampled depth and visibility buffer, so the passes after it (water, overlay, particles,
   shadows) are unchanged.
-- **Shading per distinct surface.** The classify passes (`_ms` variants) read the multisampled
-  buffer and add one entry for each distinct texel among a pixel's samples (the first sample
+- **Shading per distinct surface.** The classify pass (its `_ms` variant) reads the multisampled
+  buffer and adds one entry for each distinct texel among a pixel's samples (the first sample
   holding it); an entry packs x, y (14 bits each) and the sample (4 bits), so width and height
   stay at most 16,384. The terrain's and the units' resolves (`_ms` variants) shade at that
   sample's position; sample 0 goes to the scene and the glow as before, the others to
   `visibility.samples` (half floats, `(N - 1) * width * height * 16` bytes).
 - **Resolve.** `visibility msaa resolve` (compute) gives each sample the shade of the first
   sample with the same texel (sample 0: the scene and glow as shaded; sky: the clear colour)
-  and writes the average.
+  and writes the average. It runs over the pixels whose samples are not all one texel, which the
+  classify pass lists in `visibility.edges`; the others have their result already.
 
 Checked on the water map, `--units 200 --ticks 60 --capture` with `AE_VK_VALIDATION=1`: at 1x
 and 4x the layer reports nothing; the 4x frame smooths the terrain's edge against the sky; the
 12 earlier goldens are unchanged, and `skirmish_water_full_volume_msaa4_present` pins the 4x
 plan. In that capture's GPU profile (not a benchmark) at 4x: the copy 0.114 ms, the resolve
 0.136 ms, the terrain's shading 0.624 ms. Not yet timed against 1x.
+
+**One pass fewer, and the resolve over edges only** (2026-12-16). The classify step was a count
+and a scatter pass, each reading every sample, and the scatter took each pixel's rank with an
+atomic on counters that 1,024 pixels shared. Medians in ms, RTX 3060 Ti, `--battle` at tick 1705
+from 776 m, 3840x1600, 4x, offscreen with a timer on every draw, three interleaved runs each:
+
+| | before | now |
+|---|---|---|
+| `visibility count` | 0.30 | none |
+| `visibility scatter` | 1.48 to 1.50 | 0.60 |
+| `visibility msaa resolve` | 0.64 to 0.66 | 0.38 |
+| GPU frame | 25.5 to 25.8 | 23.8 to 24.4 |
+
+At 1x the scatter takes the same 0.18 ms and the count's 0.13 ms is gone. Frames of both builds
+with the sim stopped, at 1x, 2x, 4x and 8x, differ in at most 3 channels, by 1 of 255.
 
 ## A second game parameter; crater scale (2026-12-08)
 

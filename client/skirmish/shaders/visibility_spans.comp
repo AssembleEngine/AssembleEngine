@@ -1,9 +1,11 @@
 #version 460
 // The kinds' runs in the visibility buffer's pixel list (src/visibility.rs),
-// from their totals (visibility_classify.comp's COUNT): each kind's first
-// pixel and the scatter's cursor (spans: count, first, cursor per kind),
-// and its shading's dispatch (64 pixels a workgroup).
-// Push: words.x the spans, words.y the dispatches.
+// from the counts visibility_classify.comp left: each kind's first pixel (the
+// terrain's run starts the list, the models' ends it) and its shading's
+// dispatch (64 pixels a workgroup). In the sky's place: the MSAA resolve's,
+// over the edges.
+// Push: words.x the spans, words.y the dispatches; words2.z how many entries
+// the list has.
 #include "bindless.glsl"
 
 layout(local_size_x = 1) in;
@@ -14,14 +16,11 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer Spa
 #define dispatch ae_SpansDispatch[ae.words.y].dispatch
 
 void main() {
-    uint first = 0u;
-    for (uint k = 1u; k < 3u; k++) {
+    for (uint k = 0u; k < 3u; k++) {
         uint count = spans[4u * k];
-        spans[4u * k + 1u] = first;
-        spans[4u * k + 2u] = first;
+        spans[4u * k + 1u] = k == 2u ? ae.words2.z - count : 0u;
         dispatch[4u * k] = (count + 63u) / 64u;
         dispatch[4u * k + 1u] = 1u;
         dispatch[4u * k + 2u] = 1u;
-        first += count;
     }
 }

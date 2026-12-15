@@ -1,17 +1,19 @@
 #version 460
-// MSAA (src/visibility.rs): each pixel's samples averaged into the scene
-// and the glow, after every kind's shading (visibility_shade.glsl). A
+// MSAA (src/visibility.rs): each edge pixel's samples averaged into the
+// scene and the glow, after every kind's shading (visibility_shade.glsl). The
+// others (one texel in every sample) have their result already. A
 // sample takes the result of the first sample of its pixel with its texel:
 // sample 0's is in the scene and the glow already (the clear's where it is
 // the sky), another's in the samples buffer, or the clear's for the sky.
 // Push: words.x the MS visibility buffer's sampled index, words.y the
 // samples buffer, words.z the scene's, words.w the glow's storage images;
-// words2.xy the target's size; images 0..3 the sky's clear colour's bits.
+// words2.xy the target's size, words2.z the edges
+// (visibility_classify.comp), words2.w the spans (the edges' count first); images 0..3 the sky's clear colour's bits.
 #extension GL_EXT_samplerless_texture_functions : require
 #include "bindless.glsl"
 #include "visibility.glsl"
 
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = 64) in;
 
 #define MAX_SAMPLES 8
 
@@ -19,6 +21,7 @@ layout(set = AE_BINDLESS_SET, binding = 0) uniform utexture2DMS ae_ResolveVisibi
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ResolveSamples { uvec4 samples[]; } ae_ResolveSamples[];
 layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_ResolveScene[];
 layout(r11f_g11f_b10f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_ResolveGlow[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ResolveWords { uint words[]; } ae_ResolveWords[];
 #define visibilityImage ae_ResolveVisibility[ae.words.x]
 #define shaded ae_ResolveSamples[ae.words.y].samples
 #define sceneImage ae_ResolveScene[ae.words.z]
@@ -26,10 +29,11 @@ layout(r11f_g11f_b10f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) unifo
 
 void main() {
     uvec2 size = uvec2(ae.words2.x, ae.words2.y);
-    uvec2 at = gl_GlobalInvocationID.xy;
-    if (any(greaterThanEqual(at, size))) {
+    if (gl_GlobalInvocationID.x >= ae_ResolveWords[ae.words2.w].words[0]) {
         return;
     }
+    uint e = ae_ResolveWords[ae.words2.z].words[gl_GlobalInvocationID.x];
+    uvec2 at = uvec2(e & 0x3fffu, e >> 14u);
     ivec2 p = ivec2(at);
     int n = min(textureSamples(visibilityImage), MAX_SAMPLES);
     vec4 sky = vec4(uintBitsToFloat(AE_IMAGE(0)), uintBitsToFloat(AE_IMAGE(1)), uintBitsToFloat(AE_IMAGE(2)),

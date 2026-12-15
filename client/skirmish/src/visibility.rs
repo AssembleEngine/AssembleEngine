@@ -1,12 +1,10 @@
 //! The visibility mode's shading order (`prepass=2`). After the depth
-//! prepass, the visibility buffer's pixels are grouped by kind: one pass of
-//! a counting sort over the kind (the radix sorter's histogram and scatter
-//! with three bins, `visibility_classify.comp`). A workgroup takes a
-//! 32x32 block in Morton order and counts its kinds in shared memory; the
-//! count pass adds them to each kind's total, `visibility_spans.comp` lays
-//! the kinds' runs out and their dispatches, and the scatter pass takes the
-//! block's run in each kind with one atomic add on the kind's cursor. A
-//! kind's pixels then lie block by block (the blocks in no fixed order:
+//! prepass, the visibility buffer's pixels are grouped by kind in one
+//! pass (`visibility_classify.comp`). A workgroup takes a 32x32 block in
+//! Morton order, counts its kinds and takes the block's run in each with one
+//! atomic add on the kind's count. The terrain's runs grow from the list's
+//! start and the models' back from its end, so no pass counts them first;
+//! `visibility_spans.comp` then writes the kinds' dispatches. A kind's pixels then lie block by block (the blocks in no fixed order:
 //! every pixel is shaded once whatever its place), Morton order within.
 //! Each kind is shaded by a compute dispatch over its run (the terrain's,
 //! the models'), writing the scene and the glow, which are
@@ -15,12 +13,13 @@
 //! MSAA (`msaa=N`, [`Multisampled`]): the depth prepass draws into a
 //! multisampled depth and visibility buffer, and a fullscreen pass copies
 //! their sample 0 into the single-sampled pair every later pass reads (the
-//! sun mask, the water, the particles, the post). The classify passes list
+//! sun mask, the water, the particles, the post). The classify pass lists
 //! each pixel's distinct surfaces (a sample per surface, not per pixel:
 //! a pixel inside one triangle is shaded once), each shaded at its sample's
 //! position; sample 0's result goes to the scene and the glow, another's
 //! to a buffer of N - 1 samples a pixel, and the resolve pass averages the
-//! samples in after every kind's shading. Only the opaque surfaces are
+//! samples in after every kind's shading, over the edges the classify pass
+//! listed (the pixels whose samples are not all one surface). Only the opaque surfaces are
 //! antialiased: the water, the overlay and the particles draw single-sampled
 //! over the copied depth.
 
@@ -33,7 +32,7 @@ pub const KIND_TERRAIN: u64 = 1;
 pub const KIND_MODEL: u64 = 2;
 /// The kinds, the sky's included.
 const KINDS: u64 = 3;
-/// A kind's words in the spans (count, first, cursor, 0) and in the
+/// A kind's words in the spans (count, first, 0, 0) and in the
 /// dispatches (x, 1, 1, 0).
 const KIND_BYTES: u64 = 16;
 
@@ -45,8 +44,8 @@ pub struct Shading {
     pub dispatch: BufferId,
     pub scene: ImageId,
     pub glow: ImageId,
-    /// MSAA: the multisampled buffer and the other samples' results.
-    ms: Option<(ImageId, BufferId)>,
+    /// MSAA: the multisampled buffer, the other samples' results and the edges.
+    ms: Option<(ImageId, BufferId, BufferId)>,
 }
 
 /// The depth prepass's multisampled targets (MSAA) and the pass that copies
@@ -79,7 +78,7 @@ impl Multisampled {
             Class::Transient,
         );
         // No storage: a multisampled storage image needs a device feature;
-        // the classify passes and the shading fetch its samples.
+        // the classify pass and the shading fetch its samples.
         let visibility = g.image(
             "visibility.ms",
             spec(ImageSpec::color_2d(
@@ -169,7 +168,8 @@ impl Shading {
                 storage,
                 Class::Transient,
             );
-            (m.visibility, buffer)
+            let edges = g.buffer("visibility.edges", (area * 4).max(16), storage, Class::Transient);
+            (m.visibility, buffer, edges)
         });
         let spans = g.buffer(
             "visibility.spans",
@@ -191,17 +191,12 @@ impl Shading {
                 spec: Vec::new(),
             })
         };
-        let (count, scatter) = if ms.is_some() {
-            (
-                compute(g, "visibility count", spirv!("visibility_count_ms.comp")),
-                compute(g, "visibility scatter", spirv!("visibility_classify_ms.comp")),
-            )
+        let code: &'static [u8] = if ms.is_some() {
+            spirv!("visibility_classify_ms.comp")
         } else {
-            (
-                compute(g, "visibility count", spirv!("visibility_count.comp")),
-                compute(g, "visibility scatter", spirv!("visibility_classify.comp")),
-            )
+            spirv!("visibility_classify.comp")
         };
+        let scatter = compute(g, "visibility scatter", code);
         let lay_out = compute(g, "visibility spans", spirv!("visibility_spans.comp"));
         let cs = ShaderStage::Compute;
         let rw = Role::StorageBufferReadWrite(cs);
@@ -223,45 +218,8 @@ impl Shading {
         } else {
             Role::StorageImageRead(cs)
         };
-        let classify = move |r: &mut Recorder<'_>, pipeline: PipelineId| {
-            let push = Push {
-                words: [
-                    if ms.is_some() {
-                        r.sampled(read)
-                    } else {
-                        r.storage_image(read)
-                    },
-                    r.storage_buffer(pixels),
-                    r.storage_buffer(spans),
-                    0,
-                ],
-                words2: [w, h, 0, 0],
-                ..Push::default()
-            };
-            r.bind(pipeline);
-            r.push(&push);
-            r.dispatch(blocks.0, blocks.1, 1);
-        };
-        g.add_pass(
-            Pass::compute("visibility count")
-                .access(read, read_role)
-                .access(spans, rw)
-                .executes(move |_: &mut M, r| classify(r, count)),
-        );
-        g.add_pass(
-            Pass::compute("visibility spans")
-                .access(spans, rw)
-                .discard(dispatch, Role::StorageBufferWrite(cs))
-                .executes(move |_: &mut M, r| {
-                    let push = Push {
-                        words: [r.storage_buffer(spans), r.storage_buffer(dispatch), 0, 0],
-                        ..Push::default()
-                    };
-                    r.bind(lay_out);
-                    r.push(&push);
-                    r.dispatch(1, 1, 1);
-                }),
-        );
+        // The list's entries: the models' runs go back from its end.
+        let room = (area * samples) as u32;
         // MSAA: the other samples' results are undefined until the shading
         // writes the ones the resolve reads.
         let scatter_pass = Pass::compute("visibility scatter")
@@ -269,10 +227,40 @@ impl Shading {
             .access(spans, rw)
             .discard(pixels, Role::StorageBufferWrite(cs));
         let scatter_pass = match ms {
-            Some((_, samples)) => scatter_pass.discard(samples, Role::StorageBufferWrite(cs)),
+            Some((_, samples, edges)) => scatter_pass
+                .discard(samples, Role::StorageBufferWrite(cs))
+                .discard(edges, Role::StorageBufferWrite(cs)),
             None => scatter_pass,
         };
-        g.add_pass(scatter_pass.executes(move |_: &mut M, r| classify(r, scatter)));
+        g.add_pass(scatter_pass.executes(move |_: &mut M, r| {
+            let (image, edges) = match ms {
+                Some((_, _, edges)) => (r.sampled(read), r.storage_buffer(edges)),
+                None => (r.storage_image(read), 0),
+            };
+            let push = Push {
+                words: [image, r.storage_buffer(pixels), r.storage_buffer(spans), edges],
+                words2: [w, h, room, 0],
+                ..Push::default()
+            };
+            r.bind(scatter);
+            r.push(&push);
+            r.dispatch(blocks.0, blocks.1, 1);
+        }));
+        g.add_pass(
+            Pass::compute("visibility spans")
+                .access(spans, rw)
+                .discard(dispatch, Role::StorageBufferWrite(cs))
+                .executes(move |_: &mut M, r| {
+                    let push = Push {
+                        words: [r.storage_buffer(spans), r.storage_buffer(dispatch), 0, 0],
+                        words2: [w, h, room, 0],
+                        ..Push::default()
+                    };
+                    r.bind(lay_out);
+                    r.push(&push);
+                    r.dispatch(1, 1, 1);
+                }),
+        );
         Self {
             pixels,
             spans,
@@ -283,10 +271,12 @@ impl Shading {
         }
     }
 
-    /// MSAA: the samples averaged into the scene and the glow, after every
+    /// MSAA: the edges' samples averaged into the scene and the glow, after every
     /// kind's shading (`visibility_msaa_resolve.comp`); `clear`, the sky's.
     pub fn declare_resolve<M: 'static>(&self, g: &mut Graph<M>, clear: [f32; 4], (w, h): (u32, u32)) {
-        let Some((visibility, samples)) = self.ms else { return };
+        let Some((visibility, samples, edges)) = self.ms else {
+            return;
+        };
         let pipeline = g.pipeline(&Pipeline::Compute {
             name: "visibility msaa resolve",
             code: spirv!("visibility_msaa_resolve.comp"),
@@ -294,11 +284,14 @@ impl Shading {
             spec: Vec::new(),
         });
         let cs = ShaderStage::Compute;
-        let (scene, glow) = (self.scene, self.glow);
+        let (scene, glow, spans, dispatch) = (self.scene, self.glow, self.spans, self.dispatch);
         g.add_pass(
             Pass::compute("visibility msaa resolve")
                 .sampled(visibility, cs)
                 .read(samples, cs)
+                .read(edges, cs)
+                .read(spans, cs)
+                .indirect(dispatch)
                 .access(scene, Role::StorageImageReadWrite(cs))
                 .access(glow, Role::StorageImageReadWrite(cs))
                 .executes(move |_: &mut M, r| {
@@ -309,7 +302,7 @@ impl Shading {
                             r.storage_image(scene),
                             r.storage_image(glow),
                         ],
-                        words2: [w, h, 0, 0],
+                        words2: [w, h, r.storage_buffer(edges), r.storage_buffer(spans)],
                         ..Push::default()
                     };
                     for (i, c) in clear.iter().enumerate() {
@@ -317,14 +310,14 @@ impl Shading {
                     }
                     r.bind(pipeline);
                     r.push(&push);
-                    r.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+                    r.dispatch_indirect(dispatch, 0);
                 }),
         );
     }
 
     /// MSAA: the other samples' results' storage buffer index (0 without).
     pub fn samples_index(&self, r: &Recorder<'_>) -> u32 {
-        self.ms.map_or(0, |(_, b)| r.storage_buffer(b))
+        self.ms.map_or(0, |(_, b, _)| r.storage_buffer(b))
     }
 
     /// A kind's shading pass's reads and writes (the scene and the glow
@@ -338,7 +331,7 @@ impl Shading {
             .access(self.scene, Role::StorageImageReadWrite(cs))
             .access(self.glow, Role::StorageImageReadWrite(cs));
         match self.ms {
-            Some((_, samples)) => pass.access(samples, Role::StorageBufferReadWrite(cs)),
+            Some((_, samples, _)) => pass.access(samples, Role::StorageBufferReadWrite(cs)),
             None => pass,
         }
     }

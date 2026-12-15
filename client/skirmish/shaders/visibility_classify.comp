@@ -1,22 +1,24 @@
 #version 460
-// The visibility buffer's pixels grouped by kind (src/visibility.rs): one
-// pass of a counting sort over the kind (visibility.glsl's visKind:
-// terrain, model; the sky is not shaded), the radix sorter's histogram and
-// scatter with three bins. A workgroup takes a 32x32 block in Morton order, 4 pixels a lane,
-// and counts its kinds in shared memory.
-//   COUNT:   adds the block's counts to each kind's total (spans[4k]).
-//   else:    takes the block's run in each kind with one atomic add on the
-//            kind's cursor (spans[4k + 2], set by visibility_spans.comp)
-//            and writes its pixels there, each at its rank in the block:
-//            a kind's pixels lie block by block, Morton order within.
-// MSAA: the buffer has samples, and each lane's pixel adds an entry per
-// distinct surface among them (a sample whose texel an earlier sample
-// holds adds none): x | y << 14 | sample << 28 (visibility_shade.glsl).
+// The visibility buffer's pixels grouped by kind (src/visibility.rs;
+// visibility.glsl's visKind: terrain, model; the sky is not shaded). A
+// workgroup takes a 32x32 block in Morton order, a 2x2 quad a lane, sums its
+// lanes' counts before each lane, and takes the block's run in each kind with
+// one atomic add on the kind's count (spans[4k]). The terrain's runs grow from
+// the list's start and the models' back from its end, so neither needs the
+// other's total first. A kind's pixels lie block by block, Morton order within.
+// MSAA: the buffer has samples, and a pixel adds an entry per distinct
+// surface among them (a sample whose texel an earlier sample holds adds
+// none): x | y << 14 | sample << 28 (visibility_shade.glsl). A pixel whose
+// samples are not all one texel is an edge, listed for the resolve
+// (visibility_msaa_resolve.comp; counted at spans[0], the sky's place).
 // Push: words.x the visibility buffer (storage image; MSAA: sampled),
-// words.y the pixels, words.z the spans; words2.xy the target's size.
+// words.y the pixels, words.z the spans, words.w the edges (MSAA);
+// words2.xy the target's size, words2.z how many entries the list has.
 #ifdef MSAA
 #extension GL_EXT_samplerless_texture_functions : require
 #endif
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 #include "bindless.glsl"
 #include "visibility.glsl"
 
@@ -37,10 +39,14 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifySpans
 #define pixels ae_ClassifyPixels[ae.words.y].pixels
 #define spans ae_ClassifySpans[ae.words.z].spans
 
-shared uint counts[3];
-#ifndef COUNT
-shared uint bases[3];
+#ifdef MSAA
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ClassifyEdges { uint edges[]; } ae_ClassifyEdges[];
+#define edges ae_ClassifyEdges[ae.words.w].edges
 #endif
+
+// Terrain, models, edges: each subgroup's, then the block's runs' starts.
+shared uvec3 groupCounts[gl_WorkGroupSize.x];
+shared uvec3 bases;
 
 // Every other bit of v, packed: one axis of a Morton index.
 uint compact(uint v) {
@@ -51,74 +57,98 @@ uint compact(uint v) {
     return (v ^ (v >> 8u)) & 0x0000ffffu;
 }
 
+// Sample s's bit in an entry word: terrain in 0..7, models in 8..15.
+uint entryBit(uvec2 v, uint s) {
+    uint k = visKind(v);
+    return k == VIS_KIND_SKY ? 0u : 1u << (s + 8u * (k - 1u));
+}
+
 void main() {
     uint lane = gl_LocalInvocationIndex;
-    if (lane < 3u) {
-        counts[lane] = 0u;
-    }
-    barrier();
     uvec2 size = uvec2(ae.words2.x, ae.words2.y);
     uvec2 block = gl_WorkGroupID.xy * 32u;
 #ifdef MSAA
     uint samples = min(uint(textureSamples(visibilityImage)), MAX_SAMPLES);
-#else
-    const uint samples = 1u;
 #endif
-    // Entry 4s + j: lane pixel j's sample s (0 when it adds none).
-    uint kinds[4u * MAX_SAMPLES];
-    uint ranks[4u * MAX_SAMPLES];
+    // A pixel's listed samples (entryBit), and whether it is an edge.
+    const uint EDGE = 1u << 16u;
+    uint entries[4];
     uvec2 at[4];
+    uvec3 mine = uvec3(0u);
     for (uint j = 0u; j < 4u; j++) {
-        uint m = lane + 256u * j;
+        uint m = 4u * lane + j;
         at[j] = block + uvec2(compact(m), compact(m >> 1u));
-        bool inside = all(lessThan(at[j], size));
+        entries[j] = 0u;
+        if (any(greaterThanEqual(at[j], size))) {
+            continue;
+        }
 #ifdef MSAA
         uvec2 seen[MAX_SAMPLES];
-#endif
-        for (uint s = 0u; s < samples; s++) {
-            uint e = 4u * s + j;
-            kinds[e] = 0u;
-            if (!inside) {
-                continue;
-            }
-#ifdef MSAA
+        seen[0] = texelFetch(visibilityImage, ivec2(at[j]), 0).xy;
+        uint e = entryBit(seen[0], 0u);
+        for (uint s = 1u; s < samples; s++) {
             uvec2 v = texelFetch(visibilityImage, ivec2(at[j]), int(s)).xy;
             seen[s] = v;
+            if (v == seen[0]) {
+                continue;
+            }
             bool first = true;
-            for (uint t = 0u; t < s; t++) {
-                first = first && any(notEqual(seen[t], v));
+            for (uint t = 1u; t < s; t++) {
+                first = first && seen[t] != v;
             }
-            kinds[e] = first ? visKind(v) : 0u;
+            e |= EDGE | (first ? entryBit(v, s) : 0u);
+        }
 #else
-            kinds[e] = visKind(imageLoad(visibilityImage, ivec2(at[j])).xy);
+        uint e = entryBit(imageLoad(visibilityImage, ivec2(at[j])).xy, 0u);
 #endif
-            if (kinds[e] != 0u) {
-                ranks[e] = atomicAdd(counts[kinds[e]], 1u);
-            }
+        entries[j] = e;
+        mine += uvec3(bitCount(e & 0xffu), bitCount(e & 0xff00u), e >> 16u);
+    }
+    uvec3 rank = subgroupExclusiveAdd(mine);
+    uvec3 sum = subgroupAdd(mine);
+    if (subgroupElect()) {
+        groupCounts[gl_SubgroupID] = sum;
+    }
+    barrier();
+    for (uint g = 0u; g < gl_SubgroupID; g++) {
+        rank += groupCounts[g];
+    }
+    if (lane == 0u) {
+        uvec3 total = uvec3(0u);
+        for (uint g = 0u; g < gl_NumSubgroups; g++) {
+            total += groupCounts[g];
+        }
+        bases = uvec3(0u);
+        if (total.x != 0u) {
+            bases.x = atomicAdd(spans[4u * VIS_KIND_TERRAIN], total.x);
+        }
+        if (total.y != 0u) {
+            bases.y = ae.words2.z - total.y - atomicAdd(spans[4u * VIS_KIND_MODEL], total.y);
+        }
+        if (total.z != 0u) {
+            bases.z = atomicAdd(spans[0], total.z);
         }
     }
     barrier();
-#ifdef COUNT
-    if (lane >= 1u && lane < 3u && counts[lane] != 0u) {
-        atomicAdd(spans[4u * lane], counts[lane]);
-    }
-#else
-    if (lane >= 1u && lane < 3u) {
-        bases[lane] = counts[lane] != 0u ? atomicAdd(spans[4u * lane + 2u], counts[lane]) : 0u;
-    }
-    barrier();
-    for (uint s = 0u; s < samples; s++) {
-        for (uint j = 0u; j < 4u; j++) {
-            uint e = 4u * s + j;
-            if (kinds[e] != 0u) {
+    rank += bases;
+    for (uint j = 0u; j < 4u; j++) {
+        uint e = entries[j];
 #ifdef MSAA
-                uint p = at[j].x | (at[j].y << 14u) | (s << 28u);
-#else
-                uint p = at[j].x | (at[j].y << 16u);
-#endif
-                pixels[bases[kinds[e]] + ranks[e]] = p;
-            }
+        uint p = at[j].x | (at[j].y << 14u);
+        for (uint left = e & 0xffu; left != 0u; left &= left - 1u) {
+            pixels[rank.x++] = p | (uint(findLSB(left)) << 28u);
         }
-    }
+        for (uint left = (e >> 8u) & 0xffu; left != 0u; left &= left - 1u) {
+            pixels[rank.y++] = p | (uint(findLSB(left)) << 28u);
+        }
+        if ((e & EDGE) != 0u) {
+            edges[rank.z++] = p;
+        }
+#else
+        if (e != 0u) {
+            uint p = at[j].x | (at[j].y << 16u);
+            pixels[(e & 0xffu) != 0u ? rank.x++ : rank.y++] = p;
+        }
 #endif
+    }
 }
