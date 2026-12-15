@@ -2134,6 +2134,9 @@ Lockstep over UDP (`ae_net`, `ae-relay`, `ae-headless --connect`):
   5% loss, 240 ticks: in sync, 8 digest rounds, every client at the agreed digest, the recording
   verifies; then a bit flipped in one client after tick 100 is reported as a desync at tick 120 (the
   next checkpoint) and the relay exits 1.
+- `ae_net::receive` is both sides' receive loop: it returns when nothing is waiting or after 5 ms, and
+  skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port. The relay
+  stops sending to a player that reported its final digest and has been silent for a second.
 - Not done: QUIC (`quinn`) as planned; plain UDP with idempotent packets instead, no encryption or
   authentication; players cannot join late or reconnect; the relay does not validate ownership;
   checkpoints only carry totals over the network (parts stay local), so a network desync is
