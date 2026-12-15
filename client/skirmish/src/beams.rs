@@ -423,7 +423,8 @@ impl Capture {
         let pixels = u64::from(w) * u64::from(h);
         let tiles = u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
         let tile_bytes = 4 * (3 + tiles);
-        let header_bytes = tile_bytes + 4 * pixels;
+        // Align the four-word records for vector loads and stores.
+        let header_bytes = (tile_bytes + 4 * pixels).next_multiple_of(16);
         // At very large extents even the header may not fit, so use the
         // overlay.
         let nodes = (3 * pixels).min(most.saturating_sub(header_bytes) / NODE_BYTES);

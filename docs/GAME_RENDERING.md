@@ -492,9 +492,11 @@ module both need rebuilding to enable capture.
   than it is, so that a beam ends inside its flare and the sparks fly before it from any view.
 - The packet walk picks the 16 nearest fragments of each pixel's list and merges them with
   puffs in ascending view depth. Those past them are added up in eight bins by depth, and a
-  bin is blended at its mean depth: its mean colour by what it covers together. So a list is
-  walked twice at most. The choice goes by depth, not by the order fragments arrive in, so a
-  frame drawn twice is the same but for rounding.
+  bin is blended at its mean depth: its mean colour by what it covers together. Fragments are
+  picked by depth. Colour, glow and opacity order those at one depth, and the list is walked
+  again only where the 16th and 17th share a depth. So a list is walked three times at most.
+  The choice does not go by the order fragments arrive in, so a frame drawn twice is the same
+  but for rounding.
   Foreground opacity attenuates both light and glow.
   In checkerboard mode a skipped pixel is traced where it or a neighbour has a captured fragment.
 - `effects.fragments` allocates four bytes per pixel plus a shared pool of 16-byte

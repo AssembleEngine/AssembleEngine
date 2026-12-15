@@ -25,6 +25,11 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Effe
 } effectLists[];
 #define fxWords effectLists[AE_BUF(EFFECT_TABLE_SLOT)].words
 
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer EffectRecords {
+    uvec4 records[];
+} effectRecords[];
+#define fxRecord(i) effectRecords[AE_BUF(EFFECT_TABLE_SLOT)].records[(i) >> 2u]
+
 uint effectTile(uvec2 px, uvec2 size) {
     return 3u + (px.y / 16u) * ((size.x + 15u) / 16u) + px.x / 16u;
 }
@@ -39,7 +44,7 @@ uint effectHead(uvec2 px, uvec2 size) {
 
 // The first word of the node `k`.
 uint effectNode(uint k, uvec2 size) {
-    return effectPixels(size) + size.x * size.y + 4u * (k - 1u);
+    return ((effectPixels(size) + size.x * size.y + 3u) & ~3u) + 4u * (k - 1u);
 }
 
 // Nine bits a channel under one exponent of five, as E5B9G9R9.
@@ -78,10 +83,8 @@ void submitEffect(float z, inout vec4 color, inout vec3 glow) {
     uint node = effectNode(slot + 1u, size);
     atomicOr(fxWords[effectTile(px, size)], 1u);
     uint next = atomicExchange(fxWords[effectHead(px, size)], slot + 1u);
-    fxWords[node] = next | uint(clamp(color.a * part, 0.0, 1.0) * 255.0 + 0.5) << 24;
-    fxWords[node + 1u] = floatBitsToUint(z);
-    fxWords[node + 2u] = packLight(color.rgb * part);
-    fxWords[node + 3u] = packLight(glow * part);
+    uint alpha = uint(clamp(color.a * part, 0.0, 1.0) * 255.0 + 0.5);
+    fxRecord(node) = uvec4(next | alpha << 24, floatBitsToUint(z), packLight(color.rgb * part), packLight(glow * part));
     if (part >= 1.0) discard;
     color *= 1.0 - part;
     glow *= 1.0 - part;

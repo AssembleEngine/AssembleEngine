@@ -124,9 +124,11 @@ struct Pixel {
 bool effectsInTile;
 
 // The nearest fragments of a pixel are blended in exact order: one walk of
-// its list picks them (gatherEffects). A second adds up those past them by
-// depth (binEffects), and each bin is blended at its mean depth. So a list is
-// walked twice at most, however many puffs it meets.
+// its list picks them by depth (gatherEffects), and another settles which of
+// the fragments at the last one's depth are kept, only where that depth has
+// more than fit. A last walk adds up those past them by depth (binEffects),
+// and each bin is blended at its mean depth. So a list is walked three times
+// at most, however many puffs it meets.
 const uint EFFECTS_ORDERED = 16u;
 const uint EFFECT_BINS = 8u;
 uint nearNodes[EFFECTS_ORDERED];
@@ -157,12 +159,12 @@ void gatherEffects(inout Pixel p) {
     p.ordered = 0u;
     p.more = false;
     p.farthest = 0.0;
-    uvec2 size = uvec2(ae.width, ae.height);
     p.node = p.head;
     p.nextDepth = 1e38;
     if (p.head == 0u) return;
     p.nextDepth = uintBitsToFloat(fxWords[p.head + 1u]);
     p.gathered = 1u;
+    uvec2 size = uvec2(ae.width, ae.height);
     uint second = effectNext(p.head, size);
     if (second == 0u) return;
     p.farthest = p.nextDepth;
@@ -174,6 +176,7 @@ void gatherEffects(inout Pixel p) {
         ids[j] = 0u;
         depths[j] = 1e38;
     }
+    float discarded = 1e38;
     ids[0] = p.head;
     depths[0] = p.nextDepth;
     for (uint i = second; i != 0u; i = effectNext(i, size)) {
@@ -181,7 +184,8 @@ void gatherEffects(inout Pixel p) {
         p.farthest = max(p.farthest, z);
         if (p.gathered == EFFECTS_ORDERED) {
             p.more = true;
-            if (z > depths[EFFECTS_ORDERED - 1u]) continue;
+            discarded = min(discarded, max(z, depths[EFFECTS_ORDERED - 1u]));
+            if (z >= depths[EFFECTS_ORDERED - 1u]) continue;
         } else {
             ++p.gathered;
         }
@@ -193,7 +197,7 @@ void gatherEffects(inout Pixel p) {
         [[unroll]] for (uint j = 0u; j < EFFECTS_ORDERED; ++j) {
             float d = depths[j];
             uint old = ids[j];
-            bool before = old == 0u || z < d || (z == d && effectBefore(i, old));
+            bool before = z < d;
             depths[j] = before ? prevZ : d;
             ids[j] = before ? prev : old;
             prevZ = before ? d : z;
@@ -204,7 +208,35 @@ void gatherEffects(inout Pixel p) {
         nearNodes[j] = ids[j];
         nearDepths[j] = depths[j];
     }
-    p.node = ids[0];
+    // Defer payload comparisons until the nearest depths are known.
+    // Revisit the list only if an equal-depth group straddles the cut.
+    float cut = depths[EFFECTS_ORDERED - 1u];
+    if (p.more && cut == discarded) {
+        uint first = EFFECTS_ORDERED - 1u;
+        while (first > 0u && nearDepths[first - 1u] == cut) --first;
+        uint n = first;
+        for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
+            if (uintBitsToFloat(fxWords[i + 1u]) != cut) continue;
+            uint k = n;
+            while (k > first && effectBefore(i, nearNodes[k - 1u])) {
+                if (k < EFFECTS_ORDERED) nearNodes[k] = nearNodes[k - 1u];
+                --k;
+            }
+            if (k < EFFECTS_ORDERED) nearNodes[k] = i;
+            n = min(n + 1u, EFFECTS_ORDERED);
+        }
+    }
+    for (uint j = 1u; j < p.gathered; ++j) {
+        if (nearDepths[j] != nearDepths[j - 1u]) continue;
+        uint k = j;
+        uint i = nearNodes[j];
+        while (k > 0u && nearDepths[j] == nearDepths[k - 1u] && effectBefore(i, nearNodes[k - 1u])) {
+            nearNodes[k] = nearNodes[k - 1u];
+            --k;
+        }
+        nearNodes[k] = i;
+    }
+    p.node = nearNodes[0];
     p.nextDepth = depths[0];
 }
 
@@ -261,8 +293,9 @@ void blendEffects(inout Pixel p, float depth) {
         float clear;
         if (p.ordered < EFFECTS_ORDERED) {
             uint i = p.node;
-            c = effectColor(i);
-            g = effectGlow(i);
+            uvec4 v = fxRecord(i);
+            c = vec4(unpackLight(v.z), float(v.x >> 24) / 255.0);
+            g = unpackLight(v.w);
             clear = 1.0 - c.a;
         } else {
             // Their mean colour by what they cover together (those that
