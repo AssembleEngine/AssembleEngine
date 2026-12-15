@@ -22,6 +22,8 @@ eased EV (Automatic exposure below).
   upward-facing surface, sun tint `(1, 0.95, 0.85)` and sky tint
   `(0.45, 0.55, 0.70)`, both normalised to unit luminance so the scalars are
   the illuminances. The tints are mirrored in `shaders/photometry.glsl`.
+  The client sets both scalars: `--sun-lux` and `--sky-lux` (the module reads
+  `tone.sun` and `tone.sky`); `--bloom` sets the bloom's strength (default 0.3).
 - Camera exposure is EV100 with `exposure = 1 / (1.2 * 2^EV100)`; the default
   is EV14 (≈ 5.086e-5), which keeps the old terrain look: a fully lit
   Lambertian surface gets `100000 * exposure / pi ≈ 1.62`, the old `1.6` sun

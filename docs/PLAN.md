@@ -3704,7 +3704,9 @@ Steps (commit and stop for compaction after each):
     (`1 / (1.2 * 2^EV100)`, default 14, which keeps the old `1.6` terrain look); the scene
     passes apply it before storing into the RGBA16F scene, and `post.tonemap` only curves.
     `ToneParams { ev100, curve, sun_illuminance }`; the client takes `--ev100` and `--sun-lux`
-    (replacing `--exposure`).
+    (replacing `--exposure`). Later `ToneParams` also carries `sky_illuminance` (`--sky-lux`,
+    the module's `tone.sky`, default `SKY_ILLUMINANCE` 20 000) and the bloom's strength
+    (`--bloom`, default 0.3): a night scene is low sun and sky lux with a lower `--ev100`.
   - **One direct-light contract** (`lights.glsl`): `lightIlluminance` returns the linear RGB
     illuminance before the receiver cosine, with the true distance, the source-radius
     denominator clamp, the glTF quartic range window (`range = 0`: none), a squared cosine
