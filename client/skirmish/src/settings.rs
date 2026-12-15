@@ -79,10 +79,11 @@ pub struct Config {
     /// `audio.debug`: a line of the sounds' culling every 2 s to the log.
     pub audio_debug: bool,
     pub relief: crate::decals::ReliefSettings,
-    /// The tone: the scene's EV100, the sun's lux, the bloom's strength,
-    /// auto-exposure.
+    /// The tone: the scene's EV100, the sun's and the sky's lux, the
+    /// bloom's strength, auto-exposure.
     pub ev100: f32,
     pub sun_lux: f32,
+    pub sky_lux: f32,
     pub bloom: f32,
     pub auto_exposure: bool,
     /// The fog of war's grid as the shaders read it (cells wide, high,
@@ -168,6 +169,7 @@ impl Config {
             relief: crate::decals::ReliefSettings::new(env),
             ev100: env.setting_or("tone.ev100", crate::lighting::DEFAULT_EV100),
             sun_lux: env.setting_or("tone.sun", crate::lighting::SUN_ILLUMINANCE),
+            sky_lux: env.setting_or("tone.sky", crate::lighting::SKY_ILLUMINANCE),
             bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
             tiers: crate::water::Tiers {
@@ -193,7 +195,7 @@ impl Config {
             crate::lighting::exposure(self.ev100),
             if self.working.is_wide() { 1.0 } else { 0.0 },
             self.sun_lux,
-            crate::lighting::SKY_ILLUMINANCE,
+            self.sky_lux,
         ]
     }
 }

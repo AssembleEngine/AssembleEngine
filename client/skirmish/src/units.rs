@@ -983,7 +983,7 @@ impl Units {
         let g = &c.ground;
         let view_proj = mat(&f.view_proj);
         let proj_scale = f.height as f32 / (2.0 * (f.eye[3] * 0.5).tan());
-        let fog = crate::lighting::sky_radiance(c.working);
+        let fog = crate::lighting::sky_radiance(c.working, c.sky_lux);
         let fog_on = f.flags & ae_render_sdk::abi::module::debug::FOG != 0;
         let ubo = FrameUbo {
             view_proj: f.view_proj,

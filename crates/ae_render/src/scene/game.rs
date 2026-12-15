@@ -454,6 +454,10 @@ pub struct ToneParams {
     /// The sun's direct-normal illuminance (lux): a capture override for
     /// [`crate::lighting::SUN_ILLUMINANCE`].
     pub sun_illuminance: f32,
+    /// The sky's illuminance on an upward-facing surface (lux): the
+    /// ambient light, the clear colour, the fog and the water's
+    /// reflection. Overrides [`crate::lighting::SKY_ILLUMINANCE`].
+    pub sky_illuminance: f32,
     /// How much of the graph's bloom joins the scene (RA3's 0.3; 0 turns it
     /// off without changing the graph).
     pub bloom: f32,
@@ -476,6 +480,7 @@ impl Default for ToneParams {
         Self {
             ev100: crate::lighting::DEFAULT_EV100,
             sun_illuminance: crate::lighting::SUN_ILLUMINANCE,
+            sky_illuminance: crate::lighting::SKY_ILLUMINANCE,
             bloom: BLOOM_STRENGTH,
             auto: false,
         }
@@ -490,9 +495,10 @@ impl ToneParams {
     /// The module's `tone.*` settings.
     pub fn settings(&self) -> String {
         format!(
-            "tone.ev100={}\ntone.sun={}\ntone.bloom={}\ntone.auto={}\n",
+            "tone.ev100={}\ntone.sun={}\ntone.sky={}\ntone.bloom={}\ntone.auto={}\n",
             self.ev100,
             self.sun_illuminance,
+            self.sky_illuminance,
             self.bloom,
             u8::from(self.auto)
         )

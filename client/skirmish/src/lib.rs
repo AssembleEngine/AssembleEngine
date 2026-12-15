@@ -299,7 +299,7 @@ impl SceneModule for Scene {
         let refraction = refract.then(|| water::Refraction::declare(g, w, h));
         // The sky behind the terrain: its radiance, stored exposed like the
         // scene.
-        let sky = lighting::sky_radiance(c.working);
+        let sky = lighting::sky_radiance(c.working, c.sky_lux);
         let e = lighting::exposure(c.ev100);
         let clear = [sky[0] * e, sky[1] * e, sky[2] * e, 1.0];
         // The terrain's LOD first; its frame block carries the mirror, then

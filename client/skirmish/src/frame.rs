@@ -122,7 +122,7 @@ pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
     if g.shadows && on(f, debug::SHADOWS) {
         flags |= FLAG_SHADOWS;
     }
-    let sky = crate::lighting::sky_radiance(c.working);
+    let sky = crate::lighting::sky_radiance(c.working, c.sky_lux);
     let fog = on(f, debug::FOG);
     FrameUbo {
         view_proj: f.view_proj,

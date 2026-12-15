@@ -11,9 +11,10 @@
 //!   automatic exposure ([`crate::exposure`]) meters the stored scene and
 //!   scales it in the tonemap by the eased EV against that reference.
 //!
-//! The scene's sun and sky are fixed for now: 100 000 lx of direct normal
-//! sun and 20 000 lx of sky on an upward-facing surface, with tints
-//! normalised to unit luminance so the scalars are the illuminances. The
+//! The scene's sun and sky default to 100 000 lx of direct normal sun and
+//! 20 000 lx of sky on an upward-facing surface (the `tone.sun` and
+//! `tone.sky` settings override them), with tints normalised to unit
+//! luminance so the scalars are the illuminances. The
 //! sky's radiance is [[`sky_radiance`]] (the clear colour, the fog and the
 //! water's reflection).
 
@@ -22,7 +23,8 @@ pub const WORLD_UNIT_METRES: f32 = 1.0;
 
 /// Direct-normal solar illuminance (lux).
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;
-/// Sky irradiance on an upward-facing surface (lux).
+/// Sky irradiance on an upward-facing surface (lux): the default of
+/// `tone.sky`.
 pub const SKY_ILLUMINANCE: f32 = 20_000.0;
 /// The sun's linear tint; normalised to unit luminance by [`sun_tint`].
 pub const SUN_TINT: [f32; 3] = [1.0, 0.95, 0.85];
@@ -138,12 +140,12 @@ pub fn exposure(ev100: f32) -> f32 {
     1.0 / (1.2 * 2f32.powf(ev100))
 }
 
-/// The sky's radiance (cd/m²) as a uniform hemisphere: the illuminance over
-/// pi, tinted and normalised to unit luminance in `space`. The scene's clear
+/// The sky's radiance (cd/m²) as a uniform hemisphere: the illuminance
+/// `lux` over pi, tinted and normalised to unit luminance in `space`. The scene's clear
 /// colour, the distance fog and the water's reflection use it.
-pub fn sky_radiance(space: crate::colorspace::WorkingSpace) -> [f32; 3] {
+pub fn sky_radiance(space: crate::colorspace::WorkingSpace, lux: f32) -> [f32; 3] {
     let t = sky_tint(space);
-    let k = SKY_ILLUMINANCE / std::f32::consts::PI;
+    let k = lux / std::f32::consts::PI;
     [t[0] * k, t[1] * k, t[2] * k]
 }
 
@@ -167,7 +169,9 @@ mod tests {
             assert!((space.gamut().luminance(sky_tint(space)) - 1.0).abs() < 1e-5);
             // The same physical colour: white and luminance kept.
             assert!(
-                (space.gamut().luminance(sky_radiance(space)) - super::SKY_ILLUMINANCE / std::f32::consts::PI).abs()
+                (space.gamut().luminance(sky_radiance(space, SKY_ILLUMINANCE))
+                    - super::SKY_ILLUMINANCE / std::f32::consts::PI)
+                    .abs()
                     < 1e-2
             );
         }

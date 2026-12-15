@@ -1,10 +1,12 @@
 //! The photometric defaults the client's tone options start from
-//! ([`crate::scene::game::ToneParams`]): the sun's illuminance and the
-//! camera's exposure. The scene module lights the scene in these units
+//! ([`crate::scene::game::ToneParams`]): the sun's and the sky's
+//! illuminances and the camera's exposure. The scene module lights the scene in these units
 //! (`client/skirmish/src/lighting.rs`); one world unit is one metre.
 
 /// Direct-normal solar illuminance (lux).
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;
+/// Sky irradiance on an upward-facing surface (lux).
+pub const SKY_ILLUMINANCE: f32 = 20_000.0;
 
 /// The default camera exposure (EV100): calibrated so the sunlit terrain
 /// keeps the brightness of the old `1.6` sun coefficient.

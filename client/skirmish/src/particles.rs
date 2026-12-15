@@ -1141,7 +1141,7 @@ impl Particles {
         }
         let view = mat(&f.view);
         let axes = [view.row(0).truncate(), view.row(1).truncate(), -view.row(2).truncate()];
-        let sky = crate::lighting::sky_radiance(c.working);
+        let sky = crate::lighting::sky_radiance(c.working, c.sky_lux);
         let fog = if f.flags & debug::FOG != 0 {
             1.0 / (g.cells.0.max(g.cells.1) as f32 * g.cell_size * 1.2)
         } else {

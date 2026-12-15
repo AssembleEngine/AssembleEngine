@@ -940,7 +940,7 @@ fn terrain_renders_offscreen() {
     let pixels = app.readback().unwrap();
     capture("terrain_renders_offscreen", &pixels, w, h);
     let exposure = lighting::exposure(lighting::DEFAULT_EV100);
-    let sky_radiance = lighting::sky_radiance(WorkingSpace::Bt709);
+    let sky_radiance = lighting::sky_radiance(WorkingSpace::Bt709, lighting::SKY_ILLUMINANCE);
     let sky: Vec<u8> = sky_radiance
         .iter()
         .map(|&c| (srgb_encode((c * exposure).min(1.0)) * 255.0).round() as u8)
@@ -3119,6 +3119,7 @@ fn photometric_sun_exposure_and_inverse_square() {
             sun_illuminance: sun,
             bloom: 0.0,
             auto: false,
+            ..Default::default()
         });
         // Master compared the clusters with an unculled reference here
         // (`unculled` is false throughout): the module has none.
@@ -8889,6 +8890,7 @@ fn particles_light_by_illuminance() {
         sun_illuminance: 0.0,
         bloom: 0.0,
         auto: false,
+        ..Default::default()
     };
     // 10 m from the puff: 10 000 lx at 1e6 cd, 40 000 lx at 4e6 cd.
     let light = |intensity: f32| Light::point(Vec3::new(128.0, 40.0, 138.0), Vec3::ONE, intensity, 0.0, 0.05);
