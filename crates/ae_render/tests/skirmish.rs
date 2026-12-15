@@ -707,6 +707,7 @@ impl RenderApp for App {
                 ResourceDesc::Image(desc) => {
                     desc.usage |= vk::ImageUsageFlags::TRANSFER_SRC;
                     let texel = match desc.format {
+                        vk::Format::R16_SFLOAT => 2,
                         vk::Format::R16G16B16A16_SFLOAT => 8,
                         vk::Format::R32G32B32A32_SFLOAT => 16,
                         vk::Format::R16G16_SFLOAT => 4,
@@ -13095,4 +13096,66 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
     }
     assert_eq!(gpu.instance.counters.errors(), 0);
     assert_eq!(gpu.instance.counters.warnings(), 0);
+}
+
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn shore_field_tracks_waterline_crossings() {
+    use ae_render::terrain::edit::TerrainEditor;
+    use ae_render::thread::Headless;
+
+    let gpu = gpu();
+    let ground = |height| {
+        Arc::new(CellArray::new(
+            (64, 64),
+            |x, y| {
+                if x < 8 {
+                    20.0
+                } else if (31..=35).contains(&x) && (26..=31).contains(&y) {
+                    height
+                } else {
+                    -10.0
+                }
+            },
+            |_, _| 0,
+        ))
+    };
+    let source = Arc::new(TerrainSource::cells(ground(-10.0), 8.0, None, Some(0.0)));
+    let scene = || {
+        App::new(source.clone())
+            .with_water()
+            .with_water_tiers(WaterTiers {
+                waves: true,
+                ..Default::default()
+            })
+            .with_probe("water.shore")
+    };
+    let mut app = scene();
+    let mut run = Headless::new(&gpu, &mut app, target(160, 120), config()).unwrap();
+    let mut editor = TerrainEditor::new(&source);
+    let mut fields = Vec::new();
+    for (version, height) in [-10.0, -4.0, 15.0].into_iter().enumerate() {
+        if version > 0 {
+            let cells = ground(height);
+            let edit = editor.edit(version as u32, &[(31, 26, 35, 31)], &*cells).unwrap();
+            source.show(cells);
+            app.terrain_edits().lock().unwrap().pending.push(edit);
+        }
+        run.frames(&mut app, 3).unwrap();
+        run.wait().unwrap();
+        fields.push(app.probed_named("water.shore").unwrap());
+    }
+    run.finish().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+    assert!(fields[0] == fields[1]);
+    assert!(fields[1] != fields[2]);
+
+    let mut app = scene();
+    let mut run = Headless::new(&gpu, &mut app, target(160, 120), config()).unwrap();
+    run.frames(&mut app, 3).unwrap();
+    run.wait().unwrap();
+    assert!(fields[2] == app.probed_named("water.shore").unwrap());
+    run.finish().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
 }

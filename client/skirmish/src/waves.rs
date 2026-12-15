@@ -11,8 +11,8 @@
 //! * `water lod`: a CBT over the wave patch (depth 16) builds the mesh's
 //!   leaves and indirect draw.
 //! * `shore bake`: a jump flood from the waterline over the ground's
-//!   heights into the shore field, on the first frame and after a ground
-//!   change.
+//!   heights into the shore field, on the first frame and when a corner
+//!   crosses the water level.
 
 use crate::feed::Feed;
 use crate::frame::sun_direction;
@@ -23,7 +23,7 @@ use crate::settings::Config;
 use crate::terrain::{GroundInputs, Samplers, Terrain};
 use crate::wave_sources::{self, Sources};
 use ae_render_sdk::abi::commands::Barrier;
-use ae_render_sdk::abi::module::{FRAME_GROUND_CHANGED, FRAME_STATE_FRESH, FrameData};
+use ae_render_sdk::abi::module::{FRAME_GROUND_CHANGED, FRAME_STATE_FRESH, FRAME_WATER_MASK_UNCHANGED, FrameData};
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
@@ -428,7 +428,7 @@ impl Waves {
             }
             self.bake = true;
         }
-        if f.flags & FRAME_GROUND_CHANGED != 0 {
+        if f.flags & FRAME_GROUND_CHANGED != 0 && f.flags & FRAME_WATER_MASK_UNCHANGED == 0 {
             self.bake = true;
         }
         self.bake_now = std::mem::take(&mut self.bake);

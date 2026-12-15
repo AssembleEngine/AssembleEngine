@@ -55,6 +55,42 @@ struct Images {
     water: Option<[OwnedImage; 5]>,
 }
 
+/// The shore flood uses only the strict water test in water_shore.comp.
+/// Track what actually reached the R32F image, including overlapping uploads.
+struct WaterMask {
+    level: f32,
+    stride: usize,
+    bits: Vec<u64>,
+}
+
+impl WaterMask {
+    fn new(level: f32, stride: usize, samples: &[f32]) -> Self {
+        let mut bits = vec![0; samples.len().div_ceil(64)];
+        for (i, &h) in samples.iter().enumerate() {
+            bits[i / 64] |= u64::from(h < level) << (i % 64);
+        }
+        Self { level, stride, bits }
+    }
+
+    fn update(&mut self, r: &upload::Region) -> bool {
+        let mut changed = false;
+        for (dy, row) in r.bytes.chunks_exact(r.width as usize * 4).enumerate() {
+            let start = (r.y as usize + dy) * self.stride + r.x as usize;
+            for (dx, bytes) in row.as_chunks::<4>().0.iter().enumerate() {
+                let water = f32::from_ne_bytes(*bytes) < self.level;
+                let i = start + dx;
+                let word = &mut self.bits[i / 64];
+                let mask = 1u64 << (i % 64);
+                if (*word & mask != 0) != water {
+                    *word ^= mask;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+}
+
 pub struct Ground {
     pub source: Arc<TerrainSource>,
     tileset: Option<Arc<Tileset>>,
@@ -70,6 +106,8 @@ pub struct Ground {
     /// The corners the edits applied since the last frame block changed
     /// (inclusive rectangles).
     changed: Vec<[u32; 4]>,
+    water: Option<WaterMask>,
+    water_changed: bool,
 }
 
 impl Ground {
@@ -82,6 +120,8 @@ impl Ground {
             revision: 0,
             range: source.range.range(),
             changed: Vec::new(),
+            water: None,
+            water_changed: false,
             source,
         }
     }
@@ -98,6 +138,10 @@ impl Ground {
             changed = vec![all];
         }
         (self.range, changed)
+    }
+
+    pub fn take_water_changed(&mut self) -> bool {
+        std::mem::take(&mut self.water_changed)
     }
 
     /// The map's shape for the module's declaration.
@@ -142,6 +186,10 @@ impl Ground {
             &[slice_bytes(&samples)],
             "ground heights",
         )?;
+        self.water = s.info.water_level.map(|level| {
+            let normalized = (level - s.info.height_offset) / s.info.height_scale.max(1e-6);
+            WaterMask::new(normalized, w, &samples)
+        });
         drop(samples);
         let materials = match &s.materials() {
             Some(m) => {
@@ -336,6 +384,11 @@ impl Ground {
                 &[(&images.heights, &update.heights), (&images.materials, materials)],
             )
             .context("terrain edit upload")?;
+            if let Some(water) = &mut self.water {
+                for r in &update.heights {
+                    self.water_changed |= water.update(r);
+                }
+            }
             self.changed.extend(
                 update
                     .heights
@@ -373,5 +426,30 @@ fn destroy(gpu: &GpuDevice, i: &mut Images) {
     i.table.destroy(gpu);
     for mut image in i.water.take().into_iter().flatten() {
         image.destroy(gpu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn water_mask_tracks_overlapping_rectangles_and_exact_water_level() {
+        let mut samples = [0.75; 132];
+        samples[63] = 0.1;
+        let mut mask = WaterMask::new(0.5, 66, &samples);
+        let edit = |values: [f32; 4]| upload::Region {
+            mip: 0,
+            x: 63,
+            y: 0,
+            width: 2,
+            height: 2,
+            bytes: slice_bytes(&values).to_vec(),
+        };
+        assert!(!mask.update(&edit([0.3, 0.5, 0.6, 0.7])));
+        let crossed = edit([0.5, 0.4, 0.3, 0.2]);
+        assert!(mask.update(&crossed));
+        assert!(!mask.update(&crossed));
+        assert!(mask.update(&edit([0.1, 0.5, 0.5, 0.5])));
     }
 }

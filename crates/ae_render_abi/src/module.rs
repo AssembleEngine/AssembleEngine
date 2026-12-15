@@ -292,6 +292,9 @@ pub const MAX_GROUND_EDITS: usize = 8;
 /// `lod[1]` from the render world's frame (`tick - 1 + alpha` ticks)
 /// rather than `time`.
 pub const FRAME_SIM_CLOCK: u32 = 1 << 2;
+/// With FRAME_GROUND_CHANGED, no uploaded corner crossed the map water
+/// level. Older hosts omit this hint and clients conservatively rebake.
+pub const FRAME_WATER_MASK_UNCHANGED: u32 = 1 << 3;
 pub const FRAME_DEBUG_SHIFT: u32 = 16;
 
 /// What the host writes before each `frame` (`#[repr(C)]`, 656 bytes;

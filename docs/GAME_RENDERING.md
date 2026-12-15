@@ -364,6 +364,13 @@ casters and mirror riding the waves; the detail textures are engine inputs
 matches master outside the HUD. The wave sources (wakes, impacts) are the module's since
 § Effects.
 
+The shore travel time uses a fixed breaking depth. Only the binary land/water
+classification of the heightmap affects the jump flood. The host stores one bit
+per corner on maps with water and compares incoming R32F edits against the
+same normalised level as `water_shore.comp`. With `FRAME_WATER_MASK_UNCHANGED`
+the module skips the flood. A fresh field or a waterline crossing still
+requires a full bake. Slopes, shadows and terrain LOD receive edits as usual.
+
 Particles (done, `ad0b847`): `particles.rs` (pool, spawn, sim, radix sort, the water split's
 partition and underwater draw, the sorted and packets blends at half or full resolution; the
 coloured shadows; the bursts' lights) and `effects.rs`

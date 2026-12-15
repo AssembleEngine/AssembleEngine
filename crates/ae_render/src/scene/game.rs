@@ -308,6 +308,7 @@ impl EngineSide for GameInputs {
         // The corners the edits changed since the last frame block, and the
         // map's height range (the module's bakes over the ground).
         let (ground_range, changed) = self.ground.frame_edits();
+        let water_changed = self.ground.take_water_changed();
         let mut ground_edits = [[0; 4]; m::MAX_GROUND_EDITS];
         ground_edits[..changed.len()].copy_from_slice(&changed);
         let source = &self.ground.source;
@@ -364,6 +365,9 @@ impl EngineSide for GameInputs {
         }
         if std::mem::take(&mut self.ground_changed) {
             flags |= m::FRAME_GROUND_CHANGED;
+            if !water_changed {
+                flags |= m::FRAME_WATER_MASK_UNCHANGED;
+            }
         }
         // Effects follow the sim when a window shows live frames; a
         // readback keeps `time` (deterministic captures).
