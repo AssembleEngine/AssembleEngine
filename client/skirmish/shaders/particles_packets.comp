@@ -21,6 +21,9 @@
 // eye sees, where the scene's depth steps under particles (any colour or
 // cover), or where a small puff covers it (one that could fall between
 // the shaded pixels).
+#ifdef EFFECT_OIT
+#extension GL_EXT_control_flow_attributes : require
+#endif
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
@@ -147,10 +150,6 @@ bool effectBefore(uint a, uint b) {
     return a < b;
 }
 
-bool effectNearer(float z, uint i, uint k) {
-    return z < nearDepths[k] || (z == nearDepths[k] && effectBefore(i, nearNodes[k]));
-}
-
 // The pixel's nearest fragments, sorted, and the first of them as its next.
 // The arrays hold one pixel's at a time.
 void gatherEffects(inout Pixel p) {
@@ -159,26 +158,54 @@ void gatherEffects(inout Pixel p) {
     p.more = false;
     p.farthest = 0.0;
     uvec2 size = uvec2(ae.width, ae.height);
-    for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
+    p.node = p.head;
+    p.nextDepth = 1e38;
+    if (p.head == 0u) return;
+    p.nextDepth = uintBitsToFloat(fxWords[p.head + 1u]);
+    p.gathered = 1u;
+    uint second = effectNext(p.head, size);
+    if (second == 0u) return;
+    p.farthest = p.nextDepth;
+    // Keep the sort indices constant after unrolling. Only advanceEffect
+    // and binEffects need the dynamically indexed copy, written once below.
+    uint ids[EFFECTS_ORDERED];
+    float depths[EFFECTS_ORDERED];
+    [[unroll]] for (uint j = 0u; j < EFFECTS_ORDERED; ++j) {
+        ids[j] = 0u;
+        depths[j] = 1e38;
+    }
+    ids[0] = p.head;
+    depths[0] = p.nextDepth;
+    for (uint i = second; i != 0u; i = effectNext(i, size)) {
         float z = uintBitsToFloat(fxWords[i + 1u]);
         p.farthest = max(p.farthest, z);
-        uint k = p.gathered;
-        if (k < EFFECTS_ORDERED) {
-            ++p.gathered;
-        } else {
+        if (p.gathered == EFFECTS_ORDERED) {
             p.more = true;
-            if (!effectNearer(z, i, k - 1u)) continue;
-            --k;
+            if (z > depths[EFFECTS_ORDERED - 1u]) continue;
+        } else {
+            ++p.gathered;
         }
-        for (; k > 0u && effectNearer(z, i, k - 1u); --k) {
-            nearNodes[k] = nearNodes[k - 1u];
-            nearDepths[k] = nearDepths[k - 1u];
+        // Compare the incoming key against each original slot independently.
+        // The first slot it beats takes (i, z). Each later slot takes
+        // its old predecessor. Only equal depths need payloads.
+        uint prev = i;
+        float prevZ = z;
+        [[unroll]] for (uint j = 0u; j < EFFECTS_ORDERED; ++j) {
+            float d = depths[j];
+            uint old = ids[j];
+            bool before = old == 0u || z < d || (z == d && effectBefore(i, old));
+            depths[j] = before ? prevZ : d;
+            ids[j] = before ? prev : old;
+            prevZ = before ? d : z;
+            prev = before ? old : i;
         }
-        nearNodes[k] = i;
-        nearDepths[k] = z;
     }
-    p.node = p.gathered > 0u ? nearNodes[0] : 0u;
-    p.nextDepth = p.gathered > 0u ? nearDepths[0] : 1e38;
+    [[unroll]] for (uint j = 0u; j < EFFECTS_ORDERED; ++j) {
+        nearNodes[j] = ids[j];
+        nearDepths[j] = depths[j];
+    }
+    p.node = ids[0];
+    p.nextDepth = depths[0];
 }
 
 // The fragments past the sorted ones, by depth from the last of those to
