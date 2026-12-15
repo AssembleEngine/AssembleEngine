@@ -13928,6 +13928,26 @@ the one-pass grouping too (§ MSAA on the visibility buffer), about 1.5 of its 2
 With beams in smoke all over, the picture is the same but for 1 of 255; in clear air a beam's core is darker where a
 sweep is before it, and no tile's edge shows.
 
+**Smaller particle bins on large screens** (2026-12-16). The packets' bins take 8 KiB each, and their budget of 8 MiB
+made them 128 pixels wide at 3840x1600, so each 16x16 tile with smoke looked through the puffs of 64 tiles. Bins of 64
+pixels and more may now take 20 MiB (`PACKET_MASK_BUDGET`): 64 pixels up to 3840x2160, 12.7 MB at 3840x1600.
+`particles bins` and `particles packets` together, medians in ms, RTX 3060 Ti, 3840x1600, 4x MSAA, offscreen with a timer
+on every draw, each run given:
+
+| | 128 px | 64 px | 32 px | 16 px |
+|---|---|---|---|---|
+| `--battle`, tick 1705, 776 m | 3.76, 3.90 | 3.28, 3.22 | 3.15, 3.06 | 3.30 |
+| the same, tick 2700 | 2.51, 2.39 | 1.77 | 1.60, 1.59 | not taken |
+| 25 explosions and 60 beams, 90 m | 3.83, 3.77 | 3.70, 3.74 | 4.03, 4.12 | 5.63 |
+| memory, MB | 3.3 | 12.7 | 50.7 | 203 |
+
+- The GPU frame at tick 1705: 23.4 and 23.6 ms at 128 pixels, 23.0 and 22.6 at 64.
+- Finer bins cost more to clear and, where puffs are large, to fill, so 32 pixels lose in thick smoke.
+- At 1920x1080, 32 pixels against 64 gained about 0.15 ms in the battle and lost as much in the smoke, so bins under 64
+  pixels keep the 8 MiB: 1280x720, 1920x1080 and 2560x1440 have the bins they had.
+- The picture is the same but for 1 of 255 in a few channels.
+- **Not measured**: 3840x2160, which goes from 128 to 64 pixels too.
+
 **Sampling by tile, thinner light slices, cheaper plasma, measured** (2026-12-14; the same machine, driver and method, the
 same host program with three client modules, one warm-up run and three rounds in changing order, the middle one given).
 "Before" is 6045899, "cut" is 0a49c8d (the pool's cut, above) and "now" is 729f6d1. What changed from "cut" to "now"

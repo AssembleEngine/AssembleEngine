@@ -55,7 +55,10 @@ const CASTER_DRAW: u64 = 32;
 const UNDERWATER_DRAW: u64 = 48;
 const PUFF: usize = 128;
 const R8_UNORM: u32 = 9;
-const PACKET_MASK_BUDGET: u64 = 8 << 20;
+/// The most bytes of the packets' bins (8 KiB each), for bins under 64 pixels
+/// and from 64 on: 64 up to 3840x2160. Smaller ones cost more to clear and
+/// fill than they save where the smoke is thick.
+const PACKET_MASK_BUDGET: [u64; 2] = [8 << 20, 20 << 20];
 const HALF_COLOR: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
 const HALF_DEPTH: u32 = vk::FORMAT_R32_SFLOAT;
 /// The handle table's words (`particles_common.glsl`, `AE_LIGHT_BASE`).
@@ -218,7 +221,7 @@ fn packet_bin_layout(extent: (u32, u32), capacity: u32) -> (u32, u32, u32, u32) 
     let mut bin_size = 16;
     loop {
         let bins = extent.0.div_ceil(bin_size) as u64 * extent.1.div_ceil(bin_size) as u64;
-        if bins * (summary_words + mask_words) as u64 * 4 <= PACKET_MASK_BUDGET {
+        if bins * (summary_words + mask_words) as u64 * 4 <= PACKET_MASK_BUDGET[usize::from(bin_size >= 64)] {
             break;
         }
         bin_size *= 2;
