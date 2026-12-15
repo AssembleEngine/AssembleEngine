@@ -29,6 +29,7 @@ use ae_replay::Header;
 use ae_sim::input::{Command, TickBundle};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -313,6 +314,31 @@ impl Emulator {
     }
 }
 
+/// The longest one [`receive`] takes before its caller runs, sends and
+/// comes back for the rest.
+pub const RECEIVE_LIMIT: Duration = Duration::from_millis(5);
+
+/// Hand `f` every datagram waiting on `socket` (one with a short read
+/// timeout), until none is or [`RECEIVE_LIMIT`] has passed: steady traffic
+/// leaves no gap as long as the timeout, which Windows may stretch.
+///
+/// On Windows a datagram sent to a closed port makes a later receive on the
+/// same socket fail with `ConnectionReset`. It says nothing about the other
+/// peers' datagrams behind it, so it is skipped.
+pub fn receive(socket: &UdpSocket, buf: &mut [u8], mut f: impl FnMut(&[u8], SocketAddr)) {
+    let started = Instant::now();
+    loop {
+        match socket.recv_from(buf) {
+            Ok((n, from)) => f(&buf[..n], from),
+            Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
+            Err(_) => return,
+        }
+        if started.elapsed() >= RECEIVE_LIMIT {
+            return;
+        }
+    }
+}
+
 /// Microseconds since `epoch` (packet timestamps).
 pub fn micros(epoch: Instant) -> u64 {
     epoch.elapsed().as_micros() as u64
@@ -365,6 +391,52 @@ mod tests {
             assert_eq!(Packet::decode(&bytes).unwrap(), p);
             assert!(Packet::decode(&bytes[..bytes.len() - 1]).is_err());
         }
+    }
+
+    fn socket() -> UdpSocket {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        s
+    }
+
+    /// Every pass sends to two peers that are gone, as the relay did; on
+    /// Windows each send leaves a reset ahead of the live peer's datagram.
+    #[test]
+    fn closed_peers_do_not_hide_a_live_one() {
+        let (relay, live) = (socket(), socket());
+        let gone = [socket(), socket()].map(|s| s.local_addr().unwrap());
+        let mut buf = [0u8; 64];
+        let mut got = 0;
+        for _ in 0..50 {
+            for to in gone {
+                let _ = relay.send_to(&[0], to);
+            }
+            live.send_to(&[7], relay.local_addr().unwrap()).unwrap();
+            receive(&relay, &mut buf, |b, _| got += (b == [7]) as u32);
+        }
+        for _ in 0..50 {
+            receive(&relay, &mut buf, |b, _| got += (b == [7]) as u32);
+        }
+        assert_eq!(got, 50);
+    }
+
+    /// Datagrams always waiting do not keep the caller receiving.
+    #[test]
+    fn steady_traffic_does_not_hold_a_receiver() {
+        let (a, b) = (socket(), socket());
+        let to = a.local_addr().unwrap();
+        b.send_to(&[1], to).unwrap();
+        let mut buf = [0u8; 64];
+        let mut got = 0u64;
+        let started = Instant::now();
+        receive(&a, &mut buf, |_, _| {
+            got += 1;
+            // Give up after 10 s, so a failure is not a hang.
+            if started.elapsed() < Duration::from_secs(10) {
+                b.send_to(&[1], to).unwrap();
+            }
+        });
+        assert!(got > 0 && started.elapsed() < Duration::from_secs(5), "{got} received");
     }
 
     #[test]

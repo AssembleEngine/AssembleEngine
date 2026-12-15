@@ -81,16 +81,16 @@ pub fn run(o: &Opts, relay: &str, player: u32) -> Result<bool> {
     let period = Duration::from_secs_f64(1.0 / 30.0);
     loop {
         // Receive.
-        while let Ok((n, _)) = socket.recv_from(&mut buf) {
+        ae_net::receive(&socket, &mut buf, |bytes, _| {
             let Ok(Packet::Relay {
                 bundles: bs,
                 taken,
                 echo_us,
                 end: e,
                 desync: d,
-            }) = Packet::decode(&buf[..n])
+            }) = Packet::decode(bytes)
             else {
-                continue;
+                return;
             };
             joined = true;
             for b in bs {
@@ -105,7 +105,7 @@ pub fn run(o: &Opts, relay: &str, player: u32) -> Result<bool> {
             }
             end = end.max(e);
             desync = desync.max(d);
-        }
+        });
         // Run every tick whose bundle is here.
         most_queued = most_queued.max(bundles.len());
         while let Some(bundle) = bundles.remove(&world.tick) {

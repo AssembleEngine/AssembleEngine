@@ -95,6 +95,15 @@ fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>)
     (relay.wait_with_output().unwrap(), clients)
 }
 
+/// What the relay and every client printed, for a failed check.
+fn all(relay: &Output, clients: &[Output]) -> String {
+    let mut s = format!("relay ({}):\n{}", relay.status, text(relay));
+    for (p, c) in clients.iter().enumerate() {
+        s += &format!("\nclient {p} ({}):\n{}", c.status, text(c));
+    }
+    s
+}
+
 fn text(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
 }
@@ -113,7 +122,8 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
             && r.contains("in sync")
             && r.contains("final digests agree")
             && r.contains("4 of 4 digest rounds compared"),
-        "{r}"
+        "{}",
+        all(&relay, &clients)
     );
     for c in &clients {
         assert!(c.status.success() && text(c).contains("120 ticks"), "{}", text(c));
@@ -151,8 +161,12 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     );
 
     // Player 1 flips a bit after tick 40: caught at the checkpoint after it.
-    let (relay, _) = game(7652, 90, None, Some((1, "40:Position.x:5")));
+    let (relay, clients) = game(7652, 90, None, Some((1, "40:Position.x:5")));
     let r = text(&relay);
-    assert!(!relay.status.success() && r.contains("DESYNC at tick 60"), "{r}");
+    assert!(
+        !relay.status.success() && r.contains("DESYNC at tick 60"),
+        "{}",
+        all(&relay, &clients)
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

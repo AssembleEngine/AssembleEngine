@@ -79,6 +79,15 @@ struct Peer {
     taken: u64,
     echo_us: u64,
     final_digest: Option<u128>,
+    heard: Instant,
+}
+
+impl Peer {
+    /// It reported its final digest and then fell silent (a client sends
+    /// every 10 ms while it runs): it has exited, and needs nothing more.
+    fn gone(&self) -> bool {
+        self.final_digest.is_some() && self.heard.elapsed() > Duration::from_secs(1)
+    }
 }
 
 fn main() -> ExitCode {
@@ -122,6 +131,7 @@ fn run() -> Result<bool> {
                 taken: 0,
                 echo_us: 0,
                 final_digest: None,
+                heard: Instant::now(),
             });
         }
     }
@@ -152,19 +162,20 @@ fn run() -> Result<bool> {
     let mut ended_at: Option<Instant> = None;
     loop {
         // Receive everything waiting.
-        while let Ok((n, from)) = socket.recv_from(&mut buf) {
+        ae_net::receive(&socket, &mut buf, |bytes, from| {
             let Ok(Packet::Client {
                 player,
                 inputs,
                 want,
                 digests: ds,
                 sent_us,
-            }) = Packet::decode(&buf[..n])
+            }) = Packet::decode(bytes)
             else {
-                continue;
+                return;
             };
-            let Some(peer) = peers.get_mut(&player) else { continue };
+            let Some(peer) = peers.get_mut(&player) else { return };
             peer.addr = from;
+            peer.heard = Instant::now();
             peer.want = peer.want.max(want);
             peer.echo_us = sent_us;
             for (tick, cmds) in inputs {
@@ -180,7 +191,7 @@ fn run() -> Result<bool> {
                     digests.entry(tick).or_default().insert(player, d);
                 }
             }
-        }
+        });
         // Compare digests every player has reported.
         while let Some((&tick, by_player)) = digests.first_key_value() {
             if by_player.len() < o.players as usize {
@@ -240,7 +251,7 @@ fn run() -> Result<bool> {
             ended_at = Some(Instant::now());
         }
         // Send each peer the bundles it needs.
-        for peer in peers.values() {
+        for peer in peers.values().filter(|p| !p.gone()) {
             let mut out = Vec::new();
             let mut bytes = 0;
             for b in bundles.iter().skip(peer.want as usize) {
