@@ -28,7 +28,7 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 // The push words (bindless.glsl's block): the target's size, the bins.
-#define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint pushPad0; uint aeTable;
+#define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint smoke_words; uint aeTable;
 #define AE_TABLE ae.aeTable
 #include "particles_common.glsl"
 #include "effects_oit.glsl"
@@ -394,6 +394,12 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
     uint share = (ae.summary_words + invocations - 1u) / invocations;
     uint first = min(invocation * share, ae.summary_words);
     uint past = min(first + share, ae.summary_words);
+    // A bin is many tiles at a large size: no need to look through it where
+    // no puff is in this one (particles_bins.comp).
+    uvec2 at = gl_WorkGroupID.xy;
+    if (ae.smoke_words != 0u && masks[ae.smoke_words + at.y * ((ae.width + 15u) / 16u) + at.x] == 0u) {
+        past = first;
+    }
     uint count = 0u;
     for (uint i = first; i < past; ++i) {
         uint summary = masks[base + i];

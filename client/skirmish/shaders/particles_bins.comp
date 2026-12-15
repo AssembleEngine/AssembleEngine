@@ -2,9 +2,11 @@
 // Packets, pass 1: one invocation per visible particle in front-to-back
 // order (the radix sort's far-to-near keys reversed). Packs the puff the
 // blend shades and marks its ranks in every tile its quad's screen bounds
-// cover, as a bitset (one bit a rank) plus a word-of-words summary.
+// cover, as a bitset (one bit a rank) plus a word-of-words summary. With the
+// effects captured, also marks every 16x16 pixels a puff may touch, a word
+// each from smoke_words on (0: not asked for): effects_oit.glsl's smokeAt.
 // The push words (bindless.glsl's block): the target's size, the bins.
-#define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint pushPad0; uint aeTable;
+#define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint smoke_words; uint aeTable;
 #define AE_TABLE ae.aeTable
 #include "particles_common.glsl"
 #include "particles_puff.glsl"
@@ -73,6 +75,16 @@ void main() {
     }
     ivec2 tile_lo = ivec2(max(mn, vec2(0.0))) / int(ae.bin_size);
     ivec2 tile_hi = ivec2(min(mx, size - 1.0)) / int(ae.bin_size);
+    if (ae.smoke_words != 0u) {
+        uvec2 a = uvec2(max(mn, vec2(0.0))) / 16u;
+        uvec2 b = uvec2(min(mx, size - 1.0)) / 16u;
+        for (uint y = a.y; y <= b.y; ++y) {
+            for (uint x = a.x; x <= b.x; ++x) {
+                uint i = ae.smoke_words + y * ((ae.width + 15u) / 16u) + x;
+                if (masks[i] == 0u) atomicOr(masks[i], 1u);
+            }
+        }
+    }
     uint word = rank / 32u;
     uint bit = 1u << (rank % 32u);
     uint stride = ae.summary_words + ae.mask_words;

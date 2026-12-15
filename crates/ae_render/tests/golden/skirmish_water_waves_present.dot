@@ -5,7 +5,7 @@ digraph frame_graph {
   p13 [label="1: units reset reflect\nTransfer (conditional)", fillcolor="#fff3cd"];
   p17 [label="2: lights store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p18 [label="3: lights list\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p43 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p44 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
   p3 [label="5: decals store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p6 [label="6: water emit\nCompute (conditional)", fillcolor="#d1e7dd"];
   p7 [label="7: water splat\nGraphics", fillcolor="#cfe2ff"];
@@ -19,41 +19,42 @@ digraph frame_graph {
   p1 [label="15: ground slopes\nCompute (conditional)", fillcolor="#d1e7dd"];
   p0 [label="16: hill shadows\nCompute (conditional)", fillcolor="#d1e7dd"];
   p35 [label="17: particles sim\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p22 [label="18: particle shadows\nGraphics", fillcolor="#cfe2ff"];
-  p2 [label="19: ground pyramid\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p14 [label="20: units cull\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p4 [label="21: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p31 [label="22: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p15 [label="23: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p16 [label="24: units pose\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p20 [label="25: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p21 [label="26: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p32 [label="27: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
-  p33 [label="28: units reflect\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p23 [label="29: depth prepass\nGraphics", fillcolor="#cfe2ff"];
-  p28 [label="30: visibility scatter\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p29 [label="31: visibility spans\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p24 [label="32: sun mask\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p25 [label="33: sun mask blur x\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p26 [label="34: sun mask blur y\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p30 [label="35: terrain\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p34 [label="36: units\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p36 [label="37: water underwater\nGraphics", fillcolor="#cfe2ff"];
-  p37 [label="38: particles underwater\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p38 [label="39: water\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p39 [label="40: units water overlay\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p40 [label="41: particles packets\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p41 [label="42: particles composite\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p42 [label="43: beams\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p44 [label="44: exposure meter\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p45 [label="45: exposure adapt\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p46 [label="46: bloom downsample\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p47 [label="47: bloom blur x\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p48 [label="48: bloom blur y\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p49 [label="49: tonemap\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p50 [label="50: encode\nGraphics", fillcolor="#cfe2ff"];
-  p51 [label="51: ui\nGraphics", fillcolor="#cfe2ff"];
-  p52 [label="52: present\nPresent", fillcolor="#e2e3e5"];
+  p40 [label="18: particles bins\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p22 [label="19: particle shadows\nGraphics", fillcolor="#cfe2ff"];
+  p2 [label="20: ground pyramid\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p14 [label="21: units cull\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p4 [label="22: terrain lod\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p31 [label="23: terrain cull reflect\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p15 [label="24: shadow pages\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p16 [label="25: units pose\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p20 [label="26: shadows\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p21 [label="27: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p32 [label="28: terrain reflect\nGraphics", fillcolor="#cfe2ff"];
+  p33 [label="29: units reflect\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p23 [label="30: depth prepass\nGraphics", fillcolor="#cfe2ff"];
+  p28 [label="31: visibility scatter\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p29 [label="32: visibility spans\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p24 [label="33: sun mask\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p25 [label="34: sun mask blur x\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p26 [label="35: sun mask blur y\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p30 [label="36: terrain\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p34 [label="37: units\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p36 [label="38: water underwater\nGraphics", fillcolor="#cfe2ff"];
+  p37 [label="39: particles underwater\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p38 [label="40: water\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p39 [label="41: units water overlay\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p41 [label="42: particles packets\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p42 [label="43: particles composite\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p43 [label="44: beams\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p45 [label="45: exposure meter\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p46 [label="46: exposure adapt\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p47 [label="47: bloom downsample\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p48 [label="48: bloom blur x\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p49 [label="49: bloom blur y\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p50 [label="50: tonemap\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p51 [label="51: encode\nGraphics", fillcolor="#cfe2ff"];
+  p52 [label="52: ui\nGraphics", fillcolor="#cfe2ff"];
+  p53 [label="53: present\nPresent", fillcolor="#e2e3e5"];
   p0 -> p4 [label="hill shadows"];
   p0 -> p14 [label="hill shadows"];
   p0 -> p23 [label="hill shadows"];
@@ -68,7 +69,7 @@ digraph frame_graph {
   p0 -> p36 [label="hill shadows"];
   p0 -> p38 [label="hill shadows"];
   p0 -> p39 [label="hill shadows"];
-  p0 -> p40 [label="hill shadows"];
+  p0 -> p41 [label="hill shadows"];
   p1 -> p4 [label="ground slopes"];
   p1 -> p14 [label="ground slopes"];
   p1 -> p23 [label="ground slopes"];
@@ -82,7 +83,7 @@ digraph frame_graph {
   p1 -> p36 [label="ground slopes"];
   p1 -> p38 [label="ground slopes"];
   p1 -> p39 [label="ground slopes"];
-  p1 -> p42 [label="ground slopes"];
+  p1 -> p43 [label="ground slopes"];
   p2 -> p4 [label="ground pyramid"];
   p2 -> p4 [label="ground errors"];
   p2 -> p14 [label="ground pyramid"];
@@ -247,32 +248,34 @@ digraph frame_graph {
   p38 -> p39 [label="depth"];
   p38 -> p39 [label="scene"];
   p38 -> p39 [label="glow"];
-  p39 -> p40 [label="depth"];
   p39 -> p41 [label="depth"];
-  p39 -> p41 [label="scene"];
-  p39 -> p41 [label="glow"];
   p39 -> p42 [label="depth"];
-  p39 -> p44 [label="depth"];
-  p40 -> p41 [label="particles.packets.color"];
-  p40 -> p41 [label="particles.packets.glow"];
-  p41 -> p42 [label="scene"];
-  p41 -> p42 [label="glow"];
-  p42 -> p44 [label="scene"];
-  p42 -> p44 [label="glow"];
-  p42 -> p46 [label="glow"];
-  p42 -> p49 [label="scene"];
-  p43 -> p44 [label="exposure.histogram"];
+  p39 -> p42 [label="scene"];
+  p39 -> p42 [label="glow"];
+  p39 -> p43 [label="depth"];
+  p39 -> p45 [label="depth"];
+  p40 -> p41 [label="particles.packets.masks"];
+  p40 -> p41 [label="particles.packets.puffs"];
+  p41 -> p42 [label="particles.packets.color"];
+  p41 -> p42 [label="particles.packets.glow"];
+  p42 -> p43 [label="scene"];
+  p42 -> p43 [label="glow"];
+  p43 -> p45 [label="scene"];
+  p43 -> p45 [label="glow"];
+  p43 -> p47 [label="glow"];
+  p43 -> p50 [label="scene"];
   p44 -> p45 [label="exposure.histogram"];
-  p45 -> p46 [label="exposure"];
-  p45 -> p49 [label="exposure"];
-  p46 -> p47 [label="bloom.0"];
-  p46 -> p48 [label="bloom.0"];
+  p45 -> p46 [label="exposure.histogram"];
+  p46 -> p47 [label="exposure"];
+  p46 -> p50 [label="exposure"];
   p47 -> p48 [label="bloom.0"];
-  p47 -> p48 [label="bloom.1"];
+  p47 -> p49 [label="bloom.0"];
   p48 -> p49 [label="bloom.0"];
-  p49 -> p50 [label="display"];
-  p50 -> p51 [label="backbuffer"];
+  p48 -> p49 [label="bloom.1"];
+  p49 -> p50 [label="bloom.0"];
+  p50 -> p51 [label="display"];
   p51 -> p52 [label="backbuffer"];
+  p52 -> p53 [label="backbuffer"];
   // physical 0 Transient: units.indirect_reflect
   // resource units.indirect_reflect: sampled -, storage image -, storage buffer 7
   // physical 1 Transient: lights.list
@@ -305,43 +308,43 @@ digraph frame_graph {
   // resource particles.sort.histograms: sampled -, storage image -, storage buffer 11
   // physical 15 Transient: particles.indirect
   // resource particles.indirect: sampled -, storage image -, storage buffer 12
-  // physical 16 Transient: shadows.color
+  // physical 16 Transient: particles.packets.masks
+  // resource particles.packets.masks: sampled -, storage image -, storage buffer 13
+  // physical 17 Transient: particles.packets.puffs
+  // resource particles.packets.puffs: sampled -, storage image -, storage buffer 14
+  // physical 18 Transient: shadows.color
   // resource shadows.color: sampled 8, storage image -, storage buffer -
-  // physical 17 Transient: units.visible_reflect
+  // physical 19 Transient: units.visible_reflect
   // resource units.visible_reflect: sampled -, storage image -, storage buffer 6
-  // physical 18 Transient: units.water_tiles
+  // physical 20 Transient: units.water_tiles
   // resource units.water_tiles: sampled -, storage image -, storage buffer 8
-  // physical 19 Transient: terrain.leaves_reflect
+  // physical 21 Transient: terrain.leaves_reflect
   // resource terrain.leaves_reflect: sampled -, storage image -, storage buffer 18
-  // physical 20 Transient: terrain.indirect_reflect
+  // physical 22 Transient: terrain.indirect_reflect
   // resource terrain.indirect_reflect: sampled -, storage image -, storage buffer 19
-  // physical 21 Transient: water.reflection
+  // physical 23 Transient: water.reflection
   // resource water.reflection: sampled 18, storage image -, storage buffer -
-  // physical 22 Transient: water.reflection.depth
+  // physical 24 Transient: water.reflection.depth
   // resource water.reflection.depth: sampled -, storage image -, storage buffer -
-  // physical 23 Transient: depth
+  // physical 25 Transient: depth
   // resource depth: sampled 3, storage image -, storage buffer -
-  // physical 24 Transient: visibility
+  // physical 26 Transient: visibility
   // resource visibility: sampled 7, storage image 3, storage buffer -
-  // physical 25 Transient: visibility.pixels
+  // physical 27 Transient: visibility.pixels
   // resource visibility.pixels: sampled -, storage image -, storage buffer 15
-  // physical 26 Transient: visibility.dispatch
+  // physical 28 Transient: visibility.dispatch
   // resource visibility.dispatch: sampled -, storage image -, storage buffer 17
-  // physical 27 Transient: sun mask
+  // physical 29 Transient: sun mask
   // resource sun mask: sampled 15, storage image 7, storage buffer -
-  // physical 28 Transient: sun mask.tint -> particles.packets.color
+  // physical 30 Transient: sun mask.tint -> particles.packets.color
   // resource sun mask.tint: sampled 17, storage image 9, storage buffer -
   // resource particles.packets.color: sampled 13, storage image 5, storage buffer -
-  // physical 29 Transient: sun mask.lit
+  // physical 31 Transient: sun mask.lit
   // resource sun mask.lit: sampled 16, storage image 8, storage buffer -
-  // physical 30 Transient: water.refraction
+  // physical 32 Transient: water.refraction
   // resource water.refraction: sampled 9, storage image -, storage buffer -
-  // physical 31 Transient: particles.packets.glow
+  // physical 33 Transient: particles.packets.glow
   // resource particles.packets.glow: sampled 14, storage image 6, storage buffer -
-  // physical 32 Transient: particles.packets.masks
-  // resource particles.packets.masks: sampled -, storage image -, storage buffer 13
-  // physical 33 Transient: particles.packets.puffs
-  // resource particles.packets.puffs: sampled -, storage image -, storage buffer 14
   // physical 34 Transient: bloom.0
   // resource bloom.0: sampled 19, storage image -, storage buffer -
   // physical 35 Transient: bloom.1
@@ -350,5 +353,5 @@ digraph frame_graph {
   // resource display: sampled 6, storage image -, storage buffer -
   // physical 37 Transient: ui.mask
   // resource ui.mask: sampled -, storage image -, storage buffer -
-  // handoff physical 28: sun mask.tint -> particles.packets.color at pass 41
+  // handoff physical 30: sun mask.tint -> particles.packets.color at pass 42
 }

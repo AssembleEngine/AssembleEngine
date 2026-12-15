@@ -342,10 +342,23 @@ struct PacketTargets {
     masks: BufferId,
     puffs: BufferId,
     words: [u32; 6],
+    /// Where the smoke's words begin in `masks`: one a 16x16 tile, whether a
+    /// puff may touch it. For the captured effects.
+    smoke: u32,
     /// Reconstruction is only available at full resolution.
     reconstruct: bool,
     /// Default to 2x2 reconstruction when sorting captured fragments.
     quad: Option<bool>,
+}
+
+impl PacketTargets {
+    /// The target's size and the bins, as both passes read them.
+    fn push(&self, push: &mut Push) {
+        push.words = [self.words[0], self.words[1], self.words[2], self.words[3]];
+        push.words2[0] = self.words[4];
+        push.words2[1] = self.words[5];
+        push.words2[2] = if self.capture.is_some() { self.smoke } else { 0 };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -602,6 +615,7 @@ impl Particles {
             };
             let (bin_size, bins_x, summary_words, mask_words) = packet_bin_layout(extent, capacity);
             let bins = bins_x as u64 * extent.1.div_ceil(bin_size) as u64;
+            let smoke = bins * (summary_words + mask_words) as u64;
             let scratch = storage | vk::BUFFER_TRANSFER_DST;
             PacketTargets {
                 capture: None,
@@ -610,7 +624,7 @@ impl Particles {
                 glow: image(g, "particles.packets.glow"),
                 masks: g.buffer(
                     "particles.packets.masks",
-                    bins * (summary_words + mask_words) as u64 * 4,
+                    (smoke + u64::from(extent.0.div_ceil(16)) * u64::from(extent.1.div_ceil(16))) * 4,
                     scratch,
                     Class::Transient,
                 ),
@@ -621,6 +635,7 @@ impl Particles {
                     Class::Transient,
                 ),
                 words: [extent.0, extent.1, bin_size, bins_x, summary_words, mask_words],
+                smoke: smoke as u32,
                 quad: env
                     .setting("particles.quad")
                     .and_then(|v| v.parse::<u8>().ok())
@@ -765,8 +780,48 @@ impl Particles {
 
     pub fn capture_effects<M>(&mut self, g: &mut Graph<M>, most: u64) -> Option<crate::beams::Capture> {
         let pk = self.packets.as_mut().filter(|_| self.downscale == 1)?;
-        pk.capture = crate::beams::Capture::new(g, pk.extent, most);
+        pk.capture = crate::beams::Capture::new(g, pk.extent, most, (pk.masks, pk.smoke));
         pk.capture
+    }
+
+    /// The packets' first pass: the puffs packed, and in which tiles they
+    /// are. After the sim and, with the effects captured, before those.
+    pub fn declare_bins<M: 'static>(&self, g: &mut Graph<M>, get: impl Fn(&mut M) -> &Particles + Copy + 'static) {
+        let Some(pk) = self.packets else { return };
+        let cs = ShaderStage::Compute;
+        let bin = g.pipeline(&Pipeline::Compute {
+            name: "particles bins",
+            code: code(spirv!("particles_bins.comp")),
+            flags: 0,
+            spec: Vec::new(),
+        });
+        let b = self.b;
+        let rw = Role::StorageBufferReadWrite(cs);
+        g.add_pass(
+            Pass::compute("particles bins")
+                .read(b.state, cs)
+                .read(b.keys, cs)
+                .read(b.indirect, cs)
+                .uniform(b.frame, cs)
+                .uniform(b.table, cs)
+                .discard(pk.masks, rw)
+                .discard(pk.puffs, rw)
+                .executes(move |m: &mut M, r| {
+                    let s = get(m);
+                    if !s.active && !s.effects_drawn {
+                        return;
+                    }
+                    r.fill(pk.masks, 0, WHOLE_SIZE, 0);
+                    r.barrier(Barrier::transfer_to_compute());
+                    if s.active {
+                        let mut push = s.push;
+                        pk.push(&mut push);
+                        r.bind(bin);
+                        r.push(&push);
+                        r.dispatch(s.capacity.div_ceil(64), 1, 1);
+                    }
+                }),
+        );
     }
 
     /// The draw by the blend, then the composite over the scene.
@@ -872,13 +927,10 @@ impl Particles {
         depth: ImageId,
         get: impl Fn(&mut M) -> &Particles + Copy + 'static,
     ) {
+        if pk.capture.is_none() {
+            self.declare_bins(g, get);
+        }
         let cs = ShaderStage::Compute;
-        let bin = g.pipeline(&Pipeline::Compute {
-            name: "particles bins",
-            code: code(spirv!("particles_bins.comp")),
-            flags: 0,
-            spec: Vec::new(),
-        });
         let capture = pk.capture.is_some();
         let quad = pk.reconstruct && pk.quad.unwrap_or(capture);
         let blend = g.pipeline(&Pipeline::Compute {
@@ -905,15 +957,11 @@ impl Particles {
             })
         });
         let b = self.b;
-        let rw = Role::StorageBufferReadWrite(cs);
         let mut pass = Pass::compute("particles packets")
-            .read(b.state, cs)
-            .read(b.keys, cs)
-            .read(b.indirect, cs)
             .uniform(b.frame, cs)
             .uniform(b.table, cs)
-            .discard(pk.masks, rw)
-            .discard(pk.puffs, rw)
+            .read(pk.masks, cs)
+            .read(pk.puffs, cs)
             .discard(pk.color, Role::StorageImageWrite(cs))
             .discard(pk.glow, Role::StorageImageWrite(cs))
             .sampled(depth, cs)
@@ -926,19 +974,9 @@ impl Particles {
             if !s.active && !s.effects_drawn {
                 return;
             }
-            r.fill(pk.masks, 0, WHOLE_SIZE, 0);
-            r.barrier(Barrier::transfer_to_compute());
             let mut push = s.push;
             push.image(0, r.sampled(depth)).image(1, s.puff_index(r));
-            push.words = [pk.words[0], pk.words[1], pk.words[2], pk.words[3]];
-            push.words2[0] = pk.words[4];
-            push.words2[1] = pk.words[5];
-            if s.active {
-                r.bind(bin);
-                r.push(&push);
-                r.dispatch(s.capacity.div_ceil(64), 1, 1);
-                r.barrier(Barrier::compute());
-            }
+            pk.push(&mut push);
             // The two dispatches own disjoint tiles, selected by the
             // same immutable capture mask.
             for pipeline in Some(blend).into_iter().chain(coarse) {

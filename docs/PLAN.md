@@ -13913,6 +13913,21 @@ between puffs; "bins" is what there is now. "Overlay" is `particles.effect_oit=0
 - The bins against all fragments in exact order, pixels that differ by more than 8 of 255 at 1280x720: 21 with 100
   beams, 93 with 200 at one place, 1,002 with 529. Two runs of the bins differ in 0 to 3.
 
+**Sweeps where there is no smoke** (2026-12-16). Of the 8.6M fragments that `beams` shades in `--battle` at tick 1705
+from 776 m (3840x1600), 5.0M are sweeps. Where no puff is in a 16x16 tile they blend into the background and are not
+listed, and the packet walk does not look for puffs there (GAME_RENDERING.md § The move). Medians in ms, RTX 3060 Ti, 4x
+MSAA, offscreen with a timer on every draw, two runs before and three after; "before" is 82aec20, so the frame's time has
+the one-pass grouping too (§ MSAA on the visibility buffer), about 1.5 of its 2.0 ms:
+
+| | before | now |
+|---|---|---|
+| `beams` | 2.30 to 2.31 | 1.99 |
+| `particles packets` | 4.04 to 4.10 | 3.74 to 3.84 |
+| GPU frame | 25.4 | 23.3 to 23.4 |
+
+With beams in smoke all over, the picture is the same but for 1 of 255; in clear air a beam's core is darker where a
+sweep is before it, and no tile's edge shows.
+
 **Sampling by tile, thinner light slices, cheaper plasma, measured** (2026-12-14; the same machine, driver and method, the
 same host program with three client modules, one warm-up run and three rounds in changing order, the middle one given).
 "Before" is 6045899, "cut" is 0a49c8d (the pool's cut, above) and "now" is 729f6d1. What changed from "cut" to "now"

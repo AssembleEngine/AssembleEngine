@@ -498,11 +498,17 @@ impl SceneModule for Scene {
         let exposure = post::exposure(g);
         let draw_beams =
             |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, exposure, capture, beams_of);
-        let mut beams = capture.map(|_| draw_beams(g));
         if let Some(p) = &particles {
             if refraction.is_none() {
                 p.declare_sim(g, None, particles_of);
             }
+            // The captured effects ask where the smoke is.
+            if capture.is_some() {
+                p.declare_bins(g, particles_of);
+            }
+        }
+        let mut beams = capture.map(|_| draw_beams(g));
+        if let Some(p) = &particles {
             p.declare_draw(g, particles_of);
         }
         if units.is_some() && capture.is_none() {
