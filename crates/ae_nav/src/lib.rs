@@ -8,8 +8,7 @@
 pub mod avoidance;
 pub mod collision;
 /// The crater code lives in `ae_ground`; [`terrain::Terrain`]'s ground
-/// is a [`ae_ground::version::GroundVersion`], one of its
-/// [`crater::GroundCells`].
+/// is a [`ae_ground::version::GroundVersion`], whose corners they dig.
 pub use ae_ground::crater;
 mod grid;
 pub mod math;

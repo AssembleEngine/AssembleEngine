@@ -80,7 +80,7 @@ Work that is heavy on the CPU runs in native Rust (about twice as fast as WASM) 
 They sit in the game's schedule beside its WASM systems and follow the same read and write rules.
 
 - **Navigation** (`ae_nav`): flow fields, ORCA crowd avoidance and collision, taken from the pathsim
-  prototype and still bit-equal to it. Movement classes cover land, ships, hovercraft, amphibious and
+  prototype. A path costs the time it takes: terrain types and slopes slow units as they cost paths. Movement classes cover land, ships, hovercraft, amphibious and
   fording units. The game moves units by emitting order events (move, stop, route, formation).
 - **Terrain edits**: the game can edit cells, blow craters (a bowl, a rim and ejecta from the dug
   material, the ground evened out so no step blocks a unit) and change costs while units move. Navigation repairs
@@ -234,14 +234,14 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `sdk/ae-sdk`, `sdk/ae-sdk-macros` | Guest SDK: `#[derive(Component)]`, `#[system(...)]`, `schedule!` (with `host(..)` entries), typed columns, commands, events, spatial queries; engine components and `movement_classes!` in `ae_sdk::nav` (feature `nav`) | new |
 | `games/sandbox`, `games/alloc`, `games/coro` | The sim's test guests: the M1 exit workload, the guest heap, unit coroutines (built for wasm32 by the tools; not workspace members) | new |
 | `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/`, `audio/` and `decals/`), the check that a packed game was made for this engine version | new |
-| `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
+| `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit, a pixel per corner) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
 | `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, attack a unit, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `games/alloc` | Guest heap allocation probe for `tests/guest_alloc.rs` | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |
-| `crates/ae_ground` | The map's ground and its edits: fields on copy-on-write 64 × 64 pages (`page::Paged`), ground versions and the store that commits edits and digests them by pages (`version::{GroundVersion, GroundStore}`; nav's terrain holds a version; the `ground` host system, before `nav`, commits each tick's terrain edits into its world's store and, given an `out::GroundOut`, publishes the versions for readers outside the sim), the cell edits (`edit::{CellEdit, Material, apply_ground}`), the ground under a point as the renderer draws it, under the sim's float rules (`sample::{bed, surface}`, each unit's `Ground`), the ray march over it (`ray::march`) and the crater code (`crater::Crater`, over any grid through `GroundCells`); `ae_nav` re-exports the edits and craters | new (carved from `ae_nav`) |
-| `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim | pathsim (`reference` unchanged; service carved from it) |
+| `crates/ae_ground` | The map's ground and its edits: fields on copy-on-write 64 × 64 pages (`page::Paged`), ground versions (a height per corner of the cell grid, with the slopes derived from them) and the store that commits edits and digests them by pages (`version::{GroundVersion, GroundStore}`; nav's terrain holds a version; the `ground` host system, before `nav`, commits each tick's terrain edits into its world's store and, given an `out::GroundOut`, publishes the versions for readers outside the sim), the cell edits (`edit::{CellEdit, Material, apply_ground}`), the ground under a point as the renderer draws it, under the sim's float rules (`sample::{bed, surface}`, each unit's `Ground`), the ray march over it (`ray::march`) and the crater code (`crater::Crater`, over any grid of corners through `GroundCorners`); `ae_nav` re-exports the edits and craters | new (carved from `ae_nav`) |
+| `crates/ae_nav` | Flow-field navigation, ORCA avoidance, collision; `NavService` over body columns; movement classes and water; `reference` = pathsim's own sim, on the engine's terrain and speeds | pathsim (`reference` and the service carved from it) |
 | `crates/ae_spatial` | Per-tick grid with batch radius / box / nearest-k / sweep queries as hit streams; exact segment tests against volumes and the 3D segment query (`solid`) | new |
 | `crates/ae_framegraph` | Frame graph declare/bake/barriers (colour, depth, several writers per resource), plus the declaration decoder | ecs_sim `frame_graph` |
 | `crates/ae_ui` | RmlUi documents and data models over a C ABI, the imports and calls of a client module's UI half, and the engine text backend | new |
@@ -400,8 +400,8 @@ cargo test --release -p ae_sim --test parallel_commands -- --nocapture   # 1..8 
 cargo test -p ae_sim --test sandbox                                      # whole runtime, pinned digest
 cargo test --release -p ae_sim --test guest_alloc -- --nocapture         # guest heap from parallel systems
 cargo test --release -p ae_services --test skirmish -- --nocapture       # the bot match golden, 10,000 foxes aiming
-cargo test -p ae_nav --test golden                                       # bit-equal to the pathsim prototype
-cargo test -p ae_nav --test reference_sim --test service_vs_reference    # whole sim and service equal pathsim
+cargo test -p ae_nav --test golden                                       # pinned nav values (terrain, paths, crowd)
+cargo test -p ae_nav --test reference_sim --test service_vs_reference    # the service equals the reference sim, pinned
 cargo test --release -p ae_nav --test water                              # movement classes on water maps; the lakes' banks passable at 2560 cells
 cargo test -p ae_nav --test coast                                       # the M16 coast fixture's digests
 

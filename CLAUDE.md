@@ -136,8 +136,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     same in dev and release. **No result may depend on an address**: columns and the guest heap
     share one page pool, so addresses depend on what took pages before (`pool_skew_pages` tests
     it).
-  - Tests pin digests, such as `ae_sim --test sandbox`, and the `ae_nav` golden and reference tests
-    are bit-equal to pathsim. Treat a changed digest as a bug unless the change is meant to alter
+  - Tests pin digests, such as `ae_sim --test sandbox` and `ae_nav`'s golden values, and nav's service
+    must equal the reference simulation bit for bit. Treat a changed digest as a bug unless the change is meant to alter
     sim behaviour.
 - **The schema drives everything.** A guest declares its components, events, systems and
   `schedule!` with `ae-sdk` macros into a schema section of the module. From that section the engine

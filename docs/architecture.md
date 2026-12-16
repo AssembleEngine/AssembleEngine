@@ -499,8 +499,8 @@ repairs paths for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buri
 
 After `nav`, the plugin's `ground_units` and `ground_fixed` give every body its `Ground`: the
 height and normal of what it stands on, sampled on the store's current version as the client
-module draws the terrain (`ae_ground::sample`: corner heights, each the mean of the cells around
-it, filtered bilinearly; the corners' Sobel slopes filtered the same way), in the sim's float
+module draws the terrain (`ae_ground::sample`: the stored heights of the cell's four corners, filtered
+bilinearly; their stored slopes filtered the same way), in the sim's float
 rules, in slices of 512 rows on the nav service's pool (a row's sample is its own, so the split
 changes no bit). A surface mover's (by its movement class) is the water level, flat, where the water covers
 the bed. Skirmish's `face` tilts each unit on it by the unit's `Upright` (0 to 1: up becomes

@@ -2393,8 +2393,8 @@ Archives and packages (`ae_vfs`):
 Map packages (`ae_map`) and games from archives:
 - A map package (kind `map`) is `map.json` (version, side in cells, terrain seed, water level in
   dm or none, a terrain-type table of name / cost / solid / material, start points, description) and
-  two PNGs an image editor opens: `height.png` (16-bit greyscale, ground height in dm, 0..=2400,
-  before water) and `types.png` (8-bit, indices into the type table). Colour and normal detail stay
+  two PNGs an image editor opens: `height.png` (16-bit greyscale; since version 2 a pixel per
+  corner of the cell grid, ground height in cm, 0..=24000, under any water) and `types.png` (8-bit, indices into the type table). Colour and normal detail stay
   in the shared tilesets. Loading checks sizes, bit depths, height range, type indices, materials and
   unknown keys, naming the file and cell. `GameMap::to_terrain` floods water last, as the generators
   do; `from_terrain` makes one type per distinct cost / solid / material. Both crossing maps go
@@ -14663,16 +14663,45 @@ of which ran beside a build in another worktree.
 
 Every run ended on the replay's digest.
 
-- TODO: store the corners' heights and slopes in the sim, as the renderer does (its height and slope textures). The
-  sim stores a height a cell (`GroundVersion::bed`) and rebuilds the corners and their slopes from the cells at every
-  query. Stored, a query is 4 heights and 4 slopes, and a ray reads 4 heights a cell.
-  - The cells stay for nav and the craters; an edit updates the corners around it.
-  - With exactly today's values the results and old replays stay as they are. That is 12 bytes a corner, about 80 MB
-    at 2,560 by 2,560 cells; smaller formats would change results.
-  - Corners as the only stored heights would change nav's and the craters' results: a decision of its own.
-- TODO, after that one, if the rays still cost enough: the beams' rays gained little. A ray crosses about 27 cells, and over 97% of them it is more than half a
+- The corners' heights and slopes are stored in the sim since (the next section).
+- TODO, if the rays still cost enough: the beams' rays gained little. A ray crosses about 27 cells, and over 97% of them it is more than half a
   metre above the highest cell of the 8 by 8 block (counted over the whole recording). A table of the blocks'
   highest cells would let the march pass those without reading them.
+
+### The ground is a height per corner (2026-12-16)
+
+The sim stored a height a cell and averaged cells into corners at every query; nav compared the heights of
+neighbouring cells. Now (`ae_ground::version`):
+
+- **Stored and hashed**: a height per corner of the cell grid, 16-bit centimetres (`cells + 1` a side), and per cell
+  its blocked flag and material. The renderer's height texture takes the corners as they are.
+- **Derived, out of the digest**, refreshed around each edit:
+  - each corner's slopes (the Sobel the renderer uses, 2 × 16-bit): a unit reads 4 heights and 4 slopes, a ray 4
+    heights a cell;
+  - each cell's slopes along x and y and its steepness (the greatest difference between two of its corners), on the
+    bed and on the water over it. Corners that touch a blocked cell are left out: they belong to the rock's side;
+  - each cell's mean height in decimetres, which only water depths need.
+- At 2,560 by 2,560 cells that is 13 MB of corners, 13 MB of flags and materials and 92 MB derived (26 of corner
+  slopes, 52 of cell slopes, 13 of means).
+- **Edits**: a height edit sets or lowers the corners of its cells, so a rectangle is flat to its border, and a corner
+  that different edits share takes the mean of what they ask. Craters dig corners, so a small one keeps its depth.
+  Either changes the cells around, which nav repairs too (`TerrainPatch::touched_rects`).
+- **Nav**: a step costs its two cells' terrain types over its length plus 3 a decimetre that their slopes climb in its
+  direction; a cell is too steep by its own corners. On dry land nav reads no heights, and no neighbours.
+- **Speed** (`ae_nav::nav::pace`): a unit's top speed is its `max_speed` times a level step's cost on ordinary ground
+  over the step's cost where it is and goes, so a path's cost is its time: 1.25 times on a road (the most), 0.67 in a
+  forest, 0.59 in mud, slower uphill, no faster downhill. Uphill it gathers speed more slowly and downhill it brakes
+  more slowly, to a quarter at the least. Overlays draw paths only. The reference simulation does the same.
+- **Map files** are version 2: `height.png` has a pixel per corner, in centimetres (0..=24000). Version 1 loads, each
+  corner the mean of the cells around it. The generators still make cells, turned into corners the same way.
+
+Passable cells per movement class, before and after, on land maps of 256, 1,024 and 2,560 cells: the same cells in
+number, and the same places reachable. On the water and coast maps they differ by at most 0.2% at 2,560 cells and 1%
+at 256 (but for a pond of 20 ship cells, now 17), with the same places reachable. The generated lakes' banks ramp 40 dm a cell, not 50: 115 of 14,817
+bank cells were too steep for the heaviest class where the bank meets the lake's floor; 14 at the jagged rim still are.
+
+This broke old recordings and the bit-equality with pathsim on purpose. The golden bot match takes 29,351 ticks, not
+21,731: its units cross forest and mud at their pace. Not measured yet: the tick's time, which needs a new recording.
 
 ## Test run times (2026-12-13)
 
