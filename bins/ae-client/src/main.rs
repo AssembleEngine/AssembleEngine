@@ -182,7 +182,10 @@
 //! an invite for each player: the invite says which side this client plays.
 //! The other players must have the same game, content, map, `--units` and
 //! parameters. There is no pause, no speed and no other observer; `--battle`
-//! lets this side's bot play it. Closing the window leaves the game.
+//! lets this side's bot play it. Closing the window leaves the game. A lost
+//! connection is made again by itself; started again with the same invite
+//! while the game runs, the client plays it through from the start, fast, and
+//! goes on.
 //!
 //! `--teams N` splits a test guest's map units into N allyteams (with
 //! sensors; the skirmish game always has two); `--observer K` (default 0
@@ -1040,6 +1043,7 @@ fn parse() -> Result<Options> {
             invite,
             packages: package_names,
             emulate: (0, 0, 0.0),
+            outage: None,
         });
     }
     if (battle || battle2) && !observer_given {

@@ -15,11 +15,12 @@
 //! repeats the inputs the relay has not reported ([`Packet::Repeats`]), and
 //! the relay answers with the bundles from there, and which input it needs.
 //!
-//! * [`Packet::Hello`]: a client joins with its invite's token and its
-//!   world's header (every client must build the same world).
-//! * [`Packet::Joined`]: the relay's answer, the player the token is for and
-//!   the time between two ticks. A join it refuses closes the connection
-//!   with the reason.
+//! * [`Packet::Hello`]: a client joins with its invite's token, its world's
+//!   header (every client must build the same world) and the tick its world
+//!   is at.
+//! * [`Packet::Joined`]: the relay's answer, the player the token is for,
+//!   the time between two ticks, and where the game and the player's inputs
+//!   are. A join it refuses closes the connection with the reason.
 //! * [`Packet::Input`]: a batch of commands, numbered from 0 for the relay
 //!   to take them in order.
 //! * [`Packet::Bundle`], [`Packet::Digest`], and [`Packet::End`]: the tick
@@ -27,6 +28,13 @@
 //!
 //! The relay closes the connections once it has every final digest, with
 //! [`IN_SYNC`] or [`DESYNC`].
+//!
+//! **Coming back.** The relay keeps every bundle, and a player may join again
+//! at any time with the same invite: it gets the bundles from its world's
+//! tick on, and runs them as fast as it can. A client whose connection is
+//! lost does so by itself with the world it has; one that was started again
+//! begins at tick 0. The newest connection is the player's
+//! ([`REPLACED`] closes the older one).
 //!
 //! **Who is who.** An [`Invite`] names the relay's certificate by its hash,
 //! so a client talks to that relay or to none, and holds one player's
@@ -58,8 +66,12 @@ use std::time::{Duration, Instant};
 pub const IN_SYNC: u32 = 0;
 /// the game ended and digests disagreed,
 pub const DESYNC: u32 = 1;
-/// or the peer may not join, or broke the protocol.
+/// the peer may not join, or broke the protocol,
 pub const REFUSED: u32 = 2;
+/// or the player joined again on another connection.
+pub const REPLACED: u32 = 3;
+/// Why a client closes it: its player leaves the game.
+pub const LEFT: u32 = 4;
 
 /// One player's way into a game: printed by the relay, given to the client.
 /// Whoever has it plays as that player.
@@ -104,16 +116,35 @@ pub struct Input {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Packet {
     // On the stream, from a client:
-    Hello { token: [u8; 16], header: Header },
+    Hello {
+        token: [u8; 16],
+        header: Header,
+        tick: u64,
+    },
     Input(Input),
-    Digest { tick: u64, digest: u128 },
+    Digest {
+        tick: u64,
+        digest: u128,
+    },
     // and from the relay:
-    Joined { player: u32, period: Duration },
+    /// `next` is the tick of the next bundle to close, `input` the number of
+    /// the next input needed from this player.
+    Joined {
+        player: u32,
+        period: Duration,
+        next: u64,
+        input: u64,
+    },
     Bundle(TickBundle),
-    End { tick: u64 },
+    End {
+        tick: u64,
+    },
     // In datagrams, from both: the next of the peer's items needed (a
     // bundle's tick, an input's number), and pieces of its own.
-    Repeats { want: u64, pieces: Vec<Piece> },
+    Repeats {
+        want: u64,
+        pieces: Vec<Piece>,
+    },
 }
 
 struct W(Vec<u8>);
@@ -184,7 +215,7 @@ impl Packet {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W(Vec::new());
         match self {
-            Packet::Hello { token, header } => {
+            Packet::Hello { token, header, tick } => {
                 w.u8(HELLO);
                 w.0.extend_from_slice(token);
                 w.str(&header.engine);
@@ -198,6 +229,7 @@ impl Packet {
                 }
                 w.u64(header.checkpoint_every);
                 w.u64(header.param2);
+                w.u64(*tick);
             }
             Packet::Input(i) => {
                 w.u8(INPUT);
@@ -209,10 +241,17 @@ impl Packet {
                 w.u64(*tick);
                 w.u128(*digest);
             }
-            Packet::Joined { player, period } => {
+            Packet::Joined {
+                player,
+                period,
+                next,
+                input,
+            } => {
                 w.u8(JOINED);
                 w.u32(*player);
                 w.u64(period.as_nanos() as u64);
+                w.u64(*next);
+                w.u64(*input);
             }
             Packet::Bundle(b) => {
                 w.u8(BUNDLE);
@@ -263,6 +302,7 @@ impl Packet {
                         config,
                         checkpoint_every,
                     },
+                    tick: r.u64()?,
                 }
             }
             INPUT => Packet::Input(Input {
@@ -276,6 +316,8 @@ impl Packet {
             JOINED => Packet::Joined {
                 player: r.u32()?,
                 period: Duration::from_nanos(r.u64()?),
+                next: r.u64()?,
+                input: r.u64()?,
             },
             BUNDLE => Packet::Bundle(r.bundle()?),
             END => Packet::End { tick: r.u64()? },
@@ -307,13 +349,15 @@ type Delayed = (Instant, u64, SocketAddr, Vec<u8>);
 
 /// A seeded bad network on the sending side: every datagram is delayed by
 /// `latency` plus up to `jitter` (so they may arrive out of order), and
-/// dropped with probability `loss`. With no jitter they leave in order.
+/// dropped with probability `loss`. With no jitter they leave in order. An
+/// [`Emulator::outage`] cuts both ways.
 pub struct Emulator {
     pub latency: Duration,
     pub jitter: Duration,
     pub loss: f64,
     rng: u64,
     queue: BinaryHeap<Reverse<Delayed>>,
+    outage: Option<(Instant, Instant)>,
     pub sent: u64,
     pub sent_bytes: u64,
     pub dropped: u64,
@@ -327,10 +371,29 @@ impl Emulator {
             loss,
             rng: seed | 1,
             queue: BinaryHeap::new(),
+            outage: None,
             sent: 0,
             sent_bytes: 0,
             dropped: 0,
         }
+    }
+
+    /// Nothing passes, sent or received, from `after` now for `length`.
+    pub fn outage(mut self, after: Duration, length: Duration) -> Self {
+        let from = Instant::now() + after;
+        self.outage = Some((from, from + length));
+        self
+    }
+
+    /// Whether the network is cut now.
+    pub(crate) fn cut(&self) -> bool {
+        self.outage
+            .is_some_and(|(from, to)| (from..to).contains(&Instant::now()))
+    }
+
+    /// Forget what is still on its way: it was a lost connection's.
+    pub(crate) fn clear(&mut self) {
+        self.queue.clear();
     }
 
     fn next(&mut self) -> f64 {
@@ -344,7 +407,7 @@ impl Emulator {
     pub fn send(&mut self, to: SocketAddr, bytes: Vec<u8>) {
         self.sent += 1;
         self.sent_bytes += bytes.len() as u64;
-        if self.next() < self.loss {
+        if self.next() < self.loss || self.cut() {
             self.dropped += 1;
             return;
         }
@@ -422,6 +485,7 @@ pub(crate) mod tests {
             Packet::Hello {
                 token: [9; 16],
                 header: header(),
+                tick: 4,
             },
             Packet::Input(Input {
                 seq: 3,
@@ -434,6 +498,8 @@ pub(crate) mod tests {
             Packet::Joined {
                 player: 1,
                 period: Duration::from_nanos(33_333_333),
+                next: 5,
+                input: 6,
             },
             Packet::Bundle(bundle(8, 3)),
             Packet::End { tick: 300 },

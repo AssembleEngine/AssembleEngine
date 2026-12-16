@@ -16,12 +16,19 @@
 //! report digests, which must agree. A bundle goes out on each client's
 //! stream the moment it closes, and the bundles a client says it lacks
 //! (every 10 ms) are repeated, up to three times each, so a loss is made up
-//! without a round trip (see `ae_net::repeat`). A player whose connection is lost
-//! does not come back; the others play on, and the game counts as
-//! incomplete.
+//! without a round trip (see `ae_net::repeat`).
+//!
+//! The game goes on without a player whose connection is lost or who left,
+//! who may join again with the same invite at any time: the relay keeps
+//! every bundle, and sends those from the tick the player's world is at
+//! (0 if the client was started again). Its digests are compared with the
+//! ones agreed on before: a world that differs is sent away, and the game
+//! goes on. While nobody is connected no tick is closed, and the game ends
+//! if nobody comes back.
 //!
 //! After tick T it tells everyone the game ended, waits for every final
-//! digest, and exits 0 if no digest ever disagreed. Without `--ticks` the
+//! digest, and exits 0 if no digest ever disagreed and every player reported
+//! every one. Without `--ticks` the
 //! game goes on until every player has left, or until digests disagree. `--record` writes the
 //! game as a replay (bundles, and the clients' digests as checkpoints) that
 //! `ae-headless --replay --verify` can check alone.
@@ -32,11 +39,11 @@
 
 use ae_net::quic::{Event, Id, Link, secret};
 use ae_net::repeat::{Inbox, Outbox, encoded};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, Packet, REFUSED};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REPLACED};
 use ae_replay::{Checkpoint, Header, Recorder};
 use ae_sim::input::{Command, TickBundle};
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -91,12 +98,26 @@ const JOIN_LIMIT: Duration = Duration::from_secs(10);
 /// Connections beyond the players', for ones that may never join.
 const SPARE_CONNECTIONS: usize = 16;
 
+/// A lost player is expected back for this long: more than a client tries.
+const BACK: Duration = Duration::from_secs(75);
+
+/// Bytes of old bundles on their way to a player at once, about.
+const HISTORY_AHEAD: usize = 256 * 1024;
+
 #[derive(Default)]
 struct Peer {
     /// None: not joined yet, or lost.
     conn: Option<Id>,
     /// It knows that it joined: its repeats begin then.
     ready: bool,
+    /// When its connection was lost, unless it left or is back.
+    lost: Option<Instant>,
+    /// The next bundle to send it.
+    next_bundle: u64,
+    /// The game's end is on its stream.
+    told_end: bool,
+    /// It came back and its world has not caught up: nothing waits for it.
+    behind: bool,
     /// Inputs taken, not yet in a bundle: intended tick -> commands.
     pending: BTreeMap<u64, Vec<Command>>,
     /// The next input needed, and later ones that came before it.
@@ -109,6 +130,25 @@ struct Peer {
 }
 
 impl Peer {
+    /// A connection for this player, with a world at `tick`. What it has
+    /// not brought it brings again: inputs from `next_input`, and digests.
+    fn connect(&mut self, id: Id, tick: u64, back: bool) {
+        self.conn = Some(id);
+        self.lost = None;
+        self.ready = false;
+        self.next_bundle = tick;
+        self.told_end = false;
+        self.behind = back;
+        // Of a client started again, the old one's are not.
+        self.early.clear();
+        self.inbox = Inbox::default();
+        self.outbox = Outbox::default();
+    }
+
+    fn expected_back(&self) -> bool {
+        self.lost.is_some_and(|t| t.elapsed() < BACK)
+    }
+
     /// Inputs come on the stream and as repeats, in any order: each is taken
     /// once and in the player's order.
     fn take(&mut self, seq: u64, input: TickBundle) {
@@ -132,7 +172,7 @@ struct Lobby {
 
 impl Lobby {
     /// The player a hello is from, or why it may not join.
-    fn join(&mut self, token: [u8; 16], header: Header, peers: &[Peer]) -> Result<usize> {
+    fn join(&mut self, token: [u8; 16], header: Header) -> Result<usize> {
         // Every token is compared whole: the time says nothing about one.
         let same = |t: &[u8; 16]| t.iter().zip(&token).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
         let player = self
@@ -141,13 +181,62 @@ impl Lobby {
             .enumerate()
             .fold(None, |p, (i, t)| if same(t) { Some(i) } else { p })
             .context("no such invite")?;
-        ensure!(!self.started, "the game has started");
-        ensure!(peers[player].conn.is_none(), "player {player} has joined already");
         match &self.header {
             None => self.header = Some(header),
             Some(first) => first.check(&header).context("another world than the first player's")?,
         }
         Ok(player)
+    }
+}
+
+/// The digests reported, by tick.
+#[derive(Default)]
+struct Digests {
+    /// Not compared yet.
+    open: BTreeMap<u64, BTreeMap<usize, u128>>,
+    /// What everyone who reported agreed on, and who did.
+    agreed: BTreeMap<u64, (u128, BTreeSet<usize>)>,
+}
+
+impl Digests {
+    /// Take a report. False if it differs from what was agreed on.
+    fn report(&mut self, player: usize, tick: u64, digest: u128) -> bool {
+        match self.agreed.get_mut(&tick) {
+            Some((agreed, by)) => {
+                let same = *agreed == digest;
+                if same {
+                    by.insert(player);
+                }
+                same
+            }
+            None => {
+                self.open.entry(tick).or_default().insert(player, digest);
+                true
+            }
+        }
+    }
+
+    /// Compare the first round that is waited for by none of `peers`: its
+    /// tick, and what was agreed on or the digests that differ.
+    #[allow(clippy::type_complexity)]
+    fn compare(&mut self, peers: &[Peer]) -> Option<(u64, Result<u128, BTreeMap<usize, u128>>)> {
+        let round = self.open.first_entry()?;
+        let waits = |(p, peer): (usize, &Peer)| peer.conn.is_some() && !peer.behind && !round.get().contains_key(&p);
+        if peers.iter().enumerate().any(waits) {
+            return None;
+        }
+        let (tick, by) = round.remove_entry();
+        let first = *by.values().next()?;
+        if by.values().any(|d| *d != first) {
+            return Some((tick, Err(by)));
+        }
+        self.agreed.insert(tick, (first, by.into_keys().collect()));
+        Some((tick, Ok(first)))
+    }
+
+    /// Rounds that each of `players` took part in.
+    fn complete(&self, players: usize) -> u64 {
+        self.agreed.values().filter(|(_, by)| by.len() == players).count() as u64
     }
 }
 
@@ -183,10 +272,13 @@ fn run() -> Result<bool> {
     // Connections that have not joined, and since when.
     let mut strangers: BTreeMap<Id, Instant> = BTreeMap::new();
     let mut recorder = None;
+    let mut recorded = 0;
 
     let mut closed = 0u64;
-    let mut digests: BTreeMap<u64, BTreeMap<usize, u128>> = BTreeMap::new();
-    let (mut desync, mut checked, mut commands, mut late) = (0u64, 0u64, 0u64, 0u64);
+    // The bundles closed that have commands; the others are empty.
+    let mut history: BTreeMap<u64, TickBundle> = BTreeMap::new();
+    let mut digests = Digests::default();
+    let (mut desync, mut commands, mut late, mut rejoined) = (0u64, 0u64, 0u64, 0u64);
     let mut next_close = Instant::now();
     let mut started = Instant::now();
     let mut ended_at: Option<Instant> = None;
@@ -197,18 +289,33 @@ fn run() -> Result<bool> {
                 (Event::Connected, _) => {
                     strangers.insert(id, Instant::now());
                 }
-                (Event::Packet(Packet::Hello { token, header }), None) if strangers.remove(&id).is_some() => {
-                    match lobby.join(token, header, &peers) {
+                (Event::Packet(Packet::Hello { token, header, tick }), None) if strangers.remove(&id).is_some() => {
+                    let joined = lobby.join(token, header).and_then(|player| {
+                        ensure!(tick <= closed, "a world at tick {tick} of a game at {closed}");
+                        Ok(player)
+                    });
+                    match joined {
                         Ok(player) => {
-                            peers[player].conn = Some(id);
+                            let peer = &mut peers[player];
+                            if let Some(old) = peer.conn {
+                                link.close(old, REPLACED, "the player joined again");
+                            }
+                            peer.connect(id, tick, lobby.started);
                             link.send(
                                 id,
                                 &Packet::Joined {
                                     player: player as u32,
                                     period,
+                                    next: closed,
+                                    input: peer.next_input,
                                 },
                             )?;
-                            eprintln!("player {player} joined");
+                            if lobby.started {
+                                rejoined += 1;
+                                eprintln!("player {player} is back at tick {tick} of {closed}");
+                            } else {
+                                eprintln!("player {player} joined");
+                            }
                         }
                         Err(e) => {
                             eprintln!("refused a connection: {e:#}");
@@ -218,10 +325,18 @@ fn run() -> Result<bool> {
                 }
                 (Event::Packet(Packet::Input(input)), Some(p)) => peers[p].take(input.seq, input.bundle),
                 (Event::Packet(Packet::Digest { tick, digest }), Some(p)) => {
-                    if tick == last {
-                        peers[p].final_digest = Some(digest);
+                    let peer = &mut peers[p];
+                    if !digests.report(p, tick, digest) {
+                        eprintln!("player {p} came back with a world that differs at tick {tick}");
+                        link.close(id, DESYNC, &format!("this world differs at tick {tick}"));
+                        peer.conn = None;
+                        continue;
                     }
-                    digests.entry(tick).or_default().insert(p, digest);
+                    if tick == last {
+                        peer.final_digest = Some(digest);
+                    }
+                    let every = lobby.header.as_ref().map_or(1, |h| h.checkpoint_every);
+                    peer.behind &= tick + 2 * every < closed;
                 }
                 (Event::Packet(Packet::Repeats { want, pieces }), Some(p)) => {
                     let peer = &mut peers[p];
@@ -248,11 +363,16 @@ fn run() -> Result<bool> {
                         peers[p].conn = None;
                     }
                 }
-                (Event::Closed { reason, .. }, _) => {
+                (Event::Closed { code, reason }, _) => {
                     strangers.remove(&id);
                     if let Some(p) = player {
-                        eprintln!("player {p} left: {reason}");
                         peers[p].conn = None;
+                        if code == Some(LEFT) {
+                            eprintln!("player {p} left the game");
+                        } else {
+                            eprintln!("player {p} is lost: {reason}");
+                            peers[p].lost = Some(Instant::now());
+                        }
                     }
                 }
             }
@@ -293,15 +413,21 @@ fn run() -> Result<bool> {
             started = Instant::now();
             next_close = started;
         }
-        // Compare digests once every player still here has reported.
-        while let Some((&tick, by_player)) = digests.first_key_value() {
-            let missing = |(p, peer): (usize, &Peer)| peer.conn.is_some() && !by_player.contains_key(&p);
-            if peers.iter().enumerate().any(missing) {
-                break;
-            }
-            let first = *by_player.values().next().unwrap();
-            if by_player.values().any(|d| *d != first) {
-                if desync == 0 {
+        while let Some((tick, round)) = digests.compare(&peers) {
+            match round {
+                Ok(digest) => {
+                    // In order: a player who came back may bring an older one.
+                    let newer = tick > recorded;
+                    if let Some(r) = recorder.as_mut().filter(|_| newer) {
+                        recorded = tick;
+                        r.checkpoint(&Checkpoint {
+                            tick,
+                            total: digest,
+                            parts: Vec::new(),
+                        })?;
+                    }
+                }
+                Err(by_player) if desync == 0 => {
                     eprintln!(
                         "DESYNC at tick {tick}: {:?}",
                         by_player
@@ -309,17 +435,10 @@ fn run() -> Result<bool> {
                             .map(|(p, d)| format!("player {p}: {:016x}", *d as u64))
                             .collect::<Vec<_>>()
                     );
+                    desync = tick;
                 }
-                desync = if desync == 0 { tick } else { desync };
-            } else if let Some(r) = recorder.as_mut() {
-                r.checkpoint(&Checkpoint {
-                    tick,
-                    total: first,
-                    parts: Vec::new(),
-                })?;
+                Err(_) => {}
             }
-            checked += (by_player.len() == players) as u64;
-            digests.pop_first();
         }
         // Nothing to wait for once the worlds differ.
         if desync > 0 && o.ticks.is_none() {
@@ -327,6 +446,9 @@ fn run() -> Result<bool> {
         }
         // Close the next tick's bundle on time.
         let now = Instant::now();
+        if peers.iter().all(|p| p.conn.is_none()) {
+            next_close = now + period;
+        }
         if closed < last && now >= next_close {
             let tick = closed;
             let mut bundle = TickBundle::new(tick);
@@ -345,13 +467,8 @@ fn run() -> Result<bool> {
             if let Some(r) = recorder.as_mut() {
                 r.bundle(&bundle)?;
             }
-            let bytes = encoded(&bundle);
-            let packet = Packet::Bundle(bundle);
-            for peer in &mut peers {
-                if let Some(id) = peer.conn {
-                    link.send(id, &packet)?;
-                    peer.outbox.sent(tick, bytes.clone(), now);
-                }
+            if !bundle.commands.is_empty() {
+                history.insert(tick, bundle);
             }
             closed += 1;
             next_close += period;
@@ -359,10 +476,26 @@ fn run() -> Result<bool> {
                 next_close = now;
             }
             if closed == last {
-                ended_at = Some(Instant::now());
-                for id in peers.iter().filter_map(|p| p.conn) {
-                    link.send(id, &Packet::End { tick: last })?;
+                ended_at = Some(now);
+            }
+        }
+        // Each player gets the bundles after the last it got: the one that
+        // just closed, or what it missed.
+        for peer in &mut peers {
+            let Some(id) = peer.conn else { continue };
+            while peer.next_bundle < closed && link.backlog(id) < HISTORY_AHEAD {
+                let tick = peer.next_bundle;
+                let bundle = history.get(&tick).cloned().unwrap_or_else(|| TickBundle::new(tick));
+                // Old ones come on the stream alone: nobody waits for one.
+                if tick + 1 == closed {
+                    peer.outbox.sent(tick, encoded(&bundle), now);
                 }
+                link.send(id, &Packet::Bundle(bundle))?;
+                peer.next_bundle += 1;
+            }
+            if closed == last && peer.next_bundle == last && !peer.told_end {
+                peer.told_end = true;
+                link.send(id, &Packet::End { tick: last })?;
             }
         }
         link.flush();
@@ -370,7 +503,9 @@ fn run() -> Result<bool> {
         // the game at a fraction of 30 Hz (measured 6.9 Hz on a Windows runner
         // with three clients and the relay on four cores) and still arrive, and
         // waiting is free when they report promptly.
-        let waits = peers.iter().any(|p| p.conn.is_some() && p.final_digest.is_none());
+        let waits = peers
+            .iter()
+            .any(|p| (p.conn.is_some() || p.expected_back()) && p.final_digest.is_none());
         if !waits || ended_at.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
             break;
         }
@@ -396,13 +531,14 @@ fn run() -> Result<bool> {
     if let Some(r) = recorder {
         r.finish(closed)?;
     }
+    let checked = digests.complete(players);
     // Every checkpoint round must have been compared, or "in sync" means
     // nothing (a round only completes once every player reported it).
     let every = lobby.header.map_or(1, |h| h.checkpoint_every.max(1));
     let expected = o.ticks.map(|t| t.div_ceil(every));
     let complete = expected.is_none_or(|e| checked == e);
     println!(
-        "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} batches taken late), {unused} after the end, {checked}{} digest rounds compared{}, {}; sent {} datagrams ({} KB), dropped {}{}",
+        "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} batches taken late), {unused} after the end, {checked}{} digest rounds compared{}, {}{}; sent {} datagrams ({} KB), dropped {}{}",
         closed,
         closed as f64 / wall,
         players,
@@ -412,6 +548,11 @@ fn run() -> Result<bool> {
             "in sync".to_string()
         } else {
             format!("DESYNC first at tick {desync}")
+        },
+        if rejoined > 0 {
+            format!(", {rejoined} rejoined")
+        } else {
+            String::new()
         },
         link.net.sent,
         link.net.sent_bytes / 1000,

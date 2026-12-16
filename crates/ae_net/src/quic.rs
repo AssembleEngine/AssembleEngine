@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Both sides must name the same protocol: change it with [`Packet`].
-const ALPN: &[u8] = b"ae-lockstep/2";
+const ALPN: &[u8] = b"ae-lockstep/3";
 
 /// The name in the relay's certificate. The client checks the certificate's
 /// hash, not this.
@@ -34,8 +34,9 @@ const RELAY_NAME: &str = "ae-relay";
 /// The largest packet on a stream.
 pub(crate) const MAX_PACKET: usize = 4 << 20;
 
-/// A connection is lost after this long without a packet.
-const IDLE_MS: u32 = 30_000;
+/// A connection is lost after this long without a packet. The player may
+/// join again.
+const IDLE_MS: u32 = 10_000;
 
 /// The least that may be in flight. Random loss alone would otherwise take
 /// the window down to two packets, and a game sends what its players order
@@ -106,7 +107,7 @@ fn transport() -> Arc<TransportConfig> {
     t.max_concurrent_bidi_streams(1u32.into())
         .max_concurrent_uni_streams(0u32.into())
         .max_idle_timeout(Some(VarInt::from_u32(IDLE_MS).into()))
-        .keep_alive_interval(Some(Duration::from_secs(5)))
+        .keep_alive_interval(Some(Duration::from_millis(2500)))
         // 1,200 bytes pass on any path: no probes for more.
         .mtu_discovery_config(None)
         // Old repeats make way for new ones.
@@ -188,6 +189,9 @@ impl Link {
         let now = Instant::now();
         let mut out = Vec::new();
         receive(socket, buf, |bytes, from| {
+            if net.cut() {
+                return;
+            }
             out.clear();
             match endpoint.handle(now, from, None, None, bytes.into(), &mut out) {
                 Some(DatagramEvent::ConnectionEvent(id, event)) => {
@@ -251,6 +255,11 @@ impl Link {
                 let _ = c.inner.datagrams().send(packet.encode().into(), true);
             }
         }
+    }
+
+    /// Bytes given to [`Link::send`] that have not left yet.
+    pub fn backlog(&self, id: Id) -> usize {
+        self.conns.get(&id).map_or(0, |c| c.out.len())
     }
 
     /// The connection's smoothed round trip.
@@ -527,6 +536,7 @@ mod tests {
         let hello = Packet::Hello {
             token,
             header: header(),
+            tick: 0,
         };
         let mut got: Vec<Packet> = Vec::new();
         let mut outbox = crate::repeat::Outbox::default();

@@ -9,12 +9,19 @@
 //! * No order is lost: the relay took every one the clients sent.
 //! * The relay's traffic follows the game and what it hears, not its loop.
 //! * A connection with a wrong token is refused, and the lobby goes on.
+//! * A client whose network is cut comes back by itself, and one that is
+//!   killed comes back when it is started again (not with a world that
+//!   differs, which is sent away alone): the game ends in sync with
+//!   every digest of every player compared, and no order of the first is
+//!   lost or taken twice.
 //! * A fault injected in one client is caught: the relay reports a desync
 //!   at the first checkpoint after it, and exits 1.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn relay_exe() -> PathBuf {
     let headless = PathBuf::from(env!("CARGO_BIN_EXE_ae-headless"));
@@ -38,11 +45,10 @@ fn param_hi() -> String {
     (2048u64 >> 8 | 200 << 8).to_string()
 }
 
-fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>) -> (Output, Vec<Output>) {
-    let addr = format!("127.0.0.1:{port}");
+fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: bool) -> (Output, Vec<Output>) {
     let mut relay = Command::new(relay_exe());
     relay
-        .args(["--players", "3", "--ticks", &ticks.to_string(), "--bind", &addr])
+        .args(["--players", "3", "--ticks", &ticks.to_string(), "--bind", "127.0.0.1:0"])
         .args(NET);
     if let Some(path) = record {
         relay.args(["--record", path]);
@@ -58,16 +64,21 @@ fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>)
     while said.matches("--invite ").count() < 3 {
         assert!(log.read_line(&mut said).unwrap() > 0, "no invites:\n{said}");
     }
+    let addr = said.split("relay on ").nth(1).unwrap();
+    let addr = addr.split(": ").next().unwrap().to_string();
     let invites: Vec<String> = said
         .lines()
         .filter_map(|l| l.split("--invite ").nth(1))
         .map(str::to_string)
         .collect();
+    let said = Arc::new(Mutex::new(said));
+    let heard = said.clone();
     let log = std::thread::spawn(move || {
-        log.read_to_string(&mut said).unwrap();
-        said
+        for line in log.lines() {
+            *heard.lock().unwrap() += &(line.unwrap() + "\n");
+        }
     });
-    let client = |invite: &str, p: u32| {
+    let client = |invite: &str, p: u32, more: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_ae-headless"));
         c.args([
             "--game",
@@ -103,6 +114,7 @@ fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>)
         {
             c.args(["--inject", inject]);
         }
+        c.args(more);
         c.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -110,7 +122,7 @@ fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>)
     };
     // Player 0's invite with another token.
     let last = if invites[0].ends_with('0') { "1" } else { "0" };
-    let forged = client(&format!("{}{last}", &invites[0][..95]), 0)
+    let forged = client(&format!("{}{last}", &invites[0][..95]), 0, &[])
         .wait_with_output()
         .unwrap();
     assert!(
@@ -118,10 +130,33 @@ fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>)
         "{}",
         text(&forged)
     );
-    let clients: Vec<Child> = (0..3).map(|p| client(&invites[p as usize], p)).collect();
+    let cut: &[&str] = if trouble { &["--outage", "4,5"] } else { &[] };
+    let mut clients: Vec<Child> = (0..3)
+        .map(|p| client(&invites[p as usize], p, if p == 0 { cut } else { &[] }))
+        .collect();
+    if trouble {
+        let started = Instant::now();
+        while !said.lock().unwrap().contains("players joined; game") {
+            assert!(started.elapsed() < Duration::from_secs(60), "{}", said.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        clients[1].kill().unwrap();
+        clients[1].wait().unwrap();
+        // First with a world that goes another way, which is no way back.
+        let other = client(&invites[1], 1, &["--inject", "40:Position.x:5"]);
+        let other = other.wait_with_output().unwrap();
+        assert!(
+            !other.status.success() && text(&other).contains("this world differs at tick 60"),
+            "{}",
+            text(&other)
+        );
+        clients[1] = client(&invites[1], 1, &[]);
+    }
     let clients: Vec<Output> = clients.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
     let mut relay = relay.wait_with_output().unwrap();
-    relay.stderr = log.join().unwrap().into_bytes();
+    log.join().unwrap();
+    relay.stderr = said.lock().unwrap().clone().into_bytes();
     (relay, clients)
 }
 
@@ -138,6 +173,13 @@ fn text(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
 }
 
+/// The number before `what`.
+fn count(s: &str, what: &str) -> u64 {
+    let before = s.split(what).next().unwrap();
+    let n = before.split_whitespace().last().unwrap();
+    n.parse().unwrap_or_else(|_| panic!("{what} in: {s}"))
+}
+
 #[test]
 fn clients_stay_in_sync_and_a_desync_is_caught() {
     let dir = std::env::temp_dir().join(format!("ae-lockstep-test-{}", std::process::id()));
@@ -145,7 +187,7 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     let file = dir.join("game.aerep");
     let file = file.to_str().unwrap();
 
-    let (relay, clients) = game(7651, 120, Some(file), None);
+    let (relay, clients) = game(120, Some(file), None, false);
     let r = text(&relay);
     assert!(
         relay.status.success()
@@ -158,12 +200,6 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     for c in &clients {
         assert!(c.status.success() && text(c).contains("120 ticks"), "{}", text(c));
     }
-    // The number before `what`.
-    let count = |s: &str, what: &str| -> u64 {
-        let before = s.split(what).next().unwrap();
-        let n = before.split_whitespace().last().unwrap();
-        n.parse().unwrap_or_else(|_| panic!("{what} in: {s}"))
-    };
     let orders: u64 = clients.iter().map(|c| count(&text(c), " orders sent")).sum();
     assert!(orders > 0);
     let taken = count(&r, " commands (") + count(&r, " after the end");
@@ -209,12 +245,37 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     );
 
     // Player 1 flips a bit after tick 40: caught at the checkpoint after it.
-    let (relay, clients) = game(7652, 90, None, Some((1, "40:Position.x:5")));
+    let (relay, clients) = game(90, None, Some((1, "40:Position.x:5")), false);
     let r = text(&relay);
     assert!(
         !relay.status.success() && r.contains("DESYNC at tick 60"),
         "{}",
         all(&relay, &clients)
     );
+
+    // Player 0's network is cut for five seconds; player 1 is killed, and
+    // started again.
+    let (relay, clients) = game(600, Some(file), None, true);
+    let r = text(&relay);
+    let said = all(&relay, &clients);
+    assert!(
+        relay.status.success()
+            && r.contains("20 of 20 digest rounds compared")
+            && r.contains("final digests agree")
+            && r.contains("player 0 is back at tick ")
+            && r.matches("player 1 is back at tick 0 of ").count() == 2,
+        "{said}"
+    );
+    assert!(
+        !r.contains("player 0 is back at tick 0 of "),
+        "its world was there: {said}"
+    );
+    assert!(clients.iter().all(|c| c.status.success()), "{said}");
+    let replay = ae_replay::Replay::load(std::path::Path::new(file)).unwrap();
+    let commands = replay.bundles.values().flat_map(|b| &b.commands);
+    let taken = commands.filter(|c| c.player == 0).count() as u64;
+    let sent = count(&text(&clients[0]), " orders sent");
+    let unused = count(&r, " after the end");
+    assert!(taken <= sent && sent <= taken + unused, "{taken} of {sent}: {said}");
     std::fs::remove_dir_all(&dir).ok();
 }

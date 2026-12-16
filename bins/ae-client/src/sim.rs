@@ -18,7 +18,7 @@
 use ae_ground::out::GroundOut;
 use ae_nav::math::TICK_SECONDS;
 use ae_net::client::{CHECKPOINT_EVERY, Session};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REPLACED};
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};
@@ -107,6 +107,8 @@ pub struct Online {
     /// A bad network for what this client sends: latency and jitter in ms,
     /// and the part lost (tests).
     pub emulate: (u64, u64, f64),
+    /// When after connecting the network is cut, and for how long (tests).
+    pub outage: Option<(Duration, Duration)>,
 }
 
 /// A player's action from the window, in world coordinates.
@@ -1004,7 +1006,10 @@ fn run(
         Some((n, header)) => {
             // Only now: the game starts when every player is there.
             let (latency, jitter, loss) = n.emulate;
-            let net = Emulator::new(latency, jitter, loss, 1);
+            let mut net = Emulator::new(latency, jitter, loss, 1);
+            if let Some((after, length)) = n.outage {
+                net = net.outage(after, length);
+            }
             let session = Session::connect(n.relay, n.invite, header, net)?;
             play_online(&mut sim, session, o.own_bot, &ui, &mut show, stop)
         }
@@ -1066,6 +1071,11 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
 /// Run the relay's bundles, each when it is due on this client's clock
 /// (`ae_net::playout`), until the game or the window closes. After the game
 /// the world stays as it was.
+///
+/// A world behind the game (the connection was lost, or the window opened
+/// again) runs as fast as it can and is shown [`SHOW_EVERY`]: the effects of
+/// the ticks between are never seen, and the player's orders wait for the
+/// present.
 fn play_online(
     sim: &mut Sim,
     mut session: Session,
@@ -1078,6 +1088,9 @@ fn play_online(
     // Ticks whose bundle came after the one before had been shown in full.
     let mut late = 0;
     let mut shown_until: Option<Instant> = None;
+    // Since when ticks are run but not shown.
+    let mut shown = Instant::now();
+    let mut was_connected = false;
     show.online("connecting to the relay".into());
     while !stop.load(Ordering::Relaxed) {
         session.poll()?;
@@ -1086,6 +1099,7 @@ fn play_online(
             let how = match closed.code {
                 Some(IN_SYNC) => "game over".to_string(),
                 Some(DESYNC) => format!("game over: the worlds differ ({})", closed.reason),
+                Some(REPLACED) => "this player joined from elsewhere".to_string(),
                 _ => format!("disconnected: {}", closed.reason),
             };
             eprintln!(
@@ -1102,23 +1116,44 @@ fn play_online(
             eprintln!("network game: joined as player {player}");
             show.online(format!("player {player}, waiting for the others"));
         }
+        if joined.is_some() && session.connected() != was_connected {
+            was_connected = !was_connected;
+            let tick = sim.world.tick;
+            match (was_connected, session.behind()) {
+                (false, _) => {
+                    eprintln!("network game: connection lost at tick {tick}");
+                    show.online("connection lost, trying again".into());
+                }
+                (true, 0) => {}
+                (true, behind) => eprintln!("network game: {behind} ticks to catch up from tick {tick}"),
+            }
+        }
         let inputs = std::mem::take(&mut *ui.lock().unwrap_or_else(|p| p.into_inner()));
         let mut orders = Vec::new();
-        if joined.is_some() {
+        let live = session.live();
+        if live {
             sim.orders(&inputs, &mut orders)?;
         }
         let due = session.due();
-        if due {
+        if due && live {
             sim.bot_orders(&mut orders)?;
         }
         session.order(orders)?;
         if due && let Some((bundle, period)) = session.take() {
             let t0 = Instant::now();
-            late += shown_until.is_some_and(|t| t0 > t + Duration::from_millis(5)) as u64;
             sim.run(&bundle)?;
-            show.tick(sim, t0, period, late)?;
-            shown_until = Some(t0 + period);
-            if sim.world.tick.is_multiple_of(15) {
+            if session.live() {
+                late += (live && shown_until.is_some_and(|t| t0 > t + Duration::from_millis(5))) as u64;
+                show.tick(sim, t0, period, late)?;
+                shown_until = Some(t0 + period);
+            } else if shown.elapsed() >= SHOW_EVERY {
+                shown = Instant::now();
+                show.tick(sim, t0, SHOW_EVERY, late)?;
+                if session.connected() {
+                    show.online(format!("catching up, {} ticks behind", session.behind()));
+                }
+            }
+            if session.live() && sim.world.tick.is_multiple_of(15) {
                 let player = joined.unwrap_or_default();
                 show.online(format!("player {player}, {}", network(&session, late)));
             }
@@ -1139,6 +1174,9 @@ fn play_online(
     session.leave();
     Ok(())
 }
+
+/// How often a world that catches up is shown.
+const SHOW_EVERY: Duration = Duration::from_millis(33);
 
 /// How the connection does, and what the ticks' delay follows from it.
 fn network(session: &Session, late: u64) -> String {

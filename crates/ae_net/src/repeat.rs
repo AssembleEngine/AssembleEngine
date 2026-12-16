@@ -76,6 +76,12 @@ impl Outbox {
         }
     }
 
+    /// The items from `want` on, for a new connection's stream.
+    pub fn unreported(&self, want: u64) -> Vec<(u64, Rc<[u8]>)> {
+        let items = self.0.iter().filter(|s| s.item >= want);
+        items.map(|s| (s.item, s.bytes.clone())).collect()
+    }
+
     /// The pieces to repeat now, in datagrams of at most `room` bytes.
     pub fn repeat(&mut self, now: Instant, room: usize) -> Vec<Vec<Piece>> {
         let mut out: Vec<Vec<Piece>> = Vec::new();

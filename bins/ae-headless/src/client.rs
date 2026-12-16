@@ -8,7 +8,9 @@
 //! for the first tick they can reach the relay in time for
 //! (`ae_net::playout`). Digests go to the relay at every
 //! checkpoint tick and at the end. `--latency/--jitter/--loss` emulate a bad
-//! network on what this client sends; `--inject TICK:Component.field:ROW`
+//! network on what this client sends, and `--outage` cuts it off both ways for
+//! a while. A lost connection is made again, and a client started again with
+//! the same invite catches up from tick 0 (`ae_net::client`). `--inject TICK:Component.field:ROW`
 //! makes this client diverge (the relay must notice). With `--script bot`
 //! (the skirmish game) player P is allyteam P's bot of
 //! `ae_bot::SkirmishBot::pair` instead, sending what it decides the same way.
@@ -37,6 +39,10 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
     let mut world = rt.world_with(params, workers)?;
 
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed ^ 0x9E37);
+    let net = match o.outage {
+        Some((after, length)) => net.outage(after, length),
+        None => net,
+    };
     let mut session = Session::connect(relay, invite, h, net)?;
     let mut bot = None;
     let mut sent_orders = 0usize;
@@ -58,6 +64,8 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
         if let Some(player) = session.player().filter(|_| ran) {
             rtt_ms = session.rtt().as_secs_f64() * 1000.0;
             let mine: Vec<Command> = match o.script {
+                // Catching up: these ticks' orders were given long ago.
+                _ if !session.live() => Vec::new(),
                 Script::None => Vec::new(),
                 Script::Bot => {
                     if bot.is_none() {
@@ -108,10 +116,10 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
         session.net().sent,
         session.net().dropped,
         digest.short(),
-        if closed.code == Some(DESYNC) {
-            format!("; the relay saw a {}", closed.reason)
-        } else {
-            String::new()
+        match (closed.code, session.rejoined()) {
+            (Some(DESYNC), _) => format!("; the relay saw a difference: {}", closed.reason),
+            (_, 0) => String::new(),
+            (_, n) => format!("; reconnected {n} times"),
         }
     );
     Ok(closed.code == Some(IN_SYNC))

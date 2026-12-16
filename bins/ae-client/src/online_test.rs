@@ -4,7 +4,10 @@
 //! * Both build the same world: the relay takes the join, and every digest
 //!   agrees.
 //! * The orders of a whole army arrive, once each.
-//! * The window leaves a game without an end, and the relay hears it.
+//! * In a game without an end the window's connection is cut for a while: it
+//!   comes back by itself and catches up. The window closes, the relay hears
+//!   it, and another one with the same invite plays the game through to the
+//!   present.
 
 use crate::sim::{Online, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
 use ae_services::nav::Map;
@@ -61,10 +64,19 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// The relay's child, its invites and the rest of what it says.
-fn relay(addr: &str, ticks: Option<&str>) -> (Child, Vec<String>, std::thread::JoinHandle<String>) {
+/// The relay's child, its address, its invites and the rest of what it says.
+fn relay(ticks: Option<&str>) -> (Child, String, Vec<String>, std::thread::JoinHandle<String>) {
     let mut relay = built("ae-relay");
-    relay.args(["--players", "2", "--bind", addr, "--latency", "30", "--jitter", "20"]);
+    relay.args([
+        "--players",
+        "2",
+        "--bind",
+        "127.0.0.1:0",
+        "--latency",
+        "30",
+        "--jitter",
+        "20",
+    ]);
     relay.args(["--loss", "5"]);
     if let Some(t) = ticks {
         relay.args(["--ticks", t]);
@@ -79,6 +91,8 @@ fn relay(addr: &str, ticks: Option<&str>) -> (Child, Vec<String>, std::thread::J
     while said.matches("--invite ").count() < 2 {
         assert!(log.read_line(&mut said).unwrap() > 0, "no invites:\n{said}");
     }
+    let addr = said.split("relay on ").nth(1).unwrap();
+    let addr = addr.split(": ").next().unwrap().to_string();
     let invites = said
         .lines()
         .filter_map(|l| l.split("--invite ").nth(1))
@@ -90,7 +104,7 @@ fn relay(addr: &str, ticks: Option<&str>) -> (Child, Vec<String>, std::thread::J
         out.read_to_string(&mut said).unwrap();
         said
     });
-    (relay, invites, log)
+    (relay, addr, invites, log)
 }
 
 fn bot(addr: &str, invite: &str) -> Child {
@@ -110,7 +124,7 @@ struct Window {
     view: UiViewFeed,
 }
 
-fn window(addr: &str, invite: &str) -> Window {
+fn window(addr: &str, invite: &str, outage: Option<(Duration, Duration)>) -> Window {
     let mut o = options();
     let link = o.render_link().expect("the render link");
     let world = ae_store::render::RenderWorld::new(
@@ -125,6 +139,7 @@ fn window(addr: &str, invite: &str) -> Window {
         invite: invite.parse().unwrap(),
         packages: Vec::new(),
         emulate: (30, 20, 0.05),
+        outage,
     };
     let thread = SimThread::start(
         o,
@@ -150,10 +165,9 @@ fn the_window_plays_in_step_with_a_headless_client() {
     };
     assert!(army.len() > UNITS as usize);
 
-    let addr = "127.0.0.1:7661";
-    let (mut child, invites, log) = relay(addr, Some("150"));
-    let mut other = bot(addr, &invites[0]);
-    let w = window(addr, &invites[1]);
+    let (mut child, addr, invites, log) = relay(Some("150"));
+    let mut other = bot(&addr, &invites[0]);
+    let w = window(&addr, &invites[1], None);
     let now = || *w.view.lock().unwrap();
     until("tick 20", || {
         now().is_some_and(|v| v.tick >= 20) || w.thread.stats().failed
@@ -191,13 +205,30 @@ fn the_window_plays_in_step_with_a_headless_client() {
     );
 
     // No last tick: it goes on until the players leave.
-    let addr = "127.0.0.1:7662";
-    let (mut child, invites, log) = relay(addr, None);
-    let mut other = bot(addr, &invites[0]);
-    let w = window(addr, &invites[1]);
-    until("tick 35", || {
-        w.view.lock().unwrap().is_some_and(|v| v.tick >= 35) || w.thread.stats().failed
+    let (mut child, addr, invites, log) = relay(None);
+    let mut other = bot(&addr, &invites[0]);
+    let tick = |w: &Window| w.view.lock().unwrap().map_or(0, |v| v.tick);
+    let state = |w: &Window, what: &str| w.thread.stats().online.is_some_and(|s| s.contains(what));
+    let w = window(
+        &addr,
+        &invites[1],
+        Some((Duration::from_secs(3), Duration::from_secs(4))),
+    );
+    until("the outage", || state(&w, "connection lost") || w.thread.stats().failed);
+    let cut = tick(&w);
+    // A second of ticks past the catch-up, at the game's own pace.
+    until("the way back", || {
+        tick(&w) > cut + 120 && state(&w, "round trip") || w.thread.stats().failed
     });
+    let left = tick(&w);
+    w.thread.stop().expect("the sim thread");
+    let w = window(&addr, &invites[1], None);
+    until("the way back from the start", || {
+        tick(&w) > left && state(&w, "round trip") || w.thread.stats().failed
+    });
+    // Two checkpoints on, so that the relay has compared its world.
+    until("more of the game", || tick(&w) > left + 90 || w.thread.stats().failed);
+    assert!(!w.thread.stats().failed);
     w.thread.stop().expect("the sim thread");
     other.kill().unwrap();
     other.wait().unwrap();
@@ -205,5 +236,8 @@ fn the_window_plays_in_step_with_a_headless_client() {
     child.kill().unwrap();
     child.wait().unwrap();
     let said = log.join().unwrap();
-    assert!(said.contains("player 1 left: left the game"), "{said}");
+    assert_eq!(said.matches("player 1 is back").count(), 2, "{said}");
+    assert_eq!(said.matches("player 1 left the game").count(), 2, "{said}");
+    assert!(said.contains("player 1 is back at tick 0 of"), "{said}");
+    assert!(!said.contains("DESYNC") && !said.contains("differs"), "{said}");
 }

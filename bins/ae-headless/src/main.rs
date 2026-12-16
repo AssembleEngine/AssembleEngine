@@ -62,13 +62,13 @@ use ae_wasm::Metering;
 use anyhow::{Context, Result, bail};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--param2 N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats]
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
        ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
-       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT]";
+       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS]";
 
 /// Who sends player commands (`--script`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,9 @@ struct Opts {
     latency: u64,
     jitter: u64,
     loss: f64,
+    /// `--outage`: the network is cut this long after connecting, for this
+    /// long.
+    outage: Option<(Duration, Duration)>,
     seed: u64,
 }
 
@@ -166,6 +169,7 @@ fn parse() -> Result<Opts> {
         latency: 0,
         jitter: 0,
         loss: 0.0,
+        outage: None,
         seed: 1,
     };
     let mut args = std::env::args().skip(1);
@@ -216,6 +220,12 @@ fn parse() -> Result<Opts> {
             "--latency" => o.latency = value()?.parse()?,
             "--jitter" => o.jitter = value()?.parse()?,
             "--loss" => o.loss = value()?.parse::<f64>()? / 100.0,
+            "--outage" => {
+                let v = value()?;
+                let (after, length) = v.split_once(',').context("--outage AFTER,SECONDS")?;
+                let seconds = |s: &str| -> Result<Duration> { Ok(Duration::try_from_secs_f64(s.parse()?)?) };
+                o.outage = Some((seconds(after)?, seconds(length)?));
+            }
             "--seed" => o.seed = value()?.parse()?,
             "--inject" => o.inject = Some(replay::Inject::parse(&value()?)?),
             "--checkpoint-every" => o.checkpoint_every = value()?.parse()?,
