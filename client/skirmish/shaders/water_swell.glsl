@@ -10,7 +10,7 @@
 //
 // The wave blur adds it to the camera patch's height (where floating units
 // read it), and the surface takes its gradient beyond the patch; the shore
-// waves time their breakers by its phase.
+// waves break at its trains' periods.
 
 const vec2 SWELL_DIR[3] = vec2[3](vec2(0.27472113, -0.96152395), vec2(-0.81923192, -0.57346234),
                                   vec2(-0.98058068, 0.19611614));

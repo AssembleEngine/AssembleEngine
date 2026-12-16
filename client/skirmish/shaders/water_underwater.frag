@@ -4,6 +4,7 @@
 #include "terrain_common.glsl"
 #include "photometry.glsl"
 #include "terrain_shading.glsl"
+#include "visibility.glsl"
 
 #ifdef WATER_MESH
 #define WAVE_SAMPLE 15
@@ -51,6 +52,10 @@ void main() {
         return;
     }
     vec3 world = worldAt(pixel, size, z);
+    // The ground's depth comes from the heightfield. Its mesh may be metres
+    // off in a distant view, and the sea's colour would shift with the zoom.
+    uvec2 vis = texelFetch(AE_US2D(9, 0), pixel, 0).xy;
+    if (visKind(vis) == VIS_KIND_TERRAIN) world.y = sampleHeight(world.xz / u.map.w);
     float depth = u.water.x - world.y;
 #ifdef WATER_MESH
     // The displacement stays within WAVE_BOUND (water_blur clamps the

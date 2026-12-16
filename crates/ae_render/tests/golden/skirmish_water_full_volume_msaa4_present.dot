@@ -205,6 +205,7 @@ digraph frame_graph {
   p24 -> p26 [label="depth"];
   p24 -> p27 [label="depth"];
   p24 -> p38 [label="depth"];
+  p24 -> p38 [label="visibility"];
   p24 -> p39 [label="depth"];
   p24 -> p40 [label="depth"];
   p24 -> p41 [label="depth"];

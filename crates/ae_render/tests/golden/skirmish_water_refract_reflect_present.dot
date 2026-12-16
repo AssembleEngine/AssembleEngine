@@ -174,6 +174,7 @@ digraph frame_graph {
   p17 -> p24 [label="visibility"];
   p17 -> p28 [label="visibility"];
   p17 -> p30 [label="depth"];
+  p17 -> p30 [label="visibility"];
   p17 -> p31 [label="depth"];
   p17 -> p32 [label="depth"];
   p18 -> p19 [label="sun mask"];

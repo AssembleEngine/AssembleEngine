@@ -142,43 +142,52 @@ vec2 fineSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix) {
     return untiledNormal(uv, lod) * exp2(0.45 * min(lod, 5.0)) * 0.8 * patches * resolved;
 }
 
-// The swell's own crests breaking on the shore (after Recoil's shore waves
-// and 0 A.D.'s look), keeping the swell's period. A crest's phase is the
-// swell's plus its travel time to the shore (the shore field), so further
-// out it runs ahead and turns to meet the beach. It foams where the water
-// is shallower than ~1.3 wave heights, densest on its face, trailing a
-// wash; the waterline runs up and back with the swell, foaming as it
-// rises. `still` is the depth under the rest level, `water` under the
-// displaced surface; the foam's strength.
+// The swell breaking on the shore (after Recoil's shore waves and 0 A.D.'s
+// look), keeping the swell's periods. Waves slow down in the shallows and
+// turn to meet the beach, so a crest here is a contour of the travel time
+// to the shore (the shore field, smoothed): it runs straight in, whatever
+// the swell's own heading. A broad noise shifts its timing, so that long
+// beaches do not break all at once. It foams where the water is shallower
+// than ~1.3 wave heights, densest on its face, trailing a wash; the
+// waterline foams as each crest arrives. `still` is the depth under the
+// rest level, `water` under the displaced surface; the foam's strength.
 //
 // An RTS map's beaches are steep against the prototype's island (8 m
 // cells), so the depth rule alone leaves a strip a few metres wide: the
 // crests also break through the last SURF_SECONDS of their run in, some
-// 30 m, wherever the water is shallower than SURF_DEPTH.
+// 20 m, wherever the water is shallower than SURF_DEPTH.
 const float SURF_SECONDS = 10.0;
 const float SURF_DEPTH = 4.0;
-float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind, float overview) {
-    if (still > SURF_DEPTH || water <= 0.0) return 0.0;
+const float SURF_REACH = 50.0;  // seconds: no foam beyond, on any shelf
+float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind) {
     vec2 uv = (p / u.map.w + 0.5) * u.height.zw;
-    float tau = min(textureLod(shoreTex, uv, 0.0).r, 20.0);
-    // Only the shore produces shore foam. Long shallow shelves can
-    // carry the same depth for kilometres beyond the last breaker.
-    if (tau >= 2.0 * SURF_SECONDS) return 0.0;
+    float tau = textureLod(shoreTex, uv, 0.0).r;
+    float tauPixel = fwidth(tau);
+    if (still > SURF_DEPTH || water <= 0.0 || tau >= SURF_REACH) return 0.0;
+    float shift = (valueNoise(p * 0.006 + 31.0) - 0.5) * 5.0;
     const int TRAINS[2] = int[2](0, 2);
     const float WEIGHT[2] = float[2](1.0, 0.35);
     float crests = 0.0, rise = 0.0;
     for (int k = 0; k < 2; ++k) {
         int i = TRAINS[k];
         float speed = SWELL_SPEED[i] * sqrt(sw.scale);
-        float swellPhase = swellPhase(sw, i, p, t);
-        float phase = swellPhase + tau * speed;
+        float phase = (t + tau) * speed + shift;
         // 0 as a crest passes, rising to 1 just before the next.
-        float s = fract((phase - 1.5707963) / 6.2831853);
+        float cycle = (phase - 1.5707963) / 6.2831853;
+        float s = fract(cycle);
         // Wider than the prototype's (0.9, 9): a crest must read from an
         // RTS camera.
-        crests += WEIGHT[k] * max(smoothstep(0.75, 1.0, s), exp(-s * 5.0));
-        float h = 0.5 + 0.5 * sin(swellPhase);
-        rise += SWELL_AMP[i] * h * cos(swellPhase) * speed;
+        float pulse = max(smoothstep(0.75, 1.0, s), exp(-s * 5.0));
+        // Each crest breaks in stretches of its own (one set of gaps for
+        // all of them reads as a grid); the next crest's begin in the
+        // trough, where there is no foam to jump.
+        float crest = mod(floor(cycle + 0.4), 64.0);
+        vec2 q = p * 0.02 + crest * vec2(17.3, 9.1);
+        pulse *= mix(0.25, 1.0, smoothstep(0.3, 0.6, valueNoise(q) * 0.7 + valueNoise(q * 2.3 + 7.1) * 0.3));
+        // Too fine for the pixels, the pulse tends to its mean (0.2): the
+        // same foam, without the bands.
+        crests += WEIGHT[k] * mix(pulse, 0.2, smoothstep(0.15, 0.5, tauPixel * speed / 6.2831853));
+        rise += SWELL_AMP[i] * (0.5 + 0.5 * sin(phase)) * cos(phase) * speed;
     }
     float height = (SWELL_AMP[0] + SWELL_AMP[2]) * sw.strength;
     float breakDepth = clamp(height / 0.78, 0.3, 1.8);
@@ -186,17 +195,12 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
     float breaking = max(1.0 - smoothstep(breakDepth * 0.55, breakDepth * 1.25, still), surf) * crests;
     float runUp = max(1.0 - smoothstep(0.0, 0.3, water), 0.6 * (1.0 - smoothstep(0.0, 3.0, tau)));
     float edge = runUp * mix(0.3, 1.0, smoothstep(-0.05, 0.15, rise * sw.strength));
-    vec2 q = p * 0.025 + vec2(0.010, 0.006) * t;
-    float along = smoothstep(0.2, 0.7, valueNoise(q) * 0.7 + valueNoise(q * 2.3 + 7.1) * 0.3);
     float seaState = smoothstep(0.0, 0.5, sw.strength) * mix(0.8, 1.4, smoothstep(1.0, 4.0, sw.strength));
-    // Once the crest width is down to a couple of pixels the regular
-    // phase bands look like rungs across the beach. Resolve them into a
-    // broken foam fringe that follows the shore rather than the wind.
-    float breakers = breaking * mix(0.5, 1.0, along) * 1.4 + edge;
-    float fringe = (1.0 - smoothstep(0.0, 5.0, tau)) * (1.0 - smoothstep(0.35, 1.5, still));
-    float wash = fringe * mix(0.24, 0.66, along) + 0.35 * runUp;
-    float shore = 1.0 - smoothstep(SURF_SECONDS, 2.0 * SURF_SECONDS, tau);
-    return mix(breakers, wash, overview) * shore * seaState * mix(0.8, 1.0, wind);
+    // The outer breakers thin out with the distance to the shore, each
+    // stretch at its own reach, so the surf ends in no line.
+    float reach = mix(0.45, 1.0, valueNoise(p * 0.01 + vec2(0.004, 0.0024) * t)) * SURF_REACH;
+    float shore = 1.0 - smoothstep(0.2 * reach, reach, tau);
+    return (breaking * 1.4 + edge) * shore * seaState * mix(0.8, 1.0, wind);
 }
 
 // The swell's gradient as the surface shades it: each train fades out as
@@ -311,8 +315,7 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     float simBreak = smoothstep(0.55, 0.95, simCrest / max(still, 0.05)) * smoothstep(0.15, 0.5, simCrest)
         * (1.0 - smoothstep(2.5, 4.0, still));
     float simEdge = (1.0 - smoothstep(0.0, 0.3, water)) * smoothstep(0.1, 0.4, simCrest);
-    float unresolved = smoothstep(0.015, 0.075, pix * SWELL_FREQ[0] * sw.scale / 6.2831853);
-    float surfFoam = shoreWaves(sw, P.xz, t, still, water, wind, max(unresolved, 1.0 - waveWeight));
+    float surfFoam = shoreWaves(sw, P.xz, t, still, water, wind);
     float shoreFoam = clamp(max(surfFoam, max(simBreak, simEdge) * waveWeight)
         * (0.3 + foamTexel * 0.6), 0.0, 0.92);
     float white = smoothstep(0.0, 1.0, churnSample.b);

@@ -1,7 +1,8 @@
 #version 460
 // water.shore (M16.5, src/water/shore.rs): the shore travel-time field.
 // Every water texel gets the seconds a swell crest takes to reach the
-// waterline, zero at the waterline and rising seaward.
+// waterline, zero at the waterline, rising seaward and
+// negative up the beach.
 //
 // Three modes in one shader, dispatched in order inside the library pass:
 //   0 seed:  mark the water texels that touch land (the waterline) and store
@@ -9,8 +10,9 @@
 //            exact at every map width, unlike a half-float centre);
 //   1 flood: one jump-flood step (a 3x3 read at `step` texels, keeping the
 //            nearest valid seed); repeated with halving steps down to 1;
-//   2 final: distance to the nearest seed (metres) over the shallow-water
-//            speed 0.6 sqrt(g depth) at this texel, into R16F.
+//   2 final: distance to the nearest seed (metres, negative on land) over
+//            the shallow-water speed 0.6 sqrt(g depth) at the break depth,
+//            smoothed near the shore, into R16F.
 // Each dispatch's writes are barriered to the next one's reads by the host.
 // The ground height texture is the terrain's (normalised heights), so the
 // water level arrives in the same units and depths scale by the height
@@ -40,6 +42,18 @@ float ground(ivec2 c) {
 #define SEEDS(slot) ae_storage_rg16u[AE_BUF(slot)]
 // No seed at a texel (texel coordinates are below this at every map size).
 const uint NO_SEED = 0xffffu;
+
+// The smoothing: a 5x5 Gaussian over every SMOOTH_STEP-th texel, within
+// SMOOTH_REACH texels of the waterline (beyond the surf nothing reads it).
+const int SMOOTH_STEP = 2;
+const float SMOOTH_REACH = 24.0;
+const float SMOOTH_WEIGHT[3] = float[3](0.375, 0.25, 0.0625);
+
+// Texels to the waterline, negative on land.
+float signedDistance(ivec2 c, int source, float level) {
+    float d = distance(vec2(imageLoad(SEEDS(source), c).xy), vec2(c));
+    return ground(c) < level ? d : -d;
+}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -91,13 +105,25 @@ void main() {
     // a ray seaward; a depth-weighted integral (the prototype's Dijkstra
     // bake) needs a fast-marching pass, not a nearest-seed flood.
     uvec2 seed = imageLoad(SEEDS(source), p).xy;
-    bool water = ground(p) < level;
     // A flooded map has no shore. Zero would make every pixel surf.
-    float time = water ? 60000.0 : 0.0;
-    if (water && seed.x != NO_SEED) {
-        float metres = distance(vec2(seed), vec2(p)) * SHORE.y;
+    float time = ground(p) < level ? 60000.0 : 0.0;
+    if (seed.x != NO_SEED) {
+        // The waterline steps along the cells, and the breakers follow this
+        // field's contours: the signed distance, smoothed, turns them to the
+        // coast's broad run. A straight shore keeps its distances exactly.
+        float d = signedDistance(p, source, level);
+        if (abs(d) < SMOOTH_REACH) {
+            float sum = 0.0;
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    ivec2 q = clamp(p + ivec2(dx, dy) * SMOOTH_STEP, ivec2(0), size - 1);
+                    sum += SMOOTH_WEIGHT[abs(dx)] * SMOOTH_WEIGHT[abs(dy)] * signedDistance(q, source, level);
+                }
+            }
+            d = sum;
+        }
         float speed = SHORE.w * sqrt(9.81 * SHORE.z);
-        time = min(metres / speed, 60000.0);
+        time = clamp(d * SHORE.y / speed, -60000.0, 60000.0);
     }
     imageStore(FIELD, p, vec4(time, 0.0, 0.0, 0.0));
 }
