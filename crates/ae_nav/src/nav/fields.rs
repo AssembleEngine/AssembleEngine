@@ -13,7 +13,7 @@
 //! their minimum (`u32`, saturating) so fields that differ only by a constant
 //! offset share one cache entry.
 use crate::math::{CellPos, SectorPos, NEIGHBORS4, NEIGHBORS8};
-use crate::nav::base::{diagonal_corner_ok, traversal_cost_in, Heights, ProfileGrid, SectorView};
+use crate::nav::base::{diagonal_corner_ok, traversal_cost_in, ProfileGrid, SectorView, Slopes};
 use crate::nav::crowd::{BLOCK_CELLS, LEVELS};
 use crate::nav::open::Open;
 use crate::terrain::Terrain;
@@ -103,9 +103,9 @@ pub fn sector_dijkstra_crowd(
     }
 }
 
-fn dijkstra_in<H: Heights + ?Sized>(
+fn dijkstra_in<S: Slopes + ?Sized>(
     terrain: &Terrain,
-    heights: &H,
+    slopes: &S,
     grid: &ProfileGrid,
     sector: SectorPos,
     sources: &[(CellPos, u64)],
@@ -169,17 +169,13 @@ fn dijkstra_in<H: Heights + ?Sized>(
                 crowd_cost(
                     ox,
                     oy,
-                    traversal_cost_in(terrain, heights, CellPos::new(ox, oy), -dx, -dy),
+                    traversal_cost_in(terrain, slopes, CellPos::new(ox, oy), -dx, -dy),
                 )
             } else {
                 if !diagonal_corner_ok(passable, cx, cy, dx, dy) {
                     continue;
                 }
-                crowd_cost(
-                    cx,
-                    cy,
-                    traversal_cost_in(terrain, heights, CellPos::new(cx, cy), dx, dy),
-                )
+                crowd_cost(cx, cy, traversal_cost_in(terrain, slopes, CellPos::new(cx, cy), dx, dy))
             };
             let cand = cost.saturating_add(step);
             if cand < dist[oi] {

@@ -51,7 +51,7 @@ pub fn bed(v: &GroundVersion, cell_size: f32, x: f32, y: f32) -> Sample {
     // map's far edges) and where in it the point lies.
     let (ix, iy) = ((gx as i32).min(v.cells_x - 1), (gy as i32).min(v.cells_y - 1));
     let (fx, fy) = (gx - ix as f32, gy - iy as f32);
-    let (h, slopes) = (cell_corners(v, ix, iy), v.cell_slopes(ix, iy));
+    let (h, slopes) = (cell_corners(v, ix, iy), v.corner_slopes(ix, iy));
     // The corners' slopes, metres a world unit.
     let scale = CM / (SLOPE_CELLS * cell_size);
     let blend = |at: fn([i16; 2]) -> i16| {

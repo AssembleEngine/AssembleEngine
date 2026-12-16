@@ -169,6 +169,8 @@ impl Recording<'_> {
     fn set_blocked(&mut self, x: i32, y: i32, b: bool) {
         if self.v.blocked_field_mut().set(x, y, b as u8) {
             self.written.cells.insert(self.v.page_of(x, y));
+            // The slopes around it leave out its corners, or no longer do.
+            self.rects.push((x, y, x + 1, y + 1));
         }
     }
     fn set_material(&mut self, x: i32, y: i32, m: u8) {

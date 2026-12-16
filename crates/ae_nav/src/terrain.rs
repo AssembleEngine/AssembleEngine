@@ -868,8 +868,8 @@ fn stamp_ellipse(t: &mut TerrainCells, cx: i32, cy: i32, rx: i32, ry: i32, rough
 }
 
 /// Height gain (decimetres per cell) of lake and river banks: gentler than
-/// any profile's slope limit.
-const BANK_RAMP: f32 = 50.0;
+/// any profile's slope limit, across a cell's diagonal too.
+const BANK_RAMP: f32 = 40.0;
 
 /// Widest bank needed to climb from the water to the highest ground.
 fn bank_cells(t: &TerrainCells) -> i32 {
