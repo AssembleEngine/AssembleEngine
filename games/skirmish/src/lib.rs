@@ -704,6 +704,10 @@ fn engage(run: &Run) {
     }
 }
 
+/// No map reaches this far (metres): a command for a place beyond it, or
+/// for a NaN, is refused. Nav's arithmetic would stop the sim on one.
+const FAR: f32 = 1e6;
+
 /// Players' commands into queues, then each unit's head into nav orders:
 /// * a new unit queues a move to its allyteam's rally point;
 /// * a move goes to its point; on arrival (or when it cannot get there)
@@ -733,7 +737,8 @@ fn engage(run: &Run) {
 ///   stance that holds its position too;
 /// * a stance command sets the unit's [`Stance`] and leaves its queue.
 ///
-/// A unit gets one order a tick, the last it was given.
+/// A unit takes commands from its allyteam's player alone, and gets one order
+/// a tick, the last it was given.
 ///
 /// Runs after `scan` (this tick's `Presence`) and `engage`; nav takes its
 /// orders next tick. Only armed units (a weapon in their `Arms`) take
@@ -806,6 +811,11 @@ fn orders(run: &Run) {
             let from = cmds.partition_point(|c| c.0 < e.0);
             for &(_, k) in cmds[from..].iter().take_while(|c| c.0 == e.0) {
                 let c = all[k];
+                // Not this player's unit, or a place on no map (or none).
+                let on_map = c.x.abs() <= FAR && c.y.abs() <= FAR;
+                if c.player != ally || !on_map {
+                    continue;
+                }
                 if c.kind == command::STOP {
                     q.len = 0;
                     q.state = state::IDLE;

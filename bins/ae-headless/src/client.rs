@@ -98,7 +98,7 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
                     bot.as_ref().unwrap().commands(&rt, &world, &mut c)?;
                     c.into_iter().take(MAX_ORDERS).collect()
                 }
-                _ => orders(&rt, &world, 16)?
+                _ => orders(&rt, &world)?
                     .commands
                     .into_iter()
                     .filter(|c| Some(c.player) == player)
@@ -119,7 +119,7 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
             rt.tick_with(&mut world, workers, &bundle)?;
         }
         if session.wants_digest() {
-            session.report(rt.digest(&world)?.total)?;
+            session.report(&rt.digest(&world)?)?;
         }
         session.flush()?;
         if !ran {

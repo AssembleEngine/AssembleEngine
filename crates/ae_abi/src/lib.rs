@@ -66,6 +66,9 @@ pub const COMPONENT_VIEW_MASK: u32 = 0xF << COMPONENT_VIEW_SHIFT;
 pub const FIELD_HASHED: u32 = 1 << 0;
 pub const FIELD_SYNCED: u32 = 1 << 1;
 pub const FIELD_SAVED: u32 = 1 << 2;
+/// The number of the player who sent the command: a `u32` every command
+/// stream has. The runtime writes it, over whatever the command holds.
+pub const FIELD_SENDER: u32 = 1 << 3;
 pub const FIELD_DEFAULT: u32 = FIELD_HASHED | FIELD_SYNCED | FIELD_SAVED;
 
 /// View classes ([`COMPONENT_VIEW_MASK`]).

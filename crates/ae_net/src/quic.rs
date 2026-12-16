@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Both sides must name the same protocol: change it with [`Packet`].
-const ALPN: &[u8] = b"ae-lockstep/4";
+const ALPN: &[u8] = b"ae-lockstep/5";
 
 /// The name in the relay's certificate. The client checks the certificate's
 /// hash, not this.
@@ -507,7 +507,8 @@ impl Controller for Floored {
 mod tests {
     use super::*;
     use crate::Invite;
-    use crate::tests::header;
+    use crate::tests::{checkpoint, header};
+    use ae_replay::Checkpoint;
     use ae_sim::input::{Command, TickBundle};
 
     fn big(tick: u64) -> Packet {
@@ -559,7 +560,9 @@ mod tests {
                     Event::Packet(Packet::Repeats { want, .. }) => {
                         relay.repeat(peer, |room| outbox.packets(want, room, true));
                     }
-                    Event::Packet(Packet::Digest { tick, .. }) => relay.close(peer, 1, &format!("after {tick}")),
+                    Event::Packet(Packet::Digest(Checkpoint { tick, .. })) => {
+                        relay.close(peer, 1, &format!("after {tick}"))
+                    }
                     Event::Connected => {}
                     other => panic!("{other:?}"),
                 }
@@ -571,7 +574,7 @@ mod tests {
                     Event::Packet(p) => {
                         got.push(p);
                         if got.len() == 20 {
-                            client.send(id, &Packet::Digest { tick: 20, digest: 1 }).unwrap();
+                            client.send(id, &Packet::Digest(checkpoint(20))).unwrap();
                         }
                     }
                     Event::Closed { code, reason } => closed = Some((code, reason)),

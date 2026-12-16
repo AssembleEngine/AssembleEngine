@@ -92,7 +92,10 @@ fn parse_id(meta: &syn::meta::ParseNestedMeta) -> syn::Result<u64> {
 /// * `#[component(event)]`: the type is an event stream (implements
 ///   `ae_sdk::Event` instead of `ae_sdk::Component`).
 /// * `#[component(event, command)]`: players may also send events of this
-///   stream as commands (the runtime's tick inputs).
+///   stream as commands (the runtime's tick inputs). One `u32` field is the
+///   `#[field(sender)]`: the runtime writes the number of the player who
+///   sent the command there, so that the game can refuse one for what is
+///   not theirs. Whoever is in the game can send any bytes in the others.
 /// * `#[component(view = "los")]`: the component's view class (`never`, the
 ///   default, `always`, `owner`, `los`, `radar`, `ghost`): what observers
 ///   may see of it, every field alike. A stream system gives each row a
@@ -203,6 +206,7 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
     r.u32(name.len() as u32);
     r.u32(0);
     r.raw_name(&name);
+    let mut senders = 0;
     for field in &fields.named {
         let fname = field.ident.as_ref().unwrap();
         let fty = &field.ty;
@@ -219,12 +223,15 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
                     flags &= !abi::FIELD_SAVED;
                 } else if m.path.is_ident("bytes") {
                     bytes = true;
+                } else if m.path.is_ident("sender") {
+                    flags |= abi::FIELD_SENDER;
+                    senders += 1;
                 } else if m.path.is_ident("view") {
                     return Err(m.error(
                         "view classes are per component: `#[component(view = \"...\")]` (split fields that need different classes into their own component)",
                     ));
                 } else {
-                    return Err(m.error("expected `unhashed`, `unsynced`, `unsaved` or `bytes`"));
+                    return Err(m.error("expected `unhashed`, `unsynced`, `unsaved`, `bytes` or `sender`"));
                 }
                 Ok(())
             })?;
@@ -240,6 +247,12 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
         r.u32(fname_s.len() as u32);
         r.u32(0);
         r.raw_name(&fname_s);
+    }
+    if senders != command as u32 {
+        return Err(Error::new_spanned(
+            ty,
+            "a command stream has one `#[field(sender)]` (a u32: who sent it), and nothing else has",
+        ));
     }
     let (n, value) = r.finish();
     let trait_path = if event {

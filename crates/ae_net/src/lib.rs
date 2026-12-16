@@ -5,7 +5,10 @@
 //! `t`. A client never waits for another client, only for the relay; an
 //! input that reaches the relay late goes into a later bundle. Everyone
 //! runs the same bundles in the same order, so the worlds stay equal; the
-//! clients report digests and the relay compares them.
+//! clients report digests and the relay compares them. A digest comes with
+//! those of its parts, one for each component and host service: no world
+//! goes back to a tick once the relay knows that it differed there, and one
+//! that is catching up brings digests the others took long ago.
 //!
 //! Each client has one connection ([`quic`]) with one stream, which carries
 //! every [`Packet`] of the game once, reliably and in order: the game is
@@ -57,7 +60,7 @@ pub mod playout;
 pub mod quic;
 pub mod repeat;
 
-use ae_replay::Header;
+use ae_replay::{Checkpoint, Header};
 use ae_sim::input::TickBundle;
 use anyhow::{Context, Result, bail, ensure};
 use repeat::Piece;
@@ -206,10 +209,8 @@ pub enum Packet {
         tick: u64,
     },
     Input(Input),
-    Digest {
-        tick: u64,
-        digest: u128,
-    },
+    /// The client's world at a checkpoint.
+    Digest(Checkpoint),
     /// The client's world is at `tick`, at the game's present or not, and
     /// [`Status::load`].
     Report {
@@ -310,12 +311,22 @@ impl R<'_> {
         ensure!(n <= 4096, "a string of {n} bytes");
         Ok(String::from_utf8(self.take(n)?.to_vec())?)
     }
+    /// A name the relay shows to others: short, and nothing but print.
+    fn name(&mut self) -> Result<String> {
+        let s = self.str()?;
+        let print = |b: u8| b == b' ' || b.is_ascii_graphic();
+        ensure!(s.len() <= 128 && s.bytes().all(print), "a name of {} bytes", s.len());
+        Ok(s)
+    }
     fn count(&mut self, max: usize) -> Result<usize> {
         let n = self.u32()? as usize;
         ensure!(n <= max, "{n} items (at most {max})");
         Ok(n)
     }
 }
+
+/// Parts a digest may have: a game's components and host services.
+const MAX_PARTS: usize = 4096;
 
 const HELLO: u8 = 1;
 const INPUT: u8 = 2;
@@ -352,10 +363,16 @@ impl Packet {
                 w.u64(i.seq);
                 i.bundle.encode(&mut w.0);
             }
-            Packet::Digest { tick, digest } => {
+            Packet::Digest(c) => {
                 w.u8(DIGEST);
-                w.u64(*tick);
-                w.u128(*digest);
+                w.u64(c.tick);
+                w.u128(c.total);
+                w.u32(c.parts.len() as u32);
+                for (name, hash, rows) in &c.parts {
+                    w.str(name);
+                    w.u128(*hash);
+                    w.u64(*rows);
+                }
             }
             Packet::Report { tick, live, load } => {
                 w.u8(REPORT);
@@ -443,10 +460,13 @@ impl Packet {
                 seq: r.u64()?,
                 bundle: r.bundle()?,
             }),
-            DIGEST => Packet::Digest {
+            DIGEST => Packet::Digest(Checkpoint {
                 tick: r.u64()?,
-                digest: r.u128()?,
-            },
+                total: r.u128()?,
+                parts: (0..r.count(MAX_PARTS)?)
+                    .map(|_| Ok((r.name()?, r.u128()?, r.u64()?)))
+                    .collect::<Result<_>>()?,
+            }),
             REPORT => Packet::Report {
                 tick: r.u64()?,
                 live: r.u8()? != 0,
@@ -631,6 +651,24 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn checkpoint(tick: u64) -> Checkpoint {
+        Checkpoint {
+            tick,
+            total: 0xABC,
+            parts: vec![("Position".into(), 1, 400), ("(host nav)".into(), 2, 0)],
+        }
+    }
+
+    /// A part's name is shown on the relay's terminal and to other players.
+    #[test]
+    fn a_part_s_name_is_print() {
+        for name in ["\x1b[2J", "a\nb", &"a".repeat(200)] {
+            let mut c = checkpoint(30);
+            c.parts[0].0 = name.into();
+            assert!(Packet::decode(&Packet::Digest(c).encode()).is_err(), "{name:?}");
+        }
+    }
+
     #[test]
     fn packets_round_trip() {
         for p in [
@@ -643,10 +681,7 @@ pub(crate) mod tests {
                 seq: 3,
                 bundle: bundle(9, 3),
             }),
-            Packet::Digest {
-                tick: 30,
-                digest: 0xABC,
-            },
+            Packet::Digest(checkpoint(30)),
             Packet::Report {
                 tick: 31,
                 live: true,

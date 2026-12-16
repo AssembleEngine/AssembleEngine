@@ -842,13 +842,14 @@ impl Runtime {
 
     /// Whether players may send commands on `stream`.
     pub fn is_command_stream(&self, stream: u64) -> bool {
-        self.schema.component(stream).is_some_and(|c| c.event && c.command)
+        self.schema.component(stream).is_some_and(|c| c.sender.is_some())
     }
 
     /// One tick with the players' commands for it (`bundle.tick` must be the
     /// world's tick): valid commands are appended to their event streams
     /// before the first layer, in bundle order; invalid ones are dropped and
-    /// counted, identically on every peer.
+    /// counted, identically on every peer. Each one's sender field says which
+    /// player sent it, whatever its bytes said.
     pub fn tick_with(&mut self, w: &mut World, workers: usize, bundle: &crate::input::TickBundle) -> Result<TickStats> {
         ae_profile::zone!("sim_tick");
         let tick = w.tick;
@@ -864,18 +865,19 @@ impl Runtime {
         if !bundle.commands.is_empty() {
             let mut accepted = EventLog::default();
             for (seq, c) in bundle.commands.iter().enumerate() {
-                let ok = self
-                    .schema
-                    .component(c.stream)
-                    .is_some_and(|d| d.event && d.command && d.size as usize == c.bytes.len());
-                if ok {
+                let sender = (self.schema.component(c.stream))
+                    .filter(|d| d.size as usize == c.bytes.len())
+                    .and_then(|d| d.sender);
+                if let Some(at) = sender {
+                    let mut bytes = c.bytes.clone();
+                    bytes[at as usize..][..4].copy_from_slice(&c.player.to_le_bytes());
                     // In bundle order, whoever sent it.
                     let key = CommandKey {
                         system: u32::MAX,
                         range: 0,
                         seq: seq as u32,
                     };
-                    accepted.push(key, c.stream, 1, &c.bytes);
+                    accepted.push(key, c.stream, 1, &bytes);
                 } else {
                     stats.commands_dropped += 1;
                 }

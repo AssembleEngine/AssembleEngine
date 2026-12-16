@@ -8,6 +8,8 @@
 //! appends the bundle's valid commands to their streams before the tick's
 //! first layer, so readers see them that tick, and drops invalid ones
 //! (unknown or non-command stream, wrong size) the same way on every peer.
+//! What a command says is its sender's word, but for who sent it
+//! (`#[field(sender)]`): the game refuses what that player may not order.
 //! Commands name entities by their 64-bit sim ids, never by an observer's
 //! view ids; a command for an entity that no longer exists is the game's
 //! (or service's) to ignore.

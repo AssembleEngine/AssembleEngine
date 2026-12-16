@@ -15,8 +15,9 @@ use crate::playout::Playout;
 use crate::quic::{Event, Id, Link};
 use crate::repeat::{Inbox, Outbox, REPEAT_EVERY, encoded};
 use crate::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
-use ae_replay::Header;
+use ae_replay::{Checkpoint, Header};
 use ae_sim::input::{Command, TickBundle};
+use ae_sim::runtime::Digest;
 use anyhow::{Result, bail};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
@@ -83,7 +84,7 @@ pub struct Session {
     cut: Option<(Duration, Duration)>,
     end: Option<u64>,
     reported: u64,
-    digests: VecDeque<(u64, u128)>,
+    digests: VecDeque<Checkpoint>,
     /// Everyone as the relay last said, and whether the caller has it.
     statuses: Vec<Status>,
     told: bool,
@@ -243,8 +244,8 @@ impl Session {
             self.link.send(self.id, &Packet::Input(Input { seq, bundle }))?;
         }
         // The last ones may not have arrived; the relay has seen the others.
-        for &(tick, digest) in &self.digests {
-            self.link.send(self.id, &Packet::Digest { tick, digest })?;
+        for digest in &self.digests {
+            self.link.send(self.id, &Packet::Digest(digest.clone()))?;
         }
         Ok(())
     }
@@ -383,15 +384,16 @@ impl Session {
             && (self.tick.is_multiple_of(self.header.checkpoint_every.max(1)) || self.end == Some(self.tick))
     }
 
-    pub fn report(&mut self, digest: u128) -> Result<()> {
+    pub fn report(&mut self, digest: &Digest) -> Result<()> {
         let tick = self.tick;
         self.reported = tick;
-        self.digests.push_back((tick, digest));
-        while self.digests.front().is_some_and(|(t, _)| t + DIGESTS_KEPT < tick) {
+        let digest = Checkpoint::of(tick, digest);
+        self.digests.push_back(digest.clone());
+        while self.digests.front().is_some_and(|d| d.tick + DIGESTS_KEPT < tick) {
             self.digests.pop_front();
         }
         if self.joined {
-            self.link.send(self.id, &Packet::Digest { tick, digest })?;
+            self.link.send(self.id, &Packet::Digest(digest))?;
         }
         Ok(())
     }

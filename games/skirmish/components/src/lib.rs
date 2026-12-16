@@ -475,7 +475,8 @@ pub mod command {
 /// A command for a unit (sent by players and bots as tick commands):
 /// `append` 0 replaces the queue, 1 adds to its end (dropped when full;
 /// for [`command::STANCE`], the stance).
-/// Commands for entities that are gone or have no queue are ignored.
+/// Commands for entities that are gone or have no queue are ignored, and so
+/// are those for units of another allyteam than the sender's.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 #[component(event, command)]
@@ -487,6 +488,10 @@ pub struct UnitCommand {
     pub y: f32,
     /// [`command::ATTACK_UNIT`]'s enemy (else not read).
     pub target: Entity,
+    /// Who sent it: player `n` has allyteam `n`.
+    #[field(sender)]
+    pub player: u32,
+    pub reserved: u32,
 }
 
 /// The match: the winning allyteam (`NO_WINNER` until decided) and when,

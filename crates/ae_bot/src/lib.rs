@@ -40,15 +40,16 @@ pub const STANCE: u32 = 4;
 pub const ATTACK_UNIT: u32 = 5;
 const NEW: u32 = 0;
 
-/// A skirmish `UnitCommand { entity, kind, append, x, y, target }` (no
-/// target) from `player` on `stream` (the game's `UnitCommand` id).
+/// A skirmish `UnitCommand { entity, kind, append, x, y, target, player }`
+/// (no target) from `player` on `stream` (the game's `UnitCommand` id). The
+/// runtime writes its `player`.
 pub fn unit_command(player: u32, stream: u64, entity: u64, kind: u32, append: bool, x: f32, y: f32) -> Command {
-    let mut bytes = Vec::with_capacity(32);
+    let mut bytes = Vec::with_capacity(40);
     bytes.extend_from_slice(&entity.to_le_bytes());
     for w in [kind, append as u32, x.to_bits(), y.to_bits()] {
         bytes.extend_from_slice(&w.to_le_bytes());
     }
-    bytes.extend_from_slice(&0u64.to_le_bytes());
+    bytes.extend_from_slice(&[0; 16]);
     Command { player, stream, bytes }
 }
 

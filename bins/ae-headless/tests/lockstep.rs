@@ -17,7 +17,8 @@
 //! * A spectator who comes late sees that game through to the same end, has
 //!   no orders in it, and is told how the players do.
 //! * A fault injected in one client is caught: the relay reports a desync
-//!   at the first checkpoint after it, and exits 1.
+//!   at the first checkpoint after it, in which components and whose world
+//!   it is that differs, and exits 1. A world brought back is told the same.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -150,10 +151,17 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
         let other = client(&invites[1], 1, &["--inject", "40:Position.x:5"]);
         let other = other.wait_with_output().unwrap();
         assert!(
-            !other.status.success() && text(&other).contains("this world differs at tick 60"),
+            !other.status.success() && text(&other).contains("this world differs at tick 60 in "),
             "{}",
             text(&other)
         );
+        let said = said.lock().unwrap();
+        let part = said
+            .lines()
+            .find(|l| l.starts_with("  Position: "))
+            .expect("what differs");
+        assert!(part.contains("player 1 ") && part.contains("; the game "), "{part}");
+        drop(said);
         clients[1] = client(&invites[1], 1, &[]);
         clients.push(client(&invites[3], 3, &[]));
     }
@@ -253,6 +261,14 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     let r = text(&relay);
     assert!(
         !relay.status.success() && r.contains("DESYNC at tick 60"),
+        "{}",
+        all(&relay, &clients)
+    );
+    let part = r.lines().find(|l| l.starts_with("  Position: ")).expect("what differs");
+    let alike = |who: &str| part.contains(&format!("{who} "));
+    assert!(alike("player 0, player 2") && alike("; player 1"), "{part}");
+    assert!(
+        clients.iter().all(|c| text(c).contains("DESYNC at tick 60 in ")),
         "{}",
         all(&relay, &clients)
     );

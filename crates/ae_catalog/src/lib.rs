@@ -304,7 +304,7 @@ mod tests {
             size,
             align: 4,
             event: false,
-            command: false,
+            sender: None,
             interpolated: false,
             view: 0,
             fields,

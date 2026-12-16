@@ -130,7 +130,7 @@ pub struct Goal {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(event, command)]
+#[component(event)]
 pub struct MoveOrder {
     pub entity: Entity,
     /// Where the group goes (a route's end, the formation's anchor when it
@@ -217,7 +217,7 @@ pub mod order {
 /// once (say, by every unit of the group) if the copies agree.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
-#[component(event, command)]
+#[component(event)]
 pub struct OrderPoint {
     pub group: u64,
     pub index: u32,

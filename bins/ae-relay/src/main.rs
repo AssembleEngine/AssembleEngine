@@ -23,7 +23,8 @@
 //! every bundle, and sends those from the tick the player's world is at
 //! (0 if the client was started again). Its digests are compared with the
 //! ones agreed on before: a world that differs is sent away, and the game
-//! goes on. While nobody is connected no tick is closed, and the game ends
+//! goes on. Whenever worlds differ it says in which parts of them
+//! (components, host services) and whose are alike. While nobody is connected no tick is closed, and the game ends
 //! if nobody comes back.
 //!
 //! Every second, and when someone comes or goes, it tells everyone how each
@@ -40,8 +41,9 @@
 //! digest, and exits 0 if no digest ever disagreed and every player reported
 //! every one. Without `--ticks` the
 //! game goes on until every player has left, or until digests disagree. `--record` writes the
-//! game as a replay (bundles, and the clients' digests as checkpoints) that
-//! `ae-headless --replay --verify` can check alone.
+//! game as a replay (bundles, and the clients' digests as checkpoints, with
+//! their parts) that `ae-headless --replay --verify` can check alone, on any
+//! machine.
 //! `--latency/--jitter/--loss` emulate a bad network on what the relay
 //! sends (clients have the same options for theirs). The default address
 //! takes players on this machine only; `--bind 0.0.0.0:7600` takes them from
@@ -294,35 +296,34 @@ const ANOTHER_WORLD: &str = "another world than the first player's";
 enum Round {
     /// The digest, and the peers who came back or watch with another world.
     Agreed {
-        tick: u64,
-        digest: u128,
-        wrong: Vec<usize>,
+        digest: Checkpoint,
+        wrong: Vec<(usize, Checkpoint)>,
     },
-    Differs(u64, BTreeMap<usize, u128>),
+    Differs(u64, BTreeMap<usize, Checkpoint>),
 }
 
 /// The digests reported, by tick and peer.
 #[derive(Default)]
 struct Digests {
     /// Not compared yet.
-    open: BTreeMap<u64, BTreeMap<usize, u128>>,
+    open: BTreeMap<u64, BTreeMap<usize, Checkpoint>>,
     /// What everyone who reported agreed on, and who did.
-    agreed: BTreeMap<u64, (u128, BTreeSet<usize>)>,
+    agreed: BTreeMap<u64, (Checkpoint, BTreeSet<usize>)>,
 }
 
 impl Digests {
     /// Take a report. False if it differs from what was agreed on.
-    fn report(&mut self, peer: usize, tick: u64, digest: u128) -> bool {
-        match self.agreed.get_mut(&tick) {
+    fn report(&mut self, peer: usize, digest: &Checkpoint) -> bool {
+        match self.agreed.get_mut(&digest.tick) {
             Some((agreed, by)) => {
-                let same = *agreed == digest;
+                let same = agreed.total == digest.total;
                 if same {
                     by.insert(peer);
                 }
                 same
             }
             None => {
-                self.open.entry(tick).or_default().insert(peer, digest);
+                self.open.entry(digest.tick).or_default().insert(peer, digest.clone());
                 true
             }
         }
@@ -345,17 +346,16 @@ impl Digests {
         let mut say = (by
             .iter()
             .filter(|(p, _)| peers[**p].plays() && (!some_proven || proven(p))))
-        .map(|(_, d)| *d);
-        let first = say.next()?;
-        if say.any(|d| d != first) {
+        .map(|(_, d)| d);
+        let first = say.next()?.clone();
+        if say.any(|d| d.total != first.total) {
             return Some(Round::Differs(tick, by));
         }
-        let (same, wrong): (Vec<_>, _) = by.keys().partition(|p| by[p] == first);
-        self.agreed.insert(tick, (first, same.into_iter().collect()));
+        let (same, wrong): (BTreeMap<_, _>, _) = by.into_iter().partition(|(_, d)| d.total == first.total);
+        self.agreed.insert(tick, (first.clone(), same.into_keys().collect()));
         Some(Round::Agreed {
-            tick,
             digest: first,
-            wrong,
+            wrong: wrong.into_iter().collect(),
         })
     }
 
@@ -366,12 +366,63 @@ impl Digests {
     }
 }
 
-/// Close the connection of a peer who came back, or watches, with another
-/// world. It may come again with the right one.
-fn send_away(link: &mut Link, peer: &mut Peer, tick: u64) {
-    eprintln!("{} came with a world that differs at tick {tick}", peer.seat);
+/// Where the worlds of one tick are not alike: the parts that differ, and a
+/// line for each, with who has which.
+fn differences(worlds: &[(String, &Checkpoint)]) -> (Vec<String>, String) {
+    let Some(((_, first), others)) = worlds.split_first() else {
+        return Default::default();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for part in others.iter().flat_map(|(_, other)| first.differing(other)) {
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    let mut lines = String::new();
+    for part in &parts {
+        // What each holds there, hash and rows, and who, in the order of the
+        // worlds.
+        let mut contents: Vec<(Option<_>, Vec<&str>)> = Vec::new();
+        for (who, world) in worlds {
+            let here = (world.parts.iter().find(|p| p.0 == *part)).map(|p| (p.1, p.2));
+            match contents.iter_mut().find(|c| c.0 == here) {
+                Some((_, all)) => all.push(who),
+                None => contents.push((here, vec![who])),
+            }
+        }
+        let said: Vec<String> = (contents.iter())
+            .map(|(content, who)| match content {
+                Some((hash, rows)) => format!("{} {:016x} ({rows})", who.join(", "), *hash as u64),
+                None => format!("{} none", who.join(", ")),
+            })
+            .collect();
+        lines += &format!("  {part}: {}\n", said.join("; "));
+    }
+    (parts, lines)
+}
+
+/// The first few of the parts that differ, for a player to read.
+fn named(parts: &[String]) -> String {
+    const SHOWN: usize = 4;
+    match parts.len() {
+        0 => String::new(),
+        n if n <= SHOWN => format!(" in {}", parts.join(", ")),
+        n => format!(" in {} and {} more", parts[..SHOWN].join(", "), n - SHOWN),
+    }
+}
+
+/// Close the connection of a peer who came back, or watches, with a world
+/// that is not the one `agreed` on. It may come again with the right one.
+fn send_away(link: &mut Link, peer: &mut Peer, theirs: &Checkpoint, agreed: &Checkpoint) {
+    let tick = theirs.tick;
+    let (parts, lines) = differences(&[(peer.seat.to_string(), theirs), ("the game".into(), agreed)]);
+    eprint!("{} came with a world that differs at tick {tick}:\n{lines}", peer.seat);
     if let Some(id) = peer.conn.take() {
-        link.close(id, DESYNC, &format!("this world differs at tick {tick}"));
+        link.close(
+            id,
+            DESYNC,
+            &format!("this world differs at tick {tick}{}", named(&parts)),
+        );
         peer.lost = Some(Instant::now());
         peer.differs = true;
     }
@@ -420,6 +471,8 @@ fn run() -> Result<bool> {
     let mut history: BTreeMap<u64, TickBundle> = BTreeMap::new();
     let mut digests = Digests::default();
     let (mut desync, mut commands, mut late, mut rejoined) = (0u64, 0u64, 0u64, 0u64);
+    // The parts that differ at the tick of the desync.
+    let mut desync_in = String::new();
     let mut next_close = Instant::now();
     let mut started = Instant::now();
     let mut ended_at: Option<Instant> = None;
@@ -485,17 +538,18 @@ fn run() -> Result<bool> {
                     }
                 }
                 (Event::Packet(Packet::Input(input)), Some(p)) if p < players => peers[p].take(input.seq, input.bundle),
-                (Event::Packet(Packet::Digest { tick, digest }), Some(p)) => {
+                (Event::Packet(Packet::Digest(digest)), Some(p)) => {
                     let peer = &mut peers[p];
-                    if !digests.report(p, tick, digest) {
-                        send_away(&mut link, peer, tick);
+                    let tick = digest.tick;
+                    if !digests.report(p, &digest) {
+                        send_away(&mut link, peer, &digest, &digests.agreed[&tick].0);
                         continue;
                     }
                     if digests.agreed.contains_key(&tick) {
                         peer.agreed(tick);
                     }
                     if tick == last {
-                        peer.final_digest = Some(digest);
+                        peer.final_digest = Some(digest.total);
                     }
                     let every = lobby.header.as_ref().map_or(1, |h| h.checkpoint_every);
                     peer.behind &= tick + 2 * every < closed;
@@ -595,10 +649,11 @@ fn run() -> Result<bool> {
         }
         while let Some(round) = digests.compare(&peers) {
             match round {
-                Round::Agreed { tick, digest, wrong } => {
+                Round::Agreed { digest, wrong } => {
+                    let tick = digest.tick;
                     for (p, peer) in peers.iter_mut().enumerate() {
-                        if wrong.contains(&p) {
-                            send_away(&mut link, peer, tick);
+                        if let Some((_, theirs)) = wrong.iter().find(|w| w.0 == p) {
+                            send_away(&mut link, peer, theirs, &digest);
                         } else if digests.agreed[&tick].1.contains(&p) {
                             peer.agreed(tick);
                         }
@@ -607,22 +662,14 @@ fn run() -> Result<bool> {
                     let newer = tick > recorded;
                     if let Some(r) = recorder.as_mut().filter(|_| newer) {
                         recorded = tick;
-                        r.checkpoint(&Checkpoint {
-                            tick,
-                            total: digest,
-                            parts: Vec::new(),
-                        })?;
+                        r.checkpoint(&digest)?;
                     }
                 }
-                Round::Differs(tick, by_player) if desync == 0 => {
-                    eprintln!(
-                        "DESYNC at tick {tick}: {:?}",
-                        by_player
-                            .iter()
-                            .map(|(p, d)| format!("{}: {:016x}", peers[*p].seat, *d as u64))
-                            .collect::<Vec<_>>()
-                    );
-                    desync = tick;
+                Round::Differs(tick, by) if desync == 0 => {
+                    let worlds: Vec<_> = (by.iter()).map(|(p, d)| (peers[*p].seat.to_string(), d)).collect();
+                    let (parts, lines) = differences(&worlds);
+                    eprint!("DESYNC at tick {tick}, who has what:\n{lines}");
+                    (desync, desync_in) = (tick, named(&parts));
                 }
                 Round::Differs(..) => {}
             }
@@ -704,7 +751,7 @@ fn run() -> Result<bool> {
     // Say how it ended, and stay until everyone had the time to hear it.
     let (code, reason) = match desync {
         0 => (IN_SYNC, "the game ended".to_string()),
-        tick => (DESYNC, format!("DESYNC at tick {tick}")),
+        tick => (DESYNC, format!("DESYNC at tick {tick}{desync_in}")),
     };
     for id in peers.iter().filter_map(|p| p.conn) {
         link.close(id, code, &reason);
@@ -736,7 +783,7 @@ fn run() -> Result<bool> {
         if desync == 0 {
             "in sync".to_string()
         } else {
-            format!("DESYNC first at tick {desync}")
+            format!("DESYNC first at tick {desync}{desync_in}")
         },
         if rejoined > 0 {
             format!(", {rejoined} rejoined")
@@ -784,6 +831,34 @@ mod tests {
         assert_eq!(state(&peer), State::Left);
     }
 
+    /// A world of two parts; `total` makes the second.
+    fn world(tick: u64, total: u128) -> Checkpoint {
+        Checkpoint {
+            tick,
+            total,
+            parts: vec![("Health".into(), 1, 40), ("Position".into(), total, 40)],
+        }
+    }
+
+    /// Whose worlds are alike is said of each part that differs, and of no
+    /// other.
+    #[test]
+    fn what_differs_is_named() {
+        let (a, mut b) = (world(60, 5), world(60, 9));
+        b.parts.push(("(host nav)".into(), 7, 3));
+        let who = |n| format!("player {n}");
+        let (parts, lines) = differences(&[(who(0), &a), (who(1), &b), (who(2), &a)]);
+        assert_eq!(parts, ["Position", "(host nav)"]);
+        assert_eq!(
+            lines,
+            "  Position: player 0, player 2 0000000000000005 (40); player 1 0000000000000009 (40)\n  \
+             (host nav): player 0, player 2 none; player 1 0000000000000007 (3)\n"
+        );
+        assert_eq!(named(&parts), " in Position, (host nav)");
+        let many: Vec<String> = (0..6).map(|n| format!("C{n}")).collect();
+        assert_eq!(named(&many), " in C0, C1, C2, C3 and 2 more");
+    }
+
     /// A spectator's digest is held against the players', never the other
     /// way around, whichever comes first.
     #[test]
@@ -791,19 +866,19 @@ mod tests {
         let peers = [0, 1].map(|n| Peer::new(Seat::Player(n)));
         let peers: Vec<Peer> = peers.into_iter().chain([Peer::new(Seat::Spectator(0))]).collect();
         let mut d = Digests::default();
-        assert!(d.report(2, 60, 9));
+        assert!(d.report(2, &world(60, 9)));
         assert!(d.compare(&peers).is_none(), "no player's digest to go by");
-        assert!(d.report(0, 60, 5) && d.report(1, 60, 5));
+        assert!(d.report(0, &world(60, 5)) && d.report(1, &world(60, 5)));
         match d.compare(&peers) {
-            Some(Round::Agreed { digest: 5, wrong, .. }) => assert_eq!(wrong, [2]),
+            Some(Round::Agreed { digest, wrong }) => assert_eq!((digest.total, wrong), (5, vec![(2, world(60, 9))])),
             _ => panic!("no round"),
         }
         assert_eq!(d.complete(2), 1, "a round is the players'");
-        assert!(d.report(0, 90, 5) && d.report(1, 90, 5));
-        assert!(matches!(d.compare(&peers), Some(Round::Agreed { tick: 90, .. })));
-        assert!(!d.report(2, 90, 9) && d.report(2, 90, 5));
+        assert!(d.report(0, &world(90, 5)) && d.report(1, &world(90, 5)));
+        assert!(matches!(d.compare(&peers), Some(Round::Agreed { digest, .. }) if digest.tick == 90));
+        assert!(!d.report(2, &world(90, 9)) && d.report(2, &world(90, 5)));
         // Players who differ do so whatever a spectator has.
-        assert!(d.report(2, 120, 5) && d.report(0, 120, 5) && d.report(1, 120, 6));
+        assert!(d.report(2, &world(120, 5)) && d.report(0, &world(120, 5)) && d.report(1, &world(120, 6)));
         assert!(matches!(d.compare(&peers), Some(Round::Differs(120, _))));
     }
 
@@ -821,18 +896,20 @@ mod tests {
         for order in [[0, 1, 2], [2, 1, 0]] {
             let mut d = Digests::default();
             for p in order {
-                assert!(d.report(p, 60, if p == 2 { 9 } else { 5 }));
+                assert!(d.report(p, &world(60, if p == 2 { 9 } else { 5 })));
             }
             match d.compare(&players(Some(40))) {
-                Some(Round::Agreed { digest: 5, wrong, .. }) => assert_eq!(wrong, [2]),
+                Some(Round::Agreed { digest, wrong }) => {
+                    assert_eq!((digest.total, wrong), (5, vec![(2, world(60, 9))]))
+                }
                 _ => panic!("no round"),
             }
             assert_eq!(d.complete(3), 0);
             // It comes again, with the right world.
-            assert!(!d.report(2, 60, 9) && d.report(2, 60, 5));
+            assert!(!d.report(2, &world(60, 9)) && d.report(2, &world(60, 5)));
             assert_eq!(d.complete(3), 1);
             for p in order {
-                assert!(d.report(p, 90, if p == 2 { 9 } else { 5 }));
+                assert!(d.report(p, &world(90, if p == 2 { 9 } else { 5 })));
             }
             assert!(matches!(d.compare(&players(None)), Some(Round::Differs(90, _))));
         }

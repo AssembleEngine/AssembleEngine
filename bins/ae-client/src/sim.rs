@@ -23,8 +23,6 @@ use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};
 use ae_replay::Header;
-use ae_sdk::Entity;
-use ae_sdk::nav::MoveOrder;
 use ae_sensors::{Bits, SensorGrid};
 use ae_services::nav::{Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
@@ -714,71 +712,41 @@ impl Sim {
         self.switch_observer(player)
     }
 
-    pub fn digest(&self) -> Result<u128> {
-        Ok(self.rt.digest(&self.world)?.total)
+    pub fn digest(&self) -> Result<ae_sim::runtime::Digest> {
+        self.rt.digest(&self.world)
     }
 
-    /// The player's actions as commands: a move becomes one `MoveOrder` (or
-    /// unit command) per ordered own unit, all in one group.
+    /// The player's actions as commands: a unit command for each of their own
+    /// units that is ordered (none in a game without them).
     pub fn orders(&self, inputs: &[UiInput], commands: &mut Vec<Command>) -> Result<()> {
         let ally = self.observer;
+        let Some(stream) = self.unit_command else {
+            return Ok(());
+        };
         for input in inputs {
-            if let UiInput::Attack {
-                target,
-                append,
-                epoch,
-                ids,
-            } = input
-                && *epoch == self.epoch
-                && let Some(stream) = self.unit_command
-            {
-                for e in self.own(ids)? {
-                    let c = ae_bot::attack_command(ally, stream, e, *target, *append);
-                    commands.push(c);
+            match input {
+                UiInput::Attack {
+                    target,
+                    append,
+                    epoch,
+                    ids,
+                } if *epoch == self.epoch => {
+                    let order = |e| ae_bot::attack_command(ally, stream, e, *target, *append);
+                    commands.extend(self.own(ids)?.into_iter().map(order));
                 }
-            }
-            let UiInput::Move {
-                x,
-                y,
-                attack,
-                append,
-                epoch,
-                ref ids,
-            } = *input
-            else {
-                continue;
-            };
-            if epoch != self.epoch {
-                continue;
-            }
-            let group = 1u64 << 43 | self.world.tick << 8 | ally as u64;
-            for e in self.own(ids)? {
-                commands.push(match self.unit_command {
-                    Some(stream) => ae_bot::unit_command(
-                        ally,
-                        stream,
-                        e,
-                        if attack { ae_bot::ATTACK } else { ae_bot::MOVE },
-                        append,
-                        x,
-                        y,
-                    ),
-                    None => {
-                        let order = MoveOrder::move_to(Entity(e), x, y, group);
-                        let bytes = unsafe {
-                            std::slice::from_raw_parts(
-                                (&order as *const MoveOrder).cast::<u8>(),
-                                size_of::<MoveOrder>(),
-                            )
-                            .to_vec()
-                        };
-                        Command {
-                            player: ally,
-                            stream: ae_abi::engine::MOVE_ORDER,
-                            bytes,
-                        }
-                    }
-                });
+                UiInput::Move {
+                    x,
+                    y,
+                    attack,
+                    append,
+                    epoch,
+                    ids,
+                } if *epoch == self.epoch => {
+                    let kind = if *attack { ae_bot::ATTACK } else { ae_bot::MOVE };
+                    let order = |e| ae_bot::unit_command(ally, stream, e, kind, *append, *x, *y);
+                    commands.extend(self.own(ids)?.into_iter().map(order));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -1220,7 +1188,7 @@ fn play_online(
             }
         }
         if session.wants_digest() {
-            session.report(sim.digest()?)?;
+            session.report(&sim.digest()?)?;
         }
         session.flush()?;
         if !session.due() {

@@ -15,7 +15,7 @@
 use super::setup::Setup;
 use super::{Opts, Script};
 use ae_replay::{Checkpoint, Recorder, Replay};
-use ae_sdk::nav::Position;
+use ae_sdk::nav::{Position, Team};
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::{Runtime, World};
 use anyhow::{Context, Result, bail, ensure};
@@ -30,11 +30,11 @@ fn mix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// `--script orders`: `players` players (at most 16); every 40 ticks (from
-/// tick 5) each moves about one skirmish unit in 16 (a `Queue` row, by a
+/// `--script orders`: every 40 ticks (from tick 5) each player moves about
+/// one of their skirmish units in 8 (a `Queue` row of their allyteam, by a
 /// hash of entity and tick) to a point up to 800 m away (a `UnitCommand`
 /// that replaces its queue). Deterministic from the world alone.
-pub fn orders(rt: &Runtime, world: &World, players: u32) -> Result<TickBundle> {
+pub fn orders(rt: &Runtime, world: &World) -> Result<TickBundle> {
     let tick = world.tick;
     let mut b = TickBundle::new(tick);
     if tick % 40 != 5 {
@@ -48,12 +48,14 @@ pub fn orders(rt: &Runtime, world: &World, players: u32) -> Result<TickBundle> {
         .context("--script orders plays the skirmish game (no `UnitCommand` stream)")?
         .id;
     let units: BTreeSet<u64> = rt.rows(world, "Queue")?.into_iter().map(|(e, _)| e).collect();
+    let owners: BTreeMap<u64, u32> = (rt.rows(world, "Team")?.into_iter())
+        .map(|(e, bytes)| (e, unsafe { bytes.as_ptr().cast::<Team>().read_unaligned() }.ally))
+        .collect();
     for (e, bytes) in rt.rows(world, "Position")? {
         let h = mix(e ^ tick.rotate_left(17));
-        let player = (h % 16) as u32;
-        if player >= players || !units.contains(&e) {
+        let Some(&player) = owners.get(&e).filter(|_| h.is_multiple_of(8) && units.contains(&e)) else {
             continue;
-        }
+        };
         let pos: Position = unsafe { bytes.as_ptr().cast::<Position>().read_unaligned() };
         let (dx, dy) = (((h >> 8) % 1600) as f32 - 800.0, ((h >> 24) % 1600) as f32 - 800.0);
         b.commands.push(ae_bot::unit_command(
@@ -90,7 +92,7 @@ pub fn record(o: &Opts, path: &str) -> Result<bool> {
     let started = Instant::now();
     for _ in 0..o.ticks {
         let mut bundle = if o.script == Script::Orders {
-            orders(&rt, &world, 2)?
+            orders(&rt, &world)?
         } else {
             TickBundle::new(world.tick)
         };

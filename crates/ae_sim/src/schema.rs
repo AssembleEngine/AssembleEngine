@@ -32,8 +32,9 @@ pub struct ComponentDecl {
     pub align: u32,
     /// An event stream rather than a component.
     pub event: bool,
-    /// An event stream players may send commands on.
-    pub command: bool,
+    /// Set for an event stream players may send commands on: the offset of
+    /// its sender, the `u32` the runtime writes the player's number to.
+    pub sender: Option<u32>,
     /// The view class of every field (`abi::VIEW_*`; 0, never, when
     /// unclassified).
     pub view: u32,
@@ -211,13 +212,22 @@ fn component(rec: &[u8]) -> Result<ComponentDecl> {
         flags & abi::COMPONENT_EVENT == 0 || flags & abi::COMPONENT_INTERPOLATED == 0,
         "{name}: an event stream cannot be interpolated"
     );
+    let command = flags & abi::COMPONENT_COMMAND != 0;
+    let senders: Vec<&FieldDecl> = fields.iter().filter(|f| f.flags & abi::FIELD_SENDER != 0).collect();
+    ensure!(
+        (flags & abi::COMPONENT_EVENT != 0 || !command)
+            && senders.len() == command as usize
+            && senders.iter().all(|f| f.kind == abi::FIELD_U32 && f.size == 4),
+        "{name}: a command stream is an event stream with one sender field, a u32, and nothing else has one"
+    );
+    let sender = senders.first().map(|f| f.offset);
     Ok(ComponentDecl {
         id,
         name,
         size,
         align,
         event: flags & abi::COMPONENT_EVENT != 0,
-        command: flags & abi::COMPONENT_COMMAND != 0,
+        sender,
         interpolated: flags & abi::COMPONENT_INTERPOLATED != 0,
         view: (flags & abi::COMPONENT_VIEW_MASK) >> abi::COMPONENT_VIEW_SHIFT,
         fields,
