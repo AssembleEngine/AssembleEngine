@@ -262,7 +262,8 @@ impl Ground {
             ),
         };
         let noise = match self.tileset.as_deref() {
-            Some(t) if t.anti_tiling > 0.0 => {
+            // Strategic ground colour also uses this field when layer rotations are off.
+            Some(_) => {
                 let noise = crate::terrain::tileset::anti_tiling_noise();
                 let size = crate::terrain::tileset::NOISE_SIZE;
                 upload::image_mipped(

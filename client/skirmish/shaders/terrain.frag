@@ -370,6 +370,19 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // does not bring back saturated local stains in the strategic view.
     float footprint = max(max(length(dx), length(dy)), distance(P, TERRAIN_EYE) * 0.0014);
     float overview = smoothstep(0.9, 2.8, footprint);
+    // Between blade scale and the overview, break up the last few
+    // visible repeats into contiguous patches of exposed and settled
+    // soil. Keep both fields fixed in world space as the camera moves.
+    float middle = smoothstep(0.11, 0.55, footprint) * (1.0 - overview);
+    float deposit = 0.5;
+    if (middle > 0.0) {
+        mat2 a = mat2(0.8, 0.6, -0.6, 0.8) / 840.0;
+        mat2 b = mat2(0.6, -0.8, 0.8, 0.6) / 224.0;
+        float broad = textureGrad(antiTilingNoise, a * P.xz, a * dx.xz, a * dy.xz).r;
+        float fine = textureGrad(antiTilingNoise, b * P.xz, b * dx.xz, b * dy.xz).r;
+        deposit = 0.63 * broad + 0.37 * fine;
+    }
+    float settle = middle * smoothstep(0.18, 0.78, deposit) * (1.0 - cliff);
     float coverage = overview * (1.0 - smoothstep(0.0, 0.1, cliff));
     float top = -1e9;
     for (int i = 0; i < 5; i++) {
@@ -384,6 +397,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         // Keep the height-defined rock edge across a sloping cliff.
         b = mix(b, w[i] * tiles.params.z, coverage);
         float filtered = smoothstep(0.055, 0.14, footprint * tiles.layers[layer[i]].x);
+        filtered = mix(filtered, 1.0, 0.64 * settle);
         s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
@@ -406,6 +420,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         float grain = textureGrad(antiTilingNoise, m * 0.25, dx.xz * tiles.warp.w * 0.25, dy.xz * tiles.warp.w * 0.25).r;
         macroNoise = mix(macroNoise, 0.42 * region + 0.22 * local + 0.14 * macroNoise + 0.22 * grain, overview);
     }
+    macroNoise = mix(macroNoise, deposit, 0.48 * middle);
     s.albedo *= 1.0 + (macroNoise - 0.5) * 2.0 * tiles.warp.z;
     s.weights /= total;
     s.roughness /= total;
@@ -414,6 +429,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // Keep the high ground dry and let low pockets catch specular light.
     float height = relief / total;
     float moisture = 0.24 * (1.0 - macroNoise) + 0.46 * wx + 0.30 * wy + 0.32 * (0.5 - height);
+    moisture += middle * (0.5 - deposit) * 0.45;
     moisture = mix(moisture, 0.5 + 0.46 * (0.5 - macroNoise), overview);
     // The wash darkens the low bank. Tie its reach to elevation so the
     // beach remains legible when individual foam crests filter away.
@@ -428,7 +444,8 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     stain += dry * vec3(0.48, 0.07, -0.12);
     s.albedo *= mix(vec3(1.0), stain, strength);
     s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
-    s.normal = normalize(mix(s.normal / total, n, smoothstep(0.65, 2.1, footprint)));
+    float flatten = mix(smoothstep(0.65, 2.1, footprint), 1.0, 0.7 * settle);
+    s.normal = normalize(mix(s.normal / total, n, flatten));
     return s;
 }
 
