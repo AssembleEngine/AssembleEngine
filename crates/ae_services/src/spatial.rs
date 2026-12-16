@@ -42,6 +42,7 @@
 use ae_abi::engine::{BODY, GROUND, ORIENTATION, POSITION, TEAM, VOLUME};
 use ae_abi::{collide, name_id, query};
 use ae_ground::version::GroundVersion;
+use ae_nav::par::Par;
 use ae_sdk::Component;
 use ae_sdk::aim::Orientation;
 use ae_sdk::nav::{Body, Ground, Position, Team};
@@ -66,6 +67,11 @@ const GROUND_PREV: u64 = name_id("Ground.prev");
 /// axis: one that went farther was put there (a new row, whose last values
 /// are not a place) and is swept where it stands.
 const MOST_MOVED: f32 = 4.0;
+/// A `spatial:rays` call of fewer rays is answered on the calling worker. A
+/// ray takes about 5 µs, handing work to the pool a few.
+const MIN_POOLED_RAYS: usize = 64;
+/// Rays the pool takes at a time.
+const RAY_SLICE: usize = 16;
 
 /// The tick's build, from `spatial` to [`crate::shots`], which takes it out
 /// (so that `spatial` can build in place the next tick).
@@ -157,7 +163,7 @@ impl HostPlugin for SpatialPlugin {
                     ids: Vec::new(),
                     allies: Vec::new(),
                     moved: Vec::new(),
-                    rays: Arc::new(Rays::new(self.bounds, self.cell)),
+                    rays: Arc::new(Rays::new(self.bounds, self.cell, Par::shared(init.workers))),
                     slot: flies.then(|| Arc::clone(&slot)),
                 }))
             })
@@ -262,7 +268,8 @@ impl HostSystem for Spatial {
             None => None,
         };
         if Arc::get_mut(&mut self.rays).is_none() {
-            self.rays = Arc::new(Rays::new(self.plugin.bounds, self.plugin.cell));
+            let par = self.rays.par.clone();
+            self.rays = Arc::new(Rays::new(self.plugin.bounds, self.plugin.cell, par));
         }
         let rays = Arc::get_mut(&mut self.rays).expect("no one else holds the ray answers");
         rays.solids.rebuild(&self.solids, &self.ids);
@@ -343,6 +350,9 @@ pub(crate) struct Rays {
     allies: Vec<Option<u32>>,
     moved: Vec<[f32; 3]>,
     ground: Option<(Arc<GroundVersion>, f32)>,
+    /// The nav service's pool (`Par::shared`), which takes a call's rays
+    /// from [`MIN_POOLED_RAYS`] up.
+    par: Par,
 }
 
 /// A ray's first hit.
@@ -353,12 +363,13 @@ pub(crate) struct Hit {
 }
 
 impl Rays {
-    fn new(bounds: Bounds, cell: f32) -> Self {
+    fn new(bounds: Bounds, cell: f32, par: Par) -> Self {
         Self {
             solids: Solids::new(bounds, cell),
             allies: Vec::new(),
             moved: Vec::new(),
             ground: None,
+            par,
         }
     }
 
@@ -465,6 +476,39 @@ impl Rays {
         }
         Ok(best)
     }
+
+    /// One ray of a `spatial:rays` call: its hit's bytes (zeros: none).
+    fn ray(&self, ray: &[u8; query::RAY_BYTES], hits: &mut Vec<(f32, u32)>) -> Result<[u8; query::HIT_BYTES]> {
+        let f32_at = |k: usize| f32::from_le_bytes(ray[k..k + 4].try_into().unwrap());
+        let from = [f32_at(0), f32_at(4), f32_at(8)];
+        let to = [f32_at(12), f32_at(16), f32_at(20)];
+        let skip = u64::from_le_bytes(ray[24..32].try_into().unwrap());
+        let flags = u32::from_le_bytes(ray[32..36].try_into().unwrap());
+        let ally = u32::from_le_bytes(ray[36..40].try_into().unwrap());
+        // `abs() <= limit` is false for a NaN too.
+        ensure!(
+            from.iter().chain(&to).all(|c| c.abs() <= query::RAY_LIMIT),
+            "spatial:rays: a ray from {from:?} to {to:?} (coordinates must be finite and within ±{})",
+            query::RAY_LIMIT
+        );
+        ensure!(flags & !collide::ALL == 0, "spatial:rays: unknown flags {flags:#x}");
+        let mut out = [0; query::HIT_BYTES];
+        if let Some(h) = self.first(from, to, (skip, ally), flags, None, hits)? {
+            let t = h.toi;
+            let point = [
+                from[0] + (to[0] - from[0]) * t,
+                from[1] + (to[1] - from[1]) * t,
+                from[2] + (to[2] - from[2]) * t,
+            ];
+            out[0..8].copy_from_slice(&h.entity.to_le_bytes());
+            out[8..12].copy_from_slice(&t.to_le_bytes());
+            out[12..16].copy_from_slice(&h.kind.to_le_bytes());
+            for (a, v) in point.iter().enumerate() {
+                out[16 + 4 * a..20 + 4 * a].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        Ok(out)
+    }
 }
 
 impl StreamAnswers for Rays {
@@ -481,36 +525,23 @@ impl StreamAnswers for Rays {
             input.len(),
             out.len()
         );
-        let f32_at = |b: &[u8], k: usize| f32::from_le_bytes(b[k..k + 4].try_into().unwrap());
-        let mut hits = Vec::new();
         let (rays, _) = input.as_chunks::<{ query::RAY_BYTES }>();
         let (outs, _) = out.as_chunks_mut::<{ query::HIT_BYTES }>();
-        for (ray, out) in rays.iter().zip(outs) {
-            let from = [f32_at(ray, 0), f32_at(ray, 4), f32_at(ray, 8)];
-            let to = [f32_at(ray, 12), f32_at(ray, 16), f32_at(ray, 20)];
-            let skip = u64::from_le_bytes(ray[24..32].try_into().unwrap());
-            let flags = u32::from_le_bytes(ray[32..36].try_into().unwrap());
-            let ally = u32::from_le_bytes(ray[36..40].try_into().unwrap());
-            // `abs() <= limit` is false for a NaN too.
-            ensure!(
-                from.iter().chain(&to).all(|c| c.abs() <= query::RAY_LIMIT),
-                "spatial:rays: a ray from {from:?} to {to:?} (coordinates must be finite and within ±{})",
-                query::RAY_LIMIT
-            );
-            ensure!(flags & !collide::ALL == 0, "spatial:rays: unknown flags {flags:#x}");
-            out.fill(0);
-            if let Some(h) = self.first(from, to, (skip, ally), flags, None, &mut hits)? {
-                let t = h.toi;
-                let point = [
-                    from[0] + (to[0] - from[0]) * t,
-                    from[1] + (to[1] - from[1]) * t,
-                    from[2] + (to[2] - from[2]) * t,
-                ];
-                out[0..8].copy_from_slice(&h.entity.to_le_bytes());
-                out[8..12].copy_from_slice(&t.to_le_bytes());
-                out[12..16].copy_from_slice(&h.kind.to_le_bytes());
-                for (a, v) in point.iter().enumerate() {
-                    out[16 + 4 * a..20 + 4 * a].copy_from_slice(&v.to_le_bytes());
+        if n < MIN_POOLED_RAYS {
+            let mut hits = Vec::new();
+            for (ray, out) in rays.iter().zip(outs) {
+                *out = self.ray(ray, &mut hits)?;
+            }
+        } else {
+            // Each ray stands alone, so the split changes no answer.
+            let slices: Vec<_> = rays.chunks(RAY_SLICE).collect();
+            let answers = self.par.map(&slices, |rays| -> Result<Vec<_>> {
+                let mut hits = Vec::new();
+                rays.iter().map(|ray| self.ray(ray, &mut hits)).collect()
+            });
+            for (outs, answers) in outs.chunks_mut(RAY_SLICE).zip(answers) {
+                for (out, answer) in outs.iter_mut().zip(answers?) {
+                    *out = answer;
                 }
             }
         }

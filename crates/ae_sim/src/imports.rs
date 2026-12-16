@@ -73,7 +73,7 @@ impl std::fmt::Debug for StreamQueries {
 }
 
 /// Query input and output limit, bytes.
-pub const MAX_QUERY_BYTES: usize = 4096;
+pub const MAX_QUERY_BYTES: usize = ae_abi::query::MAX_BYTES;
 
 /// What the host checks a module's calls against: the schema's components
 /// and streams with their sizes, each system's emitted streams, the host

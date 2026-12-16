@@ -1059,7 +1059,8 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
     let game = Game::new()?;
     let out = Arc::new(GroundOut::default());
     let mut rt = game.runtime_with_ground(RuntimeConfig::default(), None, Some(out.clone()))?;
-    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
+    // Its host systems' pool has 4 threads.
+    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 4)?;
     rt.tick(&mut world, 1)?;
     let stream = rt
         .schema
@@ -1236,9 +1237,21 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
     // box's top or above it.
     ensure!(hits[0].point[1] <= top && hits[0].point[1] > base.y);
     ensure!(hits.iter().all(|h| h.kind != HIT_NONE || h.toi == 0.0));
+    // A full call goes to the pool (4 threads): each
+    // ray is answered as it is in a call of few.
+    let full: Vec<Ray> = rays.iter().copied().cycle().take(query::MAX_RAYS).collect();
+    let mut pooled = vec![0u8; full.len() * query::HIT_BYTES];
+    ensure!(answers.answer(op, &bytes(&full), &mut pooled)? == pooled.len());
+    ensure!(
+        pooled.chunks(raw.len()).all(|part| part == &raw[..part.len()]),
+        "a full call's answers are not those of its rays alone"
+    );
+    let mut bad = full.clone();
+    bad[query::MAX_RAYS - 1].to[0] = f32::INFINITY;
+    ensure!(answers.answer(op, &bytes(&bad), &mut pooled).is_err());
     // Over capacity, a NaN, an unknown flag: errors (the module traps).
     let many = vec![rays[0]; query::MAX_RAYS + 1];
-    let mut big = vec![0u8; 4096];
+    let mut big = vec![0u8; many.len() * query::HIT_BYTES];
     ensure!(answers.answer(op, &bytes(&many), &mut big).is_err());
     let mut nan = rays[0];
     nan.to[1] = f32::NAN;

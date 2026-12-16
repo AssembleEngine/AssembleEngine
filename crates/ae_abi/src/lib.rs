@@ -660,6 +660,8 @@ pub mod channel {
 pub mod query {
     /// What `ae_query` returns for an op no plugin answers.
     pub const MISSING: u32 = u32::MAX;
+    /// The most bytes a query takes, and the most it writes; more traps.
+    pub const MAX_BYTES: usize = 64 << 10;
     /// A model's shape (`ae_services::model`; content, read once at
     /// load). Input: the model id (`u64`). Output: bones (`u32`), clips
     /// (`u32`), the footprint (`f32`, `ae_model::footprint` of the rest
@@ -749,14 +751,14 @@ pub mod query {
     /// inside a volume or under the ground hits it at 0; the water is hit
     /// where the segment crosses its surface, from above or from below.
     ///
-    /// At most [`MAX_RAYS`] rays a call (the 4096-byte query limit).
+    /// At most [`MAX_RAYS`] rays a call (the query limit, [`MAX_BYTES`]).
     /// Non-finite or huge coordinates (beyond ±[`RAY_LIMIT`]) and a flag
     /// outside [`super::collide::ALL`] trap, as does asking before
     /// `host(spatial)` has run.
     pub const SPATIAL_RAYS: &str = "spatial:rays";
     pub const RAY_BYTES: usize = 40;
     pub const HIT_BYTES: usize = 32;
-    pub const MAX_RAYS: usize = 4096 / RAY_BYTES;
+    pub const MAX_RAYS: usize = MAX_BYTES / RAY_BYTES;
     /// The largest coordinate a ray may have, world units: 65,536 (2^16;
     /// maps reach about 20 km). The answers are accurate to about 1e-6 of
     /// a ray's length and coordinates (millimetres at map scale), not
