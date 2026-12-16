@@ -1,7 +1,7 @@
 //! Lockstep relay (no sim).
 //!
 //! ```text
-//! ae-relay --players N [--ticks T] [--bind ADDR] [--hz 30] [--record FILE.aerep]
+//! ae-relay --players N [--spectators M] [--ticks T] [--bind ADDR] [--hz 30] [--record FILE.aerep]
 //!          [--latency MS] [--jitter MS] [--loss PCT] [--seed S]
 //! ```
 //! Prints an invite for each of N players (`ae-client` or `ae-headless` with
@@ -30,6 +30,12 @@
 //! player does: connected, catching up, not responding, lost or gone, the
 //! round trip it measures, and the load the player's client reports.
 //!
+//! `--spectators M` prints M more invites. A spectator runs the world like a
+//! player and may join at any time, the game's start included; the game
+//! never waits for one, takes no orders from it, and does not go on for
+//! spectators alone. A spectator's world that differs is sent away: it has
+//! no say in what the right one is.
+//!
 //! After tick T it tells everyone the game ended, waits for every final
 //! digest, and exits 0 if no digest ever disagreed and every player reported
 //! every one. Without `--ticks` the
@@ -53,6 +59,7 @@ use std::time::{Duration, Instant};
 
 struct Opts {
     players: u32,
+    spectators: u32,
     /// None: until the players leave.
     ticks: Option<u64>,
     bind: String,
@@ -67,6 +74,7 @@ struct Opts {
 fn parse() -> Result<Opts> {
     let mut o = Opts {
         players: 2,
+        spectators: 0,
         ticks: None,
         bind: "127.0.0.1:7600".into(),
         hz: 30.0,
@@ -81,6 +89,7 @@ fn parse() -> Result<Opts> {
         let mut value = || args.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
             "--players" => o.players = value()?.parse()?,
+            "--spectators" => o.spectators = value()?.parse()?,
             "--ticks" => o.ticks = Some(value()?.parse()?),
             "--bind" => o.bind = value()?,
             "--hz" => o.hz = value()?.parse()?,
@@ -99,7 +108,7 @@ fn parse() -> Result<Opts> {
 /// A connection that has not joined after this long is closed.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
 
-/// Connections beyond the players', for ones that may never join.
+/// Connections beyond the seats', for ones that may never join.
 const SPARE_CONNECTIONS: usize = 16;
 
 /// A lost player is expected back for this long: more than a client tries.
@@ -124,8 +133,10 @@ struct Report {
     behind: u64,
 }
 
-#[derive(Default)]
 struct Peer {
+    seat: Seat,
+    /// The world it joined with.
+    header: Option<Header>,
     /// When something last came from it; none if it never joined.
     heard: Option<Instant>,
     report: Report,
@@ -156,6 +167,32 @@ struct Peer {
 }
 
 impl Peer {
+    fn new(seat: Seat) -> Self {
+        Self {
+            seat,
+            header: None,
+            heard: None,
+            report: Report::default(),
+            conn: None,
+            ready: false,
+            lost: None,
+            next_bundle: 0,
+            told_end: false,
+            behind: false,
+            unproven: None,
+            pending: BTreeMap::new(),
+            next_input: 0,
+            early: BTreeMap::new(),
+            inbox: Inbox::default(),
+            outbox: Outbox::default(),
+            final_digest: None,
+        }
+    }
+
+    fn plays(&self) -> bool {
+        matches!(self.seat, Seat::Player(_))
+    }
+
     /// A connection for this player, with a world at `tick`. What it has
     /// not brought it brings again: inputs from `next_input`, and digests.
     fn connect(&mut self, id: Id, tick: u64, back: Option<u64>) {
@@ -183,10 +220,10 @@ impl Peer {
         self.unproven = self.unproven.filter(|&back| tick < back);
     }
 
-    fn status(&self, seat: Seat, rtt: Duration, period: Duration) -> Status {
+    fn status(&self, rtt: Duration, period: Duration) -> Status {
         let quiet = self.heard.map_or(Duration::ZERO, |t| t.elapsed());
         Status {
-            seat,
+            seat: self.seat,
             state: match (self.conn, self.lost, self.heard) {
                 (Some(_), ..) if quiet > SILENT => State::Silent,
                 (Some(_), ..) if self.report.live => State::Connected,
@@ -219,8 +256,9 @@ impl Peer {
     }
 }
 
-/// The players and what they need to join.
+/// The seats and what they need to join.
 struct Lobby {
+    /// Each peer's.
     tokens: Vec<[u8; 16]>,
     /// The first player's world, which the others must build too.
     header: Option<Header>,
@@ -228,27 +266,28 @@ struct Lobby {
 }
 
 impl Lobby {
-    /// The player a hello is from, or why it may not join.
-    fn join(&mut self, token: [u8; 16], header: Header) -> Result<usize> {
+    /// The peer a hello is from, or why it may not join.
+    fn join(&self, token: [u8; 16], header: &Header) -> Result<usize> {
         // Every token is compared whole: the time says nothing about one.
         let same = |t: &[u8; 16]| t.iter().zip(&token).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
-        let player = self
+        let peer = self
             .tokens
             .iter()
             .enumerate()
             .fold(None, |p, (i, t)| if same(t) { Some(i) } else { p })
             .context("no such invite")?;
-        match &self.header {
-            None => self.header = Some(header),
-            Some(first) => first.check(&header).context("another world than the first player's")?,
+        if let Some(first) = &self.header {
+            first.check(header).context(ANOTHER_WORLD)?;
         }
-        Ok(player)
+        Ok(peer)
     }
 }
 
+const ANOTHER_WORLD: &str = "another world than the first player's";
+
 /// What comparing a round found.
 enum Round {
-    /// The digest, and the players who came back with another world.
+    /// The digest, and the peers who came back or watch with another world.
     Agreed {
         tick: u64,
         digest: u128,
@@ -257,7 +296,7 @@ enum Round {
     Differs(u64, BTreeMap<usize, u128>),
 }
 
-/// The digests reported, by tick.
+/// The digests reported, by tick and peer.
 #[derive(Default)]
 struct Digests {
     /// Not compared yet.
@@ -268,34 +307,40 @@ struct Digests {
 
 impl Digests {
     /// Take a report. False if it differs from what was agreed on.
-    fn report(&mut self, player: usize, tick: u64, digest: u128) -> bool {
+    fn report(&mut self, peer: usize, tick: u64, digest: u128) -> bool {
         match self.agreed.get_mut(&tick) {
             Some((agreed, by)) => {
                 let same = *agreed == digest;
                 if same {
-                    by.insert(player);
+                    by.insert(peer);
                 }
                 same
             }
             None => {
-                self.open.entry(tick).or_default().insert(player, digest);
+                self.open.entry(tick).or_default().insert(peer, digest);
                 true
             }
         }
     }
 
-    /// Compare the first round that waits for none of `peers`. Players who
-    /// came back and are not proven yet have no say if others reported.
+    /// Compare the first round that a player reported and that waits for
+    /// none. Players who came back and are not proven yet have no say if
+    /// others reported; spectators never have one.
     fn compare(&mut self, peers: &[Peer]) -> Option<Round> {
         let round = self.open.first_entry()?;
-        let waits = |(p, peer): (usize, &Peer)| peer.conn.is_some() && !peer.behind && !round.get().contains_key(&p);
-        if peers.iter().enumerate().any(waits) {
+        let waits = |(p, peer): (usize, &Peer)| {
+            peer.plays() && peer.conn.is_some() && !peer.behind && !round.get().contains_key(&p)
+        };
+        if peers.iter().enumerate().any(waits) || !round.get().keys().any(|p| peers[*p].plays()) {
             return None;
         }
         let (tick, by) = round.remove_entry();
-        let proven = |p: &usize| peers[*p].unproven.is_none();
+        let proven = |p: &usize| peers[*p].plays() && peers[*p].unproven.is_none();
         let some_proven = by.keys().any(proven);
-        let mut say = by.iter().filter(|(p, _)| !some_proven || proven(p)).map(|(_, d)| *d);
+        let mut say = (by
+            .iter()
+            .filter(|(p, _)| peers[**p].plays() && (!some_proven || proven(p))))
+        .map(|(_, d)| *d);
         let first = say.next()?;
         if say.any(|d| d != first) {
             return Some(Round::Differs(tick, by));
@@ -309,16 +354,17 @@ impl Digests {
         })
     }
 
-    /// Rounds that each of `players` took part in.
+    /// Rounds that each of `players`, the first peers, took part in.
     fn complete(&self, players: usize) -> u64 {
-        self.agreed.values().filter(|(_, by)| by.len() == players).count() as u64
+        let all = |by: &BTreeSet<usize>| by.range(..players).count() == players;
+        self.agreed.values().filter(|(_, by)| all(by)).count() as u64
     }
 }
 
-/// Close the connection of a player who came back with another world. It may
-/// come again with the right one.
-fn send_away(link: &mut Link, player: usize, peer: &mut Peer, tick: u64) {
-    eprintln!("player {player} came back with a world that differs at tick {tick}");
+/// Close the connection of a peer who came back, or watches, with another
+/// world. It may come again with the right one.
+fn send_away(link: &mut Link, peer: &mut Peer, tick: u64) {
+    eprintln!("{} came with a world that differs at tick {tick}", peer.seat);
     if let Some(id) = peer.conn.take() {
         link.close(id, DESYNC, &format!("this world differs at tick {tick}"));
         peer.lost = Some(Instant::now());
@@ -341,19 +387,23 @@ fn run() -> Result<bool> {
     let bind = o.bind.parse().with_context(|| format!("address {}", o.bind))?;
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed);
     let players = o.players as usize;
-    let (mut link, relay) = Link::relay(bind, players + SPARE_CONNECTIONS, net)?;
+    let (mut link, relay) = Link::relay(bind, players + o.spectators as usize + SPARE_CONNECTIONS, net)?;
     let period = Duration::from_secs_f64(1.0 / o.hz);
     let last = o.ticks.unwrap_or(u64::MAX);
+    let mut peers: Vec<Peer> = (0..o.players)
+        .map(Seat::Player)
+        .chain((0..o.spectators).map(Seat::Spectator))
+        .map(Peer::new)
+        .collect();
     let mut lobby = Lobby {
-        tokens: (0..players).map(|_| secret()).collect::<Result<_>>()?,
+        tokens: peers.iter().map(|_| secret()).collect::<Result<_>>()?,
         header: None,
         started: false,
     };
     eprintln!("relay on {}: waiting for {players} players", link.local_addr()?);
-    for (player, &token) in lobby.tokens.iter().enumerate() {
-        eprintln!("player {player}: --invite {}", Invite { relay, token });
+    for (peer, &token) in peers.iter().zip(&lobby.tokens) {
+        eprintln!("{}: --invite {}", peer.seat, Invite { relay, token });
     }
-    let mut peers: Vec<Peer> = (0..players).map(|_| Peer::default()).collect();
     // Connections that have not joined, and since when.
     let mut strangers: BTreeMap<Id, Instant> = BTreeMap::new();
     let mut recorder = None;
@@ -380,13 +430,26 @@ fn run() -> Result<bool> {
                     strangers.insert(id, Instant::now());
                 }
                 (Event::Packet(Packet::Hello { token, header, tick }), None) if strangers.remove(&id).is_some() => {
-                    let joined = lobby.join(token, header).and_then(|player| {
+                    let joined = lobby.join(token, &header).and_then(|p| {
                         ensure!(tick <= closed, "a world at tick {tick} of a game at {closed}");
-                        Ok(player)
+                        Ok(p)
                     });
                     match joined {
-                        Ok(player) => {
-                            let peer = &mut peers[player];
+                        Ok(p) => {
+                            if lobby.header.is_none() && peers[p].plays() {
+                                // The first player's world is the game's: not
+                                // every spectator who waits may have it.
+                                for other in peers.iter_mut().filter(|o| !o.plays()) {
+                                    let same = other.header.as_ref().is_none_or(|h| header.check(h).is_ok());
+                                    if let Some(id) = other.conn.take_if(|_| !same) {
+                                        link.close(id, REFUSED, ANOTHER_WORLD);
+                                    }
+                                }
+                                lobby.header = Some(header.clone());
+                            }
+                            let peer = &mut peers[p];
+                            let (seat, before) = (peer.seat, peer.heard.is_some());
+                            peer.header = Some(header);
                             if let Some(old) = peer.conn {
                                 link.close(old, REPLACED, "the player joined again");
                             }
@@ -394,17 +457,19 @@ fn run() -> Result<bool> {
                             link.send(
                                 id,
                                 &Packet::Joined {
-                                    seat: Seat::Player(player as u32),
+                                    seat,
                                     period,
                                     next: closed,
                                     input: peer.next_input,
                                 },
                             )?;
-                            if lobby.started {
-                                rejoined += 1;
-                                eprintln!("player {player} is back at tick {tick} of {closed}");
-                            } else {
-                                eprintln!("player {player} joined");
+                            match (lobby.started, before) {
+                                (true, true) => {
+                                    rejoined += 1;
+                                    eprintln!("{seat} is back at tick {tick} of {closed}");
+                                }
+                                (true, false) => eprintln!("{seat} joined at tick {tick} of {closed}"),
+                                (false, _) => eprintln!("{seat} joined"),
                             }
                         }
                         Err(e) => {
@@ -413,11 +478,11 @@ fn run() -> Result<bool> {
                         }
                     }
                 }
-                (Event::Packet(Packet::Input(input)), Some(p)) => peers[p].take(input.seq, input.bundle),
+                (Event::Packet(Packet::Input(input)), Some(p)) if p < players => peers[p].take(input.seq, input.bundle),
                 (Event::Packet(Packet::Digest { tick, digest }), Some(p)) => {
                     let peer = &mut peers[p];
                     if !digests.report(p, tick, digest) {
-                        send_away(&mut link, p, peer, tick);
+                        send_away(&mut link, peer, tick);
                         continue;
                     }
                     if digests.agreed.contains_key(&tick) {
@@ -436,7 +501,8 @@ fn run() -> Result<bool> {
                         behind: closed.saturating_sub(tick),
                     };
                 }
-                (Event::Packet(Packet::Repeats { want, pieces }), Some(p)) => {
+                // A spectator has no inputs to repeat.
+                (Event::Packet(Packet::Repeats { want, pieces }), Some(p)) if p < players || pieces.is_empty() => {
                     let peer = &mut peers[p];
                     peer.ready = true;
                     // Answer when there is something to say: bundles it
@@ -447,7 +513,7 @@ fn run() -> Result<bool> {
                             Ok(Some((seq, input))) => peer.take(seq, input),
                             Ok(None) => {}
                             // The stream brings it all the same.
-                            Err(e) => eprintln!("player {p} sent a bad piece: {e:#}"),
+                            Err(e) => eprintln!("{} sent a bad piece: {e:#}", peer.seat),
                         }
                     }
                     peer.outbox.reported(want);
@@ -457,7 +523,7 @@ fn run() -> Result<bool> {
                     strangers.remove(&id);
                     link.close(id, REFUSED, "a packet out of place");
                     if let Some(p) = player {
-                        eprintln!("player {p} sent a packet out of place");
+                        eprintln!("{} sent a packet out of place", peers[p].seat);
                         peers[p].conn = None;
                     }
                 }
@@ -466,9 +532,9 @@ fn run() -> Result<bool> {
                     if let Some(p) = player {
                         peers[p].conn = None;
                         if code == Some(LEFT) {
-                            eprintln!("player {p} left the game");
+                            eprintln!("{} left the game", peers[p].seat);
                         } else {
-                            eprintln!("player {p} is lost: {reason}");
+                            eprintln!("{} is lost: {reason}", peers[p].seat);
                             peers[p].lost = Some(Instant::now());
                         }
                     }
@@ -483,11 +549,8 @@ fn run() -> Result<bool> {
             wait
         });
         // How everyone does, for everyone to see.
-        let statuses: Vec<Status> = (peers.iter().enumerate())
-            .map(|(p, peer)| {
-                let rtt = peer.conn.map_or(Duration::ZERO, |id| link.rtt(id));
-                peer.status(Seat::Player(p as u32), rtt, period)
-            })
+        let statuses: Vec<Status> = (peers.iter())
+            .map(|peer| peer.status(peer.conn.map_or(Duration::ZERO, |id| link.rtt(id)), period))
             .collect();
         if told.1.elapsed() >= TELL_EVERY || !told.0.iter().eq(statuses.iter().map(|s| &s.state)) {
             told = (statuses.iter().map(|s| s.state).collect(), Instant::now());
@@ -496,7 +559,7 @@ fn run() -> Result<bool> {
             }
         }
         if !lobby.started {
-            if peers.iter().all(|p| p.conn.is_none()) {
+            if peers[..players].iter().all(|p| p.conn.is_none()) {
                 lobby.header = None;
             }
             // A player lost here joins again, so `ready` is asked of this
@@ -506,7 +569,7 @@ fn run() -> Result<bool> {
                 .filter(|p| p.conn.is_none())
                 .for_each(|p| p.ready = false);
             // Were one still waiting for a lost answer, it would start behind.
-            if peers.iter().any(|p| !p.ready) {
+            if peers[..players].iter().any(|p| !p.ready) {
                 link.flush();
                 std::thread::sleep(Duration::from_micros(500));
                 continue;
@@ -529,7 +592,7 @@ fn run() -> Result<bool> {
                 Round::Agreed { tick, digest, wrong } => {
                     for (p, peer) in peers.iter_mut().enumerate() {
                         if wrong.contains(&p) {
-                            send_away(&mut link, p, peer, tick);
+                            send_away(&mut link, peer, tick);
                         } else if digests.agreed[&tick].1.contains(&p) {
                             peer.agreed(tick);
                         }
@@ -550,7 +613,7 @@ fn run() -> Result<bool> {
                         "DESYNC at tick {tick}: {:?}",
                         by_player
                             .iter()
-                            .map(|(p, d)| format!("player {p}: {:016x}", *d as u64))
+                            .map(|(p, d)| format!("{}: {:016x}", peers[*p].seat, *d as u64))
                             .collect::<Vec<_>>()
                     );
                     desync = tick;
@@ -564,13 +627,13 @@ fn run() -> Result<bool> {
         }
         // Close the next tick's bundle on time.
         let now = Instant::now();
-        if peers.iter().all(|p| p.conn.is_none()) {
+        if peers[..players].iter().all(|p| p.conn.is_none()) {
             next_close = now + period;
         }
         if closed < last && now >= next_close {
             let tick = closed;
             let mut bundle = TickBundle::new(tick);
-            for (player, peer) in peers.iter_mut().enumerate() {
+            for (player, peer) in peers[..players].iter_mut().enumerate() {
                 let due: Vec<u64> = peer.pending.range(..=tick).map(|(t, _)| *t).collect();
                 for t in due {
                     let cmds = peer.pending.remove(&t).unwrap();
@@ -597,7 +660,7 @@ fn run() -> Result<bool> {
                 ended_at = Some(now);
             }
         }
-        // Each player gets the bundles after the last it got: the one that
+        // Everyone gets the bundles after the last it got: the one that
         // just closed, or what it missed.
         for peer in &mut peers {
             let Some(id) = peer.conn else { continue };
@@ -621,15 +684,17 @@ fn run() -> Result<bool> {
         // the game at a fraction of 30 Hz (measured 6.9 Hz on a Windows runner
         // with three clients and the relay on four cores) and still arrive, and
         // waiting is free when they report promptly.
-        let waits = peers
-            .iter()
-            .any(|p| (p.conn.is_some() || p.expected_back()) && p.final_digest.is_none());
+        // Spectators who are there see the last tick too.
+        let waits = peers.iter().any(|p| {
+            let here = p.conn.is_some() && (p.plays() || closed == last);
+            (here || p.plays() && p.expected_back()) && p.final_digest.is_none()
+        });
         if !waits || ended_at.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
             break;
         }
         std::thread::sleep(Duration::from_micros(500));
     }
-    let finals: Vec<Option<u128>> = peers.iter().map(|p| p.final_digest).collect();
+    let finals: Vec<Option<u128>> = peers[..players].iter().map(|p| p.final_digest).collect();
     // Say how it ended, and stay until everyone had the time to hear it.
     let (code, reason) = match desync {
         0 => (IN_SYNC, "the game ended".to_string()),
@@ -691,9 +756,9 @@ mod tests {
     /// What everyone is told of a player, from before it joins until it left.
     #[test]
     fn a_player_s_state_is_told() {
-        let mut peer = Peer::default();
+        let mut peer = Peer::new(Seat::Player(0));
         let ms = Duration::from_millis;
-        let state = |p: &Peer| p.status(Seat::Player(0), ms(40), ms(50)).state;
+        let state = |p: &Peer| p.status(ms(40), ms(50)).state;
         assert_eq!(state(&peer), State::Waiting);
         let id = Id { 0: 1 };
         peer.connect(id, 0, None);
@@ -703,12 +768,35 @@ mod tests {
         (peer.conn, peer.lost) = (None, Some(Instant::now()));
         assert_eq!(state(&peer), State::Lost);
         peer.connect(id, 100, Some(160));
-        let s = peer.status(Seat::Player(0), ms(40), ms(50));
+        let s = peer.status(ms(40), ms(50));
         assert_eq!((s.state, s.behind, s.rtt), (State::CatchingUp, ms(3000), ms(40)));
         peer.report.live = true;
         assert_eq!(state(&peer), State::Connected);
         peer.conn = None;
         assert_eq!(state(&peer), State::Left);
+    }
+
+    /// A spectator's digest is held against the players', never the other
+    /// way around, whichever comes first.
+    #[test]
+    fn a_spectator_has_no_say() {
+        let peers = [0, 1].map(|n| Peer::new(Seat::Player(n)));
+        let peers: Vec<Peer> = peers.into_iter().chain([Peer::new(Seat::Spectator(0))]).collect();
+        let mut d = Digests::default();
+        assert!(d.report(2, 60, 9));
+        assert!(d.compare(&peers).is_none(), "no player's digest to go by");
+        assert!(d.report(0, 60, 5) && d.report(1, 60, 5));
+        match d.compare(&peers) {
+            Some(Round::Agreed { digest: 5, wrong, .. }) => assert_eq!(wrong, [2]),
+            _ => panic!("no round"),
+        }
+        assert_eq!(d.complete(2), 1, "a round is the players'");
+        assert!(d.report(0, 90, 5) && d.report(1, 90, 5));
+        assert!(matches!(d.compare(&peers), Some(Round::Agreed { tick: 90, .. })));
+        assert!(!d.report(2, 90, 9) && d.report(2, 90, 5));
+        // Players who differ do so whatever a spectator has.
+        assert!(d.report(2, 120, 5) && d.report(0, 120, 5) && d.report(1, 120, 6));
+        assert!(matches!(d.compare(&peers), Some(Round::Differs(120, _))));
     }
 
     /// A player who came back with another world is the one wrong, whichever
@@ -718,7 +806,7 @@ mod tests {
         let players = |unproven| {
             let peer = |u| Peer {
                 unproven: u,
-                ..Peer::default()
+                ..Peer::new(Seat::Player(0))
             };
             [peer(None), peer(None), peer(unproven)]
         };
@@ -742,7 +830,7 @@ mod tests {
         }
         let mut back = Peer {
             unproven: Some(40),
-            ..Peer::default()
+            ..Peer::new(Seat::Player(0))
         };
         back.agreed(30);
         assert_eq!(back.unproven, Some(40), "it may have brought that one from before");

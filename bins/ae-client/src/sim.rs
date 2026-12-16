@@ -697,10 +697,12 @@ impl Sim {
 
     /// Take this seat of a network game, before its first tick. A player has
     /// the allyteam of its number: see the world as it, with its bot if
-    /// `bot`; the others' are not here.
+    /// `bot`; the others' are not here. A spectator sees all of it.
     pub fn join(&mut self, seat: Seat, bot: bool) -> Result<()> {
         let Seat::Player(player) = seat else {
-            anyhow::bail!("no seat for a {seat}");
+            self.bots.clear();
+            self.watch();
+            return Ok(());
         };
         anyhow::ensure!(
             player < self.allies,
@@ -779,6 +781,23 @@ impl Sim {
             }
         }
         Ok(())
+    }
+
+    /// See everything, every cell of the map in sight.
+    fn watch(&mut self) {
+        self.observer = SPECTATOR;
+        self.epoch += 1;
+        let (Some(feed), Some(explored)) = (&self.vision, &mut self.explored) else {
+            return;
+        };
+        for y in 0..explored.height {
+            explored.set_span(y, 0, explored.width - 1);
+        }
+        feed.publish(Arc::new(VisionFrame {
+            tick: self.world.tick,
+            los: explored.words.clone(),
+            explored: explored.words.clone(),
+        }));
     }
 
     pub fn switch_observer(&mut self, ally: u32) -> Result<()> {

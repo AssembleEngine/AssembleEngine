@@ -8,10 +8,13 @@
 //!   comes back by itself and catches up. The window closes, the relay hears
 //!   it, and another one with the same invite plays the game through to the
 //!   present.
+//! * A spectator's window comes late, sees all of the map, and gives no
+//!   orders.
 //! * The HUD's list of players says how both do: their round trips and
 //!   loads, the window's own outage, and a bot that is gone without a word.
 
-use crate::sim::{Online, PlayersFeed, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
+use crate::sim::{Online, PlayersFeed, SPECTATOR, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
+use ae_render::terrain::view::VisionFeed;
 use ae_services::nav::Map;
 use ae_ui_sdk::{Connection, Player, Seat};
 use std::io::{BufRead, BufReader, Read};
@@ -83,7 +86,7 @@ fn relay(ticks: Option<&str>) -> (Child, String, Vec<String>, std::thread::JoinH
         "--jitter",
         "20",
     ]);
-    relay.args(["--loss", "5"]);
+    relay.args(["--loss", "5", "--spectators", "1"]);
     if let Some(t) = ticks {
         relay.args(["--ticks", t]);
     }
@@ -94,7 +97,7 @@ fn relay(ticks: Option<&str>) -> (Child, String, Vec<String>, std::thread::JoinH
         .expect("start the relay");
     let mut log = BufReader::new(relay.stderr.take().unwrap());
     let mut said = String::new();
-    while said.matches("--invite ").count() < 2 {
+    while said.matches("--invite ").count() < 3 {
         assert!(log.read_line(&mut said).unwrap() > 0, "no invites:\n{said}");
     }
     let addr = said.split("relay on ").nth(1).unwrap();
@@ -129,6 +132,7 @@ struct Window {
     ui: UiQueue,
     view: UiViewFeed,
     players: PlayersFeed,
+    vision: Arc<VisionFeed>,
 }
 
 impl Window {
@@ -151,7 +155,7 @@ fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Durati
         link.components(),
     );
     link.attach(Arc::new(world.expect("a render world")).writer().expect("its writer"));
-    let vision = crate::observer_vision(&o);
+    let vision = crate::observer_vision(&o).expect("an observer's");
     let (ui, view) = (UiQueue::default(), UiViewFeed::default());
     let players = PlayersFeed::default();
     let online = Online {
@@ -166,7 +170,7 @@ fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Durati
         o,
         link,
         Arc::default(),
-        vision,
+        Some(vision.clone()),
         ui.clone(),
         SimSpeed::fixed(),
         Some(view.clone()),
@@ -177,6 +181,7 @@ fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Durati
         ui,
         view,
         players,
+        vision,
     }
 }
 
@@ -270,6 +275,29 @@ fn the_window_plays_in_step_with_a_headless_client() {
     // Two checkpoints on, so that the relay has compared its world.
     until("more of the game", || tick(&w) > left + 90 || w.thread.stats().failed);
     assert!(w.is(0, Connection::Connected) && w.is(1, Connection::Connected));
+    let left = tick(&w);
+    w.thread.stop().expect("the sim thread");
+    let w = window(&addr, &invites[2], FEW, None);
+    until("the spectator's way to the present", || {
+        tick(&w) > left + 60 && state(&w, "spectator 0, round trip") || w.thread.stats().failed
+    });
+    let view = w.view.lock().unwrap().expect("the sim runs");
+    assert_eq!(view.ally, SPECTATOR);
+    let seen = w.vision.latest().expect("what a spectator sees");
+    let cells: u32 = seen.los.iter().map(|w| w.count_ones()).sum();
+    let grid = w.vision.grid;
+    assert_eq!(cells, grid.width * grid.height, "all of the map");
+    w.ui.lock().unwrap().push(UiInput::Move {
+        x: 1000.0,
+        y: 1000.0,
+        attack: true,
+        append: false,
+        epoch: view.epoch,
+        ids: army.clone(),
+    });
+    assert!(w.is(0, Connection::Connected) && w.is(1, Connection::Left));
+    let all = w.players.lock().unwrap().clone();
+    assert!(all[2].you && all[2].seat == Seat::Spectator(0) && all[2].connection == Connection::Connected);
     other.kill().unwrap();
     other.wait().unwrap();
     until("the bot's silence", || {
@@ -287,5 +315,8 @@ fn the_window_plays_in_step_with_a_headless_client() {
     assert_eq!(said.matches("player 1 is back").count(), 2, "{said}");
     assert_eq!(said.matches("player 1 left the game").count(), 2, "{said}");
     assert!(said.contains("player 1 is back at tick 0 of"), "{said}");
+    assert!(said.contains("spectator 0 joined at tick 0 of"), "{said}");
+    assert!(said.contains("spectator 0 left the game"), "{said}");
+    assert!(!said.contains("out of place"), "{said}");
     assert!(!said.contains("DESYNC") && !said.contains("differs"), "{said}");
 }

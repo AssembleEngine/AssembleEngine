@@ -14,6 +14,8 @@
 //!   differs, which is sent away alone): the game ends in sync with
 //!   every digest of every player compared, and no order of the first is
 //!   lost or taken twice.
+//! * A spectator who comes late sees that game through to the same end, has
+//!   no orders in it, and is told how the players do.
 //! * A fault injected in one client is caught: the relay reports a desync
 //!   at the first checkpoint after it, and exits 1.
 
@@ -49,6 +51,7 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
     let mut relay = Command::new(relay_exe());
     relay
         .args(["--players", "3", "--ticks", &ticks.to_string(), "--bind", "127.0.0.1:0"])
+        .args(["--spectators", "1"])
         .args(NET);
     if let Some(path) = record {
         relay.args(["--record", path]);
@@ -58,10 +61,10 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
         .stderr(Stdio::piped())
         .spawn()
         .expect("start the relay");
-    // It prints one invite for each player, then what happens.
+    // It prints one invite for each player and the spectator, then what happens.
     let mut log = BufReader::new(relay.stderr.take().unwrap());
     let mut said = String::new();
-    while said.matches("--invite ").count() < 3 {
+    while said.matches("--invite ").count() < 4 {
         assert!(log.read_line(&mut said).unwrap() > 0, "no invites:\n{said}");
     }
     let addr = said.split("relay on ").nth(1).unwrap();
@@ -152,6 +155,7 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
             text(&other)
         );
         clients[1] = client(&invites[1], 1, &[]);
+        clients.push(client(&invites[3], 3, &[]));
     }
     let clients: Vec<Output> = clients.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
     let mut relay = relay.wait_with_output().unwrap();
@@ -271,6 +275,15 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
         "its world was there: {said}"
     );
     assert!(clients.iter().all(|c| c.status.success()), "{said}");
+    let watched = text(&clients[3]);
+    assert!(
+        r.contains("spectator 0 joined at tick 0 of ")
+            && watched.contains("spectator 0: 240 ticks, 0 orders sent")
+            && watched.contains("player 1 is connected: ping "),
+        "{said}"
+    );
+    let end = |c: &Output| text(c).split("digest ").nth(1).unwrap()[..16].to_string();
+    assert_eq!(end(&clients[3]), end(&clients[0]), "{said}");
     let replay = ae_replay::Replay::load(std::path::Path::new(file)).unwrap();
     let commands = replay.bundles.values().flat_map(|b| &b.commands);
     let taken = commands.filter(|c| c.player == 0).count() as u64;

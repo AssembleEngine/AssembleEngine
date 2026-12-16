@@ -1,7 +1,8 @@
 //! Lockstep client (`--connect ADDR --invite INVITE`): runs the world the
 //! command line names, tick `t` only with the relay's bundle `t`. The invite
 //! is one of those the relay prints: it names the relay's certificate and
-//! the player this client is.
+//! the player this client is, or the spectator: that one runs the world and
+//! sends nothing.
 //!
 //! With `--script orders` it plays its player P: at the script's order ticks
 //! it sends up to 32 of the orders the replay script would give player P,
@@ -76,13 +77,19 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
         // Run the next tick if its bundle is here; one a pass, so that a long
         // queue of them does not keep the connection waiting.
         let ran = session.ready();
-        if let Some(Seat::Player(player)) = session.seat().filter(|_| ran) {
+        if let Some(seat) = session.seat().filter(|_| ran) {
             rtt_ms = session.rtt().as_secs_f64() * 1000.0;
+            let player = match seat {
+                Seat::Player(n) => Some(n),
+                Seat::Spectator(_) => None,
+            };
             let mine: Vec<Command> = match o.script {
+                _ if player.is_none() => Vec::new(),
                 // Catching up: these ticks' orders were given long ago.
                 _ if !session.live() => Vec::new(),
                 Script::None => Vec::new(),
                 Script::Bot => {
+                    let player = player.unwrap_or_default();
                     if bot.is_none() {
                         let mut pair = ae_bot::SkirmishBot::pair(&rt)?.into_iter();
                         bot = Some(pair.nth(player as usize).context("--script bot plays player 0 or 1")?);
@@ -94,7 +101,7 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
                 _ => orders(&rt, &world, 16)?
                     .commands
                     .into_iter()
-                    .filter(|c| c.player == player)
+                    .filter(|c| Some(c.player) == player)
                     .take(MAX_ORDERS)
                     .collect(),
             };
@@ -104,7 +111,7 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
                 && let Some(e) = fault.apply(&rt, &mut world)?
             {
                 eprintln!(
-                    "player {player}: injected a fault in {}.{} of entity {e:#x} after tick {}",
+                    "{seat}: injected a fault in {}.{} of entity {e:#x} after tick {}",
                     fault.component, fault.field, fault.tick
                 );
             }
