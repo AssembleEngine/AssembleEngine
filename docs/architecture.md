@@ -67,12 +67,19 @@ Three rules explain most of the code:
 |---|---|---|
 | main (SDL3) | window, pumping SDL's events (sent on to the render thread over a channel), the window's HDR state, vsync, the title | touch world state, run game code |
 | sim coordinator | one tick: prepare, dispatch, merge, apply, digest | wait for the renderer |
-| crew (N, persistent) | one wasmtime store/instance each, over one shared memory | touch rows outside its work range |
-| host service pools | nav field jobs, steering, avoidance, physics (behind `ae_nav`) | change results by thread count |
+| crew (`sim-worker-N`, persistent; the coordinator is worker 0) | one wasmtime store/instance each, over one shared memory | touch rows outside its work range |
+| service pool (`sim-par-N`, rayon, one thread per sim worker) | the host systems' parallel sections: nav's steering, avoidance and collision, ground sampling, sensor stamping, shot rays | change results by thread count |
+| nav job pool (`nav-worker-N`, 2) | flow-field builds and hierarchy repairs; a repair also starts scoped threads for its parallel steps | change results by thread count |
+| `nav-dropper` | freeing the hierarchies nav has replaced | hold up a tick |
+| rayon's global pool (one thread per core) | compiling WASM modules (wasmtime), the water's detail maps at load | run a tick's work |
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
 | sim thread (client) | `Runtime::tick_with` at game rate; in a network game also the connection (`ae_net::client::Session`), each bundle run when this client's clock says it is due (`ae_net::playout`) | block the window |
 | ground thread (client) | the ground version shown: takes nav's latest version and its rects (`GroundOut`), each tick one comes → texture regions, and makes it the source's ground (camera, picks) | affect the digest, wait on the sim |
+| audio loader (client) | reading and decoding sounds, building the `hrtf` processor, freeing what the mixer retired | run the mixer |
+| audio callback (client, SDL's) | the mixer (`ae_audio::mix`) | lock or wait |
+| `wasm-epoch` (client) | advancing the client modules' wasmtime epoch every 100 ms, by which a hung call is stopped | run module code |
 | watch (dev) | rebuild render module/shader on file change | swap a broken one in |
+| `ae-record-N` (rayon, only with `--record-threads` above 1) | recording render passes in parallel | submit |
 
 ```
  sim thread     [ tick t ]   [ tick t+1 ]   [ tick t+2 ]   ──────▸ 30 Hz, fixed step

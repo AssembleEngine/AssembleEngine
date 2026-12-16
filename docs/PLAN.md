@@ -9027,8 +9027,8 @@ and nav, sensors and the loaders split work by fixed rules.
 | threads | size | what runs on them |
 |---|---|---|
 | the sim crew (`sim-worker-N`, `ae_sim::crew`) | `--workers` - 1 helpers, spinning 20,000 times before they sleep | module systems' row-range jobs; stream systems on one worker |
-| nav's rayon pool (`sim-par-N`, `ae_nav::par::Par`) | `worker_count` (the sim's workers) | avoidance, collision, steering passes, sorts, the loops over every unit and the plugin's column copies; `spatial:rays` calls of 64 rays or more (since 2026-12-16) |
-| rayon's global pool | one per core (24 here) | sensor stamping (one piece per allyteam), `ae_spatial`'s batches (no runtime caller), the water's detail maps at load |
+| nav's rayon pool (`sim-par-N`, `ae_nav::par::Par`) | `worker_count` (the sim's workers) | avoidance, collision, steering passes, sorts, the loops over every unit and the plugin's column copies; sensor stamping, one piece per allyteam (since 2026-12-08, `a22c153e`; on the global pool when the figures below were measured); `spatial:rays` calls of 64 rays or more (since 2026-12-16) |
+| rayon's global pool | one per core (24 here) | wasmtime's compilation of the sim and client modules, the water's detail maps at load; `ae_spatial`'s batches when called outside a pool (no runtime caller) |
 | nav's job pool (`nav-worker-N`, `ComputePool`) | 2 | flow-field builds and hierarchy repairs |
 | scoped threads per call | as asked, or one per core | hierarchy builds and repairs (`par_map`), the terrain's heightmap and tileset at load |
 
