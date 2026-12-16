@@ -9,9 +9,10 @@
 //!   `Position`, a `Body`, a `NavAgent` and a `NavMode`.
 //!
 //! Each `nav` run:
-//! 1. gathers the query's rows and sorts them by entity id;
-//! 2. reconciles the service with them (a merge against the units' entities,
-//!    kept sorted; skipped when nothing joined or left): units whose entity
+//! 1. gathers the query's rows and finds each one's unit (a table by entity
+//!    index);
+//! 2. reconciles the service with them (skipped when nothing joined or
+//!    left): units whose entity
 //!    is gone are removed (one batch), new entities join in ascending entity
 //!    order, taking their start position, radius, speed and profile from the
 //!    row;
@@ -555,14 +556,44 @@ struct Row {
     mode: *mut NavMode,
 }
 
-/// Per-tick buffers, kept to reuse their allocations.
+/// The run's rows in service order, for the pool's threads.
+struct Rows<'a> {
+    rows: &'a [Row],
+    order: &'a [u32],
+}
+
+// SAFETY: the pointers are the run's columns, which only the nav system
+// touches while it runs; its threads each take other units, so other rows.
+unsafe impl Send for Rows<'_> {}
+unsafe impl Sync for Rows<'_> {}
+
+impl Rows<'_> {
+    fn of(&self, unit: usize) -> Row {
+        self.rows[self.order[unit] as usize]
+    }
+}
+
+/// No unit, or no row.
+const NONE: u32 = u32::MAX;
+
+/// Where an entity's unit is in [`Scratch::unit_of`].
+fn entity_index(entity: u64) -> usize {
+    entity as u32 as usize
+}
+
+/// Per-tick buffers, kept to reuse their allocations, and which unit is
+/// which entity's.
 #[derive(Default)]
 struct Scratch {
+    /// The query's rows, in its order.
     rows: Vec<Row>,
-    /// `(entity, index in service order)` of every unit, by entity.
-    units: Vec<(u64, u32)>,
+    /// Every unit's entity, in service order.
+    entities: Vec<u64>,
+    /// The unit (in service order) of each entity index, or [`NONE`]. An
+    /// index is used again by a later entity: `entities` tells.
+    unit_of: Vec<u32>,
     /// Row (in `rows`) of each unit, in service order.
-    order: Vec<usize>,
+    order: Vec<u32>,
     px: Vec<f32>,
     py: Vec<f32>,
     vx: Vec<f32>,
@@ -602,9 +633,13 @@ impl HostSystem for Nav {
         // the sections have no pieces).
         let timed = |name: &'static str, items: usize| ae_profile::par::section(name, items, 1, true);
 
-        // 1. Rows, by entity.
+        // 1. Rows, and each one's unit.
         let gather = timed("nav.plugin.gather", 0);
         s.rows.clear();
+        s.order.clear();
+        s.order.resize(s.entities.len(), NONE);
+        // Rows of entities that have no unit yet.
+        let mut new: Vec<usize> = Vec::new();
         for chunk in ctx.chunks() {
             let (positions, bodies, agents, modes) = unsafe {
                 (
@@ -615,6 +650,7 @@ impl HostSystem for Nav {
                 )
             };
             for (k, &entity) in chunk.entities.iter().enumerate() {
+                let row = s.rows.len();
                 s.rows.push(Row {
                     entity,
                     pos: &mut positions[k],
@@ -622,55 +658,39 @@ impl HostSystem for Nav {
                     agent: &agents[k],
                     mode: &mut modes[k],
                 });
-            }
-        }
-        // Unique keys: any sort gives this order (the stable one was a
-        // little faster here, 0.25 against 0.27 ms for 18,800 rows).
-        s.rows.sort_by_key(|r| r.entity);
-        drop(gather);
-
-        // 2. Reconcile units with rows: a merge of two entity-sorted lists,
-        // skipped when the sets are equal (no unit joined or left).
-        let same = s.rows.len() == s.units.len() && s.rows.iter().zip(&s.units).all(|(r, u)| r.entity == u.0);
-        if !same {
-            let reconcile = timed("nav.plugin.reconcile", s.rows.len().abs_diff(s.units.len()));
-            let (mut gone, mut places, mut new) = (Vec::new(), Vec::new(), Vec::new());
-            let (mut a, mut b) = (0, 0);
-            while a < s.rows.len() || b < s.units.len() {
-                let row = s.rows.get(a).map(|r| r.entity);
-                let unit = s.units.get(b).map(|u| u.0);
-                match (row, unit) {
-                    (Some(r), Some(u)) if r == u => (a, b) = (a + 1, b + 1),
-                    // In the rows only: a new unit.
-                    (Some(r), u) if u.is_none_or(|u| r < u) => {
-                        new.push(a);
-                        a += 1;
-                    }
-                    // In the service only: its entity is gone.
-                    (_, Some(u)) => {
-                        gone.push(u);
-                        places.push(s.units[b].1 as usize);
-                        b += 1;
-                    }
-                    _ => unreachable!("the loop runs while either list has items"),
+                match s.unit_of.get(entity_index(entity)) {
+                    Some(&u) if u != NONE && s.entities[u as usize] == entity => s.order[u as usize] = row as u32,
+                    _ => new.push(row),
                 }
             }
+        }
+        drop(gather);
+
+        // 2. Reconcile units with rows, skipped when no unit joined or left
+        // (an entity has one row, so equal counts with none new are the same
+        // set).
+        if !new.is_empty() || s.rows.len() != s.entities.len() {
+            let reconcile = timed("nav.plugin.reconcile", s.rows.len().abs_diff(s.entities.len()));
+            // In the service only: their entities are gone.
+            let gone: Vec<usize> = (0..s.order.len()).filter(|&u| s.order[u] == NONE).collect();
             if !gone.is_empty() {
                 let _remove = timed("nav.plugin.remove_units", gone.len());
-                nav.remove_units(&gone);
-                // The unit list follows: the gone leave it (`gone` is by
-                // entity), and each place still in the service now holds
-                // a unit moved there from the end.
-                s.units.retain(|u| gone.binary_search(&u.0).is_err());
-                for &p in &places {
-                    if let Some(e) = nav.entity_at(p) {
-                        let k = s.units.binary_search_by_key(&e, |u| u.0).expect("a kept unit");
-                        s.units[k].1 = p as u32;
+                let entities: Vec<u64> = gone.iter().map(|&u| s.entities[u]).collect();
+                nav.remove_units(&entities);
+                // As the service does: the last unit takes the place of each
+                // one gone, the highest place first.
+                for &u in gone.iter().rev() {
+                    s.unit_of[entity_index(s.entities[u])] = NONE;
+                    s.entities.swap_remove(u);
+                    s.order.swap_remove(u);
+                    if let Some(&moved) = s.entities.get(u) {
+                        s.unit_of[entity_index(moved)] = u as u32;
                     }
                 }
             }
             let add = timed("nav.plugin.add_units", new.len());
             // New units join in ascending entity order.
+            new.sort_unstable_by_key(|&k| s.rows[k].entity);
             for &k in &new {
                 let r = s.rows[k];
                 let (p, b, a) = unsafe { (*r.pos, *r.body, *r.agent) };
@@ -709,21 +729,24 @@ impl HostSystem for Nav {
                 );
             }
             drop(add);
-            // New units joined at the end, in `new`'s (entity) order.
-            let first = nav.len() - new.len();
-            for (j, &k) in new.iter().enumerate() {
-                let e = s.rows[k].entity;
-                let at = s.units.binary_search_by_key(&e, |u| u.0).expect_err("a new unit");
-                s.units.insert(at, (e, (first + j) as u32));
+            // They joined at the end, in that order.
+            for &k in &new {
+                let entity = s.rows[k].entity;
+                let at = entity_index(entity);
+                if at >= s.unit_of.len() {
+                    s.unit_of.resize(at + 1, NONE);
+                }
+                s.unit_of[at] = s.entities.len() as u32;
+                s.entities.push(entity);
+                s.order.push(k as u32);
             }
             debug_assert!(
-                s.units.windows(2).all(|w| w[0].0 < w[1].0)
-                    && s.units.iter().all(|&(e, i)| nav.entity_at(i as usize) == Some(e)),
+                s.entities.iter().copied().eq(nav.entities()),
                 "the unit list matches the service"
             );
             drop(reconcile);
         }
-        debug_assert_eq!(s.rows.len(), s.units.len());
+        debug_assert_eq!(s.rows.len(), s.entities.len());
 
         // 3. Orders, grouped in order of each group's first event.
         let orders_section = timed("nav.plugin.orders", 0);
@@ -784,51 +807,71 @@ impl HostSystem for Nav {
 
         drop(edits_section);
 
-        // 5. Step on the bodies, in service order. Rows and units are now
-        // the same entities, both sorted: row k is unit `units[k].1`.
+        // 5. Step on the bodies, in service order: unit `i` is row `order[i]`.
         let n = s.rows.len();
-        let columns = timed("nav.plugin.columns_in", n);
-        s.order.resize(n, 0);
-        for (k, u) in s.units.iter().enumerate() {
-            s.order[u.1 as usize] = k;
-        }
         for v in [&mut s.px, &mut s.py, &mut s.vx, &mut s.vy, &mut s.radius] {
-            v.clear();
+            v.resize(n, 0.0);
         }
-        for &k in &s.order {
-            let (p, b) = unsafe { (*s.rows[k].pos, *s.rows[k].body) };
-            s.px.push(p.x);
-            s.py.push(p.y);
-            s.vx.push(b.vx);
-            s.vy.push(b.vy);
-            s.radius.push(b.radius);
-        }
-        drop(columns);
-        {
-            ae_profile::zone!("nav_step");
-            let _step = timed("nav.plugin.step", n);
-            let mut cols = BodyColumns {
-                pos_x: &mut s.px,
-                pos_y: &mut s.py,
-                vel_x: &mut s.vx,
-                vel_y: &mut s.vy,
-                radius: &s.radius,
-            };
-            nav.in_pool(|nav| nav.step(&mut cols));
-        }
-        let scatter = timed("nav.plugin.scatter", n);
         s.modes.resize(n, 0);
-        nav.write_modes(&mut s.modes);
-        for (i, &k) in s.order.iter().enumerate() {
-            let r = s.rows[k];
-            unsafe {
-                let (p, b) = (&mut *r.pos, &mut *r.body);
-                (p.x, p.y, b.vx, b.vy) = (s.px[i], s.py[i], s.vx[i], s.vy[i]);
-                (*r.mode).mode = s.modes[i] as u32;
+        let Scratch {
+            rows,
+            order,
+            px,
+            py,
+            vx,
+            vy,
+            radius,
+            modes,
+            ..
+        } = s;
+        let rows = Rows { rows, order };
+        // All of it on the service's pool: one hand-over for the three.
+        nav.in_pool(|nav| {
+            let par = nav.par();
+            let piece = par.piece(n);
+            let columns = timed("nav.plugin.columns_in", n);
+            let work: Vec<_> = (px.chunks_mut(piece).zip(py.chunks_mut(piece)))
+                .zip(vx.chunks_mut(piece).zip(vy.chunks_mut(piece)))
+                .zip(radius.chunks_mut(piece))
+                .enumerate()
+                .collect();
+            par.each(n, work, |(c, (((px, py), (vx, vy)), radius))| {
+                for k in 0..px.len() {
+                    let row = rows.of(c * piece + k);
+                    // SAFETY: the run's rows; nothing writes them meanwhile.
+                    let (p, b) = unsafe { (*row.pos, *row.body) };
+                    (px[k], py[k], vx[k], vy[k], radius[k]) = (p.x, p.y, b.vx, b.vy, b.radius);
+                }
+            });
+            drop(columns);
+            {
+                ae_profile::zone!("nav_step");
+                let _step = timed("nav.plugin.step", n);
+                let mut cols = BodyColumns {
+                    pos_x: px,
+                    pos_y: py,
+                    vel_x: vx,
+                    vel_y: vy,
+                    radius,
+                };
+                nav.step(&mut cols);
             }
-        }
+            let _scatter = timed("nav.plugin.scatter", n);
+            nav.write_modes(modes);
+            par.ranges(n, |from, to| {
+                for i in from..to {
+                    let row = rows.of(i);
+                    // SAFETY: the run's rows, each one unit's: no two pieces
+                    // write the same row.
+                    unsafe {
+                        let (p, b) = (&mut *row.pos, &mut *row.body);
+                        (p.x, p.y, b.vx, b.vy) = (px[i], py[i], vx[i], vy[i]);
+                        (*row.mode).mode = modes[i] as u32;
+                    }
+                }
+            });
+        });
         s.rows.clear();
-        drop(scatter);
 
         // 6. Terrain versions that took effect.
         for c in nav.take_repairs() {

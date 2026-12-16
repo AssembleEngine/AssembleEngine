@@ -33,7 +33,7 @@ impl Default for AvoidanceConfig {
 }
 
 /// One agent's state for this tick.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Agent {
     pub pos: WorldPos,
     pub vel: WorldPos,

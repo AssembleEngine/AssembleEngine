@@ -182,6 +182,31 @@ impl Par {
         }
     }
 
+    /// Items a piece of `n`, for callers that cut several slices alike for
+    /// [`Self::each`].
+    pub fn piece(&self, n: usize) -> usize {
+        n.div_ceil(self.pieces(n)).max(1)
+    }
+
+    /// `f` over `work`, the pieces of `items` items (cut by [`Self::piece`]);
+    /// results in the order of `work`.
+    #[track_caller]
+    pub fn each<W: Send, R: Send>(&self, items: usize, work: Vec<W>, f: impl Fn(W) -> R + Sync + Send) -> Vec<R> {
+        let section = self.section("nav.par.each", items);
+        match &self.pool {
+            Some(pool) if work.len() > 1 => run(pool, || {
+                work.into_par_iter()
+                    .map(|w| {
+                        let _b = thread_load::busy();
+                        let _c = section.chunk();
+                        f(w)
+                    })
+                    .collect()
+            }),
+            _ => work.into_iter().map(f).collect(),
+        }
+    }
+
     /// `f` over contiguous mutable chunks of `items`, results in chunk order.
     #[track_caller]
     pub fn chunks_mut<T: Send, R: Send>(&self, items: &mut [T], f: impl Fn(&mut [T]) -> R + Sync + Send) -> Vec<R> {

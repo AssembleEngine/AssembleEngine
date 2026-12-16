@@ -697,6 +697,8 @@ pub struct NavService {
     par: Par,
     collision_stats: CollisionStats,
     last_avoidance_ms: f64,
+    /// The last tick's avoidance input, kept for its allocation.
+    agents: Vec<Agent>,
     nav: NavRuntimeStats,
     latency_ticks: Vec<u64>,
     latency_ms: Vec<f64>,
@@ -826,6 +828,7 @@ impl NavService {
             },
             collision_stats: CollisionStats::default(),
             last_avoidance_ms: 0.0,
+            agents: Vec::new(),
             nav: NavRuntimeStats {
                 worker_count: cfg.nav_worker_count,
                 ..Default::default()
@@ -1086,29 +1089,38 @@ impl NavService {
     pub fn step(&mut self, bodies: &mut BodyColumns<'_>) {
         let n = self.units.len();
         bodies.check(n);
-        for (i, u) in self.units.iter_mut().enumerate() {
-            let pos = WorldPos::new(bodies.pos_x[i], bodies.pos_y[i]);
-            if pos != u.body.pos {
-                // Moved by the caller since the last tick (or new): a unit
-                // without a slot now stands here instead of walking back.
-                u.last_pos = pos;
-                if u.home.is_some() {
-                    u.home = Some(pos);
+        let columns = &*bodies;
+        self.par.chunks_mut_at(&mut self.units, |start, chunk| {
+            for (k, u) in chunk.iter_mut().enumerate() {
+                let i = start + k;
+                let pos = WorldPos::new(columns.pos_x[i], columns.pos_y[i]);
+                if pos != u.body.pos {
+                    // Moved by the caller since the last tick (or new): a unit
+                    // without a slot now stands here instead of walking back.
+                    u.last_pos = pos;
+                    if u.home.is_some() {
+                        u.home = Some(pos);
+                    }
                 }
+                u.body = Body {
+                    pos,
+                    vel: WorldPos::new(columns.vel_x[i], columns.vel_y[i]),
+                    radius: columns.radius[i],
+                };
             }
-            u.body = Body {
-                pos,
-                vel: WorldPos::new(bodies.vel_x[i], bodies.vel_y[i]),
-                radius: bodies.radius[i],
-            };
-        }
+        });
         self.advance_tick();
-        for (i, u) in self.units.iter().enumerate() {
-            bodies.pos_x[i] = u.body.pos.x;
-            bodies.pos_y[i] = u.body.pos.y;
-            bodies.vel_x[i] = u.body.vel.x;
-            bodies.vel_y[i] = u.body.vel.y;
-        }
+        let piece = self.par.piece(n);
+        let work: Vec<_> = (self.units.chunks(piece))
+            .zip(bodies.pos_x.chunks_mut(piece).zip(bodies.pos_y.chunks_mut(piece)))
+            .zip(bodies.vel_x.chunks_mut(piece).zip(bodies.vel_y.chunks_mut(piece)))
+            .collect();
+        self.par.each(n, work, |((units, (px, py)), (vx, vy))| {
+            for (k, u) in units.iter().enumerate() {
+                (px[k], py[k]) = (u.body.pos.x, u.body.pos.y);
+                (vx[k], vy[k]) = (u.body.vel.x, u.body.vel.y);
+            }
+        });
     }
 
     /// The repairs that landed since the last call, oldest first: their
@@ -1123,9 +1135,12 @@ impl NavService {
     /// Write every unit's [`UnitMode`] (as `u8`, rows in service order).
     pub fn write_modes(&self, out: &mut [u8]) {
         assert_eq!(out.len(), self.units.len());
-        for (o, u) in out.iter_mut().zip(&self.units) {
-            *o = u.mode as u8;
-        }
+        let units = &self.units;
+        self.par.chunks_mut_at(out, |start, chunk| {
+            for (o, u) in chunk.iter_mut().zip(&units[start..]) {
+                *o = u.mode as u8;
+            }
+        });
     }
 
     fn new_unit(id: u32, pos: WorldPos, radius: f32, speed: f32, profile_id: u8) -> Unit {
@@ -3246,6 +3261,12 @@ impl NavService {
 
     // ----- tick -------------------------------------------------------------
 
+    /// The pool of the tick's parallel work, for the caller's own around
+    /// [`Self::step`].
+    pub fn par(&self) -> Par {
+        self.par.clone()
+    }
+
     /// Run `f` (typically a loop of ticks) on a thread of the simulation's
     /// own pool, so each parallel section in a tick starts inside the pool.
     /// The result is the same as calling `f(self)` directly.
@@ -3375,29 +3396,25 @@ impl NavService {
                 crowd: &self.crowd,
                 own_crowd: &self.own_crowd,
             };
-            let parts = self.par.chunks_mut_at(&mut self.units, |start, chunk| {
+            let piece = self.par.piece(n);
+            let work: Vec<_> = (self.units.chunks_mut(piece))
+                .zip(desired.chunks_mut(piece).zip(nav_driven.chunks_mut(piece)))
+                .enumerate()
+                .collect();
+            let parts = self.par.each(n, work, |(c, (units, (desired, driven)))| {
                 let mut out = SteerOut::default();
                 let mut chain = Vec::with_capacity(LOOKAHEAD_STEPS);
-                let mut steps = Vec::with_capacity(chunk.len());
                 let mut needy = Vec::new();
-                for (k, u) in chunk.iter_mut().enumerate() {
+                for (k, u) in units.iter_mut().enumerate() {
                     match steer_one(&env, u, &mut out, &mut chain) {
-                        Steer::Done(v) => steps.push(v),
-                        Steer::NeedSlots => {
-                            steps.push(None);
-                            needy.push(start + k);
-                        }
+                        Steer::Done(Some(v)) => (desired[k], driven[k]) = (v, true),
+                        Steer::Done(None) => {}
+                        Steer::NeedSlots => needy.push(c * piece + k),
                     }
                 }
-                (start, steps, needy, out)
+                (needy, out)
             });
-            for (start, steps, part_needy, out) in parts {
-                for (k, v) in steps.into_iter().enumerate() {
-                    if let Some(v) = v {
-                        desired[start + k] = v;
-                        nav_driven[start + k] = true;
-                    }
-                }
+            for (part_needy, out) in parts {
                 needy.extend(part_needy);
                 outs.push(out);
             }
@@ -3459,18 +3476,26 @@ impl NavService {
         // one in three spent backing off at 30% speed.
         let ya = self.cfg.yield_after_ticks;
         if ya > 0 {
-            for i in 0..self.units.len() {
-                let u = &mut self.units[i];
-                if !nav_driven[i] || u.stuck_ticks < ya {
-                    continue;
+            let piece = self.par.piece(n);
+            let work: Vec<_> = (self.units.chunks_mut(piece))
+                .zip(desired.chunks_mut(piece).zip(nav_driven.chunks(piece)))
+                .collect();
+            let yields = self.par.each(n, work, |(units, (desired, driven))| {
+                let mut yields = 0;
+                for (k, u) in units.iter_mut().enumerate() {
+                    if !driven[k] || u.stuck_ticks < ya {
+                        continue;
+                    }
+                    let phase = (u.stuck_ticks / 20 + crate::rng::hash2(0x71E1D, u.id as i32, 0)) % 3;
+                    if phase == 0 {
+                        desired[k] = desired[k].scaled(-0.3);
+                        u.mode = UnitMode::Blocked;
+                        yields += 1;
+                    }
                 }
-                let phase = (u.stuck_ticks / 20 + crate::rng::hash2(0x71E1D, u.id as i32, 0)) % 3;
-                if phase == 0 {
-                    desired[i] = desired[i].scaled(-0.3);
-                    u.mode = UnitMode::Blocked;
-                    self.nav.yield_ticks += 1;
-                }
-            }
+                yields
+            });
+            self.nav.yield_ticks += yields.into_iter().sum::<u64>();
         }
         // Avoidance: navigation's desired velocity is the preferred velocity;
         // ORCA returns the nearest velocity that stays clear of neighbours.
@@ -3482,11 +3507,13 @@ impl NavService {
         let avoiding = self.cfg.avoidance;
         if avoiding {
             let t0 = Instant::now();
-            let agents: Vec<Agent> = self
-                .units
-                .iter()
-                .enumerate()
-                .map(|(i, u)| {
+            let mut agents = std::mem::take(&mut self.agents);
+            agents.resize(n, Agent::default());
+            let units = &self.units;
+            self.par.chunks_mut_at(&mut agents, |start, chunk| {
+                for (k, agent) in chunk.iter_mut().enumerate() {
+                    let i = start + k;
+                    let u = &units[i];
                     let home = if u.arrived { u.slot } else { u.home };
                     let pref = if nav_driven[i] {
                         desired[i]
@@ -3499,7 +3526,7 @@ impl NavService {
                             WorldPos::ZERO
                         }
                     };
-                    Agent {
+                    *agent = Agent {
                         pos: u.body.pos,
                         vel: u.body.vel,
                         radius: u.body.radius,
@@ -3512,76 +3539,79 @@ impl NavService {
                         } else {
                             0.0
                         },
-                    }
-                })
-                .collect();
+                    };
+                }
+            });
             let cfg = AvoidanceConfig {
                 time_horizon: self.cfg.avoidance_time_horizon,
                 max_neighbors: self.cfg.avoidance_neighbors,
             };
-            let v = compute_velocities(&agents, &cfg, dt, &self.par);
-            desired.copy_from_slice(&v);
+            desired = compute_velocities(&agents, &cfg, dt, &self.par);
+            self.agents = agents;
             self.last_avoidance_ms = t0.elapsed().as_secs_f64() * 1000.0;
         }
         // Velocity update with explicit acceleration limits.
-        for i in 0..self.units.len() {
-            let u = &mut self.units[i];
-            let max_dv = u.accel * dt;
-            if Self::braking(u) {
-                // A stopped unit brakes at full rate, outside avoidance:
-                // sharing it with units still streaming behind would carry
-                // it along for seconds. Neighbours avoid it instead.
-                let vlen = u.body.vel.length();
-                u.body.vel = if vlen > max_dv {
-                    u.body.vel.scaled((vlen - max_dv) / vlen)
-                } else {
-                    WorldPos::ZERO
-                };
-                continue;
-            }
-            if avoiding && !nav_driven[i] {
-                // Making way (or returning to the slot) at a gentle rate.
+        let (desired, driven) = (&desired, &nav_driven);
+        self.par.chunks_mut_at(&mut self.units, |start, chunk| {
+            for (k, u) in chunk.iter_mut().enumerate() {
+                let i = start + k;
+                let max_dv = u.accel * dt;
+                if Self::braking(u) {
+                    // A stopped unit brakes at full rate, outside avoidance:
+                    // sharing it with units still streaming behind would carry
+                    // it along for seconds. Neighbours avoid it instead.
+                    let vlen = u.body.vel.length();
+                    u.body.vel = if vlen > max_dv {
+                        u.body.vel.scaled((vlen - max_dv) / vlen)
+                    } else {
+                        WorldPos::ZERO
+                    };
+                    continue;
+                }
+                if avoiding && !driven[i] {
+                    // Making way (or returning to the slot) at a gentle rate.
+                    let delta = desired[i].sub(u.body.vel);
+                    let lim = max_dv * 0.5;
+                    u.body.vel = u.body.vel.add(if delta.length() > lim {
+                        delta.normalized_or(WorldPos::ZERO).scaled(lim)
+                    } else {
+                        delta
+                    });
+                    // A velocity that cannot move the body (a whole tick of it is
+                    // lost to f32 rounding of the position) is zero. Avoidance
+                    // separates still units that overlap by a hair at such a
+                    // crawl; at map coordinates around 17,000 the overlap never
+                    // closed, and three such units of 20,000 kept the crowd from
+                    // ever being at rest, so the avoidance and physics rest
+                    // shortcuts never ran. Slower crawls that do move a unit
+                    // are kept: zeroing them stranded units at a filled chokepoint.
+                    let p = u.body.pos;
+                    if p.x + u.body.vel.x * dt == p.x && p.y + u.body.vel.y * dt == p.y {
+                        u.body.vel = WorldPos::ZERO;
+                    }
+                    continue;
+                }
+                if u.arrived || u.unreachable {
+                    u.body.vel = WorldPos::ZERO;
+                    continue;
+                }
+                if !driven[i] {
+                    u.desired_speed = 0.0;
+                    let vlen = u.body.vel.length();
+                    if vlen > 1e-4 {
+                        u.body.vel = u.body.vel.scaled(((vlen - max_dv) / vlen).max(0.0));
+                    }
+                    continue;
+                }
                 let delta = desired[i].sub(u.body.vel);
-                let lim = max_dv * 0.5;
-                u.body.vel = u.body.vel.add(if delta.length() > lim {
-                    delta.normalized_or(WorldPos::ZERO).scaled(lim)
+                let delta = if delta.length() > max_dv {
+                    delta.normalized_or(WorldPos::ZERO).scaled(max_dv)
                 } else {
                     delta
-                });
-                // A velocity that cannot move the body (a whole tick of it is
-                // lost to f32 rounding of the position) is zero. Avoidance
-                // separates still units that overlap by a hair at such a
-                // crawl; at map coordinates around 17,000 the overlap never
-                // closed, and three such units of 20,000 kept the crowd from
-                // ever being at rest, so the avoidance and physics rest
-                // shortcuts never ran. Slower crawls that do move a unit
-                // are kept: zeroing them stranded units at a filled chokepoint.
-                let p = u.body.pos;
-                if p.x + u.body.vel.x * dt == p.x && p.y + u.body.vel.y * dt == p.y {
-                    u.body.vel = WorldPos::ZERO;
-                }
-                continue;
+                };
+                u.body.vel = u.body.vel.add(delta);
             }
-            if u.arrived || u.unreachable {
-                u.body.vel = WorldPos::ZERO;
-                continue;
-            }
-            if !nav_driven[i] {
-                u.desired_speed = 0.0;
-                let vlen = u.body.vel.length();
-                if vlen > 1e-4 {
-                    u.body.vel = u.body.vel.scaled(((vlen - max_dv) / vlen).max(0.0));
-                }
-                continue;
-            }
-            let delta = desired[i].sub(u.body.vel);
-            let delta = if delta.length() > max_dv {
-                delta.normalized_or(WorldPos::ZERO).scaled(max_dv)
-            } else {
-                delta
-            };
-            u.body.vel = u.body.vel.add(delta);
-        }
+        });
         nav_driven
     }
 
@@ -3738,102 +3768,127 @@ impl NavService {
     /// Collision response alone does not resolve congestion; this policy makes
     /// the outcome explicit rather than leaving units spinning forever.
     fn update_unit_progress(&mut self, nav_driven: &[bool]) {
+        /// What a piece of units leaves to apply in unit order.
+        #[derive(Default)]
+        struct Progress {
+            /// Commands whose first unit may have moved.
+            first_moves: Vec<u64>,
+            settled: u64,
+            retries: u64,
+            gave_up: u64,
+        }
         let tick = self.tick;
         let geom = self.hierarchy.terrain.geom.clone();
-        for (i, &driven) in nav_driven.iter().enumerate() {
-            let moved = self.units[i].body.pos.dist(self.units[i].last_pos);
-            if driven && moved > self.cfg.cell_size * 0.004 {
-                if let Some(cid) = self.units[i].command_id {
-                    if let Some(rec) = self.commands.get_mut(&cid) {
-                        if rec.first_move_tick.is_none() {
-                            rec.first_move_tick = Some(tick);
-                            let ms = self
-                                .command_received_at
-                                .get(&cid)
-                                .map(|t| t.elapsed().as_secs_f64() * 1000.0)
-                                .unwrap_or(0.0);
-                            rec.first_move_wall_ms = Some(ms);
-                            self.latency_ticks.push(tick.saturating_sub(rec.commit_tick));
-                            self.latency_ms.push(ms);
-                            self.latency_dirty = true;
+        let (cfg, cohorts, commands) = (&self.cfg, &self.cohorts, &self.commands);
+        let n = self.units.len();
+        let piece = self.par.piece(n);
+        let work: Vec<_> = (self.units.chunks_mut(piece)).zip(nav_driven.chunks(piece)).collect();
+        let parts = self.par.each(n, work, |(units, driven)| {
+            let mut out = Progress::default();
+            for (k, u) in units.iter_mut().enumerate() {
+                let moved = u.body.pos.dist(u.last_pos);
+                // The command whose first unit this may be to move.
+                let first = |cid: &u64| commands.get(cid).is_some_and(|rec| rec.first_move_tick.is_none());
+                if driven[k] && moved > cfg.cell_size * 0.004 {
+                    out.first_moves.extend(u.command_id.filter(first));
+                }
+                // A unit without a slot (stopped or unreachable) stands where it
+                // comes to rest, and again wherever a neighbour nudges it to:
+                // homes fixed in a packed crowd can overlap, and units walking
+                // back to them would jostle the crowd indefinitely.
+                let at_rest = u.body.vel.length() < u.max_speed * 0.02;
+                if u.unreachable {
+                    u.mode = UnitMode::Unreachable;
+                    if at_rest {
+                        u.home = Some(u.body.pos);
+                    }
+                    continue;
+                }
+                if u.arrived {
+                    u.mode = UnitMode::Arrived;
+                    continue;
+                }
+                if u.command_id.is_none() {
+                    u.mode = UnitMode::Idle;
+                    if at_rest {
+                        u.home = Some(u.body.pos);
+                    }
+                    continue;
+                }
+                if u.cohort_id.is_none() {
+                    continue;
+                }
+                if u.arrival_phase {
+                    if let Some(s) = u.slot {
+                        let d = (s.dist(u.body.pos) * 100.0) as u64;
+                        if d < u.best_slot_dist {
+                            u.best_slot_dist = d;
+                            u.stuck_ticks = 0;
                         }
                     }
                 }
-            }
-            let u = &mut self.units[i];
-            // A unit without a slot (stopped or unreachable) stands where it
-            // comes to rest, and again wherever a neighbour nudges it to:
-            // homes fixed in a packed crowd can overlap, and units walking
-            // back to them would jostle the crowd indefinitely.
-            let at_rest = u.body.vel.length() < u.max_speed * 0.02;
-            if u.unreachable {
-                u.mode = UnitMode::Unreachable;
-                if at_rest {
-                    u.home = Some(u.body.pos);
+                // Waiting for navigation data is not being stuck.
+                if !driven[k] {
+                    continue;
                 }
-                continue;
-            }
-            if u.arrived {
-                u.mode = UnitMode::Arrived;
-                continue;
-            }
-            if u.command_id.is_none() {
-                u.mode = UnitMode::Idle;
-                if at_rest {
-                    u.home = Some(u.body.pos);
+                u.stuck_ticks = u.stuck_ticks.saturating_add(1);
+                if u.stuck_ticks > 45 && u.mode == UnitMode::Moving {
+                    u.mode = UnitMode::Blocked;
                 }
-                continue;
-            }
-            if u.cohort_id.is_none() {
-                continue;
-            }
-            if u.arrival_phase {
-                if let Some(s) = u.slot {
-                    let d = (s.dist(u.body.pos) * 100.0) as u64;
-                    if d < u.best_slot_dist {
-                        u.best_slot_dist = d;
+                let settle = u.body.radius * 4.0 + cfg.cell_size * 2.0;
+                let in_arrival_region =
+                    u.arrival_phase && u.slot.map(|s| s.dist(u.body.pos) <= settle).unwrap_or(false);
+                // The cohort's goal, looked up only for units arriving.
+                let goal = || {
+                    u.cohort_id
+                        .and_then(|c| cohorts.get(&c))
+                        .and_then(|c| c.stages.last())
+                        .map(|s| geom.cell_center(s.target))
+                };
+                let in_gathering = u.arrival_phase
+                    && match (u.slot, goal()) {
+                        (Some(s), Some(g)) => u.body.pos.dist(g) <= s.dist(g) + settle,
+                        _ => false,
+                    };
+                if (in_arrival_region || in_gathering) && u.stuck_ticks >= cfg.stuck_settle_ticks {
+                    u.arrived = true;
+                    u.settled = true;
+                    u.arrived_tick = Some(tick);
+                    u.mode = UnitMode::Arrived;
+                    u.body.vel = WorldPos::ZERO;
+                    out.settled += 1;
+                } else if u.stuck_ticks >= cfg.stuck_give_up_ticks {
+                    if u.stuck_retries < STUCK_RETRIES {
+                        u.stuck_retries += 1;
                         u.stuck_ticks = 0;
+                        out.retries += 1;
+                    } else {
+                        Self::mark_unreachable(u);
+                        out.gave_up += 1;
                     }
                 }
             }
-            // Waiting for navigation data is not being stuck.
-            if !nav_driven[i] {
-                continue;
-            }
-            u.stuck_ticks = u.stuck_ticks.saturating_add(1);
-            if u.stuck_ticks > 45 && u.mode == UnitMode::Moving {
-                u.mode = UnitMode::Blocked;
-            }
-            let settle = u.body.radius * 4.0 + self.cfg.cell_size * 2.0;
-            let in_arrival_region = u.arrival_phase && u.slot.map(|s| s.dist(u.body.pos) <= settle).unwrap_or(false);
-            // The cohort's goal, looked up only for units arriving.
-            let goal = || {
-                u.cohort_id
-                    .and_then(|c| self.cohorts.get(&c))
-                    .and_then(|c| c.stages.last())
-                    .map(|s| geom.cell_center(s.target))
-            };
-            let in_gathering = u.arrival_phase
-                && match (u.slot, goal()) {
-                    (Some(s), Some(g)) => u.body.pos.dist(g) <= s.dist(g) + settle,
-                    _ => false,
+            out
+        });
+        for part in parts {
+            self.nav.stuck_settled += part.settled;
+            self.nav.stuck_retries += part.retries;
+            self.nav.stuck_gave_up += part.gave_up;
+            // In unit order: a command's first is the one recorded.
+            for cid in part.first_moves {
+                let Some(rec) = self.commands.get_mut(&cid).filter(|rec| rec.first_move_tick.is_none()) else {
+                    continue;
                 };
-            if (in_arrival_region || in_gathering) && u.stuck_ticks >= self.cfg.stuck_settle_ticks {
-                u.arrived = true;
-                u.settled = true;
-                u.arrived_tick = Some(tick);
-                u.mode = UnitMode::Arrived;
-                u.body.vel = WorldPos::ZERO;
-                self.nav.stuck_settled += 1;
-            } else if u.stuck_ticks >= self.cfg.stuck_give_up_ticks {
-                if u.stuck_retries < STUCK_RETRIES {
-                    u.stuck_retries += 1;
-                    u.stuck_ticks = 0;
-                    self.nav.stuck_retries += 1;
-                } else {
-                    Self::mark_unreachable(u);
-                    self.nav.stuck_gave_up += 1;
-                }
+                rec.first_move_tick = Some(tick);
+                let ms = self
+                    .command_received_at
+                    .get(&cid)
+                    .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+                    .unwrap_or(0.0);
+                rec.first_move_wall_ms = Some(ms);
+                self.latency_ticks.push(tick.saturating_sub(rec.commit_tick));
+                self.latency_ms.push(ms);
+                self.latency_dirty = true;
             }
         }
     }
