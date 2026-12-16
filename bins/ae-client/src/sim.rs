@@ -133,6 +133,7 @@ fn player(s: &Status, me: Option<Seat>) -> Player {
             State::Silent => Connection::Silent,
             State::Lost => Connection::Lost,
             State::Left => Connection::Left,
+            State::Differs => Connection::Differs,
         },
         quiet_ms: ms(s.quiet),
         ping_ms: ms(s.rtt),

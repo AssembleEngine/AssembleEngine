@@ -970,28 +970,41 @@ mod tests {
         // Known before the module starts.
         hud.set_players(&all.clone().into());
         hud.update([800, 450], None, None);
-        let line = |hud: &Rig, i: usize| {
+        let player = |hud: &Rig, i: usize| {
             let p = &value(hud, "players")[i];
-            let text = |f: &str| p[f].as_str().unwrap().to_string();
-            (text("name"), text("status"), p["trouble"].as_bool().unwrap())
+            let lines: Vec<_> = p["details"].as_array().unwrap().to_vec();
+            let text = |v: &Value| v.as_str().unwrap().to_string();
+            let details: Vec<_> = lines.iter().map(text).collect();
+            (text(&p["name"]), text(&p["light"]), details.join(", "))
         };
-        assert_eq!(
-            line(&hud, 0),
-            ("Player 1 (you)".into(), "34 ms · CPU 12%".into(), false)
+        let is = |(name, light, details): (String, String, String), what: [&str; 3]| {
+            assert_eq!([name.as_str(), &light, &details], what);
+        };
+        is(
+            player(&hud, 0),
+            [
+                "Player 1 (you)",
+                "green",
+                "Connected, Ping 34 ms, CPU 12%, 0.1 s behind",
+            ],
         );
-        assert_eq!(
-            line(&hud, 1),
-            ("Player 2".into(), "34 ms · CPU 100% · 2.4 s behind".into(), true)
+        is(
+            player(&hud, 1),
+            [
+                "Player 2",
+                "yellow",
+                "Falling behind, Ping 34 ms, CPU 100%, 2.4 s behind",
+            ],
         );
-        assert_eq!(
-            line(&hud, 2),
-            ("Spectator 1".into(), "Connection lost · 12 s".into(), true)
-        );
-        assert!(hud.context.element_rect(PLAYERS, "players").is_some());
+        is(player(&hud, 2), ["Spectator 1", "red", "Connection lost 12 s ago"]);
         all[2].connection = Connection::CatchingUp;
+        hud.set_players(&all.clone().into());
+        hud.update([800, 450], None, None);
+        assert_eq!(player(&hud, 2).1, "yellow");
+        all[2].connection = Connection::Differs;
         hud.set_players(&all.into());
         hud.update([800, 450], None, None);
-        assert_eq!(line(&hud, 2).1, "Catching up · 1 s behind");
+        assert_eq!(player(&hud, 2).1, "red");
         // The game is over.
         hud.set_players(&Arc::from([]));
         hud.update([800, 450], None, None);

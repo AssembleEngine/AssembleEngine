@@ -99,8 +99,8 @@ fn init() -> Declaration {
     let layer = Type::record([("id", Type::Int), ("name", Type::String), ("on", Type::Bool)]);
     let player = Type::record([
         ("name", Type::String),
-        ("status", Type::String),
-        ("trouble", Type::Bool),
+        ("light", Type::String),
+        ("details", Type::list(Type::String)),
     ]);
     let contact = Type::record([("id", Type::Int), ("status", Type::String), ("own", Type::Bool)]);
     // A contact's id is its entity's index (the low 32 bits).
@@ -166,36 +166,29 @@ fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
     });
 }
 
-/// A line of the players panel: who, how it does, and whether that is bad
-/// for the game.
-fn player_line(p: &Player) -> (String, String, bool) {
-    let name = match p.seat {
-        Seat::Player(n) => format!("Player {}", n + 1),
-        Seat::Spectator(n) => format!("Spectator {}", n + 1),
-    };
+/// A player's light in the players panel, and what opens on it: green for
+/// one who keeps up, yellow for one who is behind, red for one who is not
+/// in the game.
+fn player_light(p: &Player) -> (&'static str, Vec<String>) {
     let quiet = p.quiet_ms / 1000;
-    let late = p.behind_ms >= LATE_MS;
-    let busy = p.cpu >= BUSY;
-    let status = match p.connection {
-        Connection::Waiting => "Not here yet".into(),
-        Connection::Connected => {
-            let mut s = format!("{} ms · CPU {:.0}%", p.ping_ms, p.cpu * 100.0);
-            if late {
-                s += &format!(" · {:.1} s behind", p.behind_ms as f32 / 1000.0);
-            }
-            s
-        }
-        Connection::CatchingUp => format!("Catching up · {} s behind", p.behind_ms.div_ceil(1000)),
-        Connection::Silent => format!("Not responding · {quiet} s"),
-        Connection::Lost => format!("Connection lost · {quiet} s"),
-        Connection::Left => "Left the game".into(),
+    let (light, what) = match p.connection {
+        Connection::Connected if p.behind_ms >= LATE_MS => ("yellow", "Falling behind".into()),
+        Connection::Connected if p.cpu >= BUSY => ("yellow", "CPU at its limit".into()),
+        Connection::Connected => ("green", "Connected".into()),
+        Connection::CatchingUp => ("yellow", "Catching up".into()),
+        Connection::Silent => ("red", format!("Not responding for {quiet} s")),
+        Connection::Lost => ("red", format!("Connection lost {quiet} s ago")),
+        Connection::Waiting => ("red", "Not here yet".into()),
+        Connection::Left => ("red", "Left the game".into()),
+        Connection::Differs => ("red", "Error: its game differs from the others'".into()),
     };
-    let trouble = match p.connection {
-        Connection::Connected => late || busy,
-        Connection::Waiting | Connection::Left => false,
-        Connection::CatchingUp | Connection::Silent | Connection::Lost => true,
-    };
-    (if p.you { name + " (you)" } else { name }, status, trouble)
+    let mut lines = vec![what];
+    if light != "red" {
+        lines.push(format!("Ping {} ms", p.ping_ms));
+        lines.push(format!("CPU {:.0}%", p.cpu * 100.0));
+        lines.push(format!("{:.1} s behind", p.behind_ms as f32 / 1000.0));
+    }
+    (light, lines)
 }
 
 fn update(events: Vec<Event>) -> Vec<Command> {
@@ -283,8 +276,18 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     }
                     let lines: Vec<_> = players
                         .iter()
-                        .map(player_line)
-                        .map(|(name, status, trouble)| json!({ "name": name, "status": status, "trouble": trouble }))
+                        .map(|p| {
+                            let name = match p.seat {
+                                Seat::Player(n) => format!("Player {}", n + 1),
+                                Seat::Spectator(n) => format!("Spectator {}", n + 1),
+                            };
+                            let (light, details) = player_light(p);
+                            json!({
+                                "name": if p.you { name + " (you)" } else { name },
+                                "light": light,
+                                "details": details,
+                            })
+                        })
                         .collect();
                     commands.push(Command::set(MODEL, "players", json!(lines)));
                 }

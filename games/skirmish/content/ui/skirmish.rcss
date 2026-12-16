@@ -94,10 +94,36 @@ progress fill { background-color: #73cfca; }
     color: #c1d5df;
 }
 .contact.own { color: #9be3a6; }
-/* A network game's players (players.rml). */
-.player { margin: 0; padding: 2px 0; }
-.player .who { display: inline-block; width: 105px; color: #edf5f6; }
-.player.trouble { color: #f0b46a; }
+/* A network game's players (players.rml): a light each, and what it stands
+   for while the pointer is on it or the name. The details open beside the panel, so
+   that nothing moves under the pointer. */
+#players { width: 160px; overflow: visible; }
+.player { position: relative; padding: 2px 0; }
+.player .light {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 9px;
+    border-radius: 6px;
+    vertical-align: -1px;
+    background-color: #e0564a;
+}
+.player .light.green { background-color: #58c878; }
+.player .light.yellow { background-color: #f0c04a; }
+.player .details {
+    display: none;
+    position: absolute;
+    left: 182px;
+    bottom: -4px;
+    width: 220px;
+    padding: 8px 11px;
+    background-color: #101b24;
+    border: 1px #73cfca;
+    border-radius: 4px;
+    pointer-events: none;
+    z-index: 1;
+}
+.player:hover .details { display: block; }
 /* The drag-select box (select.rml), below the panels. */
 #drag-box {
     position: absolute;

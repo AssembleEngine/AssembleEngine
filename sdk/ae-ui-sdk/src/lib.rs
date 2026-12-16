@@ -195,6 +195,9 @@ pub enum Connection {
     /// Cut off; may come back.
     Lost,
     Left,
+    /// Sent away because its world differs from the players': an error in
+    /// its game. It may come back.
+    Differs,
 }
 
 /// How one player or spectator of a network game does. Other than `you`,

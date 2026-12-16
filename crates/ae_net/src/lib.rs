@@ -148,16 +148,20 @@ pub enum State {
     /// The connection is gone; it may come back.
     Lost,
     Left,
+    /// Sent away: its world differs from the players'. It may come back with
+    /// the right one.
+    Differs,
 }
 
 impl State {
-    const ALL: [State; 6] = [
+    const ALL: [State; 7] = [
         State::Waiting,
         State::Connected,
         State::CatchingUp,
         State::Silent,
         State::Lost,
         State::Left,
+        State::Differs,
     ];
 }
 
@@ -170,6 +174,7 @@ impl std::fmt::Display for State {
             State::Silent => "not responding",
             State::Lost => "lost",
             State::Left => "gone",
+            State::Differs => "sent away, its world differs",
         })
     }
 }

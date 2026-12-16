@@ -146,6 +146,8 @@ struct Peer {
     ready: bool,
     /// When its connection was lost, unless it left or is back.
     lost: Option<Instant>,
+    /// It was sent away for its world, and is not back.
+    differs: bool,
     /// The next bundle to send it.
     next_bundle: u64,
     /// The game's end is on its stream.
@@ -176,6 +178,7 @@ impl Peer {
             conn: None,
             ready: false,
             lost: None,
+            differs: false,
             next_bundle: 0,
             told_end: false,
             behind: false,
@@ -204,6 +207,7 @@ impl Peer {
             behind: back.map_or(0, |closed| closed - tick),
         };
         self.lost = None;
+        self.differs = false;
         self.ready = false;
         self.next_bundle = tick;
         self.told_end = false;
@@ -228,6 +232,7 @@ impl Peer {
                 (Some(_), ..) if quiet > SILENT => State::Silent,
                 (Some(_), ..) if self.report.live => State::Connected,
                 (Some(_), ..) => State::CatchingUp,
+                (None, ..) if self.differs => State::Differs,
                 (None, Some(_), _) => State::Lost,
                 (None, None, Some(_)) => State::Left,
                 (None, None, None) => State::Waiting,
@@ -368,6 +373,7 @@ fn send_away(link: &mut Link, peer: &mut Peer, tick: u64) {
     if let Some(id) = peer.conn.take() {
         link.close(id, DESYNC, &format!("this world differs at tick {tick}"));
         peer.lost = Some(Instant::now());
+        peer.differs = true;
     }
 }
 
@@ -767,6 +773,8 @@ mod tests {
         assert_eq!(state(&peer), State::Silent);
         (peer.conn, peer.lost) = (None, Some(Instant::now()));
         assert_eq!(state(&peer), State::Lost);
+        peer.differs = true;
+        assert_eq!(state(&peer), State::Differs);
         peer.connect(id, 100, Some(160));
         let s = peer.status(ms(40), ms(50));
         assert_eq!((s.state, s.behind, s.rtt), (State::CatchingUp, ms(3000), ms(40)));

@@ -7,7 +7,12 @@
     <div class="panel bottom-left" id="players">
         <h2>PLAYERS</h2>
         <!-- Bindings go on a child, as in intel.rml. -->
-        <div data-for="player : players"><p class="player" data-class-trouble="player.trouble"><span class="who">{{player.name}}</span>{{player.status}}</p></div>
+        <div data-for="player : players">
+            <div class="player">
+                <span class="light" data-class-green="player.light == 'green'" data-class-yellow="player.light == 'yellow'"/>{{player.name}}
+                <div class="details"><p data-for="line : player.details">{{line}}</p></div>
+            </div>
+        </div>
     </div>
 </body>
 </rml>
