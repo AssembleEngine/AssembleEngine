@@ -142,7 +142,7 @@ fn rejects_foreign_imports_and_bad_output() -> Result<()> {
 fn a_module_of_another_abi_version_is_refused_and_one_without_a_ui_has_none() -> Result<()> {
     let error = start(&wasm("", "", 5)?).err().expect("a version 5 module is refused");
     assert!(
-        format!("{error:#}").contains("UI module ABI 5, expected 6"),
+        format!("{error:#}").contains(&format!("UI module ABI 5, expected {}", ae_ui_sdk::VERSION)),
         "{error:#}"
     );
     let (_, ui) = start(&wat::parse_str(r#"(module (memory (export "memory") 1))"#)?)?;
