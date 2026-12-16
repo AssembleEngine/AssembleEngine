@@ -14297,10 +14297,48 @@ machine, mean ms:
 
 Every run ended on the replay's digest.
 
-- TODO: these steps of the service still run on one thread (PC, ms a tick): contexts 1.31, statuses 0.64,
-  commands 0.28, jobs 0.22. Avoidance and steering also have serial parts left.
 - TODO: on the Spark 0.27 ms of `host(nav)` is in none of its timed parts (PC: 0.03). It is probably the
   hand-over from the sim's thread to nav's pool, which the step's time included before. Not looked into.
+
+### Destination contexts (2026-12-16)
+
+Over half of the contexts step is the builds (`build_context`: a search of the goal's sector, then of the
+portal graph), which ran on nav's pool already; the rest is bookkeeping on one thread.
+
+- **Handing contexts out.** Each one walked every cohort to find its stages, some 37 times a tick over
+  700 cohorts. One pass now lists the stages that wait, by the key they want (`Waiting`).
+- **Work for readers the game does not have.** The commands' route lines and the runtime gauges were
+  worked out every tick. Only a navigation snapshot and `stats()` read them, so they are worked out
+  there. A route line starts where its cohort's first unit is when the snapshot is taken.
+- **Cheaper searches.** A neighbour reached for no more than the cell being expanded is not costed again,
+  and an open-list entry is cost and index in one `u64` (`ae_nav::nav::open`): the same order, half the
+  size. The flow fields use the same search.
+
+The recording and window of the section above, one observer, 8 workers, four rounds in rotated order on
+each machine, mean ms; "lists" is the first two changes, "searches" all three:
+
+| | PC before | lists | searches | Spark before | lists | searches |
+|---|---|---|---|---|---|---|
+| tick | 18.60 | 18.03 | 17.86 | 18.09 | 17.57 | 17.53 |
+| tick and stream | 20.68 | 20.11 | 19.94 | 20.02 | 19.48 | 19.44 |
+| `host(nav)` | 9.46 | 8.91 | 8.76 | 9.48 | 8.96 | 8.90 |
+| contexts | 1.30 | 1.00 | 0.86 | 1.19 | 0.92 | 0.85 |
+| of it, the builds | 0.73 | 0.73 | 0.59 | 0.61 | 0.60 | 0.54 |
+| statuses | 0.64 | 0.44 | 0.44 | 0.70 | 0.48 | 0.48 |
+| flow-field jobs, both workers' time | 6.43 | 6.42 | 5.17 | 5.01 | 5.04 | 4.34 |
+
+Every run ended on the replay's digest. On the Spark the searches' effect on the whole tick is within the
+rounds' spread.
+
+**Tried and left out:** taking the goal sector's costs from the context before a terrain repair. The goals
+lie where the shells land: over the recording 275 of 2,255 builds (12%) had an unchanged goal sector to
+take them from.
+
+- The builds spread badly: a tick that has any builds five on average, and half of such ticks run theirs on
+  one thread (2.9 threads busy on average).
+- TODO: avoidance is the largest step left (PC 3.14 ms, Spark 3.15), some 0.7 ms of it outside its main
+  parallel loop. Also in the service (PC, ms): statuses 0.44, commands 0.28, jobs 0.21, the contexts'
+  scan for stages in use 0.18.
 
 ## Test run times (2026-12-13)
 
