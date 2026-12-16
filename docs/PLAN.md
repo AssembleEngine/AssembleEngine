@@ -14437,7 +14437,43 @@ machine, the same `ae-headless` with two builds of the module, mean ms:
 
 Every run ended on the replay's digest.
 
-- TODO: `acquire` still keeps six workers busy for over a millisecond. It has not been profiled since.
+Profiled again afterwards on the PC, `acquire`'s time is 36% the nearest-enemy search, 27% its own code (at
+least 40% of that waits for memory on `Arms`, 1,016 bytes a unit), 23% `bone_world` and 13% the rest.
+
+- TODO: `Arms` regrouped by slot would wait less for memory, but it changes the pinned digests and breaks old
+  replays. Not decided.
+
+### The collision step (2026-12-16)
+
+A battle tick's collision step (about 17,500 units, one substep, about 2,670 pairs) pushed every unit out of the
+walls twice before its pairs and twice after, though a pass that moves nothing leaves the next one nothing to
+do. It sorted the units into buckets each tick, and copied them in and out in loops on one thread.
+
+Now:
+
+- the wall passes stop after one that changed nothing, and the closing ones take only units that were not clear
+  or that a pair moved. Over the recording's first 1,500 ticks that is 30 million unit passes where there were
+  119 million; the battle itself was not counted;
+- the pair search uses avoidance's counted grid, now a file of its own (`ae_nav::grid`). Where the units' ids do
+  not ascend in storage order, as in the battle, the pairs found are sorted by one `u64` each;
+- one pass on nav's pool copies the units in and finds the largest speed, and one copies them out.
+
+`a_step_is_what_the_plain_one_gives` compares the step with a plain one that makes every pass, and every result
+is as before.
+
+The recording and window of the sections above, one observer, 8 workers, four alternated rounds on each
+machine, mean ms:
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| tick | 15.66 | 14.98 | 15.30 | 14.64 |
+| tick and stream | 17.75 | 17.04 | 17.21 | 16.56 |
+| `host(nav)` | 7.01 | 6.37 | 7.08 | 6.38 |
+| the collision phase | 1.13 | 0.59 | 1.20 | 0.54 |
+| of it, the wall passes | 0.35 | 0.13 | 0.30 | 0.11 |
+| of it, the search for pairs, without its grid | 0.14 | 0.10 | 0.24 | 0.12 |
+
+Every run ended on the replay's digest.
 
 ## Test run times (2026-12-13)
 
