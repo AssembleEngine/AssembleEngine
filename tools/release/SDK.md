@@ -1,0 +1,55 @@
+# AssembleEngine SDK @VERSION@
+
+The source a game is built from: the SDK crates, and Skirmish, the demo game, as the example. It is
+an early prerelease, and its interfaces change between versions.
+
+## You need
+
+- The AssembleEngine programs, **version @VERSION@ too**, unpacked somewhere on your `PATH`.
+- Rust through [rustup](https://rustup.rs). `rust-toolchain.toml` names the version and the WASM
+  target, and rustup installs them on the first build.
+- `glslc`, for the shaders: the `glslc` package on Debian and Ubuntu, `shaderc` on Arch and Fedora's
+  `glslc`, or the Vulkan SDK on Windows.
+
+## Build and run
+
+Run these in this directory. The programs find the sources from the directory you are in.
+
+```sh
+ae-client --battle --units 200
+```
+
+This builds Skirmish from `games/skirmish` and `client/skirmish` and starts a battle between two
+bots. While it runs, an edit under `client/skirmish` is rebuilt and swapped in. For an edit under
+`games/skirmish`, start the client again.
+
+To make the one file that players need:
+
+```sh
+ae-tool pack games/skirmish/content mygame.aegame --module skirmish --client-module skirmish
+ae-client --package mygame.aegame --battle --units 200
+```
+
+## What is here
+
+| Directory | What it is |
+|---|---|
+| `games/skirmish/src` | The game's rules: systems over the simulation's components, built to WASM |
+| `games/skirmish/content` | Units, weapons, models, sounds, scars, and the HUD's documents |
+| `games/skirmish/maps` | A map |
+| `client/skirmish` | The client module: the HUD and the renderer, with its shaders |
+| `sdk/` | The crates a game uses: `ae-sdk`, `ae-render-sdk`, `ae-ui-sdk` |
+| `crates/` | What those crates need |
+
+## Limits
+
+- **Start by changing Skirmish, and keep its name.** The client chooses the unit models and the bot,
+  and offers `--battle`, only for a game named `skirmish`.
+- **The simulation must give the same result on every machine.** Use `ae_sdk::math` for `sqrt`,
+  `sin` and the like, not the standard library's: otherwise network games and replays fall out of
+  step.
+- The design documents are in the engine's repository, under `docs/`.
+
+## Licence
+
+No licence has been granted yet for this SDK or for Skirmish.

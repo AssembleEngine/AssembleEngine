@@ -1,0 +1,331 @@
+# The release archives: the engine's programs with Skirmish for each platform,
+# and the SDK.
+#
+# - A tag `vX.Y.Z` builds, checks and publishes them as a GitHub prerelease.
+#   The tag must be the version in Cargo.toml, on a commit that CI passed.
+# - A manual run, and a pull request that changes this file or
+#   `tools/release/`, do everything but publish: the archives are the run's
+#   `release` artifact.
+#
+# `tools/release/release.py` writes and checks the archives; it runs locally
+# too. The runners have no Vulkan device, so nothing here opens the window.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "tools/release/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version, and CI passed
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 tools/release/release.py version)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, and Cargo.toml says $version"
+            exit 1
+          fi
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
+            --status success --json databaseId --jq length)
+          if [ "$passed" = 0 ]; then
+            echo "::error::CI has not passed on $GITHUB_SHA; run this job again when it has"
+            exit 1
+          fi
+
+  # Once for all platforms: two machines' builds of a module differ in bytes,
+  # and the relay refuses players whose game files differ.
+  game:
+    name: Game, SDK and notices
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: wasm32-wasip1-threads
+          build-warnings: ""
+      - uses: actions/download-artifact@v8
+        with:
+          name: bins-linux-x64
+          path: bins
+      - name: Pack Skirmish and its map
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends glslc
+          mkdir game
+          chmod +x bins/ae-tool
+          bins/ae-tool pack games/skirmish/content game/skirmish.aegame \
+            --module skirmish --client-module skirmish
+          bins/ae-tool pack games/skirmish/maps/crossing game/crossing.aemap
+      - name: The SDK and the third-party notices
+        run: |
+          python3 tools/release/release.py sdk sdk
+          python3 tools/release/release.py notices game/THIRD_PARTY.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: game
+          path: game
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk
+          path: sdk
+          if-no-files-found: error
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest system the archives run on: its glibc, 2.39, is the
+          # oldest they load with.
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: windows-x64
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          build-warnings: ""
+      - name: Install Linux dependencies
+        # glslc, Fontconfig, and the headers SDL3's source build looks for: it
+        # leaves out each backend it finds no headers for (`check-sdl`).
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            glslc libfontconfig1-dev pkg-config cmake ninja-build \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
+            libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
+            libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev libibus-1.0-dev libudev-dev
+      - name: Install Windows dependencies
+        # glslc, from the Vulkan SDK (as in ci.yml).
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install vulkan-sdk --yes --no-progress
+          $glslc = @("C:\VulkanSDK", "$env:ProgramFiles\VulkanSDK") |
+            Where-Object { Test-Path $_ } |
+            ForEach-Object { Get-ChildItem $_ -Recurse -Filter glslc.exe -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+          if (-not $glslc) { throw "glslc.exe was not installed with the Vulkan SDK" }
+          Add-Content -Path $env:GITHUB_PATH -Value $glslc.DirectoryName -Encoding ascii
+
+      - name: Build
+        run: >-
+          cargo build --locked --release --features ae-client/bundled-sdl
+          -p ae-client -p ae-headless -p ae-relay -p ae-tool
+
+      - name: Strip, keeping the symbols
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/release/release.py check-sdl target/release
+          mkdir bins symbols
+          for p in ae-client ae-headless ae-relay ae-tool; do
+            objcopy --only-keep-debug "target/release/$p" "symbols/$p.debug"
+            objcopy --strip-all --add-gnu-debuglink="symbols/$p.debug" "target/release/$p" "bins/$p"
+          done
+      - name: Collect the programs, their symbols and Microsoft's C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory bins, symbols | Out-Null
+          foreach ($p in "ae-client", "ae-headless", "ae-relay", "ae-tool") {
+            Copy-Item "target/release/$p.exe" bins
+            Copy-Item "target/release/$($p.Replace('-', '_')).pdb" symbols
+          }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
+            Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { throw "no redistributable C++ runtime under $vs" }
+          foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            Copy-Item (Join-Path $crt.FullName $dll) bins
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bins-${{ matrix.platform }}
+          path: bins
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: symbols-${{ matrix.platform }}
+          path: symbols
+          if-no-files-found: error
+
+  package:
+    name: Package
+    needs: [game, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: parts
+      - name: Check what the programs need, and write the archives
+        run: |
+          for platform in linux-x64 linux-arm64 windows-x64; do
+            python3 tools/release/release.py check-libs $platform parts/bins-$platform
+            python3 tools/release/release.py bundle $platform parts/bins-$platform \
+              parts/game parts/game/THIRD_PARTY.txt release
+          done
+          cp parts/sdk/* parts/game/skirmish.aegame release/
+          python3 tools/release/release.py checksums release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  # The archives on machines that built nothing: the programs start, and the
+  # packed game plays to one checksum everywhere.
+  play:
+    name: Play (${{ matrix.platform }})
+    needs: package
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: windows-x64
+            runner: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+      - name: Unpack and play
+        run: |
+          python=$(command -v python3 || command -v python)
+          "$python" tools/release/release.py unpack release/assemble-engine-*-${{ matrix.platform }}.* run
+          cd run
+          ./ae-client --help > /dev/null
+          ./ae-headless --package skirmish.aegame --package crossing.aemap \
+            --ticks 300 --workers 2 --digest | tee log.txt
+          mkdir ../digest
+          grep -o 'digest [0-9a-f]\{32\}' log.txt > ../digest/${{ matrix.platform }}.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-${{ matrix.platform }}
+          path: digest
+          if-no-files-found: error
+
+  # The SDK archive alone builds Skirmish, with the released programs.
+  sdk:
+    name: Build Skirmish from the SDK
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: engine
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+      - name: Unpack outside the checkout
+        run: |
+          python3 engine/tools/release/release.py unpack release/assemble-engine-*-linux-x64.tar.gz "$RUNNER_TEMP/programs"
+          python3 engine/tools/release/release.py unpack release/assemble-engine-sdk-*.zip "$RUNNER_TEMP/sdk"
+          rm -rf engine
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends glslc
+      - name: Pack and play
+        run: |
+          cd "$RUNNER_TEMP/sdk"
+          rustup toolchain install
+          "$RUNNER_TEMP/programs/ae-tool" pack games/skirmish/content mygame.aegame \
+            --module skirmish --client-module skirmish
+          "$RUNNER_TEMP/programs/ae-headless" --package mygame.aegame \
+            --package "$RUNNER_TEMP/programs/crossing.aemap" --ticks 300 --workers 2 --digest | tee log.txt
+          mkdir "$GITHUB_WORKSPACE/digest"
+          grep -o 'digest [0-9a-f]\{32\}' log.txt > "$GITHUB_WORKSPACE/digest/sdk.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: digest-sdk
+          path: digest
+          if-no-files-found: error
+
+  compare:
+    name: Same checksum everywhere
+    needs: [play, sdk]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - run: |
+          head -v -n 1 digests/*
+          [ "$(ls digests | wc -l)" = 4 ] && [ "$(cat digests/* | sort -u | wc -l)" = 1 ]
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --prerelease --verify-tag \
+            --title "AssembleEngine $GITHUB_REF_NAME" --notes-file tools/release/NOTES.md
