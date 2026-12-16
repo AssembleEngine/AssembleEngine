@@ -172,6 +172,7 @@ use ae_sdk::weapons::{
     shot_hash, spread, target, turned,
 };
 use ae_sdk::{Entity, Run, Spawn, emit, schedule, system};
+use std::ops::Range;
 
 /// The movement classes; a def's `NavAgent::profile` is an index.
 pub const MOVERS: [MovementClass; 5] = [
@@ -1045,11 +1046,39 @@ const NEAR_CELL: f32 = 64.0;
 struct Near<'a> {
     /// Ascending by ([`Near::key`], `seq`): a row of cells is one run.
     seen: &'a [Seen],
+    /// The rows of cells that hold any, ascending: a search finds its rows
+    /// here and reads `seen` only where they reach it.
+    rows: Vec<CellRow>,
+}
+
+/// One allyteam's row of cells: its run in [`Near::seen`].
+struct CellRow {
+    /// [`Near::key`] without the column.
+    row: u64,
+    start: usize,
+    end: usize,
+    /// The keys of its first and last cell.
+    first: u64,
+    last: u64,
 }
 
 impl<'a> Near<'a> {
     fn new(seen: &'a [Seen]) -> Self {
-        Near { seen }
+        let mut rows = Vec::new();
+        let mut start = 0;
+        while let Some(p) = seen.get(start) {
+            let row = p.key >> 20;
+            let end = start + seen[start..].partition_point(|p| p.key >> 20 == row);
+            rows.push(CellRow {
+                row,
+                start,
+                end,
+                first: p.key,
+                last: seen[end - 1].key,
+            });
+            start = end;
+        }
+        Near { seen, rows }
     }
 
     fn cell(v: f32) -> u32 {
@@ -1077,6 +1106,37 @@ impl<'a> Near<'a> {
         best.map(|(d2, _, at)| (d2, self.seen[at]))
     }
 
+    /// [`Self::nearest_enemy`] that `doomed` does not pass over either; with
+    /// none, the nearest that `skip` alone does not.
+    fn nearest_spared(
+        &self,
+        me: u32,
+        x: f32,
+        y: f32,
+        r: f32,
+        skip: impl Fn(&Seen) -> bool,
+        doomed: impl Fn(&Seen) -> bool,
+    ) -> Option<Seen> {
+        // (squared distance, seq, index): the nearest, and the nearest not
+        // doomed, which is never nearer.
+        let (mut any, mut spared): (Option<(f32, u32, usize)>, Option<(f32, u32, usize)>) = (None, None);
+        self.enemies(me, x, y, r, |d2, at| {
+            let p = &self.seen[at];
+            let nearer =
+                |b: Option<(f32, u32, usize)>| b.is_none_or(|(bd, bseq, _)| d2 < bd || (d2 == bd && p.seq < bseq));
+            if !nearer(spared) || skip(p) {
+                return;
+            }
+            if nearer(any) {
+                any = Some((d2, p.seq, at));
+            }
+            if !doomed(p) {
+                spared = Some((d2, p.seq, at));
+            }
+        });
+        spared.or(any).map(|(.., at)| self.seen[at])
+    }
+
     /// Look number `turn` of a slot at the enemies within `r` that `skip`
     /// does not pass over: [`PROBES`] of them, nearest first; with more, the
     /// next ones each turn, and round again.
@@ -1096,10 +1156,10 @@ impl<'a> Near<'a> {
     /// `e`, an enemy of allyteam `me` that stands at `(x, y)` this tick.
     fn find(&self, me: u32, e: Entity, x: f32, y: f32) -> Option<&Seen> {
         (0..ALLIES).filter(|&a| a != me).find_map(|ally| {
-            let key = Self::key(ally, Self::cell(x), Self::cell(y));
-            let from = self.seen.partition_point(|p| p.key < key);
-            let mut cell = self.seen[from..].iter().take_while(|p| p.key == key);
-            cell.find(|p| p.entity == e)
+            let (cx, cy) = (Self::cell(x), Self::cell(y));
+            self.runs(ally, (cx, cx), (cy, cy))
+                .flat_map(|(run, key)| self.seen[run].iter().take_while(move |p| p.key == key))
+                .find(|p| p.entity == e)
         })
     }
 
@@ -1129,6 +1189,26 @@ impl<'a> Near<'a> {
         }
     }
 
+    /// The rows of `ally` from `y0` to `y1` that reach the columns `x0` to
+    /// `x1`: where in `seen` each goes on from `x0`, to the row's end, and
+    /// the key of its cell at `x1`, the last to take.
+    fn runs(&self, ally: u32, (x0, x1): (u32, u32), (y0, y1): (u32, u32)) -> impl Iterator<Item = (Range<usize>, u64)> {
+        let (top, bottom) = (Self::key(ally, 0, y0) >> 20, Self::key(ally, 0, y1) >> 20);
+        let at = self.rows.partition_point(|r| r.row < top);
+        let rows = self.rows[at..].iter().take_while(move |r| r.row <= bottom);
+        rows.filter_map(move |r| {
+            let (lo, hi) = (r.row << 20 | x0 as u64, r.row << 20 | x1 as u64);
+            if r.last < lo || r.first > hi {
+                return None;
+            }
+            let skipped = match r.first >= lo {
+                true => 0,
+                false => self.seen[r.start..r.end].partition_point(|p| p.key < lo),
+            };
+            Some((r.start + skipped..r.end, hi))
+        })
+    }
+
     /// Every `Presence` with `ally` within `r` of `(x, y)`.
     fn of_side(&self, ally: u32, x: f32, y: f32, r: f32, mut found: impl FnMut(f32, usize)) {
         // Padded: a point the distance test takes is always in a cell
@@ -1136,10 +1216,9 @@ impl<'a> Near<'a> {
         let pad = r * 1.001 + 0.01;
         let (x0, x1) = (Self::cell(x - pad), Self::cell(x + pad));
         let (y0, y1) = (Self::cell(y - pad), Self::cell(y + pad));
-        for cy in y0..=y1 {
-            let (lo, hi) = (Self::key(ally, x0, cy), Self::key(ally, x1, cy));
-            let from = self.seen.partition_point(|p| p.key < lo);
-            for (at, p) in self.seen[from..].iter().enumerate() {
+        for (run, hi) in self.runs(ally, (x0, x1), (y0, y1)) {
+            let from = run.start;
+            for (at, p) in self.seen[run].iter().enumerate() {
                 if p.key > hi {
                     break;
                 }
@@ -1907,15 +1986,13 @@ fn acquire(run: &Run) {
                         let most = if held == Some(p.entity) { DOOMED_HELD } else { DOOMED };
                         p.due >= most
                     };
-                    near.nearest_enemy(me, at.x, at.y, r, |p| gave_up(p) || doomed(p))
-                        .or_else(|| near.nearest_enemy(me, at.x, at.y, r, gave_up))
-                        .map(|(_, p)| Pick {
-                            entity: p.entity,
-                            radius: p.radius,
-                            x: p.x,
-                            y: p.y,
-                            due: p.due,
-                        })
+                    near.nearest_spared(me, at.x, at.y, r, gave_up, doomed).map(|p| Pick {
+                        entity: p.entity,
+                        radius: p.radius,
+                        x: p.x,
+                        y: p.y,
+                        due: p.due,
+                    })
                 }
             };
             let best = match told {
