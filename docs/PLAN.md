@@ -2070,8 +2070,8 @@ Player commands (`ae_sim::input`):
   pushed aside); the same bundles in a fresh run give the same digest; three invalid commands are
   dropped and the world is as without them; an order for a nonexistent entity is ignored the same
   way every run. Crossing's pinned digest is unchanged (the command flag is not hashed).
-- Not done: ownership (a player ordering another's unit) is not checked; that belongs to the relay
-  or to game systems reading `Team`.
+- Whose units a player orders is the game's check, on the sender the runtime writes into each command
+  ("A player orders only their own units", below).
 
 Replays (`ae_replay`, `ae-headless --record / --replay --verify`):
 - A replay is a header (engine version, xxh3-128 of the game module and of its schema section, the
@@ -2107,7 +2107,7 @@ Desync localisation (`--replay FILE --bisect --inject TICK:Component.field:ROW`)
   orders), verify at 1 and 2 workers, refuse the sandbox module, and bisect a flipped `Body.y`
   (divergence after tick 61, at the injected entity, at most 3 entities).
 - Not done: bisect compares two runs on one machine; between machines it would need each side's
-  per-tick digests and rows (the relay's job); no Windows or aarch64 runs (no such machines here),
+  per-tick digests and rows (a network game's relay names the components that differ, below); no Windows or aarch64 runs (no such machines here),
   so "replay digests equal on Linux and Windows" is not checked.
 
 Lockstep over QUIC (`ae_net`, `ae-relay`, `ae-client --connect`, `ae-headless --connect`; plain UDP
@@ -2456,7 +2456,7 @@ worse (the event-digest rule, the new sim systems). The GPU suites were not reru
 changed. Not done: no benches of their own for `ae_vfs`, `ae_map`, `ae_catalog` or `ae_bot`, or a
 skirmish scenario bench.
 
-M6 is complete with the caveats above (no ownership check on commands; no match file; the bot only
+M6 is complete with the caveats above (no match file; the bot only
 attacks in waves; the client's mouse orders (right click, ctrl, shift) have only been smoke-run, not
 played by hand). Next is M7 (water, shadows, particles, decals).
 
