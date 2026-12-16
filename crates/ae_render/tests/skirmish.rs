@@ -5465,6 +5465,70 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
     assert_clean(&gpu);
 }
 
+/// The surface may tint or distort the shore, but it must not replace
+/// sand on the left and rock on the right with an unrelated texture.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn submerged_materials_survive_zoom_and_surface_toggle() {
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let cells = CellArray::new((256, 256), |_, _| -1.5, |x, _| if x < 128 { 2 } else { 3 });
+    let map = TerrainSource::cells(Arc::new(cells), 8.0, None, Some(0.0));
+    let mut app = App::new(Arc::new(map))
+        .with_tileset(Arc::new(ae_render::terrain::tileset::temperate(128)))
+        .with_water()
+        .with_water_tiers(WaterTiers {
+            refract: true,
+            waves: true,
+            ..Default::default()
+        });
+    let view = app.view();
+    {
+        let mut v = view.lock().unwrap();
+        v.camera.target = glam::Vec2::splat(1024.0);
+        v.camera.pitch = 1.55;
+        v.time = Some(0.0);
+        v.fog = false;
+    }
+    let mut headless = Headless::new(&gpu, &mut app, target(256, 192), config()).unwrap();
+    let mut samples = Vec::new();
+    for distance in [120, 240, 480, 960] {
+        view.lock().unwrap().camera.distance = distance as f32;
+        for water in [false, true] {
+            view.lock().unwrap().water = water;
+            headless.frames(&mut app, 6).unwrap();
+            headless.wait().unwrap();
+            let pixels = app.readback().unwrap();
+            capture(&format!("shelf-{distance}-{water}"), &pixels, 256, 192);
+            // Sample two strips well away from the warped boundary.
+            let red = |x: usize| {
+                let sum: u32 = (48..144)
+                    .map(|y| {
+                        let start = (y * 256 + x) * 4;
+                        pixels[start..start + 32 * 4]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|p| u32::from(p[0]))
+                            .sum::<u32>()
+                    })
+                    .sum();
+                sum / (96 * 32)
+            };
+            samples.push((distance, water, red(24), red(200)));
+        }
+    }
+    RenderApp::destroy(&mut app, &gpu);
+    drop(headless);
+    assert_clean(&gpu);
+    for (distance, water, sand, rock) in samples {
+        assert!(
+            sand > rock + 10,
+            "at {distance} m with surface {water}: sand {sand}, rock {rock}"
+        );
+    }
+}
+
 /// An even shelf viewed from above. At about five metres per pixel the
 /// weed beds should read as a subtle tint, without a second population
 /// of dark pixels or bright bands of repeated breaking waves.

@@ -77,7 +77,6 @@ fn fullscreen<M>(g: &mut Graph<M>, name: &str, fragment: &'static [u8]) -> Pipel
 pub struct Refraction {
     pub color: ImageId,
     pub caustics: ImageId,
-    pub seabed: ImageId,
 }
 
 impl Refraction {
@@ -94,7 +93,6 @@ impl Refraction {
                 Class::Transient,
             ),
             caustics: g.engine_image("engine.water.caustics"),
-            seabed: g.engine_image("engine.water.seabed"),
         }
     }
 }

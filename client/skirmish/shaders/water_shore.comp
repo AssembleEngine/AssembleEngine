@@ -92,7 +92,8 @@ void main() {
     // bake) needs a fast-marching pass, not a nearest-seed flood.
     uvec2 seed = imageLoad(SEEDS(source), p).xy;
     bool water = ground(p) < level;
-    float time = 0.0;
+    // A flooded map has no shore. Zero would make every pixel surf.
+    float time = water ? 60000.0 : 0.0;
     if (water && seed.x != NO_SEED) {
         float metres = distance(vec2(seed), vec2(p)) * SHORE.y;
         float speed = SHORE.w * sqrt(9.81 * SHORE.z);

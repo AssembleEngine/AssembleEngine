@@ -383,6 +383,9 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         deposit = 0.63 * broad + 0.37 * fine;
     }
     float settle = middle * smoothstep(0.18, 0.78, deposit) * (1.0 - cliff);
+    // Submerged sand retains its mapped extent. As the water deepens
+    // the fine ripple bands scatter into that layer's average colour.
+    float submerged = u.water.y * smoothstep(0.0, 0.9, u.water.x - P.y);
     float coverage = overview * (1.0 - smoothstep(0.0, 0.1, cliff));
     float top = -1e9;
     for (int i = 0; i < 5; i++) {
@@ -398,6 +401,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         b = mix(b, w[i] * tiles.params.z, coverage);
         float filtered = smoothstep(0.055, 0.14, footprint * tiles.layers[layer[i]].x);
         filtered = mix(filtered, 1.0, 0.64 * settle);
+        filtered = mix(filtered, 1.0, 0.86 * submerged);
         s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
@@ -421,6 +425,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         macroNoise = mix(macroNoise, 0.42 * region + 0.22 * local + 0.14 * macroNoise + 0.22 * grain, overview);
     }
     macroNoise = mix(macroNoise, deposit, 0.48 * middle);
+    macroNoise = mix(macroNoise, 0.5, 0.22 * submerged);
     s.albedo *= 1.0 + (macroNoise - 0.5) * 2.0 * tiles.warp.z;
     s.weights /= total;
     s.roughness /= total;
@@ -433,13 +438,13 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     moisture = mix(moisture, 0.5 + 0.46 * (0.5 - macroNoise), overview);
     // The wash darkens the low bank. Tie its reach to elevation so the
     // beach remains legible when individual foam crests filter away.
-    if (u.water.y > 0.5 && (u.cfg.z & FLAG_WATER) != 0u) {
+    if (u.water.y > 0.5) {
         float bank = 1.0 - smoothstep(0.0, 0.36, abs(P.y - u.water.x));
         moisture = mix(moisture, 0.73 + 0.12 * (wx - 0.5), bank);
     }
     float wet = smoothstep(0.50, 0.72, moisture) * (1.0 - cliff);
     float dry = 1.0 - smoothstep(0.28, 0.49, moisture);
-    float strength = min(tiles.warp.z * 3.0, 1.0);
+    float strength = min(tiles.warp.z * 3.0, 1.0) * (1.0 - submerged);
     vec3 stain = mix(vec3(1.0), vec3(0.54, 0.62, 0.66), wet);
     stain += dry * vec3(0.48, 0.07, -0.12);
     s.albedo *= mix(vec3(1.0), stain, strength);
@@ -548,42 +553,20 @@ void main() {
         roughness = ts.roughness;
     }
 
-#ifdef WATER_REFRACT_OWNER
-    if (inWorld.y < u.water.x) {
-        // The sea floor, as the prototype's (terrain_bake.frag): sand with
-        // broad, soft weed beds tens of metres across, and rock where the
-        // floor is steep. The domain is turned off the noise lattice so the
-        // beds do not line up with it. The water above scatters the
-        // floor's light, so its detail blurs with depth (a mip bias of
-        // about one level per metre), and it keeps only the floor's own
-        // shape for a normal: a land layer's bumps (the beach sand's
-        // ripples) would stripe the whole shelf.
-        float depth = u.water.x - inWorld.y;
-        vec2 p = mat2(0.8, 0.6, -0.6, 0.8) * inWorld.xz;
-        float blend = smoothstep(0.0, 0.6, depth);
-        float rockPatch = smoothstep(0.14, 0.47, slope);
-        float beds = valueNoise(p * 0.011 + 59.0) * 0.6 + valueNoise(p * 0.027 + 13.0) * 0.28 +
-                     valueNoise(p * 0.07 + 5.0) * 0.12;
-        // The bed textures have mips but their coverage mask does not.
-        // Resolve the close tufts into a continuous mix of sand and weed
-        // over the shelf. Leave the depth gradient to water_underwater.
-        float footprint = max(max(length(dPdx), length(dPdy)), distance(inWorld, TERRAIN_EYE) * 0.0014);
-        float overview = smoothstep(0.32, 2.3, footprint);
-        float meadow = 0.30 + (beds - 0.5) * 0.32;
-        float weedPatch = mix(smoothstep(0.5, 0.64, beds), meadow, overview);
-        float blur = exp2(clamp(depth * 0.9, 0.0, 6.0));
-        vec2 gx = dPdx.xz * blur, gy = dPdy.xz * blur;
-        vec3 sand = textureGrad(AE_S2D_ARRAY(12, 2), vec3(inWorld.xz / 38.0, 0), gx / 38.0, gy / 38.0).rgb;
-        vec3 weed = textureGrad(AE_S2D_ARRAY(12, 2), vec3(inWorld.xz / 27.0, 1), gx / 27.0, gy / 27.0).rgb;
-        vec3 stones = textureGrad(AE_S2D_ARRAY(12, 2), vec3(inWorld.xz / 31.0, 2), gx / 31.0, gy / 31.0).rgb;
-        vec3 seabed = mix(mix(sand, weed * 0.8, weedPatch), stones, rockPatch);
-        albedo = mix(albedo, seabed, blend);
-        roughness = mix(roughness, 0.78, blend);
-        n = normalize(mix(n, heightNormal, blend));
+    // One map material on both sides of the water toggle. Damp the
+    // relief of submerged grains (especially the sand ripples) but keep
+    // the same layer colours, height blend and decals. The refraction
+    // pass applies absorption and scattering to this lit ground.
+    if (u.water.y > 0.5 && inWorld.y < u.water.x) {
+        float wet = smoothstep(0.0, 0.65, u.water.x - inWorld.y);
+        // Diffuse light through suspended sediment reduces the contrast
+        // of the bottom without adding another pattern to it.
+        vec3 bottom = albedo * vec3(0.44, 0.61, 0.69);
+        albedo = mix(albedo, mix(bottom, vec3(0.14, 0.20, 0.18), 0.46), wet);
+        n = normalize(mix(n, heightNormal, 0.97 * wet));
+        roughness = mix(roughness, 0.78, wet);
     }
-#endif
 
-    // The shading normal under the decals.
     vec3 shadeN = n;
     vec3 glow = vec3(0.0);
     if (DECALS) {
@@ -662,7 +645,7 @@ void main() {
         vec3 deep = aeToWorking(vec3(786.0, 3146.0, 4719.0), wide);
         vec3 shallow = aeToWorking(vec3(3146.0, 7471.0, 8258.0), wide);
         vec3 tint = mix(shallow, deep, 1.0 - exp(-depth * u.water.z * 0.3));
-        color = mix(color * aeToWorking(vec3(0.6, 0.8, 0.85), wide), tint, 1.0 - exp(-depth * u.water.z));
+        color = mix(color, tint, 1.0 - exp(-depth * u.water.z));
         // Water puts a glow out within a metre.
         glow *= 1.0 - smoothstep(0.0, 1.0, depth);
     }

@@ -315,7 +315,7 @@ impl SceneModule for Scene {
             lights.buffers,
             samplers,
             frame_tail,
-            refraction.map(|r| r.seabed),
+            refract,
             |s: &mut Scene| &mut s.terrain,
         );
         // The waves, the mesh and the shore field.

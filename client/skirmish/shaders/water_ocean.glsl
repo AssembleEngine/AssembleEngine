@@ -161,6 +161,9 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
     if (still > SURF_DEPTH || water <= 0.0) return 0.0;
     vec2 uv = (p / u.map.w + 0.5) * u.height.zw;
     float tau = min(textureLod(shoreTex, uv, 0.0).r, 20.0);
+    // Only the shore produces shore foam. Long shallow shelves can
+    // carry the same depth for kilometres beyond the last breaker.
+    if (tau >= 2.0 * SURF_SECONDS) return 0.0;
     const int TRAINS[2] = int[2](0, 2);
     const float WEIGHT[2] = float[2](1.0, 0.35);
     float crests = 0.0, rise = 0.0;
@@ -179,9 +182,9 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
     }
     float height = (SWELL_AMP[0] + SWELL_AMP[2]) * sw.strength;
     float breakDepth = clamp(height / 0.78, 0.3, 1.8);
-    float surf = smoothstep(SURF_SECONDS, SURF_SECONDS * 0.3, tau) * (1.0 - smoothstep(SURF_DEPTH * 0.6, SURF_DEPTH, still));
-    float breaking = max(smoothstep(breakDepth * 1.25, breakDepth * 0.55, still), surf) * crests;
-    float runUp = max(1.0 - smoothstep(0.0, 0.3, water), 0.6 * smoothstep(3.0, 0.0, tau));
+    float surf = (1.0 - smoothstep(SURF_SECONDS * 0.3, SURF_SECONDS, tau)) * (1.0 - smoothstep(SURF_DEPTH * 0.6, SURF_DEPTH, still));
+    float breaking = max(1.0 - smoothstep(breakDepth * 0.55, breakDepth * 1.25, still), surf) * crests;
+    float runUp = max(1.0 - smoothstep(0.0, 0.3, water), 0.6 * (1.0 - smoothstep(0.0, 3.0, tau)));
     float edge = runUp * mix(0.3, 1.0, smoothstep(-0.05, 0.15, rise * sw.strength));
     vec2 q = p * 0.025 + vec2(0.010, 0.006) * t;
     float along = smoothstep(0.2, 0.7, valueNoise(q) * 0.7 + valueNoise(q * 2.3 + 7.1) * 0.3);
@@ -192,7 +195,8 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
     float breakers = breaking * mix(0.5, 1.0, along) * 1.4 + edge;
     float fringe = (1.0 - smoothstep(0.0, 5.0, tau)) * (1.0 - smoothstep(0.35, 1.5, still));
     float wash = fringe * mix(0.24, 0.66, along) + 0.35 * runUp;
-    return mix(breakers, wash, overview) * seaState * mix(0.8, 1.0, wind);
+    float shore = 1.0 - smoothstep(SURF_SECONDS, 2.0 * SURF_SECONDS, tau);
+    return mix(breakers, wash, overview) * shore * seaState * mix(0.8, 1.0, wind);
 }
 
 // The swell's gradient as the surface shades it: each train fades out as
