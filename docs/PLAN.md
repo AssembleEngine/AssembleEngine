@@ -14336,9 +14336,44 @@ take them from.
 
 - The builds spread badly: a tick that has any builds five on average, and half of such ticks run theirs on
   one thread (2.9 threads busy on average).
-- TODO: avoidance is the largest step left (PC 3.14 ms, Spark 3.15), some 0.7 ms of it outside its main
-  parallel loop. Also in the service (PC, ms): statuses 0.44, commands 0.28, jobs 0.21, the contexts'
-  scan for stages in use 0.18.
+- TODO: in the service (PC, ms): statuses 0.44, commands 0.28, jobs 0.21, the contexts' scan for stages in
+  use 0.18.
+
+### Avoidance's grid (2026-12-16)
+
+Counted over the recording's battle, a unit's search for its ten nearest looked at 43 others in 7 bucket
+lookups and made 17 insertions. A lookup was two binary searches, each candidate was read from its own
+place in the units, and the units were sorted every tick, the movers once more for a grid of their own.
+
+`ae_nav::avoidance` now:
+
+- counts the units into a table of bucket starts, about 110 by 110 buckets here, so a lookup is two reads.
+  Where the table would hold more than 8 buckets a unit (and more than 4,096), the units are sorted as
+  before: a few units far apart cost what they did;
+- keeps the positions in the grid's order and solves the units in it, so units solved in turn share most
+  of what they read;
+- holds a neighbour as distance² and index in one `u64`, in the same order as the pair;
+- builds the movers' grid only when a unit that avoids stands still. In the battle one always does, so
+  there this saves nothing.
+
+Rings and bucket sizes are as before, and so is every result.
+
+The recording and window of the sections above, one observer, 8 workers, four alternated rounds on each
+machine, mean ms:
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| tick | 17.83 | 16.53 | 17.47 | 15.97 |
+| tick and stream | 19.89 | 18.61 | 19.40 | 17.91 |
+| `host(nav)` | 8.74 | 7.43 | 8.83 | 7.35 |
+| avoidance | 3.14 | 1.68 | 3.13 | 1.52 |
+| of it, building the grids | 0.42 | 0.16 | 0.53 | 0.16 |
+| steering | 2.02 | 2.14 | 1.81 | 1.88 |
+
+Every run ended on the replay's digest.
+
+- TODO: steering's first pass takes 0.11 ms (PC) and 0.07 ms (Spark) longer in every round, though its code
+  is the same. Not looked into.
 
 ## Test run times (2026-12-13)
 
