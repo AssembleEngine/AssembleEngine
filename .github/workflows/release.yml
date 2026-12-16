@@ -28,6 +28,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The glslc the GPU tests pass with on a developer's machine (README
+  # § Requirements). Ubuntu 24.04 packages one years older, and no runner
+  # draws a frame that would show a difference.
+  SHADERC: v2026.4
 
 jobs:
   verify:
@@ -75,12 +79,16 @@ jobs:
         with:
           name: bins-linux-x64
           path: bins
+      - uses: actions/download-artifact@v8
+        with:
+          name: glslc
+          path: glslc
       - name: Pack Skirmish and its map
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends glslc
           mkdir game
-          chmod +x bins/ae-tool
+          chmod +x bins/ae-tool glslc/glslc
+          export GLSLC="$PWD/glslc/glslc"
+          "$GLSLC" --version
           bins/ae-tool pack games/skirmish/content game/skirmish.aegame \
             --module skirmish --client-module skirmish
           bins/ae-tool pack games/skirmish/maps/crossing game/crossing.aemap
@@ -124,18 +132,39 @@ jobs:
         with:
           build-warnings: ""
       - name: Install Linux dependencies
-        # glslc, Fontconfig, and the headers SDL3's source build looks for: it
-        # leaves out each backend it finds no headers for (`check-sdl`).
+        # Fontconfig, and the headers SDL3's source build looks for: it leaves
+        # out each backend it finds no headers for (`check-sdl`).
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            glslc libfontconfig1-dev pkg-config cmake ninja-build \
+            libfontconfig1-dev pkg-config cmake ninja-build \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
             libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev \
             libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
             libdbus-1-dev libibus-1.0-dev libudev-dev
+      - name: Look for glslc in the cache
+        id: glslc
+        if: runner.os == 'Linux'
+        uses: actions/cache@v6
+        with:
+          path: glslc
+          key: glslc-${{ env.SHADERC }}-${{ matrix.platform }}
+      - name: Build glslc
+        if: runner.os == 'Linux' && steps.glslc.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$SHADERC" https://github.com/google/shaderc "$RUNNER_TEMP/shaderc"
+          cd "$RUNNER_TEMP/shaderc"
+          python3 utils/git-sync-deps
+          cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DSHADERC_SKIP_TESTS=ON \
+            -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON
+          cmake --build build --target glslc_exe
+          mkdir "$GITHUB_WORKSPACE/glslc"
+          cp build/glslc/glslc "$GITHUB_WORKSPACE/glslc/"
+      - name: Use it
+        if: runner.os == 'Linux'
+        run: echo "$GITHUB_WORKSPACE/glslc" >> "$GITHUB_PATH"
       - name: Install Windows dependencies
         # glslc, from the Vulkan SDK (as in ci.yml).
         if: runner.os == 'Windows'
@@ -148,6 +177,8 @@ jobs:
             Select-Object -First 1
           if (-not $glslc) { throw "glslc.exe was not installed with the Vulkan SDK" }
           Add-Content -Path $env:GITHUB_PATH -Value $glslc.DirectoryName -Encoding ascii
+
+      - run: glslc --version
 
       - name: Build
         run: >-
@@ -189,6 +220,13 @@ jobs:
           name: symbols-${{ matrix.platform }}
           path: symbols
           if-no-files-found: error
+      # For the `game` job, which compiles Skirmish's shaders.
+      - uses: actions/upload-artifact@v7
+        if: matrix.platform == 'linux-x64'
+        with:
+          name: glslc
+          path: glslc
+          if-no-files-found: error
 
   package:
     name: Package
@@ -199,6 +237,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: "{game,sdk,bins-*}"
           path: parts
       - name: Check what the programs need, and write the archives
         run: |
@@ -237,14 +276,19 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: engine
       - uses: actions/download-artifact@v8
         with:
           name: release
           path: release
       - name: Unpack and play
+        # Without the checkout: the programs were built in one at this path,
+        # and would find its sources.
         run: |
           python=$(command -v python3 || command -v python)
-          "$python" tools/release/release.py unpack release/assemble-engine-*-${{ matrix.platform }}.* run
+          "$python" engine/tools/release/release.py unpack release/assemble-engine-*-${{ matrix.platform }}.* run
+          rm -rf engine
           cd run
           ./ae-client --help > /dev/null
           ./ae-headless --package skirmish.aegame --package crossing.aemap \

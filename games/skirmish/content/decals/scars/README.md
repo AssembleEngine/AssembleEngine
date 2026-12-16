@@ -34,5 +34,5 @@ Client options for inspection:
 
 **Relief modes.** Use `--decal-relief off|normal|rcsm` or press **F6** in
 the client. **F7** cycles debug views and **F9** switches the RCSM overlap policy.
-See [Terrain decal relief](../../../docs/decal-relief.md) for render settings,
+See [Terrain decal relief](../../../../../docs/decal-relief.md) for render settings,
 validation and benchmark commands.

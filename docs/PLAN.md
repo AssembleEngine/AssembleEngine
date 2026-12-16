@@ -14798,7 +14798,9 @@ time, without compiling (but with 17 s of building the client module) and withou
   runs there; one archive a platform plus an SDK archive; a public prerelease straight from the tag,
   with Windows marked as not tested on a real GPU; no licence yet. Checked locally on Linux x86-64
   with the checkout hidden: the three scripts draw their scene, the packed game and one built from
-  the unpacked SDK play to the same checksum. The workflow itself has not run yet.
+  the unpacked SDK play to the same checksum, and the window opens on Wayland and X11 with SDL3 linked
+  in. The workflow itself has not run yet. Seen on the way, on `master` too: on the 2,560-cell map the
+  client draws one frame and then stands still for about 6 s (RTX 3060 Ti); the cause is not known.
   Not built for releases: signing, a join screen, a game other than Skirmish on equal terms (the
   client picks the unit models and the bot, and offers `--battle`, by the name `skirmish`).
   Not built yet: a GPU runner (`ae_render --test gpu -- --ignored --test-threads=1` with the
