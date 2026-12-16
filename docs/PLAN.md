@@ -14373,7 +14373,36 @@ machine, mean ms:
 Every run ended on the replay's digest.
 
 - TODO: steering's first pass takes 0.11 ms (PC) and 0.07 ms (Spark) longer in every round, though its code
-  is the same. Not looked into.
+  is the same. Not looked into; the next section's change to that pass is measured on top of it.
+
+### Steering's first pass (2026-12-16)
+
+Counted over the recording's battle, a tick: about 15,500 units follow a flow field, and each ranked the
+eight cells around it for its next step, though about 13,500 kept the waypoint they had and dropped the
+result. About 16,000 walked their route ahead again, because a context handed to any command makes every unit
+look at its region anew. About 7,300 lines of sight crossed 380,000 cells, with two divisions a cell.
+
+Now:
+
+- a unit that keeps its waypoint only asks whether its cell has a step at all (`FlowField::has_step`);
+- a field's slot remembers that the route ahead of its region was walked, until a context is attached or the
+  hierarchy changes (`FieldSlot::ahead`, `Stage::recheck_ahead`);
+- a line of sight steps through its cells with remainders and divides nothing in the walk.
+
+Two tests compare the line walk and `has_step` with their plain versions, and every result is as before.
+
+The recording and window of the sections above, one observer, 8 workers, four alternated rounds on each
+machine, mean ms:
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| tick | 16.59 | 16.19 | 15.91 | 15.58 |
+| tick and stream | 18.68 | 18.28 | 17.84 | 17.50 |
+| `host(nav)` | 7.46 | 7.03 | 7.34 | 7.04 |
+| steering | 2.15 | 1.74 | 1.89 | 1.63 |
+| of it, the first pass | 1.47 | 1.07 | 1.22 | 0.98 |
+
+Every run ended on the replay's digest.
 
 ## Test run times (2026-12-13)
 
