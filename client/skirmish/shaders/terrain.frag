@@ -369,12 +369,14 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float floorH = top - tiles.params.z;
     Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
     float total = 0.0;
+    float relief = 0.0;
     for (int i = 0; i < 5; i++) {
         float b = w[i] > 0.0 ? max(taps[i].albedo.a + w[i] - floorH, 0.0) : 0.0;
         s.albedo += b * taps[i].albedo.rgb;
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
         s.roughness += b * tiles.roughness[layer[i]].x;
+        relief += b * taps[i].albedo.a;
         total += b;
     }
     // Anti-tiling: a broad brightness variation over every layer.
@@ -384,6 +386,18 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     s.albedo *= 1.0 + (macroNoise - 0.5) * 2.0 * tiles.warp.z;
     s.weights /= total;
     s.roughness /= total;
+    // The same moisture field spans material boundaries. Break its edges
+    // with the existing lookup warp and the layers' actual microrelief.
+    // Keep the high ground dry and let low pockets catch specular light.
+    float height = relief / total;
+    float moisture = 0.24 * (1.0 - macroNoise) + 0.46 * wx + 0.30 * wy + 0.32 * (0.5 - height);
+    float wet = smoothstep(0.50, 0.72, moisture) * (1.0 - cliff);
+    float dry = 1.0 - smoothstep(0.28, 0.49, moisture);
+    float strength = min(tiles.warp.z * 3.0, 1.0);
+    vec3 stain = mix(vec3(1.0), vec3(0.54, 0.62, 0.66), wet);
+    stain += dry * vec3(0.48, 0.07, -0.12);
+    s.albedo *= mix(vec3(1.0), stain, strength);
+    s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
     s.normal = normalize(s.normal);
     return s;
 }
