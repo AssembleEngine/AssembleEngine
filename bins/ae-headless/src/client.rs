@@ -39,11 +39,10 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
     let mut world = rt.world_with(params, workers)?;
 
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed ^ 0x9E37);
-    let net = match o.outage {
-        Some((after, length)) => net.outage(after, length),
-        None => net,
-    };
     let mut session = Session::connect(relay, invite, h, net)?;
+    if let Some((after, length)) = o.outage {
+        session.cut(after, length);
+    }
     let mut bot = None;
     let mut sent_orders = 0usize;
     // Most bundles waiting at once (how far ahead the relay ran), and the

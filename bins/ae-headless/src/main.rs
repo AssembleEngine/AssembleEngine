@@ -129,7 +129,7 @@ struct Opts {
     latency: u64,
     jitter: u64,
     loss: f64,
-    /// `--outage`: the network is cut this long after connecting, for this
+    /// `--outage`: the network is cut this long after the first tick, for this
     /// long.
     outage: Option<(Duration, Duration)>,
     seed: u64,

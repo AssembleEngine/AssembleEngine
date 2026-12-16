@@ -107,7 +107,7 @@ pub struct Online {
     /// A bad network for what this client sends: latency and jitter in ms,
     /// and the part lost (tests).
     pub emulate: (u64, u64, f64),
-    /// When after connecting the network is cut, and for how long (tests).
+    /// When after the first tick the network is cut, and for how long (tests).
     pub outage: Option<(Duration, Duration)>,
 }
 
@@ -1006,11 +1006,11 @@ fn run(
         Some((n, header)) => {
             // Only now: the game starts when every player is there.
             let (latency, jitter, loss) = n.emulate;
-            let mut net = Emulator::new(latency, jitter, loss, 1);
+            let net = Emulator::new(latency, jitter, loss, 1);
+            let mut session = Session::connect(n.relay, n.invite, header, net)?;
             if let Some((after, length)) = n.outage {
-                net = net.outage(after, length);
+                session.cut(after, length);
             }
-            let session = Session::connect(n.relay, n.invite, header, net)?;
             play_online(&mut sim, session, o.own_bot, &ui, &mut show, stop)
         }
         None => play_alone(&mut sim, &ui, &speed, &mut show, stop),

@@ -350,7 +350,7 @@ type Delayed = (Instant, u64, SocketAddr, Vec<u8>);
 /// A seeded bad network on the sending side: every datagram is delayed by
 /// `latency` plus up to `jitter` (so they may arrive out of order), and
 /// dropped with probability `loss`. With no jitter they leave in order. An
-/// [`Emulator::outage`] cuts both ways.
+/// outage ([`client::Session::cut`]) cuts both ways.
 pub struct Emulator {
     pub latency: Duration,
     pub jitter: Duration,
@@ -379,10 +379,9 @@ impl Emulator {
     }
 
     /// Nothing passes, sent or received, from `after` now for `length`.
-    pub fn outage(mut self, after: Duration, length: Duration) -> Self {
+    pub(crate) fn cut_off(&mut self, after: Duration, length: Duration) {
         let from = Instant::now() + after;
         self.outage = Some((from, from + length));
-        self
     }
 
     /// Whether the network is cut now.

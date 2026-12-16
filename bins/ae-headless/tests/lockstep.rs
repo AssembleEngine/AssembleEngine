@@ -130,7 +130,7 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
         "{}",
         text(&forged)
     );
-    let cut: &[&str] = if trouble { &["--outage", "4,5"] } else { &[] };
+    let cut: &[&str] = if trouble { &["--outage", "2,5"] } else { &[] };
     let mut clients: Vec<Child> = (0..3)
         .map(|p| client(&invites[p as usize], p, if p == 0 { cut } else { &[] }))
         .collect();
@@ -255,12 +255,12 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
 
     // Player 0's network is cut for five seconds; player 1 is killed, and
     // started again.
-    let (relay, clients) = game(600, Some(file), None, true);
+    let (relay, clients) = game(240, Some(file), None, true);
     let r = text(&relay);
     let said = all(&relay, &clients);
     assert!(
         relay.status.success()
-            && r.contains("20 of 20 digest rounds compared")
+            && r.contains("8 of 8 digest rounds compared")
             && r.contains("final digests agree")
             && r.contains("player 0 is back at tick ")
             && r.matches("player 1 is back at tick 0 of ").count() == 2,

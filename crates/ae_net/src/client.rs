@@ -76,6 +76,8 @@ pub struct Session {
     last_intended: u64,
     last_repeat: Instant,
     /// The tick the game ends at, and the last one a digest went out for.
+    /// See [`Session::cut`].
+    cut: Option<(Duration, Duration)>,
     end: Option<u64>,
     reported: u64,
     digests: VecDeque<(u64, u128)>,
@@ -108,11 +110,18 @@ impl Session {
             next_input: 0,
             last_intended: 0,
             last_repeat: Instant::now(),
+            cut: None,
             end: None,
             reported: 0,
             digests: VecDeque::new(),
             closed: None,
         })
+    }
+
+    /// Cut the network both ways, `after` the game's first bundle and for
+    /// `length` (tests).
+    pub fn cut(&mut self, after: Duration, length: Duration) {
+        self.cut = Some((after, length));
     }
 
     /// Take what arrived, and see to the connection.
@@ -167,7 +176,8 @@ impl Session {
         // to say.
         let begun = self.tick > 0 || self.live_from > 0 || !self.bundles.is_empty();
         let over = self.end.is_some_and(|end| self.tick >= end);
-        let silent = self.heard.elapsed() > SILENCE;
+        // A world far behind has bundles to run long after the last came.
+        let silent = self.heard.elapsed() > SILENCE && !self.ready();
         let lost = match self.joined {
             true => self.lost.is_some() || begun && !over && silent,
             false => self.lost.is_some() && silent,
@@ -225,6 +235,9 @@ impl Session {
                 .filter(|_| self.joined && b.tick >= self.live_from)
             {
                 p.arrived(b.tick, Instant::now());
+            }
+            if let Some((after, length)) = self.cut.take() {
+                self.link.net.cut_off(after, length);
             }
             self.bundles.insert(b.tick, b);
         }

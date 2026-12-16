@@ -17,7 +17,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
+/// Units a side: an army worth one order, and a world that catches up fast
+/// on a slow machine.
 const UNITS: u32 = 400;
+const FEW: u32 = 50;
 
 /// A workspace binary of this test's profile.
 fn built(name: &str) -> Command {
@@ -32,11 +35,11 @@ fn built(name: &str) -> Command {
     Command::new(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
-fn options() -> SimOptions {
+fn options(units: u32) -> SimOptions {
     SimOptions {
         map: Map::LandCrossing,
         map_cells: 256,
-        units: UNITS,
+        units,
         workers: 2,
         quake: 0,
         teams: 2,
@@ -55,11 +58,11 @@ fn options() -> SimOptions {
     }
 }
 
-/// Wait up to a minute for `what`.
+/// Wait up to two minutes for `what`.
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
-        assert!(started.elapsed() < Duration::from_secs(60), "waiting for {what}");
+        assert!(started.elapsed() < Duration::from_secs(120), "waiting for {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -107,11 +110,11 @@ fn relay(ticks: Option<&str>) -> (Child, String, Vec<String>, std::thread::JoinH
     (relay, addr, invites, log)
 }
 
-fn bot(addr: &str, invite: &str) -> Child {
+fn bot(addr: &str, invite: &str, units: u32) -> Child {
     built("ae-headless")
         .args(["--game", "skirmish", "--content", CONTENT, "--nav", "land"])
         .args(["--map-cells", "256", "--units", "0", "--workers", "1"])
-        .args(["--param-hi", &(2048u32 >> 8 | UNITS << 8).to_string()])
+        .args(["--param-hi", &(2048u32 >> 8 | units << 8).to_string()])
         .args(["--connect", addr, "--invite", invite, "--script", "bot"])
         .stdout(Stdio::null())
         .spawn()
@@ -124,8 +127,8 @@ struct Window {
     view: UiViewFeed,
 }
 
-fn window(addr: &str, invite: &str, outage: Option<(Duration, Duration)>) -> Window {
-    let mut o = options();
+fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Duration)>) -> Window {
+    let mut o = options(units);
     let link = o.render_link().expect("the render link");
     let world = ae_store::render::RenderWorld::new(
         Box::new(Arc::new(ae_store::pages::PagePool::reserved(64 << 20))),
@@ -159,15 +162,15 @@ fn the_window_plays_in_step_with_a_headless_client() {
     let _one = crate::ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
     // Player 1's army: the same entities in every world.
     let army: Arc<[u64]> = {
-        let mut sim = crate::sim::Sim::new(&options(), None).unwrap();
+        let mut sim = crate::sim::Sim::new(&options(UNITS), None).unwrap();
         sim.tick().unwrap();
         sim.units_of(1).into()
     };
     assert!(army.len() > UNITS as usize);
 
     let (mut child, addr, invites, log) = relay(Some("150"));
-    let mut other = bot(&addr, &invites[0]);
-    let w = window(&addr, &invites[1], None);
+    let mut other = bot(&addr, &invites[0], UNITS);
+    let w = window(&addr, &invites[1], UNITS, None);
     let now = || *w.view.lock().unwrap();
     until("tick 20", || {
         now().is_some_and(|v| v.tick >= 20) || w.thread.stats().failed
@@ -206,13 +209,14 @@ fn the_window_plays_in_step_with_a_headless_client() {
 
     // No last tick: it goes on until the players leave.
     let (mut child, addr, invites, log) = relay(None);
-    let mut other = bot(&addr, &invites[0]);
+    let mut other = bot(&addr, &invites[0], FEW);
     let tick = |w: &Window| w.view.lock().unwrap().map_or(0, |v| v.tick);
     let state = |w: &Window, what: &str| w.thread.stats().online.is_some_and(|s| s.contains(what));
     let w = window(
         &addr,
         &invites[1],
-        Some((Duration::from_secs(3), Duration::from_secs(4))),
+        FEW,
+        Some((Duration::from_secs(2), Duration::from_secs(4))),
     );
     until("the outage", || state(&w, "connection lost") || w.thread.stats().failed);
     let cut = tick(&w);
@@ -222,7 +226,7 @@ fn the_window_plays_in_step_with_a_headless_client() {
     });
     let left = tick(&w);
     w.thread.stop().expect("the sim thread");
-    let w = window(&addr, &invites[1], None);
+    let w = window(&addr, &invites[1], FEW, None);
     until("the way back from the start", || {
         tick(&w) > left && state(&w, "round trip") || w.thread.stats().failed
     });

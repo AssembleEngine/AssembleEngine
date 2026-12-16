@@ -118,6 +118,9 @@ struct Peer {
     told_end: bool,
     /// It came back and its world has not caught up: nothing waits for it.
     behind: bool,
+    /// It came back when this tick was the next to close, and no digest
+    /// from there on has agreed yet: if one differs, it is the one wrong.
+    unproven: Option<u64>,
     /// Inputs taken, not yet in a bundle: intended tick -> commands.
     pending: BTreeMap<u64, Vec<Command>>,
     /// The next input needed, and later ones that came before it.
@@ -132,17 +135,23 @@ struct Peer {
 impl Peer {
     /// A connection for this player, with a world at `tick`. What it has
     /// not brought it brings again: inputs from `next_input`, and digests.
-    fn connect(&mut self, id: Id, tick: u64, back: bool) {
+    fn connect(&mut self, id: Id, tick: u64, back: Option<u64>) {
         self.conn = Some(id);
         self.lost = None;
         self.ready = false;
         self.next_bundle = tick;
         self.told_end = false;
-        self.behind = back;
+        self.behind = back.is_some();
+        self.unproven = back;
         // Of a client started again, the old one's are not.
         self.early.clear();
         self.inbox = Inbox::default();
         self.outbox = Outbox::default();
+    }
+
+    /// Its world agreed with the others' at `tick`.
+    fn agreed(&mut self, tick: u64) {
+        self.unproven = self.unproven.filter(|&back| tick < back);
     }
 
     fn expected_back(&self) -> bool {
@@ -189,6 +198,17 @@ impl Lobby {
     }
 }
 
+/// What comparing a round found.
+enum Round {
+    /// The digest, and the players who came back with another world.
+    Agreed {
+        tick: u64,
+        digest: u128,
+        wrong: Vec<usize>,
+    },
+    Differs(u64, BTreeMap<usize, u128>),
+}
+
 /// The digests reported, by tick.
 #[derive(Default)]
 struct Digests {
@@ -216,27 +236,44 @@ impl Digests {
         }
     }
 
-    /// Compare the first round that is waited for by none of `peers`: its
-    /// tick, and what was agreed on or the digests that differ.
-    #[allow(clippy::type_complexity)]
-    fn compare(&mut self, peers: &[Peer]) -> Option<(u64, Result<u128, BTreeMap<usize, u128>>)> {
+    /// Compare the first round that waits for none of `peers`. Players who
+    /// came back and are not proven yet have no say if others reported.
+    fn compare(&mut self, peers: &[Peer]) -> Option<Round> {
         let round = self.open.first_entry()?;
         let waits = |(p, peer): (usize, &Peer)| peer.conn.is_some() && !peer.behind && !round.get().contains_key(&p);
         if peers.iter().enumerate().any(waits) {
             return None;
         }
         let (tick, by) = round.remove_entry();
-        let first = *by.values().next()?;
-        if by.values().any(|d| *d != first) {
-            return Some((tick, Err(by)));
+        let proven = |p: &usize| peers[*p].unproven.is_none();
+        let some_proven = by.keys().any(proven);
+        let mut say = by.iter().filter(|(p, _)| !some_proven || proven(p)).map(|(_, d)| *d);
+        let first = say.next()?;
+        if say.any(|d| d != first) {
+            return Some(Round::Differs(tick, by));
         }
-        self.agreed.insert(tick, (first, by.into_keys().collect()));
-        Some((tick, Ok(first)))
+        let (same, wrong): (Vec<_>, _) = by.keys().partition(|p| by[p] == first);
+        self.agreed.insert(tick, (first, same.into_iter().collect()));
+        Some(Round::Agreed {
+            tick,
+            digest: first,
+            wrong,
+        })
     }
 
     /// Rounds that each of `players` took part in.
     fn complete(&self, players: usize) -> u64 {
         self.agreed.values().filter(|(_, by)| by.len() == players).count() as u64
+    }
+}
+
+/// Close the connection of a player who came back with another world. It may
+/// come again with the right one.
+fn send_away(link: &mut Link, player: usize, peer: &mut Peer, tick: u64) {
+    eprintln!("player {player} came back with a world that differs at tick {tick}");
+    if let Some(id) = peer.conn.take() {
+        link.close(id, DESYNC, &format!("this world differs at tick {tick}"));
+        peer.lost = Some(Instant::now());
     }
 }
 
@@ -300,7 +337,7 @@ fn run() -> Result<bool> {
                             if let Some(old) = peer.conn {
                                 link.close(old, REPLACED, "the player joined again");
                             }
-                            peer.connect(id, tick, lobby.started);
+                            peer.connect(id, tick, lobby.started.then_some(closed));
                             link.send(
                                 id,
                                 &Packet::Joined {
@@ -327,10 +364,11 @@ fn run() -> Result<bool> {
                 (Event::Packet(Packet::Digest { tick, digest }), Some(p)) => {
                     let peer = &mut peers[p];
                     if !digests.report(p, tick, digest) {
-                        eprintln!("player {p} came back with a world that differs at tick {tick}");
-                        link.close(id, DESYNC, &format!("this world differs at tick {tick}"));
-                        peer.conn = None;
+                        send_away(&mut link, p, peer, tick);
                         continue;
+                    }
+                    if digests.agreed.contains_key(&tick) {
+                        peer.agreed(tick);
                     }
                     if tick == last {
                         peer.final_digest = Some(digest);
@@ -413,9 +451,16 @@ fn run() -> Result<bool> {
             started = Instant::now();
             next_close = started;
         }
-        while let Some((tick, round)) = digests.compare(&peers) {
+        while let Some(round) = digests.compare(&peers) {
             match round {
-                Ok(digest) => {
+                Round::Agreed { tick, digest, wrong } => {
+                    for (p, peer) in peers.iter_mut().enumerate() {
+                        if wrong.contains(&p) {
+                            send_away(&mut link, p, peer, tick);
+                        } else if digests.agreed[&tick].1.contains(&p) {
+                            peer.agreed(tick);
+                        }
+                    }
                     // In order: a player who came back may bring an older one.
                     let newer = tick > recorded;
                     if let Some(r) = recorder.as_mut().filter(|_| newer) {
@@ -427,7 +472,7 @@ fn run() -> Result<bool> {
                         })?;
                     }
                 }
-                Err(by_player) if desync == 0 => {
+                Round::Differs(tick, by_player) if desync == 0 => {
                     eprintln!(
                         "DESYNC at tick {tick}: {:?}",
                         by_player
@@ -437,7 +482,7 @@ fn run() -> Result<bool> {
                     );
                     desync = tick;
                 }
-                Err(_) => {}
+                Round::Differs(..) => {}
             }
         }
         // Nothing to wait for once the worlds differ.
@@ -564,4 +609,48 @@ fn run() -> Result<bool> {
         },
     );
     Ok(desync == 0 && agree && complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A player who came back with another world is the one wrong, whichever
+    /// digest comes first; a proven one is as good as any.
+    #[test]
+    fn a_world_brought_back_is_the_one_wrong() {
+        let players = |unproven| {
+            let peer = |u| Peer {
+                unproven: u,
+                ..Peer::default()
+            };
+            [peer(None), peer(None), peer(unproven)]
+        };
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            let mut d = Digests::default();
+            for p in order {
+                assert!(d.report(p, 60, if p == 2 { 9 } else { 5 }));
+            }
+            match d.compare(&players(Some(40))) {
+                Some(Round::Agreed { digest: 5, wrong, .. }) => assert_eq!(wrong, [2]),
+                _ => panic!("no round"),
+            }
+            assert_eq!(d.complete(3), 0);
+            // It comes again, with the right world.
+            assert!(!d.report(2, 60, 9) && d.report(2, 60, 5));
+            assert_eq!(d.complete(3), 1);
+            for p in order {
+                assert!(d.report(p, 90, if p == 2 { 9 } else { 5 }));
+            }
+            assert!(matches!(d.compare(&players(None)), Some(Round::Differs(90, _))));
+        }
+        let mut back = Peer {
+            unproven: Some(40),
+            ..Peer::default()
+        };
+        back.agreed(30);
+        assert_eq!(back.unproven, Some(40), "it may have brought that one from before");
+        back.agreed(60);
+        assert_eq!(back.unproven, None);
+    }
 }
