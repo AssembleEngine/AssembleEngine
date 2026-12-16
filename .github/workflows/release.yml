@@ -26,6 +26,7 @@ concurrency:
 permissions:
   contents: read
 
+# The jobs write to `out/`: `bins/` and `sdk/` are source folders.
 env:
   CARGO_TERM_COLOR: always
   # The glslc the GPU tests pass with on a developer's machine (README
@@ -78,33 +79,33 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: bins-linux-x64
-          path: bins
+          path: out/bins
       - uses: actions/download-artifact@v8
         with:
           name: glslc
           path: glslc
       - name: Pack Skirmish and its map
         run: |
-          mkdir game
-          chmod +x bins/ae-tool glslc/glslc
+          mkdir out/game
+          chmod +x out/bins/ae-tool glslc/glslc
           export GLSLC="$PWD/glslc/glslc"
           "$GLSLC" --version
-          bins/ae-tool pack games/skirmish/content game/skirmish.aegame \
+          out/bins/ae-tool pack games/skirmish/content out/game/skirmish.aegame \
             --module skirmish --client-module skirmish
-          bins/ae-tool pack games/skirmish/maps/crossing game/crossing.aemap
+          out/bins/ae-tool pack games/skirmish/maps/crossing out/game/crossing.aemap
       - name: The SDK and the third-party notices
         run: |
-          python3 tools/release/release.py sdk sdk
-          python3 tools/release/release.py notices game/THIRD_PARTY.txt
+          python3 tools/release/release.py sdk out/sdk
+          python3 tools/release/release.py notices out/game/THIRD_PARTY.txt
       - uses: actions/upload-artifact@v7
         with:
           name: game
-          path: game
+          path: out/game
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: sdk
-          path: sdk
+          path: out/sdk
           if-no-files-found: error
 
   build:
@@ -189,36 +190,36 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python3 tools/release/release.py check-sdl target/release
-          mkdir bins symbols
+          mkdir -p out/bins out/symbols
           for p in ae-client ae-headless ae-relay ae-tool; do
-            objcopy --only-keep-debug "target/release/$p" "symbols/$p.debug"
-            objcopy --strip-all --add-gnu-debuglink="symbols/$p.debug" "target/release/$p" "bins/$p"
+            objcopy --only-keep-debug "target/release/$p" "out/symbols/$p.debug"
+            objcopy --strip-all --add-gnu-debuglink="out/symbols/$p.debug" "target/release/$p" "out/bins/$p"
           done
       - name: Collect the programs, their symbols and Microsoft's C++ runtime
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory bins, symbols | Out-Null
+          New-Item -ItemType Directory out/bins, out/symbols | Out-Null
           foreach ($p in "ae-client", "ae-headless", "ae-relay", "ae-tool") {
-            Copy-Item "target/release/$p.exe" bins
-            Copy-Item "target/release/$($p.Replace('-', '_')).pdb" symbols
+            Copy-Item "target/release/$p.exe" out/bins
+            Copy-Item "target/release/$($p.Replace('-', '_')).pdb" out/symbols
           }
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory |
             Sort-Object FullName | Select-Object -Last 1
           if (-not $crt) { throw "no redistributable C++ runtime under $vs" }
           foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
-            Copy-Item (Join-Path $crt.FullName $dll) bins
+            Copy-Item (Join-Path $crt.FullName $dll) out/bins
           }
       - uses: actions/upload-artifact@v7
         with:
           name: bins-${{ matrix.platform }}
-          path: bins
+          path: out/bins
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: symbols-${{ matrix.platform }}
-          path: symbols
+          path: out/symbols
           if-no-files-found: error
       # For the `game` job, which compiles Skirmish's shaders.
       - uses: actions/upload-artifact@v7
