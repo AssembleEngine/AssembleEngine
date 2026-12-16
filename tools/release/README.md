@@ -16,6 +16,8 @@ Run one of the scripts (`.sh` on Linux, `.bat` on Windows):
 | `battle` | Two bots, 2,000 units a side, on open ground |
 | `battle2` | The same over a causeway on the water map |
 
+The battles show a still picture for several seconds while their large map loads.
+
 For a larger or smaller battle, change `UNITS` in the script or add `--units 500` after it.
 
 - **Windows** may warn that the publisher is unknown, because the programs are not signed.
