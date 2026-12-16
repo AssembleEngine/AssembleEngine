@@ -598,6 +598,10 @@ struct Cohort {
     crowd_keyed_tick: u64,
 }
 
+/// The stages without their context, `(cohort, stage)` by the key they want:
+/// `attach_context` goes to them instead of through every cohort.
+type Waiting = BTreeMap<ContextKey, Vec<(u32, usize)>>;
+
 /// What a batch of `attach_context` calls changed, for `contexts_attached`.
 #[derive(Default)]
 struct Attached {
@@ -702,8 +706,8 @@ pub struct NavService {
     nav: NavRuntimeStats,
     latency_ticks: Vec<u64>,
     latency_ms: Vec<f64>,
-    /// A latency sample came in since the summary.
-    latency_dirty: bool,
+    /// Commands whose route lines are out of date (`route_lines_changed`).
+    route_stale: BTreeSet<u64>,
     last_terrain_edit_tick: Option<u64>,
     /// Union of edited cells not yet reflected in `hierarchy` (those of
     /// the repair in flight and, with `repair_every_ms` 0, of the edits
@@ -835,7 +839,7 @@ impl NavService {
             },
             latency_ticks: Vec::new(),
             latency_ms: Vec::new(),
-            latency_dirty: false,
+            route_stale: BTreeSet::new(),
             last_terrain_edit_tick: None,
             pending_rect: None,
             pending_rects: Vec::new(),
@@ -2447,33 +2451,36 @@ impl NavService {
     /// which checks all of a batch's stages on the pool. A stage is attached
     /// at most once per batch (its cohort's stages share one crowd version),
     /// so checking against its final context is the same as checking here.
-    fn attach_context(&mut self, key: &ContextKey, out: &mut Attached) {
-        let _t = timed("nav.contexts.attach", self.cohorts.len());
+    ///
+    /// `stages` holds at least every stage waiting for `key` (`Waiting`).
+    fn attach_context(&mut self, key: &ContextKey, stages: &[(u32, usize)], out: &mut Attached) {
         let Some((ctx, _)) = self.contexts.get(key) else {
             return;
         };
         let ctx = Arc::clone(ctx);
-        for c in self.cohorts.values_mut() {
-            for (si, st) in c.stages.iter_mut().enumerate() {
-                if st.ctx_key != *key || st.fresh() {
-                    continue;
-                }
-                let crowd_only = st.ctx.as_ref().is_some_and(|old| {
-                    ContextKey {
-                        crowd: key.crowd,
-                        ..old.key.clone()
-                    } == *key
-                });
-                if crowd_only {
-                    out.prune.push((c.id, si));
-                    out.rekeyed.insert(c.id);
-                    out.crowd_touched.insert(c.command_id);
-                } else {
-                    st.slots.clear();
-                    out.touched.insert(c.command_id);
-                }
-                st.ctx = Some(Arc::clone(&ctx));
+        for &(cid, si) in stages {
+            let Some(c) = self.cohorts.get_mut(&cid) else {
+                continue;
+            };
+            let st = &mut c.stages[si];
+            if st.ctx_key != *key || st.fresh() {
+                continue;
             }
+            let crowd_only = st.ctx.as_ref().is_some_and(|old| {
+                ContextKey {
+                    crowd: key.crowd,
+                    ..old.key.clone()
+                } == *key
+            });
+            if crowd_only {
+                out.prune.push((cid, si));
+                out.rekeyed.insert(cid);
+                out.crowd_touched.insert(c.command_id);
+            } else {
+                st.slots.clear();
+                out.touched.insert(c.command_id);
+            }
+            st.ctx = Some(Arc::clone(&ctx));
         }
     }
 
@@ -2632,15 +2639,19 @@ impl NavService {
             }
         }
         if !crowd_touched.is_empty() {
-            self.refresh_route_polylines(&crowd_touched);
+            self.route_lines_changed(&crowd_touched);
         }
         if touched.is_empty() {
             return;
         }
-        for u in &mut self.units {
-            u.last_region = None;
-        }
-        self.refresh_route_polylines(&touched);
+        let n = self.units.len();
+        let work: Vec<_> = self.units.chunks_mut(self.par.piece(n)).collect();
+        self.par.each(n, work, |units| {
+            for u in units {
+                u.last_region = None;
+            }
+        });
+        self.route_lines_changed(&touched);
     }
 
     /// A context failed to build (its target is no longer valid).
@@ -2674,7 +2685,20 @@ impl NavService {
         }
     }
 
-    fn refresh_route_polylines(&mut self, commands: &BTreeSet<u64>) {
+    /// These commands' route lines are out of date. Only a snapshot shows
+    /// them, so `publish_snapshot` traces them.
+    fn route_lines_changed(&mut self, commands: &BTreeSet<u64>) {
+        self.route_stale
+            .extend(commands.iter().filter(|id| self.commands.contains_key(id)));
+    }
+
+    /// Trace the route lines that are out of date, from where each cohort's
+    /// first unit is now.
+    fn refresh_route_polylines(&mut self) {
+        let commands = std::mem::take(&mut self.route_stale);
+        if commands.is_empty() {
+            return;
+        }
         let _t = timed("nav.route_polylines", commands.len());
         // Each cohort's line starts at its first unit (one pass over units,
         // for the cohorts of these commands only).
@@ -2697,7 +2721,7 @@ impl NavService {
         // (command, context, from, target) for every line, in drawing order;
         // the lines are traced on the pool.
         let mut legs: Vec<(u64, &Arc<DestContext>, CellPos, CellPos)> = Vec::new();
-        for &command_id in commands {
+        for &command_id in &commands {
             let Some(rec) = self.commands.get(&command_id) else {
                 continue;
             };
@@ -2724,7 +2748,7 @@ impl NavService {
         for (leg, line) in legs.iter().zip(traced) {
             lines.entry(leg.0).or_default().push(line);
         }
-        for &command_id in commands {
+        for &command_id in &commands {
             if let Some(rec) = self.commands.get_mut(&command_id) {
                 rec.route_polylines = lines.remove(&command_id).unwrap_or_default();
             }
@@ -3166,6 +3190,12 @@ impl NavService {
         drop(scan);
         ae_profile::par::gauge("nav.contexts.wanted", wanted.len() as f64);
         let lookup = timed("nav.contexts.lookup", wanted.len());
+        let mut waiting = Waiting::new();
+        for c in self.cohorts.values() {
+            for (si, st) in c.stages.iter().enumerate().filter(|(_, st)| !st.fresh()) {
+                waiting.entry(st.ctx_key.clone()).or_default().push((c.id, si));
+            }
+        }
         let mut missing: BTreeSet<ContextKey> = BTreeSet::new();
         let mut attached = Attached::default();
         let mut misses = [0usize; 4];
@@ -3185,8 +3215,11 @@ impl NavService {
                 let v = self.crowd_for(cmd).version;
                 let tick = self.tick;
                 let c = self.cohorts.get_mut(&cid).expect("cohort");
-                for st in &mut c.stages {
+                for (si, st) in c.stages.iter_mut().enumerate() {
                     st.ctx_key.crowd = v;
+                    if !st.fresh() {
+                        waiting.entry(st.ctx_key.clone()).or_default().push((cid, si));
+                    }
                 }
                 c.crowd_keyed_tick = tick;
                 key.crowd = v;
@@ -3197,7 +3230,8 @@ impl NavService {
             if let Some((_, used)) = self.contexts.get_mut(&key) {
                 *used = self.tick;
                 self.nav.context_hits += 1;
-                self.attach_context(&key, &mut attached);
+                let stages = waiting.remove(&key).unwrap_or_default();
+                self.attach_context(&key, &stages, &mut attached);
                 continue;
             }
             if key.nav_version != self.hierarchy.version {
@@ -3236,11 +3270,8 @@ impl NavService {
         }
         self.nav.context_misses += keys.len() as u64;
         let h = Arc::clone(&self.hierarchy);
-        let crowds: Vec<(ContextKey, Option<Arc<CrowdMap>>)> = keys
-            .iter()
-            .map(|k| (k.clone(), self.crowd_by_version(k.crowd).cloned()))
-            .collect();
-        let built = self.par.map(&crowds, |(k, m)| build_context(&h, k, m.as_ref()));
+        let jobs: Vec<_> = keys.iter().map(|k| (k, self.crowd_by_version(k.crowd))).collect();
+        let built = self.par.map(&jobs, |&(k, crowd)| build_context(&h, k, crowd));
         let tick = self.tick;
         let _insert = timed("nav.contexts.insert", keys.len());
         for (key, ctx) in keys.into_iter().zip(built) {
@@ -3251,7 +3282,8 @@ impl NavService {
                     self.nav.last_plan_ms = ctx.build_ms;
                     self.contexts.insert(key.clone(), (Arc::new(ctx), tick));
                     self.evict_contexts();
-                    self.attach_context(&key, &mut attached);
+                    let stages = waiting.remove(&key).unwrap_or_default();
+                    self.attach_context(&key, &stages, &mut attached);
                 }
                 None => self.fail_context(&key),
             }
@@ -3888,18 +3920,17 @@ impl NavService {
                 rec.first_move_wall_ms = Some(ms);
                 self.latency_ticks.push(tick.saturating_sub(rec.commit_tick));
                 self.latency_ms.push(ms);
-                self.latency_dirty = true;
             }
         }
     }
 
     /// [`NavRuntimeStats::command_latency`] from the kept samples.
-    fn summarize_latency(&mut self) {
+    fn latency(&self) -> LatencySummary {
         let mut lt = self.latency_ticks.clone();
         lt.sort_unstable();
         let mut lm = self.latency_ms.clone();
         lm.sort_by(|a, b| a.total_cmp(b));
-        self.nav.command_latency = if lt.is_empty() {
+        if lt.is_empty() {
             LatencySummary::default()
         } else {
             let at = |n: usize, p: f64| ae_math::f64::round(((n - 1) as f64) * p) as usize;
@@ -3912,7 +3943,7 @@ impl NavService {
                 p95_ms: lm[at(lm.len(), 0.95)],
                 worst_ms: *lm.last().unwrap(),
             }
-        };
+        }
     }
 
     fn update_command_statuses(&mut self) {
@@ -3963,6 +3994,7 @@ impl NavService {
         if self.command_order.len() > HISTORY_LIMIT {
             let mut over = self.command_order.len() - HISTORY_LIMIT;
             let (commands, received) = (&mut self.commands, &mut self.command_received_at);
+            let stale = &mut self.route_stale;
             self.command_order.retain(|id| {
                 if over == 0 || tallies.contains_key(id) {
                     return true;
@@ -3970,6 +4002,7 @@ impl NavService {
                 over -= 1;
                 commands.remove(id);
                 received.remove(id);
+                stale.remove(id);
                 false
             });
         }
@@ -4032,48 +4065,10 @@ impl NavService {
             };
         }
         drop(statuses);
-        let _stages = timed("nav.statuses.stages", self.cohorts.len());
-        // Latency summary and gauges (instrumentation only): over the latest
-        // samples, recomputed when one came in.
-        if self.latency_dirty {
-            self.latency_dirty = false;
-            let n = self.latency_ticks.len().saturating_sub(LATENCY_SAMPLES);
-            self.latency_ticks.drain(..n);
-            self.latency_ms.drain(..n);
-            self.summarize_latency();
-        }
-        // Cohort stages in use.
-        let (all, cohorts) = (&self.units, &self.cohorts);
-        let mut groups = BTreeSet::new();
-        let mut profiles = BTreeSet::new();
-        for (cid, si) in stages_in_use(&self.par, all) {
-            if let Some(c) = cohorts.get(&cid) {
-                if let Some(st) = c.stages.get(si as usize) {
-                    groups.insert(st.ctx_key.clone());
-                }
-                profiles.insert(c.profile_id);
-            }
-        }
-        self.nav.unique_destination_groups = groups.len();
-        self.nav.active_profiles = profiles.len();
-        self.nav.active_cohorts = self.cohorts.len();
-        self.nav.pending_jobs = self.pending.len();
-        self.nav.cache_hits = self.field_cache.stats.hits;
-        self.nav.cache_misses = self.field_cache.stats.misses;
-        self.nav.cache_fields = self.field_cache.len();
-        self.nav.cache_bytes =
-            self.field_cache.bytes() + self.contexts.values().map(|(c, _)| c.labels.len() * 12).sum::<usize>();
-        self.nav.cache_evictions = self.field_cache.stats.evictions;
-        self.nav.contexts_cached = self.contexts.len();
-        self.nav.hierarchy_bytes = self.hierarchy.bytes();
-        let busy = self.pool.busy_ns() as f64 / 1_000_000.0;
-        self.nav.nav_busy_ms_total = busy;
-        let wall = self.started.elapsed().as_secs_f64() * 1000.0;
-        self.nav.worker_utilization = if wall > 0.0 {
-            busy / (wall * self.cfg.nav_worker_count.max(1) as f64)
-        } else {
-            0.0
-        };
+        // Samples beyond the latest ones (`latency`).
+        let n = self.latency_ticks.len().saturating_sub(LATENCY_SAMPLES);
+        self.latency_ticks.drain(..n);
+        self.latency_ms.drain(..n);
     }
 
     /// Digest of authoritative state. Positions/velocities are hashed by their
@@ -4171,9 +4166,46 @@ impl NavService {
                 UnitMode::Unreachable => out.unreachable += 1,
             }
         }
+        self.gauges(&mut out.nav);
         out.nav.worker_count = self.cfg.nav_worker_count;
         out.nav.fallback_slots = self.fallback_slots.get();
         out
+    }
+
+    /// The figures read off the current state, which nothing in a tick needs.
+    fn gauges(&self, out: &mut NavRuntimeStats) {
+        // Cohort stages in use.
+        let mut groups = BTreeSet::new();
+        let mut profiles = BTreeSet::new();
+        for (cid, si) in stages_in_use(&self.par, &self.units) {
+            if let Some(c) = self.cohorts.get(&cid) {
+                if let Some(st) = c.stages.get(si as usize) {
+                    groups.insert(st.ctx_key.clone());
+                }
+                profiles.insert(c.profile_id);
+            }
+        }
+        out.unique_destination_groups = groups.len();
+        out.active_profiles = profiles.len();
+        out.active_cohorts = self.cohorts.len();
+        out.pending_jobs = self.pending.len();
+        out.cache_hits = self.field_cache.stats.hits;
+        out.cache_misses = self.field_cache.stats.misses;
+        out.cache_fields = self.field_cache.len();
+        out.cache_bytes =
+            self.field_cache.bytes() + self.contexts.values().map(|(c, _)| c.labels.len() * 12).sum::<usize>();
+        out.cache_evictions = self.field_cache.stats.evictions;
+        out.contexts_cached = self.contexts.len();
+        out.hierarchy_bytes = self.hierarchy.bytes();
+        out.command_latency = self.latency();
+        let busy = self.pool.busy_ns() as f64 / 1_000_000.0;
+        out.nav_busy_ms_total = busy;
+        let wall = self.started.elapsed().as_secs_f64() * 1000.0;
+        out.worker_utilization = if wall > 0.0 {
+            busy / (wall * self.cfg.nav_worker_count.max(1) as f64)
+        } else {
+            0.0
+        };
     }
 
     fn unit_field<'a>(
@@ -4191,6 +4223,7 @@ impl NavService {
 
     pub fn publish_snapshot(&mut self) {
         self.ensure_terrain_digest();
+        self.refresh_route_polylines();
         let stats = self.stats();
         let geom = self.hierarchy.terrain.geom.clone();
         // In parallel over ranges of units; each range also lists the first
@@ -5161,6 +5194,8 @@ fn stages_in_use(par: &Par, units: &[Unit]) -> Vec<(u32, u32)> {
                 _ => None,
             })
             .collect();
+        // Units ordered together stand together: most of them go here.
+        used.dedup();
         used.sort_unstable();
         used.dedup();
         used
