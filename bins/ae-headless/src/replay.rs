@@ -258,7 +258,9 @@ fn show(kind: u32, bits: u32) -> String {
 /// recording every tick's digest; the clean run up to the first tick whose
 /// digest differs, dumping every row there; the faulty run again to that
 /// tick, dumping and comparing. A divergence that shows only in a host
-/// service's part (its internal state) is reported as such.
+/// service's part (its internal state) is reported as such. Fields outside
+/// the digest are not compared: they are not sim state, and some differ
+/// between any two runs (`Script::last`, the instance that polled a unit).
 pub fn bisect(o: &Opts, path: &str, inject: &Inject) -> Result<bool> {
     let replay = Replay::load(Path::new(path))?;
     let h = replay.header()?.clone();
@@ -347,7 +349,7 @@ pub fn bisect(o: &Opts, path: &str, inject: &Inject) -> Result<bool> {
                 lines += 1;
                 continue;
             };
-            for f in &c.fields {
+            for f in c.fields.iter().filter(|f| f.hashed()) {
                 let (o0, o1) = (f.offset as usize, (f.offset + f.size) as usize);
                 if a[o0..o1] != b[o0..o1] {
                     if f.size == 4 {
