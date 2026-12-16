@@ -59,6 +59,8 @@ use crate::workers::{ComputePool, WorkerJob, WorkerResult};
 use ae_ground::version::{GroundStore, GroundVersion};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -558,15 +560,18 @@ pub struct SimSnapshot {
 }
 
 /// Field resolution for one (sector, region) of one stage.
-#[derive(Clone)]
 struct FieldSlot {
     key: FieldKey,
     offset: u64,
     next_node: Option<u32>,
     field: Option<Arc<FlowField>>,
+    /// The regions ahead of this one on the route (`regions_ahead`) were all
+    /// found to have their slot. Steering notes it, so that one unit of those
+    /// that enter the region walks the route and not each; whether a unit
+    /// finds it set or walks the route itself, it decides the same.
+    ahead: AtomicBool,
 }
 
-#[derive(Clone)]
 struct Stage {
     target: CellPos,
     tolerance_cells: i32,
@@ -582,6 +587,14 @@ struct Stage {
 impl Stage {
     fn fresh(&self) -> bool {
         self.ctx.as_ref().map(|c| c.key == self.ctx_key).unwrap_or(false)
+    }
+
+    /// Another route, or slots taken away: the routes ahead of the slots are
+    /// to be walked again (`FieldSlot::ahead`).
+    fn recheck_ahead(&mut self) {
+        for slot in self.slots.values_mut().flatten() {
+            *slot.ahead.get_mut() = false;
+        }
     }
 }
 
@@ -2473,6 +2486,7 @@ impl NavService {
                 } == *key
             });
             if crowd_only {
+                st.recheck_ahead();
                 out.prune.push((cid, si));
                 out.rekeyed.insert(cid);
                 out.crowd_touched.insert(c.command_id);
@@ -2972,6 +2986,7 @@ impl NavService {
             let c = self.cohorts.get_mut(&cid).unwrap();
             for st in &mut c.stages {
                 st.slots.retain(|(s, _), _| !dirty.contains(s));
+                st.recheck_ahead();
                 let target = if grid.is_passable(&h.terrain, st.target) {
                     Some(st.target)
                 } else {
@@ -3689,6 +3704,7 @@ impl NavService {
                     offset: rc.offset,
                     next_node: rc.best_exit_far_node,
                     field,
+                    ahead: AtomicBool::new(false),
                 }
             })
         };
@@ -4604,14 +4620,14 @@ fn steer_one(env: &SteerEnv, u: &mut Unit, out: &mut SteerOut, chain: &mut Vec<C
         u.mode = UnitMode::WaitingForNav;
         return Steer::Done(None);
     }
-    if !st.slots.contains_key(&region) {
+    let Some(slot) = st.slots.get(&region) else {
         if !fresh {
             u.mode = UnitMode::WaitingForNav;
             return Steer::Done(None);
         }
         return Steer::NeedSlots;
-    }
-    let Some(slot) = st.slots.get(&region).and_then(|s| s.as_ref()) else {
+    };
+    let Some(slot) = slot else {
         // No route from this region to the stage target (e.g. a unit
         // shoved by collisions into a pocket cut off by slopes).
         if !is_final {
@@ -4625,13 +4641,14 @@ fn steer_one(env: &SteerEnv, u: &mut Unit, out: &mut SteerOut, chain: &mut Vec<C
     };
     // Prefetch fields along the abstract route on entering a region.
     if u.last_region != Some(region) && fresh {
-        if let Some(far) = slot.next_node {
+        if let Some(far) = slot.next_node.filter(|_| !slot.ahead.load(Relaxed)) {
             if regions_ahead(h.hierarchy(pid), ctx, far, PREFETCH_SECTORS)
                 .iter()
                 .any(|r| !st.slots.contains_key(r))
             {
                 return Steer::NeedSlots;
             }
+            slot.ahead.store(true, Relaxed);
         }
         u.last_region = Some(region);
     }
@@ -4703,33 +4720,33 @@ fn steer_one(env: &SteerEnv, u: &mut Unit, out: &mut SteerOut, chain: &mut Vec<C
         u.best_progress = (u.stage_idx, cost);
         u.stuck_ticks = 0;
     }
+    // Steer at the farthest visible cell of the field chain ahead rather than
+    // the next grid neighbour, so units cut straight across open ground
+    // instead of following the octile staircase. Refined every few ticks.
+    // Refreshes are staggered by unit id so a group never recomputes on the
+    // same tick; in between, a unit keeps its waypoint (refining at once when
+    // it reaches it) or takes the plain field step.
+    let far = |u: &Unit, w: Option<(CellPos, u32)>| {
+        w.filter(|&(wc, ws)| {
+            ws == u.stage_idx && wc != nav_cell && geom.cell_center(wc).dist(u.body.pos) > geom.cell_size * 1.5
+        })
+    };
+    let kept = far(u, u.waypoint);
+    let refresh =
+        (tick + u.id as u64).is_multiple_of(WAYPOINT_REFRESH_TICKS) || (u.waypoint.is_some() && kept.is_none());
     let target_pos = if nav_cell != cur_cell {
         // Pushed off the clearance grid: steer back (never teleport).
         out.local_recenters += 1;
         Some(geom.cell_center(nav_cell))
+    } else if let Some((wc, _)) = kept.filter(|_| !refresh) {
+        field
+            .has_step(h.grid(pid), geom.cells_x, nav_cell)
+            .then(|| geom.cell_center(wc))
     } else {
         field
             .best_step_spread(&h.terrain, h.grid(pid), nav_cell, u.id as u64)
             .map(|(next, _, _)| {
-                // Steer at the farthest visible cell of the field chain
-                // ahead rather than the next grid neighbour, so units cut
-                // straight across open ground instead of following the
-                // octile staircase. Refined every few ticks.
-                // Refreshes are staggered by unit id so a group never
-                // recomputes on the same tick; in between, a unit keeps
-                // its waypoint (refining at once when it reaches it) or
-                // takes the plain field step.
-                let far = |w: Option<(CellPos, u32)>| match w {
-                    Some((wc, ws)) => {
-                        ws == u.stage_idx
-                            && wc != nav_cell
-                            && geom.cell_center(wc).dist(u.body.pos) > geom.cell_size * 1.5
-                    }
-                    None => false,
-                };
-                if (tick + u.id as u64).is_multiple_of(WAYPOINT_REFRESH_TICKS)
-                    || (u.waypoint.is_some() && !far(u.waypoint))
-                {
+                if refresh {
                     let route = if fresh && ctx.key.nav_version == h.version {
                         Some((&**ctx, slot.next_node))
                     } else {
@@ -4747,12 +4764,9 @@ fn steer_one(env: &SteerEnv, u: &mut Unit, out: &mut SteerOut, chain: &mut Vec<C
                         .unwrap_or(next);
                     // Only far waypoints are kept, so a unit whose view is
                     // one cell recomputes on its staggered tick only.
-                    u.waypoint = far(Some((wc, u.stage_idx))).then_some((wc, u.stage_idx));
+                    u.waypoint = far(u, Some((wc, u.stage_idx)));
                 }
-                match u.waypoint {
-                    Some((wc, _)) if far(u.waypoint) => geom.cell_center(wc),
-                    _ => geom.cell_center(next),
-                }
+                geom.cell_center(far(u, u.waypoint).map_or(next, |(wc, _)| wc))
             })
     };
     match target_pos {
@@ -5098,26 +5112,47 @@ fn line_clear_within(
 ) -> bool {
     let grid = h.grid(profile_id);
     let terrain = &h.terrain;
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    let steps = dx.abs().max(dy.abs()).max(1);
-    let mut prev = a;
+    let geom = &terrain.geom;
+    // With both ends on the map every cell between them is.
+    if !geom.in_bounds(a) || !geom.in_bounds(b) {
+        return false;
+    }
+    let open = |i: usize| grid.passable[i] != 0;
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let steps = ax.max(ay);
+    let (sx, sy) = (dx.signum(), dy.signum());
+    let (ix, iy) = (sx as isize, sy as isize * geom.cells_x as isize);
+    // Cell i of the line is `a + d * i / steps`, rounded toward `a`: each axis
+    // steps when its remainder comes to `steps`.
+    let (mut c, mut at) = (a, geom.cell_index(a));
+    let (mut rx, mut ry) = (0, 0);
     for i in 0..=steps {
-        let c = CellPos::new(a.x + dx * i / steps, a.y + dy * i / steps);
-        if !grid.is_passable(terrain, c) || terrain.move_cost[terrain.geom.cell_index(c)] > max_cost {
+        if !open(at) || terrain.move_cost[at] > max_cost {
             return false;
         }
         if crowd.is_some_and(|(m, level)| m.raw_level_at(c) > level) {
             return false;
         }
-        if prev.x != c.x
-            && prev.y != c.y
-            && (!grid.is_passable(terrain, CellPos::new(c.x, prev.y))
-                || !grid.is_passable(terrain, CellPos::new(prev.x, c.y)))
-        {
+        if i == steps {
+            break;
+        }
+        rx += ax;
+        ry += ay;
+        let (step_x, step_y) = (rx >= steps, ry >= steps);
+        if step_x && step_y && (!open(at.wrapping_add_signed(ix)) || !open(at.wrapping_add_signed(iy))) {
             return false;
         }
-        prev = c;
+        if step_x {
+            rx -= steps;
+            c.x += sx;
+            at = at.wrapping_add_signed(ix);
+        }
+        if step_y {
+            ry -= steps;
+            c.y += sy;
+            at = at.wrapping_add_signed(iy);
+        }
     }
     true
 }
@@ -5204,4 +5239,58 @@ fn stages_in_use(par: &Par, units: &[Unit]) -> Vec<(u32, u32)> {
     used.sort();
     used.dedup();
     used
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nav::default_profiles;
+    use crate::terrain::TestTerrain;
+
+    /// The line walk steps to the cells that dividing at each one gives.
+    #[test]
+    fn a_line_is_clear_where_its_cells_are() {
+        let mut rng = Rng::new(23);
+        let (w, h) = (90, 70);
+        let mut tt = TestTerrain::new(w, h);
+        for c in &mut tt.cost {
+            *c = rng.range_i32(8, 20) as u8;
+        }
+        for _ in 0..40 {
+            let (x, y) = (rng.range_i32(0, w - 4), rng.range_i32(0, h - 4));
+            tt.wall(x, y, x + rng.range_i32(0, 3), y + rng.range_i32(0, 3));
+        }
+        let profiles = default_profiles(1.0);
+        let nav = NavHierarchy::build(Arc::new(tt.into_terrain(1)), &profiles);
+        let pid = profiles[0].id;
+        let (grid, t) = (nav.grid(pid), &nav.terrain);
+        let slow = |a: CellPos, b: CellPos, max_cost: u8| {
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let steps = dx.abs().max(dy.abs()).max(1);
+            let mut prev = a;
+            (0..=steps).all(|i| {
+                let c = CellPos::new(a.x + dx * i / steps, a.y + dy * i / steps);
+                let corners = prev.x == c.x
+                    || prev.y == c.y
+                    || (grid.is_passable(t, CellPos::new(c.x, prev.y))
+                        && grid.is_passable(t, CellPos::new(prev.x, c.y)));
+                prev = c;
+                corners && grid.is_passable(t, c) && t.move_cost[t.geom.cell_index(c)] <= max_cost
+            })
+        };
+        let mut seen = [0; 2];
+        for _ in 0..40_000 {
+            let mut cell = |near: CellPos, r: i32| {
+                CellPos::new(near.x + rng.range_i32(-r, r + 1), near.y + rng.range_i32(-r, r + 1))
+            };
+            let a = cell(CellPos::new(w / 2, h / 2), 50);
+            let b = cell(a, 30);
+            for max_cost in [u8::MAX, 18] {
+                let clear = line_clear_within(&nav, pid, a, b, max_cost, None);
+                assert_eq!(clear, slow(a, b, max_cost), "{a:?} to {b:?}, at most {max_cost}");
+                seen[clear as usize] += 1;
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 2000), "blocked and clear: {seen:?}");
+    }
 }

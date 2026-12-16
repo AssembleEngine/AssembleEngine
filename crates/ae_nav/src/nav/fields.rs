@@ -333,6 +333,25 @@ impl FlowField {
         Some((c.0, c.1, c.2))
     }
 
+    /// Whether [`Self::best_step_spread`] has a step from `at`.
+    pub fn has_step(&self, grid: &ProfileGrid, cells_x: i32, at: CellPos) -> bool {
+        let Some(i) = self.idx(at.x, at.y) else {
+            return false;
+        };
+        let here = self.cost_to_go[i];
+        if here == u64::MAX {
+            return false;
+        }
+        if self.exit_dir[i] != NO_EXIT {
+            return true;
+        }
+        let passable = |x: i32, y: i32| self.idx(x, y).is_some() && grid.passable[(y * cells_x + x) as usize] != 0;
+        NEIGHBORS8.iter().any(|&(dx, dy)| {
+            let c = CellPos::new(at.x + dx, at.y + dy);
+            self.cost_at(c) < here && passable(c.x, c.y) && diagonal_corner_ok(passable, at.x, at.y, dx, dy)
+        })
+    }
+
     /// Step used to walk a unit's look-ahead chain. Candidates must strictly
     /// decrease cost-to-go; among those within `band` of the best
     /// `edge + D(v)` total, the one closest to the straight line
@@ -535,6 +554,47 @@ mod tests {
             seeds,
             crowd: Vec::new(),
         }
+    }
+
+    /// `has_step` says whether `best_step_spread` has one, at every cell.
+    #[test]
+    fn a_cell_has_a_step_where_one_is_found() {
+        let mut rng = crate::rng::Rng::new(31);
+        let mut tt = TestTerrain::new(48, 48);
+        for _ in 0..60 {
+            let (x, y) = (rng.range_i32(0, 46), rng.range_i32(0, 46));
+            tt.wall(x, y, x + rng.range_i32(0, 2), y + rng.range_i32(0, 2));
+        }
+        let t = tt.into_terrain(1);
+        let profile = crate::nav::default_profiles(1.0)[0].clone();
+        let grid = ProfileGrid::build(&t, &profile);
+        let mut seen = [0; 2];
+        for _ in 0..200 {
+            let cell = CellPos::new(rng.range_i32(0, 48), rng.range_i32(0, 48));
+            let key = FieldKey {
+                profile_id: profile.id,
+                sector: t.geom.sector_of(cell),
+                sector_version: 1,
+                seeds: vec![GateSeed {
+                    cell,
+                    exit_dir: if rng.range_i32(0, 2) == 0 { NO_EXIT } else { 0 },
+                    downstream_cost: 0,
+                }],
+                crowd: Vec::new(),
+            };
+            let Some(f) = build_flow_field(&t, &grid, key) else {
+                continue;
+            };
+            for y in f.y0 - 1..=f.y0 + f.h {
+                for x in f.x0 - 1..=f.x0 + f.w {
+                    let at = CellPos::new(x, y);
+                    let has = f.has_step(&grid, t.geom.cells_x, at);
+                    assert_eq!(has, f.best_step_spread(&t, &grid, at, 7).is_some(), "{at:?}");
+                    seen[has as usize] += 1;
+                }
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 500), "without and with: {seen:?}");
     }
 
     #[test]
