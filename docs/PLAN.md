@@ -2174,7 +2174,8 @@ until 2026-12-16):
     its clock (`playout`) takes no bundle from before it joined. The window shows 30 ticks a second of
     those it runs; effects and sounds of the others are dropped (`view_fx`).
   - The relay keeps the digest agreed on at each checkpoint: one brought late is compared with it. A
-    world that differs is sent away, and the game goes on. With `--ticks` the game is complete only
+    world that differs is sent away, and the game goes on; so is one whose digest comes before the
+    others', until one of its digests since it came back has agreed. With `--ticks` the game is complete only
     if every player reported every checkpoint, whenever it did; a game one player never came back to
     is incomplete (exit 1).
   - The newest connection of a player is the one; the older is closed and does not try again. While
@@ -2206,13 +2207,13 @@ until 2026-12-16):
 - Test `bins/ae-headless/tests/lockstep.rs` (builds `ae-relay`): 3 clients, 30 ms + 0..20 ms jitter +
   5% loss, 120 ticks: a client with a wrong token is refused, then in sync, 4 digest rounds, every
   order sent accounted for, the recording verifies; then a bit flipped in one client after tick 40 is
-  reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. In a third game of 600
+  reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. In a third game of 240
   ticks one client's network is cut for 5 s (`--outage`) and another is killed, started again with a
-  world that differs (sent away), then as it was: 20 of 20 rounds with all three, and no order of the
+  world that differs (sent away), then as it was: 8 of 8 rounds with all three, and no order of the
   cut one lost or taken twice. `ae_net`'s own tests
   cover the connection under 10% loss, a wrong certificate and the repeats.
 - Test `bins/ae-client/src/online_test.rs`: the window's sim thread, streaming, as player 1 against an
-  `ae-headless` bot (400 foxes a side, the relay on the same bad network): 5 digest rounds in sync,
+  `ae-headless` bot (400 foxes a side, then 50, the relay on the same bad network): 5 digest rounds in sync,
   an order to the whole army arrives once, an order from before the side was known and the observer
   key do nothing; then a game without an end: its network is cut for 4 s and it catches up, it leaves,
   and a new one with the same invite catches up from tick 0.
