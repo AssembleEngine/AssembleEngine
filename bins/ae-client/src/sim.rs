@@ -9,12 +9,20 @@
 //!
 //! The player's orders name sim entities (the module's selection): an
 //! order moves only the observer's own units.
+//!
+//! In a network game ([`Online`]) the ticks are the relay's bundles and
+//! nothing else: the player's orders go to the relay and come back in one,
+//! no bot plays the other side, and the observer is the player the relay
+//! says this client is.
 
 use ae_ground::out::GroundOut;
 use ae_nav::math::TICK_SECONDS;
+use ae_net::client::{CHECKPOINT_EVERY, Session};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite};
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};
+use ae_replay::Header;
 use ae_sdk::Entity;
 use ae_sdk::nav::MoveOrder;
 use ae_sensors::{Bits, SensorGrid};
@@ -88,6 +96,16 @@ pub struct SimOptions {
     pub channels: ae_store::channel::Channels,
 }
 
+/// `--connect`: a game through `ae-relay`.
+#[derive(Clone, Debug)]
+pub struct Online {
+    pub relay: std::net::SocketAddr,
+    pub invite: Invite,
+    /// The mounted packages, `name@version` in mount order: every player's
+    /// must be the same.
+    pub packages: Vec<String>,
+}
+
 /// A player's action from the window, in world coordinates.
 #[derive(Clone, Debug)]
 pub enum UiInput {
@@ -137,6 +155,8 @@ pub const MIN_SPEED: f32 = 0.25;
 pub struct SimSpeed {
     speed: Arc<AtomicU32>,
     paused: Arc<AtomicBool>,
+    /// A network game's: the relay sets the pace, for every player.
+    fixed: bool,
 }
 
 impl Default for SimSpeed {
@@ -144,6 +164,7 @@ impl Default for SimSpeed {
         Self {
             speed: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             paused: Arc::new(AtomicBool::new(false)),
+            fixed: false,
         }
     }
 }
@@ -153,7 +174,22 @@ impl SimSpeed {
         f32::from_bits(self.speed.load(Ordering::Relaxed))
     }
 
+    /// The relay's pace: neither the speed nor the pause changes.
+    pub fn fixed() -> Self {
+        Self {
+            fixed: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_fixed(&self) -> bool {
+        self.fixed
+    }
+
     fn set(&self, speed: f32) -> f32 {
+        if self.fixed {
+            return self.current();
+        }
         self.speed.store(speed.to_bits(), Ordering::Relaxed);
         speed
     }
@@ -164,7 +200,7 @@ impl SimSpeed {
 
     /// Pause if running, resume if paused; returns the new state.
     pub fn toggle_pause(&self) -> bool {
-        let paused = !self.paused();
+        let paused = !self.paused() && !self.fixed;
         self.paused.store(paused, Ordering::Relaxed);
         paused
     }
@@ -257,6 +293,25 @@ impl SimOptions {
         Ok(Arc::new(
             RenderLink::new(schema.render_components()).with_models(models),
         ))
+    }
+
+    /// What every player of a network game must have the same, as
+    /// `ae-headless` describes its world too.
+    pub fn header(&mut self, packages: &[String]) -> Result<Header> {
+        anyhow::ensure!(
+            self.starts.is_empty(),
+            "a network game starts at the map's own start points"
+        );
+        let mut config = std::collections::BTreeMap::new();
+        if !self.mounts.is_empty() {
+            let mut vfs = ae_vfs::Vfs::new();
+            for m in &self.mounts {
+                vfs.mount(m)?;
+            }
+            config = Header::content(vfs.content_hash()?, packages);
+        }
+        config.extend(self.plugin().config());
+        Header::of(&self.module()?, [self.param(), self.param2], config, CHECKPOINT_EVERY)
     }
 
     fn plugin(&self) -> NavPlugin {
@@ -580,14 +635,50 @@ impl Sim {
         Ok(ids.iter().copied().filter(|e| own.contains(e)).collect())
     }
 
-    /// One tick with the player's actions since the last: a move becomes
-    /// one `MoveOrder` (or unit command) per ordered own unit, all in one
-    /// group.
+    /// One tick with the player's actions since the last, and the bots'.
     pub fn tick_with(&mut self, inputs: &[UiInput]) -> Result<()> {
         if inputs.iter().any(|input| matches!(input, UiInput::NextObserver)) && self.allies > 0 {
             self.switch_observer((self.observer + 1) % self.allies)?;
         }
         let mut bundle = TickBundle::new(self.world.tick);
+        self.orders(inputs, &mut bundle.commands)?;
+        self.bot_orders(&mut bundle.commands)?;
+        self.run(&bundle)
+    }
+
+    /// One tick of `bundle`, as it is.
+    pub fn run(&mut self, bundle: &TickBundle) -> Result<()> {
+        self.rt.tick_with(&mut self.world, self.workers, bundle)?;
+        Ok(())
+    }
+
+    /// What the bots here order.
+    pub fn bot_orders(&self, commands: &mut Vec<Command>) -> Result<()> {
+        for b in &self.bots {
+            b.commands(&self.rt, &self.world, commands)?;
+        }
+        Ok(())
+    }
+
+    /// Play allyteam `player` of a network game, before its first tick: see
+    /// the world as it, with its bot if `bot`; the others' are not here.
+    pub fn join(&mut self, player: u32, bot: bool) -> Result<()> {
+        anyhow::ensure!(
+            player < self.allies,
+            "the relay has more players than the game's {} sides",
+            self.allies
+        );
+        self.bots.retain(|b| bot && b.ally == player);
+        self.switch_observer(player)
+    }
+
+    pub fn digest(&self) -> Result<u128> {
+        Ok(self.rt.digest(&self.world)?.total)
+    }
+
+    /// The player's actions as commands: a move becomes one `MoveOrder` (or
+    /// unit command) per ordered own unit, all in one group.
+    pub fn orders(&self, inputs: &[UiInput], commands: &mut Vec<Command>) -> Result<()> {
         let ally = self.observer;
         for input in inputs {
             if let UiInput::Attack {
@@ -601,7 +692,7 @@ impl Sim {
             {
                 for e in self.own(ids)? {
                     let c = ae_bot::attack_command(ally, stream, e, *target, *append);
-                    bundle.commands.push(c);
+                    commands.push(c);
                 }
             }
             let UiInput::Move {
@@ -620,7 +711,7 @@ impl Sim {
             }
             let group = 1u64 << 43 | self.world.tick << 8 | ally as u64;
             for e in self.own(ids)? {
-                bundle.commands.push(match self.unit_command {
+                commands.push(match self.unit_command {
                     Some(stream) => ae_bot::unit_command(
                         ally,
                         stream,
@@ -648,10 +739,6 @@ impl Sim {
                 });
             }
         }
-        for b in &self.bots {
-            b.commands(&self.rt, &self.world, &mut bundle.commands)?;
-        }
-        self.rt.tick_with(&mut self.world, self.workers, &bundle)?;
         Ok(())
     }
 
@@ -711,7 +798,7 @@ impl Sim {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SimStats {
     pub tick: u64,
     /// Rows the last stream wrote.
@@ -727,6 +814,8 @@ pub struct SimStats {
     pub ready: bool,
     /// The sim stopped with an error (printed when it happened).
     pub failed: bool,
+    /// A network game's state, for the title bar.
+    pub online: Option<String>,
 }
 
 /// Who the UI shows the world as: the observer's allyteam ([`SPECTATOR`]:
@@ -760,6 +849,7 @@ impl SimThread {
         ui: UiQueue,
         speed: SimSpeed,
         ui_view: Option<UiViewFeed>,
+        online: Option<Online>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Mutex::new(SimStats::default()));
@@ -767,7 +857,18 @@ impl SimThread {
         let handle = std::thread::Builder::new()
             .name("sim".into())
             .spawn(move || {
-                let result = run(o, &link, ground, vision, ui, speed, ui_view.as_ref(), &stop2, &stats2);
+                let result = run(
+                    o,
+                    &link,
+                    ground,
+                    vision,
+                    ui,
+                    speed,
+                    ui_view.as_ref(),
+                    online,
+                    &stop2,
+                    &stats2,
+                );
                 if let Err(error) = &result {
                     if let Some(feed) = &ui_view {
                         *feed.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -786,7 +887,7 @@ impl SimThread {
     }
 
     pub fn stats(&self) -> SimStats {
-        *self.stats.lock().unwrap_or_else(|p| p.into_inner())
+        self.stats.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     pub fn stop(mut self) -> Result<SimStats> {
@@ -800,19 +901,83 @@ impl SimThread {
     }
 }
 
+/// Where each tick goes: the module's render world, the HUD's view and the
+/// window's numbers.
+struct Show<'a> {
+    link: &'a RenderLink,
+    ui_view: Option<&'a UiViewFeed>,
+    stats: &'a Mutex<SimStats>,
+    /// Since the last report: ticks, their time and their streams', ms.
+    count: u32,
+    tick_sum: f64,
+    capture_sum: f64,
+    since: Instant,
+}
+
+impl Show<'_> {
+    /// Forget what is not reported yet.
+    fn reset(&mut self) {
+        (self.tick_sum, self.capture_sum, self.count) = (0.0, 0.0, 0);
+        self.since = Instant::now();
+    }
+
+    /// The tick that began at `t0` ran: show it over the next `period`. Its
+    /// time and its stream's, ms.
+    fn tick(&mut self, sim: &mut Sim, t0: Instant, period: Duration, late: u64) -> Result<(f64, f64)> {
+        let t1 = Instant::now();
+        sim.stream(self.link, period)?;
+        let (tick_ms, stream_ms) = ((t1 - t0).as_secs_f64() * 1e3, t1.elapsed().as_secs_f64() * 1e3);
+        if let Some(feed) = self.ui_view {
+            *feed.lock().unwrap_or_else(|p| p.into_inner()) = sim.ui_view();
+        }
+        self.tick_sum += tick_ms;
+        self.capture_sum += stream_ms;
+        self.count += 1;
+        let elapsed = self.since.elapsed().as_secs_f32();
+        if self.count == 30 || elapsed >= 0.5 {
+            let actual_speed = if elapsed > 0.0 {
+                self.count as f32 * TICK_SECONDS / elapsed
+            } else {
+                0.0
+            };
+            let mut s = self.stats.lock().unwrap_or_else(|p| p.into_inner());
+            *s = SimStats {
+                tick: sim.world.tick,
+                units: sim.streamed.rows,
+                tick_ms: self.tick_sum / self.count as f64,
+                capture_ms: self.capture_sum / self.count as f64,
+                actual_speed,
+                late,
+                ready: true,
+                failed: false,
+                online: s.online.take(),
+            };
+            drop(s);
+            self.reset();
+        }
+        Ok((tick_ms, stream_ms))
+    }
+
+    fn online(&self, state: String) {
+        self.stats.lock().unwrap_or_else(|p| p.into_inner()).online = Some(state);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run(
-    o: SimOptions,
+    mut o: SimOptions,
     link: &RenderLink,
     ground: Arc<GroundOut>,
     vision: Option<Arc<VisionFeed>>,
     ui: UiQueue,
     speed: SimSpeed,
     ui_view: Option<&UiViewFeed>,
+    online: Option<Online>,
     stop: &AtomicBool,
     stats: &Mutex<SimStats>,
 ) -> Result<()> {
     let started = Instant::now();
+    let header = online.as_ref().map(|n| o.header(&n.packages)).transpose()?;
     let mut sim = Sim::new(&o, Some(ground))?;
     if let Some(feed) = vision {
         sim = sim.with_vision(feed);
@@ -823,11 +988,30 @@ fn run(
         o.workers,
         started.elapsed().as_secs_f32()
     );
+    let mut show = Show {
+        link,
+        ui_view,
+        stats,
+        count: 0,
+        tick_sum: 0.0,
+        capture_sum: 0.0,
+        since: Instant::now(),
+    };
+    match online.zip(header) {
+        Some((n, header)) => {
+            // Only now: the game starts when every player is there.
+            let session = Session::connect(n.relay, n.invite, header, Emulator::new(0, 0, 0.0, 0))?;
+            play_online(&mut sim, session, o.own_bot, &ui, &mut show, stop)
+        }
+        None => play_alone(&mut sim, &ui, &speed, &mut show, stop),
+    }
+}
+
+/// Tick at the nav rate times `speed`.
+fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, stop: &AtomicBool) -> Result<()> {
     let mut rate = speed.current();
     let mut period = Duration::from_secs_f32(TICK_SECONDS / rate);
     let mut next = Instant::now();
-    let (mut tick_sum, mut capture_sum, mut count) = (0.0, 0.0, 0u32);
-    let mut report_started = Instant::now();
     let mut late = 0;
     let mut par = ParWindow::from_env();
     while !stop.load(Ordering::Relaxed) {
@@ -835,8 +1019,7 @@ fn run(
             // No ticks while paused; on resume, schedule from now and do
             // not let the idle time count against the measured tick rate.
             next = Instant::now();
-            report_started = Instant::now();
-            (tick_sum, capture_sum, count) = (0.0, 0.0, 0);
+            show.reset();
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
@@ -853,44 +1036,10 @@ fn run(
         let t0 = Instant::now();
         let inputs = std::mem::take(&mut *ui.lock().unwrap_or_else(|p| p.into_inner()));
         sim.tick_with(&inputs)?;
-        let t1 = Instant::now();
         // Interpolate over the tick length the viewer actually sees.
-        sim.stream(link, period)?;
+        let (tick_ms, stream_ms) = show.tick(sim, t0, period, late)?;
         if let Some(p) = &mut par {
-            p.after(
-                sim.world.tick,
-                (t1 - t0).as_secs_f64() * 1e3,
-                t1.elapsed().as_secs_f64() * 1e3,
-                late,
-                sim.streamed.rows,
-            );
-        }
-        if let Some(feed) = ui_view {
-            *feed.lock().unwrap_or_else(|p| p.into_inner()) = sim.ui_view();
-        }
-        tick_sum += (t1 - t0).as_secs_f64() * 1e3;
-        capture_sum += t1.elapsed().as_secs_f64() * 1e3;
-        count += 1;
-        let elapsed = report_started.elapsed().as_secs_f32();
-        if count == 30 || (count > 0 && elapsed >= 0.5) {
-            let actual_speed = if elapsed > 0.0 {
-                count as f32 * TICK_SECONDS / elapsed
-            } else {
-                0.0
-            };
-            let mut s = stats.lock().unwrap_or_else(|p| p.into_inner());
-            *s = SimStats {
-                tick: sim.world.tick,
-                units: sim.streamed.rows,
-                tick_ms: tick_sum / count as f64,
-                capture_ms: capture_sum / count as f64,
-                actual_speed,
-                late,
-                ready: true,
-                failed: false,
-            };
-            (tick_sum, capture_sum, count) = (0.0, 0.0, 0);
-            report_started = Instant::now();
+            p.after(sim.world.tick, tick_ms, stream_ms, late, sim.streamed.rows);
         }
         if !period.is_zero() {
             next += period;
@@ -907,6 +1056,92 @@ fn run(
         }
     }
     Ok(())
+}
+
+/// Run the relay's bundles, each when it is due on this client's clock
+/// (`ae_net::playout`), until the game or the window closes. After the game
+/// the world stays as it was.
+fn play_online(
+    sim: &mut Sim,
+    mut session: Session,
+    bot: bool,
+    ui: &UiQueue,
+    show: &mut Show,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let mut joined = None;
+    // Ticks whose bundle came after the one before had been shown in full.
+    let mut late = 0;
+    let mut shown_until: Option<Instant> = None;
+    show.online("connecting to the relay".into());
+    while !stop.load(Ordering::Relaxed) {
+        session.poll()?;
+        if let Some(closed) = session.closed() {
+            anyhow::ensure!(joined.is_some(), "no game with the relay: {}", closed.reason);
+            let how = match closed.code {
+                Some(IN_SYNC) => "game over".to_string(),
+                Some(DESYNC) => format!("game over: the worlds differ ({})", closed.reason),
+                _ => format!("disconnected: {}", closed.reason),
+            };
+            eprintln!(
+                "network game: {how}, at tick {}; {}",
+                sim.world.tick,
+                network(&session, late)
+            );
+            show.online(how);
+            return Ok(());
+        }
+        if let Some(player) = session.player().filter(|_| joined.is_none()) {
+            sim.join(player, bot)?;
+            joined = Some(player);
+            eprintln!("network game: joined as player {player}");
+            show.online(format!("player {player}, waiting for the others"));
+        }
+        let inputs = std::mem::take(&mut *ui.lock().unwrap_or_else(|p| p.into_inner()));
+        let mut orders = Vec::new();
+        if joined.is_some() {
+            sim.orders(&inputs, &mut orders)?;
+        }
+        let due = session.due();
+        if due {
+            sim.bot_orders(&mut orders)?;
+        }
+        session.order(orders)?;
+        if due && let Some((bundle, period)) = session.take() {
+            let t0 = Instant::now();
+            late += shown_until.is_some_and(|t| t0 > t + Duration::from_millis(5)) as u64;
+            sim.run(&bundle)?;
+            show.tick(sim, t0, period, late)?;
+            shown_until = Some(t0 + period);
+            if sim.world.tick.is_multiple_of(15) {
+                let player = joined.unwrap_or_default();
+                show.online(format!("player {player}, {}", network(&session, late)));
+            }
+        }
+        if session.wants_digest() {
+            session.report(sim.digest()?)?;
+        }
+        session.flush();
+        if !session.due() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    eprintln!(
+        "network game: left at tick {}; {}",
+        sim.world.tick,
+        network(&session, late)
+    );
+    session.leave();
+    Ok(())
+}
+
+/// How the connection does, and what the ticks' delay follows from it.
+fn network(session: &Session, late: u64) -> String {
+    format!(
+        "round trip {:.0} ms, ticks held {:.0} ms, {late} late",
+        session.rtt().as_secs_f64() * 1e3,
+        session.held().as_secs_f64() * 1e3
+    )
 }
 
 /// `AE_PAR_STATS=FROM-TO[,EVERY]`: parallel-section statistics and

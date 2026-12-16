@@ -178,6 +178,12 @@
 //! content, a map package's terrain and start points (`ae_map`), e.g.
 //! `--package skirmish.aegame --package crossing.aemap`.
 //!
+//! `--connect ADDR --invite INVITE` plays through `ae-relay`, which prints
+//! an invite for each player: the invite says which side this client plays.
+//! The other players must have the same game, content, map, `--units` and
+//! parameters. There is no pause, no speed and no other observer; `--battle`
+//! lets this side's bot play it. Closing the window leaves the game.
+//!
 //! `--teams N` splits a test guest's map units into N allyteams (with
 //! sensors; the skirmish game always has two); `--observer K` (default 0
 //! with teams; `all` for everything) draws the world as allyteam K sees it (Skirmish's stream system): its
@@ -205,6 +211,8 @@ mod ground;
 mod hud;
 mod input;
 mod models;
+#[cfg(test)]
+mod online_test;
 mod play;
 mod shadow_pages;
 mod sim;
@@ -416,6 +424,8 @@ struct Options {
     game: String,
     content: Option<String>,
     param: Option<u64>,
+    /// `--connect` and `--invite`.
+    online: Option<sim::Online>,
     /// The second game parameter: `--param2`, with `--crater-scale`'s
     /// bits (Skirmish's `crater_percent`).
     param2: u64,
@@ -492,6 +502,7 @@ impl Default for Options {
             teams: 0,
             observer: None,
             own_bot: false,
+            online: None,
             game: "skirmish".into(),
             content: None,
             param: None,
@@ -523,7 +534,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
@@ -532,6 +543,7 @@ fn parse() -> Result<Options> {
     let mut battle = false;
     let mut battle2 = false;
     let mut crater_scale: Option<f64> = None;
+    let (mut connect, mut invite) = (None, None);
     // `--ev100` alone is a manual exposure; with `--auto-exposure` (either
     // order) it is the reference the scene is stored at.
     let (mut ev100_given, mut auto_given) = (false, false);
@@ -907,6 +919,11 @@ fn parse() -> Result<Options> {
                         .context("--crater-scale")?,
                 )
             }
+            "--connect" => {
+                let relay = value("--connect", &mut args)?;
+                connect = Some(relay.parse().with_context(|| format!("--connect {relay}"))?);
+            }
+            "--invite" => invite = Some(value("--invite", &mut args)?.parse().context("--invite")?),
             "--battle" => battle = true,
             "--battle2" => battle2 = true,
             "--model" => o.models.push(models::parse_arg(&value("--model", &mut args)?)?),
@@ -941,6 +958,7 @@ fn parse() -> Result<Options> {
         o.water = false;
     }
     let mut game_package = false;
+    let mut package_names = Vec::new();
     if !o.packages.is_empty() {
         let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
         let mut vfs = ae_vfs::Vfs::new();
@@ -963,6 +981,10 @@ fn parse() -> Result<Options> {
             o.loaded_map = Some((Arc::new(map.to_terrain()), map.info.starts.clone()));
             o.water_look = map.info.water;
         }
+        package_names = packages
+            .iter()
+            .map(|p| format!("{}@{}", p.manifest.name, p.manifest.version))
+            .collect();
         o.mounts = packages.into_iter().map(|p| p.source).collect();
         // The packages' defaults (start points, the game's own) rule, not
         // the client's: parameter 0 unless `--param` says otherwise.
@@ -979,6 +1001,37 @@ fn parse() -> Result<Options> {
         );
     }
     anyhow::ensure!(!(battle && battle2), "--battle and --battle2 are two setups: pick one");
+    anyhow::ensure!(
+        connect.is_some() == invite.is_some(),
+        "--connect ADDR and --invite INVITE go together (ae-relay prints the invites)"
+    );
+    if let Some((relay, invite)) = connect.zip(invite) {
+        for (given, what) in [
+            (observer_given, "--observer: the invite says whose view it is"),
+            (o.sim_speed != 1.0, "--sim-speed: the relay sets the pace"),
+            (battle2, "--battle2: its bases are not the map's"),
+            (!o.models.is_empty(), "--model: the other players would not have it"),
+            (o.units == 0, "--units 0: there is no game to play"),
+            (
+                o.capture.is_some() || o.bench.is_some(),
+                "--capture or --bench: they run on their own clock",
+            ),
+            (
+                matches!(o.map, MapKind::Generated),
+                "--map generated: no units play on it",
+            ),
+        ] {
+            anyhow::ensure!(!given, "--connect does not go with {what}");
+        }
+        // Until the relay says which side this is.
+        observer_given = true;
+        o.observer = Some(0);
+        o.online = Some(sim::Online {
+            relay,
+            invite,
+            packages: package_names,
+        });
+    }
     if (battle || battle2) && !observer_given {
         // Both armies in view, both bots playing.
         observer_given = true;
@@ -1531,13 +1584,19 @@ fn steer(
             .water_level
             .is_some_and(|level| view.camera_focus.unwrap_or(ground) < level);
     camera.distance = zoom.step(camera.distance, events.wheel, dt, (min_zoom(submerged), w.max(h) * 2.0));
-    if events.pressed & keys::PLUS != 0 {
-        sim_speed.faster();
-        println!("sim speed {}", sim_speed.label());
-    }
-    if events.pressed & keys::MINUS != 0 {
-        sim_speed.slower();
-        println!("sim speed {}", sim_speed.label());
+    if events.pressed & (keys::PLUS | keys::MINUS) != 0 {
+        if events.pressed & keys::PLUS != 0 {
+            sim_speed.faster();
+        }
+        if events.pressed & keys::MINUS != 0 {
+            sim_speed.slower();
+        }
+        let whose = if sim_speed.is_fixed() {
+            ": the relay sets it"
+        } else {
+            ""
+        };
+        println!("sim speed {}{whose}", sim_speed.label());
     }
     if events.pressed & keys::LBRACKET != 0 {
         view.tau = (view.tau / 1.5).max(0.25);
@@ -2118,7 +2177,10 @@ fn run(o: Options) -> Result<ExitCode> {
     let mut ground_thread = None;
     let mut edits = None;
     let ui: sim::UiQueue = Arc::default();
-    let sim_speed = sim::SimSpeed::starting_at(o.sim_speed);
+    let sim_speed = match &o.online {
+        Some(_) => sim::SimSpeed::fixed(),
+        None => sim::SimSpeed::starting_at(o.sim_speed),
+    };
     let mut vsync = o.present == PresentPolicy::Fifo;
     let mut profiling = o.gpu_profile;
     let ui_view = o.game_ui.as_ref().map(|_| sim::UiViewFeed::default());
@@ -2168,6 +2230,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 ui.clone(),
                 sim_speed.clone(),
                 ui_view.clone(),
+                o.online.clone(),
             ));
         }
         let terrain = inputs.view.clone();
@@ -2198,7 +2261,7 @@ fn run(o: Options) -> Result<ExitCode> {
             sim_speed: sim_speed.clone(),
             view: ui_view.clone(),
             water_volume: o.water && o.water_quality.tiers().volume,
-            observer: o.observer.is_some(),
+            observer: o.observer.is_some() && o.online.is_none(),
             exercise: o.exercise,
         };
         let hud = o.game_ui.clone().map(|source| (source, true));
@@ -2422,7 +2485,10 @@ fn run(o: Options) -> Result<ExitCode> {
                     if s.failed {
                         " | sim failed (see the terminal)".into()
                     } else if s.ready {
-                        let view = o.observer.map(|ally| format!(", observer {ally}")).unwrap_or_default();
+                        let view = match &s.online {
+                            Some(state) => format!(", {state}"),
+                            None => o.observer.map(|ally| format!(", observer {ally}")).unwrap_or_default(),
+                        };
                         format!(
                             " | {} units, tick {}, {:.1} ms/tick, {:.1}x({}) speed{view}",
                             s.units,
@@ -2432,7 +2498,7 @@ fn run(o: Options) -> Result<ExitCode> {
                             sim_speed.label()
                         )
                     } else {
-                        " | building the world".into()
+                        format!(" | {}", s.online.as_deref().unwrap_or("building the world"))
                     }
                 }
                 None => String::new(),

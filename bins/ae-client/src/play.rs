@@ -55,6 +55,8 @@ pub struct World {
     /// The observer's view (with a HUD).
     pub view: Option<UiViewFeed>,
     pub water_volume: bool,
+    /// Y may switch the observer (not in a network game, where it is the
+    /// player).
     pub observer: bool,
     /// `--exercise`: explosions around the camera's target every second.
     pub exercise: bool,
@@ -155,7 +157,14 @@ impl ClientStep for Play {
         if events.pressed & keys::PAUSE != 0 {
             let paused = self.world.sim_speed.toggle_pause();
             self.world.terrain.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
-            println!("simulation {}", if paused { "paused" } else { "running" });
+            println!(
+                "simulation {}",
+                match paused {
+                    _ if self.world.sim_speed.is_fixed() => "running: a network game has no pause",
+                    true => "paused",
+                    false => "running",
+                }
+            );
         }
         let dt = self.last.elapsed().as_secs_f32().min(0.1);
         self.last = Instant::now();
