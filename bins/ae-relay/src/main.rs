@@ -329,6 +329,14 @@ impl Digests {
         }
     }
 
+    /// The rest that a peer sent away reported, its last digest too, is of
+    /// the world that differs: it has yet to bring the right one's.
+    fn forget(&mut self, p: usize, peer: &mut Peer) {
+        self.open.values_mut().for_each(|by| drop(by.remove(&p)));
+        self.open.retain(|_, by| !by.is_empty());
+        peer.final_digest = None;
+    }
+
     /// Compare the first round that a player reported and that waits for
     /// none. Players who came back and are not proven yet have no say if
     /// others reported; spectators never have one.
@@ -543,6 +551,7 @@ fn run() -> Result<bool> {
                     let tick = digest.tick;
                     if !digests.report(p, &digest) {
                         send_away(&mut link, peer, &digest, &digests.agreed[&tick].0);
+                        digests.forget(p, peer);
                         continue;
                     }
                     if digests.agreed.contains_key(&tick) {
@@ -654,6 +663,7 @@ fn run() -> Result<bool> {
                     for (p, peer) in peers.iter_mut().enumerate() {
                         if let Some((_, theirs)) = wrong.iter().find(|w| w.0 == p) {
                             send_away(&mut link, peer, theirs, &digest);
+                            digests.forget(p, peer);
                         } else if digests.agreed[&tick].1.contains(&p) {
                             peer.agreed(tick);
                         }
@@ -913,6 +923,19 @@ mod tests {
             }
             assert!(matches!(d.compare(&players(None)), Some(Round::Differs(90, _))));
         }
+        // It may have reported the rest of its game before the first round
+        // was compared: nothing of that counts.
+        let mut d = Digests::default();
+        let mut peers = players(Some(40));
+        for tick in [60, 90, 120] {
+            assert!(d.report(2, &world(tick, 9)));
+        }
+        peers[2].final_digest = Some(9);
+        assert!(d.report(0, &world(60, 5)) && d.report(1, &world(60, 5)));
+        assert!(matches!(d.compare(&peers), Some(Round::Agreed { wrong, .. }) if wrong.len() == 1));
+        d.forget(2, &mut peers[2]);
+        assert_eq!(peers[2].final_digest, None, "the game waits for its last digest");
+        assert!(d.open.is_empty() && d.agreed.contains_key(&60));
         let mut back = Peer {
             unproven: Some(40),
             ..Peer::new(Seat::Player(0))
