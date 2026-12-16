@@ -333,7 +333,7 @@ Considered, not taken:
 | `spawn(&[(id, bytes)])` | `spawn_bytes` | Sizes checked first; a component listed twice keeps its last value (flecs' order of sets) |
 | `set_component` | `set_bytes` | Alive and size checked first (`set_bytes` panics on either) |
 | `remove_component`, `delete_entity` | `remove_by_id`, `despawn` | No-ops on missing entities or components |
-| `entity_alive`, `has_component`, `get_component` | `is_alive`, `has_by_id`, `get_ptr_by_id` through `World::read(0)` | `&World`; `ae_get` calls it from workers, one read guard per call |
+| `entity_alive`, `has_component`, `get_component` | `is_alive`, `has_by_id`, `get_ptr_by_id` through `World::read(0)` | `&World`; one read guard per call. Workers look up through `World::reading`, one guard per batch (`ae_get`, `ae_parent`) |
 | `create_query`, `delete_query` | `create_query_desc(QueryDesc::all(..).without(..))`, `delete_query` | A query creates no entity, so captures and counts use the same call |
 | `for_each_chunk` | `matches(query)` then `segments(archetype, ids)` | Empty archetypes skipped; one chunk per page |
 

@@ -14224,11 +14224,38 @@ replay's; why is not known).
 What is left, on the Spark: the systems 1.7 ms, the sensors' stamp 0.7, the copies 0.3, the rows' commits
 0.1, the publication (linking the bones) 0.1.
 
-- TODO: the systems hardly gain from workers (Spark, ticks 1500 to 1700: 2.12 ms on one, 1.67 on two,
-  1.60 on four, 1.50 on eight, all of them busy), so they wait for each other. Two shared things they
-  use often, neither shown to be the cause yet: the guest heap's one lock (`Run::stream_view` makes
-  several `Vec`s a range), and the store's read count, which `ae_parent` and `ae_get` raise and lower on
-  every call.
+The systems hardly gained from workers (Spark, ticks 1500 to 1700: 2.12 ms on one, 1.67 on two, 1.60 on
+four, 1.50 on eight, all of them busy): the next section has the cause.
+
+### Lookups that do not wait (2026-12-16)
+
+`ae_get` and `ae_parent` took the store's read guard on every call (`ae_parent` twice), which raises and
+lowers one counter that every worker shares. At 8 workers the time spent in `view_bones`, two to four host
+calls for most rows, was 4.8 times that at one on the Spark. The tick's own systems look entities up
+the same way. Now a worker takes the guard once, at the start of its batch, and lets go at the end
+(`ae_store::backend::World::reading`, `WorldPtr::hold` in `ae_sim::imports`); the lookups write nothing
+shared. A writer is still refused meanwhile, and `ae_ecs` is as it was.
+
+The replay and the window of the section before, one observer, 8 workers, the same game module, four
+alternated rounds on each machine, both without other work, mean ms:
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| tick | 20.30 | 19.94 | 21.16 | 19.01 |
+| of it, module systems | 6.54 | 6.07 | 7.14 | 5.12 |
+| stream | 2.81 | 2.30 | 3.23 | 2.04 |
+| tick and stream | 23.11 | 22.23 | 24.39 | 21.05 |
+| `view_bones`, all workers' time | 3.69 | 1.15 | 6.32 | 1.09 |
+
+Every run ended on the replay's digest. Measured at `06d7ca36` plus this change: the recording does not
+replay on later commits, whose orders carry their sender.
+
+- TODO: the guest heap's one lock. A trial with a small cache of free blocks in each worker, in front of
+  the shared heap, took another 0.13 ms off the stream and 0.1 to 0.2 off the tick (three rounds a
+  machine). It is not in: it holds memory back in every worker, client modules share that heap, and fewer
+  `Vec`s a range in `Run::stream_view` and `view_rows` may give the stream's part without it.
+- TODO: `view_rows` still costs 1.25 (Spark) to 1.6 times (PC) its one-worker time at 8 workers with both.
+  Not looked into.
 
 ## Test run times (2026-12-13)
 
