@@ -28,6 +28,8 @@
 #include "terrain_common.glsl"
 #include "photometry.glsl"
 #include "atmosphere.glsl"
+#include "clouds.glsl"
+#include "clouds_sky.glsl"
 #include "terrain_shading.glsl"
 #include "lights.glsl"
 #ifdef REFRACT
@@ -149,7 +151,11 @@ void main() {
     vec3 L = normalize(u.sun.xyz);
     // Direct sun already contributes through GGX below.
     vec3 sky = daylight(R, L, u.fog.rgb, u.photometry, false);
-    vec3 reflection = sky;
+    // The clouds in it, blurred: waves far smaller than a cloud tilt each
+    // pixel its own way, and a sharp look-up would tear into streaks.
+    vec3 calm = reflect(-E, normalize(mix(vec3(0.0, 1.0, 0.0), N, 0.2)));
+    vec4 cloud = cloudsFlat(u.clouds, u.cloudMap, P, calm, u.fog.rgb, u.photometry, 3.5 + 1.5 * rough);
+    vec3 reflection = sky * cloud.a + cloud.rgb;
 #ifdef REFLECT
     // Points on the water plane project to the same UV in both views.
     vec4 clip = u.viewProj * vec4(P, 1.0);

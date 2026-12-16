@@ -86,6 +86,8 @@ pub struct Config {
     pub sky_lux: f32,
     pub bloom: f32,
     pub auto_exposure: bool,
+    /// The clouds (`clouds.*`; none by default).
+    pub clouds: crate::clouds::Settings,
     /// The fog of war's grid as the shaders read it (cells wide, high,
     /// cell size, u32 words per row): the engine gives `engine.vision`.
     pub vision: Option<[f32; 4]>,
@@ -172,6 +174,7 @@ impl Config {
             sky_lux: env.setting_or("tone.sky", crate::lighting::SKY_ILLUMINANCE),
             bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
+            clouds: crate::clouds::Settings::new(env),
             tiers: crate::water::Tiers {
                 reflect: env.has(m::DECLARE_WATER_REFLECT),
                 refract: env.has(m::DECLARE_WATER_REFRACT),

@@ -157,6 +157,9 @@ pub struct GroundInputs {
     pub errors: ImageId,
     pub materials: ImageId,
     pub shadows: ImageId,
+    /// The clouds' noise (`clouds.rs`; none without clouds), read wherever
+    /// the hills' shadows are.
+    pub clouds: Option<ImageId>,
     /// The ground's slopes (`slopes.rs`; its normal).
     pub slopes: ImageId,
     pub albedo: ImageId,
@@ -169,10 +172,19 @@ impl GroundInputs {
     /// A unit pass's ground reads: the heights, the hill shadows, the
     /// slopes, the pyramid.
     pub fn sampled_heights<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
-        pass.sampled(self.heights, stage)
+        self.sampled_clouds(pass, stage)
+            .sampled(self.heights, stage)
             .sampled(self.shadows, stage)
             .sampled(self.slopes, stage)
             .sampled(self.pyramid, stage)
+    }
+
+    /// The clouds' noise, when there are clouds.
+    pub fn sampled_clouds<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        match self.clouds {
+            Some(clouds) => pass.sampled(clouds, stage),
+            None => pass,
+        }
     }
 
     /// The engine's ground images, with `heights` declared already and the
@@ -183,6 +195,7 @@ impl GroundInputs {
         heights: ImageId,
         shadows: ImageId,
         slopes: ImageId,
+        clouds: Option<ImageId>,
         pyramid: &crate::pyramid::Pyramid,
     ) -> Self {
         Self {
@@ -191,6 +204,7 @@ impl GroundInputs {
             errors: pyramid.errors,
             materials: g.engine_image("engine.ground.materials"),
             shadows,
+            clouds,
             slopes,
             albedo: g.engine_image("engine.tileset.albedo"),
             normals: g.engine_image("engine.tileset.normals"),
@@ -200,7 +214,8 @@ impl GroundInputs {
     }
 
     fn sampled<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
-        pass.sampled(self.heights, stage)
+        self.sampled_clouds(pass, stage)
+            .sampled(self.heights, stage)
             .sampled(self.pyramid, stage)
             .sampled(self.errors, stage)
             .sampled(self.materials, stage)

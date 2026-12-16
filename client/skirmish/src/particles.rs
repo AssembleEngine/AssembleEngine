@@ -289,6 +289,7 @@ struct FrameUbo {
     shadow: CascadeUniforms,
     effects: [[[f32; 4]; 6]; MAX_EFFECTS],
     photometry: [f32; 4],
+    clouds: crate::clouds::CloudUniforms,
 }
 
 #[repr(C)]
@@ -731,6 +732,7 @@ impl Particles {
             .uniform(b.table, cs)
             .sampled(self.ground.heights, cs)
             .sampled(self.ground.shadows, cs);
+        pass = self.ground.sampled_clouds(pass, cs);
         if let Some(waves) = waves {
             pass = pass.sampled(waves, cs);
         }
@@ -832,7 +834,8 @@ impl Particles {
         let fs = ShaderStage::Fragment;
         let t = self.targets;
         let b = self.b;
-        let shadows = self.ground.shadows;
+        let ground = self.ground;
+        let shadows = ground.shadows;
         // Full resolution, sorted: straight into the scene.
         let Some(half) = self.half.clone() else {
             match self.packets {
@@ -855,6 +858,7 @@ impl Particles {
                         .color(t.glow, LoadOp::Load)
                         .sampled(t.depth, fs)
                         .sampled(shadows, ShaderStage::Vertex);
+                    let pass = ground.sampled_clouds(pass, ShaderStage::Vertex);
                     g.add_pass(b.draw_reads(pass).executes(move |m: &mut M, r| {
                         let s = get(m);
                         if s.active {
@@ -903,6 +907,7 @@ impl Particles {
                     .color_clear(half.glow, [0.0; 4])
                     .sampled(hd, fs)
                     .sampled(shadows, ShaderStage::Vertex);
+                let pass = ground.sampled_clouds(pass, ShaderStage::Vertex);
                 g.add_pass(b.draw_reads(pass).executes(move |m: &mut M, r| {
                     let s = get(m);
                     if s.active {
@@ -967,6 +972,7 @@ impl Particles {
             .discard(pk.glow, Role::StorageImageWrite(cs))
             .sampled(depth, cs)
             .sampled(self.ground.shadows, cs);
+        pass = self.ground.sampled_clouds(pass, cs);
         if let Some(c) = pk.capture {
             pass = pass.read(c.buffer, cs);
         }
@@ -1119,6 +1125,7 @@ impl Particles {
         f: &FrameData,
         ix: &Indices<'_>,
         tinted: Option<CascadeUniforms>,
+        clouds: crate::clouds::CloudUniforms,
         lights: &mut Vec<Light>,
         up: &mut Uploads,
     ) {
@@ -1223,6 +1230,7 @@ impl Particles {
             shadow: tinted.unwrap_or_default(),
             effects,
             photometry: c.photometry(),
+            clouds,
         };
         self.casting = tinted.is_some();
         up.write(self.b.frame, 0, bytes_of(&ubo));

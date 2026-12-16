@@ -8,6 +8,7 @@
 #define sunShadowTex AE_S2D(6, 1)
 
 #include "unit_shadows.glsl"
+#include "clouds.glsl"
 
 // Sunlight reaching world point p (normal n) past the units; `tint` past
 // the particles. Handles: the units' shadow map 7 with the comparison
@@ -36,15 +37,17 @@ vec3 unitShadowReceiver(vec3 world) {
     return vec3(world.x, clamp(ground, world.y - margin, world.y + margin), world.z);
 }
 
-// Sunlight reaching height `y` over world point `xz` past the hills: 1 at
+// Sunlight reaching height `y` over world point `xz` past the hills and
+// the clouds. Past the hills: 1 at
 // the lit height and above, 0 a metre or so (a third of a cell on coarse
 // maps) under the umbra's. With FLAG_SHADOWS off, 1.
 float sunAt(vec2 xz, float y) {
+    float clouds = cloudSunAt(u.clouds, u.cloudMap, u.sun.xyz, vec3(xz.x, y, xz.y));
     if ((u.cfg.z & FLAG_SHADOWS) == 0u) {
-        return 1.0;
+        return clouds;
     }
     vec2 s = textureLod(sunShadowTex, (xz / u.map.w + 0.5) * u.height.zw, 0.0).rg;
-    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.w) + (s.x - s.y), s.x - y);
+    return clouds * (1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.w) + (s.x - s.y), s.x - y));
 }
 
 // Vision (fog of war): two bit planes over the vision grid, line of sight

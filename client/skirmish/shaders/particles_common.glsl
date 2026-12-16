@@ -41,6 +41,8 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     // (emission birth, emission death) in cd/m² for emissive effects.
     vec4 effects[MAX_EFFECTS * 6];
     vec4 photometry;  // x: exposure, y: unused, z: sun lux, w: sky lux
+    vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
+    uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
 } ae_Frame[];
 #define u ae_Frame[AE_BUF(0)]
 

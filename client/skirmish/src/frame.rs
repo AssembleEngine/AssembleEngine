@@ -52,6 +52,7 @@ pub struct FrameUbo {
     pub effects: [f32; 4],
     pub photometry: [f32; 4],
     pub decal_relief: [u32; 4],
+    pub clouds: crate::clouds::CloudUniforms,
 }
 
 /// Direction to the sun (unit length), the engine's (`terrain/sun.rs`). The
@@ -91,6 +92,7 @@ pub struct Extras {
     pub unit_shadow: CascadeUniforms,
     /// The decals' relief (master's defaults without decals).
     pub relief: crate::decals::ReliefSettings,
+    pub clouds: crate::clouds::CloudUniforms,
 }
 
 pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
@@ -167,5 +169,6 @@ pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
         },
         photometry: c.photometry(),
         decal_relief: x.relief.words(),
+        clouds: x.clouds,
     }
 }

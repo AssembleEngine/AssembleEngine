@@ -997,6 +997,86 @@ fn sky_disc_tracks_the_direct_light() {
     assert_clean(&gpu);
 }
 
+/// The clouds (`clouds.cover`): from above, flat ground is darker in some
+/// places and as bright as without clouds in others, and a look at the sun
+/// from the darkest and the brightest of them finds its disc hidden and
+/// shown. Where the sky's clouds are is where their shadows come from.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn clouds_shade_the_ground_they_hide_the_sun_from() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::run_headless;
+    use glam::Vec2;
+    let gpu = gpu();
+    let n = 513;
+    let flat = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.5; n * n],
+    };
+    let map = source(flat, 8.0, 20.0, None);
+    let ground = 10.0;
+    let centre = Vec2::splat(4.0 * (n - 1) as f32);
+    let (w, h) = (256u32, 256u32);
+    // The wind is still, so every run sees the same sky.
+    let render = |clouds: &str, target2: Vec2, distance: f32, yaw: f32, pitch: f32, focus: f32| {
+        let mut app = App::new(map.clone()).with_tone(ToneParams {
+            bloom: 0.0,
+            ..Default::default()
+        });
+        app.settings += clouds;
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.fog = false;
+            view.camera.target = target2;
+            view.camera.distance = distance;
+            view.camera.yaw = yaw;
+            view.camera.pitch = pitch;
+            view.camera_focus = Some(focus);
+        }
+        run_headless(&gpu, &mut app, target(w, h), 8, config()).unwrap();
+        let fov = app.view().lock().unwrap().camera.fov_y;
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        (pixels, fov)
+    };
+    let on = "clouds.cover=0.55\nclouds.shadow=1\nclouds.wind=0\n";
+    let red = |p: &[u8], x: u32, y: u32| f32::from(p[((y * w + x) * 4) as usize]);
+    // Straight down (as near as the camera's up allows).
+    let down = std::f32::consts::FRAC_PI_2 - 1e-4;
+    let distance = 3000.0;
+    let (clear, fov) = render("", centre, distance, 0.0, down, ground);
+    let (shaded, _) = render(on, centre, distance, 0.0, down, ground);
+    let mut spots: Vec<(f32, u32, u32)> = (16..240)
+        .step_by(4)
+        .flat_map(|y| (16..240).step_by(4).map(move |x| (x, y)))
+        .map(|(x, y)| (red(&shaded, x, y) / red(&clear, x, y).max(1.0), x, y))
+        .collect();
+    spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (dark, bright) = (spots[0], spots[spots.len() - 1]);
+    assert!(
+        dark.0 < 0.7 && bright.0 > 0.97,
+        "darkest {dark:?}, brightest {bright:?}"
+    );
+    let sun = ae_render::terrain::sun::direction();
+    let disc = |(_, x, y): (f32, u32, u32)| {
+        let metres = 2.0 * distance * (fov * 0.5).tan() / h as f32;
+        let spot = centre + (Vec2::new(x as f32, y as f32) + 0.5 - 128.0) * metres;
+        // The eye above the ground on the spot's line to the sun.
+        let focus = ground + 60.0;
+        let at = spot + Vec2::new(sun.x, sun.z) / sun.y * (focus - ground);
+        let (sky, _) = render(on, at, 40.0, (-sun.x).atan2(-sun.z), -sun.y.asin(), focus);
+        red(&sky, w / 2, h / 2)
+    };
+    let (hidden, shown) = (disc(dark), disc(bright));
+    assert!(
+        hidden < 240.0 && shown > 250.0,
+        "the disc: {hidden} from the shade, {shown} from the light"
+    );
+    assert_clean(&gpu);
+}
+
 /// The tail's render scale and sharpening (`ae-client --render-scale`,
 /// `--sharpen`): the module renders the sloped terrain and the sky at half
 /// or twice the output's size per axis, the tail upscales (NIS) or averages

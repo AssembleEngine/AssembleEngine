@@ -6,15 +6,17 @@
 // effect's cover (alpha; 0: they only add light), and fade in fog. Shared by the draw's vertex shader and the packets'
 // binning, so both see the same puff. After particles_common.glsl.
 #include "photometry.glsl"
+#include "clouds.glsl"
 
 #define sunShadowTex AE_S2D(7, 2)
 
 float sunAt(vec3 p) {
+    float clouds = cloudSunAt(u.clouds, u.cloudMap, u.sun.xyz, p);
     if ((u.flags.x & 1u) == 0u) {
-        return 1.0;
+        return clouds;
     }
     vec2 s = textureLod(sunShadowTex, (p.xz / u.map.x + 0.5) * u.map.yz, 0.0).rg;
-    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.x) + (s.x - s.y), s.x - p.y);
+    return clouds * (1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.x) + (s.x - s.y), s.x - p.y));
 }
 
 struct Puff {

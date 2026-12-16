@@ -225,6 +225,7 @@ struct FrameUbo {
     /// The levels of detail: the most pixels an error may cover, 1 = tint
     /// by level; 0, 0.
     lod: [f32; 4],
+    clouds: crate::clouds::CloudUniforms,
 }
 
 /// The engine's model and stream inputs.
@@ -936,6 +937,7 @@ impl Units {
         feed: &crate::feed::Feed,
         ix: &Indices<'_>,
         unit_shadow: CascadeUniforms,
+        clouds: crate::clouds::CloudUniforms,
         up: &mut Uploads,
     ) {
         self.rows = (feed.len() as u32).min(self.shape.capacity);
@@ -1035,6 +1037,7 @@ impl Units {
                 self.shape.lod_budget,
                 0.0,
             ],
+            clouds,
         };
         up.write(self.frame, 0, bytes_of(&ubo));
         if self.mirror.is_some()
