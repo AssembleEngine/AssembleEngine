@@ -2161,8 +2161,24 @@ until 2026-12-16):
   replay (bundles, plus the agreed digests as checkpoints) that `ae-headless --replay --verify` checks
   alone. `ae_net::Emulator` delays (latency + jitter, so reordering) and drops (seeded) outgoing UDP
   datagrams on either side, below QUIC.
-- A player that vanishes is given up after 30 s without a packet; the others play on to the end, and
-  the game counts as incomplete (exit 1).
+- **Coming back.** The game goes on without a player whose connection is lost (10 s without a packet)
+  or who left; the same invite joins again at any time while it runs.
+  - There are no world saves, so the way back is the command log: the relay keeps every bundle, the
+    joining client says which tick its world is at, and the missing ones go out on its stream, 256 KB
+    at a time. The client runs them as fast as it can.
+  - A client whose connection is lost, or silent for 3 s during a game, makes a new one by itself
+    (from a new port, for 60 s at most) with the world it has. The relay says which input it needs
+    next; the client sends the rest again, and its last digests. One started again begins at tick 0:
+    how long that takes grows with the game.
+  - Until its world is within 5 ticks of the newest bundle a client gives no orders (bots too), and
+    its clock (`playout`) takes no bundle from before it joined. The window shows 30 ticks a second of
+    those it runs; effects and sounds of the others are dropped (`view_fx`).
+  - The relay keeps the digest agreed on at each checkpoint: one brought late is compared with it. A
+    world that differs is sent away, and the game goes on. With `--ticks` the game is complete only
+    if every player reported every checkpoint, whenever it did; a game one player never came back to
+    is incomplete (exit 1).
+  - The newest connection of a player is the one; the older is closed and does not try again. While
+    nobody is connected no tick closes, and after 75 s without any lost player back the game ends.
 - Clients with `--script orders` send their own player's orders (at most 32 per order tick);
   `--inject` makes one client diverge.
 - The client binds any local address of the relay's family. The relay's default address is loopback;
@@ -2184,18 +2200,26 @@ until 2026-12-16):
   44 and 53 terrain edits applied in the windows. 88 digest rounds in sync, no input late, 13 ticks
   shown late in each, and the recording verifies. A third window with other `--units` was refused
   with the reason. The machine was not kept free for these runs: their times are no measurements.
+- Coming back in that battle (no emulation, 4,490 ticks): one window stopped for 15 s came back by
+  itself 449 ticks behind; killed at about tick 2,600, in the fighting, and started again, it caught up
+  from tick 0 and played on. In sync throughout, and the recording verifies.
 - Test `bins/ae-headless/tests/lockstep.rs` (builds `ae-relay`): 3 clients, 30 ms + 0..20 ms jitter +
   5% loss, 120 ticks: a client with a wrong token is refused, then in sync, 4 digest rounds, every
   order sent accounted for, the recording verifies; then a bit flipped in one client after tick 40 is
-  reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. `ae_net`'s own tests
+  reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. In a third game of 600
+  ticks one client's network is cut for 5 s (`--outage`) and another is killed, started again with a
+  world that differs (sent away), then as it was: 20 of 20 rounds with all three, and no order of the
+  cut one lost or taken twice. `ae_net`'s own tests
   cover the connection under 10% loss, a wrong certificate and the repeats.
 - Test `bins/ae-client/src/online_test.rs`: the window's sim thread, streaming, as player 1 against an
   `ae-headless` bot (400 foxes a side, the relay on the same bad network): 5 digest rounds in sync,
   an order to the whole army arrives once, an order from before the side was known and the observer
-  key do nothing; then a game without an end, which the window leaves and the relay hears.
+  key do nothing; then a game without an end: its network is cut for 4 s and it catches up, it leaves,
+  and a new one with the same invite catches up from tick 0.
 - `ae_net::receive` is both sides' receive loop: it returns when nothing is waiting or after 5 ms, and
   skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port.
-- Not done: players cannot join late or reconnect; nobody checks that a player owns the units it
+- Not done: the game does not wait for a lost player (its units stand where they were ordered); a
+  player who was not in the lobby cannot join late; the relay's own loss ends the game; nobody checks that a player owns the units it
   orders (the relay runs no sim; the game is not told who sent an order); every client has the whole
   world in memory, so a modified one could show what its player should not see; an order carries one
   command a unit, not one with a list of them; a network game's state is in the title bar, not in the

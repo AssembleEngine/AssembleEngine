@@ -38,7 +38,7 @@ summarise what exists. The numbers come from PLAN.md, which states how each was 
 | M2 Native services (navigation, spatial index, terrain edits) | Runs inside the sim |
 | M3 Frame-graph renderer, terrain, units | Done |
 | M4 Sensors and fog of war | Runs; the copy layer was later replaced by the game's stream systems |
-| M5 Lockstep and replays | Runs over QUIC, encrypted, with an invite per player, in the window too; no late join or reconnect |
+| M5 Lockstep and replays | Runs over QUIC, encrypted, with an invite per player, in the window too; a player who is cut off or restarts comes back |
 | M6 Content and the Skirmish game | Runs: bases, factories, weapons, bots |
 | M7 Water, shadows, particles, decals | Runs |
 | M8 Game UI (RmlUi) | Runs: Skirmish's HUD and intelligence panel |
@@ -124,7 +124,10 @@ built on another machine differs in bytes, so share the package. `ae-headless --
 (`bins/ae-headless/src/client.rs`). Each client delays what it shows by what its own connection needs
 to look even, and times its orders by its own round trip.
 
-Not done yet: late join, reconnecting, and a check that a player owns the units it orders.
+A player whose connection is lost comes back by itself; after a crash, start the client again with the
+same invite, and it plays the game through to the present at full speed. The others play on meanwhile.
+
+Not done yet: new players in a running game, and a check that a player owns the units it orders.
 
 ### The game: Skirmish
 
