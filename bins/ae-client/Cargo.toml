@@ -31,7 +31,6 @@ ae_render_abi.workspace = true
 # `--bench-shadow-pages` copies a module buffer to the host (shadow_pages.rs).
 ae_framegraph.workspace = true
 gpu-allocator = { version = "0.28.0", default-features = false, features = ["std", "vulkan"] }
-rayon.workspace = true
 glam = "0.30"
 ash.workspace = true
 anyhow.workspace = true
