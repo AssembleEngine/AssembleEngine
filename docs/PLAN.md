@@ -2118,8 +2118,22 @@ Lockstep over UDP (`ae_net`, `ae-relay`, `ae-headless --connect`):
   run tick t only with bundle t.
 - Loss needs no handshakes: every 10 ms a client resends all inputs the relay has not reported taken,
   the next bundle it needs and its recent digests; the relay sends each client the bundles from the
-  one it needs (up to 48 KB per datagram). Inputs are scheduled `rtt/2` in ticks plus 2 ahead
-  (adaptive input delay from the echoed timestamps).
+  one it needs (up to 48 KB per datagram), once when a bundle closes and once for each packet it
+  hears from that client. Inputs are scheduled `rtt/2` in ticks plus 2 ahead (adaptive input delay
+  from the echoed timestamps; the relay echoes each one once, as a repeat would lengthen the round
+  trip by its age).
+- The relay used to send on every pass of its loop. Same game before and after (3 clients, 200 foxes
+  a side, 300 ticks, 40 ms + 0..30 ms jitter + 5% loss on every sender, six runs each on the DGX
+  Spark): about 13,100 datagrams before, 2,960 after. A lost datagram is made up later than it was
+  (within about 10 ms, not 2): at most 2 bundles queued, not 1, and 15 input batches taken late
+  over the six runs, not 3. All in sync.
+- The client binds any local address of the relay's family and hears only the relay. The relay's
+  default address is loopback; `--bind 0.0.0.0:7600` takes players from the network.
+- Run between two machines over Wi-Fi: the relay and one client on the DGX Spark (arm64), two
+  clients on the x86-64 PC, all with one game module file, 200 foxes a side, 900 ticks. In sync at
+  all 30 checkpoints: with no emulation (rtt 3-4 ms, no input late) and with 40 ms + 0..30 ms
+  jitter + 5% loss on every sender (rtt 116-120 ms, 5 input batches late). Both recordings verify
+  on the PC.
 - The relay compares the digests every client reports at each checkpoint and at the end (a desync
   is reported with each player's digest and makes it exit 1), and `--record` writes the game as a
   replay (bundles, plus the agreed digests as checkpoints) that `ae-headless --replay --verify` checks
@@ -2135,8 +2149,7 @@ Lockstep over UDP (`ae_net`, `ae-relay`, `ae-headless --connect`):
   verifies; then a bit flipped in one client after tick 100 is reported as a desync at tick 120 (the
   next checkpoint) and the relay exits 1.
 - `ae_net::receive` is both sides' receive loop: it returns when nothing is waiting or after 5 ms, and
-  skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port. The relay
-  stops sending to a player that reported its final digest and has been silent for a second.
+  skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port.
 - Not done: QUIC (`quinn`) as planned; plain UDP with idempotent packets instead, no encryption or
   authentication; players cannot join late or reconnect; the relay does not validate ownership;
   checkpoints only carry totals over the network (parts stay local), so a network desync is
