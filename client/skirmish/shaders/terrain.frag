@@ -363,6 +363,11 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     for (int i = 0; i < 4; i++) w[i] = wc[i] * (1.0 - cliff);
     w[4] = cliff;
 
+    // Once several metres fit in a pixel, a height winner flickers
+    // between cells. Integrate their coverage instead and let the last
+    // few visible repeats converge to each material's linear mean.
+    float footprint = max(length(dx), length(dy));
+    float overview = smoothstep(1.1, 3.6, footprint);
     float top = -1e9;
     for (int i = 0; i < 5; i++) {
         if (w[i] > 0.0) top = max(top, taps[i].albedo.a + w[i]);
@@ -373,7 +378,9 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float relief = 0.0;
     for (int i = 0; i < 5; i++) {
         float b = w[i] > 0.0 ? max(taps[i].albedo.a + w[i] - floorH, 0.0) : 0.0;
-        s.albedo += b * taps[i].albedo.rgb;
+        b = mix(b, w[i] * tiles.params.z, overview);
+        float filtered = smoothstep(0.055, 0.18, footprint * tiles.layers[layer[i]].x);
+        s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
         s.roughness += b * tiles.roughness[layer[i]].x;
@@ -384,6 +391,17 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     vec2 m = P.xz * tiles.warp.w;
     float macroNoise = valueNoise(m) * 0.6 + valueNoise(m * 2.7 + 11.3) * 0.4;
     s.albedo /= total;
+    // Broad changes of soil colour survive the zoom. Use rotated,
+    // mip-filtered scales of the existing noise instead of amplifying
+    // the cell-sized moisture spots across the whole map.
+    if (overview > 0.0) {
+        float scale = tiles.warp.w / 56.0;
+        mat2 r = mat2(0.8, 0.6, -0.6, 0.8) * (scale * 2.3);
+        float region = textureGrad(antiTilingNoise, P.xz * scale, dx.xz * scale, dy.xz * scale).r;
+        float local = textureGrad(antiTilingNoise, r * P.xz, r * dx.xz, r * dy.xz).r;
+        float grain = textureGrad(antiTilingNoise, m * 0.25, dx.xz * tiles.warp.w * 0.25, dy.xz * tiles.warp.w * 0.25).r;
+        macroNoise = mix(macroNoise, 0.42 * region + 0.22 * local + 0.14 * macroNoise + 0.22 * grain, overview);
+    }
     s.albedo *= 1.0 + (macroNoise - 0.5) * 2.0 * tiles.warp.z;
     s.weights /= total;
     s.roughness /= total;
@@ -392,6 +410,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // Keep the high ground dry and let low pockets catch specular light.
     float height = relief / total;
     float moisture = 0.24 * (1.0 - macroNoise) + 0.46 * wx + 0.30 * wy + 0.32 * (0.5 - height);
+    moisture = mix(moisture, 0.5 + 0.46 * (0.5 - macroNoise), overview);
     float wet = smoothstep(0.50, 0.72, moisture) * (1.0 - cliff);
     float dry = 1.0 - smoothstep(0.28, 0.49, moisture);
     float strength = min(tiles.warp.z * 3.0, 1.0);
@@ -399,7 +418,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     stain += dry * vec3(0.48, 0.07, -0.12);
     s.albedo *= mix(vec3(1.0), stain, strength);
     s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
-    s.normal = normalize(s.normal);
+    s.normal = normalize(mix(s.normal / total, n, smoothstep(0.65, 2.8, footprint)));
     return s;
 }
 
