@@ -14127,8 +14127,29 @@ for the whole pass. Now (`ae_sim::stream`):
   others (`view_fx`, `view_fx_lasting`); in any other the turn traps.
 - `Runtime::stream` takes a worker count. The guests' imports are as they were, and so is `ae_ecs`.
 
-**Not measured** yet. What stays on the sim thread: the rows' commits (the entity table), clearing the
-frame, and linking the bones to their units when it is published.
+The same replay as above with one observer's stream after each tick, ticks 1500 to 2050, 17,300 rows a
+stream, 8 workers, alternated rounds, ms. The PC (six rounds) had other work on it; the Spark (four
+rounds, ten fast cores) had none:
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| stream, mean | 4.88 | 2.93 | 4.52 | 3.16 |
+| stream, 95th percentile | 6.46 | 3.36 | 5.40 | 3.82 |
+| tick and stream, mean | 27.27 | 23.83 | 25.58 | 24.12 |
+
+The tick alone did not change on the Spark (21.06, 20.96). On the PC it went from 22.40 to 20.89 in these
+runs, which is the other work: no code of the tick changed. Every run ended on the replay's digest, with
+the same row counts. **Not measured**: the windowed client (its pass took 2.6 ms before, less than the
+replay's; why is not known).
+
+What is left, on the Spark: the systems 1.7 ms, the sensors' stamp 0.7, the copies 0.3, the rows' commits
+0.1, the publication (linking the bones) 0.1.
+
+- TODO: the systems hardly gain from workers (Spark, ticks 1500 to 1700: 2.12 ms on one, 1.67 on two,
+  1.60 on four, 1.50 on eight, all of them busy), so they wait for each other. Two shared things they
+  use often, neither shown to be the cause yet: the guest heap's one lock (`Run::stream_view` makes
+  several `Vec`s a range), and the store's read count, which `ae_parent` and `ae_get` raise and lower on
+  every call.
 
 ## Test run times (2026-12-13)
 
