@@ -109,15 +109,21 @@ pub fn view_rows(run: &Run) {
         run.read::<Team>(),
     );
     let mut levels = vec![OWN; n];
-    let others: Vec<usize> = match ally {
-        SPECTATOR => Vec::new(),
-        _ => (0..n).filter(|&i| team[i].ally != ally).collect(),
-    };
+    let mut others = (0..n).filter(|&i| ally != SPECTATOR && team[i].ally != ally);
+    // On the stack: the workers share one heap.
+    let (mut rows, mut points) = ([0usize; COVER_POINTS], [[0f32; 2]; COVER_POINTS]);
     let mut bits = [0u8; COVER_POINTS];
-    for batch in others.chunks(COVER_POINTS) {
-        let points: Vec<[f32; 2]> = batch.iter().map(|&i| [pos[i].x, pos[i].y]).collect();
-        cover(ally, &points, &mut bits[..batch.len()]);
-        for (k, &i) in batch.iter().enumerate() {
+    loop {
+        let mut count = 0;
+        for i in others.by_ref().take(COVER_POINTS) {
+            (rows[count], points[count]) = (i, [pos[i].x, pos[i].y]);
+            count += 1;
+        }
+        if count == 0 {
+            break;
+        }
+        cover(ally, &points[..count], &mut bits[..count]);
+        for (k, &i) in rows[..count].iter().enumerate() {
             levels[i] = match bits[k] {
                 b if b & COVER_LOS != 0 => SIGHT,
                 b if b & COVER_RADAR != 0 => RADAR,
@@ -127,7 +133,8 @@ pub fn view_rows(run: &Run) {
     }
     // The radar-only rows' positions, now and a tick ago, wobbled.
     let seed = seed(ally);
-    let (mut now, mut before) = (Vec::new(), Vec::new());
+    let blips = levels.iter().filter(|&&l| l == RADAR).count();
+    let (mut now, mut before) = (Vec::with_capacity(blips), Vec::with_capacity(blips));
     for i in (0..n).filter(|&i| levels[i] == RADAR) {
         let id = entities[i].0;
         let (dx, dy) = wobble(seed, id, run.tick());

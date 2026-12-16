@@ -93,17 +93,33 @@ impl Batch {
         Self::default()
     }
 
+    /// A batch with room for this many reservations, component ids (of all
+    /// reservations) and copies. Every worker allocates from one heap, so a
+    /// batch that does not grow waits less.
+    pub fn with_capacity(reservations: usize, ids: usize, copies: usize) -> Self {
+        Self {
+            reservations: Vec::with_capacity(reservations),
+            ids: Vec::with_capacity(ids),
+            copies: Vec::with_capacity(copies),
+        }
+    }
+
     /// `rows` rows in the render archetype of exactly `components`; the
     /// reservation's index, for [`Batch::copy`] (whose column indices are
     /// positions in `components`).
     pub fn reserve(&mut self, components: &[u64], rows: usize) -> u32 {
+        self.reserve_each(components.iter().copied(), rows)
+    }
+
+    fn reserve_each(&mut self, components: impl Iterator<Item = u64>, rows: usize) -> u32 {
+        let first = self.ids.len();
+        self.ids.extend(components);
         self.reservations.push(Reservation {
-            first_id: self.ids.len() as u32,
-            id_count: components.len() as u32,
+            first_id: first as u32,
+            id_count: (self.ids.len() - first) as u32,
             rows: rows as u32,
             reserved: 0,
         });
-        self.ids.extend_from_slice(components);
         self.reservations.len() as u32 - 1
     }
 
@@ -199,39 +215,53 @@ impl Run {
         assert_eq!(levels.len(), self.len(), "one level per row");
         let columns = self.stream_columns();
         let entities = self.entities().as_ptr().cast::<u8>();
-        let mut used = vec![false; degraded.len()];
-        let mut batch = Batch::new();
-        let mut runs = Vec::new();
-        for level in [OWN, SIGHT, RADAR] {
-            runs.clear();
-            for (row, &l) in levels.iter().enumerate() {
-                if l != level {
-                    continue;
-                }
-                match runs.last_mut() {
-                    Some((first, count)) if *first + *count == row => *count += 1,
-                    _ => runs.push((row, 1)),
-                }
-            }
-            let rows: usize = runs.iter().map(|r| r.1).sum();
-            if rows == 0 {
-                continue;
-            }
-            let plan: Vec<(&Column, bool)> = columns
+        assert!(degraded.len() <= 64, "at most 64 degraded columns");
+        let mut used = 0u64;
+        // The runs of rows at one level, and what each level takes in the
+        // batch: counted first, so that nothing below grows.
+        let mut runs: Vec<(u8, usize, usize)> = Vec::with_capacity(levels.chunk_by(|a, b| a == b).count());
+        let (mut rows, mut pieces) = ([0usize; 256], [0usize; 256]);
+        let mut at = 0;
+        for run in levels.chunk_by(|a, b| a == b) {
+            runs.push((run[0], at, run.len()));
+            at += run.len();
+            rows[run[0] as usize] += run.len();
+            pieces[run[0] as usize] += 1;
+        }
+        let plan = |level: u8| {
+            columns
                 .iter()
-                .filter_map(|c| shows(c.view, level).map(|degrade| (c, degrade)))
-                .collect();
-            if plan.is_empty() {
+                .filter_map(move |c| shows(c.view, level).map(|degrade| (c, degrade)))
+        };
+        let shown = [OWN, SIGHT, RADAR].map(|level| match rows[level as usize] {
+            0 => (level, 0),
+            _ => (level, plan(level).count()),
+        });
+        let mut batch = Batch::with_capacity(
+            shown.iter().filter(|s| s.1 > 0).count(),
+            shown.iter().map(|s| s.1).sum(),
+            shown
+                .iter()
+                .map(|&(l, n)| if n > 0 { pieces[l as usize] * (n + 1) } else { 0 })
+                .sum(),
+        );
+        for (level, count) in shown {
+            if count == 0 {
                 continue;
             }
-            let ids: Vec<u64> = plan.iter().map(|(c, _)| c.id).collect();
-            let r = batch.reserve(&ids, rows);
+            let rows = rows[level as usize];
+            let runs = || {
+                runs.iter()
+                    .filter(|r| r.0 == level)
+                    .map(|&(_, first, count)| (first, count))
+            };
+            let r = batch.reserve_each(plan(level).map(|(c, _)| c.id), rows);
             let mut at = 0;
-            for &(first, count) in &runs {
+            for (first, count) in runs() {
                 batch.copy(r, ENTITIES, at, entities.wrapping_add(first * 8), count);
                 at += count;
             }
-            for (k, &(c, degrade)) in plan.iter().enumerate() {
+            for (k, (c, degrade)) in plan(level).enumerate() {
                 if degrade {
                     let Some(d) = degraded.iter().position(|d| d.component == c.id) else {
                         panic!("radar-only rows need degraded values of component {:#x}", c.id)
@@ -242,21 +272,21 @@ impl Run {
                         "degraded values of {:#x}: one per radar-only row",
                         c.id
                     );
-                    used[d] = true;
+                    used |= 1 << d;
                     batch.copy(r, k as u32, 0, degraded[d].bytes.as_ptr(), rows);
                     continue;
                 }
                 let mut at = 0;
-                for &(first, count) in &runs {
+                for (first, count) in runs() {
                     let src = (c.offset as usize + first * c.size as usize) as *const u8;
                     batch.copy(r, k as u32, at, src, count);
                     at += count;
                 }
             }
         }
-        for (d, used) in degraded.iter().zip(&used) {
+        for (k, d) in degraded.iter().enumerate() {
             assert!(
-                *used || d.bytes.is_empty(),
+                used & (1 << k) != 0 || d.bytes.is_empty(),
                 "degraded values of {:#x}, which no radar-only row shows degraded",
                 d.component
             );
