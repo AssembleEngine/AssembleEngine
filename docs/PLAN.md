@@ -14506,7 +14506,14 @@ of which ran beside a build in another worktree.
 
 Every run ended on the replay's digest.
 
-- TODO: the beams' rays gained little. A ray crosses about 27 cells, and over 97% of them it is more than half a
+- TODO: store the corners' heights and slopes in the sim, as the renderer does (its height and slope textures). The
+  sim stores a height a cell (`GroundVersion::bed`) and rebuilds the corners and their slopes from the cells at every
+  query. Stored, a query is 4 heights and 4 slopes, and a ray reads 4 heights a cell.
+  - The cells stay for nav and the craters; an edit updates the corners around it.
+  - With exactly today's values the results and old replays stay as they are. That is 12 bytes a corner, about 80 MB
+    at 2,560 by 2,560 cells; smaller formats would change results.
+  - Corners as the only stored heights would change nav's and the craters' results: a decision of its own.
+- TODO, after that one, if the rays still cost enough: the beams' rays gained little. A ray crosses about 27 cells, and over 97% of them it is more than half a
   metre above the highest cell of the 8 by 8 block (counted over the whole recording). A table of the blocks'
   highest cells would let the march pass those without reading them.
 
