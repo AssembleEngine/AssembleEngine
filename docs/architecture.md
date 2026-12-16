@@ -594,7 +594,7 @@ hash, so "missing" cannot differ between machines.
  player input ──▸ client ───Packet::Input───▸ relay ──Packet::Bundle─▸ every client
                     │                        │
                     │                        ├─ closes one TickBundle{tick, commands}
-                    │                        └─ compares reported digests
+                    │                        └─ compares reported digests, and names the parts that differ
                     ▼
               tick_with(bundle)        one QUIC stream each, repeats in datagrams
                                        a late input lands in a later bundle
@@ -716,9 +716,11 @@ Three rules keep this from tangling:
 **A move order, input to pixels**
 
 ```
- input / bot / net  ─▸ TickBundle{tick, [MoveOrder bytes]}
+ input / bot / net  ─▸ TickBundle{tick, [UnitCommand bytes]}
    ae_sim::runtime::tick_with   validate against the schema → event stream
-   game system `orders`         reads Goal, emits MoveOrder (guest, WASM)
+                                with who sent it (`#[field(sender)]`): the game's
+                                system refuses what that player may not order
+   game system `orders`         takes UnitCommand, emits MoveOrder (guest, WASM)
    layer merge                  key {system, range, seq}
    host(nav)                    ae_nav::NavService consumes MoveOrder as a group command
                                 cohorts → stage → flow field → steer → ORCA → physics

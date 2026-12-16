@@ -135,7 +135,12 @@ responding, lost or gone, the ping, how busy the sim thread is, and how far the 
 Skirmish shows it as a panel with a light per player: green keeps up, yellow is behind, red is not
 there or has an error. Pointing at one opens the details.
 
-Not done yet: new players (not spectators) in a running game, and a check that a player owns the units it orders.
+A player orders only their own units: every order carries the player the relay knows its connection by,
+and the game refuses one for someone else's unit. If two worlds ever differ, the relay says at which
+tick, in which components, and whose differs.
+
+Not done yet: new players (not spectators) in a running game. Every client holds the whole world, so a
+modified one can show its player what they should not see.
 
 ### The game: Skirmish
 

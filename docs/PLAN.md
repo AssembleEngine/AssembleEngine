@@ -2079,9 +2079,9 @@ Replays (`ae_replay`, `ae-headless --record / --replay --verify`):
   tick bundles that have commands, checkpoints (digest total and its parts per component and host
   service), and an end record. `Header::check` names the first difference; a file without its end
   record is refused.
-- `--record FILE` runs one worker count, with `--script orders` (two players; every 40 ticks each
-  orders about 1 unit in 16, chosen by a hash of entity and tick, to a point up to 800 m away; built
-  from the world alone) and a checkpoint every `--checkpoint-every` ticks (default 30; a digest costs
+- `--record FILE` runs one worker count, with `--script orders` (every 40 ticks each
+  player orders about 1 of their units in 8, chosen by a hash of entity and tick, to a point up to 800 m
+  away; built from the world alone) and a checkpoint every `--checkpoint-every` ticks (default 30; a digest costs
   0.9 ms at 10k units against a 4.2 ms tick, `AE_DIGEST_COST=1` measures it). `--replay FILE
   --verify` builds the world the header names, feeds it the file's bundles only and compares every
   checkpoint; a mismatch prints the tick and the differing parts and exits 1.
@@ -2157,8 +2157,8 @@ until 2026-12-16):
 - The game starts once every client has shown it knows that it joined: one whose answer was lost
   would begin behind.
 - The relay compares the digests every client reports at each checkpoint and at the end (a desync
-  is reported with each player's digest and makes it exit 1), and `--record` writes the game as a
-  replay (bundles, plus the agreed digests as checkpoints) that `ae-headless --replay --verify` checks
+  makes it exit 1), and `--record` writes the game as a
+  replay (bundles, plus the agreed digests and their parts as checkpoints) that `ae-headless --replay --verify` checks
   alone. `ae_net::Emulator` delays (latency + jitter, so reordering) and drops (seeded) outgoing UDP
   datagrams on either side, below QUIC.
 - **Coming back.** The game goes on without a player whose connection is lost (10 s without a packet)
@@ -2180,6 +2180,25 @@ until 2026-12-16):
     is incomplete (exit 1).
   - The newest connection of a player is the one; the older is closed and does not try again. While
     nobody is connected no tick closes, and after 75 s without any lost player back the game ends.
+- **What differs is named.** A digest goes to the relay with its parts (hash and rows of each component
+  and host service; 43 in Skirmish, about 1.6 KB a checkpoint, so a second, counted and not measured).
+  They go with every digest and not when the relay asks: a world cannot go back to the tick, and one
+  that is catching up brings digests the others took long ago. On a desync, and when a world is sent
+  away, the relay prints each part that differs and whose are alike (`Position: player 0, player 2 f369…
+  (402); player 1 3d18… (402)`); the clients are told the first four. That works between
+  machines, where replaying the recording on one shows nothing. The recording has the parts too, so
+  `--replay --verify` on another machine names them. The limit: parts are as of the checkpoint, up to 30
+  ticks after the cause, by when a wrong position is in `Body`, `Ground` and nav too, and they name no
+  entity. `--checkpoint-every 1` (every client) narrows it to the tick.
+- **A player orders only their own units.** The relay writes the connection's player into every command,
+  and the runtime writes it into the command's `#[field(sender)]`, a `u32` every command stream must
+  have, over whatever the bytes said. Skirmish's `orders` skips a command whose sender is not the unit's
+  allyteam, the same on every peer, in replays and alone.
+  - `MoveOrder` and `OrderPoint` are no command streams any more: they went to nav past the game's check,
+    and nav fails the tick, so the game of every player, on a malformed one. `UnitCommand` is the one
+    stream Skirmish takes from players (a test says so).
+  - A command for a place that is NaN or over 1,000 km out is refused: a NaN stopped the sim of every
+    player (found by the test).
 - **The game does not pause by itself** when a player is lost (the user's decision, 2026-12-16): the
   players see who is missing.
 - **How everyone does.** The relay sends every client a list of all seats every second, and at once
@@ -2225,7 +2244,7 @@ until 2026-12-16):
 - Test `bins/ae-headless/tests/lockstep.rs` (builds `ae-relay`): 3 clients, 30 ms + 0..20 ms jitter +
   5% loss, 120 ticks: a client with a wrong token is refused, then in sync, 4 digest rounds, every
   order sent accounted for, the recording verifies; then a bit flipped in one client after tick 40 is
-  reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. In a third game of 240
+  reported as a desync at tick 60 (the next checkpoint), with `Position` named and whose differs, and the relay exits 1. In a third game of 240
   ticks one client's network is cut for 5 s (`--outage`) and another is killed, started again with a
   world that differs (sent away), then as it was: 8 of 8 rounds with all three, and no order of the
   cut one lost or taken twice; a spectator who comes late ends at the same digest. `ae_net`'s own tests
@@ -2243,12 +2262,25 @@ until 2026-12-16):
   skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port.
 - Not done: the game does not wait for a lost player (its units stand where they were ordered); a
   player who was not in the lobby cannot join late (a spectator can); players have numbers, no names;
-  a client's load and lag are what it says of itself; the relay's own loss ends the game; nobody checks that a player owns the units it
-  orders (the relay runs no sim; the game is not told who sent an order); every client has the whole
+  a client's load and lag are what it says of itself; the relay's own loss ends the game; every client has the whole
   world in memory, so a modified one could show what its player should not see; an order carries one
   command a unit, not one with a list of them; how far a client's own catch-up is and why a game ended are in
-  the title bar, not in the HUD; checkpoints only carry totals over the network (parts stay local), so a network desync
-  is localised by replaying the recording with `--bisect` on one machine.
+  the title bar, not in the HUD; a desync report names components, not the entity or the tick.
+- Not built: **joining with the world's state** instead of the command log (a save has the same parts).
+  Read from the code on 2026-12-16, nothing tried. A fresh world from the same header is overwritten with
+  a client's state at tick X, sent in pieces through the relay, and runs the bundles from X. What it needs:
+  - `ae_ecs`: rows in their order (row ranges, so command keys and spawn order, follow it), archetypes in
+    creation order, generations, the free list, sibling order; a store that took ids from outside cannot
+    spawn today (`claim_fresh_ids`).
+  - `ae_sim`: held events with their cursors and retired readers, and the script slots as they are (futures
+    hold guest addresses, so the same module and slot layout).
+  - `ae_nav`, most of the work: units with their private progress, cohorts, commands, crowd and traffic, and
+    what is cached or in flight (which fields are cached decides when a unit gets one, so it changes
+    results). A tick without a repair in flight is easier.
+  - The digest cannot prove it right: it is order-independent, and nav's leaves out waypoints, progress,
+    crowd and caches. The test is to run on from X at other worker counts and match every later checkpoint.
+  - Size, estimated from the structs: 2 to 3 KB a unit, 25 to 30 MB for 10,000 before compression, plus the
+    ground pages that changed.
 
 ### M6 progress
 
@@ -2308,7 +2340,7 @@ Skirmish rules (all in the game crate; content in `games/skirmish/content/defs/u
 - Since then: units take commands, the client plays allyteam 0 and bots play the rest (below).
 
 Command queues, attack-move and bots:
-- `UnitCommand { entity, kind, append, x, y }` is the game's own command stream (move, attack-move,
+- `UnitCommand { entity, kind, append, x, y, target, player }` is the game's own command stream (move, attack-move,
   stop; `append` 0 replaces the queue, 1 queues behind it); `Queue` holds up to 4 commands and what
   the unit is doing about the head. The `orders` system (after `scan`, so it reads this tick's
   `Presence`; nav takes its orders next tick) replaces `rally`/`Orders`: a new unit queues a move
@@ -2338,8 +2370,7 @@ Command queues, attack-move and bots:
 - `ae_bot::unit_command` encodes a `UnitCommand` for the bot, the client and the tests.
 - `ae-client --game skirmish`: right click moves, ctrl+right click attack-moves, shift queues;
   allyteam 1 is the bot (with `--observer all` both are). Clicks carry shift/ctrl state.
-- Not done: no ownership check on commands (the game cannot see who sent an event, and the relay does
-  not check either; runtime-supplied sender metadata is the fix); idle units do not guard (they
+- Not done: idle units do not guard (they
   only shoot what comes in range); the bot does not scout, defend or build; archives and manifests
   in `ae_vfs`, and `.aemap`, are still to do for the exit criterion "defined only by an archive".
 
