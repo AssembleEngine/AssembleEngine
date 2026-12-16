@@ -747,6 +747,8 @@ pub struct NavService {
     /// terrain version and that step's stats: stepping them again on the
     /// same terrain gives the same result, so a crowd at rest skips it.
     physics_rest: Option<(Vec<Body>, u32, CollisionStats)>,
+    /// What the physics step works on, kept for its buffers.
+    moved: Moved,
     rng: Rng,
     started: Instant,
     last_tick_ms: f64,
@@ -864,6 +866,7 @@ impl NavService {
             traffic: Traffic::default(),
             crowd_versions: 0,
             physics_rest: None,
+            moved: Moved::default(),
             rng: Rng::new(cfg.seed ^ 0xABC),
             started: Instant::now(),
             last_tick_ms: 0.0,
@@ -3731,10 +3734,29 @@ impl NavService {
             return;
         }
         let geom = self.hierarchy.terrain.geom.clone();
-        for u in &mut self.units {
-            u.last_pos = u.body.pos;
-        }
-        let max_vel = self.units.iter().map(|u| u.body.vel.length()).fold(0.0f32, f32::max);
+        let n = self.units.len();
+        let piece = self.par.piece(n);
+        let mut moved = std::mem::take(&mut self.moved);
+        moved.ids.resize(n, 0);
+        moved.bodies.resize(n, Body::default());
+        moved.class_of.resize(n, 0);
+        let work: Vec<_> = self
+            .units
+            .chunks_mut(piece)
+            .zip(moved.ids.chunks_mut(piece))
+            .zip(moved.bodies.chunks_mut(piece))
+            .zip(moved.class_of.chunks_mut(piece))
+            .collect();
+        let speeds = self.par.each(n, work, |(((units, ids), bodies), class_of)| {
+            let mut max_vel = 0.0f32;
+            for (((u, id), body), class) in units.iter_mut().zip(ids).zip(bodies).zip(class_of) {
+                u.last_pos = u.body.pos;
+                (*id, *body, *class) = (u.id, u.body, u.profile_id);
+                max_vel = max_vel.max(u.body.vel.length());
+            }
+            max_vel
+        });
+        let max_vel = speeds.into_iter().fold(0.0f32, f32::max);
         // Tunnelling safeguard: no body moves more than 0.45 cells per
         // substep. Speeds beyond 12 substeps' worth are clamped.
         let safe_step = geom.cell_size * 0.45;
@@ -3743,15 +3765,16 @@ impl NavService {
         let supported = safe_step * max_substeps as f32 / TICK_SECONDS;
         if max_vel > supported {
             let factor = supported / max_vel;
-            for u in &mut self.units {
+            for (u, b) in self.units.iter_mut().zip(&mut moved.bodies) {
                 u.body.vel = u.body.vel.scaled(factor);
+                b.vel = u.body.vel;
             }
         }
         self.contacts.clear();
         if let Some((rest, version, stats)) = &self.physics_rest {
             if *version == self.terrain.version
-                && rest.len() == self.units.len()
-                && self.units.iter().zip(rest).all(|(u, b)| same_body(&u.body, b))
+                && rest.len() == n
+                && moved.bodies.iter().zip(rest).all(|(a, b)| same_body(a, b))
             {
                 self.collision_stats = CollisionStats {
                     solver_ms: 0.0,
@@ -3761,27 +3784,21 @@ impl NavService {
                     avoidance_ms: self.last_avoidance_ms,
                     ..stats.clone()
                 };
+                self.moved = moved;
                 return;
             }
         }
-        let ids: Vec<u32> = self.units.iter().map(|u| u.id).collect();
-        let mut bodies: Vec<Body> = self.units.iter().map(|u| u.body).collect();
         let dt = TICK_SECONDS / substeps as f32;
         // On a map with water each body also collides with the cells its
         // profile may not enter; a dry map takes pathsim's path unchanged.
         let media: Vec<crate::terrain::Medium> = self.profiles.iter().map(|p| p.medium).collect();
-        let class_of: Vec<u8> = if self.terrain.has_water() {
-            self.units.iter().map(|u| u.profile_id).collect()
-        } else {
-            Vec::new()
-        };
         let body_media = self.terrain.has_water().then(|| crate::collision::BodyMedia {
             media: &media,
-            class_of: &class_of,
+            class_of: &moved.class_of,
         });
         let mut total = self.collider.step_in_media(
-            &ids,
-            &mut bodies,
+            &moved.ids,
+            &mut moved.bodies,
             &self.terrain,
             body_media,
             &self.collision_cfg,
@@ -3792,12 +3809,19 @@ impl NavService {
             SNAPSHOT_CONTACT_LIMIT,
         );
         total.avoidance_ms = self.last_avoidance_ms;
-        let at_rest = self.units.iter().zip(&bodies).all(|(u, b)| same_body(&u.body, b));
-        self.physics_rest = at_rest.then(|| (bodies.clone(), self.terrain.version, total.clone()));
+        let work: Vec<_> = self.units.chunks_mut(piece).zip(moved.bodies.chunks(piece)).collect();
+        let rests = self.par.each(n, work, |(units, bodies)| {
+            let mut rests = true;
+            for (u, b) in units.iter_mut().zip(bodies) {
+                rests &= same_body(&u.body, b);
+                u.body = *b;
+            }
+            rests
+        });
+        let at_rest = rests.into_iter().all(|r| r);
+        self.physics_rest = at_rest.then(|| (moved.bodies.clone(), self.terrain.version, total.clone()));
         self.collision_stats = total;
-        for (u, b) in self.units.iter_mut().zip(bodies) {
-            u.body = b;
-        }
+        self.moved = moved;
     }
 
     /// Movement latency, progress tracking and the blocked-unit policy:
@@ -5196,6 +5220,14 @@ pub fn brush_patch(
 fn same_body(a: &Body, b: &Body) -> bool {
     [a.pos.x, a.pos.y, a.vel.x, a.vel.y, a.radius].map(f32::to_bits)
         == [b.pos.x, b.pos.y, b.vel.x, b.vel.y, b.radius].map(f32::to_bits)
+}
+
+/// The units' parts the physics step moves, in unit order.
+#[derive(Default)]
+struct Moved {
+    ids: Vec<u32>,
+    bodies: Vec<Body>,
+    class_of: Vec<u8>,
 }
 
 /// A serial step of the tick in the parallel statistics (measurement only).

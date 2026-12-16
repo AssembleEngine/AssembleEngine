@@ -11,6 +11,7 @@ pub mod collision;
 /// is a [`ae_ground::version::GroundVersion`], one of its
 /// [`crater::GroundCells`].
 pub use ae_ground::crater;
+mod grid;
 pub mod math;
 pub mod nav;
 pub mod par;
