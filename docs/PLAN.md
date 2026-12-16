@@ -14441,6 +14441,31 @@ earlier sessions' logs, so the pairs are not a controlled comparison:
 Before the last five changes the workspace's tests and the GPU tests took 311 s run one binary at a
 time, without compiling (but with 17 s of building the client module) and without `battle2_census`.
 
+## Known problems on the DGX Spark (2026-12-16)
+
+The Spark is arm64 (GB10, Ubuntu, glibc 2.39, NVIDIA driver 580.196.07). On `22ef4e8d` it passes the same 645
+workspace tests as the x86-64 PC, the pinned digests among them, and the battle recording ends on the same
+digest on both. What does not work there:
+
+- **The GPU tests fail when they share a process.** With the documented `-- --ignored --test-threads=1`, 63 of
+  93 fail (none on the PC). After a number of device creations the loader reports `libnvidia-tls.so: cannot
+  allocate memory in static TLS block` and skips the NVIDIA driver. The tests then probably run on llvmpipe,
+  which is installed there too: some fail on the loader's error alone, others on wrong pixels. The device they
+  ran on was not logged.
+  - Run each test in its own `cargo test … -- --ignored --exact <name>`: 92 of 93 pass, with no validation
+    message but those that tests provoke.
+  - `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536` did not help.
+  - TODO: make a test fail at once when it gets a software device, or run the GPU tests one to a process.
+- **One GPU test fails there every time**, in a process of its own too:
+  `decals_relief::tests::gpu_relaxed_cones_and_first_hits_match_the_bilinear_reference`. A relief cone comes out
+  of the compute shader as 0.27155 where the CPU's brute force gives 0.27655 (allowed: 2e-6).
+  - TODO: find the cause, and whether a decal's relief shows it.
+- **The windowed client locked the GPU twice** (by 2026-12-15, driver 580.178.04): Xid 13, `FECS Exception:
+  UCODE Fatal Error`, then Xid 154; only a reboot cleared it. It came after 84 frames of the default game and
+  after 931 of a water map with no units, with no validation error. 17 later windowed runs of the second scene,
+  about 118,000 frames, were clean, so the cause is open. The GPU tests draw offscreen, and the kernel log
+  shows no Xid after them.
+
 ## TODO (open, not a priority now)
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
