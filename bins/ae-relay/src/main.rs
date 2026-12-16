@@ -9,12 +9,17 @@
 //! tick at `--hz`: every input a player sent for this tick or earlier and
 //! not yet taken, by player, then intended tick, then the player's order.
 //! Clients run bundle `t` as tick `t`; they report digests, which must
-//! agree. After tick T it tells everyone the game ended, waits for every
-//! final digest, and exits 0 if no digest ever disagreed. `--record`
-//! writes the game as a replay (bundles, and the clients' digests as
-//! checkpoints) that `ae-headless --replay --verify` can check alone.
+//! agree. A client is sent one datagram when a bundle closes and one for
+//! each packet heard from it (a client sends every 10 ms), each with every
+//! bundle it still needs, so a lost one is made up by the next. After tick
+//! T it tells everyone the game ended, waits for every final digest, and
+//! exits 0 if no digest ever disagreed. `--record` writes the game as a
+//! replay (bundles, and the clients' digests as checkpoints) that
+//! `ae-headless --replay --verify` can check alone.
 //! `--latency/--jitter/--loss` emulate a bad network on what the relay
-//! sends (clients have the same options for theirs).
+//! sends (clients have the same options for theirs). The default address
+//! takes players on this machine only; `--bind 0.0.0.0:7600` takes them from
+//! the network, with no encryption or authentication.
 
 use ae_net::{Emulator, Packet, micros};
 use ae_replay::{Checkpoint, Header, Recorder};
@@ -77,17 +82,12 @@ struct Peer {
     pending: BTreeMap<u64, Vec<Command>>,
     /// Newest intended tick taken into a bundle.
     taken: u64,
+    /// The newest timestamp heard, echoed once (then 0): a repeat would add
+    /// the time since it was heard to the client's round trip.
     echo_us: u64,
     final_digest: Option<u128>,
-    heard: Instant,
-}
-
-impl Peer {
-    /// It reported its final digest and then fell silent (a client sends
-    /// every 10 ms while it runs): it has exited, and needs nothing more.
-    fn gone(&self) -> bool {
-        self.final_digest.is_some() && self.heard.elapsed() > Duration::from_secs(1)
-    }
+    /// A packet came since the last datagram sent to this peer.
+    heard: bool,
 }
 
 fn main() -> ExitCode {
@@ -131,7 +131,7 @@ fn run() -> Result<bool> {
                 taken: 0,
                 echo_us: 0,
                 final_digest: None,
-                heard: Instant::now(),
+                heard: false,
             });
         }
     }
@@ -163,19 +163,26 @@ fn run() -> Result<bool> {
     loop {
         // Receive everything waiting.
         ae_net::receive(&socket, &mut buf, |bytes, from| {
-            let Ok(Packet::Client {
-                player,
-                inputs,
-                want,
-                digests: ds,
-                sent_us,
-            }) = Packet::decode(bytes)
-            else {
-                return;
+            let (player, inputs, want, ds, sent_us) = match Packet::decode(bytes) {
+                Ok(Packet::Client {
+                    player,
+                    inputs,
+                    want,
+                    digests,
+                    sent_us,
+                }) => (player, inputs, want, digests, sent_us),
+                // It has had nothing from the relay yet: answer again.
+                Ok(Packet::Hello { player, .. }) => {
+                    if let Some(peer) = peers.get_mut(&player) {
+                        peer.heard = true;
+                    }
+                    return;
+                }
+                _ => return,
             };
             let Some(peer) = peers.get_mut(&player) else { return };
             peer.addr = from;
-            peer.heard = Instant::now();
+            peer.heard = true;
             peer.want = peer.want.max(want);
             peer.echo_us = sent_us;
             for (tick, cmds) in inputs {
@@ -222,7 +229,8 @@ fn run() -> Result<bool> {
         }
         // Close the next tick's bundle on time.
         let now = Instant::now();
-        if (bundles.len() as u64) < o.ticks && now >= next_close {
+        let closed = (bundles.len() as u64) < o.ticks && now >= next_close;
+        if closed {
             let tick = bundles.len() as u64;
             let mut bundle = TickBundle::new(tick);
             for (player, peer) in peers.iter_mut() {
@@ -250,8 +258,10 @@ fn run() -> Result<bool> {
         if end > 0 && ended_at.is_none() {
             ended_at = Some(Instant::now());
         }
-        // Send each peer the bundles it needs.
-        for peer in peers.values().filter(|p| !p.gone()) {
+        // Send the bundles a peer needs when there is a new one, and in answer
+        // to its packets: never more often, or a slow link fills with repeats.
+        for peer in peers.values_mut().filter(|p| closed || p.heard) {
+            peer.heard = false;
             let mut out = Vec::new();
             let mut bytes = 0;
             for b in bundles.iter().skip(peer.want as usize) {
@@ -267,7 +277,7 @@ fn run() -> Result<bool> {
                 Packet::Relay {
                     bundles: out,
                     taken: peer.taken,
-                    echo_us: peer.echo_us,
+                    echo_us: std::mem::take(&mut peer.echo_us),
                     end,
                     desync,
                 }
@@ -290,7 +300,7 @@ fn run() -> Result<bool> {
                             Packet::Relay {
                                 bundles: Vec::new(),
                                 taken: peer.taken,
-                                echo_us: peer.echo_us,
+                                echo_us: 0,
                                 end,
                                 desync,
                             }
@@ -316,7 +326,7 @@ fn run() -> Result<bool> {
     let expected = o.ticks.div_ceil(header.checkpoint_every.max(1));
     let complete = checked == expected;
     println!(
-        "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} taken late), {checked} of {expected} digest rounds compared{}, {}; sent {} datagrams, dropped {}; final digests {}",
+        "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} taken late), {checked} of {expected} digest rounds compared{}, {}; sent {} datagrams ({} KB), dropped {}; final digests {}",
         bundles.len(),
         bundles.len() as f64 / wall,
         peers.len(),
@@ -327,6 +337,7 @@ fn run() -> Result<bool> {
             format!("DESYNC first at tick {desync}")
         },
         net.sent,
+        net.sent_bytes / 1000,
         net.dropped,
         if agree {
             format!("agree ({:016x})", finals[0].unwrap() as u64)

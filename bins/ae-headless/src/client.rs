@@ -19,7 +19,7 @@ use ae_net::{Emulator, Packet, micros};
 use ae_sim::input::{Command, TickBundle};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 /// Orders a player sends per order tick, at most (one datagram's worth).
@@ -56,7 +56,13 @@ pub fn run(o: &Opts, relay: &str, player: u32) -> Result<bool> {
         None
     };
 
-    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    // Any local address of the relay's family: the system picks the interface
+    // that reaches the relay.
+    let any = match relay {
+        SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+    };
+    let socket = UdpSocket::bind(any)?;
     socket.set_read_timeout(Some(Duration::from_millis(1)))?;
     let mut net = Emulator::new(o.latency, o.jitter, o.loss, o.seed ^ ((player as u64 + 1) * 0x9E37));
     let epoch = Instant::now();
@@ -81,7 +87,11 @@ pub fn run(o: &Opts, relay: &str, player: u32) -> Result<bool> {
     let period = Duration::from_secs_f64(1.0 / 30.0);
     loop {
         // Receive.
-        ae_net::receive(&socket, &mut buf, |bytes, _| {
+        ae_net::receive(&socket, &mut buf, |bytes, from| {
+            // The socket is open to the network: only the relay is heard.
+            if from != relay {
+                return;
+            }
             let Ok(Packet::Relay {
                 bundles: bs,
                 taken,

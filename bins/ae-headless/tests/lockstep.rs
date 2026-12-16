@@ -6,6 +6,7 @@
 //! are as short as the checks allow: four checkpoints, and two past a fault.
 //! * In sync: the relay compared every checkpoint and the final digests
 //!   agree; the game it recorded replays with every checkpoint matching.
+//! * The relay sends at most one datagram a bundle and one a packet it hears.
 //! * A fault injected in one client is caught: the relay reports a desync
 //!   at the first checkpoint after it, and exits 1.
 
@@ -128,6 +129,18 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     for c in &clients {
         assert!(c.status.success() && text(c).contains("120 ticks"), "{}", text(c));
     }
+    // One datagram a closed bundle and one a packet heard, for each player,
+    // and the 20 rounds that say the game ended.
+    let sent = |s: &str| -> u64 {
+        let n = s.split("sent ").last().unwrap().split(' ').next().unwrap();
+        n.parse().unwrap_or_else(|_| panic!("datagrams sent in: {s}"))
+    };
+    let heard: u64 = clients.iter().map(|c| sent(&text(c))).sum();
+    assert!(
+        sent(&r) <= heard + 3 * (120 + 20),
+        "the relay sent too much:\n{}",
+        all(&relay, &clients)
+    );
     let digest = r
         .split("agree (")
         .nth(1)

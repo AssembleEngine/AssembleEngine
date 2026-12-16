@@ -9,8 +9,9 @@
 //!
 //! Packets are idempotent so loss needs no handshakes: a client resends
 //! every input the relay has not taken yet and says which bundle it needs
-//! next; the relay resends the bundles from there. Both sides send every
-//! frame.
+//! next; the relay resends the bundles from there. A client sends every
+//! 10 ms; the relay sends when a bundle closes and once for each packet it
+//! hears, so its traffic does not depend on how fast its loop runs.
 //!
 //! * [`Packet::Hello`]: a client joins as `player` with its world's header
 //!   (every client must build the same world).
@@ -18,9 +19,9 @@
 //!   the next bundle wanted, recent `(tick, digest)` pairs, a timestamp for
 //!   the round trip.
 //! * [`Packet::Relay`]: bundles from the one wanted (as many as fit), the
-//!   newest input tick taken from this player, the echoed timestamp, the
-//!   tick the game ends at (0 while running), and the first desynced tick
-//!   seen (0: none).
+//!   newest input tick taken from this player, the echoed timestamp (0:
+//!   none heard since the last one), the tick the game ends at (0 while
+//!   running), and the first desynced tick seen (0: none).
 //!
 //! [`Emulator`] delays, jitters and drops outgoing datagrams (seeded), to
 //! test lockstep under bad networks on loopback.
@@ -263,6 +264,7 @@ pub struct Emulator {
     rng: u64,
     queue: Vec<(Instant, SocketAddr, Vec<u8>)>,
     pub sent: u64,
+    pub sent_bytes: u64,
     pub dropped: u64,
 }
 
@@ -275,6 +277,7 @@ impl Emulator {
             rng: seed | 1,
             queue: Vec::new(),
             sent: 0,
+            sent_bytes: 0,
             dropped: 0,
         }
     }
@@ -289,6 +292,7 @@ impl Emulator {
     /// Queue a datagram (or drop it).
     pub fn send(&mut self, to: SocketAddr, bytes: Vec<u8>) {
         self.sent += 1;
+        self.sent_bytes += bytes.len() as u64;
         if self.next() < self.loss {
             self.dropped += 1;
             return;
