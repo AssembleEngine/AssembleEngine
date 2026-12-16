@@ -50,6 +50,11 @@ wasmtime = "51.0.1"
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 criterion = { version = "0.7", default-features = false }
 embed-resource = "3"
+# QUIC for `ae_net`: the state machine alone, with ring for TLS (no async runtime).
+quinn-proto = { version = "0.11.19", default-features = false, features = ["rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+ring = "0.17"
 
 [profile.release]
 opt-level = 3

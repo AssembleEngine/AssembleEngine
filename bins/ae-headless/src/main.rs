@@ -42,8 +42,8 @@
 //! `module.wasm` is the game and a map package's `map.json` the map, so
 //! `--game` and `--nav` are not needed (see `setup.rs`).
 //!
-//! `--connect ADDR --player P` plays in lockstep with `ae-relay` (see
-//! `client.rs`).
+//! `--connect ADDR --invite INVITE` plays in lockstep with `ae-relay`, which
+//! prints the invites (see `client.rs`).
 //!
 //! `--compare` also runs the same plan through the standalone nav service
 //! (`ae_nav::scenario`) at each worker count: its state hash must equal the
@@ -68,7 +68,7 @@ const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PAT
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
        ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
-       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --player P [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT]";
+       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT]";
 
 /// Who sends player commands (`--script`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,7 +125,7 @@ struct Opts {
     /// `--package SPEC|PATH` (repeatable) and `--packages DIR` (libraries).
     packages: Vec<String>,
     package_dirs: Vec<String>,
-    player: u32,
+    invite: Option<String>,
     latency: u64,
     jitter: u64,
     loss: f64,
@@ -162,7 +162,7 @@ fn parse() -> Result<Opts> {
         content: Vec::new(),
         packages: Vec::new(),
         package_dirs: Vec::new(),
-        player: 0,
+        invite: None,
         latency: 0,
         jitter: 0,
         loss: 0.0,
@@ -212,7 +212,7 @@ fn parse() -> Result<Opts> {
             "--content" => o.content.push(value()?),
             "--package" => o.packages.push(value()?),
             "--packages" => o.package_dirs.push(value()?),
-            "--player" => o.player = value()?.parse()?,
+            "--invite" => o.invite = Some(value()?),
             "--latency" => o.latency = value()?.parse()?,
             "--jitter" => o.jitter = value()?.parse()?,
             "--loss" => o.loss = value()?.parse::<f64>()? / 100.0,
@@ -264,7 +264,11 @@ fn main() -> ExitCode {
 fn run() -> Result<bool> {
     let o = parse()?;
     if let Some(relay) = &o.connect {
-        return client::run(&o, relay, o.player);
+        let invite = o
+            .invite
+            .as_deref()
+            .context("--connect needs --invite (the relay prints one for each player)")?;
+        return client::run(&o, relay, invite);
     }
     if let Some(path) = &o.record {
         return replay::record(&o, path);

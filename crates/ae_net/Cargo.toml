@@ -1,6 +1,6 @@
 [package]
 name = "ae_net"
-description = "Relay-paced lockstep over UDP: packets carrying tick bundles, inputs and digests, and a network emulator (latency, jitter, loss)."
+description = "Relay-paced lockstep over QUIC: packets carrying tick bundles, inputs and digests, the connections and invites, and a network emulator (latency, jitter, loss)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,3 +9,7 @@ license.workspace = true
 ae_sim.workspace = true
 ae_replay.workspace = true
 anyhow.workspace = true
+quinn-proto.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+ring.workspace = true

@@ -1,4 +1,4 @@
-//! Lockstep over loopback UDP: `ae-relay` and three `ae-headless
+//! Lockstep over QUIC on loopback: `ae-relay` and three `ae-headless
 //! --connect` clients playing skirmish (200 foxes a side), each sending its
 //! player's scripted moves, every sender with 30 ms latency, 20 ms jitter
 //! and 5% loss.
@@ -6,10 +6,13 @@
 //! are as short as the checks allow: four checkpoints, and two past a fault.
 //! * In sync: the relay compared every checkpoint and the final digests
 //!   agree; the game it recorded replays with every checkpoint matching.
-//! * The relay sends at most one datagram a bundle and one a packet it hears.
+//! * No order is lost: the relay took every one the clients sent.
+//! * The relay's traffic follows the game and what it hears, not its loop.
+//! * A connection with a wrong token is refused, and the lobby goes on.
 //! * A fault injected in one client is caught: the relay reports a desync
 //!   at the first checkpoint after it, and exits 1.
 
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 
@@ -44,56 +47,82 @@ fn game(port: u16, ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>)
     if let Some(path) = record {
         relay.args(["--record", path]);
     }
-    let relay: Child = relay
+    let mut relay: Child = relay
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("start the relay");
-    let clients: Vec<Child> = (0..3u32)
-        .map(|p| {
-            let mut c = Command::new(env!("CARGO_BIN_EXE_ae-headless"));
-            c.args([
-                "--game",
-                "skirmish",
-                "--content",
-                CONTENT,
-                "--nav",
-                "land",
-                "--map-cells",
-                "256",
-                "--units",
-                "0",
-                "--param-hi",
-                &param_hi(),
-                "--workers",
-                "1",
-                "--checkpoint-every",
-                "30",
-            ]);
-            c.args([
-                "--connect",
-                &addr,
-                "--player",
-                &p.to_string(),
-                "--script",
-                "orders",
-                "--seed",
-                &p.to_string(),
-            ])
-            .args(NET);
-            if let Some((who, inject)) = fault
-                && who == p
-            {
-                c.args(["--inject", inject]);
-            }
-            c.stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("start a client")
-        })
+    // It prints one invite for each player, then what happens.
+    let mut log = BufReader::new(relay.stderr.take().unwrap());
+    let mut said = String::new();
+    while said.matches("--invite ").count() < 3 {
+        assert!(log.read_line(&mut said).unwrap() > 0, "no invites:\n{said}");
+    }
+    let invites: Vec<String> = said
+        .lines()
+        .filter_map(|l| l.split("--invite ").nth(1))
+        .map(str::to_string)
         .collect();
+    let log = std::thread::spawn(move || {
+        log.read_to_string(&mut said).unwrap();
+        said
+    });
+    let client = |invite: &str, p: u32| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_ae-headless"));
+        c.args([
+            "--game",
+            "skirmish",
+            "--content",
+            CONTENT,
+            "--nav",
+            "land",
+            "--map-cells",
+            "256",
+            "--units",
+            "0",
+            "--param-hi",
+            &param_hi(),
+            "--workers",
+            "1",
+            "--checkpoint-every",
+            "30",
+        ]);
+        c.args([
+            "--connect",
+            &addr,
+            "--invite",
+            invite,
+            "--script",
+            "orders",
+            "--seed",
+            &p.to_string(),
+        ])
+        .args(NET);
+        if let Some((who, inject)) = fault
+            && who == p
+        {
+            c.args(["--inject", inject]);
+        }
+        c.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start a client")
+    };
+    // Player 0's invite with another token.
+    let last = if invites[0].ends_with('0') { "1" } else { "0" };
+    let forged = client(&format!("{}{last}", &invites[0][..95]), 0)
+        .wait_with_output()
+        .unwrap();
+    assert!(
+        !forged.status.success() && text(&forged).contains("no such invite"),
+        "{}",
+        text(&forged)
+    );
+    let clients: Vec<Child> = (0..3).map(|p| client(&invites[p as usize], p)).collect();
     let clients: Vec<Output> = clients.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
-    (relay.wait_with_output().unwrap(), clients)
+    let mut relay = relay.wait_with_output().unwrap();
+    relay.stderr = log.join().unwrap().into_bytes();
+    (relay, clients)
 }
 
 /// What the relay and every client printed, for a failed check.
@@ -129,15 +158,21 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     for c in &clients {
         assert!(c.status.success() && text(c).contains("120 ticks"), "{}", text(c));
     }
-    // One datagram a closed bundle and one a packet heard, for each player,
-    // and the 20 rounds that say the game ended.
-    let sent = |s: &str| -> u64 {
-        let n = s.split("sent ").last().unwrap().split(' ').next().unwrap();
-        n.parse().unwrap_or_else(|_| panic!("datagrams sent in: {s}"))
+    // The number before `what`.
+    let count = |s: &str, what: &str| -> u64 {
+        let before = s.split(what).next().unwrap();
+        let n = before.split_whitespace().last().unwrap();
+        n.parse().unwrap_or_else(|_| panic!("{what} in: {s}"))
     };
-    let heard: u64 = clients.iter().map(|c| sent(&text(c))).sum();
+    let orders: u64 = clients.iter().map(|c| count(&text(c), " orders sent")).sum();
+    assert!(orders > 0);
+    let taken = count(&r, " commands (") + count(&r, " after the end");
+    assert_eq!(taken, orders, "{}", all(&relay, &clients));
+    // An answer and an acknowledgement for each packet heard, at most, and
+    // the bundles; sending on every pass of its loop was over 10 a tick.
+    let heard: u64 = clients.iter().map(|c| count(&text(c), " datagrams")).sum();
     assert!(
-        sent(&r) <= heard + 3 * (120 + 20),
+        count(&r, " datagrams") <= 2 * heard + 3 * 120,
         "the relay sent too much:\n{}",
         all(&relay, &clients)
     );

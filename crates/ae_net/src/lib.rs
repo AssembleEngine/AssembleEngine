@@ -1,4 +1,4 @@
-//! Relay-paced lockstep (M5), over UDP.
+//! Relay-paced lockstep (M5), over QUIC.
 //!
 //! The relay owns time: every tick it closes one [`TickBundle`] from the
 //! player inputs it has, and every client runs tick `t` only with bundle
@@ -7,56 +7,107 @@
 //! runs the same bundles in the same order, so the worlds stay equal; the
 //! clients report digests and the relay compares them.
 //!
-//! Packets are idempotent so loss needs no handshakes: a client resends
-//! every input the relay has not taken yet and says which bundle it needs
-//! next; the relay resends the bundles from there. A client sends every
-//! 10 ms; the relay sends when a bundle closes and once for each packet it
-//! hears, so its traffic does not depend on how fast its loop runs.
+//! Each client has one connection ([`quic`]) with one stream, which carries
+//! every [`Packet`] of the game once, reliably and in order: the game is
+//! right on the stream alone. A packet lost there takes a round trip to
+//! make up, so bundles and inputs are also repeated in datagrams
+//! ([`repeat`]): every 10 ms a client says which bundle it needs next and
+//! repeats the inputs the relay has not reported ([`Packet::Repeats`]), and
+//! the relay answers with the bundles from there, and which input it needs.
 //!
-//! * [`Packet::Hello`]: a client joins as `player` with its world's header
-//!   (every client must build the same world).
-//! * [`Packet::Client`]: inputs `(intended tick, commands)` not yet taken,
-//!   the next bundle wanted, recent `(tick, digest)` pairs, a timestamp for
-//!   the round trip.
-//! * [`Packet::Relay`]: bundles from the one wanted (as many as fit), the
-//!   newest input tick taken from this player, the echoed timestamp (0:
-//!   none heard since the last one), the tick the game ends at (0 while
-//!   running), and the first desynced tick seen (0: none).
+//! * [`Packet::Hello`]: a client joins with its invite's token and its
+//!   world's header (every client must build the same world).
+//! * [`Packet::Joined`]: the relay's answer, the player the token is for. A
+//!   join it refuses closes the connection with the reason.
+//! * [`Packet::Input`]: a batch of commands, numbered from 0 for the relay
+//!   to take them in order.
+//! * [`Packet::Bundle`], [`Packet::Digest`], and [`Packet::End`]: the tick
+//!   the game ends at, after its last bundle.
 //!
-//! [`Emulator`] delays, jitters and drops outgoing datagrams (seeded), to
-//! test lockstep under bad networks on loopback.
+//! The relay closes the connections once it has every final digest, with
+//! [`IN_SYNC`] or [`DESYNC`].
+//!
+//! **Who is who.** An [`Invite`] names the relay's certificate by its hash,
+//! so a client talks to that relay or to none, and holds one player's
+//! secret token. The player is the connection's from then on: no packet
+//! names one.
+//!
+//! [`Emulator`] delays, jitters and drops outgoing UDP datagrams (seeded),
+//! below QUIC, to test lockstep under bad networks on loopback.
+
+pub mod quic;
+pub mod repeat;
 
 use ae_replay::Header;
-use ae_sim::input::{Command, TickBundle};
+use ae_sim::input::TickBundle;
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeMap;
+use repeat::Piece;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
-/// Bundle bytes per relay datagram, at most (UDP on loopback takes 64 KiB).
-pub const MAX_BUNDLE_BYTES: usize = 48 * 1024;
+/// Why the relay closes a connection: the game ended and every digest agreed,
+pub const IN_SYNC: u32 = 0;
+/// the game ended and digests disagreed,
+pub const DESYNC: u32 = 1;
+/// or the peer may not join, or broke the protocol.
+pub const REFUSED: u32 = 2;
+
+/// One player's way into a game: printed by the relay, given to the client.
+/// Whoever has it plays as that player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Invite {
+    /// SHA-256 of the relay's certificate.
+    pub relay: [u8; 32],
+    pub token: [u8; 16],
+}
+
+impl std::fmt::Display for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.relay
+            .iter()
+            .chain(&self.token)
+            .try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+impl std::str::FromStr for Invite {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        ensure!(
+            s.len() == 96 && s.bytes().all(|b| b.is_ascii_hexdigit()),
+            "an invite is 96 hex digits"
+        );
+        let byte = |i: usize| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+        Ok(Self {
+            relay: std::array::from_fn(byte),
+            token: std::array::from_fn(|i| byte(32 + i)),
+        })
+    }
+}
+
+/// Commands a player gives for tick `bundle.tick`, the player's `seq`th batch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Input {
+    pub seq: u64,
+    pub bundle: TickBundle,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Packet {
-    Hello {
-        player: u32,
-        header: Header,
-    },
-    Client {
-        player: u32,
-        inputs: Vec<(u64, Vec<Command>)>,
-        want: u64,
-        digests: Vec<(u64, u128)>,
-        sent_us: u64,
-    },
-    Relay {
-        bundles: Vec<TickBundle>,
-        taken: u64,
-        echo_us: u64,
-        end: u64,
-        desync: u64,
-    },
+    // On the stream, from a client:
+    Hello { token: [u8; 16], header: Header },
+    Input(Input),
+    Digest { tick: u64, digest: u128 },
+    // and from the relay:
+    Joined { player: u32 },
+    Bundle(TickBundle),
+    End { tick: u64 },
+    // In datagrams, from both: the next of the peer's items needed (a
+    // bundle's tick, an input's number), and pieces of its own.
+    Repeats { want: u64, pieces: Vec<Piece> },
 }
 
 struct W(Vec<u8>);
@@ -81,6 +132,11 @@ impl W {
 
 struct R<'a>(&'a [u8], usize);
 impl R<'_> {
+    fn bundle(&mut self) -> Result<TickBundle> {
+        let (b, used) = TickBundle::decode(&self.0[self.1..])?;
+        self.1 += used;
+        Ok(b)
+    }
     fn take(&mut self, n: usize) -> Result<&[u8]> {
         let s = self.0.get(self.1..self.1 + n).context("packet truncated")?;
         self.1 += n;
@@ -111,16 +167,20 @@ impl R<'_> {
 }
 
 const HELLO: u8 = 1;
-const CLIENT: u8 = 2;
-const RELAY: u8 = 3;
+const INPUT: u8 = 2;
+const DIGEST: u8 = 3;
+const JOINED: u8 = 4;
+const BUNDLE: u8 = 5;
+const END: u8 = 6;
+const REPEATS: u8 = 7;
 
 impl Packet {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W(Vec::new());
         match self {
-            Packet::Hello { player, header } => {
+            Packet::Hello { token, header } => {
                 w.u8(HELLO);
-                w.u32(*player);
+                w.0.extend_from_slice(token);
                 w.str(&header.engine);
                 w.u128(header.module_hash);
                 w.u128(header.schema_hash);
@@ -133,48 +193,38 @@ impl Packet {
                 w.u64(header.checkpoint_every);
                 w.u64(header.param2);
             }
-            Packet::Client {
-                player,
-                inputs,
-                want,
-                digests,
-                sent_us,
-            } => {
-                w.u8(CLIENT);
-                w.u32(*player);
-                w.u64(*want);
-                w.u64(*sent_us);
-                w.u32(inputs.len() as u32);
-                for (tick, commands) in inputs {
-                    let mut b = Vec::new();
-                    TickBundle {
-                        tick: *tick,
-                        commands: commands.clone(),
-                    }
-                    .encode(&mut b);
-                    w.0.extend_from_slice(&b);
-                }
-                w.u32(digests.len() as u32);
-                for (t, d) in digests {
-                    w.u64(*t);
-                    w.u128(*d);
-                }
+            Packet::Input(i) => {
+                w.u8(INPUT);
+                w.u64(i.seq);
+                i.bundle.encode(&mut w.0);
             }
-            Packet::Relay {
-                bundles,
-                taken,
-                echo_us,
-                end,
-                desync,
-            } => {
-                w.u8(RELAY);
-                w.u64(*taken);
-                w.u64(*echo_us);
-                w.u64(*end);
-                w.u64(*desync);
-                w.u32(bundles.len() as u32);
-                for b in bundles {
-                    b.encode(&mut w.0);
+            Packet::Digest { tick, digest } => {
+                w.u8(DIGEST);
+                w.u64(*tick);
+                w.u128(*digest);
+            }
+            Packet::Joined { player } => {
+                w.u8(JOINED);
+                w.u32(*player);
+            }
+            Packet::Bundle(b) => {
+                w.u8(BUNDLE);
+                b.encode(&mut w.0);
+            }
+            Packet::End { tick } => {
+                w.u8(END);
+                w.u64(*tick);
+            }
+            Packet::Repeats { want, pieces } => {
+                w.u8(REPEATS);
+                w.u64(*want);
+                w.u32(pieces.len() as u32);
+                for p in pieces {
+                    w.u64(p.item);
+                    w.u32(p.part);
+                    w.u32(p.parts);
+                    w.u32(p.bytes.len() as u32);
+                    w.0.extend_from_slice(&p.bytes);
                 }
             }
         }
@@ -185,7 +235,7 @@ impl Packet {
         let mut r = R(bytes, 0);
         let p = match r.u8()? {
             HELLO => {
-                let player = r.u32()?;
+                let token = r.take(16)?.try_into().unwrap();
                 let engine = r.str()?;
                 let (module_hash, schema_hash, param) = (r.u128()?, r.u128()?, r.u64()?);
                 let n = r.count(64)?;
@@ -196,7 +246,7 @@ impl Packet {
                 let checkpoint_every = r.u64()?;
                 let param2 = r.u64()?;
                 Packet::Hello {
-                    player,
+                    token,
                     header: Header {
                         engine,
                         module_hash,
@@ -208,44 +258,32 @@ impl Packet {
                     },
                 }
             }
-            CLIENT => {
-                let (player, want, sent_us) = (r.u32()?, r.u64()?, r.u64()?);
-                let n = r.count(4096)?;
-                let mut inputs = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let (b, used) = TickBundle::decode(&r.0[r.1..])?;
-                    r.1 += used;
-                    inputs.push((b.tick, b.commands));
-                }
-                let n = r.count(4096)?;
-                let mut digests = Vec::with_capacity(n);
-                for _ in 0..n {
-                    digests.push((r.u64()?, r.u128()?));
-                }
-                Packet::Client {
-                    player,
-                    inputs,
-                    want,
-                    digests,
-                    sent_us,
-                }
-            }
-            RELAY => {
-                let (taken, echo_us, end, desync) = (r.u64()?, r.u64()?, r.u64()?, r.u64()?);
-                let n = r.count(1 << 16)?;
-                let mut bundles = Vec::with_capacity(n.min(1024));
-                for _ in 0..n {
-                    let (b, used) = TickBundle::decode(&r.0[r.1..])?;
-                    r.1 += used;
-                    bundles.push(b);
-                }
-                Packet::Relay {
-                    bundles,
-                    taken,
-                    echo_us,
-                    end,
-                    desync,
-                }
+            INPUT => Packet::Input(Input {
+                seq: r.u64()?,
+                bundle: r.bundle()?,
+            }),
+            DIGEST => Packet::Digest {
+                tick: r.u64()?,
+                digest: r.u128()?,
+            },
+            JOINED => Packet::Joined { player: r.u32()? },
+            BUNDLE => Packet::Bundle(r.bundle()?),
+            END => Packet::End { tick: r.u64()? },
+            REPEATS => {
+                let want = r.u64()?;
+                let pieces = (0..r.count(4096)?)
+                    .map(|_| {
+                        let (item, part, parts) = (r.u64()?, r.u32()?, r.u32()?);
+                        let n = r.count(65536)?;
+                        Ok(Piece {
+                            item,
+                            part,
+                            parts,
+                            bytes: r.take(n)?.to_vec(),
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                Packet::Repeats { want, pieces }
             }
             k => bail!("unknown packet kind {k}"),
         };
@@ -254,15 +292,18 @@ impl Packet {
     }
 }
 
+/// A datagram on its way: when it leaves, the order sent, where to, its bytes.
+type Delayed = (Instant, u64, SocketAddr, Vec<u8>);
+
 /// A seeded bad network on the sending side: every datagram is delayed by
 /// `latency` plus up to `jitter` (so they may arrive out of order), and
-/// dropped with probability `loss`.
+/// dropped with probability `loss`. With no jitter they leave in order.
 pub struct Emulator {
     pub latency: Duration,
     pub jitter: Duration,
     pub loss: f64,
     rng: u64,
-    queue: Vec<(Instant, SocketAddr, Vec<u8>)>,
+    queue: BinaryHeap<Reverse<Delayed>>,
     pub sent: u64,
     pub sent_bytes: u64,
     pub dropped: u64,
@@ -275,7 +316,7 @@ impl Emulator {
             jitter: Duration::from_millis(jitter_ms),
             loss,
             rng: seed | 1,
-            queue: Vec::new(),
+            queue: BinaryHeap::new(),
             sent: 0,
             sent_bytes: 0,
             dropped: 0,
@@ -298,23 +339,17 @@ impl Emulator {
             return;
         }
         let delay = self.latency + self.jitter.mul_f64(self.next());
-        self.queue.push((Instant::now() + delay, to, bytes));
+        self.queue.push(Reverse((Instant::now() + delay, self.sent, to, bytes)));
     }
 
     /// Send what is due.
-    pub fn flush(&mut self, socket: &UdpSocket) -> Result<()> {
+    pub fn flush(&mut self, socket: &UdpSocket) {
         let now = Instant::now();
-        let mut i = 0;
-        while i < self.queue.len() {
-            if self.queue[i].0 <= now {
-                let (_, to, bytes) = self.queue.swap_remove(i);
-                // A full buffer drops the datagram, like a real network.
-                let _ = socket.send_to(&bytes, to);
-            } else {
-                i += 1;
-            }
+        while self.queue.peek().is_some_and(|Reverse((due, ..))| *due <= now) {
+            let Reverse((_, _, to, bytes)) = self.queue.pop().unwrap();
+            // A full buffer drops the datagram, like a real network.
+            let _ = socket.send_to(&bytes, to);
         }
-        Ok(())
     }
 }
 
@@ -322,9 +357,9 @@ impl Emulator {
 /// comes back for the rest.
 pub const RECEIVE_LIMIT: Duration = Duration::from_millis(5);
 
-/// Hand `f` every datagram waiting on `socket` (one with a short read
-/// timeout), until none is or [`RECEIVE_LIMIT`] has passed: steady traffic
-/// leaves no gap as long as the timeout, which Windows may stretch.
+/// Hand `f` every datagram waiting on `socket` (non-blocking, or with a short
+/// read timeout), until none is or [`RECEIVE_LIMIT`] has passed: steady
+/// traffic may leave no gap.
 ///
 /// On Windows a datagram sent to a closed port makes a later receive on the
 /// same socket fail with `ConnectionReset`. It says nothing about the other
@@ -343,18 +378,24 @@ pub fn receive(socket: &UdpSocket, buf: &mut [u8], mut f: impl FnMut(&[u8], Sock
     }
 }
 
-/// Microseconds since `epoch` (packet timestamps).
-pub fn micros(epoch: Instant) -> u64 {
-    epoch.elapsed().as_micros() as u64
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use ae_sim::input::Command;
 
-    #[test]
-    fn packets_round_trip() {
-        let header = Header {
+    fn bundle(tick: u64, bytes: usize) -> TickBundle {
+        TickBundle {
+            tick,
+            commands: vec![Command {
+                player: 2,
+                stream: 4,
+                bytes: vec![7; bytes],
+            }],
+        }
+    }
+
+    pub(crate) fn header() -> Header {
+        Header {
             engine: "0.0.1".into(),
             module_hash: 5,
             schema_hash: 6,
@@ -362,39 +403,51 @@ mod tests {
             param2: 8,
             config: [("map".to_string(), "water".to_string())].into(),
             checkpoint_every: 30,
-        };
-        let cmd = Command {
-            player: 2,
-            stream: 4,
-            bytes: vec![1, 2, 3],
-        };
+        }
+    }
+
+    #[test]
+    fn packets_round_trip() {
         for p in [
-            Packet::Hello { player: 3, header },
-            Packet::Client {
-                player: 1,
-                inputs: vec![(9, vec![cmd.clone()]), (10, vec![])],
-                want: 8,
-                digests: vec![(30, 0xABC)],
-                sent_us: 123,
+            Packet::Hello {
+                token: [9; 16],
+                header: header(),
             },
-            Packet::Relay {
-                bundles: vec![
-                    TickBundle {
-                        tick: 8,
-                        commands: vec![cmd],
-                    },
-                    TickBundle::new(9),
-                ],
-                taken: 7,
-                echo_us: 123,
-                end: 0,
-                desync: 0,
+            Packet::Input(Input {
+                seq: 3,
+                bundle: bundle(9, 3),
+            }),
+            Packet::Digest {
+                tick: 30,
+                digest: 0xABC,
+            },
+            Packet::Joined { player: 1 },
+            Packet::Bundle(bundle(8, 3)),
+            Packet::End { tick: 300 },
+            Packet::Repeats {
+                want: 4,
+                pieces: vec![Piece {
+                    item: 9,
+                    part: 1,
+                    parts: 2,
+                    bytes: vec![1, 2, 3],
+                }],
             },
         ] {
             let bytes = p.encode();
             assert_eq!(Packet::decode(&bytes).unwrap(), p);
             assert!(Packet::decode(&bytes[..bytes.len() - 1]).is_err());
         }
+    }
+
+    #[test]
+    fn invites_round_trip() {
+        let invite = Invite {
+            relay: std::array::from_fn(|i| i as u8),
+            token: [0xAB; 16],
+        };
+        assert_eq!(invite.to_string().parse::<Invite>().unwrap(), invite);
+        assert!("12".parse::<Invite>().is_err());
     }
 
     fn socket() -> UdpSocket {
