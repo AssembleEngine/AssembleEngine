@@ -127,7 +127,15 @@ to look even, and times its orders by its own round trip.
 A player whose connection is lost comes back by itself; after a crash, start the client again with the
 same invite, and it plays the game through to the present at full speed. The others play on meanwhile.
 
-Not done yet: new players in a running game, and a check that a player owns the units it orders.
+`ae-relay --spectators M` prints invites for spectators too. One may join at any time, sees the whole
+map and gives no orders; the game never waits for it.
+
+The relay tells every client how everyone does, about once a second: connected, catching up, not
+responding, lost or gone, the ping, how busy the sim thread is, and how far the world is behind.
+Skirmish shows it as a panel with a light per player: green keeps up, yellow is behind, red is not
+there or has an error. Pointing at one opens the details.
+
+Not done yet: new players (not spectators) in a running game, and a check that a player owns the units it orders.
 
 ### The game: Skirmish
 
@@ -476,7 +484,8 @@ UI half, built with [`ae-ui-sdk`](sdk/ae-ui-sdk/src/lib.rs), exports `init()` an
   and the names of event callbacks. Documents bind them with RmlUi data bindings such as
   `{{clock}}`, `data-if`, `data-for` and `data-class-*`.
 - `update(view, events)` receives `Started`, `Observer { ally }` when the observer changes (the
-  rows' ids are new; the module is not restarted), `View { tick }` for each published observer view,
+  rows' ids are new; the module is not restarted), `Players { players }` in a network game (each
+  player's and spectator's connection, ping, load and lag), `View { tick }` for each published observer view,
   `Ui { name, args }` when markup calls a callback (`data-event-click="page(1)"`), `Changed`
   when a two-way binding (`data-value`, `data-checked`) writes a field, and `Failed` for a
   refused command. It returns `Open`, `Close`, `Show`, `Hide` and `Set` commands, applied in

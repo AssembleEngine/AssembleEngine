@@ -598,6 +598,10 @@ hash, so "missing" cannot differ between machines.
                     ▼
               tick_with(bundle)        one QUIC stream each, repeats in datagrams
                                        a late input lands in a later bundle
+
+ each client ──Packet::Report (its load, its tick), 1 s──▸ relay
+ relay ──Packet::Players (everyone's connection, ping, load, lag)──▸ every client
+       ──▸ Event::Players ──▸ the client module's HUD; never the sim, a bundle or a recording
 ```
 
 ```

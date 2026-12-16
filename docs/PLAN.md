@@ -2180,6 +2180,24 @@ until 2026-12-16):
     is incomplete (exit 1).
   - The newest connection of a player is the one; the older is closed and does not try again. While
     nobody is connected no tick closes, and after 75 s without any lost player back the game ends.
+- **The game does not pause by itself** when a player is lost (the user's decision, 2026-12-16): the
+  players see who is missing.
+- **How everyone does.** The relay sends every client a list of all seats every second, and at once
+  when a state changes: waiting, connected, catching up, silent (nothing for 1 s), lost, left, or sent
+  away for a world that differs. It measures the state and the round trip. A client reports the rest
+  every second (`Packet::Report`): its world's tick, and its load, the part of that second its sim
+  thread was busy (a tick, its stream and its digest; not the render thread, not the whole machine).
+  - The list reaches the client module as `Event::Players` (UI ABI 7). Nothing of it enters the sim,
+    a bundle or a recording. A client that is itself cut off shows as lost in its own list, the others
+    as last known.
+  - Skirmish's panel (`ui/players.rml`, open during a network game) has a light per seat: green keeps
+    up; yellow catches up, is over 1 s behind or has a load over 90%; red is anything else. Pointing at
+    a light or its name opens the status, ping, load and lag.
+- **Spectators** (`--spectators M`): seats of their own after the players'. One joins at any time, runs
+  the world from tick 0, sees all of it (`SPECTATOR`, every cell in sight) and gives no orders: one
+  that sends any is closed. The game waits for none, neither at the start nor at a checkpoint, and no
+  tick closes for spectators alone. Their digests are held against the players' and never the other
+  way around. With `--ticks`, those connected get up to 60 s to reach the last tick.
 - Clients with `--script orders` send their own player's orders (at most 32 per order tick);
   `--inject` makes one client diverge.
 - The client binds any local address of the relay's family. The relay's default address is loopback;
@@ -2210,21 +2228,26 @@ until 2026-12-16):
   reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. In a third game of 240
   ticks one client's network is cut for 5 s (`--outage`) and another is killed, started again with a
   world that differs (sent away), then as it was: 8 of 8 rounds with all three, and no order of the
-  cut one lost or taken twice. `ae_net`'s own tests
+  cut one lost or taken twice; a spectator who comes late ends at the same digest. `ae_net`'s own tests
   cover the connection under 10% loss, a wrong certificate and the repeats.
 - Test `bins/ae-client/src/online_test.rs`: the window's sim thread, streaming, as player 1 against an
   `ae-headless` bot (400 foxes a side, then 50, the relay on the same bad network): 5 digest rounds in sync,
   an order to the whole army arrives once, an order from before the side was known and the observer
   key do nothing; then a game without an end: its network is cut for 4 s and it catches up, it leaves,
-  and a new one with the same invite catches up from tick 0.
+  and a new one with the same invite catches up from tick 0. A spectator's window then sees the bot
+  fall silent and be lost when it is killed. The list of players is checked along the way.
+- A spectator in a real window beside a player's and a bot's (300 a side, `--battle`, the relay with
+  20 ms + 10 ms jitter and 2% loss): it came at tick 1,032, caught up, and stayed in sync; 79 digest
+  rounds agree, the recording verifies, 0 validation messages.
 - `ae_net::receive` is both sides' receive loop: it returns when nothing is waiting or after 5 ms, and
   skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port.
 - Not done: the game does not wait for a lost player (its units stand where they were ordered); a
-  player who was not in the lobby cannot join late; the relay's own loss ends the game; nobody checks that a player owns the units it
+  player who was not in the lobby cannot join late (a spectator can); players have numbers, no names;
+  a client's load and lag are what it says of itself; the relay's own loss ends the game; nobody checks that a player owns the units it
   orders (the relay runs no sim; the game is not told who sent an order); every client has the whole
   world in memory, so a modified one could show what its player should not see; an order carries one
-  command a unit, not one with a list of them; a network game's state is in the title bar, not in the
-  HUD; checkpoints only carry totals over the network (parts stay local), so a network desync
+  command a unit, not one with a list of them; how far a client's own catch-up is and why a game ended are in
+  the title bar, not in the HUD; checkpoints only carry totals over the network (parts stay local), so a network desync
   is localised by replaying the recording with `--bisect` on one machine.
 
 ### M6 progress
