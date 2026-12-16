@@ -499,11 +499,9 @@ module both need rebuilding to enable capture.
   but for rounding.
   Foreground opacity attenuates both light and glow.
   In checkerboard mode a skipped pixel is traced where it or a neighbour has a captured fragment.
-- The puffs are binned (`particles bins`) before the effects are drawn, with a word for each 16x16
-  tile: whether a puff may touch it. A sweep only adds light, so where no puff is it blends straight
-  into the background and takes no place in the list. A beam's bright core then hides the part of a
-  sweep that is nearer than it (at most 21 of 255 in the scenes compared). The packet walk does not
-  look for puffs in such a tile.
+- `particles bins` also writes a word for each 16x16 tile: whether a puff may touch it. The packet walk does not look for
+  puffs where none may. Sweeps are listed in every tile, though they only add light: drawn into the background they are
+  behind every beam, so a choice made by tile shows the tiles' edges where many beams overlap.
 - `effects.fragments` allocates four bytes per pixel plus a shared pool of 16-byte
   fragments, up to three per screen pixel on average, with a 256 MiB total limit (2.5 per
   pixel at 3840x1600), or 128 MiB without `DECLARE_LARGE_BUFFERS`. It is a `State` buffer: the frames in

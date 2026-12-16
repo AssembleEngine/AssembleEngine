@@ -13913,20 +13913,21 @@ between puffs; "bins" is what there is now. "Overlay" is `particles.effect_oit=0
 - The bins against all fragments in exact order, pixels that differ by more than 8 of 255 at 1280x720: 21 with 100
   beams, 93 with 200 at one place, 1,002 with 529. Two runs of the bins differ in 0 to 3.
 
-**Sweeps where there is no smoke** (2026-12-16). Of the 8.6M fragments that `beams` shades in `--battle` at tick 1705
-from 776 m (3840x1600), 5.0M are sweeps. Where no puff is in a 16x16 tile they blend into the background and are not
-listed, and the packet walk does not look for puffs there (GAME_RENDERING.md § The move). Medians in ms, RTX 3060 Ti, 4x
-MSAA, offscreen with a timer on every draw, two runs before and three after; "before" is 82aec20, so the frame's time has
-the one-pass grouping too (§ MSAA on the visibility buffer), about 1.5 of its 2.0 ms:
+**Tiles without smoke** (2026-12-16). `particles bins` marks the 16x16 tiles a puff may touch, and the packet walk does
+not look for puffs in the others (GAME_RENDERING.md § The move).
 
-| | before | now |
-|---|---|---|
-| `beams` | 2.30 to 2.31 | 1.99 |
-| `particles packets` | 4.04 to 4.10 | 3.74 to 3.84 |
-| GPU frame | 25.4 | 23.3 to 23.4 |
-
-With beams in smoke all over, the picture is the same but for 1 of 255; in clear air a beam's core is darker where a
-sweep is before it, and no tile's edge shows.
+- **Sweeps stay in the lists.** In 4117410 a sweep in a tile without smoke was blended into the
+  background and not listed. There every beam hides it, also one behind it, and in a tile with smoke only those before
+  it do. So where many beams overlap, tiles without smoke were darker than their neighbours, by over 40 of 255 in
+  places: blocks in `--battle --msaa 4 --camera 1968,1649,190,2.388,0.711` at tick 1700. The scenes compared for that
+  commit were smoke all over and clear air, not the two side by side.
+- **Checked** there, 2560x1440, auto-exposure on: between two builds' captures, the differences jump at the tiles'
+  borders only where one of them has the choice by tile.
+- **What the choice by tile saved** is given back in part. Both halves of 4117410 together, medians in ms, RTX 3060 Ti,
+  `--battle` at tick 1705 from 776 m, 3840x1600, 4x MSAA, offscreen with a timer on every draw: `beams` 2.30 to 1.99,
+  `particles packets` 4.04 to 4.10 before and 3.74 to 3.84 after. Of the 8.6M fragments that `beams` shades there, 5.0M
+  are sweeps. The walk's skip alone is not measured, and the timings of the next section are from before the sweeps went
+  back into the lists.
 
 **Smaller particle bins on large screens** (2026-12-16). The packets' bins take 8 KiB each, and their budget of 8 MiB
 made them 128 pixels wide at 3840x1600, so each 16x16 tile with smoke looked through the puffs of 64 tiles. Bins of 64
