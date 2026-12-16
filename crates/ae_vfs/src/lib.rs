@@ -37,6 +37,12 @@ pub const CLIENT_PREFIX: &str = "client/";
 /// A game's sounds and its sound table: client-only, so tuning them does
 /// not change the synced hash.
 pub const AUDIO_PREFIX: &str = "audio/";
+/// A game's decal textures (its scars, `decals/scars`): client-only, as its
+/// sounds are.
+pub const DECALS_PREFIX: &str = "decals/";
+/// The engine's version. `ae-tool pack` writes it into a package that holds
+/// WASM modules ([`Manifest::engine`]).
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Path used by the packer when adding a game's client module.
 pub const DEFAULT_CLIENT_MODULE: &str = "client/module.wasm";
 
@@ -227,11 +233,14 @@ impl Vfs {
     }
 
     /// xxh3-128 over visible synced files, excluding the client-only UI,
-    /// client module and audio namespaces.
+    /// client module, audio and decal namespaces.
     pub fn content_hash(&self) -> Result<u128> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         for p in self.files()? {
-            if p.starts_with(UI_PREFIX) || p.starts_with(CLIENT_PREFIX) || p.starts_with(AUDIO_PREFIX) {
+            if [UI_PREFIX, CLIENT_PREFIX, AUDIO_PREFIX, DECALS_PREFIX]
+                .iter()
+                .any(|client| p.starts_with(client))
+            {
                 continue;
             }
             let bytes = self.read(&p)?;
@@ -297,6 +306,12 @@ pub struct Manifest {
     /// (`--client-module` overrides it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_module: Option<String>,
+    /// The engine version ([`ENGINE_VERSION`]) the package's WASM modules
+    /// were built for, written by `ae-tool pack`. The interfaces between a
+    /// module and the engine change between versions, so only that version
+    /// runs them ([`Package::check_engine`]). None in a source directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 pub const KINDS: [&str; 4] = ["game", "map", "mod", "library"];
@@ -359,6 +374,18 @@ impl Package {
             manifest: Manifest::parse(&text).with_context(|| format!("package {}", source.display()))?,
             source,
         })
+    }
+
+    /// Refuse a package whose modules were built for another engine version.
+    pub fn check_engine(&self) -> Result<()> {
+        if let Some(engine) = &self.manifest.engine {
+            ensure!(
+                engine == ENGINE_VERSION,
+                "{} was made for engine {engine}; this is engine {ENGINE_VERSION}",
+                self.source.display()
+            );
+        }
+        Ok(())
     }
 }
 
@@ -487,7 +514,8 @@ impl Library {
 
 /// The packages `specs` name (package paths, or `name[@version]` found in
 /// the libraries `dirs`), each after its dependencies, each once; one
-/// name in two versions is an error.
+/// name in two versions is an error, and so is a package made for another
+/// engine version ([`Package::check_engine`]).
 pub fn resolve_specs(dirs: &[impl AsRef<Path>], specs: &[String]) -> Result<Vec<Package>> {
     let mut lib = if dirs.is_empty() {
         Library::default()
@@ -507,6 +535,7 @@ pub fn resolve_specs(dirs: &[impl AsRef<Path>], specs: &[String]) -> Result<Vec<
             spec.clone()
         };
         for p in lib.resolve(&name)? {
+            p.check_engine()?;
             match out.iter().find(|o| o.manifest.name == p.manifest.name) {
                 Some(o) => ensure!(
                     o.manifest.version == p.manifest.version,
@@ -684,6 +713,42 @@ mod tests {
         check_audio_path("audio/ui/click.wav")?;
         std::fs::remove_dir_all(base)?;
         std::fs::remove_file(archive)?;
+        Ok(())
+    }
+
+    /// Decal textures are the client's too.
+    #[test]
+    fn decals_are_excluded_from_the_synced_hash() -> Result<()> {
+        let base = dir("game-decals", &[("data/effects.json", "{}")]);
+        let mut v = Vfs::new();
+        v.mount(&base)?;
+        let hash = v.content_hash()?;
+        std::fs::create_dir_all(base.join("decals/scars"))?;
+        std::fs::write(base.join("decals/scars/scar1.tga"), "TGA")?;
+        assert_eq!(v.read("decals/scars/scar1.tga")?, b"TGA");
+        assert_eq!(v.content_hash()?, hash);
+        std::fs::remove_dir_all(base)?;
+        Ok(())
+    }
+
+    /// A package made for another engine version is refused by name; one
+    /// made for this version, or with no version (a source directory), runs.
+    #[test]
+    fn a_package_for_another_engine_is_refused() -> Result<()> {
+        let of = |engine: &str| format!(r#"{{"name":"sample","version":"1","kind":"game"{engine}}}"#);
+        let resolve = |name: &str, engine: &str| {
+            let base = dir(name, &[(MANIFEST, &of(engine))]);
+            let r = resolve_specs(&[] as &[&Path], &[base.to_string_lossy().into_owned()]);
+            std::fs::remove_dir_all(base).unwrap();
+            r
+        };
+        resolve("engine-none", "")?;
+        resolve("engine-this", &format!(r#","engine":"{ENGINE_VERSION}""#))?;
+        let e = format!("{:#}", resolve("engine-other", r#","engine":"0.0.0""#).unwrap_err());
+        assert!(
+            e.contains("made for engine 0.0.0") && e.contains(&format!("this is engine {ENGINE_VERSION}")),
+            "{e}"
+        );
         Ok(())
     }
 

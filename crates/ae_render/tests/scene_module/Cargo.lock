@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "ae-heap"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "dlmalloc",
 ]
 
 [[package]]
 name = "ae-render-sdk"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-heap",
  "ae_render_abi",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ae_render_abi"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ae_render_scene_test"

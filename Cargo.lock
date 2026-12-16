@@ -19,7 +19,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "ae-client"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-sdk",
  "ae-ui-sdk",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "ae-headless"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-sdk",
  "ae_abi",
@@ -79,14 +79,14 @@ dependencies = [
 
 [[package]]
 name = "ae-heap"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "dlmalloc",
 ]
 
 [[package]]
 name = "ae-relay"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_net",
  "ae_replay",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "ae-render-sdk"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-heap",
  "ae_render_abi",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "ae-sdk"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-heap",
  "ae-sdk-macros",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "ae-sdk-macros"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_abi",
  "proc-macro2",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "ae-tool"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-ui-sdk",
  "ae_bench",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "ae-ui-sdk"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -161,11 +161,11 @@ dependencies = [
 
 [[package]]
 name = "ae_abi"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ae_audio"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_render_abi",
  "anyhow",
@@ -179,7 +179,7 @@ dependencies = [
 
 [[package]]
 name = "ae_bench"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-sdk",
  "ae_framegraph",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "ae_bot"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_sim",
  "anyhow",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "ae_catalog"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_abi",
  "ae_sim",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "ae_framegraph"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_render_abi",
  "ash",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "ae_gltf"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_model",
  "anyhow",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "ae_ground"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_math",
  "serde",
@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "ae_map"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_nav",
  "ae_vfs",
@@ -285,14 +285,14 @@ dependencies = [
 
 [[package]]
 name = "ae_math"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "ae_model"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "glam 0.30.10",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "ae_nav"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_ground",
  "ae_math",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "ae_net"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_replay",
  "ae_sim",
@@ -331,14 +331,14 @@ dependencies = [
 
 [[package]]
 name = "ae_profile"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "tracy-client",
 ]
 
 [[package]]
 name = "ae_render"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-sdk",
  "ae_abi",
@@ -368,11 +368,11 @@ dependencies = [
 
 [[package]]
 name = "ae_render_abi"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ae_replay"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_abi",
  "ae_sim",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "ae_sensors"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_math",
  "ae_profile",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "ae_services"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-sdk",
  "ae_abi",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "ae_sim"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-sdk",
  "ae_abi",
@@ -432,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "ae_spatial"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_math",
  "ae_profile",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "ae_store"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_ecs",
  "anyhow",
@@ -451,7 +451,7 @@ dependencies = [
 
 [[package]]
 name = "ae_text"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "glyphux",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "ae_ui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae-ui-sdk",
  "ae_text",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "ae_vfs"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "ae_wasm"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ae_ecs",
  "anyhow",
@@ -2881,6 +2881,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpkg-config"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a2d2f3481209a6b42eec2fbb49063fb4e8d35b57023401495d4fe0f85c817f0"
+
+[[package]]
 name = "rspirv"
 version = "0.13.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3050,13 +3056,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "sdl3-src"
+version = "3.4.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc5181b85760f18170dbc15b27b00d5aaaa003058bb14333ec7dd280665ef3a4"
+
+[[package]]
 name = "sdl3-sys"
 version = "0.7.3+SDL-3.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e68da4d2bcf29a81a1ea71ec27b93bb27151d649c2b186eb5988ad4dcb17d11"
 dependencies = [
  "ash",
+ "cc",
+ "cmake",
  "pkg-config",
+ "rpkg-config",
+ "sdl3-src",
  "vcpkg",
 ]
 
@@ -3220,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "spike_parallel_guest"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "wasmtime",

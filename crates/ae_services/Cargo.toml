@@ -3,7 +3,6 @@ name = "ae_services"
 description = "Native engine services as host systems in the sim schedule: navigation and the spatial index."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 ae_math.workspace = true

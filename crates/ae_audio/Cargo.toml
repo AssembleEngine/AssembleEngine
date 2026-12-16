@@ -3,7 +3,6 @@ name = "ae_audio"
 description = "Sound: SDL3's default playback device, a loader thread that decodes sound files, and the mixer the device's callback runs (voices with pitch and gain fades, the voice limit and stealing, buses with pause, the nearest positioned voices through hrtf or panned, the rest through an ambisonic field, a look-ahead limiter)."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 ae_render_abi.workspace = true
@@ -18,6 +17,10 @@ hrtf = "0.10.0"
 rubato = { version = "5.0.1", default-features = false, features = ["fft_resampler"] }
 # WAV and Ogg Vorbis; MPL-2.0, its notice in THIRD_PARTY.md.
 symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "adpcm", "ogg", "vorbis", "opt-simd"] }
+
+[features]
+# SDL3 compiled from source and linked in (as `ae_render`'s).
+bundled-sdl = ["sdl3-sys/build-from-source-static"]
 
 [dev-dependencies]
 # The `Complex` vectors of `hrtf`'s lookup, in the pinning tests.

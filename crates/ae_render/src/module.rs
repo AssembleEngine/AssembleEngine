@@ -34,6 +34,7 @@ use ae_store::render::{Query, Reader, RenderComponent, RenderWorld, Writer};
 use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
 use ae_wasm::LastCompiled;
 use ae_wasm::guest::{self, GuestHeap, GuestIo, GuestPages, GuestSpace};
+use ae_wasm::source_root as repo_root;
 use anyhow::{Context as _, Result, bail, ensure};
 use ash::vk;
 use std::collections::BTreeMap;
@@ -242,10 +243,6 @@ pub const MODULE_TARGET: &str = "wasm32-wasip1-threads";
 /// not passed on): 128-bit WASM SIMD, the constructors exported for the
 /// host to run, and a 4 GiB maximum memory (the target's own is 1 GiB).
 pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128\x1f-Clink-arg=--export=__wasm_call_ctors\x1f-Clink-arg=--export=__wasi_init_tp\x1f-Clink-arg=--max-memory=4294967296";
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// The source directory of an in-repo client module (`client/<name>`).
 pub fn module_dir(name: &str) -> PathBuf {

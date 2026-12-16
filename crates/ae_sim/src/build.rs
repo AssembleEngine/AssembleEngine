@@ -1,15 +1,11 @@
 //! Building in-repo sim modules (`games/*`) for tools and tests.
 
+pub use ae_wasm::source_root as repo_root;
 use anyhow::{Context, Result, ensure};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub const GUEST_TARGET: &str = "wasm32-wasip1-threads";
-
-/// Repository root (from this crate's location at compile time).
-pub fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// `cargo build --release` a guest crate for the sim target and return its
 /// wasm bytes. Guest crates have their own workspace; their build output
@@ -49,7 +45,7 @@ pub fn game(name: &str) -> Result<Vec<u8>> {
     let manifest = repo_root().join("games").join(name).join("Cargo.toml");
     ensure!(
         manifest.exists(),
-        "no game `{name}` (looked for {})",
+        "no game `{name}` (looked for {}; run from the checkout or the unpacked SDK, or name a --package)",
         manifest.display()
     );
     build_guest(&manifest, &format!("ae_game_{name}"))

@@ -4,9 +4,8 @@ members = ["crates/*", "bins/*", "sdk/*", "spikes/parallel_guest"]
 exclude = ["vendor", "ae_ecs", "games/sandbox", "games/alloc", "games/coro", "spikes/parallel_guest/guest", "spikes/parallel_guest/guest2", "crates/ae_sim/tests/guest"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
-license = "MIT"
 
 [workspace.dependencies]
 ae_framegraph = { path = "crates/ae_framegraph" }

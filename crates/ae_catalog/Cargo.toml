@@ -3,7 +3,6 @@ name = "ae_catalog"
 description = "Unit and building definitions as data: JSON defs with `extends`, validated against a game's schema and resolved to the component bytes a spawn writes."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 ae_abi.workspace = true

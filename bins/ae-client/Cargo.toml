@@ -3,7 +3,6 @@ name = "ae-client"
 description = "Windowed client: SDL3 window, Vulkan render thread driving the frame graph."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 ae_bench.workspace = true
@@ -38,6 +37,11 @@ ash.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[features]
+# SDL3 compiled from source and linked in, for the release archives
+# (`.github/workflows/release.yml`); the default links the system's.
+bundled-sdl = ["ae_render/bundled-sdl", "ae_audio/bundled-sdl"]
 
 [build-dependencies]
 embed-resource.workspace = true
