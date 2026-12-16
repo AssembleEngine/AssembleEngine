@@ -584,7 +584,8 @@ pub struct Seen {
     pub domain: u32,
     /// `due`, of the certain damage alone ([`Incoming::sure`]).
     pub sure: f32,
-    pub reserved: u32,
+    /// Where the next row of cells starts, an index of this tick's `Seen`s.
+    pub next_row: u32,
 }
 
 #[repr(C)]

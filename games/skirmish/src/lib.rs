@@ -172,7 +172,6 @@ use ae_sdk::weapons::{
     shot_hash, spread, target, turned,
 };
 use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, system};
-use std::ops::Range;
 
 /// The movement classes; a def's `NavAgent::profile` is an index.
 pub const MOVERS: [MovementClass; 5] = [
@@ -245,10 +244,12 @@ pub mod data;
 pub mod effect;
 pub mod flight;
 pub mod hooks;
+pub mod near;
 pub mod view;
 use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
+use near::Near;
 use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_rows, view_shots};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
@@ -393,9 +394,6 @@ pub const SETTLE: f32 = 0.5;
 /// goes back, seconds.
 pub const LEASH: f32 = 40.0;
 pub const HOME_AFTER: f32 = 1.0;
-/// How many of the enemies in its range a wary slot looks at for a clear
-/// line at a time ([`Near::look`]), every [`SEARCH_EVERY`].
-pub const PROBES: usize = 8;
 /// The places a blocked unit looks at for a clear line ([`find_spots`]):
 /// this far from where it is, metres, in each of [`SEEK_TURNS`], and the
 /// time between two looks that found none, seconds.
@@ -1005,11 +1003,13 @@ fn orders(run: &Run) {
                         let engaged = a.target_kind[0] == target::OBJECT && !a.at_shot(0);
                         engaged.then_some((0.0, a.target[0], x, y))
                     }
-                    _ => near
-                        .nearest_enemy(ally, b.x, b.y, g.b, |p| {
-                            a.gave_up_on(0, p.entity, tick) || data::weapon(a.weapon[0]).targets & p.domain == 0
+                    _ => {
+                        let targets = data::weapon(a.weapon[0]).targets;
+                        near.nearest_enemy(ally, b.x, b.y, g.b, |p| {
+                            a.gave_up_on(0, p.entity, tick) || targets & p.domain == 0
                         })
-                        .map(|(d2, p)| (d2, p.entity, p.x, p.y)),
+                        .map(|(d2, p)| (d2, p.entity, p.x, p.y))
+                    }
                 };
                 match best {
                     Some((d2, p, ..)) if d2 <= g.a * g.a => {
@@ -1041,203 +1041,6 @@ fn orders(run: &Run) {
         }
         if let Some(order) = order {
             emit(&order);
-        }
-    }
-}
-
-/// Side of [`Near`]'s cells, metres.
-const NEAR_CELL: f32 = 64.0;
-
-/// This tick's `Presence`s by allyteam and [`NEAR_CELL`] cell ([`Seen`],
-/// sorted once a tick), for the nearest-enemy searches: the same answer as
-/// checking every one in event order (the nearest; of equals, the first
-/// seen), at a cost that follows how many are near rather than how many
-/// there are.
-struct Near<'a> {
-    /// Ascending by ([`Near::key`], `seq`): a row of cells is one run.
-    seen: &'a [Seen],
-    /// The rows of cells that hold any, ascending: a search finds its rows
-    /// here and reads `seen` only where they reach it.
-    rows: Vec<CellRow>,
-}
-
-/// One allyteam's row of cells: its run in [`Near::seen`].
-struct CellRow {
-    /// [`Near::key`] without the column.
-    row: u64,
-    start: usize,
-    end: usize,
-    /// The keys of its first and last cell.
-    first: u64,
-    last: u64,
-}
-
-impl<'a> Near<'a> {
-    fn new(seen: &'a [Seen]) -> Self {
-        let mut rows = Vec::new();
-        let mut start = 0;
-        while let Some(p) = seen.get(start) {
-            let row = p.key >> 20;
-            let end = start + seen[start..].partition_point(|p| p.key >> 20 == row);
-            rows.push(CellRow {
-                row,
-                start,
-                end,
-                first: p.key,
-                last: seen[end - 1].key,
-            });
-            start = end;
-        }
-        Near { seen, rows }
-    }
-
-    fn cell(v: f32) -> u32 {
-        // Offset so that the order of cells is the order of coordinates
-        // (20 bits: ±33,000 km).
-        ((ae_sdk::math::floor(v / NEAR_CELL) as i32).wrapping_add(1 << 19) as u32) & 0xF_FFFF
-    }
-
-    fn key(ally: u32, cx: u32, cy: u32) -> u64 {
-        (ally as u64) << 40 | (cy as u64) << 20 | cx as u64
-    }
-
-    /// The nearest `Presence` of another allyteam than `me` within `r` of
-    /// `(x, y)` that `skip` does not pass over, with its squared distance.
-    fn nearest_enemy(&self, me: u32, x: f32, y: f32, r: f32, skip: impl Fn(&Seen) -> bool) -> Option<(f32, Seen)> {
-        // (squared distance, seq, index).
-        let mut best: Option<(f32, u32, usize)> = None;
-        self.enemies(me, x, y, r, |d2, at| {
-            let p = &self.seen[at];
-            // Of equals, the first `scan` emitted.
-            if best.is_none_or(|(bd, bseq, _)| d2 < bd || (d2 == bd && p.seq < bseq)) && !skip(p) {
-                best = Some((d2, p.seq, at));
-            }
-        });
-        best.map(|(d2, _, at)| (d2, self.seen[at]))
-    }
-
-    /// [`Self::nearest_enemy`] that `doomed` does not pass over either; with
-    /// none, the nearest that `skip` alone does not.
-    fn nearest_spared(
-        &self,
-        me: u32,
-        x: f32,
-        y: f32,
-        r: f32,
-        skip: impl Fn(&Seen) -> bool,
-        doomed: impl Fn(&Seen) -> bool,
-    ) -> Option<Seen> {
-        // (squared distance, seq, index): the nearest, and the nearest not
-        // doomed, which is never nearer.
-        let (mut any, mut spared): (Option<(f32, u32, usize)>, Option<(f32, u32, usize)>) = (None, None);
-        self.enemies(me, x, y, r, |d2, at| {
-            let p = &self.seen[at];
-            let nearer =
-                |b: Option<(f32, u32, usize)>| b.is_none_or(|(bd, bseq, _)| d2 < bd || (d2 == bd && p.seq < bseq));
-            if !nearer(spared) || skip(p) {
-                return;
-            }
-            if nearer(any) {
-                any = Some((d2, p.seq, at));
-            }
-            if !doomed(p) {
-                spared = Some((d2, p.seq, at));
-            }
-        });
-        spared.or(any).map(|(.., at)| self.seen[at])
-    }
-
-    /// Look number `turn` of a slot at the enemies within `r` that `skip`
-    /// does not pass over: [`PROBES`] of them, nearest first; with more, the
-    /// next ones each turn, and round again.
-    fn look(&self, me: u32, x: f32, y: f32, r: f32, turn: u64, skip: impl Fn(&Seen) -> bool) -> Vec<Seen> {
-        let mut all: Vec<(f32, u32, usize)> = Vec::new();
-        self.enemies(me, x, y, r, |d2, at| {
-            if !skip(&self.seen[at]) {
-                all.push((d2, self.seen[at].seq, at));
-            }
-        });
-        all.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let turns = all.len().div_ceil(PROBES).max(1);
-        let from = (turn % turns as u64) as usize * PROBES;
-        all.iter().skip(from).take(PROBES).map(|k| self.seen[k.2]).collect()
-    }
-
-    /// `e`, an enemy of allyteam `me` that stands at `(x, y)` this tick.
-    fn find(&self, me: u32, e: Entity, x: f32, y: f32) -> Option<&Seen> {
-        (0..ALLIES).filter(|&a| a != me).find_map(|ally| {
-            let (cx, cy) = (Self::cell(x), Self::cell(y));
-            self.runs(ally, (cx, cx), (cy, cy))
-                .flat_map(|(run, key)| self.seen[run].iter().take_while(move |p| p.key == key))
-                .find(|p| p.entity == e)
-        })
-    }
-
-    /// The enemy shots that can be shot down within `r` of `at` (its `up`
-    /// counts) and that those on their way will not shoot down: `held` first,
-    /// while it is one, then the nearest, at most [`PROBES`].
-    fn shots(&self, me: u32, at: [f32; 3], r: f32, held: Entity) -> Vec<Seen> {
-        let mut all: Vec<(bool, f32, u32, usize)> = Vec::new();
-        for ally in (0..ALLIES).filter(|&a| a != me) {
-            self.of_side(ALLIES + ally, at[0], at[2], r, |d2, k| {
-                let p = &self.seen[k];
-                let d2 = d2 + (p.up - at[1]) * (p.up - at[1]);
-                if d2 <= r * r && p.due < 1.0 {
-                    all.push((p.entity != held, d2, p.seq, k));
-                }
-            });
-        }
-        all.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        all.iter().take(PROBES).map(|k| self.seen[k.3]).collect()
-    }
-
-    /// Every `Presence` of another allyteam than `me` within `r` of
-    /// `(x, y)`: its squared distance and its index.
-    fn enemies(&self, me: u32, x: f32, y: f32, r: f32, mut found: impl FnMut(f32, usize)) {
-        for ally in (0..ALLIES).filter(|&a| a != me) {
-            self.of_side(ally, x, y, r, &mut found);
-        }
-    }
-
-    /// The rows of `ally` from `y0` to `y1` that reach the columns `x0` to
-    /// `x1`: where in `seen` each goes on from `x0`, to the row's end, and
-    /// the key of its cell at `x1`, the last to take.
-    fn runs(&self, ally: u32, (x0, x1): (u32, u32), (y0, y1): (u32, u32)) -> impl Iterator<Item = (Range<usize>, u64)> {
-        let (top, bottom) = (Self::key(ally, 0, y0) >> 20, Self::key(ally, 0, y1) >> 20);
-        let at = self.rows.partition_point(|r| r.row < top);
-        let rows = self.rows[at..].iter().take_while(move |r| r.row <= bottom);
-        rows.filter_map(move |r| {
-            let (lo, hi) = (r.row << 20 | x0 as u64, r.row << 20 | x1 as u64);
-            if r.last < lo || r.first > hi {
-                return None;
-            }
-            let skipped = match r.first >= lo {
-                true => 0,
-                false => self.seen[r.start..r.end].partition_point(|p| p.key < lo),
-            };
-            Some((r.start + skipped..r.end, hi))
-        })
-    }
-
-    /// Every `Presence` with `ally` within `r` of `(x, y)`.
-    fn of_side(&self, ally: u32, x: f32, y: f32, r: f32, mut found: impl FnMut(f32, usize)) {
-        // Padded: a point the distance test takes is always in a cell
-        // searched, whatever the rounding.
-        let pad = r * 1.001 + 0.01;
-        let (x0, x1) = (Self::cell(x - pad), Self::cell(x + pad));
-        let (y0, y1) = (Self::cell(y - pad), Self::cell(y + pad));
-        for (run, hi) in self.runs(ally, (x0, x1), (y0, y1)) {
-            let from = run.start;
-            for (at, p) in self.seen[run].iter().enumerate() {
-                if p.key > hi {
-                    break;
-                }
-                let (dx, dy) = (p.x - x, p.y - y);
-                let d2 = dx * dx + dy * dy;
-                if d2 <= r * r {
-                    found(d2, from + at);
-                }
-            }
         }
     }
 }
@@ -1304,7 +1107,7 @@ fn sort_seen(run: &Run) {
     let mut order: Vec<(u64, u32)> = seen
         .iter()
         .enumerate()
-        .map(|(k, p)| (Near::key(p.ally, Near::cell(p.x), Near::cell(p.y)), k as u32))
+        .map(|(k, p)| (Near::key(p.ally, p.x, p.y), k as u32))
         .collect();
     radix_sort(&mut order);
     let mut sorted = Vec::with_capacity(order.len());
@@ -1323,9 +1126,10 @@ fn sort_seen(run: &Run) {
             up: p.up,
             domain: p.domain,
             sure,
-            reserved: 0,
+            next_row: 0,
         });
     }
+    near::order(&mut sorted);
     emit_all(&sorted);
 }
 
@@ -1776,7 +1580,8 @@ fn acquire(run: &Run) {
         // The slots asked to aim, at a new target or in their turn.
         let mut asked = [false; ae_sdk::weapons::SLOTS];
         for s in 0..(a.count as usize).min(ae_sdk::weapons::SLOTS) {
-            let r = data::reach(a, s);
+            let w = data::weapon(a.weapon[s]);
+            let r = data::reach_of(w, a.range[s]);
             // What blocked the line to one that is dead ends with it.
             if a.blocked[s] != blocked::NONE
                 && a.target_kind[s] == target::OBJECT
@@ -1792,7 +1597,6 @@ fn acquire(run: &Run) {
                 a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
                 lose(a, s, &mut posts[i]);
             }
-            let w = data::weapon(a.weapon[s]);
             // Above its own axis (it may turn to fire) at the height it aims
             // from: the muzzle lies on that line once it is aimed, not while
             // the arm is at rest.

@@ -805,8 +805,12 @@ pub fn weapon(id: u64) -> &'static WeaponDef {
 /// slot's factor, at most [`MAX_RANGE`] and what its shots can fly
 /// ([`MOST_REACH`]).
 pub fn reach(arms: &ae_sdk::weapons::Arms, s: usize) -> f32 {
-    let w = weapon(arms.weapon[s]);
-    let r = (w.range * arms.range[s]).min(MAX_RANGE);
+    reach_of(weapon(arms.weapon[s]), arms.range[s])
+}
+
+/// [`reach`] of a slot with weapon `w` and this factor.
+pub fn reach_of(w: &WeaponDef, factor: f32) -> f32 {
+    let r = (w.range * factor).min(MAX_RANGE);
     match &w.flight {
         Some(f) if f.gravity > 0.0 && f.throw == 0.0 => r.min(MOST_REACH * f.speed * f.speed / f.gravity),
         _ => r,
