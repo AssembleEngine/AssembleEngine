@@ -1,26 +1,34 @@
 //! Versions of the ground and the store that commits edits into them.
 //!
-//! A [`GroundVersion`] is the whole ground at one commit: per cell the bed
-//! (the ground under any water, decimetres), whether the cell is blocked
-//! and its material, each a [`Paged`] field, plus the map's one water
-//! level. Versions share every page neither edited, so holding an old
-//! version costs only the pages written since.
+//! A [`GroundVersion`] is the whole ground at one commit. The bed (the
+//! ground under any water) is a height per corner of the cell grid, in
+//! centimetres: `cells + 1` corners a side, and the surface over a cell is
+//! the bilinear blend of its four. What describes an area stays with the
+//! cell: whether it is blocked and its material. The map has one water
+//! level. Each is a [`Paged`] field, so versions share every page neither
+//! edited, and holding an old version costs only the pages written since.
+//!
+//! A cell's one height ([`GroundVersion::bed`], decimetres, the mean of its
+//! corners) is derived from them and kept beside them for navigation, which
+//! reads cells in rows. [`crate::edit::apply_ground`] keeps it up to date.
 //!
 //! The [`GroundStore`] holds the current version and a hash per page, and
 //! [`GroundStore::commit`] applies a patch's ground part to it, rehashing
 //! only the pages it wrote. Its digest hashes values only, never an
-//! address or a refcount.
+//! address or a refcount, and nothing derived.
 
 use std::sync::Arc;
 
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
-use crate::crater::{Crater, GroundCells};
+use crate::crater::Crater;
 use crate::edit::{CellEdit, apply_ground};
-use crate::page::{PAGE, Page, PageSet, Paged, in_page};
+use crate::page::{PAGE, Page, Paged};
 
 /// The water level of a dry map.
 pub const NO_WATER: i16 = i16::MIN;
+/// Centimetres of a corner's height in a decimetre.
+pub const CM_PER_DM: i32 = 10;
 
 /// The ground at one commit.
 #[derive(Clone, Debug)]
@@ -34,13 +42,16 @@ pub struct GroundVersion {
     /// Whether the map was flooded (it has water storage): a shape flag
     /// nav's digest needs, set even when no cell is under the level.
     pub wet: bool,
-    bed: Paged<i16>,
+    /// The bed at each corner, centimetres: `cells + 1` a side.
+    corners: Paged<i16>,
     blocked: Paged<u8>,
     material: Paged<u8>,
+    /// Derived: each cell's mean of its corners, decimetres.
+    bed: Paged<i16>,
 }
 
-/// One page of a version: its bed and blocked cells, the page's first
-/// cell and the water level. Cells off the map are padding.
+/// One page of a version's cells: their bed and blocked flags, the page's
+/// first cell and the water level. Cells off the map are padding.
 pub struct Tile<'a> {
     pub bed: &'a Page<i16>,
     pub blocked: &'a Page<u8>,
@@ -56,10 +67,68 @@ pub struct RowSpan<'a> {
     pub blocked: &'a [u8],
 }
 
+/// The corners' heights (centimetres, row-major, `cells + 1` a side) of a
+/// map given as a height per cell (decimetres, row-major): each corner the
+/// mean of the up to four cells around it, rounded to the centimetre. For
+/// maps made as cells (the generators, version 1 map files).
+pub fn corners_of_cells(cells_x: i32, cells_y: i32, bed: &[i16]) -> Vec<i16> {
+    assert_eq!(bed.len(), cells_x as usize * cells_y as usize, "a height per cell");
+    let mut out = Vec::with_capacity((cells_x as usize + 1) * (cells_y as usize + 1));
+    for cy in 0..=cells_y {
+        for cx in 0..=cells_x {
+            let (mut sum, mut n) = (0i32, 0i32);
+            for y in (cy - 1).max(0)..=cy.min(cells_y - 1) {
+                for x in (cx - 1).max(0)..=cx.min(cells_x - 1) {
+                    sum += bed[(y * cells_x + x) as usize] as i32;
+                    n += 1;
+                }
+            }
+            let cm = match n {
+                0 => 0,
+                n => (2 * sum * CM_PER_DM + n).div_euclid(2 * n),
+            };
+            out.push(i16::try_from(cm).expect("a cell's height within the corners' range (327 m)"));
+        }
+    }
+    out
+}
+
 impl GroundVersion {
-    /// A version at `seq` 0 from row-major cells.
+    /// A version at `seq` 0: the `corners`' heights (centimetres,
+    /// `cells + 1` a side) and the cells' flags and materials, row-major.
     #[allow(clippy::too_many_arguments)]
-    pub fn from_flat(
+    pub fn from_corners(
+        cells_x: i32,
+        cells_y: i32,
+        corners: &[i16],
+        blocked: &[u8],
+        material: &[u8],
+        water_level: i16,
+        wet: bool,
+    ) -> Self {
+        let mut v = Self {
+            cells_x,
+            cells_y,
+            seq: 0,
+            water_level,
+            wet,
+            corners: Paged::from_flat(cells_x + 1, cells_y + 1, corners),
+            blocked: Paged::from_flat(cells_x, cells_y, blocked),
+            material: Paged::from_flat(cells_x, cells_y, material),
+            bed: Paged::from_flat(0, 0, &[]),
+        };
+        let bed: Vec<i16> = (0..cells_y)
+            .flat_map(|y| (0..cells_x).map(move |x| (x, y)))
+            .map(|(x, y)| v.mean(x, y))
+            .collect();
+        v.bed = Paged::from_flat(cells_x, cells_y, &bed);
+        v
+    }
+
+    /// [`Self::from_corners`] of a map given as a height per cell
+    /// (decimetres): see [`corners_of_cells`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_cells(
         cells_x: i32,
         cells_y: i32,
         bed: &[i16],
@@ -68,28 +137,42 @@ impl GroundVersion {
         water_level: i16,
         wet: bool,
     ) -> Self {
-        Self {
-            cells_x,
-            cells_y,
-            seq: 0,
-            water_level,
-            wet,
-            bed: Paged::from_flat(cells_x, cells_y, bed),
-            blocked: Paged::from_flat(cells_x, cells_y, blocked),
-            material: Paged::from_flat(cells_x, cells_y, material),
-        }
+        let corners = corners_of_cells(cells_x, cells_y, bed);
+        Self::from_corners(cells_x, cells_y, &corners, blocked, material, water_level, wet)
     }
 
-    /// Ground under any water at `(x, y)`, decimetres.
+    /// The bed at corner `(x, y)` (`0..=cells`), centimetres.
+    #[inline]
+    pub fn corner(&self, x: i32, y: i32) -> i16 {
+        self.corners.get(x, y)
+    }
+    /// The corners from `(x, y)` on, `[row][column]`, centimetres; all must
+    /// lie on the map.
+    #[inline]
+    pub(crate) fn corner_block<const N: usize>(&self, x: i32, y: i32) -> [[i16; N]; N] {
+        self.corners.block(x, y)
+    }
+    /// The corners of cell `(x, y)`, `[row][column]`, centimetres.
+    #[inline]
+    pub fn cell_corners(&self, x: i32, y: i32) -> [[i16; 2]; 2] {
+        self.corner_block(x, y)
+    }
+    /// Every corner's height, row-major (a copy, for map files).
+    pub fn corners_flat(&self) -> Vec<i16> {
+        self.corners.to_flat()
+    }
+    /// The mean of cell `(x, y)`'s corners, rounded to the decimetre.
+    fn mean(&self, x: i32, y: i32) -> i16 {
+        let [[a, b], [c, d]] = self.corner_block::<2>(x, y);
+        let sum = a as i32 + b as i32 + c as i32 + d as i32;
+        (sum + 2 * CM_PER_DM).div_euclid(4 * CM_PER_DM) as i16
+    }
+
+    /// Ground under any water at the middle of cell `(x, y)`: the mean of
+    /// its corners, decimetres.
     #[inline]
     pub fn bed(&self, x: i32, y: i32) -> i16 {
         self.bed.get(x, y)
-    }
-    /// The bed of the `N` by `N` cells from `(x, y)` on, `[row][column]`,
-    /// decimetres; all must lie on the map.
-    #[inline]
-    pub(crate) fn bed_block<const N: usize>(&self, x: i32, y: i32) -> [[i16; N]; N] {
-        self.bed.block(x, y)
     }
     /// What lies on top at `(x, y)`: the water surface over the bed, or the
     /// bed where it is higher or the map is dry.
@@ -110,23 +193,38 @@ impl GroundVersion {
     pub fn material(&self, x: i32, y: i32) -> u8 {
         self.material.get(x, y)
     }
+    /// Whether no cell around corner `(x, y)` is blocked.
+    pub fn corner_open(&self, x: i32, y: i32) -> bool {
+        let cells = |c: i32, n: i32| (c - 1).max(0)..=c.min(n - 1);
+        cells(y, self.cells_y).all(|y| cells(x, self.cells_x).all(|x| !self.blocked(x, y)))
+    }
 
     pub fn pages_x(&self) -> i32 {
-        self.bed.pages_x()
+        self.blocked.pages_x()
     }
     pub fn pages_y(&self) -> i32 {
-        self.bed.pages_y()
+        self.blocked.pages_y()
     }
+    /// Pages of cells (the corners' pages are their own).
     pub fn page_count(&self) -> usize {
-        self.bed.page_count()
+        self.blocked.page_count()
     }
     /// The page holding cell `(x, y)`.
     #[inline]
     pub fn page_of(&self, x: i32, y: i32) -> usize {
-        self.bed.page_of(x, y)
+        self.blocked.page_of(x, y)
+    }
+    /// Pages of corners.
+    pub fn corner_page_count(&self) -> usize {
+        self.corners.page_count()
+    }
+    /// The corners' page holding corner `(x, y)`.
+    #[inline]
+    pub fn corner_page_of(&self, x: i32, y: i32) -> usize {
+        self.corners.page_of(x, y)
     }
 
-    /// Page `(px, py)`.
+    /// Page `(px, py)` of the cells.
     pub fn tile(&self, px: i32, py: i32) -> Tile<'_> {
         Tile {
             bed: self.bed.page(px, py),
@@ -145,16 +243,33 @@ impl GroundVersion {
             .map(|((x0, bed), (_, blocked))| RowSpan { x0, bed, blocked })
     }
 
-    /// Whether page `p` of all three fields is the same allocation in both
-    /// versions. A reader's shortcut; the sim never asks it.
+    /// Whether nothing on page `p` of the cells can differ between the
+    /// versions: its flags, its materials and the (up to four) pages its
+    /// cells' corners lie on are the same allocations. A reader's shortcut;
+    /// the sim never asks it.
     pub fn same_page(&self, other: &Self, p: usize) -> bool {
-        self.bed.same_page(&other.bed, p)
-            && self.blocked.same_page(&other.blocked, p)
+        let (px, py) = (p as i32 % self.pages_x(), p as i32 / self.pages_x());
+        let (x0, y0) = (px * PAGE, py * PAGE);
+        let (x1, y1) = ((x0 + PAGE).min(self.cells_x), (y0 + PAGE).min(self.cells_y));
+        self.blocked.same_page(&other.blocked, p)
             && self.material.same_page(&other.material, p)
+            && [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+                .iter()
+                .all(|&(x, y)| self.corners.same_page(&other.corners, self.corner_page_of(x, y)))
     }
 
-    pub(crate) fn bed_field_mut(&mut self) -> &mut Paged<i16> {
-        &mut self.bed
+    pub(crate) fn set_corner(&mut self, x: i32, y: i32, cm: i16) -> bool {
+        self.corners.set(x, y, cm)
+    }
+    /// Bring what derives from the corners up to date after those of `rect`
+    /// (inclusive, on the map) changed.
+    pub(crate) fn refresh(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32)) {
+        for y in (y0 - 1).max(0)..=y1.min(self.cells_y - 1) {
+            for x in (x0 - 1).max(0)..=x1.min(self.cells_x - 1) {
+                let mean = self.mean(x, y);
+                self.bed.set(x, y, mean);
+            }
+        }
     }
     pub(crate) fn blocked_field_mut(&mut self) -> &mut Paged<u8> {
         &mut self.blocked
@@ -164,48 +279,36 @@ impl GroundVersion {
     }
 
     /// The hash of page `p`'s cells on the map: per cell, row-major, the
-    /// bed (little-endian), blocked and material bytes.
-    fn page_hash(&self, p: usize) -> u64 {
-        let px = p as i32 % self.pages_x();
-        let py = p as i32 / self.pages_x();
-        let (x0, y0) = (px * PAGE, py * PAGE);
-        let w = (self.cells_x - x0).min(PAGE);
-        let h = (self.cells_y - y0).min(PAGE);
-        let (bed, blocked, material) = (self.bed.page_at(p), self.blocked.page_at(p), self.material.page_at(p));
-        let mut bytes = Vec::with_capacity((w * h) as usize * 4);
-        for y in 0..h {
-            for x in 0..w {
-                let k = in_page(x, y);
-                bytes.extend_from_slice(&bed[k].to_le_bytes());
-                bytes.push(blocked[k]);
-                bytes.push(material[k]);
-            }
-        }
+    /// blocked and material bytes.
+    fn cells_hash(&self, p: usize) -> u64 {
+        let (blocked, material) = (self.blocked.page_at(p), self.material.page_at(p));
+        let mut bytes = Vec::with_capacity(2 * blocked.len());
+        self.blocked
+            .each_on_page(p, |k| bytes.extend_from_slice(&[blocked[k], material[k]]));
         xxh3_64(&bytes)
     }
-}
-
-impl GroundCells for GroundVersion {
-    fn is_open(&self, x: i32, y: i32) -> bool {
-        !self.blocked(x, y)
-    }
-    fn ground_height(&self, x: i32, y: i32) -> i16 {
-        self.bed(x, y)
-    }
-    fn set_ground(&mut self, x: i32, y: i32, ground: i16) {
-        self.bed.set(x, y, ground);
+    /// The hash of the corners on their page `p`, row-major, little-endian.
+    fn corners_hash(&self, p: usize) -> u64 {
+        let corners = self.corners.page_at(p);
+        let mut bytes = Vec::with_capacity(2 * corners.len());
+        self.corners
+            .each_on_page(p, |k| bytes.extend_from_slice(&corners[k].to_le_bytes()));
+        xxh3_64(&bytes)
     }
 }
 
 /// The current ground and a hash per page.
 pub struct GroundStore {
     current: Arc<GroundVersion>,
-    page_hash: Vec<u64>,
+    /// A hash per page of the cells and per page of the corners.
+    cells_hash: Vec<u64>,
+    corners_hash: Vec<u64>,
 }
 
 /// What one commit made: the version after it and the cell rects it may
 /// have changed, inclusive `(x0, y0, x1, y1)`: one per run of adjacent
-/// ground edits along a row, and each crater's window whole.
+/// ground edits along a row (with the cells around it where the edits move
+/// its corners), and the cells of each crater's window.
 pub struct Commit {
     pub version: Arc<GroundVersion>,
     pub rects: Vec<(i32, i32, i32, i32)>,
@@ -214,10 +317,10 @@ pub struct Commit {
 impl GroundStore {
     /// A store starting at `start`; hashes every page once.
     pub fn new(start: Arc<GroundVersion>) -> Self {
-        let page_hash = (0..start.page_count()).map(|p| start.page_hash(p)).collect();
         Self {
+            cells_hash: (0..start.page_count()).map(|p| start.cells_hash(p)).collect(),
+            corners_hash: (0..start.corner_page_count()).map(|p| start.corners_hash(p)).collect(),
             current: start,
-            page_hash,
         }
     }
 
@@ -237,11 +340,13 @@ impl GroundStore {
             };
         }
         let v = Arc::make_mut(&mut self.current);
-        let mut written = PageSet::new(v.page_count());
-        apply_ground(v, cells, craters, &mut written);
+        let written = apply_ground(v, cells, craters);
         v.seq += 1;
-        for &p in written.pages() {
-            self.page_hash[p] = v.page_hash(p);
+        for &p in written.cells.pages() {
+            self.cells_hash[p] = v.cells_hash(p);
+        }
+        for &p in written.corners.pages() {
+            self.corners_hash[p] = v.corners_hash(p);
         }
         let rects = rects(cells, craters, v.cells_x, v.cells_y);
         Commit {
@@ -251,14 +356,14 @@ impl GroundStore {
     }
 
     /// Digest of the current ground: its `seq`, water level, wet flag and
-    /// every page's hash in page order.
+    /// every page's hash in page order, the cells' pages first.
     pub fn digest(&self) -> u128 {
         let v = &self.current;
         let mut h = Xxh3::new();
         h.update(&v.seq.to_le_bytes());
         h.update(&v.water_level.to_le_bytes());
         h.update(&[v.wet as u8]);
-        for ph in &self.page_hash {
+        for ph in self.cells_hash.iter().chain(&self.corners_hash) {
             h.update(&ph.to_le_bytes());
         }
         h.digest128()
@@ -266,18 +371,25 @@ impl GroundStore {
 }
 
 /// The rects a commit may change: one per run of ground edits on the map
-/// at adjacent cells of a row (edits in patch order), then each crater's
-/// window.
+/// at adjacent cells of a row (edits in patch order), widened by the cells
+/// around it where they move the corners, then each crater's cells.
 fn rects(cells: &[CellEdit], craters: &[Crater], cells_x: i32, cells_y: i32) -> Vec<(i32, i32, i32, i32)> {
     let mut out: Vec<(i32, i32, i32, i32)> = Vec::new();
+    // The run `out` ends with: its row, its last cell and whether it moves
+    // corners.
+    let mut run: Option<(i32, i32, bool)> = None;
     let on_map = |e: &&CellEdit| e.x >= 0 && e.y >= 0 && e.x < cells_x && e.y < cells_y;
     for e in cells.iter().filter(|e| e.changes_ground()).filter(on_map) {
-        match out.last_mut() {
-            Some(r) if r.1 == e.y && r.3 == e.y && r.2 + 1 == e.x => r.2 = e.x,
-            _ => out.push((e.x, e.y, e.x, e.y)),
+        let moves = e.moves_corners();
+        let (x0, y0, x1, y1) = e.cells();
+        let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(cells_x - 1), y1.min(cells_y - 1));
+        match (run, out.last_mut()) {
+            (Some((y, x, m)), Some(r)) if y == e.y && x + 1 == e.x && m == moves => r.2 = x1,
+            _ => out.push((x0, y0, x1, y1)),
         }
+        run = Some((e.y, e.x, moves));
     }
-    out.extend(craters.iter().map(|c| c.window));
+    out.extend(craters.iter().filter_map(Crater::cells));
     out
 }
 
@@ -285,6 +397,7 @@ fn rects(cells: &[CellEdit], craters: &[Crater], cells_x: i32, cells_y: i32) -> 
 mod tests {
     use super::*;
     use crate::edit::Material;
+    use crate::page::{PageSet, in_page};
 
     /// A `cx` by `cy` map with varied beds, some blocked cells and some
     /// rock.
@@ -301,15 +414,15 @@ mod tests {
                 }
             })
             .collect();
-        GroundVersion::from_flat(cx, cy, &bed, &blocked, &material, water_level, wet)
+        GroundVersion::from_cells(cx, cy, &bed, &blocked, &material, water_level, wet)
     }
 
     /// A copy of `v` that shares no page with it.
     fn deep(v: &GroundVersion) -> GroundVersion {
-        let mut d = GroundVersion::from_flat(
+        let mut d = GroundVersion::from_corners(
             v.cells_x,
             v.cells_y,
-            &v.bed.to_flat(),
+            &v.corners.to_flat(),
             &v.blocked.to_flat(),
             &v.material.to_flat(),
             v.water_level,
@@ -348,38 +461,65 @@ mod tests {
         }
     }
 
+    /// What derives from the corners, made from scratch.
+    fn assert_derived(v: &GroundVersion, what: &str) {
+        let fresh = deep(v);
+        assert!(v.bed.to_flat() == fresh.bed.to_flat(), "{what}: the cells' heights");
+    }
+
     #[test]
-    fn from_flat_round_trips() {
-        for (cx, cy) in [(1, 1), (64, 64), (65, 65), (100, 33)] {
+    fn a_version_holds_its_corners_and_cells() {
+        for (cx, cy) in [(1, 1), (63, 64), (64, 64), (65, 65), (100, 33)] {
             let n = (cx * cy) as usize;
-            let bed: Vec<i16> = (0..n).map(|i| i as i16 - 50).collect();
+            let w = cx as usize + 1;
+            let corners: Vec<i16> = (0..w * (cy as usize + 1))
+                .map(|i| (i * 7919 % 30_000) as i16 - 5000)
+                .collect();
             let blocked: Vec<u8> = (0..n).map(|i| (i % 5 == 0) as u8).collect();
             let material: Vec<u8> = (0..n).map(|i| (i % 7) as u8).collect();
-            let v = GroundVersion::from_flat(cx, cy, &bed, &blocked, &material, 10, true);
+            let v = GroundVersion::from_corners(cx, cy, &corners, &blocked, &material, 10, true);
+            assert_eq!(v.corners_flat(), corners);
             for y in 0..cy {
                 for x in 0..cx {
                     let i = (y * cx + x) as usize;
-                    assert_eq!(v.bed(x, y), bed[i]);
+                    let k = y as usize * w + x as usize;
+                    let sum: i32 = [k, k + 1, k + w, k + w + 1].iter().map(|&k| corners[k] as i32).sum();
+                    // Rounded, halves up.
+                    let bed = ((sum + 20 + 40 * 10_000) / 40 - 10_000) as i16;
+                    assert_eq!(v.bed(x, y), bed);
                     assert_eq!(v.blocked(x, y), blocked[i] != 0);
                     assert_eq!(v.material(x, y), material[i]);
-                    assert_eq!(v.surface(x, y), bed[i].max(10));
-                    assert_eq!(v.depth(x, y), (10 - bed[i]).max(0));
+                    assert_eq!(v.surface(x, y), bed.max(10));
+                    assert_eq!(v.depth(x, y), (10 - bed).max(0));
                 }
                 let spans: Vec<RowSpan> = v.row(y, 0, cx).collect();
                 let beds: Vec<i16> = spans.iter().flat_map(|s| s.bed.iter().copied()).collect();
                 let blocks: Vec<u8> = spans.iter().flat_map(|s| s.blocked.iter().copied()).collect();
-                assert_eq!(beds, bed[(y * cx) as usize..((y + 1) * cx) as usize]);
+                assert_eq!(beds, (0..cx).map(|x| v.bed(x, y)).collect::<Vec<_>>());
                 assert_eq!(blocks, blocked[(y * cx) as usize..((y + 1) * cx) as usize]);
             }
             let t = v.tile(0, 0);
             assert_eq!(t.origin, (0, 0));
             let last = cx.min(PAGE) - 1;
-            assert_eq!(t.bed[in_page(last, 0)], bed[last as usize]);
+            assert_eq!(t.bed[in_page(last, 0)], v.bed(last, 0));
             assert_eq!(t.blocked[in_page(last, 0)], blocked[last as usize]);
         }
         // Dry: the surface is the bed and nothing is under water.
         let v = version(65, 3, NO_WATER, false);
         assert!((0..65).all(|x| v.surface(x, 1) == v.bed(x, 1) && v.depth(x, 1) == 0));
+    }
+
+    /// A map made as cells: each corner is the mean of the cells around it.
+    #[test]
+    fn a_map_of_cells_has_their_means_at_its_corners() {
+        let corners = corners_of_cells(3, 2, &[0, 10, 20, 31, 40, -55]);
+        assert_eq!(
+            corners,
+            // 31 + 0 + 40 + 10 = 81 / 4 = 20.25 dm, rounded to 203 cm.
+            vec![0, 50, 150, 200, 155, 203, 38, -175, 310, 355, -75, -550]
+        );
+        let v = GroundVersion::from_cells(3, 2, &[250; 6], &[0; 6], &[0; 6], NO_WATER, false);
+        assert!((0..2).all(|y| (0..3).all(|x| v.bed(x, y) == 250)));
     }
 
     #[test]
@@ -388,14 +528,19 @@ mod tests {
         let start = Arc::new(version(65, 70, NO_WATER, false));
         let store = GroundStore::new(Arc::clone(&start));
         let mut padded = (*start).clone();
-        assert!(padded.bed.page_at(1)[in_page(1, 0)] == 0);
-        // Write pad cells directly, past Paged::set's bounds check.
-        Arc::make_mut(&mut padded.bed.pages_mut()[1])[in_page(5, 5)] = 1234;
+        assert!(padded.material.page_at(1)[in_page(1, 0)] == 0);
+        // Write pad cells and corners directly, past Paged::set's bounds
+        // check. The corners (66 x 71) reach one further.
+        Arc::make_mut(&mut padded.corners.pages_mut()[1])[in_page(2, 5)] = 1234;
+        Arc::make_mut(&mut padded.corners.pages_mut()[2])[in_page(0, 7)] = 1234;
         Arc::make_mut(&mut padded.blocked.pages_mut()[3])[in_page(63, 63)] = 1;
         Arc::make_mut(&mut padded.material.pages_mut()[2])[in_page(0, 63)] = 9;
         let other = GroundStore::new(Arc::new(padded));
         assert_eq!(store.digest(), other.digest());
-        assert_eq!(store.page_hash, other.page_hash);
+        // The last corner is hashed.
+        let mut last = (*start).clone();
+        assert!(last.set_corner(65, 70, 1));
+        assert_ne!(store.digest(), GroundStore::new(Arc::new(last)).digest());
     }
 
     #[test]
@@ -447,8 +592,10 @@ mod tests {
                 held.push(c.version);
             }
             let full = GroundStore::new(Arc::clone(shared.current()));
-            assert_eq!(full.page_hash, shared.page_hash, "crater {i}");
+            assert_eq!(full.cells_hash, shared.cells_hash, "crater {i}");
+            assert_eq!(full.corners_hash, shared.corners_hash, "crater {i}");
             assert_eq!(full.digest(), shared.digest());
+            assert_derived(shared.current(), &format!("crater {i}"));
         }
         // The held start version is untouched.
         assert_eq!(GroundStore::new(start).digest(), start_digest);
@@ -471,13 +618,19 @@ mod tests {
         assert_ne!(before.bed(70, 3), 7);
         let written = c.version.page_of(70, 3);
         for p in 0..before.page_count() {
-            assert_eq!(c.version.same_page(&before, p), p != written, "page {p}");
+            // The cells along the page's left border have corners on it too.
+            let touched = p == written || p + 1 == written;
+            assert_eq!(c.version.same_page(&before, p), !touched, "page {p}");
         }
-        assert_eq!(c.rects, vec![(70, 3, 70, 3)]);
+        assert_derived(&c.version, "a height edit");
+        // The cells around it share its corners.
+        assert_eq!(c.rects, vec![(69, 2, 71, 4)]);
+        assert_ne!(c.version.bed(71, 4), before.bed(71, 4));
 
         // Once nobody else holds the version, a commit writes in place.
         drop((before, c));
-        let page = store.current().bed.page_at(written) as *const _;
+        let corners = store.current().corner_page_of(71, 3);
+        let page = store.current().corners.page_at(corners) as *const _;
         let c = store.commit(
             &[CellEdit {
                 lower: Some(2),
@@ -485,7 +638,7 @@ mod tests {
             }],
             &[],
         );
-        assert_eq!(c.version.bed.page_at(written) as *const _, page);
+        assert_eq!(c.version.corners.page_at(corners) as *const _, page);
         assert_eq!(c.version.seq, 2);
     }
 
@@ -530,22 +683,61 @@ mod tests {
             ],
             &[k],
         );
-        assert_eq!(c.rects, vec![(3, 4, 5, 4), (7, 4, 7, 4), (7, 5, 7, 5), k.window]);
+        let (x0, y0, x1, y1) = k.window;
+        assert_eq!(
+            c.rects,
+            vec![(2, 3, 6, 5), (6, 3, 8, 5), (6, 4, 8, 6), (x0, y0, x1 - 1, y1 - 1)]
+        );
+    }
+
+    /// Every cell that a commit changes lies in its rects, and an edit on a
+    /// page's last cell reaches the pages beyond it.
+    #[test]
+    fn rects_hold_every_changed_cell() {
+        let mut store = GroundStore::new(Arc::new(version(130, 130, 300, true)));
+        let height = |x, y, h| CellEdit {
+            height: Some(h),
+            ..edit(x, y)
+        };
+        for (cells, craters) in [
+            (vec![height(63, 63, 900)], vec![]),
+            (vec![height(0, 0, 900), height(129, 129, 900)], vec![]),
+            (vec![], vec![crater(64.0, 63.0, 130, 130), crater(1.0, 129.5, 130, 130)]),
+        ] {
+            let before = Arc::clone(store.current());
+            let c = store.commit(&cells, &craters);
+            assert_derived(&c.version, "a commit");
+            let mut changed = 0;
+            for y in 0..130 {
+                for x in 0..130 {
+                    let four = |v: &GroundVersion| v.corner_block::<2>(x, y);
+                    if four(&c.version) != four(&before) {
+                        changed += 1;
+                        assert!(
+                            c.rects.iter().any(|r| x >= r.0 && y >= r.1 && x <= r.2 && y <= r.3),
+                            "cell ({x}, {y})"
+                        );
+                        let p = before.page_of(x, y);
+                        assert!(!c.version.same_page(&before, p), "page {p} of cell ({x}, {y})");
+                    }
+                }
+            }
+            assert!(changed >= 8, "{changed} cells changed");
+        }
     }
 
     #[test]
-    fn cell_edits_follow_todays_rules() {
-        let mut v = GroundVersion::from_flat(
-            4,
+    fn cell_edits_change_flags_materials_and_the_corners() {
+        let mut v = GroundVersion::from_corners(
+            5,
             1,
-            &[100, 100, 100, -20],
-            &[1, 0, 1, 0],
-            &[Material::Rock as u8, Material::Rock as u8, Material::Sand as u8, 0],
+            &[1000, 1000, 1000, 1000, -200, -200, 1000, 1000, 1000, 1000, -200, -200],
+            &[1, 0, 1, 0, 0],
+            &[Material::Rock as u8, Material::Rock as u8, Material::Sand as u8, 0, 0],
             NO_WATER,
             false,
         );
-        let mut w = PageSet::new(v.page_count());
-        apply_ground(
+        let w = apply_ground(
             &mut v,
             &[
                 // Unblocking a blocked rock cell turns it into grass.
@@ -554,14 +746,15 @@ mod tests {
                     ..edit(0, 0)
                 },
                 // Unblocking an open rock cell keeps its rock; a height is
-                // clamped and then lowered, stopping at 0.
+                // clamped and then lowered.
                 CellEdit {
                     blocked: Some(false),
                     height: Some(3000),
                     lower: Some(100),
                     ..edit(1, 0)
                 },
-                // Blocking makes rock whatever the material edit said.
+                // Blocking makes rock whatever the material edit said; the
+                // ground stops at 0.
                 CellEdit {
                     blocked: Some(true),
                     material: Some(Material::Sand as u8),
@@ -571,51 +764,112 @@ mod tests {
                 // No height edit: a negative bed stays as it is.
                 CellEdit {
                     material: Some(Material::Mud as u8),
-                    ..edit(3, 0)
+                    ..edit(4, 0)
                 },
                 // Off the map: skipped.
                 CellEdit {
                     blocked: Some(true),
-                    ..edit(4, 0)
+                    ..edit(5, 0)
                 },
             ],
             &[],
-            &mut w,
         );
         assert_eq!(
-            (0..4).map(|x| v.material(x, 0)).collect::<Vec<_>>(),
+            (0..5).map(|x| v.material(x, 0)).collect::<Vec<_>>(),
             vec![
                 Material::Grass as u8,
                 Material::Rock as u8,
                 Material::Rock as u8,
+                Material::Grass as u8,
                 Material::Mud as u8
             ]
         );
         assert_eq!(
-            (0..4).map(|x| v.blocked(x, 0)).collect::<Vec<_>>(),
-            vec![false, false, true, false]
+            (0..5).map(|x| v.blocked(x, 0)).collect::<Vec<_>>(),
+            vec![false, false, true, false, false]
         );
-        assert_eq!((0..4).map(|x| v.bed(x, 0)).collect::<Vec<_>>(), vec![100, 2300, 0, -20]);
-        assert_eq!(w.pages(), &[0]);
+        // The corner between the raised and the lowered cell takes the mean
+        // of 23,000 and 0.
+        let row = [1000, 23_000, 11_500, 0, -200, -200];
+        assert_eq!(v.corners_flat(), [row, row].concat());
+        assert_derived(&v, "cell edits");
+        assert_eq!((w.cells.pages(), w.corners.pages()), (&[0][..], &[0][..]));
+    }
+
+    /// A rectangle of equal edits is flat to its border, or lowered by the
+    /// same everywhere, however many of its cells share a corner; two
+    /// lowerings of a cell add up.
+    #[test]
+    fn a_rectangle_moves_as_one() {
+        let base = version(80, 80, NO_WATER, false);
+        let rect = |e: CellEdit| -> Vec<CellEdit> {
+            (60..70)
+                .flat_map(|y| (60..70).map(move |x| (x, y)))
+                .map(|(x, y)| CellEdit { x, y, ..e.clone() })
+                .collect()
+        };
+        let each = |f: &dyn Fn(i32, i32, bool)| {
+            for y in 0..=80 {
+                for x in 0..=80 {
+                    f(x, y, (60..=70).contains(&x) && (60..=70).contains(&y));
+                }
+            }
+        };
+        let mut pad = base.clone();
+        apply_ground(
+            &mut pad,
+            &rect(CellEdit {
+                height: Some(321),
+                ..edit(0, 0)
+            }),
+            &[],
+        );
+        each(&|x, y, on| {
+            assert_eq!(
+                pad.corner(x, y),
+                if on { 3210 } else { base.corner(x, y) },
+                "({x}, {y})"
+            )
+        });
+        assert_derived(&pad, "a pad");
+        let mut dug = base.clone();
+        let lower = rect(CellEdit {
+            lower: Some(7),
+            ..edit(0, 0)
+        });
+        apply_ground(&mut dug, &[lower.clone(), lower].concat(), &[]);
+        each(&|x, y, on| {
+            let want = base.corner(x, y) - if on { 140 } else { 0 };
+            assert_eq!(dug.corner(x, y), want, "({x}, {y})");
+        });
+        assert_derived(&dug, "a dig");
+    }
+
+    /// The corners of a blocked cell stay where a crater digs.
+    #[test]
+    fn a_crater_leaves_the_corners_of_blocked_cells() {
+        let mut v = GroundVersion::from_cells(20, 20, &[500; 400], &[0; 400], &[0; 400], NO_WATER, false);
+        v.blocked_field_mut().set(10, 10, 1);
+        apply_ground(&mut v, &[], &[crater(10.0, 10.0, 20, 20)]);
+        for (x, y) in [(10, 10), (11, 10), (10, 11), (11, 11)] {
+            assert!(!v.corner_open(x, y));
+            assert_eq!(v.corner(x, y), 5000, "({x}, {y})");
+        }
+        assert!(v.corner_open(9, 10) && v.corner(9, 10) < 5000);
     }
 
     #[test]
-    fn apply_ground_records_a_crater_as_a_plain_apply_lands_it() {
-        // The recording wrapper and the plain GroundCells impl agree.
+    fn every_written_page_is_noted() {
         let base = version(130, 130, 260, true);
-        let k = crater(64.0, 63.0, 130, 130);
-        let mut a = base.clone();
-        k.apply(&mut a);
-        let mut b = base.clone();
-        let mut w = PageSet::new(b.page_count());
-        apply_ground(&mut b, &[], &[k], &mut w);
-        assert_eq!(a.bed.to_flat(), b.bed.to_flat());
-        assert_ne!(a.bed.to_flat(), base.bed.to_flat());
-        // Every page that differs from the base was noted.
-        for p in 0..base.page_count() {
-            if !b.bed.same_page(&base.bed, p) {
-                assert!(w.contains(p), "page {p}");
-            }
+        let mut v = base.clone();
+        let w = apply_ground(&mut v, &[], &[crater(64.0, 63.0, 130, 130)]);
+        assert_ne!(v.corners.to_flat(), base.corners.to_flat());
+        let noted = |s: &PageSet, p| s.contains(p);
+        for p in 0..base.corner_page_count() {
+            assert!(
+                v.corners.same_page(&base.corners, p) || noted(&w.corners, p),
+                "page {p}"
+            );
         }
     }
 }

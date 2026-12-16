@@ -2778,7 +2778,7 @@ impl NavService {
         if patch.is_empty() {
             return;
         }
-        let Some(rect) = patch.dirty_cells() else {
+        let Some(rect) = self.dirty_rect(std::slice::from_ref(&patch)) else {
             return;
         };
         // Pinned per patch: the next repair takes every handled patch, so it
@@ -2793,6 +2793,15 @@ impl NavService {
         self.start_repair();
     }
 
+    /// The rect around the cells of the map `patches` may change.
+    fn dirty_rect(&self, patches: &[TerrainPatch]) -> Option<(i32, i32, i32, i32)> {
+        patches
+            .iter()
+            .filter_map(|p| p.dirty_cells())
+            .reduce(|a, b| union_rect(Some(a), b))
+            .and_then(|r| clip_rect(r, &self.terrain.geom))
+    }
+
     /// Start a repair of the edits waiting for one, unless one is in flight
     /// or (`repair_every_ms`) the last started too recently.
     fn start_repair(&mut self) {
@@ -2805,16 +2814,12 @@ impl NavService {
             return;
         }
         let patches = std::mem::take(&mut self.unrepaired_patches);
-        let Some(rect) = patches
-            .iter()
-            .filter_map(|p| p.dirty_cells())
-            .reduce(|a, b| union_rect(Some(a), b))
-        else {
+        let Some(rect) = self.dirty_rect(&patches) else {
             return;
         };
         let rects = match every {
             0 => vec![rect],
-            _ => sector_rects(&patches, self.terrain.geom.sector_cells),
+            _ => sector_rects(&patches, &self.terrain.geom),
         };
         self.last_repair_start = Some(self.tick);
         self.repair_rect = Some(rect);
@@ -2920,11 +2925,7 @@ impl NavService {
         // Edits held for the next repair are pending only without a
         // `repair_every_ms` (it makes them pending when it starts).
         self.pending_rect = match self.cfg.repair_every_ms {
-            0 => self
-                .unrepaired_patches
-                .iter()
-                .filter_map(|p| p.dirty_cells())
-                .reduce(|a, b| union_rect(Some(a), b)),
+            0 => self.dirty_rect(&self.unrepaired_patches),
             _ => None,
         };
         self.pending_rects = self.pending_rect.into_iter().collect();
@@ -5008,15 +5009,35 @@ fn union_rect(a: Option<(i32, i32, i32, i32)>, b: (i32, i32, i32, i32)) -> (i32,
     }
 }
 
-/// One rectangle per sector of `sector_cells` the patches' cells touch:
-/// around those cells, in sector order (row-major).
-fn sector_rects(patches: &[TerrainPatch], sector_cells: i32) -> Vec<(i32, i32, i32, i32)> {
+/// The part of the inclusive cell rect `r` on the map; `None` when it
+/// misses it.
+fn clip_rect(r: (i32, i32, i32, i32), g: &crate::math::WorldGeometry) -> Option<(i32, i32, i32, i32)> {
+    let r = (r.0.max(0), r.1.max(0), r.2.min(g.cells_x - 1), r.3.min(g.cells_y - 1));
+    (r.0 <= r.2 && r.1 <= r.3).then_some(r)
+}
+
+/// One rectangle per sector of the map the patches' cells touch: around
+/// those cells, in sector order (row-major).
+fn sector_rects(patches: &[TerrainPatch], g: &crate::math::WorldGeometry) -> Vec<(i32, i32, i32, i32)> {
     let mut rects: BTreeMap<(i32, i32), (i32, i32, i32, i32)> = BTreeMap::new();
-    let cells = patches.iter().flat_map(|p| p.touched_cells());
-    for (x, y) in cells {
-        let key = (y.div_euclid(sector_cells), x.div_euclid(sector_cells));
-        let r = rects.get(&key).copied();
-        rects.insert(key, union_rect(r, (x, y, x, y)));
+    let n = g.sector_cells;
+    for (x0, y0, x1, y1) in patches
+        .iter()
+        .flat_map(|p| p.touched_rects())
+        .filter_map(|r| clip_rect(r, g))
+    {
+        for sy in y0 / n..=y1 / n {
+            for sx in x0 / n..=x1 / n {
+                let part = (
+                    x0.max(sx * n),
+                    y0.max(sy * n),
+                    x1.min(sx * n + n - 1),
+                    y1.min(sy * n + n - 1),
+                );
+                let r = rects.get(&(sy, sx)).copied();
+                rects.insert((sy, sx), union_rect(r, part));
+            }
+        }
     }
     rects.into_values().collect()
 }

@@ -3,8 +3,7 @@
 //!
 //! World points are `[x, height, y]`: the cell grid's x, the height
 //! (metres) and the grid's y. The bed is [`sample::height`]'s surface:
-//! over each cell, the bilinear blend of its four corners' heights (each
-//! the mean of the cells around the corner). [`march`] walks the cells the
+//! over each cell, the bilinear blend of its four corners' heights. [`march`] walks the cells the
 //! segment's horizontal projection crosses, in order (a DDA: each piece of
 //! the segment between two grid lines lies over one cell), and in each
 //! solves where the segment's height minus the blend, a quadratic in the
@@ -165,7 +164,7 @@ fn in_cell(v: &GroundVersion, cell_size: f32, from: [f32; 3], d: [f32; 3], ta: f
         (g as i32).min(cells - 1)
     };
     let (ix, iy) = (cell(from[0], d[0], v.cells_x), cell(from[2], d[2], v.cells_y));
-    let [[h00, h10], [h01, h11]] = sample::corners::<2, 3>(v, ix, iy);
+    let [[h00, h10], [h01, h11]] = sample::cell_corners(v, ix, iy);
     // Height over the cell: A + B u + C v + D u v, (u, v) in 0..=1.
     let (b, cc, dd) = (h10 - h00, h01 - h00, h11 - h10 - h01 + h00);
     // The piece from `ta`: u = ua + s du, v = va + s dv, z = za + s dz.
@@ -235,7 +234,7 @@ mod tests {
             .map(|(x, y)| bed(x, y))
             .collect();
         let n = cells.len();
-        GroundVersion::from_flat(
+        GroundVersion::from_cells(
             cx,
             cy,
             &cells,

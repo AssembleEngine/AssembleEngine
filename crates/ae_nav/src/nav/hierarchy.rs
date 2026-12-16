@@ -1029,7 +1029,8 @@ mod tests {
                         });
                     }
                 }
-                rects.push((x, y, x + 2, y + 2));
+                // The cells around a height edit share its corners.
+                rects.push((x - 1, y - 1, x + 3, y + 3));
             }
             patch.finish();
             let (t2, _) = t.with_patch(patch);

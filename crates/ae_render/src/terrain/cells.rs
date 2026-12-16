@@ -1,19 +1,19 @@
 //! The map as cells: [`CellGround`], the ground a client hands the
-//! renderer (cell heights in metres and materials), the corner heights the
-//! textures derive from it on the fly, and
+//! renderer (the corners' heights in metres and the cells' materials), the
+//! normalised samples the height texture takes from it, and
 //! [`GroundRange`], the height range kept by tiles of corners so an edit
 //! rescans only the tiles it touches.
 
 use super::heightmap::{Heightmap, Rect};
 
 /// A map's cells as the renderer reads them. The renderer keeps no copy
-/// of the heights: it derives each corner (the mean of the cells around
-/// it, [`Heightmap::corner`]) from the ground when it needs one.
+/// of the heights: it reads each corner from the ground when it needs one.
 pub trait CellGround: Send + Sync {
     /// Cells across and down.
     fn cells(&self) -> (usize, usize);
-    /// The world height (metres) of cell `(x, y)` of the map.
-    fn height(&self, x: usize, y: usize) -> f32;
+    /// The world height (metres) of corner `(x, y)` of the cells
+    /// (`0..=cells`).
+    fn corner(&self, x: usize, y: usize) -> f32;
     /// The material id of cell `(x, y)` of the map.
     fn material(&self, x: usize, y: usize) -> u8;
 }
@@ -21,21 +21,26 @@ pub trait CellGround: Send + Sync {
 /// A ground held in two row-major arrays (tests and tools).
 pub struct CellArray {
     pub cells: (usize, usize),
-    pub heights: Vec<f32>,
+    /// World heights, `cells + 1` a side.
+    pub corners: Vec<f32>,
     pub materials: Vec<u8>,
 }
 
 impl CellArray {
+    /// A ground of cells `height` high: each corner is the mean of the
+    /// cells around it ([`Heightmap::corner`]).
     pub fn new(
         cells: (usize, usize),
         height: impl Fn(usize, usize) -> f32,
         material: impl Fn(usize, usize) -> u8,
     ) -> Self {
-        let all = || (0..cells.1).flat_map(move |y| (0..cells.0).map(move |x| (x, y)));
+        let all = |w: usize, h: usize| (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)));
         Self {
             cells,
-            heights: all().map(|(x, y)| height(x, y)).collect(),
-            materials: all().map(|(x, y)| material(x, y)).collect(),
+            corners: all(cells.0 + 1, cells.1 + 1)
+                .map(|(x, y)| Heightmap::corner(cells, &height, x, y))
+                .collect(),
+            materials: all(cells.0, cells.1).map(|(x, y)| material(x, y)).collect(),
         }
     }
 }
@@ -45,8 +50,8 @@ impl CellGround for CellArray {
         self.cells
     }
 
-    fn height(&self, x: usize, y: usize) -> f32 {
-        self.heights[y * self.cells.0 + x]
+    fn corner(&self, x: usize, y: usize) -> f32 {
+        self.corners[y * (self.cells.0 + 1) + x]
     }
 
     fn material(&self, x: usize, y: usize) -> u8 {
@@ -58,13 +63,12 @@ impl CellGround for CellArray {
 /// map): the sample the height texture holds.
 pub fn corner_sample(ground: &dyn CellGround, scale: f32, offset: f32, x: usize, y: usize) -> f32 {
     let cells = ground.cells();
-    let (x, y) = (x.min(cells.0), y.min(cells.1));
-    Heightmap::corner_normalised(cells, |x, y| ground.height(x, y), x, y, scale, offset)
+    (ground.corner(x.min(cells.0), y.min(cells.1)) - offset) / scale
 }
 
 /// The world height of corner `(x, y)` of `ground` (clamped to the map) as
 /// the textures give it: the normalised sample × `scale` + `offset`, the
-/// same bits as [`Heightmap::sampler`] of the map built from the cells.
+/// same bits as [`Heightmap::sampler`] of the map built from the corners.
 pub fn corner_world(ground: &dyn CellGround, scale: f32, offset: f32, x: usize, y: usize) -> f32 {
     corner_sample(ground, scale, offset, x, y) * scale + offset
 }
@@ -160,14 +164,16 @@ mod tests {
     fn the_tiled_range_equals_the_heightmap_s() {
         let cells = (150usize, 90usize);
         let base = |x: usize, y: usize| ((x * 37 + y * 11) % 23) as f32 * 1.5 + y as f32 * 0.25;
-        let mut ground = CellArray::new(cells, base, |_, _| 0);
-        let (hm, scale, offset) = Heightmap::from_cells(cells, |x, y| ground.height(x, y), None);
+        let mut heights: Vec<f32> = (0..cells.0 * cells.1).map(|i| base(i % cells.0, i / cells.0)).collect();
+        let array = |heights: &[f32]| CellArray::new(cells, |x, y| heights[y * cells.0 + x], |_, _| 0);
+        let mut ground = array(&heights);
+        let (hm, scale, offset) = Heightmap::from_corners(cells, |x, y| ground.corner(x, y), None);
         let corners = (cells.0 + 1, cells.1 + 1);
         let mut range = GroundRange::new(corners, |x, y| corner_world(&ground, scale, offset, x, y));
         assert_eq!(range.range(), hm.world_range(scale, offset));
         let top = (0..cells.1)
             .flat_map(|y| (0..cells.0).map(move |x| (x, y)))
-            .max_by(|a, b| ground.height(a.0, a.1).total_cmp(&ground.height(b.0, b.1)))
+            .max_by(|a, b| base(a.0, a.1).total_cmp(&base(b.0, b.1)))
             .unwrap();
         for (x0, y0, x1, y1, h) in [
             // Raise across the tile corner at (64, 64).
@@ -181,13 +187,14 @@ mod tests {
         ] {
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    ground.heights[y * cells.0 + x] = h;
+                    heights[y * cells.0 + x] = h;
                 }
             }
+            ground = array(&heights);
             range.update(&[(x0, y0, x1 + 1, y1 + 1)], |x, y| {
                 corner_world(&ground, scale, offset, x, y)
             });
-            let (hm, _, _) = Heightmap::from_cells(cells, |x, y| ground.height(x, y), Some((scale, offset)));
+            let (hm, _, _) = Heightmap::from_corners(cells, |x, y| ground.corner(x, y), Some((scale, offset)));
             assert_eq!(range.range(), hm.world_range(scale, offset), "after {x0},{y0}");
         }
     }

@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn take_returns_the_latest_version_and_every_rect_since() {
         let n = 70 * 70;
-        let start = GroundVersion::from_flat(70, 70, &vec![100; n], &vec![0; n], &vec![0; n], i16::MIN, false);
+        let start = GroundVersion::from_cells(70, 70, &vec![100; n], &vec![0; n], &vec![0; n], i16::MIN, false);
         let mut store = GroundStore::new(Arc::new(start));
         let out = GroundOut::default();
         assert!(out.take().is_none());
@@ -83,11 +83,11 @@ mod tests {
         let (v, rects) = out.take().expect("published");
         assert!(Arc::ptr_eq(&v, store.current()), "the store's version, shared");
         assert_eq!(v.seq, 2);
-        assert_eq!(rects, vec![(3, 4, 4, 4), (66, 2, 66, 2)]);
+        assert_eq!(rects, vec![(2, 3, 5, 5), (65, 1, 67, 3)]);
         assert!(out.take().is_none(), "taken once");
         out.publish(store.commit(&[edit(0, 0, 80)], &[]));
         let (v, rects) = out.take().expect("published");
         assert_eq!((v.seq, v.bed(0, 0), v.bed(3, 4)), (3, 80, 120));
-        assert_eq!(rects, vec![(0, 0, 0, 0)]);
+        assert_eq!(rects, vec![(0, 0, 1, 1)]);
     }
 }

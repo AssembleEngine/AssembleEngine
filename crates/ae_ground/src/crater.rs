@@ -1,40 +1,42 @@
-//! Impact craters on the cell grid: a bowl dug below the ground, a raised
-//! rim and an ejecta blanket thinning outward, the material for both taken
-//! from what the bowl dug out. A crater lands with its terrain patch
+//! Impact craters on the corners of the cell grid: a bowl dug below the
+//! ground, a raised rim and an ejecta blanket thinning outward, the material
+//! for both taken from what the bowl dug out. A crater lands with its terrain patch
 //! (`ae_nav::terrain::TerrainPatch::craters`), after the patch's cell
 //! edits, and works on the ground as it stands then, through
-//! [`GroundCells`].
+//! [`GroundCorners`].
 //!
-//! The shape is fixed by the crater alone (whole decimetres a cell, from
-//! the cell centre's distance to the crater's), so it costs nothing to
+//! The shape is fixed by the crater alone (whole centimetres a corner, from
+//! the corner's distance to the crater's centre), so it costs nothing to
 //! recompute and every copy of the terrain gets the same one. Then the
 //! ground under the crater's window is evened out: no step between two
-//! open 8-neighbours in the window may end steeper than
+//! open 8-neighbours (corners) in the window may end steeper than
 //! [`Crater::max_step`] or than it was before the crater, whichever is
-//! more. Material moves from the higher cell to the lower one, so stacked
+//! more. Material moves from the higher corner to the lower one, so stacked
 //! craters widen into a basin instead of digging a well no unit climbs
 //! out of.
 //!
-//! The window's outermost ring of cells stays as it is, and bounds the
-//! rest: no cell digs deeper or piles higher than `max_step` a step of
+//! The window's outermost ring of corners stays as it is, and bounds the
+//! rest: no corner digs deeper or piles higher than `max_step` a step of
 //! distance from the ring allows. If the evening out cannot meet the limit
 //! anyway, the crater is tried at half and a quarter of its depth, and
-//! otherwise left out. Blocked cells are left as they are and take no part
-//! in the evening out.
+//! otherwise left out. The corners of blocked cells are left as they are and
+//! take no part in the evening out.
 //! Ground stays within 0..=2400 decimetres; the water surface stays.
 
 use serde::{Deserialize, Serialize};
 
-/// The ground a crater works on: a grid of cells addressed by `(x, y)`.
-/// The crater only touches cells inside its window, which lies on the map.
-pub trait GroundCells {
-    /// Whether cell `(x, y)` is open (not blocked).
+use crate::version::CM_PER_DM;
+
+/// The ground a crater works on: the corners of a cell grid, addressed by
+/// `(x, y)`. The crater only touches corners inside its window, which lies
+/// on the map.
+pub trait GroundCorners {
+    /// Whether no cell around corner `(x, y)` is blocked.
     fn is_open(&self, x: i32, y: i32) -> bool;
-    /// Ground height (decimetres) at cell `(x, y)`, under any water.
-    fn ground_height(&self, x: i32, y: i32) -> i16;
-    /// Set the ground at cell `(x, y)` to `ground` decimetres, keeping the
-    /// water surface where there is water.
-    fn set_ground(&mut self, x: i32, y: i32, ground: i16);
+    /// The ground's height at corner `(x, y)`, under any water,
+    /// centimetres.
+    fn height(&self, x: i32, y: i32) -> i16;
+    fn set_height(&mut self, x: i32, y: i32, cm: i16);
 }
 
 /// Ejecta thickness falls off as the cube of the distance in radii.
@@ -42,8 +44,8 @@ const EJECTA_EXPONENT: i32 = 3;
 /// Sweeps of the evening out at most (it stops at the first sweep that
 /// moves nothing).
 const MAX_SWEEPS: usize = 64;
-/// Highest ground (decimetres), as for height edits.
-const MAX_GROUND: i32 = 2400;
+/// Highest ground (centimetres), as for height edits.
+const MAX_GROUND: i32 = 2400 * CM_PER_DM;
 
 /// A crater in cell units: the centre `(cx, cy)` in cells (cell `(x, y)`
 /// spans `x..x + 1`), the radius in cells, the bowl's depth and the
@@ -63,17 +65,18 @@ pub struct Crater {
     /// height follows); `false`: at most that, and never above `rim`.
     pub exact: bool,
     /// The steepest step (decimetres) the crater may leave between open
-    /// 8-neighbours, unless the ground was steeper there before it.
+    /// 8-neighbours (corners), unless the ground was steeper there before it.
     pub max_step: i32,
-    /// The inclusive cell window the crater may change, clipped to the map.
+    /// The inclusive window of corners the crater works on, clipped to the
+    /// map; its outermost ring stays as it is.
     pub window: (i32, i32, i32, i32),
 }
 
-/// The cells beyond the ejecta that the evening out may still reach.
+/// The corners beyond the ejecta that the evening out may still reach.
 pub const MARGIN: i32 = 3;
 
 impl Crater {
-    /// The inclusive cell window of a crater at `(cx, cy)` (cells) with
+    /// The inclusive window of corners of a crater at `(cx, cy)` (cells) with
     /// `radius` (cells) and ejecta reaching `ejecta` radii, widened by
     /// [`MARGIN`] and clipped to a map of `cells_x` by `cells_y`. `None`
     /// when it misses the map.
@@ -86,19 +89,28 @@ impl Crater {
         cells_y: i32,
     ) -> Option<(i32, i32, i32, i32)> {
         let reach = radius * ejecta.max(1.0);
-        let x0 = (ae_math::floor(cx - reach) as i32 - MARGIN).max(0);
-        let y0 = (ae_math::floor(cy - reach) as i32 - MARGIN).max(0);
-        let x1 = (ae_math::floor(cx + reach) as i32 + MARGIN).min(cells_x - 1);
-        let y1 = (ae_math::floor(cy + reach) as i32 + MARGIN).min(cells_y - 1);
+        let x0 = (ae_math::ceil(cx - reach) as i32 - MARGIN).max(0);
+        let y0 = (ae_math::ceil(cy - reach) as i32 - MARGIN).max(0);
+        let x1 = (ae_math::floor(cx + reach) as i32 + MARGIN).min(cells_x);
+        let y1 = (ae_math::floor(cy + reach) as i32 + MARGIN).min(cells_y);
         (x0 <= x1 && y0 <= y1).then_some((x0, y0, x1, y1))
     }
 
-    /// The crater's change of each cell of its window, row-major, in whole
-    /// decimetres: negative inside the bowl, positive on the rim and the
+    /// The cells whose ground the crater may change, inclusive: all whose
+    /// corners lie in the window (the ring around them stays). `None` for a
+    /// window one corner wide.
+    pub fn cells(&self) -> Option<(i32, i32, i32, i32)> {
+        let (x0, y0, x1, y1) = self.window;
+        (x0 < x1 && y0 < y1).then_some((x0, y0, x1 - 1, y1 - 1))
+    }
+
+    /// The crater's change of each corner of its window, row-major, in whole
+    /// centimetres: negative inside the bowl, positive on the rim and the
     /// ejecta.
     pub fn shape(&self) -> Vec<i32> {
         let (x0, y0, x1, y1) = self.window;
         let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
+        let (depth, rim) = (self.depth * CM_PER_DM as f32, self.rim * CM_PER_DM as f32);
         let inv_r2 = 1.0 / (self.radius * self.radius);
         let extent2 = self.ejecta.max(1.0) * self.ejecta.max(1.0);
         let mut dug = vec![0i32; w * h];
@@ -106,13 +118,13 @@ impl Crater {
         let mut weight_sum = 0f32;
         let mut dug_sum = 0i64;
         for y in 0..h {
-            let dy = (y0 + y as i32) as f32 + 0.5 - self.cy;
+            let dy = (y0 + y as i32) as f32 - self.cy;
             for x in 0..w {
-                let dx = (x0 + x as i32) as f32 + 0.5 - self.cx;
+                let dx = (x0 + x as i32) as f32 - self.cx;
                 let u2 = (dx * dx + dy * dy) * inv_r2;
                 let k = y * w + x;
                 if u2 < 1.0 {
-                    dug[k] = round(self.depth * (1.0 - u2));
+                    dug[k] = round(depth * (1.0 - u2));
                     dug_sum += dug[k] as i64;
                 }
                 weight[k] = deposit_weight(u2, self.ejecta.max(1.0), extent2);
@@ -125,11 +137,11 @@ impl Crater {
         } else if self.exact {
             available / weight_sum
         } else {
-            self.rim.min(available / weight_sum)
+            rim.min(available / weight_sum)
         };
         let mut out: Vec<i32> = dug.iter().zip(&weight).map(|(&d, &wt)| round(rim * wt) - d).collect();
         // Rounding may deposit more than the budget allows: take the excess
-        // back from the thickest deposits, in cell order.
+        // back from the thickest deposits, in corner order.
         let budget = if self.exact {
             i64::MAX
         } else {
@@ -154,13 +166,14 @@ impl Crater {
     /// out. If a step is still steeper than the limit and than before, it
     /// is tried again at half and a quarter of its depth and rim, and
     /// otherwise left out: a crater never leaves such a step.
-    pub fn apply(&self, terrain: &mut impl GroundCells) {
+    pub fn apply(&self, terrain: &mut impl GroundCorners) {
         let (x0, y0, x1, y1) = self.window;
         let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
-        let cell = |k: usize| (x0 + (k % w) as i32, y0 + (k / w) as i32);
+        let max_step = self.max_step * CM_PER_DM;
+        let corner = |k: usize| (x0 + (k % w) as i32, y0 + (k / w) as i32);
         let open: Vec<bool> = (0..w * h)
             .map(|k| {
-                let (x, y) = cell(k);
+                let (x, y) = corner(k);
                 terrain.is_open(x, y)
             })
             .collect();
@@ -169,11 +182,11 @@ impl Crater {
             .collect();
         let before: Vec<i32> = (0..w * h)
             .map(|k| {
-                let (x, y) = cell(k);
-                terrain.ground_height(x, y) as i32
+                let (x, y) = corner(k);
+                terrain.height(x, y) as i32
             })
             .collect();
-        let (low, high) = bounds(&before, &fixed, w, h, self.max_step);
+        let (low, high) = bounds(&before, &fixed, w, h, max_step);
         let shape = self.shape();
         for halving in 0..3 {
             let mut g = before.clone();
@@ -184,14 +197,14 @@ impl Crater {
                     g[k] = (before[k] + d).clamp(lo, hi).clamp(0, MAX_GROUND);
                 }
             }
-            even_out(&mut g, &before, &open, &fixed, w, h, self.max_step);
-            if steepened(&g, &before, &open, w, h, self.max_step) {
+            even_out(&mut g, &before, &open, &fixed, w, h, max_step);
+            if steepened(&g, &before, &open, w, h, max_step) {
                 continue;
             }
             for k in 0..w * h {
                 if g[k] != before[k] {
-                    let (x, y) = cell(k);
-                    terrain.set_ground(x, y, g[k] as i16);
+                    let (x, y) = corner(k);
+                    terrain.set_height(x, y, g[k] as i16);
                 }
             }
             return;
@@ -208,7 +221,7 @@ fn round(v: f32) -> i32 {
     }
 }
 
-/// The rim's share of a cell at `u2` (squared distance in radii): rising
+/// The rim's share of a corner at `u2` (squared distance in radii): rising
 /// as `u2` to the rim inside the bowl (the uplift under it), falling as the
 /// distance's cube outside, tapered to 0 over the last fifth of the blanket.
 fn deposit_weight(u2: f32, extent: f32, extent2: f32) -> f32 {
@@ -239,8 +252,8 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
 /// Each pair of 8-neighbours once: east, south-west, south, south-east.
 const FORWARD: [(i32, i32); 4] = [(1, 0), (-1, 1), (0, 1), (1, 1)];
 
-/// The lowest and highest ground each cell of a `w` by `h` window may take
-/// so that, from the fixed cells' `ground`, no path of 8-neighbour steps
+/// The lowest and highest ground each corner of a `w` by `h` window may take
+/// so that, from the fixed corners' `ground`, no path of 8-neighbour steps
 /// needs one steeper than `max_step`: the fixed heights less and plus
 /// `max_step` a step of distance (two passes each way, exact for
 /// 8-neighbour distance).
@@ -297,9 +310,9 @@ fn steepened(g: &[i32], before: &[i32], open: &[bool], w: usize, h: usize, max_s
 
 /// Even out the ground `g` of a `w` by `h` window: while a step between two
 /// open 8-neighbours exceeds `max_step` and its step in `before`, move half
-/// the excess from the higher cell to the lower (row-major sweeps, at most
-/// [`MAX_SWEEPS`]). The total stays, except against a `fixed` cell: the
-/// other cell alone moves, to the limit.
+/// the excess from the higher corner to the lower (row-major sweeps, at most
+/// [`MAX_SWEEPS`]). The total stays, except against a `fixed` corner:
+/// the other alone moves, to the limit.
 fn even_out(g: &mut [i32], before: &[i32], open: &[bool], fixed: &[bool], w: usize, h: usize, max_step: i32) {
     for _ in 0..MAX_SWEEPS {
         let mut moved = false;
@@ -349,7 +362,7 @@ fn even_out(g: &mut [i32], before: &[i32], open: &[bool], fixed: &[bool], w: usi
 mod tests {
     use super::*;
 
-    /// A dry square grid: what the tests need of a terrain.
+    /// A square grid of corners, heights in centimetres.
     struct Terrain {
         cells: i32,
         height: Vec<i16>,
@@ -362,21 +375,23 @@ mod tests {
         }
     }
 
-    impl GroundCells for Terrain {
+    impl GroundCorners for Terrain {
         fn is_open(&self, x: i32, y: i32) -> bool {
             self.blocked[self.index(x, y)] == 0
         }
-        fn ground_height(&self, x: i32, y: i32) -> i16 {
+        fn height(&self, x: i32, y: i32) -> i16 {
             self.height[self.index(x, y)]
         }
-        fn set_ground(&mut self, x: i32, y: i32, ground: i16) {
+        fn set_height(&mut self, x: i32, y: i32, ground: i16) {
             let i = self.index(x, y);
             self.height[i] = ground;
         }
     }
 
+    /// `height` decimetres everywhere.
     fn flat(cells: i32, height: i16) -> Terrain {
         let n = (cells * cells) as usize;
+        let height = height * 10;
         Terrain {
             cells,
             height: vec![height; n],
@@ -396,11 +411,11 @@ mod tests {
             retention: 0.6,
             exact: false,
             max_step: 60,
-            window: Crater::window_of(cx, cy, radius, ejecta, t.cells, t.cells).unwrap(),
+            window: Crater::window_of(cx, cy, radius, ejecta, t.cells - 1, t.cells - 1).unwrap(),
         }
     }
 
-    /// Steps between open 8-neighbours steeper than `limit`.
+    /// Steps between open 8-neighbours steeper than `limit` (decimetres).
     fn steep(t: &Terrain, limit: i32) -> usize {
         let n = t.cells;
         let mut count = 0;
@@ -409,7 +424,7 @@ mod tests {
                 for (dx, dy) in [(1, 0), (-1, 1), (0, 1), (1, 1)] {
                     let (a, b) = (x + dx, y + dy);
                     if (0..n).contains(&a) && (0..n).contains(&b) {
-                        count += ((t.ground_height(x, y) - t.ground_height(a, b)).abs() as i32 > limit) as usize;
+                        count += ((t.height(x, y) - t.height(a, b)).abs() as i32 > limit * 10) as usize;
                     }
                 }
             }
@@ -420,7 +435,7 @@ mod tests {
     #[test]
     fn a_crater_digs_a_bowl_and_raises_a_rim_from_what_it_dug() {
         let mut t = flat(64, 500);
-        let c = crater(&t, 32.5, 32.5);
+        let c = crater(&t, 32.0, 32.0);
         let shape = c.shape();
         let dug: i32 = -shape.iter().filter(|&&d| d < 0).sum::<i32>();
         let laid: i32 = shape.iter().filter(|&&d| d > 0).sum();
@@ -428,9 +443,9 @@ mod tests {
         assert!(laid as f32 <= dug as f32 * c.retention, "laid {laid} of {dug} dug");
         c.apply(&mut t);
         let at = |x: i32, y: i32| t.height[(y * 64 + x) as usize];
-        assert_eq!(at(32, 32), 470, "the bowl's floor is `depth` down");
-        assert!(at(34, 32) > 500, "the rim stands above the ground");
-        assert_eq!(at(10, 10), 500, "far ground stays");
+        assert_eq!(at(32, 32), 4700, "the bowl's floor is `depth` down");
+        assert!(at(34, 32) > 5000, "the rim stands above the ground");
+        assert_eq!(at(10, 10), 5000, "far ground stays");
         assert_eq!(steep(&t, c.max_step), 0);
     }
 
@@ -445,9 +460,9 @@ mod tests {
         let shape = c.shape();
         let dug = -shape.iter().filter(|&&d| d < 0).sum::<i32>() as f32;
         let laid = shape.iter().filter(|&&d| d > 0).sum::<i32>() as f32;
-        // Whole decimetres a cell: within one a touched cell.
-        let cells = shape.iter().filter(|&&d| d != 0).count() as f32;
-        assert!((laid - dug * 0.8).abs() <= cells, "laid {laid} of {dug} dug");
+        // Whole centimetres a corner: within one a touched corner.
+        let corners = shape.iter().filter(|&&d| d != 0).count() as f32;
+        assert!((laid - dug * 0.8).abs() <= corners, "laid {laid} of {dug} dug");
     }
 
     /// Hundreds of craters on one spot widen into a basin: no step between
@@ -464,7 +479,10 @@ mod tests {
                 c.apply(&mut t);
             }
             let lowest = *t.height.iter().min().unwrap();
-            println!("depth {depth}, {count} craters: basin {} dm deep", 2000 - lowest);
+            println!(
+                "depth {depth}, {count} craters: basin {} cm deep",
+                20_000 - lowest as i32
+            );
             assert_eq!(steep(&t, 60), 0, "depth {depth}, {count} craters");
         }
         // A front: overlapping craters scattered over 24 by 24 cells.
@@ -485,7 +503,7 @@ mod tests {
         let mut t = flat(64, 900);
         for y in 0..64 {
             for x in 34..64 {
-                t.height[(y * 64 + x) as usize] = 1100;
+                t.height[(y * 64 + x) as usize] = 11_000;
             }
         }
         t.blocked[(30 * 64 + 30) as usize] = 1;
@@ -493,12 +511,12 @@ mod tests {
         for _ in 0..50 {
             crater(&t, 31.5, 31.5).apply(&mut t);
         }
-        assert_eq!(t.height[(30 * 64 + 30) as usize], 900);
+        assert_eq!(t.height[(30 * 64 + 30) as usize], 9000);
         let max_cliff = (0..64)
             .map(|y| (t.height[(y * 64 + 33) as usize] - t.height[(y * 64 + 34) as usize]).abs())
             .max()
             .unwrap();
-        assert!(max_cliff <= 200, "the 20 m cliff became {max_cliff} dm");
+        assert!(max_cliff <= 2000, "the 20 m cliff became {max_cliff} cm");
         assert!(before > 0);
     }
 }

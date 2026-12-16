@@ -115,42 +115,33 @@ impl Heightmap {
         ground: impl Fn(usize, usize) -> f32,
         scale_offset: Option<(f32, f32)>,
     ) -> (Self, f32, f32) {
-        let (scale, offset) = scale_offset.unwrap_or_else(|| Self::range_of_cells(cells, &ground));
+        Self::from_corners(cells, |x, y| Self::corner(cells, &ground, x, y), scale_offset)
+    }
+
+    /// The corner heightmap of a map of `cells` cells whose corners' world
+    /// heights `corner` gives, normalised with `scale_offset`, or with its
+    /// own range when `None` (scale at least 1 mm); returns it with the
+    /// scale and offset (world = sample × scale + offset).
+    pub fn from_corners(
+        cells: (usize, usize),
+        corner: impl Fn(usize, usize) -> f32,
+        scale_offset: Option<(f32, f32)>,
+    ) -> (Self, f32, f32) {
         let (width, height) = (cells.0 + 1, cells.1 + 1);
-        let mut data = Vec::with_capacity(width * height);
-        for y in 0..height {
-            for x in 0..width {
-                data.push(Self::corner_normalised(cells, &ground, x, y, scale, offset));
-            }
+        let mut data: Vec<f32> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| corner(x, y))
+            .collect();
+        let (scale, offset) = scale_offset.unwrap_or_else(|| {
+            let (lo, hi) = data
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            ((hi - lo).max(1e-3), lo)
+        });
+        for v in &mut data {
+            *v = (*v - offset) / scale;
         }
         (Self { width, height, data }, scale, offset)
-    }
-
-    /// The scale and offset that normalise the corners of a map of `cells`
-    /// cells whose cell heights `ground` gives to [0, 1] (scale at least
-    /// 1 mm).
-    pub fn range_of_cells(cells: (usize, usize), ground: impl Fn(usize, usize) -> f32) -> (f32, f32) {
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        for y in 0..=cells.1 {
-            for x in 0..=cells.0 {
-                let v = Self::corner(cells, &ground, x, y);
-                (lo, hi) = (lo.min(v), hi.max(v));
-            }
-        }
-        ((hi - lo).max(1e-3), lo)
-    }
-
-    /// Corner `(x, y)` ([`Self::corner`]) normalised with `scale` and
-    /// `offset`: the sample the height texture holds.
-    pub fn corner_normalised(
-        cells: (usize, usize),
-        ground: impl Fn(usize, usize) -> f32,
-        x: usize,
-        y: usize,
-        scale: f32,
-        offset: f32,
-    ) -> f32 {
-        (Self::corner(cells, ground, x, y) - offset) / scale
     }
 
     /// Height of corner `(x, y)` of a map of `cells` cells whose cell

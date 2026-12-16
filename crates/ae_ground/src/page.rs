@@ -150,6 +150,19 @@ impl<T: Copy + Default + PartialEq + 'static> Paged<T> {
         &self.pages[p]
     }
 
+    /// `each` of the in-page indices of page `p`'s cells that lie on the
+    /// map, row-major.
+    pub fn each_on_page(&self, p: usize, mut each: impl FnMut(usize)) {
+        let (px, py) = (p as i32 % self.pages_x, p as i32 / self.pages_x);
+        let w = (self.cells_x - px * PAGE).min(PAGE);
+        let h = (self.cells_y - py * PAGE).min(PAGE);
+        for y in 0..h {
+            for x in 0..w {
+                each(in_page(x, y));
+            }
+        }
+    }
+
     /// Set cell `(x, y)` to `v`; `false`, with nothing written, when the
     /// cell is off the map or already holds `v`. The page is copied first
     /// only if another field still holds it.

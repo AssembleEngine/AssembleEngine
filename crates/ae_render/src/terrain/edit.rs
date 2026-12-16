@@ -6,15 +6,15 @@
 //! what it derives from the heights (the LOD's error pyramid, the hills'
 //! shadows, the slopes) where they changed.
 //!
-//! The textures are built from per-cell ground heights the way
-//! [`Heightmap::from_cells`] builds them at load: corners average the
-//! cells around them, normalised with the map's load-time scale and offset
+//! The textures hold the ground's corners the way
+//! [`Heightmap::from_corners`] makes them at load: normalised with the map's
+//! load-time scale and offset
 //! (an edit may leave [0, 1]; the textures are float), so an edited map
 //! has the same heights as one built from scratch with the same scale and
 //! offset. Each update carries the map's height range after it
 //! ([`GroundRange`]), for the bakes the scene module runs over the ground.
 //!
-//! [`Heightmap::from_cells`]: super::heightmap::Heightmap::from_cells
+//! [`Heightmap::from_corners`]: super::heightmap::Heightmap::from_corners
 
 use super::cells::{CellGround, GroundRange, corner_sample, corner_world};
 use super::heightmap::Rect;
@@ -90,7 +90,7 @@ impl TerrainEditor {
         if cells.is_empty() {
             return None;
         }
-        // A cell moves its four corners.
+        // A changed cell may have moved any of its four corners.
         let corners: Vec<Rect> = cells.iter().map(|&(x0, y0, x1, y1)| (x0, y0, x1 + 1, y1 + 1)).collect();
         let (scale, offset) = (self.info.height_scale, self.info.height_offset);
         self.range

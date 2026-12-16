@@ -5,7 +5,6 @@
 use crate::math::{CellPos, Rect, WorldGeometry, WorldPos};
 use crate::rng::{fbm, hash2, Rng};
 use ae_ground::edit::apply_ground;
-use ae_ground::page::PageSet;
 use ae_ground::version::GroundVersion;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -119,7 +118,8 @@ impl Default for Medium {
 /// A map's cells while it is built: the generators, the stamps, `flood`,
 /// the test builder and package maps write these flat arrays, then
 /// [`TerrainCells::finish`] turns them into a [`Terrain`], which is read
-/// only through its accessors.
+/// only through its accessors. The heights are per cell here and per corner
+/// there (each corner the mean of the cells around it).
 #[derive(Clone, Debug)]
 pub struct TerrainCells {
     pub geom: WorldGeometry,
@@ -174,7 +174,9 @@ impl TerrainCells {
     }
 
     /// The terrain of these cells, at version `TERRAIN_VERSION_INITIAL`,
-    /// with no cost overlays.
+    /// with no cost overlays. Its ground is the corners' heights
+    /// ([`GroundVersion::from_cells`]), so a cell's height and depth there
+    /// are its corners', not the ones given here.
     pub fn finish(self) -> Terrain {
         let n = (self.geom.cells_x * self.geom.cells_y) as usize;
         assert!(
@@ -210,7 +212,7 @@ impl TerrainCells {
         } else {
             self.height
         };
-        let ground = GroundVersion::from_flat(
+        let ground = GroundVersion::from_cells(
             self.geom.cells_x,
             self.geom.cells_y,
             &bed,
@@ -219,20 +221,12 @@ impl TerrainCells {
             self.water_level,
             wet,
         );
-        Terrain {
-            geom: self.geom,
-            seed: self.seed,
-            version: TERRAIN_VERSION_INITIAL,
-            ground: Arc::new(ground),
-            move_cost: self.move_cost,
-            overlay: Vec::new(),
-            base_cost: Vec::new(),
-        }
+        Terrain::new(self.geom, self.seed, ground, self.move_cost)
     }
 }
 
-/// A versioned map: its ground (bed, blocked, material and the water
-/// level) is a [`GroundVersion`] on copy-on-write pages, read through
+/// A versioned map: its ground (the bed's corners, blocked, material and
+/// the water level) is a [`GroundVersion`] on copy-on-write pages, read through
 /// accessors by (x, y); only the traversal costs (`move_cost`, and the
 /// overlay arrays) are nav's own flat arrays. Built by
 /// [`TerrainCells::finish`] and edited only by [`Terrain::apply_patch`].
@@ -311,20 +305,15 @@ impl TerrainPatch {
                 .any(|e| e.blocked.is_some() || e.height.is_some() || e.lower.is_some() || e.material.is_some())
     }
 
-    /// Every cell the patch may change: its cell edits, its overlay cells
-    /// and its craters' windows.
-    pub fn touched_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        let cells = self.cells.iter().map(|e| (e.x, e.y));
+    /// The rects (inclusive) of the cells the patch may change: each cell
+    /// edit's, with the cells around it where it moves the corners they
+    /// share, each overlay cell and each crater's cells. The cells around an
+    /// edit on the map's border are off the map.
+    pub fn touched_rects(&self) -> impl Iterator<Item = (i32, i32, i32, i32)> + '_ {
+        let cells = self.cells.iter().map(CellEdit::cells);
         cells
-            .chain(self.overlay.iter().map(|o| (o.0, o.1)))
-            .chain(self.crater_cells())
-    }
-
-    fn crater_cells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        self.craters.iter().flat_map(|c| {
-            let (x0, y0, x1, y1) = c.window;
-            (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (x, y)))
-        })
+            .chain(self.overlay.iter().map(|o| (o.0, o.1, o.0, o.1)))
+            .chain(self.craters.iter().filter_map(|c| c.cells()))
     }
     pub fn push(&mut self, e: CellEdit) {
         self.cells.push(e);
@@ -361,6 +350,7 @@ impl TerrainPatch {
         }
         self.cells = out;
     }
+    /// The rect around [`TerrainPatch::touched_rects`].
     pub fn dirty_cells(&self) -> Option<(i32, i32, i32, i32)> {
         if self.is_empty() {
             return None;
@@ -369,13 +359,13 @@ impl TerrainPatch {
         let mut y0 = i32::MAX;
         let mut x1 = i32::MIN;
         let mut y1 = i32::MIN;
-        for (x, y) in self.touched_cells() {
-            x0 = x0.min(x);
-            y0 = y0.min(y);
-            x1 = x1.max(x);
-            y1 = y1.max(y);
+        for r in self.touched_rects() {
+            x0 = x0.min(r.0);
+            y0 = y0.min(r.1);
+            x1 = x1.max(r.2);
+            y1 = y1.max(r.3);
         }
-        Some((x0, y0, x1, y1))
+        (x0 <= x1).then_some((x0, y0, x1, y1))
     }
     pub fn dirty_world_rect(&self, geom: &WorldGeometry) -> Option<Rect> {
         self.dirty_cells().map(|(x0, y0, x1, y1)| Rect {
@@ -536,6 +526,30 @@ impl TerrainCells {
 }
 
 impl Terrain {
+    /// The terrain of `ground` with a traversal cost per cell, at version
+    /// `TERRAIN_VERSION_INITIAL`, with no cost overlays.
+    pub fn new(geom: WorldGeometry, seed: u64, ground: GroundVersion, move_cost: Vec<u8>) -> Self {
+        assert_eq!(
+            (ground.cells_x, ground.cells_y),
+            (geom.cells_x, geom.cells_y),
+            "the map's cells"
+        );
+        assert_eq!(
+            move_cost.len(),
+            (geom.cells_x * geom.cells_y) as usize,
+            "a cost per cell"
+        );
+        Self {
+            geom,
+            seed,
+            version: TERRAIN_VERSION_INITIAL,
+            ground: Arc::new(ground),
+            move_cost,
+            overlay: Vec::new(),
+            base_cost: Vec::new(),
+        }
+    }
+
     pub fn generate(cfg: &TerrainConfig) -> Self {
         TerrainCells::generate(cfg).finish()
     }
@@ -662,8 +676,7 @@ impl Terrain {
     pub fn apply_patch(&mut self, patch: TerrainPatch) -> TerrainPatch {
         if patch.changes_ground() {
             let ground = Arc::make_mut(&mut self.ground);
-            let mut written = PageSet::new(ground.page_count());
-            apply_ground(ground, &patch.cells, &patch.craters, &mut written);
+            apply_ground(ground, &patch.cells, &patch.craters);
         }
         self.apply_costs(patch)
     }

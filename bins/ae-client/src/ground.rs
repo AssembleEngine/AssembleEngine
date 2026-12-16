@@ -2,7 +2,7 @@
 //! system publishes each ground version it commits to a [`GroundOut`] the
 //! tick it commits it (its nav repair lands later, with the edits of up to `REPAIR_EVERY_MS`
 //! together). A thread here takes the latest version and the rects changed
-//! since ([`Shown`]): it narrows the rects to the cells whose ground (the
+//! since ([`Shown`]): it narrows the rects to the cells whose corners (the
 //! bed under water) or material differ from the version shown, skipping
 //! the pages both versions share, groups those by tile and turns them
 //! into texture regions with a [`TerrainEditor`], which reads the new
@@ -25,9 +25,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// A ground version as the renderer's cells: each cell's ground (the bed
-/// under water; the version stores decimetres, render takes 1 world unit =
-/// 1 m), and its material.
+/// A ground version as the renderer's cells: the corners' heights (the bed
+/// under water; the version stores centimetres, render takes 1 world unit =
+/// 1 m), and each cell's material.
 pub struct VersionGround(pub Arc<GroundVersion>);
 
 impl CellGround for VersionGround {
@@ -35,8 +35,8 @@ impl CellGround for VersionGround {
         (self.0.cells_x as usize, self.0.cells_y as usize)
     }
 
-    fn height(&self, x: usize, y: usize) -> f32 {
-        self.0.bed(x as i32, y as i32) as f32 * 0.1
+    fn corner(&self, x: usize, y: usize) -> f32 {
+        self.0.corner(x as i32, y as i32) as f32 * 0.01
     }
 
     fn material(&self, x: usize, y: usize) -> u8 {
@@ -58,7 +58,7 @@ pub fn tile_rects(cells: &[(i32, i32)]) -> Vec<Rect> {
     tiles.into_values().collect()
 }
 
-/// The cells of `rects` (inclusive, clipped to the map) whose ground or
+/// The cells of `rects` (inclusive, clipped to the map) whose corners or
 /// material differ from `shown` to `now`, row-major, each once. A page
 /// both versions share is skipped unread; a page copied for a commit is
 /// compared cell by cell, so a commit that rewrote cells with the values
@@ -69,6 +69,7 @@ pub fn changed_cells(shown: &GroundVersion, now: &GroundVersion, rects: &[Rect])
         (now.cells_x, now.cells_y),
         "versions of one map"
     );
+    let cell = |v: &GroundVersion, x, y| (v.cell_corners(x, y), v.material(x, y));
     let mut cells = BTreeSet::new();
     for &(x0, y0, x1, y1) in rects {
         let (x0, y0) = (x0.max(0), y0.max(0));
@@ -83,7 +84,7 @@ pub fn changed_cells(shown: &GroundVersion, now: &GroundVersion, rects: &[Rect])
                 }
                 for y in y0.max(py * PAGE)..=y1.min(py * PAGE + PAGE - 1) {
                     for x in x0.max(px * PAGE)..=x1.min(px * PAGE + PAGE - 1) {
-                        if (now.bed(x, y), now.material(x, y)) != (shown.bed(x, y), shown.material(x, y)) {
+                        if cell(now, x, y) != cell(shown, x, y) {
                             cells.insert((y, x));
                         }
                     }
@@ -241,7 +242,6 @@ mod tests {
         // Two cells in one tile, one across the tile boundary from them,
         // and one already at the bottom.
         let a = store.commit(&[lower(40, 40), lower(45, 50), lower(64, 50), lower(60, 60)], &[]);
-        let same = shown.bed(200, 200);
         let b = store.commit(
             &[
                 CellEdit {
@@ -249,12 +249,11 @@ mod tests {
                     lower: None,
                     ..lower(100, 70)
                 },
-                // The same height again (not written: its page stays
-                // shared) and blocking alone (its page copied, its ground
+                // Lowered by nothing (not written: its page stays shared)
+                // and blocking alone (its page copied, its ground
                 // and material the same).
                 CellEdit {
-                    height: Some(same),
-                    lower: None,
+                    lower: Some(0),
                     ..lower(200, 200)
                 },
                 CellEdit {
@@ -290,10 +289,19 @@ mod tests {
         // A rect over pages the commits never touched (shared, skipped).
         rects.push((130, 130, 190, 190));
         let cells = changed_cells(&shown, &now, &rects);
-        assert_eq!(cells, [(40, 40), (45, 50), (64, 50), (100, 70)]);
+        // A lowered cell changes the cells around it, which share its
+        // corners.
+        let around = |x: i32, y: i32| (y - 1..=y + 1).flat_map(move |y| (x - 1..=x + 1).map(move |x| (y, x)));
+        let mut want: Vec<(i32, i32)> = [(40, 40), (45, 50), (64, 50)]
+            .into_iter()
+            .flat_map(|(x, y)| around(x, y))
+            .chain([(70, 100)])
+            .collect();
+        want.sort_unstable();
+        assert_eq!(cells, want.iter().map(|&(y, x)| (x, y)).collect::<Vec<_>>());
         assert_eq!(
             tile_rects(&cells),
-            [(40, 40, 45, 50), (64, 50, 64, 50), (100, 70, 100, 70)]
+            [(39, 39, 63, 51), (64, 49, 65, 51), (100, 70, 100, 70)]
         );
         assert!(changed_cells(&now, &now, &rects).is_empty());
     }
@@ -356,7 +364,7 @@ mod tests {
         assert!(Arc::ptr_eq(&shown.version, &block.version));
         let ground = source.cell_ground().expect("cells");
         assert!(block.version.bed(100, 100) < start.bed(100, 100));
-        assert_eq!(ground.height(100, 100), block.version.bed(100, 100) as f32 * 0.1);
+        assert_eq!(ground.corner(100, 100), block.version.corner(100, 100) as f32 * 0.01);
     }
 
     /// The sim's `Ground` height (`ae_ground::sample::bed`) is the

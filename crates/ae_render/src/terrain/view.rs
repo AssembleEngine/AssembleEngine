@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 /// Where a map's heights come from.
 pub enum SourceGround {
-    /// The map's cells: the corners (and the textures) derive from them
-    /// on the fly, and the map has a material per cell. The slot holds the
+    /// The map's cells: the textures read their corners on the fly, and
+    /// the map has a material per cell. The slot holds the
     /// ground the renderer shows.
     Cells(Arc<Mutex<Arc<dyn CellGround>>>),
     /// A corner heightmap (normalised samples), with no cells and no
@@ -46,7 +46,7 @@ impl TerrainSource {
 
     /// A map of `ground`'s cells, `cell_size` world units each, its
     /// corners normalised with `scale_offset` or with their own range when
-    /// `None` ([`Heightmap::from_cells`]), and a water surface at `water`.
+    /// `None` ([`Heightmap::from_corners`]), and a water surface at `water`.
     /// The corner heightmap is made for the range, then dropped.
     pub fn cells(
         ground: Arc<dyn CellGround>,
@@ -55,7 +55,7 @@ impl TerrainSource {
         water: Option<f32>,
     ) -> Self {
         let (heightmap, scale, offset) =
-            Heightmap::from_cells(ground.cells(), |x, y| ground.height(x, y), scale_offset);
+            Heightmap::from_corners(ground.cells(), |x, y| ground.corner(x, y), scale_offset);
         let info = TerrainInfo::new(&heightmap, cell_size, scale, offset, water);
         let range = GroundRange::new((heightmap.width, heightmap.height), heightmap.sampler(scale, offset));
         Self {

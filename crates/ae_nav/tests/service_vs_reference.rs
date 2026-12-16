@@ -284,7 +284,8 @@ fn terrain_edits_are_reported_when_they_land() {
     assert!(t1 > 2 && t2 > t1);
     assert!(b.version > a.version);
     assert_eq!(a.cells, (244, 554, 256, 566));
-    assert_eq!(b.cells, (98, 98, 102, 102));
+    // A height edit moves the corners its neighbours share.
+    assert_eq!(b.cells, (97, 97, 103, 103));
     assert_eq!(nav.terrain.version, b.version);
     assert!(nav.take_repairs().is_empty());
 }
@@ -346,9 +347,10 @@ fn held_edits_land_together_and_their_patches_make_the_landed_terrain() {
     // The first starts at once and lands two ticks later; the other two
     // start 15 ticks after it and land together.
     assert_eq!((a.tick, b.tick), (4, 19));
-    assert_eq!(a.cells, (218, 98, 222, 102));
+    // The cells around a height edit share its corners.
+    assert_eq!(a.cells, (217, 97, 223, 103));
     // The crater's window: its ejecta and the margin it may even out.
-    assert_eq!(b.cells, (394, 95, 642, 106));
+    assert_eq!(b.cells, (395, 96, 643, 105));
 }
 
 /// A battle's craters through held repairs (one rectangle per touched

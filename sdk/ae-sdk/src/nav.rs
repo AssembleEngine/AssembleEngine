@@ -66,8 +66,8 @@ pub struct Body {
 /// and along the position's `y` (`nz`, world z); the normal's up part is
 /// `sqrt(1 - nx² - nz²)`.
 ///
-/// The ground is the bed, sampled as the renderer draws it: the corners'
-/// heights (each the mean of the cells around it) filtered bilinearly,
+/// The ground is the bed, sampled as the renderer draws it: the heights of
+/// the map's corners (one per corner of the cell grid) filtered bilinearly,
 /// and the normal of the corners' Sobel slopes (the edge corners repeated
 /// past the map) filtered the same way. A surface mover (a ship, a
 /// hovercraft; its movement class's medium) over water stands on the water
@@ -270,10 +270,13 @@ pub struct TerrainEdit {
     pub set: u32,
     /// 1: solid (also makes the cell rock, cost 255); 0: open.
     pub blocked: u32,
-    /// With [`terrain::HEIGHT`]: the ground height in decimetres
-    /// (0..=2400). With [`terrain::LOWER`]: decimetres to lower the ground
-    /// by (0..=32767), from the ground as the edit lands (several add up;
-    /// the ground stops at 0). The water surface stays either way.
+    /// With [`terrain::HEIGHT`]: the height in decimetres (0..=2400) the
+    /// corners of the rectangle's cells get, so the rectangle is flat and
+    /// the cells around it run up or down to it. With [`terrain::LOWER`]:
+    /// decimetres to lower those corners by (0..=32767), from the ground as
+    /// the edit lands (several add up; the ground stops at 0). A corner that
+    /// cells of different edits share gets the mean of what they ask. The
+    /// water surface stays either way.
     pub height: i32,
     /// Traversal cost in tenths (10 = ordinary ground, 1..=255).
     pub cost: u32,
@@ -287,12 +290,12 @@ pub struct TerrainEdit {
 /// works on the ground as it stands then.
 ///
 /// The ground is kept walkable: the engine evens out the ground around the
-/// crater so that no step between neighbouring open cells ends steeper
-/// than `max_step` decimetres, unless it was steeper before. Craters on the
+/// crater so that no step between neighbouring corners of the cell grid ends
+/// steeper than `max_step` decimetres, unless it was steeper before. Craters on the
 /// same spot widen into a basin, as deep as the ground around allows at
 /// that slope; a crater that cannot keep the limit even at a quarter of its
 /// depth leaves the ground as it was. Give `max_step` below the movement
-/// classes' `max_slope`. Blocked cells are left as they are. Values out of
+/// classes' `max_slope`. The corners of blocked cells stay as they are. Values out of
 /// range or unknown `flags` stop the tick with an error.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -315,7 +318,7 @@ pub struct TerrainCrater {
     /// [`crater`] flags.
     pub flags: u32,
     /// The steepest step (decimetres) the crater may leave between
-    /// neighbouring open cells (1..=2400).
+    /// neighbouring corners (1..=2400).
     pub max_step: u32,
     pub reserved: u32,
 }
