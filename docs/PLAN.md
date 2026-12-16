@@ -14082,6 +14082,35 @@ two rounds (a third is left out: nav, which did not change, ran 8% slow in it), 
   slightly slower). The NaN trap costs about 0.5 ms a tick.
 - **Not measured**: the windowed client with these changes, and so the share of late ticks.
 
+### Events by runs (2026-12-16)
+
+The battle's tick emits 41,000 events (one `Presence` and one `Seen` for each unit, and 5,000 others).
+Each was a host call and an allocation of its own, and the merge sorted, copied and freed them one at
+a time on the sim thread. Now:
+
+- A worker keeps a layer's events in one `EventLog` (`ae_sim::events`): their bytes back to back, and a
+  list of runs (one range's events of one stream in a row). The merge sorts the runs.
+- `ae_emit` takes any number of events, packed (`ae_sdk::emit_all`). `scan` and `sort_seen` use it.
+- A tick's player commands go in under one range, so they keep the bundle's order whoever sent them
+  (`ae_services --test input` checks it).
+
+The same replay as above, 8 workers, no other work on the machine, mean of four alternated rounds, ms
+(Ryzen 9 5900X; every round's mean within 0.3 of the others of its kind):
+
+| | before | now |
+|---|---|---|
+| tick, mean | 22.67 | 20.30 |
+| tick, 95th percentile | 30.0 | 28.3 |
+| merging and applying, all layers (`apply_ns`) | 1.46 | 0.42 |
+| layer of `sort_seen` | 1.37 | 0.66 |
+
+On the DGX Spark (arm64, pinned to its ten fast cores, the same four rounds) the tick went from 24.18 to
+20.80 ms, `apply_ns` from 1.44 to 0.50 and the layer of `sort_seen` from 1.26 to 0.41. **Not measured**:
+the windowed client.
+
+The golden bot match keeps its pinned digest at 4 workers and at 1, and the replay matches all its
+checkpoints.
+
 ## Test run times (2026-12-13)
 
 The tests' time was setup and repeats, not their number (831, nearly all of them instant). Debug
@@ -14270,8 +14299,6 @@ time, without compiling (but with 17 s of building the client module) and withou
   - the serial steps left in `contexts` and `statuses` are each a pass over every `Unit` (60-90
     µs) and per-command work: counts kept as units change would replace the passes;
   - the hierarchy install's 4-7 ms spike (purge 1.2 ms, routes 1.0, crowd 0.6, slots 0.5);
-  - `sort_seen`'s 20,000 `emit` host calls a tick (its layer is 1.3 ms in the fight), and `scan`'s as
-    many: an `emit` of a slice (an ABI addition);
   - stream systems run as one job (one worker holds the frame): the stream pass's `view_rows`
     and `view_bones` would need per-range frame writes (an ABI change);
   - the `Par` pool (`sim-par-*`, N threads) is not the crew (`sim-worker-*`): when a host

@@ -114,8 +114,8 @@ tick_with(bundle)
   │      │         writes — so the overlap is sound, not lucky              │
   │      │                                                                  │
   │      ├─ merge: commands sorted by { system, range, seq }                │
-  │      │         events sorted by key, then stream; a duplicate key is    │
-  │      │         a hard error (it would mean a range ran twice)           │
+  │      │         events by runs, in the same key order; a duplicate key   │
+  │      │         is a hard error (it would mean a range ran twice)        │
   │      │                                                                  │
   │      ├─ apply: structural commands, serially, in merged order           │
   │      │                                                                  │
@@ -393,7 +393,7 @@ Skirmish's module (client/skirmish)
 | `schedule` | conflict edges → layers; cadences; host declarations |
 | `crew`, `work` | worker instances, work ranges, job batches |
 | `command` | deferred structural commands, keyed and merged |
-| `events` | typed columnar streams, a cursor per reader, seen events dropped at tick end |
+| `events` | a worker's log of a layer's events; typed streams, a cursor per reader, seen events dropped at tick end |
 | `host` | `HostPlugin` / `HostSystem` traits, `HostCtx` |
 | `imports` | the guest's import surface (queries, columns, emit, spawn, spatial) |
 | `digest` | xxh3-128 per row, merged order-independently |
@@ -434,7 +434,7 @@ relaxed SIMD off, no clock/random imports), per-instance stack and TLS, trusted 
 release (watchdog instead), untrusted modules always fuelled and capped.
 
 Guest side (`ae-sdk`): `#[derive(Component)]`, `#[system(read(..), write(..), emits(..))]`,
-`schedule!(.., host(..), ..)`, typed column access, `Spawn`/`despawn`/`add`/`remove`, `emit`,
+`schedule!(.., host(..), ..)`, typed column access, `Spawn`/`despawn`/`add`/`remove`, `emit`/`emit_all`,
 `spatial_radius`, and engine components in `ae_sdk::nav` (feature `nav`).
 
 ### Native services
