@@ -297,7 +297,7 @@ impl SceneModule for Scene {
         let refract = c.water && (c.tiers.refract || c.tiers.volume);
         let reflect_tier = c.water && c.tiers.reflect;
         let refraction = refract.then(|| water::Refraction::declare(g, w, h));
-        // The sky behind the terrain: its radiance, stored exposed like the
+        // The horizon radiance for the clears, exposed like the
         // scene.
         let sky = lighting::sky_radiance(c.working, c.sky_lux);
         let e = lighting::exposure(c.ev100);
@@ -449,7 +449,7 @@ impl SceneModule for Scene {
             u.declare_draw(g, shading, sun, units_of);
         }
         // MSAA: every kind shaded, the samples averaged in.
-        shading.declare_resolve(g, clear, (w, h));
+        shading.declare_resolve(g, (w, h));
         // With refraction the particles' sim runs before the view under the
         // water, which draws the split's particles below the surface.
         let split_waves = wave_images.map(|w| w.waves).filter(|_| split);

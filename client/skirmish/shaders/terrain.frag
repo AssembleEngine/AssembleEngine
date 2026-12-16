@@ -24,6 +24,7 @@
 // image indices; words.x, words.y the pixel list and its spans, words2.z
 // the scene's storage image, image 13 the glow's.
 #include "visibility.glsl"
+#include "atmosphere.glsl"
 #define SHADE_PIXELS ae.words.x
 #define SHADE_SPANS ae.words.y
 #define SHADE_SCENE ae.words2.z
@@ -411,6 +412,14 @@ void main() {
 #ifdef RESOLVE
     uvec2 vis = resolveVisAt(shadePixel).xy;
     vec2 size = resolveSize;
+    if (vis.x == VIS_SKY) {
+        // Infinite reverse Z: clip depth zero unprojects to a direction
+        // (w = 0). Never divide it by w or decode the sentinel as a leaf.
+        vec3 ray = normalize((u.inverseViewProj * vec4(shadeXY / size * 2.0 - 1.0, 0.0, 1.0)).xyz);
+        vec3 sky = daylight(ray, u.sun.xyz, u.fog.rgb, u.photometry, true);
+        outColor = vec4(min(sky * u.photometry.x, vec3(65504.0)), 1.0);
+        return;
+    }
     float z = resolveDepthAt(shadePixel).r;
     inWorld = resolveWorld(shadeXY, size, z);
     surfaceFragCoord = vec4(shadeXY, z, 1.0);

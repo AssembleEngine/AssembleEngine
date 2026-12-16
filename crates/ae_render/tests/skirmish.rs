@@ -918,9 +918,7 @@ fn source(
     Arc::new(TerrainSource::corners(heightmap, info))
 }
 
-/// The terrain and the sky both show, the sky above, at the sky's
-/// radiance through the default exposure (master's
-/// `terrain_renders_offscreen`; its leaf count was a readback).
+/// The sky meets the fog at the horizon and deepens to blue above it.
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn terrain_renders_offscreen() {
@@ -946,20 +944,56 @@ fn terrain_renders_offscreen() {
         .iter()
         .map(|&c| (srgb_encode((c * exposure).min(1.0)) * 255.0).round() as u8)
         .collect();
-    let is_sky = |p: &[u8]| p[..3].iter().zip(&sky).all(|(a, b)| a.abs_diff(*b) <= 2);
-    let sky_pixels = pixels.chunks(4).filter(|p| is_sky(p)).count();
+    let is_horizon = |p: &[u8]| p[..3].iter().zip(&sky).all(|(a, b)| a.abs_diff(*b) <= 2);
+    let horizon = pixels.chunks(4).filter(|p| is_horizon(p)).count();
     let total = (w * h) as usize;
     assert!(
-        sky_pixels > total / 50 && sky_pixels < total * 9 / 10,
-        "terrain and sky both visible: {sky_pixels} of {total}"
+        horizon > total / 50 && horizon < total / 3,
+        "visible horizon at sky radiance: {horizon} of {total}"
     );
     let top = &pixels[..(w * 4) as usize];
     let bottom = &pixels[pixels.len() - (w * 4) as usize..];
-    assert!(
-        top.chunks(4).filter(|p| is_sky(p)).count() > bottom.chunks(4).filter(|p| is_sky(p)).count(),
-        "sky is at the top"
-    );
+    let blue = |p: &&[u8]| p[0] < sky[0].saturating_sub(8) && p[2].saturating_sub(p[1]) > 18;
+    assert!(top.chunks(4).filter(blue).count() > w as usize * 3 / 4);
+    assert!(bottom.chunks(4).filter(blue).count() < w as usize / 4);
     RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
+}
+
+/// Looking straight at the shadow-casting sun puts its disc in the
+/// middle of the sky. With the direct light off only skylight remains.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn sky_disc_tracks_the_direct_light() {
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::thread::run_headless;
+    let gpu = gpu();
+    let map = source(generate(65, 65, 7), 8.0, 20.0, None);
+    let render = |lux| {
+        let mut app = App::new(map.clone()).with_tone(ToneParams {
+            sun_illuminance: lux,
+            bloom: 0.0,
+            ..Default::default()
+        });
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            let sun = ae_render::terrain::sun::direction();
+            view.camera.yaw = (-sun.x).atan2(-sun.z);
+            view.camera.pitch = -sun.y.asin();
+            view.camera.distance = 100.0;
+            view.camera_focus = Some(160.0);
+        }
+        run_headless(&gpu, &mut app, target(256, 192), 4, config()).unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let lit = render(100_000.0);
+    let unlit = render(0.0);
+    let red = |frame: &[u8], x: usize| frame[(96 * 256 + x) * 4];
+    assert!(red(&lit, 128) > 245 && red(&lit, 128) > red(&lit, 64).saturating_add(40));
+    assert!(red(&unlit, 128) < 180);
     assert_clean(&gpu);
 }
 
@@ -5515,7 +5549,7 @@ fn coast_fixture_renders() {
 
 /// M13 stage 3: unlit content in a BT.2020 working space reaches SDR within
 /// one 8-bit code of the same content lit in BT.709. The sky is the unlit
-/// case (the clear colour, converted into the working space and back by the
+/// case (the sky, converted into the working space and back by the
 /// tonemap): a camera looking up sees only it, and the default curve's clamp
 /// is a linear read.
 #[test]
@@ -5552,7 +5586,7 @@ fn bt2020_unlit_content_reaches_sdr_within_one_code() {
             let view = app.view();
             let mut view = view.lock().unwrap();
             view.camera.target = Vec2::new(256.0, 256.0);
-            // Up: the clear colour (the sky) fills the frame, no terrain.
+            // Up: the sky fills the frame, no terrain.
             view.camera.pitch = -1.4;
             view.camera.distance = 100.0;
             view.fog = false;
@@ -5902,7 +5936,7 @@ fn hdr10_bt2020_working_space_maps_to_the_output_once() {
             let view = app.view();
             let mut view = view.lock().unwrap();
             view.camera.target = Vec2::new(256.0, 256.0);
-            // Up: the clear colour (the sky) fills the frame.
+            // Up: the sky fills the frame.
             view.camera.pitch = -1.4;
             view.camera.distance = 100.0;
             view.fog = false;
