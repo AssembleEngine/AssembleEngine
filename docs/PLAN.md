@@ -14701,7 +14701,29 @@ at 256 (but for a pond of 20 ship cells, now 17), with the same places reachable
 bank cells were too steep for the heaviest class where the bank meets the lake's floor; 14 at the jagged rim still are.
 
 This broke old recordings and the bit-equality with pathsim on purpose. The golden bot match takes 29,351 ticks, not
-21,731: its units cross forest and mud at their pace. Not measured yet: the tick's time, which needs a new recording.
+21,731: its units cross forest and mud at their pace.
+
+Measured against `3504b294`, each version replaying its own recording of the 10,000-a-side bot battle, 8 workers, mean
+of a tick and its stream pass in ms. "Level map" is the same battle with the generated map made level, open, ordinary
+ground by a temporary patch, so that both versions do about the same work (18,256 and 18,299 streamed rows a tick):
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| level map, ticks 1,500-2,050 (3 runs each) | 15.27 | 15.79 | 12.93 | 13.22 |
+| ticks 1,500-2,050 (4 runs each) | 15.14 | 12.96 | 12.70 | 10.90 |
+| ticks 500-1,000 (2 runs each) | 8.19 | 8.21 | | |
+| ticks 1,000-1,500 (2 runs each) | 11.26 | 9.23 | | |
+| ticks 2,050-2,500 (2 runs each) | 15.22 | 13.63 | | |
+| ticks 2,500-3,000 (2 runs each) | 14.58 | 13.33 | | |
+
+- The code costs 3% more on the PC and 2% on the Spark. `host(nav)` takes 0.2 ms more on both, where each moving unit
+  now reads its terrain type and slope for its speed and its acceleration; `host(ground)` 0.05 and 0.11 ms more;
+  `host(ground_units)` 0.03 and 0.07 ms less. The rest of the PC's difference is in the stream pass and
+  `host(spatial)`, whose code did not change; its cause is open. None of this was profiled.
+- The battle on the real map is lighter because it is another battle, not because the code is faster: 13,818 streamed
+  rows a tick against 17,289 in ticks 1,500-2,050. The gap narrows later but was still there at tick 3,000.
+- Peak memory of a 3,000-tick recording: 753 MB, before 650 MB.
+- TODO: one read of a unit's cell for both its speed and its acceleration.
 
 ## Test run times (2026-12-13)
 
