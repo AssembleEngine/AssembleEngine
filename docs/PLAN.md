@@ -14475,6 +14475,41 @@ machine, mean ms:
 
 Every run ended on the replay's digest.
 
+### Ground heights and `sort_seen` (2026-12-16)
+
+In a profile of the recording's battle two things stood out. `ae_ground::sample::corner` took over 4 ms of CPU a
+tick: the ground under a unit is 16 corners of 4 cells each, 64 lookups of 25 different cells, for about 17,500
+units; and a ray's march looked up 16 for the 9 around each cell it crosses. And `sort_seen`, which runs alone,
+spent about 45% of its time in a binary search a unit for the shots in flight at it, and a quarter in its sort.
+
+Now:
+
+- `sample::corners` reads the cells around a block of corners once each, row by row where they lie on one page,
+  and adds them in `corner`'s order;
+- `games/skirmish/src/seen.rs` adds the damage in flight up by target in a hash table, in event order, and sorts by
+  counting twice, by column and then by allyteam and row. Where the places are too far apart to count, it sorts.
+
+Tests compare the blocks, the order and the sums with their plain versions, bit for bit (`ae_services --test near`
+compiles `seen.rs` for the host).
+
+The recording and window of the sections above, one observer, 8 workers, alternated rounds, mean ms. The Spark's
+are four rounds. The PC's are the first two of four: both builds were 1 to 4 ms slower in the other two, the last
+of which ran beside a build in another worktree.
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| tick | 15.10 | 14.34 | 14.59 | 14.14 |
+| tick and stream | 17.20 | 16.42 | 16.51 | 16.07 |
+| `host(ground_units)` | 0.67 | 0.29 | 0.72 | 0.51 |
+| layer of `sort_seen` | 0.71 | 0.45 | 0.42 | 0.29 |
+| the beams' rays | 0.61 | 0.54 | 0.83 | 0.77 |
+
+Every run ended on the replay's digest.
+
+- TODO: the beams' rays gained little. A ray crosses about 27 cells, and over 97% of them it is more than half a
+  metre above the highest cell of the 8 by 8 block (counted over the whole recording). A table of the blocks'
+  highest cells would let the march pass those without reading them.
+
 ## Test run times (2026-12-13)
 
 The tests' time was setup and repeats, not their number (831, nearly all of them instant). Debug
