@@ -372,6 +372,7 @@ version = "0.0.1"
 name = "ae_replay"
 version = "0.0.1"
 dependencies = [
+ "ae_abi",
  "ae_sim",
  "anyhow",
  "xxhash-rust",

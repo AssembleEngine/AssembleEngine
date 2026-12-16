@@ -1,11 +1,11 @@
 //! Lockstep relay (no sim).
 //!
 //! ```text
-//! ae-relay --players N --ticks T [--bind ADDR] [--hz 30] [--record FILE.aerep]
+//! ae-relay --players N [--ticks T] [--bind ADDR] [--hz 30] [--record FILE.aerep]
 //!          [--latency MS] [--jitter MS] [--loss PCT] [--seed S]
 //! ```
-//! Prints an invite for each of N players (`ae-headless --connect ADDR
-//! --invite INVITE`) and waits for them. An invite names this run's
+//! Prints an invite for each of N players (`ae-client` or `ae-headless` with
+//! `--connect ADDR --invite INVITE`) and waits for them. An invite names this run's
 //! certificate and holds the player's secret: a connection without one is
 //! closed, and one whose world differs from the first player's (the replay
 //! header they send) is told so; the lobby goes on.
@@ -21,7 +21,8 @@
 //! incomplete.
 //!
 //! After tick T it tells everyone the game ended, waits for every final
-//! digest, and exits 0 if no digest ever disagreed. `--record` writes the
+//! digest, and exits 0 if no digest ever disagreed. Without `--ticks` the
+//! game goes on until every player has left, or until digests disagree. `--record` writes the
 //! game as a replay (bundles, and the clients' digests as checkpoints) that
 //! `ae-headless --replay --verify` can check alone.
 //! `--latency/--jitter/--loss` emulate a bad network on what the relay
@@ -41,7 +42,8 @@ use std::time::{Duration, Instant};
 
 struct Opts {
     players: u32,
-    ticks: u64,
+    /// None: until the players leave.
+    ticks: Option<u64>,
     bind: String,
     hz: f64,
     record: Option<String>,
@@ -54,7 +56,7 @@ struct Opts {
 fn parse() -> Result<Opts> {
     let mut o = Opts {
         players: 2,
-        ticks: 300,
+        ticks: None,
         bind: "127.0.0.1:7600".into(),
         hz: 30.0,
         record: None,
@@ -68,7 +70,7 @@ fn parse() -> Result<Opts> {
         let mut value = || args.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
             "--players" => o.players = value()?.parse()?,
-            "--ticks" => o.ticks = value()?.parse()?,
+            "--ticks" => o.ticks = Some(value()?.parse()?),
             "--bind" => o.bind = value()?,
             "--hz" => o.hz = value()?.parse()?,
             "--record" => o.record = Some(value()?),
@@ -166,6 +168,8 @@ fn run() -> Result<bool> {
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed);
     let players = o.players as usize;
     let (mut link, relay) = Link::relay(bind, players + SPARE_CONNECTIONS, net)?;
+    let period = Duration::from_secs_f64(1.0 / o.hz);
+    let last = o.ticks.unwrap_or(u64::MAX);
     let mut lobby = Lobby {
         tokens: (0..players).map(|_| secret()).collect::<Result<_>>()?,
         header: None,
@@ -180,7 +184,6 @@ fn run() -> Result<bool> {
     let mut strangers: BTreeMap<Id, Instant> = BTreeMap::new();
     let mut recorder = None;
 
-    let period = Duration::from_secs_f64(1.0 / o.hz);
     let mut closed = 0u64;
     let mut digests: BTreeMap<u64, BTreeMap<usize, u128>> = BTreeMap::new();
     let (mut desync, mut checked, mut commands, mut late) = (0u64, 0u64, 0u64, 0u64);
@@ -198,7 +201,13 @@ fn run() -> Result<bool> {
                     match lobby.join(token, header, &peers) {
                         Ok(player) => {
                             peers[player].conn = Some(id);
-                            link.send(id, &Packet::Joined { player: player as u32 })?;
+                            link.send(
+                                id,
+                                &Packet::Joined {
+                                    player: player as u32,
+                                    period,
+                                },
+                            )?;
                             eprintln!("player {player} joined");
                         }
                         Err(e) => {
@@ -209,7 +218,7 @@ fn run() -> Result<bool> {
                 }
                 (Event::Packet(Packet::Input(input)), Some(p)) => peers[p].take(input.seq, input.bundle),
                 (Event::Packet(Packet::Digest { tick, digest }), Some(p)) => {
-                    if tick == o.ticks {
+                    if tick == last {
                         peers[p].final_digest = Some(digest);
                     }
                     digests.entry(tick).or_default().insert(p, digest);
@@ -273,8 +282,9 @@ fn run() -> Result<bool> {
             }
             lobby.started = true;
             eprintln!(
-                "relay: {players} players joined; game of {} ticks at {} Hz",
-                o.ticks, o.hz
+                "relay: {players} players joined; game {} at {} Hz",
+                o.ticks.map_or("until they leave".into(), |t| format!("of {t} ticks")),
+                o.hz
             );
             if let Some(path) = &o.record {
                 let file = std::io::BufWriter::new(std::fs::File::create(path)?);
@@ -283,9 +293,10 @@ fn run() -> Result<bool> {
             started = Instant::now();
             next_close = started;
         }
-        // Compare digests every player has reported.
+        // Compare digests once every player still here has reported.
         while let Some((&tick, by_player)) = digests.first_key_value() {
-            if by_player.len() < players {
+            let missing = |(p, peer): (usize, &Peer)| peer.conn.is_some() && !by_player.contains_key(&p);
+            if peers.iter().enumerate().any(missing) {
                 break;
             }
             let first = *by_player.values().next().unwrap();
@@ -307,12 +318,16 @@ fn run() -> Result<bool> {
                     parts: Vec::new(),
                 })?;
             }
-            checked += 1;
+            checked += (by_player.len() == players) as u64;
             digests.pop_first();
+        }
+        // Nothing to wait for once the worlds differ.
+        if desync > 0 && o.ticks.is_none() {
+            break;
         }
         // Close the next tick's bundle on time.
         let now = Instant::now();
-        if closed < o.ticks && now >= next_close {
+        if closed < last && now >= next_close {
             let tick = closed;
             let mut bundle = TickBundle::new(tick);
             for (player, peer) in peers.iter_mut().enumerate() {
@@ -343,10 +358,10 @@ fn run() -> Result<bool> {
             if now > next_close + period * 4 {
                 next_close = now;
             }
-            if closed == o.ticks {
+            if closed == last {
                 ended_at = Some(Instant::now());
                 for id in peers.iter().filter_map(|p| p.conn) {
-                    link.send(id, &Packet::End { tick: o.ticks })?;
+                    link.send(id, &Packet::End { tick: last })?;
                 }
             }
         }
@@ -375,20 +390,23 @@ fn run() -> Result<bool> {
     // Every input came before its player's final digest: these were for a
     // tick after the last, or arrived after it.
     let unused: usize = peers.iter().flat_map(|p| p.pending.values()).map(Vec::len).sum();
-    let agree = finals.iter().all(|d| d.is_some() && *d == finals[0]);
+    // A game without a last tick has no final digests: its players leave at
+    // ticks of their own.
+    let agree = o.ticks.is_none() || finals.iter().all(|d| d.is_some() && *d == finals[0]);
     if let Some(r) = recorder {
         r.finish(closed)?;
     }
     // Every checkpoint round must have been compared, or "in sync" means
     // nothing (a round only completes once every player reported it).
     let every = lobby.header.map_or(1, |h| h.checkpoint_every.max(1));
-    let expected = o.ticks.div_ceil(every);
-    let complete = checked == expected;
+    let expected = o.ticks.map(|t| t.div_ceil(every));
+    let complete = expected.is_none_or(|e| checked == e);
     println!(
-        "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} batches taken late), {unused} after the end, {checked} of {expected} digest rounds compared{}, {}; sent {} datagrams ({} KB), dropped {}; final digests {}",
+        "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} batches taken late), {unused} after the end, {checked}{} digest rounds compared{}, {}; sent {} datagrams ({} KB), dropped {}{}",
         closed,
         closed as f64 / wall,
         players,
+        expected.map_or(String::new(), |e| format!(" of {e}")),
         if complete { "" } else { " (INCOMPLETE)" },
         if desync == 0 {
             "in sync".to_string()
@@ -398,10 +416,10 @@ fn run() -> Result<bool> {
         link.net.sent,
         link.net.sent_bytes / 1000,
         link.net.dropped,
-        if agree {
-            format!("agree ({:016x})", finals[0].unwrap() as u64)
-        } else {
-            format!("DIFFER {finals:x?}")
+        match finals[0] {
+            _ if o.ticks.is_none() => String::new(),
+            Some(d) if agree => format!("; final digests agree ({:016x})", d as u64),
+            _ => format!("; final digests DIFFER {finals:x?}"),
         },
     );
     Ok(desync == 0 && agree && complete)

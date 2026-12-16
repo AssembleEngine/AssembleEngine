@@ -155,7 +155,7 @@ fn parse() -> Result<Opts> {
         replay: None,
         verify: false,
         script: Script::None,
-        checkpoint_every: 30,
+        checkpoint_every: ae_net::client::CHECKPOINT_EVERY,
         bisect: false,
         inject: None,
         connect: None,

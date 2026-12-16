@@ -131,7 +131,29 @@ pub const RADAR_RANGE: f32 = 2200.0;
 /// sees follows them each tick ([`GroundOut`]), movement once they land.
 pub const REPAIR_EVERY_MS: u64 = 2000;
 
+impl Map {
+    /// Its name in a replay's or a lockstep game's header.
+    pub fn name(self) -> &'static str {
+        match self {
+            Map::WaterCrossing => "water",
+            Map::LandCrossing => "land",
+            Map::Coast => "coast",
+            Map::Loaded => "package",
+        }
+    }
+}
+
 impl NavPlugin {
+    /// What the header of a replay or a lockstep game says about the map.
+    /// Start points given in place of the map's own are not in it.
+    pub fn config(&self) -> [(String, String); 3] {
+        [
+            ("map".into(), self.map.name().into()),
+            ("map_cells".into(), self.map_cells.to_string()),
+            ("teams".into(), self.teams.to_string()),
+        ]
+    }
+
     pub fn new(map: Map, map_cells: i32) -> Self {
         Self {
             map,

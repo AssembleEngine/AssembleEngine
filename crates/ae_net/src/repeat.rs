@@ -6,7 +6,8 @@
 //! say which of the other's they need next ([`Packet::Repeats`]); until an
 //! item is behind that, its sender repeats it, [`REPEATS`] times at most
 //! and [`REPEAT_EVERY`] apart: past that the stream brings it. Items larger
-//! than a datagram go in pieces, which an [`Inbox`] puts together.
+//! than a datagram go in pieces, which an [`Inbox`] puts together; ones
+//! larger than [`LARGEST`] are the stream's alone.
 
 use crate::Packet;
 use ae_sim::input::TickBundle;
@@ -23,6 +24,10 @@ pub const REPEAT_EVERY: Duration = Duration::from_millis(10);
 
 /// Bytes of an item in one piece: one fits any datagram with its headers.
 const PIECE: usize = 1000;
+
+/// The largest item repeated. A thousand units ordered at once are 60 kB:
+/// three more of those would hold up the stream that carries them.
+const LARGEST: usize = 16 * PIECE;
 
 /// Bytes of a [`Packet::Repeats`] with no piece, and of a piece with no bytes.
 const HEADER: usize = 1 + 8 + 4;
@@ -55,11 +60,12 @@ pub struct Outbox(VecDeque<Sent>);
 impl Outbox {
     /// `bytes` (a [`TickBundle`], encoded) went on the stream as `item`.
     pub fn sent(&mut self, item: u64, bytes: Rc<[u8]>, now: Instant) {
+        let repeats = if bytes.len() > LARGEST { REPEATS } else { 0 };
         self.0.push_back(Sent {
             item,
             bytes,
             last: now,
-            repeats: 0,
+            repeats,
         });
     }
 

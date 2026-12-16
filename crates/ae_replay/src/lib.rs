@@ -47,6 +47,36 @@ pub struct Header {
 }
 
 impl Header {
+    /// A world of the game module `wasm` with these parameters and host
+    /// plugins' configuration.
+    pub fn of(
+        wasm: &[u8],
+        [param, param2]: [u64; 2],
+        config: BTreeMap<String, String>,
+        checkpoint_every: u64,
+    ) -> Result<Self> {
+        let schema = ae_sim::schema::custom_sections(wasm, ae_abi::SCHEMA_SECTION)?;
+        Ok(Self {
+            engine: env!("CARGO_PKG_VERSION").into(),
+            module_hash: hash(wasm),
+            schema_hash: hash(&schema),
+            param,
+            param2,
+            config,
+            checkpoint_every,
+        })
+    }
+
+    /// The configuration that names the mounted content: its hash, and its
+    /// packages (`name@version`, in mount order).
+    pub fn content(hash: u128, packages: &[String]) -> BTreeMap<String, String> {
+        let mut config = BTreeMap::from([("content".to_string(), format!("{hash:032x}"))]);
+        if !packages.is_empty() {
+            config.insert("packages".into(), packages.join(","));
+        }
+        config
+    }
+
     /// The difference that keeps this replay from playing on `world`'s
     /// header, if any.
     pub fn check(&self, world: &Header) -> Result<()> {

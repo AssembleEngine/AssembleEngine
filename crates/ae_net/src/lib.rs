@@ -17,8 +17,9 @@
 //!
 //! * [`Packet::Hello`]: a client joins with its invite's token and its
 //!   world's header (every client must build the same world).
-//! * [`Packet::Joined`]: the relay's answer, the player the token is for. A
-//!   join it refuses closes the connection with the reason.
+//! * [`Packet::Joined`]: the relay's answer, the player the token is for and
+//!   the time between two ticks. A join it refuses closes the connection
+//!   with the reason.
 //! * [`Packet::Input`]: a batch of commands, numbered from 0 for the relay
 //!   to take them in order.
 //! * [`Packet::Bundle`], [`Packet::Digest`], and [`Packet::End`]: the tick
@@ -32,9 +33,14 @@
 //! secret token. The player is the connection's from then on: no packet
 //! names one.
 //!
+//! [`client::Session`] is a client's side of all this, for a caller with a
+//! world; [`playout`] says when a client that shows the game runs a tick.
+//!
 //! [`Emulator`] delays, jitters and drops outgoing UDP datagrams (seeded),
 //! below QUIC, to test lockstep under bad networks on loopback.
 
+pub mod client;
+pub mod playout;
 pub mod quic;
 pub mod repeat;
 
@@ -102,7 +108,7 @@ pub enum Packet {
     Input(Input),
     Digest { tick: u64, digest: u128 },
     // and from the relay:
-    Joined { player: u32 },
+    Joined { player: u32, period: Duration },
     Bundle(TickBundle),
     End { tick: u64 },
     // In datagrams, from both: the next of the peer's items needed (a
@@ -203,9 +209,10 @@ impl Packet {
                 w.u64(*tick);
                 w.u128(*digest);
             }
-            Packet::Joined { player } => {
+            Packet::Joined { player, period } => {
                 w.u8(JOINED);
                 w.u32(*player);
+                w.u64(period.as_nanos() as u64);
             }
             Packet::Bundle(b) => {
                 w.u8(BUNDLE);
@@ -266,7 +273,10 @@ impl Packet {
                 tick: r.u64()?,
                 digest: r.u128()?,
             },
-            JOINED => Packet::Joined { player: r.u32()? },
+            JOINED => Packet::Joined {
+                player: r.u32()?,
+                period: Duration::from_nanos(r.u64()?),
+            },
             BUNDLE => Packet::Bundle(r.bundle()?),
             END => Packet::End { tick: r.u64()? },
             REPEATS => {
@@ -421,7 +431,10 @@ pub(crate) mod tests {
                 tick: 30,
                 digest: 0xABC,
             },
-            Packet::Joined { player: 1 },
+            Packet::Joined {
+                player: 1,
+                period: Duration::from_nanos(33_333_333),
+            },
             Packet::Bundle(bundle(8, 3)),
             Packet::End { tick: 300 },
             Packet::Repeats {

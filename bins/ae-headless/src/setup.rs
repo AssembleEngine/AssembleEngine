@@ -28,15 +28,6 @@ use std::sync::Arc;
 /// A package's sim module.
 pub const MODULE: &str = "module.wasm";
 
-pub fn map_name(m: Map) -> &'static str {
-    match m {
-        Map::WaterCrossing => "water",
-        Map::LandCrossing => "land",
-        Map::Coast => "coast",
-        Map::Loaded => "package",
-    }
-}
-
 pub fn map_of(name: &str) -> Result<Map> {
     Ok(match name {
         "water" => Map::WaterCrossing,
@@ -148,29 +139,15 @@ impl Setup {
     }
 
     /// The world's header.
-    pub fn header(&self, [param, param2]: [u64; 2], checkpoint_every: u64) -> Result<Header> {
-        let schema = ae_sim::schema::custom_sections(&self.wasm, ae_abi::SCHEMA_SECTION)?;
-        let mut config = BTreeMap::new();
-        if let Some(c) = &self.content {
-            config.insert("content".into(), format!("{:032x}", c.hash));
-            if !c.packages.is_empty() {
-                config.insert("packages".into(), c.packages.join(","));
-            }
-        }
+    pub fn header(&self, params: [u64; 2], checkpoint_every: u64) -> Result<Header> {
+        let mut config = match &self.content {
+            Some(c) => Header::content(c.hash, &c.packages),
+            None => BTreeMap::new(),
+        };
         if let Some(n) = &self.nav {
-            config.insert("map".into(), map_name(n.map).into());
-            config.insert("map_cells".into(), n.map_cells.to_string());
-            config.insert("teams".into(), n.teams.to_string());
+            config.extend(n.config());
         }
-        Ok(Header {
-            engine: env!("CARGO_PKG_VERSION").into(),
-            module_hash: ae_replay::hash(&self.wasm),
-            schema_hash: ae_replay::hash(&schema),
-            param,
-            param2,
-            config,
-            checkpoint_every,
-        })
+        Header::of(&self.wasm, params, config, checkpoint_every)
     }
 
     /// The host plugins: nav and spatial with a map, the catalogue with

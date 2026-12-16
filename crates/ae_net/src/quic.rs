@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Both sides must name the same protocol: change it with [`Packet`].
-const ALPN: &[u8] = b"ae-lockstep/1";
+const ALPN: &[u8] = b"ae-lockstep/2";
 
 /// The name in the relay's certificate. The client checks the certificate's
 /// hash, not this.
