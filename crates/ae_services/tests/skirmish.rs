@@ -1537,7 +1537,7 @@ fn fight_with(
                     height: height.map(|h| h as i16),
                     lower: None,
                     // Ordinary ground: units walk at their top speed.
-                    cost: Some(10).filter(|_| !start.ground.blocked(x, y)),
+                    cost: (!start.ground.blocked(x, y)).then_some(10),
                     material: None,
                 });
             }
