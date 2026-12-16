@@ -1,14 +1,16 @@
 //! Which CPUs a thread may run on, by what it does.
 //!
-//! `AE_PLACE` chooses the policy, for comparing them:
+//! The default is `class` on a machine with fast and efficient cores, and
+//! `cores` on one whose cores are all alike, if the sim's pool leaves three
+//! or more (else nothing is placed). `AE_PLACE` chooses another policy:
 //!
-//! - `class` (the default): work a frame or a tick waits for stays on the
-//!   fast cores, the rest on the efficient ones. The scheduler picks the CPU
-//!   within the class. On a machine whose cores are all alike this places
-//!   nothing.
+//! - `class`: work a frame or a tick waits for stays on the fast cores, the
+//!   rest on the efficient ones. The scheduler picks the CPU within the
+//!   class. Where all cores are alike this places nothing.
 //! - `cores`: also one physical core for each thread of the sim's pool, and
 //!   the render thread on the fast cores left ([`configure`]); without
 //!   efficient cores nav's jobs go there too.
+//!   Two processes get the same cores: run sims side by side with `off`.
 //! - `off`: every thread anywhere.
 //!
 //! `AE_PLACE=class,jobs=fast` moves nav's jobs to the fast cores.
@@ -37,6 +39,8 @@ pub enum Role {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Policy {
+    /// By the machine: `class` or `cores`.
+    Auto,
     Off,
     Class,
     Cores,
@@ -48,10 +52,14 @@ struct Config {
     jobs: Class,
 }
 
+/// The cores the sim's pool leaves where `cores` is the default: the render
+/// thread and nav's jobs (two threads at least) share them.
+const SPARE: usize = 3;
+
 impl Config {
     fn parse(text: &str) -> Result<Self, String> {
         let mut config = Self {
-            policy: Policy::Class,
+            policy: Policy::Auto,
             jobs: Class::Efficient,
         };
         for word in text.split(',').map(str::trim).filter(|w| !w.is_empty()) {
@@ -72,7 +80,7 @@ impl Config {
 static SIM_THREADS: AtomicUsize = AtomicUsize::new(0);
 
 /// Say how many threads the process's sim pool has, before it or the render
-/// thread starts. `AE_PLACE=cores` needs it, and gives single cores to the
+/// thread starts. The policy `cores` needs it, and gives single cores to the
 /// threads of a pool of that size only. For a process that runs one sim: two
 /// would share the cores.
 pub fn configure(sim_threads: usize) {
@@ -89,8 +97,14 @@ fn cpus(t: &Topology, config: Config, sim_threads: usize, role: Role) -> Option<
         ids => ids,
     };
     let fast = t.cores(Class::Fast);
-    // A core is left for the render thread, or no thread gets one alone.
-    let single = config.policy == Policy::Cores && sim_threads > 0 && sim_threads < fast.len();
+    let spare = fast.len().saturating_sub(sim_threads);
+    let single = sim_threads > 0
+        && match config.policy {
+            // A core is left for the render thread, or no thread gets one alone.
+            Policy::Cores => spare > 0,
+            Policy::Auto => !t.is_hybrid() && spare >= SPARE,
+            Policy::Class | Policy::Off => false,
+        };
     Some(match role {
         Role::SimPool { index, size } if single && size == sim_threads => fast[index].clone(),
         Role::Render if single => fast[sim_threads..].concat(),
@@ -170,6 +184,7 @@ mod tests {
         assert_eq!(at("class", Role::Jobs), efficient);
         assert_eq!(at("class,jobs=fast", Role::Jobs), fast);
         assert_eq!(at("", Role::Anywhere).len(), 20);
+        assert_eq!(at("", Role::SimPool { index: 3, size: 8 }).len(), 10);
         assert_eq!(cpus(&t, config("off"), 8, Role::Sim), None);
         assert!(Config::parse("clas").is_err());
     }
@@ -186,6 +201,25 @@ mod tests {
         assert_eq!(at(8, Role::SimPool { index: 0, size: 4 }).len(), 24);
         assert_eq!(at(12, Role::SimPool { index: 0, size: 12 }).len(), 24);
         assert_eq!(at(0, Role::Render).len(), 24);
+    }
+
+    #[test]
+    fn equal_cores_are_given_singly_by_default_where_enough_are_left() {
+        let t = ryzen();
+        let first = |c: &str, threads| {
+            let role = Role::SimPool {
+                index: 0,
+                size: threads,
+            };
+            cpus(&t, config(c), threads, role).unwrap().len()
+        };
+        assert_eq!((first("", 8), first("", 9)), (2, 2));
+        assert_eq!((first("", 10), first("cores", 10)), (24, 2));
+        assert_eq!(first("class", 8), 24);
+        assert_eq!(
+            cpus(&t, config(""), 8, Role::Jobs),
+            cpus(&t, config("cores"), 8, Role::Jobs)
+        );
     }
 
     #[cfg(target_os = "linux")]
