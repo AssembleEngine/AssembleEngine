@@ -1,5 +1,6 @@
 //! Deferred structural commands.
 
+use crate::events::EventLog;
 use ae_store::backend::World;
 use ae_store::{ComponentId, EntityId};
 use anyhow::{Result, ensure};
@@ -34,8 +35,8 @@ pub enum Command {
     SetParent(EntityId, EntityId),
 }
 
-/// An event emitted by a system: stream id and the event's bytes.
-pub type Emitted = (CommandKey, u64, Vec<u8>);
+/// A channel send by a system: channel name id and the record's bytes.
+pub type Sent = (CommandKey, u64, Vec<u8>);
 
 /// One worker's commands (and emitted events) for the current layer.
 #[derive(Default)]
@@ -45,9 +46,8 @@ pub struct CommandBuffer {
     event_seq: u32,
     send_seq: u32,
     entries: Vec<(CommandKey, Command)>,
-    events: Vec<Emitted>,
-    /// Channel sends: channel name id and the record's bytes.
-    sends: Vec<Emitted>,
+    events: EventLog,
+    sends: Vec<Sent>,
 }
 
 impl CommandBuffer {
@@ -59,26 +59,24 @@ impl CommandBuffer {
         self.send_seq = 0;
     }
 
-    /// Record an event under the current range's key. Events have their own
-    /// sequence, so emitting one never shifts command keys.
-    pub fn push_event(&mut self, stream: u64, bytes: Vec<u8>) -> Result<()> {
+    /// Record `count` events of one stream, packed in `bytes`, under the
+    /// current range's next keys. Events have their own sequence, so
+    /// emitting one never shifts command keys.
+    pub fn push_events(&mut self, stream: u64, count: u32, bytes: &[u8]) -> Result<()> {
         let (system, range) = self
             .current
             .ok_or_else(|| anyhow::anyhow!("event emitted outside a system call"))?;
-        self.events.push((
-            CommandKey {
-                system,
-                range,
-                seq: self.event_seq,
-            },
-            stream,
-            bytes,
-        ));
-        self.event_seq += 1;
+        let key = CommandKey {
+            system,
+            range,
+            seq: self.event_seq,
+        };
+        self.events.push(key, stream, count, bytes);
+        self.event_seq += count;
         Ok(())
     }
 
-    pub fn take_events(&mut self) -> Vec<Emitted> {
+    pub fn take_events(&mut self) -> EventLog {
         std::mem::take(&mut self.events)
     }
 
@@ -101,7 +99,7 @@ impl CommandBuffer {
         Ok(())
     }
 
-    pub fn take_sends(&mut self) -> Vec<Emitted> {
+    pub fn take_sends(&mut self) -> Vec<Sent> {
         std::mem::take(&mut self.sends)
     }
 

@@ -409,7 +409,8 @@ pub mod imports {
     pub const ADD: &str = "ae_add";
     /// `ae_remove(entity: u64, component: u64)`.
     pub const REMOVE: &str = "ae_remove";
-    /// `ae_emit(stream: u64, data: u32, len: u32)`.
+    /// `ae_emit(stream: u64, data: u32, len: u32)`: one or more events of the
+    /// stream, packed at `data`; `len` is a multiple of the event's size.
     pub const EMIT: &str = "ae_emit";
     /// `ae_spatial_radius(x: f32, y: f32, r: f32, out: u32, cap: u32) -> u32`:
     /// entities whose centre is within `r` of `(x, y)` in the spatial index

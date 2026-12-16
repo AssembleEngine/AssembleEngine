@@ -7,7 +7,7 @@
 //! | `ae_despawn(entity: u64)` | despawn |
 //! | `ae_add(entity: u64, component: u64, data: u32, len: u32)` | add or overwrite a component |
 //! | `ae_remove(entity: u64, component: u64)` | remove a component |
-//! | `ae_emit(stream: u64, data: u32, len: u32)` | emit an event |
+//! | `ae_emit(stream: u64, data: u32, len: u32)` | emit one or more events of one stream, packed |
 //! | `ae_get(entity: u64, component: u64, out: u32, len: u32) -> u32` | copy a component of another entity (1), or 0 when absent |
 //! | `ae_spawn_child(parent: u64, record: u32, len: u32)` | spawn an entity from a spawn record as the last child of `parent` (nothing when `parent` is gone) |
 //! | `ae_set_parent(child: u64, parent: u64)` | make `child` the last child of `parent`, or a root for parent 0 (a no-op when an entity is gone or it would close a cycle) |
@@ -437,8 +437,8 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                 let size = caller.data().ids.as_ref().and_then(|m| m.streams.get(&stream).copied());
                 let size = size.with_context(|| format!("unknown event stream {stream:#x}"))?;
                 ensure!(
-                    len as usize == size,
-                    "event of stream {stream:#x} is {size} bytes, got {len}"
+                    (len as usize).is_multiple_of(size),
+                    "an event of stream {stream:#x} is {size} bytes, got {len}"
                 );
                 let system = caller
                     .data()
@@ -454,8 +454,12 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     declared,
                     "system at position {system} emits stream {stream:#x} without declaring it in `emits`"
                 );
-                let data = caller.data().memory.read(ptr, len as usize)?;
-                caller.data_mut().commands.push_event(stream, data)
+                let ctx = caller.data_mut();
+                let src = ctx.memory.range(ptr, len as usize).context("emitted events")?;
+                // SAFETY: in bounds, and the calling system's own memory,
+                // which nothing else writes during the call.
+                let bytes = unsafe { std::slice::from_raw_parts(src, len as usize) };
+                ctx.commands.push_events(stream, len / size as u32, bytes)
             };
             run().map_err(trap)
         },

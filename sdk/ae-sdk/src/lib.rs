@@ -481,7 +481,13 @@ pub fn remove<C: Component>(entity: Entity) {
 }
 
 pub fn emit<E: Event>(event: &E) {
-    let (ptr, len) = bytes_of(event);
+    emit_all(core::slice::from_ref(event))
+}
+
+/// [`emit`] each of `events`, in order, in one host call: a system that
+/// emits one for every row collects them and calls this once.
+pub fn emit_all<E: Event>(events: &[E]) {
+    let (ptr, len) = (events.as_ptr() as usize as u32, core::mem::size_of_val(events) as u32);
     unsafe { host::ae_emit(E::ID, ptr, len) }
 }
 

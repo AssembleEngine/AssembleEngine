@@ -6,7 +6,8 @@
 //! worker runs which job does not matter for the result: every command and
 //! event is keyed by `{system position, range, seq}` and merged by key.
 
-use crate::command::{Command, CommandKey, Emitted};
+use crate::command::{Command, CommandKey, Sent};
+use crate::events::EventLog;
 use crate::host::SpatialIndex;
 use crate::imports::{SchemaTables, WorkerCtx, WorldPtr};
 use crate::work::WorkRange;
@@ -106,9 +107,9 @@ impl Batch {
 #[derive(Default)]
 pub struct WorkerOut {
     pub commands: Vec<(CommandKey, Command)>,
-    pub events: Vec<Emitted>,
+    pub events: EventLog,
     /// Channel sends (channel name id, bytes).
-    pub sends: Vec<Emitted>,
+    pub sends: Vec<Sent>,
     /// Fuel per batch system (zero without metering).
     pub fuel: Vec<u64>,
     pub calls: u64,

@@ -354,7 +354,7 @@ impl HostCtx<'_> {
             "event of {} bytes for stream {stream:#x}",
             bytes.len()
         );
-        self.commands.push_event(stream, bytes.to_vec())
+        self.commands.push_events(stream, 1, bytes)
     }
 
     /// Replace the spatial index module systems query from now on.

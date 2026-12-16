@@ -10,10 +10,10 @@
 //! starts from the same empty state. Column addresses depend on what took
 //! pages before; no result depends on an address.
 
-use crate::command::{Applier, ApplyStats, Command, CommandKey, Emitted, merge};
+use crate::command::{Applier, ApplyStats, Command, CommandKey, Sent, merge};
 use crate::crew::{Batch, BatchSystem, Crew, Job, Worker, WorkerOut};
 use crate::digest::StateHash;
-use crate::events::EventStore;
+use crate::events::{EventLog, EventStore};
 use crate::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, SpatialIndex, StreamAnswers};
 use crate::imports::{self, GuestPages, SchemaTables, StreamQueries, StreamRequest, WorkerCtx, WorldPtr};
 use crate::schedule::{self, Cadence, Mode, Schedule, SystemDecl};
@@ -862,28 +862,25 @@ impl Runtime {
         // ended with, before anything moves.
         w.world.snapshot_shadows();
         if !bundle.commands.is_empty() {
-            let mut accepted = Vec::with_capacity(bundle.commands.len());
+            let mut accepted = EventLog::default();
             for (seq, c) in bundle.commands.iter().enumerate() {
                 let ok = self
                     .schema
                     .component(c.stream)
                     .is_some_and(|d| d.event && d.command && d.size as usize == c.bytes.len());
                 if ok {
-                    accepted.push((
-                        crate::command::CommandKey {
-                            system: u32::MAX,
-                            range: c.player,
-                            seq: seq as u32,
-                        },
-                        c.stream,
-                        c.bytes.clone(),
-                    ));
+                    // In bundle order, whoever sent it.
+                    let key = CommandKey {
+                        system: u32::MAX,
+                        range: 0,
+                        seq: seq as u32,
+                    };
+                    accepted.push(key, c.stream, 1, &c.bytes);
                 } else {
                     stats.commands_dropped += 1;
                 }
             }
-            stats.commands_in = accepted.len() as u64;
-            w.events.append(&accepted)?;
+            stats.commands_in = w.events.append(&[accepted])?;
         }
         if tick == 1 {
             for (i, s) in self.systems.iter().enumerate() {
@@ -915,8 +912,8 @@ impl Runtime {
                 continue;
             }
             let mut commands = Vec::new();
-            let mut events: Vec<Emitted> = Vec::new();
-            let mut sends: Vec<Emitted> = Vec::new();
+            let mut events: Vec<EventLog> = Vec::new();
+            let mut sends: Vec<Sent> = Vec::new();
             // Host systems' queries are read here, on the coordinating
             // thread; their runs then touch only their own rows, which no
             // module system of the layer writes.
@@ -982,7 +979,7 @@ impl Runtime {
                         return Err(error.context(format!("tick {tick}, layer {layer}")));
                     }
                     commands.push(c);
-                    events.extend(e);
+                    events.push(e);
                     sends.extend(m);
                     stats.calls += calls;
                     for (k, f) in fuel.into_iter().enumerate() {
@@ -995,22 +992,16 @@ impl Runtime {
                 stats.host_system_ns[i] += ns;
                 stats.calls += 1;
                 commands.push(c);
-                events.extend(e);
+                events.push(e);
             }
 
             ae_profile::zone!("merge_apply");
             let started = Instant::now();
             let commands: Vec<(CommandKey, Command)> = merge(commands)?;
-            events.sort_unstable_by_key(|(key, stream, _)| (*key, *stream));
-            ensure!(
-                events.windows(2).all(|p| p[0].0 != p[1].0),
-                "duplicate event key: a work range ran twice"
-            );
             stats.commands += commands.len() as u64;
-            stats.events += events.len() as u64;
             let applied = w.applier.apply(&mut w.world, &commands)?;
             add_stats(&mut stats.apply, &applied);
-            w.events.append(&events)?;
+            stats.events += w.events.append(&events)?;
             if !sends.is_empty() {
                 sends.sort_unstable_by_key(|(key, channel, _)| (*key, *channel));
                 ensure!(
@@ -1686,7 +1677,7 @@ impl Runtime {
 }
 
 /// A host system run's commands and events.
-type HostOut = (Vec<(CommandKey, Command)>, Vec<Emitted>);
+type HostOut = (Vec<(CommandKey, Command)>, EventLog);
 
 /// One host system's run, prepared on the coordinating thread.
 struct HostJob {

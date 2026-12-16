@@ -8,7 +8,8 @@
 //!   a wrong size) are dropped and counted, and the world is as without
 //!   them;
 //! * a command for an entity that does not exist is ignored, the same way
-//!   every run.
+//!   every run;
+//! * commands reach the game in bundle order, whoever sent them.
 //!
 //! One runtime at a time: the column arena is process-wide.
 
@@ -216,6 +217,25 @@ fn commands_reach_the_sim_identically() -> Result<()> {
     ensure!(
         g1 == g2 && moved.len() >= 36,
         "an order for a missing entity: digests {g1:x} / {g2:x}, {} moved",
+        moved.len()
+    );
+
+    // Another player's orders to stay, before the 40: the last order counts.
+    let stay_first = |t: u64, s: u64, units: &[(u64, Position)]| {
+        let mut b = TickBundle::new(t);
+        if t == 10 {
+            for (e, at) in &chosen(units) {
+                b.commands
+                    .push(ae_bot::unit_command(1, s, *e, ae_bot::MOVE, false, at.x, at.y));
+            }
+        }
+        b.commands.extend(orders(t, s, units).commands);
+        b
+    };
+    let (_, moved, accepted, _) = run(&stay_first)?;
+    ensure!(
+        accepted == 80 && moved.len() >= 36,
+        "accepted {accepted}; {} of 40 followed their last order",
         moved.len()
     );
     println!(
