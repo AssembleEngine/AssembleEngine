@@ -1233,7 +1233,6 @@ impl<'a> Near<'a> {
 }
 
 #[system(
-    serial,
     read(Team, Position, Body, Health, Ground),
     get(NavAgent),
     emits(Presence),
@@ -2370,7 +2369,6 @@ fn scripts(run: &Run) {
 /// units that look for a place take two more. Each ray stands alone, so the
 /// result does not depend on how rows fall in calls.
 #[system(
-    serial,
     read(Team, Position, Body, Layers, Orientation, Weapons, Queue, Stance, Engage),
     write(Arms, Callins, Seek),
     get(Position, Ground, Body, Team, NavAgent, BoneId, BoneAnim, ShotMotion),
@@ -3334,7 +3332,6 @@ pub fn site(run: &Run, x: &Explosion) -> Site {
 /// [`hooks::Standard`]). Rows without `Armor` or `Ground` take nothing
 /// (every def with `Health` has both).
 #[system(
-    serial,
     read(Team, Position, Body, Ground, Armor),
     write(Health, Callins, Attacked),
     get(Script, Death, Layers, Orientation, Dying, BoneId, BoneAnim, Position),
