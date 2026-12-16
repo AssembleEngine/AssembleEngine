@@ -150,18 +150,17 @@ impl CrowdMap {
         levels[(y * self.blocks_x + x) as usize]
     }
 
-    /// Extra cost of `ph.in_edges[node][k]` for profile `pid` (0 when the
-    /// extras belong to another navigation version).
-    pub fn edge_extra(&self, nav_version: u32, pid: u8, node: u32, k: usize) -> u32 {
+    /// Extra costs of `ph.in_edges[node]` for profile `pid`, in its order;
+    /// empty where there are none, or when they belong to another navigation
+    /// version.
+    pub fn edge_extras(&self, nav_version: u32, pid: u8, node: u32) -> &[u32] {
         if nav_version != self.nav_version {
-            return 0;
+            return &[];
         }
         self.extra
             .get(pid as usize)
             .and_then(|p| p.get(node as usize))
-            .and_then(|e| e.get(k))
-            .copied()
-            .unwrap_or(0)
+            .map_or(&[], |e| e.as_slice())
     }
 
     /// The map for standing bodies `(position, radius)` and traffic levels

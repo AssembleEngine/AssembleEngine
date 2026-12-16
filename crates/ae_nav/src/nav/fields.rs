@@ -15,10 +15,10 @@
 use crate::math::{CellPos, SectorPos, NEIGHBORS4, NEIGHBORS8};
 use crate::nav::base::{diagonal_corner_ok, traversal_cost_in, Heights, ProfileGrid, SectorView};
 use crate::nav::crowd::{BLOCK_CELLS, LEVELS};
+use crate::nav::open::Open;
 use crate::terrain::Terrain;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Marks a seed or cell without an explicit exit move.
@@ -66,23 +66,6 @@ pub struct FlowField {
     pub exit_dir: Vec<u8>,
     pub build_ms: f64,
     pub expansions: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Open {
-    cost: u64,
-    cell: u32,
-}
-impl PartialOrd for Open {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl Ord for Open {
-    // Min-heap on (cost, local cell index): a total, deterministic order.
-    fn cmp(&self, o: &Self) -> Ordering {
-        o.cost.cmp(&self.cost).then_with(|| o.cell.cmp(&self.cell))
-    }
 }
 
 /// Dijkstra restricted to one sector's passable cells. `reverse = true`
@@ -146,7 +129,7 @@ fn dijkstra_in<H: Heights + ?Sized>(
         step + step * extra / LEVELS as u64
     };
     let mut dist = vec![u64::MAX; n];
-    let mut open = BinaryHeap::new();
+    let mut open = Open::new(n);
     for &(c, v) in sources {
         if !passable(c.x, c.y) {
             continue;
@@ -154,16 +137,13 @@ fn dijkstra_in<H: Heights + ?Sized>(
         let i = off(c.x, c.y);
         if v < dist[i] {
             dist[i] = v;
-            open.push(Open {
-                cost: v,
-                cell: i as u32,
-            });
+            open.push(v, i as u32);
         }
     }
     let mut expansions = 0u32;
-    while let Some(node) = open.pop() {
-        let ci = node.cell as usize;
-        if node.cost != dist[ci] {
+    while let Some((cost, cell)) = open.pop() {
+        let ci = cell as usize;
+        if cost != dist[ci] {
             continue;
         }
         expansions += 1;
@@ -173,6 +153,12 @@ fn dijkstra_in<H: Heights + ?Sized>(
             let ox = cx + dx;
             let oy = cy + dy;
             if !passable(ox, oy) {
+                continue;
+            }
+            let oi = off(ox, oy);
+            // Reached for no more than this cell: no step from here betters
+            // it, so its cost need not be worked out.
+            if dist[oi] <= cost {
                 continue;
             }
             let step = if reverse {
@@ -195,14 +181,10 @@ fn dijkstra_in<H: Heights + ?Sized>(
                     traversal_cost_in(terrain, heights, CellPos::new(cx, cy), dx, dy),
                 )
             };
-            let cand = node.cost.saturating_add(step);
-            let oi = off(ox, oy);
+            let cand = cost.saturating_add(step);
             if cand < dist[oi] {
                 dist[oi] = cand;
-                open.push(Open {
-                    cost: cand,
-                    cell: oi as u32,
-                });
+                open.push(cand, oi as u32);
             }
         }
     }

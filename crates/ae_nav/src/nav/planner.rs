@@ -13,9 +13,8 @@ use crate::nav::base::traversal_cost_units;
 use crate::nav::crowd::CrowdMap;
 use crate::nav::fields::{sector_dijkstra, FieldKey, GateSeed, NO_EXIT};
 use crate::nav::hierarchy::{perimeter_index, perimeter_len, perimeter_offset, NavHierarchy, ProfileHierarchy};
+use crate::nav::open::Open;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 /// Destinations are quantised to blocks of this many cells (within the same
@@ -79,22 +78,6 @@ pub fn context_key(h: &NavHierarchy, profile_id: u8, target: CellPos) -> Option<
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Open {
-    cost: u64,
-    node: u32,
-}
-impl PartialOrd for Open {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl Ord for Open {
-    fn cmp(&self, o: &Self) -> Ordering {
-        o.cost.cmp(&self.cost).then_with(|| o.node.cmp(&self.node))
-    }
-}
-
 /// Backward Dijkstra over the portal graph from the goal region. Initial
 /// labels of the goal region's nodes are exact in-sector costs to the anchor.
 /// The search covers the goal's whole component: the graph is small (a few
@@ -133,7 +116,7 @@ pub fn build_context(h: &NavHierarchy, key: &ContextKey, crowd: Option<&Arc<Crow
     let n = ph.nodes.len();
     let mut labels = vec![u64::MAX; n];
     let mut next_hop = vec![u32::MAX; n];
-    let mut open = BinaryHeap::new();
+    let mut open = Open::new(n);
     for &id in &ph.sector_nodes[key.goal_sector as usize] {
         let node = &ph.nodes[id as usize];
         if node.region != key.goal_region {
@@ -142,22 +125,23 @@ pub fn build_context(h: &NavHierarchy, key: &ContextKey, crowd: Option<&Arc<Crow
         let d = dist[((node.cell.y - y0) * w + (node.cell.x - x0)) as usize];
         if d < labels[id as usize] {
             labels[id as usize] = d;
-            open.push(Open { cost: d, node: id });
+            open.push(d, id);
         }
     }
     let crowd = crowd.filter(|m| key.crowd != 0 && m.version == key.crowd);
-    while let Some(Open { cost, node }) = open.pop() {
+    while let Some((cost, node)) = open.pop() {
         if cost != labels[node as usize] {
             continue;
         }
         expansions += 1;
+        let extras = crowd.map_or(&[][..], |m| m.edge_extras(h.version, key.profile_id, node));
         for (k, &(from, c)) in ph.in_edges[node as usize].iter().enumerate() {
-            let extra = crowd.map_or(0, |m| m.edge_extra(h.version, key.profile_id, node, k));
+            let extra = extras.get(k).copied().unwrap_or(0);
             let cand = cost.saturating_add(c as u64 + extra as u64);
             if cand < labels[from as usize] {
                 labels[from as usize] = cand;
                 next_hop[from as usize] = node;
-                open.push(Open { cost: cand, node: from });
+                open.push(cand, from);
             }
         }
     }

@@ -2,6 +2,7 @@ pub mod base;
 pub mod crowd;
 pub mod fields;
 pub mod hierarchy;
+pub mod open;
 pub mod planner;
 
 pub use base::*;
