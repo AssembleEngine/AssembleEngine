@@ -66,14 +66,11 @@ Three rules explain most of the code:
 | Thread | Owns | Never does |
 |---|---|---|
 | main (SDL3) | window, pumping SDL's events (sent on to the render thread over a channel), the window's HDR state, vsync, the title | touch world state, run game code |
-| sim coordinator | one tick: prepare, dispatch, merge, apply, digest | wait for the renderer |
-| crew (`sim-worker-N`, persistent; the coordinator is worker 0) | one wasmtime store/instance each, over one shared memory | touch rows outside its work range |
-| service pool (`sim-par-N`, rayon, one thread per sim worker) | the host systems' parallel sections: nav's steering, avoidance and collision, ground sampling, sensor stamping, shot rays | change results by thread count |
-| nav job pool (`nav-worker-N`, 2) | flow-field builds and hierarchy repairs; a repair also starts scoped threads for its parallel steps | change results by thread count |
-| `nav-dropper` | freeing the hierarchies nav has replaced | hold up a tick |
-| rayon's global pool (one thread per core) | compiling WASM modules (wasmtime), the water's detail maps at load | run a tick's work |
+| sim pool (`sim-pool-N`, rayon, one thread per sim worker) | all a tick runs: one thread leads it (prepare, dispatch, merge, apply, digest), the others stay awake meanwhile and take the layers' WASM jobs, each with a wasmtime instance of its own over one shared memory, and the host systems' parallel sections (nav's steering, avoidance and collision, ground sampling, sensor stamping, shot rays) | wait for the renderer; touch rows outside a job's range; change results by thread count |
+| nav job pool (`nav-worker-N`, rayon) | flow-field builds, hierarchy repairs with their parallel steps, freeing the hierarchies nav has replaced | change results by thread count |
+| loading threads (`load-N`, one per CPU) | compiling WASM modules (wasmtime), the water's detail maps; they end with the work | run a tick's work |
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
-| sim thread (client) | `Runtime::tick_with` at game rate; in a network game also the connection (`ae_net::client::Session`), each bundle run when this client's clock says it is due (`ae_net::playout`) | block the window |
+| sim thread (client) | `Runtime::tick_with` at game rate, asleep while the pool runs the tick; in a network game also the connection (`ae_net::client::Session`), each bundle run when this client's clock says it is due (`ae_net::playout`) | block the window |
 | ground thread (client) | the ground version shown: takes nav's latest version and its rects (`GroundOut`), each tick one comes → texture regions, and makes it the source's ground (camera, picks) | affect the digest, wait on the sim |
 | audio loader (client) | reading and decoding sounds, building the `hrtf` processor, freeing what the mixer retired | run the mixer |
 | audio callback (client, SDL's) | the mixer (`ae_audio::mix`) | lock or wait |
@@ -89,6 +86,13 @@ Three rules explain most of the code:
  render thread  ◂─────────────────────────────────────────────────────────────┘  free-running frame loop
                      each frame: interpolate the previous → latest transform
 ```
+
+**Cores.** Each thread says what it does (`ae_threads::place`), and on Linux that decides which
+cores it may use. On a machine with fast and efficient cores (told apart by the kernel's
+`cpu_capacity`) the sim's threads and the render threads keep to the fast ones; nav's jobs, the
+ground thread, the audio loader and `wasm-epoch` to the efficient ones. The main thread and SDL's
+audio callback are not placed. Where all cores are alike nothing is. `AE_PLACE=cores` also gives
+each sim pool thread a core of its own, and `AE_PLACE=off` turns placement off.
 
 Nothing in the render path can stall a tick: the renderer reads the last published capture and
 interpolates unit positions and rotations between the two ticks. Position uses linear
@@ -648,8 +652,9 @@ wall time, its pieces' busy time and threads, by item count (nav's `Par`, the cr
 nav jobs, sensors, spatial), counts sampled per tick (`par::gauge`: nav's live commands,
 cohorts, cached contexts and fields), and each thread group's CPU and CPU wait from `/proc`
 (`ae-headless --par-stats`, also with `--replay`; `ae-client` with `AE_PAR_STATS=FROM-TO`).
-Nav's `Par::shared` hands one `sim-par` pool per size to the nav service, the ground samplers, the
-flying shots, `spatial:rays` calls of 64 rays or more and the sensors' stamping.
+`ae_threads::shared` hands one `sim-pool` per size to the crew, and through nav's `Par::shared` to
+the nav service, the ground samplers, the flying shots, `spatial:rays` calls of 64 rays or more and
+the sensors' stamping.
 
 ---
 

@@ -122,9 +122,10 @@ pub struct NavConfig {
     /// Threads of the per-tick pool (steering, avoidance, physics) and of
     /// hierarchy builds and repairs.
     pub worker_count: usize,
-    /// Navigation job threads (flow fields, terrain repair jobs). Field jobs
-    /// are paced for about half of one thread, so they were under 1.3% busy
-    /// with 8; the second covers bursts. Results do not depend on it.
+    /// Navigation job threads (flow fields, terrain repairs with their
+    /// parallel steps); 0: by the machine ([`ae_threads::job_threads`]).
+    /// Field jobs are paced for about half of one thread; the others cover
+    /// bursts and repairs. Results do not depend on it.
     pub nav_worker_count: usize,
     pub radius_scale: f32,
     pub speed_scale: f32,
@@ -176,7 +177,7 @@ impl Default for NavConfig {
             sector_cells: 64,
             unit_count: 1000,
             worker_count: 8,
-            nav_worker_count: 2,
+            nav_worker_count: 0,
             radius_scale: 1.0,
             speed_scale: 1.0,
             field_cache_max: 2048,
@@ -677,11 +678,10 @@ pub struct NavService {
     command_order: VecDeque<u64>,
     next_cohort_id: u32,
     pool: ComputePool,
-    /// Replaced hierarchies (with their terrain), freed on the dropper
+    /// Replaced hierarchies (with their terrain), freed on a job
     /// thread once nothing else holds them: freeing one on the simulation
     /// thread took 4–6 ms (tens of MB in many allocations).
     retired_hierarchies: Vec<Arc<NavHierarchy>>,
-    dropper: std::sync::mpsc::Sender<Arc<NavHierarchy>>,
     pending: BTreeMap<u64, PendingJob>,
     pending_fields: BTreeMap<FieldKey, u64>,
     field_cache: FieldCache,
@@ -783,13 +783,17 @@ impl NavService {
     /// A service on an explicit terrain with explicit movement profiles.
     /// Profile ids must equal their index. No units: add them with
     /// [`Self::add_unit`] (or [`Self::spawn_plan`] for a pathsim-style lattice).
-    pub fn with_terrain(cfg: NavConfig, terrain: Terrain, profiles: Vec<MovementProfile>) -> Self {
+    pub fn with_terrain(mut cfg: NavConfig, terrain: Terrain, profiles: Vec<MovementProfile>) -> Self {
         assert!(
             profiles.iter().enumerate().all(|(i, p)| p.id as usize == i),
             "profile ids must equal their index"
         );
         let terrain = Arc::new(terrain);
         let ground = Arc::clone(&terrain.ground);
+        if cfg.nav_worker_count == 0 {
+            cfg.nav_worker_count = ae_threads::job_threads(cfg.worker_count);
+        }
+        let par = Par::shared(cfg.worker_count);
         // Parallel build; the result is identical for any thread count.
         let hierarchy = Arc::new(NavHierarchy::build_parallel(
             Arc::clone(&terrain),
@@ -797,15 +801,6 @@ impl NavService {
             cfg.worker_count,
         ));
         let pool = ComputePool::new(cfg.nav_worker_count);
-        let (dropper, retired) = std::sync::mpsc::channel::<Arc<NavHierarchy>>();
-        std::thread::Builder::new()
-            .name("nav-dropper".into())
-            .spawn(move || {
-                for h in retired {
-                    drop(h);
-                }
-            })
-            .expect("spawn dropper thread");
         let mut sim = Self {
             cfg: cfg.clone(),
             profiles,
@@ -823,7 +818,6 @@ impl NavService {
             next_cohort_id: 1,
             pool,
             retired_hierarchies: Vec::new(),
-            dropper,
             pending: BTreeMap::new(),
             pending_fields: BTreeMap::new(),
             field_cache: FieldCache::new(cfg.field_cache_max),
@@ -839,7 +833,7 @@ impl NavService {
             own_ground: None,
             command_received_at: BTreeMap::new(),
             collider: Collider::new(),
-            par: Par::shared(cfg.worker_count),
+            par,
             collision_cfg: CollisionConfig {
                 solver_iterations: cfg.collision_iterations,
                 restitution: cfg.collision_restitution,
@@ -4465,7 +4459,7 @@ impl NavService {
     }
 
     /// Send the replaced hierarchies nothing else holds (snapshots, jobs)
-    /// to the dropper thread. Every tick, published or not: a hierarchy
+    /// to nav's job threads. Every tick, published or not: a hierarchy
     /// with its terrain is tens of MB, and a battle's craters replace one
     /// a few times a second.
     fn free_retired_hierarchies(&mut self) {
@@ -4477,7 +4471,7 @@ impl NavService {
             .partition(|h| Arc::strong_count(h) == 1);
         self.retired_hierarchies = keep;
         for h in free {
-            let _ = self.dropper.send(h);
+            self.pool.free(h);
         }
     }
 

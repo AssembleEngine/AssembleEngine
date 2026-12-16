@@ -11,7 +11,7 @@
 //! pages before; no result depends on an address.
 
 use crate::command::{Applier, ApplyStats, Command, CommandKey, Sent, merge};
-use crate::crew::{Batch, BatchSystem, Crew, Job, Worker, WorkerOut};
+use crate::crew::{Batch, BatchSystem, Crew, Job, Lead, Worker, WorkerOut};
 use crate::digest::StateHash;
 use crate::events::{EventLog, EventStore};
 use crate::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, SpatialIndex, StreamAnswers};
@@ -159,7 +159,8 @@ pub struct Runtime {
     cfg: RuntimeConfig,
     memory: GuestMemory,
     shared: wasmtime::SharedMemory,
-    crew: Crew,
+    /// Shared with the tick that runs on it.
+    crew: Arc<Crew>,
     events_at: u32,
     /// The module's coroutine slot arena (`ae_abi::script`), if it declares one.
     scripts: Option<ScriptArena>,
@@ -569,7 +570,7 @@ impl Runtime {
                 metered: cfg.metering == Metering::Fuel,
             });
         }
-        let crew = Crew::new(workers)?;
+        let crew = Arc::new(Crew::new(workers)?);
         let layer_labels = schedule
             .layers
             .iter()
@@ -850,7 +851,14 @@ impl Runtime {
     /// before the first layer, in bundle order; invalid ones are dropped and
     /// counted, identically on every peer. Each one's sender field says which
     /// player sent it, whatever its bytes said.
+    ///
+    /// It runs on a thread of the sim's pool while the caller waits.
     pub fn tick_with(&mut self, w: &mut World, workers: usize, bundle: &crate::input::TickBundle) -> Result<TickStats> {
+        let crew = self.crew.clone();
+        crew.lead(workers, |crew| self.tick_on(crew, w, bundle))
+    }
+
+    fn tick_on(&mut self, crew: &Lead, w: &mut World, bundle: &crate::input::TickBundle) -> Result<TickStats> {
         ae_profile::zone!("sim_tick");
         let tick = w.tick;
         ensure!(bundle.tick == tick, "a bundle for tick {} at tick {tick}", bundle.tick);
@@ -942,20 +950,14 @@ impl Runtime {
                         let (outs, host_outs) = if self.cfg.overlap_hosts {
                             // The helpers start the batch while this thread
                             // runs the host systems, then joins them.
-                            let (outs, host_outs) = self.crew.run_beside(
-                                Arc::new(batch),
-                                workers,
-                                Some(self.layer_labels[layer].clone()),
-                                run,
-                            );
+                            let (outs, host_outs) =
+                                crew.run_beside(Arc::new(batch), Some(self.layer_labels[layer].clone()), run);
                             // Module-system time beyond the host systems'.
                             let host: u64 = host_outs.as_ref().map(|h| h.iter().map(|o| o.2).sum()).unwrap_or(0);
                             stats.systems_ns += (started.elapsed().as_nanos() as u64).saturating_sub(host);
                             (outs, host_outs)
                         } else {
-                            let outs = self
-                                .crew
-                                .run(Arc::new(batch), workers, Some(self.layer_labels[layer].clone()));
+                            let outs = crew.run(Arc::new(batch), Some(self.layer_labels[layer].clone()));
                             stats.systems_ns += started.elapsed().as_nanos() as u64;
                             (outs, run())
                         };
@@ -1201,6 +1203,17 @@ impl Runtime {
         workers: usize,
         frame: &mut ae_store::render::Frame<'_>,
     ) -> Result<StreamStats> {
+        let crew = self.crew.clone();
+        crew.lead(workers, |crew| self.stream_on(crew, w, observer, frame))
+    }
+
+    fn stream_on(
+        &mut self,
+        crew: &Lead,
+        w: &mut World,
+        observer: u32,
+        frame: &mut ae_store::render::Frame<'_>,
+    ) -> Result<StreamStats> {
         ae_profile::zone!("sim_stream");
         if w.streamed != Some(w.tick) {
             self.stream_hosts(w)?;
@@ -1214,7 +1227,7 @@ impl Runtime {
         let (parallel, serial) = (of(Mode::Stream), of(Mode::StreamSerial));
         for group in std::iter::once(parallel.as_slice()).chain(serial.chunks(1)) {
             if !group.is_empty() {
-                self.stream_group(w, group, observer, workers, frame, &mut stats)?;
+                self.stream_group(crew, w, group, observer, frame, &mut stats)?;
             }
         }
         Ok(stats)
@@ -1222,11 +1235,11 @@ impl Runtime {
 
     /// [`Self::stream`] for the stream systems `group`, which run at once.
     fn stream_group(
-        &mut self,
+        &self,
+        crew: &Lead,
         w: &World,
         group: &[usize],
         observer: u32,
-        workers: usize,
         frame: &mut ae_store::render::Frame<'_>,
         stats: &mut StreamStats,
     ) -> Result<()> {
@@ -1263,7 +1276,7 @@ impl Runtime {
         batch.stream = Some((observer, w.answers.clone(), self.channels.clone()));
         let (mut parts, mut requests) = (Vec::new(), Vec::new());
         let mut failed = None;
-        for out in self.crew.run(Arc::new(batch), workers, label) {
+        for out in crew.run(Arc::new(batch), label) {
             if out.error.is_some() {
                 failed = failed.or(out.error);
                 continue;
@@ -1284,8 +1297,7 @@ impl Runtime {
         parts.sort_by_key(|p| p.0);
         requests.sort_by_key(|r| r.0);
         let parts = parts.into_iter().map(|(_, part)| part).collect();
-        let crew = &mut self.crew;
-        let mut together = |fill| crew.fill(fill, workers);
+        let mut together = |fill| crew.fill(fill);
         // SAFETY: the sim's memory, whose columns nothing has written since
         // the systems ran.
         stats.rows += unsafe { crate::stream::place(frame, &mut together, self.memory.ptr(0), parts) }

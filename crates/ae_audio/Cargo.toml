@@ -6,6 +6,7 @@ edition.workspace = true
 
 [dependencies]
 ae_render_abi.workspace = true
+ae_threads.workspace = true
 anyhow.workspace = true
 crossbeam-queue = "0.3"
 sdl3-sys = "0.7.2"

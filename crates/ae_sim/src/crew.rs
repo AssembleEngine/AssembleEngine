@@ -1,5 +1,5 @@
-//! Persistent sim workers. Worker 0 is the calling thread; workers 1..N are
-//! threads that each own one guest instance for the life of the runtime.
+//! The sim's workers: the threads of its pool ([`ae_threads::shared`]), each
+//! with a guest instance of its own for the life of the runtime.
 //!
 //! A batch is one schedule layer: a list of jobs (one work range, or all of
 //! a serial system's ranges) that workers claim from a shared counter. Which
@@ -7,6 +7,16 @@
 //! event is keyed by `{system position, range, seq}` and merged by key.
 //! Between ticks the same workers run the stream systems and their copies
 //! into the render world ([`crate::stream`]).
+//!
+//! **One pool for everything a tick runs.** [`Crew::lead`] moves a tick to a
+//! thread of the pool, which leads the others ([`ae_threads::SimPool`]): they
+//! take the batches it posts and, between them, the pool's rayon work (the
+//! host systems' parallel sections, a guest call's rays). So at most the
+//! pool's threads are busy, and they stay awake from one layer to the next.
+//!
+//! **A batch is the team's work, not rayon's.** A thread that waits inside a
+//! guest call (for its rays) takes other rayon work meanwhile. If that could
+//! be a batch, the thread would enter its instance a second time.
 
 use crate::command::{Command, CommandKey, Sent};
 use crate::events::EventLog;
@@ -15,11 +25,11 @@ use crate::imports::{SchemaTables, StreamKey, StreamRequest, WorkerCtx, WorldPtr
 use crate::stream::{Fill, Part};
 use crate::work::WorkRange;
 use ae_abi::{EventSpan, MAX_EVENT_READS, MAX_TERMS, RunDesc};
+use ae_threads::SimPool;
 use ae_wasm::{GuestMemory, Instance};
 use anyhow::{Result, anyhow};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 use wasmtime::TypedFunc;
 
 /// A system as one layer runs it.
@@ -339,116 +349,85 @@ impl Work {
     }
 }
 
-enum Slot {
-    Idle,
-    Work(Work),
-    Running,
-    Done(WorkerOut),
-    Shutdown,
-}
+type Workers = Arc<[Mutex<Worker>]>;
 
-struct Mailbox {
-    slot: Mutex<Slot>,
-    cv: Condvar,
-    /// Set with `Slot::Work` / `Slot::Done`, so the other side can spin on it
-    /// before sleeping on the condvar.
-    posted: AtomicBool,
-    finished: AtomicBool,
-}
-
-/// Spin iterations before sleeping (a few tens of microseconds): layers
-/// follow each other faster than a condvar wake-up.
-const SPIN: u32 = 20_000;
-
-fn spin_until(flag: &AtomicBool) {
-    for _ in 0..SPIN {
-        if flag.load(Ordering::Acquire) {
-            return;
-        }
-        std::hint::spin_loop();
-    }
+/// A worker's turn at `work`, with the instance of pool thread `index`.
+fn work_as(workers: &Workers, index: usize, work: &Work) -> WorkerOut {
+    let mut worker = workers[index].try_lock().expect("a worker entered twice");
+    worker.work(work)
 }
 
 pub struct Crew {
-    main: Worker,
-    mailboxes: Vec<Arc<Mailbox>>,
-    threads: Vec<JoinHandle<()>>,
+    /// By pool thread.
+    workers: Workers,
+    /// The pools ticks ran on, one per count of workers asked for: the one
+    /// the world's host systems share, when they were sized for that count.
+    pools: Mutex<Vec<Arc<SimPool>>>,
+}
+
+/// The crew while a tick runs on it ([`Crew::lead`]).
+pub struct Lead<'a> {
+    workers: Workers,
+    /// `None`: the calling thread works alone.
+    team: Option<&'a ae_threads::Lead<'a>>,
 }
 
 impl Crew {
-    pub fn new(mut workers: Vec<Worker>) -> Result<Self> {
+    pub fn new(workers: Vec<Worker>) -> Result<Self> {
         anyhow::ensure!(!workers.is_empty(), "a crew needs at least one worker");
-        let rest = workers.split_off(1);
-        let main = workers.pop().unwrap();
-        let mut mailboxes = Vec::new();
-        let mut threads = Vec::new();
-        for (i, mut worker) in rest.into_iter().enumerate() {
-            let mailbox = Arc::new(Mailbox {
-                slot: Mutex::new(Slot::Idle),
-                cv: Condvar::new(),
-                posted: AtomicBool::new(false),
-                finished: AtomicBool::new(false),
-            });
-            let mb = mailbox.clone();
-            let handle = std::thread::Builder::new()
-                .name(format!("sim-worker-{}", i + 1))
-                .spawn(move || {
-                    ae_profile::set_thread_name(&format!("sim-worker-{}", i + 1));
-                    loop {
-                        spin_until(&mb.posted);
-                        let work = {
-                            let mut slot = mb.slot.lock().unwrap();
-                            loop {
-                                match std::mem::replace(&mut *slot, Slot::Idle) {
-                                    Slot::Work(work) => {
-                                        *slot = Slot::Running;
-                                        mb.posted.store(false, Ordering::Release);
-                                        break work;
-                                    }
-                                    Slot::Shutdown => return,
-                                    other => {
-                                        *slot = other;
-                                        slot = mb.cv.wait(slot).unwrap();
-                                    }
-                                }
-                            }
-                        };
-                        let out = worker.work(&work);
-                        drop(work);
-                        *mb.slot.lock().unwrap() = Slot::Done(out);
-                        mb.finished.store(true, Ordering::Release);
-                        mb.cv.notify_all();
-                    }
-                })?;
-            mailboxes.push(mailbox);
-            threads.push(handle);
-        }
         Ok(Self {
-            main,
-            mailboxes,
-            threads,
+            workers: workers.into_iter().map(Mutex::new).collect(),
+            pools: Mutex::default(),
         })
     }
 
     /// Most workers a batch can use.
     pub fn size(&self) -> usize {
-        1 + self.threads.len()
+        self.workers.len()
     }
 
-    /// Run a batch on up to `active` workers (the caller is worker 0; no
-    /// more helpers are woken than there are jobs). Outputs in worker order;
-    /// their order does not matter to the merge. `label` names its
-    /// `ae_profile::par` section (default "sim.crew").
+    fn pool(&self, threads: usize) -> Arc<SimPool> {
+        let mut pools = self.pools.lock().unwrap();
+        if let Some(pool) = pools.iter().find(|p| p.threads() == threads) {
+            return pool.clone();
+        }
+        pools.push(ae_threads::shared(threads));
+        pools[pools.len() - 1].clone()
+    }
+
+    /// Run `f` (a tick or a stream) on a thread of the pool of `active`
+    /// threads, with the others joining the batches it runs. The caller
+    /// sleeps meanwhile; with one worker it runs `f` itself.
+    pub fn lead<R: Send>(&self, active: usize, f: impl FnOnce(&Lead) -> R + Send) -> R {
+        let workers = self.workers.clone();
+        let active = active.min(self.size());
+        if active <= 1 {
+            return f(&Lead { workers, team: None });
+        }
+        self.pool(active).lead(|team| {
+            f(&Lead {
+                workers,
+                team: Some(team),
+            })
+        })
+    }
+}
+
+impl Lead<'_> {
+    /// Run a batch on the crew (the caller is one worker; no more helpers
+    /// are asked for than there are jobs). The order of the outputs does not
+    /// matter to the merge. `label` names its `ae_profile::par` section
+    /// (default "sim.crew").
     #[track_caller]
-    pub fn run(&mut self, batch: Arc<Batch>, active: usize, label: Option<Arc<str>>) -> Vec<WorkerOut> {
+    pub fn run(&self, batch: Arc<Batch>, label: Option<Arc<str>>) -> Vec<WorkerOut> {
         let name = label.map_or("sim.crew".into(), Into::into);
-        self.run_named(name, Work::Batch(batch), active, || ()).0
+        self.run_named(name, Work::Batch(batch), || ()).0
     }
 
-    /// Run a stream run's copies on up to `active` workers.
+    /// Run a stream run's copies on the crew.
     #[track_caller]
-    pub fn fill(&mut self, fill: Arc<Fill>, active: usize) -> Result<()> {
-        let (outs, ()) = self.run_named("stream: copies".into(), Work::Fill(fill), active, || ());
+    pub fn fill(&self, fill: Arc<Fill>) -> Result<()> {
+        let (outs, ()) = self.run_named("stream: copies".into(), Work::Fill(fill), || ());
         outs.into_iter().find_map(|o| o.error).map_or(Ok(()), Err)
     }
 
@@ -460,71 +439,44 @@ impl Crew {
     /// either way.
     #[track_caller]
     pub fn run_beside<R>(
-        &mut self,
+        &self,
         batch: Arc<Batch>,
-        active: usize,
         label: Option<Arc<str>>,
         first: impl FnOnce() -> R,
     ) -> (Vec<WorkerOut>, R) {
         let name = label.map_or("sim.crew+hosts".into(), Into::into);
-        self.run_named(name, Work::Batch(batch), active, first)
+        self.run_named(name, Work::Batch(batch), first)
     }
 
     #[track_caller]
-    fn run_named<R>(
-        &mut self,
-        name: ae_profile::par::Name,
-        work: Work,
-        active: usize,
-        first: impl FnOnce() -> R,
-    ) -> (Vec<WorkerOut>, R) {
-        let pool = active.clamp(1, self.size());
-        let section = ae_profile::par::section_at(name, std::panic::Location::caller(), work.jobs(), pool, true);
-        let helpers = pool.min(work.jobs().max(1)) - 1;
-        for mb in &self.mailboxes[..helpers] {
-            *mb.slot.lock().unwrap() = Slot::Work(work.clone());
-            mb.posted.store(true, Ordering::Release);
-            mb.cv.notify_all();
-        }
-        let first_started = ae_profile::par::enabled().then(std::time::Instant::now);
-        let r = first();
-        let first_ns = first_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
-        let mut outs = vec![self.main.work(&work)];
-        section.add_chunk(first_ns + outs[0].busy_ns, 0, outs[0].running);
-        for mb in &self.mailboxes[..helpers] {
-            spin_until(&mb.finished);
-            let mut slot = mb.slot.lock().unwrap();
-            loop {
-                match std::mem::replace(&mut *slot, Slot::Idle) {
-                    Slot::Done(out) => {
-                        mb.finished.store(false, Ordering::Release);
-                        section.add_chunk(out.busy_ns, outs.len(), out.running);
-                        outs.push(out);
-                        break;
-                    }
-                    other => {
-                        *slot = other;
-                        slot = mb.cv.wait(slot).unwrap();
-                    }
-                }
+    fn run_named<R>(&self, name: ae_profile::par::Name, work: Work, first: impl FnOnce() -> R) -> (Vec<WorkerOut>, R) {
+        let (index, most) = self.team.map_or((0, 0), |t| (t.index, t.threads() - 1));
+        let jobs = work.jobs();
+        let section = ae_profile::par::section_at(name, std::panic::Location::caller(), jobs, most + 1, true);
+        let others: Arc<Mutex<Vec<WorkerOut>>> = Arc::default();
+        let own = || {
+            let started = ae_profile::par::enabled().then(std::time::Instant::now);
+            let r = first();
+            let first_ns = started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+            (work_as(&self.workers, index, &work), first_ns, r)
+        };
+        let (out, first_ns, r) = match self.team {
+            None => own(),
+            Some(team) => {
+                let (workers, work, others) = (self.workers.clone(), work.clone(), others.clone());
+                let join = Arc::new(move |index| {
+                    let out = work_as(&workers, index, &work);
+                    others.lock().unwrap().push(out);
+                });
+                team.beside(most.min(jobs.max(1) - 1), join, own)
             }
+        };
+        let mut outs = vec![out];
+        outs.append(&mut others.lock().unwrap());
+        for (i, out) in outs.iter().enumerate() {
+            let before = if i == 0 { first_ns } else { 0 };
+            section.add_chunk(before + out.busy_ns, i, out.running);
         }
         (outs, r)
-    }
-
-    pub fn main_worker(&mut self) -> &mut Worker {
-        &mut self.main
-    }
-}
-
-impl Drop for Crew {
-    fn drop(&mut self) {
-        for mb in &self.mailboxes {
-            *mb.slot.lock().unwrap() = Slot::Shutdown;
-            mb.cv.notify_all();
-        }
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
     }
 }

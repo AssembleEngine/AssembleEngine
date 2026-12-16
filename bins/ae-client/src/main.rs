@@ -462,7 +462,7 @@ impl Default for Options {
             frames_in_flight: 2,
             capture: None,
             units: 10_000,
-            workers: default_workers(),
+            workers: ae_threads::sim_threads(),
             ticks: 300,
             client_module: None,
             package_client: None,
@@ -1251,12 +1251,6 @@ fn fox_looks(content: &[std::path::PathBuf]) -> Result<Vec<models::ClassModel>> 
             model: fox.clone(),
         })
         .collect())
-}
-
-/// Half the cores, 1 to 8: the nav service's pool and the sim workers
-/// share them with the render and main threads.
-fn default_workers() -> usize {
-    (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) / 2).clamp(1, 8)
 }
 
 /// The observer's vision feed: the sim publishes the observer's frames and
@@ -2125,6 +2119,7 @@ fn profile_header(
 }
 
 fn run(o: Options) -> Result<ExitCode> {
+    ae_threads::configure(o.workers);
     if o.probe_display {
         // A window is needed for a surface, and on Wayland the compositor
         // describes it only once it is mapped; nothing is rendered.

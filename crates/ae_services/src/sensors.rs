@@ -108,7 +108,7 @@ struct Columns {
 }
 
 struct Stamp {
-    /// The nav service's pool (`Par::shared`): idle while streams run.
+    /// The sim's pool (`Par::shared`).
     par: Par,
     grid: SensorGrid,
     latest: CoverageFeed,

@@ -31,7 +31,7 @@
 //! ([`ae_ground::sample::surface`]), else the bed; `ground_fixed` the rows
 //! without one (buildings), on the bed. A host query has no optional
 //! terms, hence two systems. Each cuts its rows into slices of 512 and
-//! samples them on the nav service's pool (`Par::shared`); a row's sample
+//! samples them on the sim's pool (`Par::shared`); a row's sample
 //! depends on its own position alone, so the split changes no bit.
 
 use crate::nav::{crater, terrain_patch};
@@ -103,7 +103,7 @@ pub struct Sampler {
     store: Arc<Mutex<GroundStore>>,
     cell_size: f32,
     surface: Option<Vec<bool>>,
-    /// The nav service's pool (`Par::shared`), which samples the rows in
+    /// The sim's pool (`Par::shared`), which samples the rows in
     /// slices.
     par: Par,
 }

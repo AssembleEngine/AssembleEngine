@@ -3,16 +3,19 @@
 //! about 130 µs per parallel section with 8 threads, several times per tick;
 //! a pool dispatch costs a few microseconds.
 //!
-//! The simulation loop itself runs on a pool thread (`install`), so these
-//! sections start inside the pool instead of being handed over by a thread
-//! outside it, which then sleeps and must be woken when the section ends.
+//! The sim's tick itself runs on a pool thread (`ae_sim`'s crew, or
+//! `install`), so these sections start inside the pool instead of being
+//! handed over by a thread outside it, which then sleeps and must be woken
+//! when the section ends. The pool's other threads stay awake while anyone
+//! uses it.
 //!
 //! Results never depend on how the work is split: callers use these only for
 //! independent per-item work and combine the outputs in index order.
 use crate::thread_load;
 use ae_profile::par as par_stats;
+use ae_threads::SimPool;
 use rayon::prelude::*;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 
 /// Inputs below this many items run on the caller.
 const MIN_PARALLEL_ITEMS: usize = 1024;
@@ -24,7 +27,7 @@ const PIECES_PER_THREAD: usize = 4;
 
 #[derive(Clone)]
 pub struct Par {
-    pool: Option<Arc<rayon::ThreadPool>>,
+    pool: Option<Arc<SimPool>>,
     threads: usize,
 }
 
@@ -32,45 +35,16 @@ impl Par {
     /// A pool of `threads` threads; 0 or 1 runs everything on the caller.
     pub fn new(threads: usize) -> Self {
         let threads = threads.max(1);
-        let pool = (threads > 1)
-            .then(|| {
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .thread_name(|i| format!("sim-par-{i}"))
-                    .start_handler(|i| thread_load::register(&format!("sim-par-{i}")))
-                    .build()
-                    .expect("build simulation thread pool")
-            })
-            .map(Arc::new);
+        let pool = (threads > 1).then(|| Arc::new(SimPool::new(threads)));
         Self { pool, threads }
     }
 
-    /// The process's pool of `threads` threads, shared by everyone asking
-    /// for that many (the nav service, the sensors' stamping): one set of
-    /// `sim-par` threads per size, kept while any holder lives.
+    /// The process's pool of `threads` threads ([`ae_threads::shared`]),
+    /// which the sim's crew runs on too.
     pub fn shared(threads: usize) -> Self {
-        static POOLS: Mutex<Vec<(usize, Weak<rayon::ThreadPool>)>> = Mutex::new(Vec::new());
         let threads = threads.max(1);
-        if threads == 1 {
-            return Self::new(1);
-        }
-        let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
-        pools.retain(|(_, pool)| pool.strong_count() > 0);
-        if let Some(pool) = pools
-            .iter()
-            .find(|(t, _)| *t == threads)
-            .and_then(|(_, pool)| pool.upgrade())
-        {
-            return Self {
-                pool: Some(pool),
-                threads,
-            };
-        }
-        let par = Self::new(threads);
-        if let Some(pool) = &par.pool {
-            pools.push((threads, Arc::downgrade(pool)));
-        }
-        par
+        let pool = (threads > 1).then(|| ae_threads::shared(threads));
+        Self { pool, threads }
     }
 
     pub fn threads(&self) -> usize {
@@ -245,7 +219,7 @@ impl Par {
 
 /// `pool.install(f)`. A caller outside the pool blocks until `f` is done, so
 /// it counts as idle meanwhile; a pool thread runs `f` inline.
-fn run<R: Send>(pool: &rayon::ThreadPool, f: impl FnOnce() -> R + Send) -> R {
+fn run<R: Send>(pool: &SimPool, f: impl FnOnce() -> R + Send) -> R {
     if rayon::current_thread_index().is_some() {
         pool.install(f)
     } else {
@@ -278,22 +252,6 @@ mod tests {
             assert_eq!(sums.iter().sum::<usize>(), 5000);
             assert!(items.iter().all(|&x| x == 2));
         }
-    }
-
-    #[test]
-    fn shared_pools_are_one_per_size_while_held() {
-        let same = |a: &Par, b: &Par| match (&a.pool, &b.pool) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
-        // Sizes no other test asks for, so no one else holds these pools.
-        let (a, b, c) = (Par::shared(11), Par::shared(11), Par::shared(13));
-        assert!(same(&a, &b) && !same(&a, &c) && !same(&a, &Par::new(11)));
-        assert!(Par::shared(1).pool.is_none());
-        let weak = Arc::downgrade(a.pool.as_ref().unwrap());
-        drop((a, b));
-        assert_eq!(weak.strong_count(), 0, "dropped with its last holder");
-        assert_eq!(c.install(rayon::current_num_threads), 13);
     }
 
     /// The statistics see this call site. The recorder is process-wide, so

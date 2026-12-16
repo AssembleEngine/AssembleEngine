@@ -884,6 +884,7 @@ impl SimThread {
         let handle = std::thread::Builder::new()
             .name("sim".into())
             .spawn(move || {
+                ae_threads::place(ae_threads::Role::Sim);
                 let result = run(
                     o,
                     &link,

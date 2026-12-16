@@ -10,6 +10,7 @@ edition = "2021"
 ae_math.workspace = true
 ae_ground.workspace = true
 ae_profile.workspace = true
+ae_threads.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

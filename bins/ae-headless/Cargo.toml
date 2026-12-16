@@ -13,6 +13,7 @@ ae_services.workspace = true
 ae_sim.workspace = true
 ae_wasm.workspace = true
 ae_profile.workspace = true
+ae_threads.workspace = true
 anyhow.workspace = true
 ae_replay.workspace = true
 ae_net.workspace = true

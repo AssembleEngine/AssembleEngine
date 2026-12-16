@@ -18,7 +18,7 @@
 //!
 //! `--nav water|land` provides the engine's host systems (`ae_services`:
 //! `nav_spawn`, `nav`, `spatial`) on that map, `--map-cells` cells square;
-//! the nav service's pool gets as many threads as the run's sim workers.
+//! the nav service shares the run's sim workers.
 //! `--teams N` gives the map's units allyteams and sensors
 //! (`NavPlugin::teams`); `--observers K` then streams K allyteams' render
 //! worlds after every tick (`Runtime::stream`: the game's stream systems
@@ -273,6 +273,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<bool> {
     let o = parse()?;
+    ae_threads::configure(o.workers.iter().copied().max().unwrap_or(1));
     if let Some(relay) = &o.connect {
         let invite = o
             .invite

@@ -109,7 +109,7 @@ impl LastCompiled {
         {
             return Ok(module.clone());
         }
-        let module = Module::new(engine, bytes)?;
+        let module = ae_threads::loading(|| Module::new(engine, bytes))?;
         *last = Some((bytes.to_vec(), engine.clone(), module.clone()));
         Ok(module)
     }

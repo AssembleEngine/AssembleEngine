@@ -9,6 +9,7 @@ ae_abi.workspace = true
 ae_store.workspace = true
 ae_profile.workspace = true
 ae_spatial.workspace = true
+ae_threads.workspace = true
 ae_wasm.workspace = true
 anyhow.workspace = true
 wasmtime.workspace = true

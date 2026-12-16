@@ -42,6 +42,7 @@ dependencies = [
  "ae_services",
  "ae_sim",
  "ae_store",
+ "ae_threads",
  "ae_ui",
  "ae_vfs",
  "anyhow",
@@ -70,6 +71,7 @@ dependencies = [
  "ae_services",
  "ae_sim",
  "ae_store",
+ "ae_threads",
  "ae_vfs",
  "ae_wasm",
  "anyhow",
@@ -167,6 +169,7 @@ name = "ae_audio"
 version = "0.1.0"
 dependencies = [
  "ae_render_abi",
+ "ae_threads",
  "anyhow",
  "crossbeam-queue",
  "hrtf",
@@ -309,6 +312,7 @@ dependencies = [
  "ae_ground",
  "ae_math",
  "ae_profile",
+ "ae_threads",
  "criterion",
  "rayon",
  "serde",
@@ -348,6 +352,7 @@ dependencies = [
  "ae_render_abi",
  "ae_store",
  "ae_text",
+ "ae_threads",
  "ae_ui",
  "ae_wasm",
  "anyhow",
@@ -422,6 +427,7 @@ dependencies = [
  "ae_profile",
  "ae_spatial",
  "ae_store",
+ "ae_threads",
  "ae_wasm",
  "anyhow",
  "libm",
@@ -459,6 +465,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ae_threads"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rayon",
+]
+
+[[package]]
 name = "ae_ui"
 version = "0.1.0"
 dependencies = [
@@ -491,6 +505,7 @@ name = "ae_wasm"
 version = "0.1.0"
 dependencies = [
  "ae_ecs",
+ "ae_threads",
  "anyhow",
  "wasmtime",
 ]

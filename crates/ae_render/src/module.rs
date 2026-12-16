@@ -116,6 +116,7 @@ pub fn engine() -> Engine {
             std::thread::Builder::new()
                 .name("wasm-epoch".into())
                 .spawn(move || {
+                    ae_threads::place(ae_threads::Role::Background);
                     while let Some(engine) = ticking.upgrade() {
                         engine.increment_epoch();
                         drop(engine);

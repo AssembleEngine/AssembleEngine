@@ -236,6 +236,7 @@ impl GpuRenderThread {
         let join = std::thread::Builder::new()
             .name("gpu-render".into())
             .spawn(move || {
+                ae_threads::place(ae_threads::Role::Render);
                 let result = render_main(
                     thread_instance,
                     surface,

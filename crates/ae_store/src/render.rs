@@ -330,6 +330,12 @@ pub struct Frame<'a> {
     links: Vec<(u64, u64)>,
 }
 
+// SAFETY: the guard has its store to itself, by an atomic flag that any
+// thread may release, and nothing in the store belongs to a thread. Only the
+// guard's reference to the store's cell keeps it from being `Send` by itself.
+// The rest of a frame is `Send`.
+unsafe impl Send for Frame<'_> {}
+
 impl Frame<'_> {
     /// The archetype holding exactly `ids` (registered, distinct), sorted.
     fn archetype(&mut self, ids: &[ComponentId]) -> Result<(ArchetypeId, Vec<usize>)> {

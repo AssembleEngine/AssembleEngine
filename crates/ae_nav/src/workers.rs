@@ -9,7 +9,6 @@ use ae_ground::version::GroundVersion;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
 
 /// Independent navigation jobs. Each is a pure function of immutable inputs,
 /// so the result does not depend on which worker runs it or when.
@@ -66,13 +65,13 @@ struct Sink {
     /// Obsolete job IDs whose results are dropped on arrival.
     discarded: Mutex<std::collections::BTreeSet<u64>>,
     cv: Condvar,
+    busy_ns: AtomicU64,
 }
 
 #[derive(Default)]
 struct Queues {
     urgent: VecDeque<(u64, WorkerJob)>,
     normal: VecDeque<(u64, WorkerJob)>,
-    stop: bool,
 }
 
 impl Queues {
@@ -81,160 +80,141 @@ impl Queues {
     }
 }
 
-struct Inbox {
-    queues: Mutex<Queues>,
-    cv: Condvar,
-}
-
+/// Nav's jobs on a pool of their own (`nav-worker-N`), so that a job longer
+/// than a tick's parallel sections never holds one of the sim's threads. A
+/// repair's parallel steps run on it too.
 pub struct ComputePool {
-    inbox: Arc<Inbox>,
+    queues: Arc<Mutex<Queues>>,
     sink: Arc<Sink>,
-    workers: Vec<JoinHandle<()>>,
-    busy_ns: Arc<AtomicU64>,
+    pool: rayon::ThreadPool,
     pub worker_count: usize,
     next_id: u64,
+}
+
+/// Run `job`. One job, one section: how many there are and how long each
+/// takes (the wait for them is `TickPhases::jobs_ms`).
+fn run(job: WorkerJob, worker_count: usize) -> WorkerResult {
+    let _busy = crate::thread_load::busy();
+    let name = match job {
+        WorkerJob::RepairHierarchy { .. } | WorkerJob::RepairOnto { .. } => "nav.jobs.repair",
+        WorkerJob::BuildField { .. } => "nav.jobs.field",
+    };
+    let section = ae_profile::par::section(name, 1, worker_count, true);
+    let _piece = section.chunk();
+    match job {
+        WorkerJob::RepairHierarchy {
+            previous,
+            patches,
+            rects,
+            threads,
+        } => {
+            let mut terrain: Terrain = (*previous.terrain).clone();
+            for p in patches {
+                terrain.apply_patch(p);
+            }
+            WorkerResult::Hierarchy {
+                hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
+            }
+        }
+        WorkerJob::RepairOnto {
+            previous,
+            ground,
+            patches,
+            rects,
+            threads,
+        } => {
+            let mut terrain: Terrain = (*previous.terrain).clone();
+            terrain.ground = ground;
+            for p in patches {
+                terrain.apply_costs(p);
+            }
+            WorkerResult::Hierarchy {
+                hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
+            }
+        }
+        WorkerJob::BuildField { hierarchy, key } => {
+            let grid = hierarchy.grid(key.profile_id);
+            let field = build_flow_field(&hierarchy.terrain, grid, key.clone());
+            WorkerResult::Field {
+                key,
+                field: field.map(Box::new),
+            }
+        }
+    }
+}
+
+/// Take the most urgent job queued and publish its result. Each submitted
+/// job spawns one call, so a call finds a job unless the pool is going away.
+fn run_next(queues: &Mutex<Queues>, sink: &Sink, worker_count: usize) {
+    let next = queues.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    let Some((id, job)) = next else { return };
+    let started = std::time::Instant::now();
+    let result = run(job, worker_count);
+    sink.busy_ns
+        .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    // Hold `discarded` while publishing so a concurrent `discard(id)` either
+    // sees the result or marks it.
+    let mut discarded = sink.discarded.lock().unwrap_or_else(|e| e.into_inner());
+    if discarded.remove(&id) {
+        return;
+    }
+    sink.results
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, result);
+    sink.cv.notify_all();
 }
 
 impl ComputePool {
     pub fn new(worker_count: usize) -> Self {
         let n = worker_count.max(1);
-        let inbox = Arc::new(Inbox {
-            queues: Mutex::new(Queues::default()),
-            cv: Condvar::new(),
-        });
-        let sink = Arc::new(Sink {
-            results: Mutex::new(BTreeMap::new()),
-            discarded: Mutex::new(Default::default()),
-            cv: Condvar::new(),
-        });
-        let busy_ns = Arc::new(AtomicU64::new(0));
-        let mut workers = Vec::with_capacity(n);
-        for wi in 0..n {
-            let inbox = Arc::clone(&inbox);
-            let sink = Arc::clone(&sink);
-            let busy_ns = Arc::clone(&busy_ns);
-            workers.push(
-                std::thread::Builder::new()
-                    .name(format!("nav-worker-{wi}"))
-                    .spawn(move || {
-                        crate::thread_load::register(&format!("nav-worker-{wi}"));
-                        loop {
-                            let packet = {
-                                let Ok(mut q) = inbox.queues.lock() else { break };
-                                loop {
-                                    if q.stop {
-                                        break None;
-                                    }
-                                    if let Some(p) = q.pop() {
-                                        break Some(p);
-                                    }
-                                    q = match inbox.cv.wait(q) {
-                                        Ok(q) => q,
-                                        Err(_) => break None,
-                                    };
-                                }
-                            };
-                            let Some((id, job)) = packet else { break };
-                            let started = std::time::Instant::now();
-                            let busy = crate::thread_load::busy();
-                            // One job, one section: how many there are and
-                            // how long each takes (the wait for them is
-                            // `TickPhases::jobs_ms`).
-                            let name = match job {
-                                WorkerJob::RepairHierarchy { .. } | WorkerJob::RepairOnto { .. } => "nav.jobs.repair",
-                                WorkerJob::BuildField { .. } => "nav.jobs.field",
-                            };
-                            let section = ae_profile::par::section(name, 1, n, true);
-                            let piece = section.chunk();
-                            let result = match job {
-                                WorkerJob::RepairHierarchy {
-                                    previous,
-                                    patches,
-                                    rects,
-                                    threads,
-                                } => {
-                                    let mut terrain: Terrain = (*previous.terrain).clone();
-                                    for p in patches {
-                                        terrain.apply_patch(p);
-                                    }
-                                    WorkerResult::Hierarchy {
-                                        hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
-                                    }
-                                }
-                                WorkerJob::RepairOnto {
-                                    previous,
-                                    ground,
-                                    patches,
-                                    rects,
-                                    threads,
-                                } => {
-                                    let mut terrain: Terrain = (*previous.terrain).clone();
-                                    terrain.ground = ground;
-                                    for p in patches {
-                                        terrain.apply_costs(p);
-                                    }
-                                    WorkerResult::Hierarchy {
-                                        hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
-                                    }
-                                }
-                                WorkerJob::BuildField { hierarchy, key } => {
-                                    let grid = hierarchy.grid(key.profile_id);
-                                    let field = build_flow_field(&hierarchy.terrain, grid, key.clone());
-                                    WorkerResult::Field {
-                                        key,
-                                        field: field.map(Box::new),
-                                    }
-                                }
-                            };
-                            drop(busy);
-                            drop(piece);
-                            drop(section);
-                            busy_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                            // Hold `discarded` while publishing so a concurrent
-                            // `discard(id)` either sees the result or marks it.
-                            let mut discarded = match sink.discarded.lock() {
-                                Ok(d) => d,
-                                Err(_) => break,
-                            };
-                            if discarded.remove(&id) {
-                                continue;
-                            }
-                            if let Ok(mut map) = sink.results.lock() {
-                                map.insert(id, result);
-                                sink.cv.notify_all();
-                            }
-                            drop(discarded);
-                        }
-                    })
-                    .expect("spawn nav worker"),
-            );
-        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .thread_name(|i| format!("nav-worker-{i}"))
+            .start_handler(|i| {
+                ae_threads::place(ae_threads::Role::Jobs);
+                crate::thread_load::register(&format!("nav-worker-{i}"));
+            })
+            .build()
+            .expect("build nav's job pool");
         Self {
-            inbox,
-            sink,
-            workers,
-            busy_ns,
+            queues: Default::default(),
+            sink: Arc::new(Sink {
+                results: Mutex::new(BTreeMap::new()),
+                discarded: Mutex::new(Default::default()),
+                cv: Condvar::new(),
+                busy_ns: AtomicU64::new(0),
+            }),
+            pool,
             worker_count: n,
             next_id: 1,
         }
     }
 
     pub fn busy_ns(&self) -> u64 {
-        self.busy_ns.load(Ordering::Relaxed)
+        self.sink.busy_ns.load(Ordering::Relaxed)
     }
 
     pub fn submit(&mut self, job: WorkerJob) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        if let Ok(mut q) = self.inbox.queues.lock() {
+        {
+            let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
             if job.urgent() {
                 q.urgent.push_back((id, job))
             } else {
                 q.normal.push_back((id, job))
             }
-            self.inbox.cv.notify_one();
         }
+        let (queues, sink, n) = (Arc::clone(&self.queues), Arc::clone(&self.sink), self.worker_count);
+        self.pool.spawn(move || run_next(&queues, &sink, n));
         id
+    }
+
+    /// Drop `value` on one of the pool's threads: freeing a hierarchy with
+    /// its terrain (tens of MB) takes too long for a tick.
+    pub fn free<T: Send + 'static>(&self, value: T) {
+        self.pool.spawn(move || drop(value));
     }
 
     pub fn wait_for(&self, ids: &[u64]) {
@@ -288,14 +268,9 @@ impl ComputePool {
     }
 }
 
+/// The jobs not begun are dropped; one that runs ends on its own.
 impl Drop for ComputePool {
     fn drop(&mut self) {
-        if let Ok(mut q) = self.inbox.queues.lock() {
-            q.stop = true;
-        }
-        self.inbox.cv.notify_all();
-        for w in self.workers.drain(..) {
-            let _ = w.join();
-        }
+        *self.queues.lock().unwrap_or_else(|e| e.into_inner()) = Queues::default();
     }
 }

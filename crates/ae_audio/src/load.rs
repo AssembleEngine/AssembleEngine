@@ -54,6 +54,7 @@ impl Sounds {
         std::thread::Builder::new()
             .name("audio-loader".into())
             .spawn(move || {
+                ae_threads::place(ae_threads::Role::Background);
                 // The `hrtf` processor for the audio thread, built once.
                 hub.give_spatial();
                 loop {

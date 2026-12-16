@@ -9015,6 +9015,49 @@ reproduced.
   first pair; the two "before" runs flag the same 9 by the same amounts (the first run of the
   session is faster), and the second pair flags none.
 
+## One pool for the sim, and threads by core class (2026-12-16, not measured yet)
+
+Branch `threads`. A client at 8 workers on 24 CPUs had the sim's work on three sets of threads
+(7 crew helpers, nav's 8, 2 job workers) beside `nav-dropper` and the 24 idle threads of rayon's
+global pool. Now:
+
+- **The crew runs on nav's pool** (`sim-pool-N`, `ae_threads::SimPool`). A tick runs on one of its
+  threads and the caller sleeps. Every pool thread lives in a loop of ours at the bottom of its
+  stack: the crew's batches first, else a piece of rayon work (`rayon::yield_now`), else it spins,
+  for as long as anyone uses the pool. Rayon has no setting for its own spin (32 rounds, then
+  sleep), and this needs none. At most N threads work for an N-worker world, where it was 2N - 1.
+- **A batch is never rayon work.** A system that waits for `spatial:rays` takes other rayon work
+  meanwhile; a stolen batch would enter the waiting thread's instance again.
+- **The loop starts with the pool, not with the tick.** The first version sent it to the threads
+  as a rayon broadcast each tick and hung: rayon runs a broadcast inside any wait, so a thread that
+  waited for a piece could sit in the loop until the tick ended, and the tick waited for that
+  piece. `sims_that_share_a_pool_tick_at_once` (`ae_sim --test sandbox`) hung each time.
+- **A busy helper is not waited for.** The lead closes a batch when its own turn ends, and waits
+  only for the threads that joined. Sims with the same worker count take turns on their pool.
+- **Nav's jobs are a rayon pool** (`nav-worker-N`): a repair's `par_map` steps run on it instead of
+  about 15 rounds of new threads, and replaced hierarchies are freed there. Its size is the
+  efficient cores (2 to 8), or the cores the sim and the render thread leave (2 to 4: 3 here, so
+  a repair runs on 3 threads where it had 8). `AE_JOB_THREADS` sets another.
+- **Nothing starts rayon's global pool**: module compilation and the water's detail maps run on
+  threads that end with them (`ae_threads::loading`).
+- **The client's default workers** (`ae_threads::sim_threads`, Linux) leave a fast core to the
+  render thread: 8 here as before, 5 instead of 6 on 6 cores.
+
+`ae-headless` at 8 workers: 43 threads before, 12 after. Digests are unchanged: a 1,800-tick bot
+battle recorded by master replays with all 60 checkpoints equal at 1, 4, 8 and 12 workers.
+
+**Cores** (`ae_threads::place`, Linux; docs/architecture.md § L1). By each kind's role:
+
+| cores | threads |
+|---|---|
+| fast | `sim`, `sim-pool-N`, `gpu-render`, `ae-record-N` |
+| efficient | `nav-worker-N` (a tick waits for a late job: `AE_PLACE=class,jobs=fast` to compare), `terrain edits`, `audio-loader`, `wasm-epoch` |
+| any | main, SDL's audio callback, `module watch` (it starts cargo), `load-N` |
+
+Left: timings against master (the 10,000-a-side battle here, `AE_PLACE` `class` against `cores`,
+3 job threads against 8) and on the DGX Spark, the one machine here with two kinds of core;
+placement on Windows.
+
 ## Parallel sections and thread pools measured (2026-12-07)
 
 The question: `ae_ecs` picks a loop's split and width by timing (`Schedule::Bandit`, discounted
@@ -14730,25 +14773,16 @@ digest on both. What does not work there:
   - the serial steps left in `contexts` and `statuses` are each a pass over every `Unit` (60-90
     µs) and per-command work: counts kept as units change would replace the passes;
   - the hierarchy install's 4-7 ms spike (purge 1.2 ms, routes 1.0, crowd 0.6, slots 0.5);
-  - the `Par` pool (`sim-par-*`, N threads) is not the crew (`sim-worker-*`): when a host
-    system hands it work (nav's step, the ground samplers since item 26 of § Ground service,
-    uprightness and unit volumes), the sim thread sleeps while the crew's helpers run the layer's module systems
-    beside it, up to 2N − 1 busy threads for an N-worker world (layer 5: the 4 samplers' threads
-    beside `scan`, `craters` and `judge`). Measured only on 24 cores, where it costs nothing; on
-    about N cores it would oversubscribe. The fix: the crew takes native jobs (work ranges, as
-    for module systems) and nav, the sensors and the samplers run on it;
   - the field cache at its cap (2,048) in long fights: 16,228 fields dropped (evictions and
     repair purges together) against 15,221 field jobs in `--battle2`'s last window, so most
     builds replace an evicted field; a larger cap costs memory, and each eviction scans every
     field;
   - the client's default workers (half the cores up to 8): 12 saved 6% of the fight's tick for
     15% more CPU; decide after the work on one thread shrinks;
-  - one thread budget for the crew and nav (and the crew's spin), for machines with fewer cores;
   - a width tuner per site only where a section turns out not to scale.
 
-  Decided against: hierarchy repairs on `sim-par` instead of scoped threads. They run on nav's
-  job workers during the tick, so their pieces would queue ahead of the tick's own sections;
-  starting the threads costs about 0.04 ms a tick.
+  Decided against: hierarchy repairs on the sim's pool. They run on nav's
+  job workers during the tick, so their pieces would queue ahead of the tick's own sections.
 - **`host(spatial)` has no reader in Skirmish.** It rebuilds its grid every tick (0.13 ms at
   10,000 units). Drop it from Skirmish's schedule, or use it for `nearest_enemy`.
 - **Remove or improve the lesser water tiers.** Only `full` looks good (2026-12-07, battle2 at

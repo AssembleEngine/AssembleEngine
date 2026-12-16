@@ -7,6 +7,7 @@ edition.workspace = true
 [dependencies]
 ae_bench.workspace = true
 ae_profile.workspace = true
+ae_threads.workspace = true
 ae_nav.workspace = true
 ae_net.workspace = true
 ae_replay.workspace = true

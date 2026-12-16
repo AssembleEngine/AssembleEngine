@@ -251,12 +251,14 @@ pub(crate) struct Texels {
 pub(crate) fn texels() -> &'static Texels {
     static TEXELS: OnceLock<Texels> = OnceLock::new();
     TEXELS.get_or_init(|| {
-        let (static_map, rms) = static_map(STATIC_SIZE);
-        Texels {
-            ripples: ripple_frames(RIPPLE_SIZE, RIPPLE_FRAMES, rms),
-            static_map,
-            foam: foam(FOAM_SIZE),
-        }
+        ae_threads::loading(|| {
+            let (static_map, rms) = static_map(STATIC_SIZE);
+            Texels {
+                ripples: ripple_frames(RIPPLE_SIZE, RIPPLE_FRAMES, rms),
+                static_map,
+                foam: foam(FOAM_SIZE),
+            }
+        })
     })
 }
 

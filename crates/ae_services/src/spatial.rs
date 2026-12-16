@@ -350,7 +350,7 @@ pub(crate) struct Rays {
     allies: Vec<Option<u32>>,
     moved: Vec<[f32; 3]>,
     ground: Option<(Arc<GroundVersion>, f32)>,
-    /// The nav service's pool (`Par::shared`), which takes a call's rays
+    /// The sim's pool (`Par::shared`), which takes a call's rays
     /// from [`MIN_POOLED_RAYS`] up.
     par: Par,
 }

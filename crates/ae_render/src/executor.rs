@@ -429,6 +429,7 @@ impl<R> Executor<R> {
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(n)
                         .thread_name(|i| format!("ae-record-{i}"))
+                        .start_handler(|_| ae_threads::place(ae_threads::Role::Render))
                         .build()?,
                 ),
             },

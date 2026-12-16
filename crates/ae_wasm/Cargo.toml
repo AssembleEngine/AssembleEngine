@@ -6,5 +6,6 @@ edition.workspace = true
 
 [dependencies]
 ae_ecs.workspace = true
+ae_threads.workspace = true
 anyhow.workspace = true
 wasmtime.workspace = true

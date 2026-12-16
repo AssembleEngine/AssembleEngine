@@ -11,6 +11,7 @@ ae_text.workspace = true
 ae_ui.workspace = true
 ae_wasm.workspace = true
 ae_store.workspace = true
+ae_threads.workspace = true
 ae_render_abi.workspace = true
 wasmtime.workspace = true
 rspirv = "0.13"

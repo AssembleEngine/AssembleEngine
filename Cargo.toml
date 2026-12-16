@@ -33,6 +33,7 @@ ae_wasm = { path = "crates/ae_wasm" }
 ae_sim = { path = "crates/ae_sim" }
 ae_services = { path = "crates/ae_services" }
 ae_profile = { path = "crates/ae_profile" }
+ae_threads = { path = "crates/ae_threads" }
 ae_bench = { path = "crates/ae_bench" }
 ae_abi = { path = "crates/ae_abi" }
 ae_math = { path = "crates/ae_math" }

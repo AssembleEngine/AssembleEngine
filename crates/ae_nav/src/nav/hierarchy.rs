@@ -19,6 +19,7 @@ use crate::math::{CellPos, SectorPos, WorldGeometry, WorldPos};
 use crate::nav::base::{diagonal_corner_ok, traversal_cost_units, MovementProfile, ProfileGrid};
 use crate::nav::fields::sector_dijkstra;
 use crate::terrain::Terrain;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -425,38 +426,33 @@ fn node_costs(
     (boundary, edges)
 }
 
-/// Run `f` over `items` on up to `threads` scoped threads. Results are
-/// returned in item order, so the output is independent of thread count.
+/// Run `f` over `items` in up to `threads` pieces, on the pool the caller is
+/// in (a repair's: nav's jobs; a world's first build: the sim's) or else on
+/// the process's pool of `threads`. Results are returned in item order, so
+/// the output is independent of thread count.
 fn par_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = threads.max(1).min(items.len().max(1));
     if threads <= 1 {
         return items.iter().map(&f).collect();
     }
-    let chunk = items.len().div_ceil(threads);
-    // Each call starts its own scoped threads: the pool size is `threads`.
-    let section = ae_profile::par::section("nav.hierarchy.par_map", items.len(), threads, false);
-    let section = &section;
-    crate::thread_load::idle(|| {
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = items
-                .chunks(chunk)
-                .enumerate()
-                .map(|(i, c)| {
-                    let f = &f;
-                    scope.spawn(move || {
-                        crate::thread_load::register(&format!("hierarchy-helper-{i}"));
-                        let _b = crate::thread_load::busy();
-                        let _c = section.chunk();
-                        c.iter().map(f).collect::<Vec<R>>()
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().expect("hierarchy worker panicked"))
-                .collect()
-        })
-    })
+    let inside = rayon::current_thread_index().is_some();
+    let section = ae_profile::par::section("nav.hierarchy.par_map", items.len(), threads, inside);
+    let run = || {
+        let pieces: Vec<Vec<R>> = items
+            .par_chunks(items.len().div_ceil(threads))
+            .map(|c| {
+                let _b = crate::thread_load::busy();
+                let _c = section.chunk();
+                c.iter().map(&f).collect()
+            })
+            .collect();
+        pieces.into_iter().flatten().collect()
+    };
+    if inside {
+        run()
+    } else {
+        crate::thread_load::idle(|| ae_threads::shared(threads).install(run))
+    }
 }
 
 impl ProfileHierarchy {

@@ -150,6 +150,7 @@ impl GroundThread {
         let handle = std::thread::Builder::new()
             .name("terrain edits".into())
             .spawn(move || {
+                ae_threads::place(ae_threads::Role::Background);
                 let mut shown = Shown::new(source, start);
                 while !stop2.load(Ordering::Relaxed) {
                     // The latest version and every rect since the last

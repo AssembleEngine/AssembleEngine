@@ -20,5 +20,5 @@ pub mod rng;
 pub mod scenario;
 pub mod service;
 pub mod terrain;
-pub mod thread_load;
+pub use ae_threads::load as thread_load;
 pub mod workers;

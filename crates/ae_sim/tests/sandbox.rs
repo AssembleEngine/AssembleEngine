@@ -224,3 +224,32 @@ fn the_shadow_holds_the_previous_ticks_position() -> Result<()> {
     ensure!(spawned > 0, "stress churn spawns units");
     Ok(())
 }
+
+/// Runtimes of one worker count share a pool, and their ticks may come at
+/// once (the tests of one binary do this all the time).
+#[test]
+fn sims_that_share_a_pool_tick_at_once() -> Result<()> {
+    let wasm = ae_sim::build::game("sandbox")?;
+    let digests = std::thread::scope(|scope| {
+        let sims: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| -> Result<_> {
+                    let cfg = RuntimeConfig {
+                        max_workers: 4,
+                        ..RuntimeConfig::default()
+                    };
+                    let mut rt = Runtime::new(&wasm, cfg)?;
+                    let mut world = rt.world(4_000)?;
+                    for _ in 0..400 {
+                        rt.tick(&mut world, 4)?;
+                    }
+                    Ok(rt.digest(&world)?.total)
+                })
+            })
+            .collect();
+        let join = |s: std::thread::ScopedJoinHandle<_>| s.join().expect("a sim's thread");
+        sims.into_iter().map(join).collect::<Result<Vec<_>>>()
+    })?;
+    assert!(digests.windows(2).all(|d| d[0] == d[1]), "{digests:x?}");
+    Ok(())
+}

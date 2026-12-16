@@ -603,8 +603,8 @@ pub fn threads() -> Vec<ThreadSample> {
 /// A group of threads' use between two [`threads`] samples.
 #[derive(Clone, Debug, Default)]
 pub struct ThreadGroup {
-    /// The threads' name without its trailing number (`sim-worker-3` →
-    /// `sim-worker-`).
+    /// The threads' name without its trailing number (`sim-pool-3` →
+    /// `sim-pool-`).
     pub name: String,
     pub threads: u32,
     pub cpu_ns: u64,
