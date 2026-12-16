@@ -9027,7 +9027,7 @@ and nav, sensors and the loaders split work by fixed rules.
 | threads | size | what runs on them |
 |---|---|---|
 | the sim crew (`sim-worker-N`, `ae_sim::crew`) | `--workers` - 1 helpers, spinning 20,000 times before they sleep | module systems' row-range jobs; stream systems on one worker |
-| nav's rayon pool (`sim-par-N`, `ae_nav::par::Par`) | `worker_count` (the sim's workers) | avoidance, collision, steering passes, sorts; `spatial:rays` calls of 64 rays or more (since 2026-12-16) |
+| nav's rayon pool (`sim-par-N`, `ae_nav::par::Par`) | `worker_count` (the sim's workers) | avoidance, collision, steering passes, sorts, the loops over every unit and the plugin's column copies; `spatial:rays` calls of 64 rays or more (since 2026-12-16) |
 | rayon's global pool | one per core (24 here) | sensor stamping (one piece per allyteam), `ae_spatial`'s batches (no runtime caller), the water's detail maps at load |
 | nav's job pool (`nav-worker-N`, `ComputePool`) | 2 | flow-field builds and hierarchy repairs |
 | scoped threads per call | as asked, or one per core | hierarchy builds and repairs (`par_map`), the terrain's heightmap and tileset at load |
@@ -14269,6 +14269,38 @@ So a heap with pages or blocks of each worker's own has nothing left to give the
 
 - TODO: `view_rows` still costs 1.25 (Spark) to 1.6 times (PC) its one-worker time at 8 workers with both.
   Not looked into.
+
+### Navigation's loops over every unit (2026-12-16)
+
+`host(nav)` is half the battle's tick. Its searches, avoidance and collision ran on nav's pool, but many
+plain loops over every unit around them did not. These now run there in pieces (`Par::each`):
+the copies of the bodies in and out, steering's first pass, yielding, avoidance's input, the velocities,
+the modes and the progress check. What such a loop decides for the whole service (counters, first moves)
+is applied afterwards in unit order, so the digest does not depend on the pieces.
+
+The plugin (`ae_services::nav`) sorted its units by entity every tick to match them to rows. It now keeps
+an index from entity to unit, follows the service's `swap_remove` when units go, and reads and writes the
+columns on the pool.
+
+The recording and window of the heap table above, one observer, 8 workers, four alternated rounds on each
+machine, mean ms:
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| tick | 19.65 | 18.59 | 18.98 | 18.14 |
+| tick and stream | 21.75 | 20.69 | 20.90 | 20.05 |
+| `host(nav)` | 10.46 | 9.43 | 10.15 | 9.52 |
+| of it, the plugin's matching, copies and orders | 0.89 | 0.35 | 0.61 | 0.35 |
+| steering | 2.20 | 2.04 | 1.94 | 1.83 |
+| progress | 0.31 | 0.09 | 0.28 | 0.12 |
+| avoidance | 3.22 | 3.15 | 3.24 | 3.18 |
+
+Every run ended on the replay's digest.
+
+- TODO: these steps of the service still run on one thread (PC, ms a tick): contexts 1.31, statuses 0.64,
+  commands 0.28, jobs 0.22. Avoidance and steering also have serial parts left.
+- TODO: on the Spark 0.27 ms of `host(nav)` is in none of its timed parts (PC: 0.03). It is probably the
+  hand-over from the sim's thread to nav's pool, which the step's time included before. Not looked into.
 
 ## Test run times (2026-12-13)
 
