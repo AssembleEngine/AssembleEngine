@@ -19,7 +19,7 @@
 //! happens.
 
 use crate::{Access, ComponentId, EntityId, MAX_QUERY_TERMS, Term};
-use ae_ecs::{EntityColumns, QueryDesc, QueryId};
+use ae_ecs::{EntityColumns, QueryDesc, QueryId, ReadGuard};
 pub use ae_ecs::{PagePool, PageSource};
 use anyhow::{Context, Result, bail, ensure};
 use std::alloc::Layout;
@@ -57,6 +57,60 @@ pub struct World {
     ecs: ae_ecs::World,
     /// Byte size of each registered component.
     sizes: HashMap<ComponentId, usize>,
+}
+
+/// A [`World`] held for reading ([`World::reading`]).
+pub struct Reading<'w> {
+    world: &'w World,
+    store: ReadGuard<'w>,
+}
+
+impl Reading<'_> {
+    /// [`World::component_size`].
+    pub fn component_size(&self, component: ComponentId) -> Result<usize> {
+        self.world.component_size(component)
+    }
+
+    /// [`World::get_component`].
+    pub fn get_component(&self, entity: EntityId, component: ComponentId) -> Option<*const u8> {
+        if entity.0 == 0 {
+            return None;
+        }
+        self.store.get_ptr_by_id(ecs_entity(entity), ecs_id(component))
+    }
+
+    fn alive(&self, entity: EntityId) -> bool {
+        entity.0 != 0 && self.store.is_alive(ecs_entity(entity))
+    }
+
+    /// [`World::parent`].
+    pub fn parent(&self, entity: EntityId) -> Option<EntityId> {
+        if !self.alive(entity) {
+            return None;
+        }
+        self.store.parent(ecs_entity(entity)).map(|p| EntityId(p.id()))
+    }
+
+    /// The children of `entity` appended to `out`, in the order they were
+    /// linked.
+    pub fn children(&self, entity: EntityId, out: &mut Vec<EntityId>) {
+        if self.alive(entity) {
+            out.extend(self.store.children(ecs_entity(entity)).map(|c| EntityId(c.id())));
+        }
+    }
+
+    /// Whether any entity has a parent or children.
+    pub fn has_links(&self) -> bool {
+        self.store.store().hierarchy_len() > 0
+    }
+
+    /// `(child, parent)` appended to `out` for each of `ids` that is alive
+    /// and has a parent (a streamer's batch).
+    pub fn parents_of(&self, ids: &[u64], out: &mut Vec<(u64, u64)>) {
+        if self.has_links() {
+            out.extend(ids.iter().filter_map(|&id| Some((id, self.parent(EntityId(id))?.0))));
+        }
+    }
 }
 
 fn ecs_id(c: ComponentId) -> ae_ecs::ComponentId {
@@ -260,38 +314,7 @@ impl World {
 
     /// The parent of `entity`, if it is alive and has one.
     pub fn parent(&self, entity: EntityId) -> Option<EntityId> {
-        if !self.entity_alive(entity) {
-            return None;
-        }
-        self.ecs.read(0).parent(ecs_entity(entity)).map(|p| EntityId(p.id()))
-    }
-
-    /// The children of `entity` appended to `out`, in the order they were
-    /// linked.
-    pub fn children(&self, entity: EntityId, out: &mut Vec<EntityId>) {
-        if !self.entity_alive(entity) {
-            return;
-        }
-        out.extend(self.ecs.read(0).children(ecs_entity(entity)).map(|c| EntityId(c.id())));
-    }
-
-    /// `(child, parent)` appended to `out` for each of `ids` that is alive
-    /// and has a parent (a streamer's batch: one read of the world).
-    pub fn parents_of(&self, ids: &[u64], out: &mut Vec<(u64, u64)>) {
-        let view = self.ecs.read(0);
-        let store = view.store();
-        if store.hierarchy_len() == 0 {
-            return;
-        }
-        for &id in ids {
-            let e = ae_ecs::Entity::from_raw(id);
-            if id != 0
-                && store.is_alive(e)
-                && let Some(p) = store.parent(e)
-            {
-                out.push((id, p.id()));
-            }
-        }
+        self.reading().parent(entity)
     }
 
     /// One past the highest index of a live entity (1 when none is): an
@@ -306,11 +329,6 @@ impl World {
             }
         }
         top + 1
-    }
-
-    /// Whether any entity has a parent or children.
-    pub fn has_links(&self) -> bool {
-        self.ecs.read(0).store().hierarchy_len() > 0
     }
 
     /// `f(child, parent)` for every entity that has a parent, in table
@@ -334,10 +352,18 @@ impl World {
     /// `component` of `entity` in place, or `None` when the entity is not
     /// alive or lacks it. Valid until the next structural change.
     pub fn get_component(&self, entity: EntityId, component: ComponentId) -> Option<*const u8> {
-        if entity.0 == 0 {
-            return None;
+        self.reading().get_component(entity, component)
+    }
+
+    /// The world held for reading until the result is dropped, for many
+    /// lookups: holding it counts one reader on memory that every reading
+    /// thread shares, which costs far more than a lookup when several
+    /// threads do it at once. The lookups themselves write nothing.
+    pub fn reading(&self) -> Reading<'_> {
+        Reading {
+            world: self,
+            store: self.ecs.read(0),
         }
-        self.ecs.read(0).get_ptr_by_id(ecs_entity(entity), ecs_id(component))
     }
 
     /// A cached query from AND terms (`Without` terms exclude).

@@ -166,7 +166,8 @@ impl Worker {
         let ctx = self.instance.store.data_mut();
         ctx.ids = Some(batch.ids.clone());
         ctx.spatial = batch.spatial.clone();
-        ctx.world = Some(batch.world);
+        // SAFETY: the world the batch was made for; let go of below.
+        ctx.world = Some(unsafe { batch.world.hold() });
         ctx.stream = batch
             .stream
             .as_ref()

@@ -39,7 +39,7 @@
 use crate::command::{Command, CommandBuffer};
 use crate::host::{HostPlugin, SpatialIndex, StreamAnswers};
 use crate::stream::{self, Part};
-use ae_store::backend::World;
+use ae_store::backend::{Reading, World};
 use ae_store::{ComponentId, EntityId};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
@@ -112,8 +112,7 @@ impl SchemaTables {
 pub struct WorldPtr(pub *const World);
 
 // SAFETY: the pointer is valid for the batch's whole run, and every use is a
-// read (`World::get_component`, which takes `&World`) between sync points;
-// no worker mutates the world.
+// read (through `&World`) between sync points; no worker mutates the world.
 unsafe impl Send for WorldPtr {}
 unsafe impl Sync for WorldPtr {}
 
@@ -123,6 +122,33 @@ impl WorldPtr {
     /// Only during the batch the pointer was made for.
     pub(crate) unsafe fn get<'w>(self) -> &'w World {
         unsafe { &*self.0 }
+    }
+
+    /// The world held for a worker's whole batch: its lookups
+    /// (`ae_get`, `ae_parent`) are many, and holding the world for each
+    /// made the workers wait on each other.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::get`]; dropped before the batch ends.
+    pub(crate) unsafe fn hold(self) -> HeldWorld {
+        HeldWorld(unsafe { self.get() }.reading())
+    }
+}
+
+/// [`WorldPtr::hold`]: a worker's, from the start of its batch to the end.
+pub struct HeldWorld(Reading<'static>);
+
+// SAFETY: it only reads the world (as `WorldPtr`), and its count of readers
+// is atomic; the worker that holds it is moved between threads only while it
+// holds none.
+unsafe impl Send for HeldWorld {}
+
+impl std::ops::Deref for HeldWorld {
+    type Target = Reading<'static>;
+
+    fn deref(&self) -> &Reading<'static> {
+        &self.0
     }
 }
 
@@ -135,8 +161,8 @@ pub struct WorkerCtx {
     /// The spatial index of the current batch, if a host system built one.
     pub spatial: Option<Arc<SpatialIndex>>,
     /// The world of the current batch (read-only: structural changes wait
-    /// for the layer's sync point), for `ae_get`.
-    pub world: Option<WorldPtr>,
+    /// for the layer's sync point), for `ae_get`, `ae_parent` and the rest.
+    pub world: Option<HeldWorld>,
     /// The running system's `get` list (stable component ids).
     pub gets: [u64; ae_abi::MAX_GETS],
     pub get_count: u32,
@@ -357,9 +383,8 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
         "ae_parent",
         |caller: Caller<'_, WorkerCtx>, entity: u64| -> wasmtime::Result<u64> {
             let run = || -> Result<u64> {
-                let world = caller.data().world.context("`ae_parent` outside a system call")?;
-                // SAFETY: `ctx.world` is set only while its batch runs.
-                let world = unsafe { world.get() };
+                let world = caller.data().world.as_ref();
+                let world = world.context("`ae_parent` outside a system call")?;
                 Ok(world.parent(EntityId(entity)).map_or(0, |p| p.0))
             };
             run().map_err(trap)
@@ -371,9 +396,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
         |caller: Caller<'_, WorkerCtx>, entity: u64, out: u32, cap: u32| -> wasmtime::Result<u32> {
             let run = || -> Result<u32> {
                 let ctx = caller.data();
-                let world = ctx.world.context("`ae_children` outside a system call")?;
-                // SAFETY: `ctx.world` is set only while its batch runs.
-                let world = unsafe { world.get() };
+                let world = ctx.world.as_ref().context("`ae_children` outside a system call")?;
                 let mut children = Vec::new();
                 world.children(EntityId(entity), &mut children);
                 let n = children.len().min(cap as usize);
@@ -516,9 +539,7 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     ctx.gets[..ctx.get_count as usize].contains(&component),
                     "system gets component {component:#x} without declaring it in `get`"
                 );
-                let world = ctx.world.context("`ae_get` outside a system call")?;
-                // SAFETY: `ctx.world` is set only while its batch runs.
-                let world = unsafe { world.get() };
+                let world = ctx.world.as_ref().context("`ae_get` outside a system call")?;
                 let Some(src) = world.get_component(EntityId(entity), id) else {
                     return Ok(0);
                 };
@@ -596,9 +617,9 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
             let mut run = || -> Result<()> {
                 let record = caller.data().memory.read(ptr, len as usize)?;
                 let memory = caller.data().memory.shared().clone();
-                // SAFETY: `ctx.world` is set only while its batch runs.
-                let world = unsafe { caller.data().world.context("no world to stream")?.get() };
-                let stream = streaming(&mut caller)?;
+                let WorkerCtx { world, stream, .. } = caller.data_mut();
+                let stream = stream.as_mut().context("only a stream system may stream")?;
+                let world = world.as_ref().context("no world to stream")?;
                 let sim = std::ptr::slice_from_raw_parts(memory.data().as_ptr().cast::<u8>(), memory.data_size());
                 let mut parts = Vec::new();
                 // SAFETY: the sim's memory; the batch names the range's
