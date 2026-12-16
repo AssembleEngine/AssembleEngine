@@ -1,8 +1,9 @@
 //! Golden digests for the navigation services.
 //!
-//! The expected values were produced by running the same code
-//! (`common/golden_body.rs`) against the original `pathsim` prototype, so a pass
-//! means the lift is bit-faithful. The test must pass unchanged on every
+//! The crowd's value comes from running the same code
+//! (`common/golden_body.rs`) against the original `pathsim` prototype: a pass
+//! means that lift is bit-faithful. The others were pathsim's until the
+//! ground became a height per corner, and are this code's. The test must pass unchanged on every
 //! platform the engine supports (x86-64 Linux/Windows, aarch64): it is the
 //! cross-platform float determinism check for the f32 body math.
 
@@ -10,10 +11,10 @@ extern crate ae_nav as lib;
 include!("common/golden_body.rs");
 
 const EXPECTED: &[(&str, u64)] = &[
-    ("terrain", 0x06002f817ce0cac0),
+    ("terrain", 0xbe200693d99df9a5),
     ("hierarchy_stats", 0x85d457b54c9da41e),
-    ("context", 0x019b9297739e17be),
-    ("flow_field", 0x290d596eff7f1038),
+    ("context", 0x64cfda1929845e8a),
+    ("flow_field", 0xcbeeb870a9c57389),
     ("crowd", 0x644a01026fa862f6),
 ];
 

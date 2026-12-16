@@ -49,6 +49,7 @@ const CROWD_REKEYS_PER_UPDATE: usize = 32;
 const CROWD_QUEUED_TICKS: u32 = 45;
 use crate::nav::fields::{FieldCache, FieldCacheStats, FieldKey, FlowField};
 use crate::nav::hierarchy::{NavHierarchy, NavStats, Portal, ProfileHierarchy};
+use crate::nav::pace::{accel, on_ground, pace};
 use crate::nav::planner::{
     build_context, context_key, field_recipe, regions_ahead, route_polyline, ContextKey, DestContext,
 };
@@ -716,6 +717,8 @@ pub struct NavService {
     last_avoidance_ms: f64,
     /// The last tick's avoidance input, kept for its allocation.
     agents: Vec<Agent>,
+    /// The last tick's top speeds ([`pace`]), kept for their allocation.
+    tops: Vec<f32>,
     nav: NavRuntimeStats,
     latency_ticks: Vec<u64>,
     latency_ms: Vec<f64>,
@@ -842,6 +845,7 @@ impl NavService {
             collision_stats: CollisionStats::default(),
             last_avoidance_ms: 0.0,
             agents: Vec::new(),
+            tops: Vec::new(),
             nav: NavRuntimeStats {
                 worker_count: cfg.nav_worker_count,
                 ..Default::default()
@@ -2513,7 +2517,8 @@ impl NavService {
     fn update_crowd(&mut self) {
         let tick = self.tick;
         {
-            let geom = &self.hierarchy.terrain.geom;
+            let terrain = &self.hierarchy.terrain;
+            let geom = &terrain.geom;
             let movers = self.units.iter().filter_map(|u| {
                 if u.cohort_id.is_none() || u.arrived || u.unreachable || u.arrival_phase {
                     return None;
@@ -2528,7 +2533,9 @@ impl NavService {
                     return None;
                 }
                 let along = (u.body.vel.x * to.x + u.body.vel.y * to.y) / d;
-                Some((u.body.pos, u.body.radius, (along / u.max_speed).clamp(0.0, 1.0)))
+                // Of what the ground lets it go at: a slow hill is no jam.
+                let top = u.max_speed * pace(terrain, u.body.pos, to.scaled(1.0 / d));
+                Some((u.body.pos, u.body.radius, (along / top).clamp(0.0, 1.0)))
             });
             self.traffic.update(&self.crowd, geom, movers);
         }
@@ -3517,18 +3524,28 @@ impl NavService {
             self.nav.stranded_units += out.stranded_units;
             self.nav.local_recenters += out.local_recenters;
         }
-        // Yielding rule (see `NavConfig::yield_after_ticks`): 20-tick phases,
-        // one in three spent backing off at 30% speed.
+        // The ground's share of each unit's speed, then the yielding rule (see
+        // `NavConfig::yield_after_ticks`): 20-tick phases, one in three spent
+        // backing off at 30% speed.
         let ya = self.cfg.yield_after_ticks;
-        if ya > 0 {
+        let mut tops = std::mem::take(&mut self.tops);
+        tops.resize(n, 0.0);
+        {
+            let terrain = &*h.terrain;
             let piece = self.par.piece(n);
             let work: Vec<_> = (self.units.chunks_mut(piece))
-                .zip(desired.chunks_mut(piece).zip(nav_driven.chunks(piece)))
+                .zip(desired.chunks_mut(piece))
+                .zip(nav_driven.chunks(piece).zip(tops.chunks_mut(piece)))
                 .collect();
-            let yields = self.par.each(n, work, |(units, (desired, driven))| {
+            let yields = self.par.each(n, work, |((units, desired), (driven, tops))| {
                 let mut yields = 0;
                 for (k, u) in units.iter_mut().enumerate() {
-                    if !driven[k] || u.stuck_ticks < ya {
+                    tops[k] = u.max_speed;
+                    if !driven[k] {
+                        continue;
+                    }
+                    (desired[k], tops[k]) = on_ground(terrain, u.body.pos, desired[k], u.max_speed);
+                    if ya == 0 || u.stuck_ticks < ya {
                         continue;
                     }
                     let phase = (u.stuck_ticks / 20 + crate::rng::hash2(0x71E1D, u.id as i32, 0)) % 3;
@@ -3554,7 +3571,7 @@ impl NavService {
             let t0 = Instant::now();
             let mut agents = std::mem::take(&mut self.agents);
             agents.resize(n, Agent::default());
-            let units = &self.units;
+            let (units, tops) = (&self.units, &tops);
             self.par.chunks_mut_at(&mut agents, |start, chunk| {
                 for (k, agent) in chunk.iter_mut().enumerate() {
                     let i = start + k;
@@ -3575,7 +3592,7 @@ impl NavService {
                         pos: u.body.pos,
                         vel: u.body.vel,
                         radius: u.body.radius,
-                        max_speed: u.max_speed,
+                        max_speed: tops[i],
                         pref,
                         avoids: !Self::braking(u),
                         moving: nav_driven[i],
@@ -3595,16 +3612,20 @@ impl NavService {
             self.agents = agents;
             self.last_avoidance_ms = t0.elapsed().as_secs_f64() * 1000.0;
         }
+        self.tops = tops;
         // Velocity update with explicit acceleration limits.
         let (desired, driven) = (&desired, &nav_driven);
+        let terrain = &*h.terrain;
         self.par.chunks_mut_at(&mut self.units, |start, chunk| {
             for (k, u) in chunk.iter_mut().enumerate() {
                 let i = start + k;
-                let max_dv = u.accel * dt;
+                // What it can change its velocity by, towards `delta`.
+                let limit = |u: &Unit, delta: WorldPos| u.accel * dt * accel(terrain, u.body.pos, u.body.vel, delta);
                 if Self::braking(u) {
                     // A stopped unit brakes at full rate, outside avoidance:
                     // sharing it with units still streaming behind would carry
                     // it along for seconds. Neighbours avoid it instead.
+                    let max_dv = limit(u, u.body.vel.scaled(-1.0));
                     let vlen = u.body.vel.length();
                     u.body.vel = if vlen > max_dv {
                         u.body.vel.scaled((vlen - max_dv) / vlen)
@@ -3616,7 +3637,7 @@ impl NavService {
                 if avoiding && !driven[i] {
                     // Making way (or returning to the slot) at a gentle rate.
                     let delta = desired[i].sub(u.body.vel);
-                    let lim = max_dv * 0.5;
+                    let lim = limit(u, delta) * 0.5;
                     u.body.vel = u.body.vel.add(if delta.length() > lim {
                         delta.normalized_or(WorldPos::ZERO).scaled(lim)
                     } else {
@@ -3642,6 +3663,7 @@ impl NavService {
                 }
                 if !driven[i] {
                     u.desired_speed = 0.0;
+                    let max_dv = limit(u, u.body.vel.scaled(-1.0));
                     let vlen = u.body.vel.length();
                     if vlen > 1e-4 {
                         u.body.vel = u.body.vel.scaled(((vlen - max_dv) / vlen).max(0.0));
@@ -3649,6 +3671,7 @@ impl NavService {
                     continue;
                 }
                 let delta = desired[i].sub(u.body.vel);
+                let max_dv = limit(u, delta);
                 let delta = if delta.length() > max_dv {
                     delta.normalized_or(WorldPos::ZERO).scaled(max_dv)
                 } else {

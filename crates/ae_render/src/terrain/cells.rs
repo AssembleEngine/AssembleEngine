@@ -34,12 +34,19 @@ impl CellArray {
         height: impl Fn(usize, usize) -> f32,
         material: impl Fn(usize, usize) -> u8,
     ) -> Self {
+        Self::of_corners(cells, |x, y| Heightmap::corner(cells, &height, x, y), material)
+    }
+
+    /// A ground whose corners are `corner` high.
+    pub fn of_corners(
+        cells: (usize, usize),
+        corner: impl Fn(usize, usize) -> f32,
+        material: impl Fn(usize, usize) -> u8,
+    ) -> Self {
         let all = |w: usize, h: usize| (0..h).flat_map(move |y| (0..w).map(move |x| (x, y)));
         Self {
             cells,
-            corners: all(cells.0 + 1, cells.1 + 1)
-                .map(|(x, y)| Heightmap::corner(cells, &height, x, y))
-                .collect(),
+            corners: all(cells.0 + 1, cells.1 + 1).map(|(x, y)| corner(x, y)).collect(),
             materials: all(cells.0, cells.1).map(|(x, y)| material(x, y)).collect(),
         }
     }

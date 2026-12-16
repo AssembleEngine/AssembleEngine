@@ -38,6 +38,7 @@ const CROWD_REKEYS_PER_UPDATE: usize = 32;
 const CROWD_QUEUED_TICKS: u32 = 45;
 use crate::nav::fields::{FieldCache, FieldCacheStats, FieldKey, FlowField};
 use crate::nav::hierarchy::{NavHierarchy, NavStats, Portal, ProfileHierarchy};
+use crate::nav::pace::{accel, on_ground, pace};
 use crate::nav::planner::{
     build_context, context_key, field_recipe, regions_ahead, route_polyline, ContextKey, DestContext,
 };
@@ -2064,7 +2065,8 @@ impl Simulation {
     fn update_crowd(&mut self) {
         let tick = self.tick;
         {
-            let geom = &self.hierarchy.terrain.geom;
+            let terrain = &self.hierarchy.terrain;
+            let geom = &terrain.geom;
             let movers = self.units.iter().filter_map(|u| {
                 if u.cohort_id.is_none() || u.arrived || u.unreachable || u.arrival_phase {
                     return None;
@@ -2079,7 +2081,9 @@ impl Simulation {
                     return None;
                 }
                 let along = (u.body.vel.x * to.x + u.body.vel.y * to.y) / d;
-                Some((u.body.pos, u.body.radius, (along / u.max_speed).clamp(0.0, 1.0)))
+                // Of what the ground lets it go at: a slow hill is no jam.
+                let top = u.max_speed * pace(terrain, u.body.pos, to.scaled(1.0 / d));
+                Some((u.body.pos, u.body.radius, (along / top).clamp(0.0, 1.0)))
             });
             self.traffic.update(&self.crowd, geom, movers);
         }
@@ -2903,6 +2907,13 @@ impl Simulation {
             self.nav.stranded_units += out.stranded_units;
             self.nav.local_recenters += out.local_recenters;
         }
+        // The ground's share of each unit's speed (not pathsim's: `nav::pace`).
+        let mut tops: Vec<f32> = self.units.iter().map(|u| u.max_speed).collect();
+        for (i, u) in self.units.iter().enumerate() {
+            if nav_driven[i] {
+                (desired[i], tops[i]) = on_ground(&h.terrain, u.body.pos, desired[i], u.max_speed);
+            }
+        }
         // Yielding rule (see `SimConfig::yield_after_ticks`): 20-tick phases,
         // one in three spent backing off at 30% speed.
         let ya = self.cfg.yield_after_ticks;
@@ -2951,7 +2962,7 @@ impl Simulation {
                         pos: u.body.pos,
                         vel: u.body.vel,
                         radius: u.body.radius,
-                        max_speed: u.max_speed,
+                        max_speed: tops[i],
                         pref,
                         avoids: !Self::braking(u),
                         moving: nav_driven[i],
@@ -2972,13 +2983,16 @@ impl Simulation {
             self.last_avoidance_ms = t0.elapsed().as_secs_f64() * 1000.0;
         }
         // Velocity update with explicit acceleration limits.
+        let terrain = &*h.terrain;
         for i in 0..self.units.len() {
             let u = &mut self.units[i];
-            let max_dv = u.accel * dt;
+            // What it can change its velocity by, towards `delta`.
+            let limit = |u: &Unit, delta: WorldPos| u.accel * dt * accel(terrain, u.body.pos, u.body.vel, delta);
             if Self::braking(u) {
                 // A stopped unit brakes at full rate, outside avoidance:
                 // sharing it with units still streaming behind would carry
                 // it along for seconds. Neighbours avoid it instead.
+                let max_dv = limit(u, u.body.vel.scaled(-1.0));
                 let vlen = u.body.vel.length();
                 u.body.vel = if vlen > max_dv {
                     u.body.vel.scaled((vlen - max_dv) / vlen)
@@ -2990,7 +3004,7 @@ impl Simulation {
             if avoiding && !nav_driven[i] {
                 // Making way (or returning to the slot) at a gentle rate.
                 let delta = desired[i].sub(u.body.vel);
-                let lim = max_dv * 0.5;
+                let lim = limit(u, delta) * 0.5;
                 u.body.vel = u.body.vel.add(if delta.length() > lim {
                     delta.normalized_or(WorldPos::ZERO).scaled(lim)
                 } else {
@@ -3016,6 +3030,7 @@ impl Simulation {
             }
             if !nav_driven[i] {
                 u.desired_speed = 0.0;
+                let max_dv = limit(u, u.body.vel.scaled(-1.0));
                 let vlen = u.body.vel.length();
                 if vlen > 1e-4 {
                     u.body.vel = u.body.vel.scaled(((vlen - max_dv) / vlen).max(0.0));
@@ -3023,6 +3038,7 @@ impl Simulation {
                 continue;
             }
             let delta = desired[i].sub(u.body.vel);
+            let max_dv = limit(u, delta);
             let delta = if delta.length() > max_dv {
                 delta.normalized_or(WorldPos::ZERO).scaled(max_dv)
             } else {

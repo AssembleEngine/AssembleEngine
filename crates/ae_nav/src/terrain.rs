@@ -580,6 +580,17 @@ impl Terrain {
     pub fn cost_at(&self, c: CellPos) -> u8 {
         self.move_cost[self.geom.cell_index(c)]
     }
+    /// The traversal cost of the cell's terrain type alone, without any
+    /// overlays; 255 where it is blocked.
+    #[inline]
+    pub fn type_cost(&self, c: CellPos) -> u8 {
+        let costs = if self.overlay.is_empty() {
+            &self.move_cost
+        } else {
+            &self.base_cost
+        };
+        costs[self.geom.cell_index(c)]
+    }
     pub fn material_at(&self, c: CellPos) -> u8 {
         self.material(c.x, c.y)
     }

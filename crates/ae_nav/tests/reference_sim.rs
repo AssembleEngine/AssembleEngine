@@ -1,8 +1,8 @@
 //! Golden state hashes for the lifted pathsim simulation (`ae_nav::reference`).
 //!
-//! The expected values come from running `common/sim_golden_body.rs` against
-//! the original pathsim crate. A pass means the lift is bit-faithful for the
-//! whole tick: commands, cohorts, flow-field jobs, a terrain repair, ORCA
+//! The expected values were pathsim's until the ground became a height per
+//! corner and units' speed followed it; they are this code's since. They
+//! cover the whole tick: commands, cohorts, flow-field jobs, a terrain repair, ORCA
 //! avoidance and collision. The columnar navigation service is checked
 //! against this reference.
 
@@ -13,13 +13,13 @@ mod p {
 include!("common/sim_golden_body.rs");
 
 const EXPECTED: &[(u64, u64)] = &[
-    (60, 0x3f6cb446c7800fe9),
-    (120, 0x6358d8701137daa9),
-    (180, 0xef07809764f1bf56),
-    (240, 0xd1d30baf014e0c33),
-    (300, 0x8c488805c5659242),
-    (360, 0x11f3d7b2c255ce81),
-    (420, 0x298b2b04d2acd085),
+    (60, 0x4b6bbbb5ee000d2f),
+    (120, 0x427b87df2554c948),
+    (180, 0x7c8af2174f1bcc4e),
+    (240, 0xb81bda456f1b8305),
+    (300, 0x01e657cc11439fb9),
+    (360, 0xd871cb65e19b0da6),
+    (420, 0x45e5fb9593ef4bcf),
 ];
 
 fn check(threads: usize) {

@@ -85,8 +85,12 @@ pub struct Ground {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct NavAgent {
-    /// Top speed, world units per second. Read when the unit joins the
-    /// service.
+    /// Top speed on ordinary level ground, world units per second. Read
+    /// when the unit joins the service. The terrain's cost and its slope in
+    /// the direction of travel change it, by what they cost a path: a unit
+    /// goes 10 / cost times as fast (at most 1.25 times, a road's), slower
+    /// uphill and no faster downhill. Uphill it also gathers speed more
+    /// slowly, and downhill it takes longer to stop.
     pub max_speed: f32,
     /// Movement profile (class) index of the map's profiles.
     pub profile: u32,
@@ -278,7 +282,9 @@ pub struct TerrainEdit {
     /// cells of different edits share gets the mean of what they ask. The
     /// water surface stays either way.
     pub height: i32,
-    /// Traversal cost in tenths (10 = ordinary ground, 1..=255).
+    /// Traversal cost in tenths (10 = ordinary ground, 1..=255): what the
+    /// ground costs a path, and so how fast units go on it
+    /// ([`NavAgent::max_speed`]).
     pub cost: u32,
 }
 
@@ -363,8 +369,8 @@ pub mod repaired {
 /// cell rectangle `(x0, y0)..=(x1, y1)` (clipped to the map), or removes
 /// ([`overlay::REMOVE`], other fields ignored) it. Overlays on a cell add
 /// up (an open cell costs at most 254); unlike a [`TerrainEdit`] of the cost,
-/// removing one restores what was under it. Danger zones, slow fields,
-/// player-placed waypoints. An overlay lands like a terrain edit, with its
+/// removing one restores what was under it, and it only draws paths away: it
+/// slows no unit. Danger zones, player-placed waypoints. An overlay lands like a terrain edit, with its
 /// navigation repair, and is reported by a [`NavRepaired`] without
 /// [`repaired::GROUND`]. It applies to every movement class. Adding an id in
 /// use, or removing one not in use, stops the tick with an error.

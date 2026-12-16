@@ -882,9 +882,9 @@ fn target(width: u32, height: u32) -> TargetInfo {
 /// ground (the bed under water) in metres and the materials.
 fn nav_cells(terrain: &ae_nav::terrain::Terrain) -> Arc<dyn CellGround> {
     let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
-    Arc::new(CellArray::new(
+    Arc::new(CellArray::of_corners(
         cells,
-        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
+        |x, y| terrain.ground.corner(x as i32, y as i32) as f32 * 0.01,
         |x, y| terrain.material(x as i32, y as i32),
     ))
 }

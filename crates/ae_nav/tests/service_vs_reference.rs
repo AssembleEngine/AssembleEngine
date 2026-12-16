@@ -1,4 +1,4 @@
-//! The columnar navigation service against the frozen pathsim reference.
+//! The columnar navigation service against the pathsim reference.
 //!
 //! `same_hashes_as_reference` drives `NavService` through caller-owned body
 //! columns with the scenario of `reference_sim.rs` and must reproduce the
@@ -12,13 +12,13 @@ use ae_nav::service::{BodyColumns, CommandKind, CommandPayload, NavConfig, NavSe
 
 /// Same values as `reference_sim.rs` (pathsim's own output).
 const REFERENCE: &[(u64, u64)] = &[
-    (60, 0x3f6cb446c7800fe9),
-    (120, 0x6358d8701137daa9),
-    (180, 0xef07809764f1bf56),
-    (240, 0xd1d30baf014e0c33),
-    (300, 0x8c488805c5659242),
-    (360, 0x11f3d7b2c255ce81),
-    (420, 0x298b2b04d2acd085),
+    (60, 0x4b6bbbb5ee000d2f),
+    (120, 0x427b87df2554c948),
+    (180, 0x7c8af2174f1bcc4e),
+    (240, 0xb81bda456f1b8305),
+    (300, 0x01e657cc11439fb9),
+    (360, 0xd871cb65e19b0da6),
+    (420, 0x45e5fb9593ef4bcf),
 ];
 
 const ENTITY_BASE: u64 = 0x0000_0001_0000_0000;

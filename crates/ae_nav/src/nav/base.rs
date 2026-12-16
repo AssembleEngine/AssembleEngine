@@ -370,7 +370,7 @@ pub fn traversal_cost_units(terrain: &Terrain, from: CellPos, dx: i32, dy: i32) 
 }
 
 /// Added to a step's cost per decimetre it climbs.
-const CLIMB_COST: i64 = 3;
+pub(crate) const CLIMB_COST: i64 = 3;
 
 /// [`traversal_cost_units`] with the climb read from `slopes`, which must
 /// hold both ends of the edge.

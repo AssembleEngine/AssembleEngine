@@ -95,9 +95,9 @@ pub fn render_graph(args: &[String]) -> Result<()> {
     // The client's terrain source (`terrain_source`).
     let size = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
     let level = (terrain.water_level() != ae_nav::terrain::NO_WATER).then_some(terrain.water_level() as f32 * 0.1);
-    let cells = CellArray::new(
+    let cells = CellArray::of_corners(
         size,
-        |x, y| terrain.ground_height(x as i32, y as i32) as f32 * 0.1,
+        |x, y| terrain.ground.corner(x as i32, y as i32) as f32 * 0.01,
         |x, y| terrain.material(x as i32, y as i32),
     );
     let source = Arc::new(TerrainSource::cells(

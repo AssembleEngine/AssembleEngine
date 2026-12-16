@@ -12,8 +12,8 @@ const CELLS: i32 = 768;
 /// Pinned state hashes (identical in dev and release builds). A change means
 /// the coast generator, its plan or the service changed behaviour; on
 /// another platform, a float determinism failure.
-const COAST_TERRAIN_HASH: u64 = 0x7c54_f08f_c077_ebad;
-const COAST_PLAN_HASH: u64 = 0xeffd_cac6_f659_0b8b;
+const COAST_TERRAIN_HASH: u64 = 0x03a0_a11e_1969_e7be;
+const COAST_PLAN_HASH: u64 = 0xdfe7_8db2_151e_eaf1;
 
 fn depth_at(t: &Terrain, x: i32, y: i32) -> i16 {
     assert!(t.geom.in_bounds(ae_nav::math::CellPos::new(x, y)), "in bounds");

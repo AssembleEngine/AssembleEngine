@@ -20,8 +20,8 @@ const AMPHIBIOUS: u8 = 4;
 /// Pinned state hashes of the two water runs (identical in dev and release
 /// builds). A change means the water rules, the generator or the service
 /// changed behaviour; on another platform, a float determinism failure.
-const LAKE_CROSSING_HASH: u64 = 0x4a57_65ec_d44a_9671;
-const GENERATED_CROSSING_HASH: u64 = 0xcf1a_43c7_b6eb_b6ae;
+const LAKE_CROSSING_HASH: u64 = 0x2c74_ae81_df9f_371b;
+const GENERATED_CROSSING_HASH: u64 = 0x7889_f2f9_f1b6_cb33;
 
 /// Dry banks west and east of a deep lake (x 40..88, 6.8 m deep) with one
 /// shallow ford across it (y 50..58, 0.8 m deep).
