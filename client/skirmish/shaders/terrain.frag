@@ -366,8 +366,11 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // Once several metres fit in a pixel, a height winner flickers
     // between cells. Integrate their coverage instead and let the last
     // few visible repeats converge to each material's linear mean.
-    float footprint = max(length(dx), length(dy));
-    float overview = smoothstep(1.1, 3.6, footprint);
+    // Limit detail by view distance too, so a higher-resolution display
+    // does not bring back saturated local stains in the strategic view.
+    float footprint = max(max(length(dx), length(dy)), distance(P, TERRAIN_EYE) * 0.0014);
+    float overview = smoothstep(0.9, 2.8, footprint);
+    float coverage = overview * (1.0 - smoothstep(0.0, 0.1, cliff));
     float top = -1e9;
     for (int i = 0; i < 5; i++) {
         if (w[i] > 0.0) top = max(top, taps[i].albedo.a + w[i]);
@@ -378,8 +381,9 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float relief = 0.0;
     for (int i = 0; i < 5; i++) {
         float b = w[i] > 0.0 ? max(taps[i].albedo.a + w[i] - floorH, 0.0) : 0.0;
-        b = mix(b, w[i] * tiles.params.z, overview);
-        float filtered = smoothstep(0.055, 0.18, footprint * tiles.layers[layer[i]].x);
+        // Keep the height-defined rock edge across a sloping cliff.
+        b = mix(b, w[i] * tiles.params.z, coverage);
+        float filtered = smoothstep(0.055, 0.14, footprint * tiles.layers[layer[i]].x);
         s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
@@ -418,7 +422,7 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     stain += dry * vec3(0.48, 0.07, -0.12);
     s.albedo *= mix(vec3(1.0), stain, strength);
     s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
-    s.normal = normalize(mix(s.normal / total, n, smoothstep(0.65, 2.8, footprint)));
+    s.normal = normalize(mix(s.normal / total, n, smoothstep(0.65, 2.1, footprint)));
     return s;
 }
 
