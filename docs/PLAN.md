@@ -2179,6 +2179,11 @@ until 2026-12-16):
   56 ms, ticks held 39 ms, 3 late. The relay took no input late in either. Validation clean.
 - Two windows on the PC from one `skirmish.aegame`, 12 and 14 s without orders: in sync, the relay
   exits 0 when both have left, and its recording verifies.
+- A battle between two windows on the PC (`--battle --units 500`, the bots play; 30 ms + 0..20 ms
+  jitter + 5% loss on what the relay sends): 2,680 ticks, the last 350 or so of them fighting, with
+  44 and 53 terrain edits applied in the windows. 88 digest rounds in sync, no input late, 13 ticks
+  shown late in each, and the recording verifies. A third window with other `--units` was refused
+  with the reason. The machine was not kept free for these runs: their times are no measurements.
 - Test `bins/ae-headless/tests/lockstep.rs` (builds `ae-relay`): 3 clients, 30 ms + 0..20 ms jitter +
   5% loss, 120 ticks: a client with a wrong token is refused, then in sync, 4 digest rounds, every
   order sent accounted for, the recording verifies; then a bit flipped in one client after tick 40 is

@@ -119,8 +119,8 @@ ae-client --package skirmish.aegame --map land --connect RELAY:7600 --invite INV
 ```
 
 Every player needs the same game file, map and parameters, or the relay refuses the join. A module
-built on another machine differs in bytes, so share the package. `ae-headless` joins with the same
-options (its bot: `--script bot`). Each client delays what it shows by what its own connection needs
+built on another machine differs in bytes, so share the package. `ae-headless --connect` joins too
+(`bins/ae-headless/src/client.rs`). Each client delays what it shows by what its own connection needs
 to look even, and times its orders by its own round trip.
 
 Not done yet: late join, reconnecting, and a check that a player owns the units it orders.
