@@ -14250,10 +14250,23 @@ alternated rounds on each machine, both without other work, mean ms:
 Every run ended on the replay's digest. Measured at `06d7ca36` plus this change: the recording does not
 replay on later commits, whose orders carry their sender.
 
-- TODO: the guest heap's one lock. A trial with a small cache of free blocks in each worker, in front of
-  the shared heap, took another 0.13 ms off the stream and 0.1 to 0.2 off the tick (three rounds a
-  machine). It is not in: it holds memory back in every worker, client modules share that heap, and fewer
-  `Vec`s a range in `Run::stream_view` and `view_rows` may give the stream's part without it.
+**The guest heap's one lock.** `view_rows` and `Run::stream_view` grew several `Vec`s a range from empty,
+each growth a turn on the lock. They now size them first (`Batch::with_capacity`) or keep them on the
+stack. Measured on `b085d91a` with a new recording of the same battle (same settings, same final digest),
+four alternated rounds a machine, mean ms; the last column has a small cache of free blocks in each worker
+in front of the heap as well, a trial that is not in:
+
+| | before | buffers sized | and a block cache |
+|---|---|---|---|
+| stream, Spark | 2.04 | 1.92 | 1.91 |
+| stream, PC | 2.31 | 2.14 | 2.15 |
+| `view_rows`, all workers' time, Spark | 2.48 | 1.56 | 1.51 |
+| `view_rows`, all workers' time, PC | 3.59 | 2.43 | 2.43 |
+| tick's module systems, Spark | 5.16 | 5.14 | 4.99 |
+
+So a heap with pages or blocks of each worker's own has nothing left to give the stream pass, and about
+0.15 ms to give the tick on the Spark (on the PC the difference is within the rounds' spread).
+
 - TODO: `view_rows` still costs 1.25 (Spark) to 1.6 times (PC) its one-worker time at 8 workers with both.
   Not looked into.
 
