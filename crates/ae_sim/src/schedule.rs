@@ -41,11 +41,22 @@ pub enum Mode {
     /// All of the system's ranges run on one worker, in order.
     Serial,
     /// A stream system: outside the tick's schedule. The host runs it on
-    /// request ([`crate::runtime::Runtime::stream`]), serially, to copy
-    /// rows into a render world. It reads only (query terms `read` or
-    /// `without`, `get`s), emits and reads no events and has no cadence,
-    /// so whether and how often it runs cannot reach the sim.
+    /// request ([`crate::runtime::Runtime::stream`]), its work ranges
+    /// fanned out over workers, to copy rows into a render world. It reads
+    /// only (query terms `read` or `without`, `get`s), emits and reads no
+    /// events and has no cadence, so whether and how often it runs cannot
+    /// reach the sim.
     Stream,
+    /// A stream system whose ranges run in order on one worker, after every
+    /// [`Mode::Stream`] one: it may take a channel's turn.
+    StreamSerial,
+}
+
+impl Mode {
+    /// Whether the system is a stream system.
+    pub fn is_stream(self) -> bool {
+        matches!(self, Mode::Stream | Mode::StreamSerial)
+    }
 }
 
 /// When a system runs.
@@ -177,8 +188,8 @@ pub fn compute(systems: &[SystemDecl]) -> Result<Schedule> {
     // Stream systems stay out of the order, so the schedule (positions and
     // so command keys, layers) is the one the module would have without
     // them; they take positions after every scheduled system's.
-    if systems.iter().any(|s| s.mode == Mode::Stream) {
-        for s in systems.iter().filter(|s| s.mode == Mode::Stream) {
+    if systems.iter().any(|s| s.mode.is_stream()) {
+        for s in systems.iter().filter(|s| s.mode.is_stream()) {
             ensure!(
                 s.terms.iter().all(|t| t.access != Access::Write)
                     && s.emits.is_empty()
@@ -188,9 +199,7 @@ pub fn compute(systems: &[SystemDecl]) -> Result<Schedule> {
                 s.name
             );
         }
-        let scheduled: Vec<usize> = (0..systems.len())
-            .filter(|&i| systems[i].mode != Mode::Stream)
-            .collect();
+        let scheduled: Vec<usize> = (0..systems.len()).filter(|&i| !systems[i].mode.is_stream()).collect();
         let names: BTreeSet<&str> = scheduled.iter().map(|&i| systems[i].name.as_str()).collect();
         for s in systems {
             if let Some(dep) = s
@@ -212,7 +221,7 @@ pub fn compute(systems: &[SystemDecl]) -> Result<Schedule> {
             position[i] = inner.position[k];
             layer_of[i] = inner.layer_of[k];
         }
-        let streams = (0..systems.len()).filter(|&i| systems[i].mode == Mode::Stream);
+        let streams = (0..systems.len()).filter(|&i| systems[i].mode.is_stream());
         for (p, i) in (scheduled.len() as u32..).zip(streams) {
             position[i] = p;
         }

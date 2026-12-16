@@ -2,7 +2,7 @@
 //! the sim to the client module, by name.
 //!
 //! A system in the tick [`send`]s records (they wait in the channel's
-//! outbox, merged in key order); a stream system takes the sim's turn
+//! outbox, merged in key order); a `serial` stream system takes the sim's turn
 //! ([`begin`]), reads the outbox and the shared buffer, and [`Turn::commit`]s
 //! the new buffer, which the client module then takes its own turns on
 //! (`ae-render-sdk`'s `channel`). What a record holds is the game's.
@@ -72,7 +72,8 @@ impl Turn {
     }
 }
 
-/// Take the sim's turn on `channel` (from a stream system; waits while the
+/// Take the sim's turn on `channel` (from a `#[system(stream, serial, ..)]`,
+/// any other traps: ranges of a plain one run at once; waits while the
 /// client module holds it). `None`: the process has no such channel.
 pub fn begin(channel: u64) -> Option<Turn> {
     let n = unsafe { crate::host::ae_channel_begin(channel) };

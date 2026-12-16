@@ -257,7 +257,7 @@ fn streaming_leaves_the_match_alone() -> Result<()> {
             rt.tick(&mut world, workers)?;
             for (o, writer) in writers.iter_mut().enumerate() {
                 let mut frame = writer.begin();
-                rt.stream(&mut world, o as u32, &mut frame)?;
+                rt.stream(&mut world, o as u32, workers, &mut frame)?;
                 frame.publish(world.tick);
             }
         }
@@ -287,7 +287,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
         rt.tick(&mut world, 2)?;
         for (o, writer) in writers.iter_mut().enumerate() {
             let mut frame = writer.begin();
-            rt.stream(&mut world, o as u32, &mut frame)?;
+            rt.stream(&mut world, o as u32, 2, &mut frame)?;
             frame.publish(world.tick);
         }
         let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
@@ -488,7 +488,7 @@ fn shells_come_out_of_the_fog() -> Result<()> {
         rt.tick(&mut world, 2)?;
         for (o, writer) in writers.iter_mut().enumerate() {
             let mut frame = writer.begin();
-            rt.stream(&mut world, o as u32, &mut frame)?;
+            rt.stream(&mut world, o as u32, 2, &mut frame)?;
             frame.publish(world.tick);
         }
         let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
@@ -641,7 +641,7 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
         for (o, writer) in writers.iter_mut().enumerate() {
             rt.set_channels(hubs[o].clone());
             let mut frame = writer.begin();
-            rt.stream(&mut world, observers[o], &mut frame)?;
+            rt.stream(&mut world, observers[o], 2, &mut frame)?;
             frame.publish(world.tick);
         }
         let live: BTreeSet<u64> = rt.rows(&world, "Position")?.into_iter().map(|(e, _)| e).collect();
@@ -806,7 +806,7 @@ fn radar_fight(side: u64, life: &str) -> Result<FxCheck> {
         for (o, writer) in writers.iter_mut().enumerate() {
             rt.set_channels(hubs[o].clone());
             let mut frame = writer.begin();
-            rt.stream(&mut world, observers[o], &mut frame)?;
+            rt.stream(&mut world, observers[o], 2, &mut frame)?;
             frame.publish(world.tick);
         }
         let effects: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Fx")?.into_iter().collect();
@@ -1076,7 +1076,7 @@ fn a_new_observer_starts_the_fx_buffer_over() -> Result<()> {
     rt.set_channels(hub);
     let mut stream = |rt: &mut Runtime, world: &mut World, o: u32| -> Result<()> {
         let mut frame = writer.begin();
-        rt.stream(world, o, &mut frame)?;
+        rt.stream(world, o, 2, &mut frame)?;
         frame.publish(world.tick);
         Ok(())
     };

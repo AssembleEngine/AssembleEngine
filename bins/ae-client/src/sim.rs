@@ -763,10 +763,10 @@ impl Sim {
     /// is loaded), interpolated over `period` of wall time (zero: none),
     /// and publish the observer's vision.
     pub fn stream(&mut self, link: &RenderLink, period: Duration) -> Result<()> {
-        let (rt, world, observer) = (&mut self.rt, &mut self.world, self.observer);
+        let (rt, world, observer, workers) = (&mut self.rt, &mut self.world, self.observer, self.workers);
         let stats = link.write(|writer| -> Result<StreamStats> {
             let mut frame = writer.begin();
-            let stats = rt.stream(world, observer, &mut frame)?;
+            let stats = rt.stream(world, observer, workers, &mut frame)?;
             frame.publish_as(world.tick, period, observer);
             Ok(stats)
         });

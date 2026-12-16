@@ -21,4 +21,5 @@ pub mod input;
 pub mod runtime;
 pub mod schedule;
 pub mod schema;
+pub mod stream;
 pub mod work;

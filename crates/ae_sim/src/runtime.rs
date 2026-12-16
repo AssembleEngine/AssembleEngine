@@ -727,7 +727,7 @@ impl Runtime {
                     access: t.access,
                 })
                 .collect();
-            if s.decl.mode == Mode::Stream {
+            if s.decl.mode.is_stream() {
                 // A stream system's interpolated terms bring their shadows
                 // (read terms past the ones the guest sees), so a copy of
                 // the component carries its `.prev` column too.
@@ -971,7 +971,7 @@ impl Runtime {
                         calls,
                         error,
                         stream: _,
-                        stream_rows: _,
+                        parts: _,
                         busy_ns: _,
                         running: _,
                     } = out;
@@ -1156,6 +1156,7 @@ impl Runtime {
                 },
                 get_count: s.decl.gets.len() as u32,
                 ranges,
+                serial_stream: false,
                 stream_tables: Vec::new(),
             });
         }
@@ -1180,11 +1181,13 @@ impl Runtime {
         self.schema.render_components()
     }
 
-    /// Run the module's stream systems (`Mode::Stream`) for `observer`
-    /// against `w` as it is (between ticks) and copy the rows they ask for
-    /// into `frame`, in the order asked: one serial pass per system, so the
-    /// frame does not depend on the worker count. Nothing of the sim
-    /// changes: a stream system that issues commands or events is an error.
+    /// Run the module's stream systems (`Mode::is_stream`) for `observer`
+    /// against `w` as it is (between ticks), on up to `workers` workers,
+    /// and copy the rows they ask for into `frame`: the parallel ones
+    /// together, then each serial one. The frame takes the rows by system
+    /// and range ([`crate::stream`]), so it does not depend on the worker
+    /// count. Nothing of the sim changes: a stream system that issues
+    /// commands or events is an error.
     ///
     /// The stream host systems run first, once a tick (on the tick's first
     /// stream, whatever the observer), and their answers serve every
@@ -1193,6 +1196,7 @@ impl Runtime {
         &mut self,
         w: &mut World,
         observer: u32,
+        workers: usize,
         frame: &mut ae_store::render::Frame<'_>,
     ) -> Result<StreamStats> {
         ae_profile::zone!("sim_stream");
@@ -1201,96 +1205,145 @@ impl Runtime {
         }
         let w = &*w;
         let mut stats = StreamStats::default();
-        for i in 0..self.systems.len() {
-            let s = &self.systems[i];
-            let Kind::Module(module) = s.kind else { continue };
-            if s.decl.mode != Mode::Stream {
-                continue;
-            }
-            let ranges: Vec<WorkRange> = match &w.queries[i] {
-                Some((q, terms)) => ranges(&w.world, *q, terms, self.cfg.range_rows, self.memory, &self.pool)?,
-                None => vec![WorkRange {
-                    index: 0,
-                    entities: std::ptr::null(),
-                    count: 0,
-                    columns: [0; MAX_TERMS],
-                }],
-            };
-            let mut term_ids = [0u64; MAX_TERMS];
-            term_ids[..s.term_ids.len()].copy_from_slice(&s.term_ids);
-            // The shadows' ids follow the guest's terms (past `term_count`),
-            // so it can read them (`Run::read_prev`).
-            if let Some((_, terms)) = &w.queries[i] {
-                for (slot, t) in terms.iter().enumerate().skip(s.term_ids.len()) {
-                    term_ids[slot] = t.component.0;
-                }
-            }
-            let system = BatchSystem {
-                name: s.name.clone(),
-                index: i,
-                module,
-                position: self.schedule.position[i],
-                term_count: s.term_ids.len() as u32,
-                term_ids,
-                write_mask: 0,
-                stagger: None,
-                events: [EventSpan::default(); MAX_EVENT_READS],
-                event_count: 0,
-                gets: {
-                    let mut gets = [0; ae_abi::MAX_GETS];
-                    gets[..s.decl.gets.len()].copy_from_slice(&s.decl.gets);
-                    gets
-                },
-                get_count: s.decl.gets.len() as u32,
-                ranges: ranges.clone(),
-                stream_tables: self.stream_tables(w, &s.name, i, &ranges)?,
-            };
-            let jobs = vec![Job {
-                system: 0,
-                first: 0,
-                end: ranges.len(),
-            }];
-            let mut batch = Batch::new(
-                vec![system],
-                jobs,
-                w.tick,
-                [w.param, w.param2],
-                w.tables.clone(),
-                self.memory,
-                w.spatial.clone(),
-                WorldPtr(&*w.world),
-            );
-            // SAFETY: the frame outlives the run (we wait for it below);
-            // only the stream system's one worker uses it meanwhile.
-            let frame_ptr = imports::FramePtr((&raw mut *frame).cast());
-            batch.stream = Some((observer, w.answers.clone(), frame_ptr, self.channels.clone()));
-            let name = s.name.clone();
-            let mut requests = Vec::new();
-            let label = ae_profile::par::enabled().then(|| Arc::from(format!("stream: {name}")));
-            for out in self.crew.run(Arc::new(batch), 1, label) {
-                if let Some(error) = out.error {
-                    return Err(error.context(format!("stream system `{name}`")));
-                }
-                ensure!(
-                    out.commands.is_empty() && out.events.is_empty(),
-                    "stream system `{name}` issued commands or events; a stream system only reads"
-                );
-                stats.calls += out.calls;
-                stats.rows += out.stream_rows;
-                requests.extend(out.stream);
-            }
-            for request in requests {
-                stats.requests += 1;
-                let StreamRequest::Row { entity, values } = request;
-                let values: Vec<(ComponentId, &[u8])> =
-                    values.iter().map(|(c, bytes)| (*c, bytes.as_slice())).collect();
-                frame
-                    .push(entity, &values)
-                    .with_context(|| format!("stream system `{name}`"))?;
-                stats.rows += 1;
+        let of = |mode: Mode| -> Vec<usize> {
+            let is = |s: &SystemRt| matches!(s.kind, Kind::Module(_)) && s.decl.mode == mode;
+            (0..self.systems.len()).filter(|&i| is(&self.systems[i])).collect()
+        };
+        let (parallel, serial) = (of(Mode::Stream), of(Mode::StreamSerial));
+        for group in std::iter::once(parallel.as_slice()).chain(serial.chunks(1)) {
+            if !group.is_empty() {
+                self.stream_group(w, group, observer, workers, frame, &mut stats)?;
             }
         }
         Ok(stats)
+    }
+
+    /// [`Self::stream`] for the stream systems `group`, which run at once.
+    fn stream_group(
+        &mut self,
+        w: &World,
+        group: &[usize],
+        observer: u32,
+        workers: usize,
+        frame: &mut ae_store::render::Frame<'_>,
+        stats: &mut StreamStats,
+    ) -> Result<()> {
+        let (mut systems, mut jobs) = (Vec::new(), Vec::new());
+        for &i in group {
+            let system = self.stream_system(w, i)?;
+            let (index, ranges) = (systems.len(), system.ranges.len());
+            let rows: usize = system.ranges.iter().map(|r| r.count as usize).sum();
+            // Ranges a job, as in a tick's layer.
+            let step = if system.serial_stream || rows < self.cfg.parallel_min_rows {
+                ranges.max(1)
+            } else {
+                1
+            };
+            jobs.extend((0..ranges).step_by(step).map(|first| Job {
+                system: index,
+                first,
+                end: (first + step).min(ranges),
+            }));
+            systems.push(system);
+        }
+        let names = systems.iter().map(|s| &*s.name).collect::<Vec<_>>().join(" ");
+        let label = ae_profile::par::enabled().then(|| Arc::from(format!("stream: {names}")));
+        let mut batch = Batch::new(
+            systems,
+            jobs,
+            w.tick,
+            [w.param, w.param2],
+            w.tables.clone(),
+            self.memory,
+            w.spatial.clone(),
+            WorldPtr(&*w.world),
+        );
+        batch.stream = Some((observer, w.answers.clone(), self.channels.clone()));
+        let (mut parts, mut requests) = (Vec::new(), Vec::new());
+        let mut failed = None;
+        for out in self.crew.run(Arc::new(batch), workers, label) {
+            if out.error.is_some() {
+                failed = failed.or(out.error);
+                continue;
+            }
+            ensure!(
+                out.commands.is_empty() && out.events.is_empty(),
+                "a stream system of `{names}` issued commands or events; a stream system only reads"
+            );
+            stats.calls += out.calls;
+            parts.extend(out.parts);
+            requests.extend(out.stream);
+        }
+        if let Some(error) = failed {
+            return Err(error.context(format!("stream systems `{names}`")));
+        }
+        // One call's keep their order: the sorts are stable, and one worker
+        // made them.
+        parts.sort_by_key(|p| p.0);
+        requests.sort_by_key(|r| r.0);
+        let parts = parts.into_iter().map(|(_, part)| part).collect();
+        let crew = &mut self.crew;
+        let mut together = |fill| crew.fill(fill, workers);
+        // SAFETY: the sim's memory, whose columns nothing has written since
+        // the systems ran.
+        stats.rows += unsafe { crate::stream::place(frame, &mut together, self.memory.ptr(0), parts) }
+            .with_context(|| format!("stream systems `{names}`"))?;
+        for (_, request) in requests {
+            stats.requests += 1;
+            let StreamRequest::Row { entity, values } = request;
+            let values: Vec<(ComponentId, &[u8])> = values.iter().map(|(c, bytes)| (*c, bytes.as_slice())).collect();
+            frame
+                .push(entity, &values)
+                .with_context(|| format!("stream systems `{names}`"))?;
+            stats.rows += 1;
+        }
+        Ok(())
+    }
+
+    /// Stream system `i` as the crew runs it: its ranges and their
+    /// archetypes' tables.
+    fn stream_system(&self, w: &World, i: usize) -> Result<BatchSystem> {
+        let s = &self.systems[i];
+        let Kind::Module(module) = s.kind else {
+            anyhow::bail!("`{}` is a host system", s.name)
+        };
+        let ranges: Vec<WorkRange> = match &w.queries[i] {
+            Some((q, terms)) => ranges(&w.world, *q, terms, self.cfg.range_rows, self.memory, &self.pool)?,
+            None => vec![WorkRange {
+                index: 0,
+                entities: std::ptr::null(),
+                count: 0,
+                columns: [0; MAX_TERMS],
+            }],
+        };
+        let mut term_ids = [0u64; MAX_TERMS];
+        term_ids[..s.term_ids.len()].copy_from_slice(&s.term_ids);
+        // The shadows' ids follow the guest's terms (past `term_count`),
+        // so it can read them (`Run::read_prev`).
+        if let Some((_, terms)) = &w.queries[i] {
+            for (slot, t) in terms.iter().enumerate().skip(s.term_ids.len()) {
+                term_ids[slot] = t.component.0;
+            }
+        }
+        let mut gets = [0; ae_abi::MAX_GETS];
+        gets[..s.decl.gets.len()].copy_from_slice(&s.decl.gets);
+        Ok(BatchSystem {
+            name: s.name.clone(),
+            index: i,
+            module,
+            position: self.schedule.position[i],
+            term_count: s.term_ids.len() as u32,
+            term_ids,
+            write_mask: 0,
+            stagger: None,
+            events: [EventSpan::default(); MAX_EVENT_READS],
+            event_count: 0,
+            gets,
+            get_count: s.decl.gets.len() as u32,
+            serial_stream: s.decl.mode == Mode::StreamSerial,
+            stream_tables: self.stream_tables(w, &s.name, i, &ranges)?,
+            ranges,
+        })
     }
 
     /// Each of a stream system's ranges' archetype table
@@ -1342,7 +1395,7 @@ impl Runtime {
     fn stream_hosts(&mut self, w: &mut World) -> Result<()> {
         let mut answers = Vec::new();
         for i in 0..self.systems.len() {
-            if !(matches!(self.systems[i].kind, Kind::Host(_)) && self.systems[i].decl.mode == Mode::Stream) {
+            if !(matches!(self.systems[i].kind, Kind::Host(_)) && self.systems[i].decl.mode.is_stream()) {
                 continue;
             }
             let job = self.host_job(w, i)?;
@@ -1474,7 +1527,7 @@ impl Runtime {
         for (i, s) in self.systems.iter().enumerate() {
             let Kind::Host(h) = s.kind else { continue };
             // A stream host system's state is the observers', not the sim's.
-            if s.decl.mode == Mode::Stream {
+            if s.decl.mode.is_stream() {
                 continue;
             }
             if let Some(hash) = w.hosts[h].digest() {

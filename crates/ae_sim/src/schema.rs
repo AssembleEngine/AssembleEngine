@@ -240,6 +240,7 @@ fn system(rec: &[u8]) -> Result<SystemRecord> {
         abi::MODE_PARALLEL => Mode::Parallel,
         abi::MODE_SERIAL => Mode::Serial,
         abi::MODE_STREAM => Mode::Stream,
+        abi::MODE_STREAM_SERIAL => Mode::StreamSerial,
         m => bail!("system `{name}`: unknown mode {m}"),
     };
     let cadence = match cadence {

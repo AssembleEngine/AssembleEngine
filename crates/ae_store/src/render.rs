@@ -201,11 +201,10 @@ impl Writer {
     }
 }
 
-/// W while it is written ([`Writer::begin`]).
-/// Rows of W reserved by [`Frame::reserve`], not yet visible.
-pub struct Reserved<'f> {
-    reservation: Option<ae_ecs::Reservation<'f>>,
-    rows: &'f mut usize,
+/// Where the reserved rows of a [`Reserved`] lie in W. Several threads may
+/// fill different rows of one reservation through it ([`Spans::write`]).
+#[derive(Debug)]
+pub struct Spans {
     total: usize,
     /// Bytes a row of each column (`ids` order).
     sizes: Vec<usize>,
@@ -213,7 +212,12 @@ pub struct Reserved<'f> {
     pages: Vec<(usize, usize, Vec<*mut u8>)>,
 }
 
-impl Reserved<'_> {
+// SAFETY: addresses and sizes only; every write through them is unsafe, and
+// its caller promises that no other thread touches the same rows.
+unsafe impl Send for Spans {}
+unsafe impl Sync for Spans {}
+
+impl Spans {
     /// Rows reserved.
     pub fn rows(&self) -> usize {
         self.total
@@ -236,9 +240,11 @@ impl Reserved<'_> {
     ///
     /// # Safety
     ///
-    /// `src` must be readable for `rows` values of the column, valid
-    /// values of its component, not overlapping W.
-    pub unsafe fn write(&mut self, column: Option<usize>, row: usize, src: *const u8, rows: usize) -> Result<()> {
+    /// The [`Reserved`] these spans came from must not be committed or
+    /// dropped yet, and no other thread may write the same rows of the
+    /// column meanwhile. `src` must be readable for `rows` values of the
+    /// column, valid values of its component, not overlapping W.
+    pub unsafe fn write(&self, column: Option<usize>, row: usize, src: *const u8, rows: usize) -> Result<()> {
         let size = self.size(column)?;
         let span = column.map_or(0, |k| k + 1);
         ensure!(
@@ -261,6 +267,20 @@ impl Reserved<'_> {
         }
         Ok(())
     }
+}
+
+/// Rows of W reserved by [`Frame::reserve`], not yet visible.
+pub struct Reserved<'f> {
+    reservation: Option<ae_ecs::Reservation<'f>>,
+    rows: &'f mut usize,
+    spans: Arc<Spans>,
+}
+
+impl Reserved<'_> {
+    /// Where the rows lie, to fill them from several threads.
+    pub fn spans(&self) -> &Arc<Spans> {
+        &self.spans
+    }
 
     /// Make the rows visible in the frame: the entity ids are checked
     /// (unique in the frame, non-zero, an index below
@@ -270,7 +290,7 @@ impl Reserved<'_> {
     ///
     /// Every row of every column must have been written.
     pub unsafe fn commit(mut self) -> Result<()> {
-        for (_, count, spans) in &self.pages {
+        for (_, count, spans) in &self.spans.pages {
             for k in 0..*count {
                 // SAFETY: the ids were written (the caller's promise).
                 let id = unsafe { spans[0].cast::<u64>().add(k).read_unaligned() };
@@ -284,7 +304,7 @@ impl Reserved<'_> {
         let reservation = self.reservation.take().expect("committed once");
         // SAFETY: the caller's promise: every byte written.
         unsafe { reservation.try_commit() }.map_err(|e| anyhow::anyhow!("render world: {e}"))?;
-        *self.rows += self.total;
+        *self.rows += self.spans.total;
         Ok(())
     }
 }
@@ -298,6 +318,7 @@ pub enum Source {
     Packed(*const u8),
 }
 
+/// W while it is written ([`Writer::begin`]).
 pub struct Frame<'a> {
     world: &'a RenderWorld,
     store: ae_ecs::WriteGuard<'a>,
@@ -386,20 +407,21 @@ impl Frame<'_> {
         if rows == 0 {
             return Ok(());
         }
-        let mut reserved = self.reserve(ids, rows)?;
+        let reserved = self.reserve(ids, rows)?;
+        let spans = reserved.spans();
         let mut at = 0;
         for &(first, count) in runs {
             // SAFETY: the caller's promise for the sources; `at + count`
             // rows are within the reservation.
             unsafe {
-                reserved.write(None, at, entities.add(first).cast(), count)?;
+                spans.write(None, at, entities.add(first).cast(), count)?;
                 for (k, column) in columns.iter().enumerate() {
-                    let size = reserved.size(Some(k))?;
+                    let size = spans.size(Some(k))?;
                     let from = match *column {
                         Source::Rows(p) => p.add(first * size),
                         Source::Packed(p) => p.add(at * size),
                     };
-                    reserved.write(Some(k), at, from, count)?;
+                    spans.write(Some(k), at, from, count)?;
                 }
             }
             at += count;
@@ -409,8 +431,8 @@ impl Frame<'_> {
     }
 
     /// Reserve `rows` rows of W in the archetype of exactly `ids` (in that
-    /// order for [`Reserved::write`]'s column indices), to fill with
-    /// [`Reserved::write`] and then [`Reserved::commit`]. Dropped without a
+    /// order for [`Spans::write`]'s column indices), to fill with
+    /// [`Spans::write`] ([`Reserved::spans`]) and then [`Reserved::commit`]. Dropped without a
     /// commit, nothing of it shows.
     pub fn reserve(&mut self, ids: &[ComponentId], rows: usize) -> Result<Reserved<'_>> {
         let (archetype, sizes) = self.archetype(ids)?;
@@ -439,9 +461,11 @@ impl Frame<'_> {
         Ok(Reserved {
             reservation: Some(reservation),
             rows: &mut self.rows,
-            total: rows,
-            sizes,
-            pages,
+            spans: Arc::new(Spans {
+                total: rows,
+                sizes,
+                pages,
+            }),
         })
     }
 

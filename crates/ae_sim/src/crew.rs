@@ -5,11 +5,14 @@
 //! a serial system's ranges) that workers claim from a shared counter. Which
 //! worker runs which job does not matter for the result: every command and
 //! event is keyed by `{system position, range, seq}` and merged by key.
+//! Between ticks the same workers run the stream systems and their copies
+//! into the render world ([`crate::stream`]).
 
 use crate::command::{Command, CommandKey, Sent};
 use crate::events::EventLog;
 use crate::host::SpatialIndex;
-use crate::imports::{SchemaTables, WorkerCtx, WorldPtr};
+use crate::imports::{SchemaTables, StreamKey, StreamRequest, WorkerCtx, WorldPtr};
+use crate::stream::{Fill, Part};
 use crate::work::WorkRange;
 use ae_abi::{EventSpan, MAX_EVENT_READS, MAX_TERMS, RunDesc};
 use ae_wasm::{GuestMemory, Instance};
@@ -38,6 +41,8 @@ pub struct BatchSystem {
     pub gets: [u64; ae_abi::MAX_GETS],
     pub get_count: u32,
     pub ranges: Vec<WorkRange>,
+    /// A serial stream system (it may take a channel's turn).
+    pub serial_stream: bool,
     /// Stream systems: each range's archetype table
     /// (`ae_abi::stream::TableHeader` and columns), by range position.
     pub stream_tables: Vec<Vec<u8>>,
@@ -64,12 +69,7 @@ pub struct Batch {
     pub world: WorldPtr,
     /// A stream run's observer and the tick's stream answers (`None`: a
     /// tick layer).
-    pub stream: Option<(
-        u32,
-        Arc<crate::imports::StreamQueries>,
-        crate::imports::FramePtr,
-        ae_store::channel::Channels,
-    )>,
+    pub stream: Option<(u32, Arc<crate::imports::StreamQueries>, ae_store::channel::Channels)>,
     next: AtomicUsize,
     failed: AtomicBool,
 }
@@ -114,10 +114,9 @@ pub struct WorkerOut {
     pub fuel: Vec<u64>,
     pub calls: u64,
     pub error: Option<anyhow::Error>,
-    /// A stream run's requests, in order.
-    pub stream: Vec<crate::imports::StreamRequest>,
-    /// Rows a stream system's `ae_stream_submit`s put in the frame.
-    pub stream_rows: usize,
+    /// A stream run's made-up rows and copies, by call.
+    pub stream: Vec<(StreamKey, StreamRequest)>,
+    pub parts: Vec<(StreamKey, Part)>,
     /// Wall time of [`Worker::run`] while `ae_profile::par` records (zero
     /// otherwise), and the pieces running (every pool) when it started.
     /// Measurement only.
@@ -140,6 +139,23 @@ pub struct Worker {
 }
 
 impl Worker {
+    fn work(&mut self, work: &Work) -> WorkerOut {
+        match work {
+            Work::Batch(batch) => self.run(batch),
+            Work::Fill(fill) => {
+                let running = ae_profile::par::running();
+                let started = ae_profile::par::enabled().then(std::time::Instant::now);
+                let _zone = ae_profile::zone_dyn("stream: copies");
+                WorkerOut {
+                    error: fill.run().err(),
+                    busy_ns: started.map_or(0, |t| t.elapsed().as_nanos() as u64),
+                    running: running.at_start(),
+                    ..Default::default()
+                }
+            }
+        }
+    }
+
     pub fn run(&mut self, batch: &Batch) -> WorkerOut {
         let running = ae_profile::par::running();
         let started = ae_profile::par::enabled().then(std::time::Instant::now);
@@ -154,11 +170,13 @@ impl Worker {
         ctx.stream = batch
             .stream
             .as_ref()
-            .map(|(observer, answers, frame, channels)| crate::imports::StreamCtx {
+            .map(|(observer, answers, channels)| crate::imports::StreamCtx {
                 observer: *observer,
+                key: (0, 0),
+                serial: false,
+                columns: Vec::new(),
                 requests: Vec::new(),
-                rows: 0,
-                frame: *frame,
+                parts: Vec::new(),
                 answers: answers.clone(),
                 channels: channels.clone(),
                 turn: None,
@@ -172,7 +190,7 @@ impl Worker {
         ctx.world = None;
         if let Some(s) = ctx.stream.take() {
             out.stream = s.requests;
-            out.stream_rows = s.rows;
+            out.parts = s.parts;
         }
         out.commands = ctx.commands.take();
         out.events = ctx.commands.take_events();
@@ -226,8 +244,16 @@ impl Worker {
                     let ctx = self.instance.store.data_mut();
                     ctx.gets = sys.gets;
                     ctx.get_count = sys.get_count;
-                    ctx.range = range.index;
                     ctx.output.clear();
+                    if let Some(stream) = &mut ctx.stream {
+                        stream.key = (sys.position, range.index);
+                        stream.serial = sys.serial_stream;
+                        stream.columns.clear();
+                        if let Some(table) = sys.stream_tables.get(range.index as usize) {
+                            stream.columns.extend(table_columns(table, range.count as usize));
+                            stream.columns.sort_unstable_by_key(|c| c.start);
+                        }
+                    }
                 }
                 unsafe {
                     if range.count > 0 {
@@ -278,9 +304,43 @@ impl Worker {
     }
 }
 
+/// Where the columns of a range of `rows` rows lie in the sim's memory, from
+/// its archetype table (`ae_abi::stream`).
+fn table_columns(table: &[u8], rows: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    use ae_abi::stream::{Column, TableHeader};
+    let word = |c: &[u8], at: usize| u32::from_le_bytes(c[at..at + 4].try_into().unwrap()) as usize;
+    table[size_of::<TableHeader>()..]
+        .as_chunks::<{ size_of::<Column>() }>()
+        .0
+        .iter()
+        .map(move |c| {
+            let (offset, size) = (
+                word(c, std::mem::offset_of!(Column, offset)),
+                word(c, std::mem::offset_of!(Column, size)),
+            );
+            offset..offset + size * rows
+        })
+}
+
+/// What the crew runs: guest calls, or a stream run's copies.
+#[derive(Clone)]
+enum Work {
+    Batch(Arc<Batch>),
+    Fill(Arc<Fill>),
+}
+
+impl Work {
+    fn jobs(&self) -> usize {
+        match self {
+            Work::Batch(b) => b.jobs.len(),
+            Work::Fill(f) => f.jobs(),
+        }
+    }
+}
+
 enum Slot {
     Idle,
-    Work(Arc<Batch>),
+    Work(Work),
     Running,
     Done(WorkerOut),
     Shutdown,
@@ -335,14 +395,14 @@ impl Crew {
                     ae_profile::set_thread_name(&format!("sim-worker-{}", i + 1));
                     loop {
                         spin_until(&mb.posted);
-                        let batch = {
+                        let work = {
                             let mut slot = mb.slot.lock().unwrap();
                             loop {
                                 match std::mem::replace(&mut *slot, Slot::Idle) {
-                                    Slot::Work(batch) => {
+                                    Slot::Work(work) => {
                                         *slot = Slot::Running;
                                         mb.posted.store(false, Ordering::Release);
-                                        break batch;
+                                        break work;
                                     }
                                     Slot::Shutdown => return,
                                     other => {
@@ -352,8 +412,8 @@ impl Crew {
                                 }
                             }
                         };
-                        let out = worker.run(&batch);
-                        drop(batch);
+                        let out = worker.work(&work);
+                        drop(work);
                         *mb.slot.lock().unwrap() = Slot::Done(out);
                         mb.finished.store(true, Ordering::Release);
                         mb.cv.notify_all();
@@ -380,8 +440,15 @@ impl Crew {
     /// `ae_profile::par` section (default "sim.crew").
     #[track_caller]
     pub fn run(&mut self, batch: Arc<Batch>, active: usize, label: Option<Arc<str>>) -> Vec<WorkerOut> {
-        self.run_named(label.map_or("sim.crew".into(), Into::into), batch, active, || ())
-            .0
+        let name = label.map_or("sim.crew".into(), Into::into);
+        self.run_named(name, Work::Batch(batch), active, || ()).0
+    }
+
+    /// Run a stream run's copies on up to `active` workers.
+    #[track_caller]
+    pub fn fill(&mut self, fill: Arc<Fill>, active: usize) -> Result<()> {
+        let (outs, ()) = self.run_named("stream: copies".into(), Work::Fill(fill), active, || ());
+        outs.into_iter().find_map(|o| o.error).map_or(Ok(()), Err)
     }
 
     /// [`Self::run`], but the caller first runs `first` while the helpers
@@ -398,29 +465,30 @@ impl Crew {
         label: Option<Arc<str>>,
         first: impl FnOnce() -> R,
     ) -> (Vec<WorkerOut>, R) {
-        self.run_named(label.map_or("sim.crew+hosts".into(), Into::into), batch, active, first)
+        let name = label.map_or("sim.crew+hosts".into(), Into::into);
+        self.run_named(name, Work::Batch(batch), active, first)
     }
 
     #[track_caller]
     fn run_named<R>(
         &mut self,
         name: ae_profile::par::Name,
-        batch: Arc<Batch>,
+        work: Work,
         active: usize,
         first: impl FnOnce() -> R,
     ) -> (Vec<WorkerOut>, R) {
         let pool = active.clamp(1, self.size());
-        let section = ae_profile::par::section_at(name, std::panic::Location::caller(), batch.jobs.len(), pool, true);
-        let helpers = pool.min(batch.jobs.len().max(1)) - 1;
+        let section = ae_profile::par::section_at(name, std::panic::Location::caller(), work.jobs(), pool, true);
+        let helpers = pool.min(work.jobs().max(1)) - 1;
         for mb in &self.mailboxes[..helpers] {
-            *mb.slot.lock().unwrap() = Slot::Work(batch.clone());
+            *mb.slot.lock().unwrap() = Slot::Work(work.clone());
             mb.posted.store(true, Ordering::Release);
             mb.cv.notify_all();
         }
         let first_started = ae_profile::par::enabled().then(std::time::Instant::now);
         let r = first();
         let first_ns = first_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
-        let mut outs = vec![self.main.run(&batch)];
+        let mut outs = vec![self.main.work(&work)];
         section.add_chunk(first_ns + outs[0].busy_ns, 0, outs[0].running);
         for mb in &self.mailboxes[..helpers] {
             spin_until(&mb.finished);

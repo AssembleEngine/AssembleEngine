@@ -271,7 +271,7 @@ fn water_flag(pos: [f32; 3]) -> u32 {
 /// and what has expired leaves it (an effect of no lifetime stays one
 /// stream). A new observer empties it: [`view_fx_lasting`] adds what it
 /// sees again, and the client starts those part way.
-#[system(stream)]
+#[system(stream, serial)]
 pub fn view_fx(run: &Run) {
     let Some(mut turn) = channel::begin(FX_CHANNEL) else {
         return;
@@ -324,7 +324,7 @@ pub fn view_fx(run: &Run) {
 /// is replaced in place by its full record, unacknowledged, when it comes
 /// into sight. Runs after [`view_fx`] (which keeps the buffer's
 /// observer).
-#[system(stream, read(Fx, Expires))]
+#[system(stream, serial, read(Fx, Expires))]
 pub fn view_fx_lasting(run: &Run) {
     let (effects, expires, ids) = (run.read::<Fx>(), run.read::<Expires>(), run.entities());
     let rows: Vec<usize> = run.rows().collect();

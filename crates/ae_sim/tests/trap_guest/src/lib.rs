@@ -3,7 +3,8 @@
 //! tests give the heap less), so the allocation fails, and 3 takes 1 GiB,
 //! touches its ends and frees it (without touching the rest, so it costs
 //! almost no physical memory), 4 takes the square root of -1 (a NaN the sim's
-//! NaN trap stops).
+//! NaN trap stops). And a stream system that takes a channel's turn without
+//! being `serial`.
 
 use ae_sdk::{Run, schedule, system};
 
@@ -33,4 +34,9 @@ fn fail(run: &Run) {
     }
 }
 
-schedule!(fail);
+#[system(stream)]
+fn turn(_: &Run) {
+    ae_sdk::channel::begin(1);
+}
+
+schedule!(fail, turn);

@@ -115,8 +115,12 @@ pub const MODE_PARALLEL: u32 = 0;
 pub const MODE_SERIAL: u32 = 1;
 /// A stream system: not in the tick's schedule; the host runs it on
 /// request to copy rows into a render world (read terms only, no commands
-/// or events).
+/// or events). Its work ranges run on several workers.
 pub const MODE_STREAM: u32 = 2;
+/// A stream system whose ranges run one after another on one worker, after
+/// the [`MODE_STREAM`] ones: one that takes a channel's turn ([`channel`])
+/// must be.
+pub const MODE_STREAM_SERIAL: u32 = 3;
 
 pub const CADENCE_EVERY_TICK: u32 = 0;
 pub const CADENCE_EVERY: u32 = 1;
@@ -324,6 +328,8 @@ impl RunDesc {
 /// in the render world, each for a set of components, and copies from its
 /// own memory into those rows. The host only reserves, checks bounds,
 /// copies and commits: which rows and components go where is the game's.
+/// The system's ranges may run at once; the host takes their batches in
+/// range order, so the frame is the same at any worker count.
 pub mod stream {
     /// Most columns an archetype table lists.
     pub const MAX_COLUMNS: usize = 64;
@@ -634,7 +640,7 @@ pub mod lookup {
 /// | Import | From | What it does |
 /// |---|---|---|
 /// | `ae_channel_send(channel: u64, ptr, len)` | a system in the tick | append a record to the channel's outbox (dropped when the process has no such channel); outboxes merge in key order |
-/// | `ae_channel_begin(channel: u64) -> u32` | a stream system | take the sim's turn (waits for the render side's): the bytes [`ae_channel_read`](READ) hands over, or [`MISSING`] |
+/// | `ae_channel_begin(channel: u64) -> u32` | a serial stream system | take the sim's turn (waits for the render side's): the bytes [`ae_channel_read`](READ) hands over, or [`MISSING`] |
 /// | `ae_channel_read(out)` | a stream system | the turn's bytes: the outbox's length (`u32`), the outbox (records framed as a `u32` length and the bytes), then the shared buffer |
 /// | `ae_channel_commit(ptr, len)` | a stream system | the new shared buffer; drops the outbox records the turn took and ends it |
 /// | `ae_channel_release()` | a stream system | ends the turn with the buffer and the outbox unchanged |

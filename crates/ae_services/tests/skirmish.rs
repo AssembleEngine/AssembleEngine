@@ -96,7 +96,7 @@ fn streamed(rt: &mut Runtime, world: &mut World, observer: u32) -> Result<Vec<(u
     )?);
     let mut writer = render.writer().unwrap();
     let mut frame = writer.begin();
-    rt.stream(world, observer, &mut frame)?;
+    rt.stream(world, observer, 2, &mut frame)?;
     frame.publish(world.tick);
     let mut reader = render.reader().unwrap();
     let view = reader.acquire().unwrap();

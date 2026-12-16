@@ -367,7 +367,7 @@ fn run() -> Result<bool> {
                 let v0 = Instant::now();
                 for (a, writer) in writers.iter_mut().enumerate() {
                     let mut frame = writer.begin();
-                    rt.stream(&mut world, a as u32, &mut frame)?;
+                    rt.stream(&mut world, a as u32, w, &mut frame)?;
                     rows[a] = frame.rows();
                     frame.publish(world.tick);
                 }

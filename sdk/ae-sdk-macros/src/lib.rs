@@ -298,7 +298,10 @@ fn list<T: syn::parse::Parse>(m: &syn::meta::ParseNestedMeta) -> syn::Result<Vec
 /// `stream` makes a stream system: not scheduled in the tick, run by the
 /// host on request to fill a render world (`Run::observer`,
 /// `Run::stream_view`, `ae_sdk::StreamRow`). It may only read: `read` and
-/// `without` terms and `get`s, no events, no cadence.
+/// `without` terms and `get`s, no events, no cadence. Its ranges run on
+/// several workers; with `serial` they run in order on one, after the other
+/// stream systems', which a system that takes a channel's turn
+/// (`ae_sdk::channel::begin`) must ask for.
 #[proc_macro_attribute]
 pub fn system(args: TokenStream, item: TokenStream) -> TokenStream {
     let func = parse_macro_input!(item as ItemFn);
@@ -327,11 +330,17 @@ pub fn system(args: TokenStream, item: TokenStream) -> TokenStream {
         } else if is("after") {
             a.after.extend(list::<Ident>(&m)?);
         } else if is("serial") {
-            a.mode = abi::MODE_SERIAL;
+            a.mode = match a.mode {
+                abi::MODE_STREAM => abi::MODE_STREAM_SERIAL,
+                _ => abi::MODE_SERIAL,
+            };
         } else if is("parallel") {
             a.mode = abi::MODE_PARALLEL;
         } else if is("stream") {
-            a.mode = abi::MODE_STREAM;
+            a.mode = match a.mode {
+                abi::MODE_SERIAL => abi::MODE_STREAM_SERIAL,
+                _ => abi::MODE_STREAM,
+            };
         } else if is("once") {
             a.cadence = (abi::CADENCE_ONCE, 0, 0);
         } else if is("every") || is("staggered") {

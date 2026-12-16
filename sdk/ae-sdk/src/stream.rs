@@ -76,10 +76,11 @@ impl<'a> Degraded<'a> {
 }
 
 /// One stream system call's reservations and copies, sent to the engine
-/// in one host call ([`Batch::submit`]): the engine reserves the rows,
-/// checks that every copy lies in the sim's memory and that the copies
-/// cover every row of every reserved column (and the entity ids) once,
-/// copies, and makes the rows visible.
+/// in one host call ([`Batch::submit`]): the engine checks that every copy
+/// lies in the sim's memory and that the copies cover every row of every
+/// reserved column (and the entity ids) once. It keeps the system's own
+/// values then, and once every range ran it reserves the rows, copies, and
+/// makes them visible, in range order.
 #[derive(Default)]
 pub struct Batch {
     reservations: Vec<Reservation>,

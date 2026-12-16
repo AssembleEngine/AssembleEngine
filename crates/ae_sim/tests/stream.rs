@@ -48,6 +48,7 @@ fn f32_at(bytes: &[u8], at: usize) -> f32 {
 fn streaming_leaves_the_sim_alone_and_fills_the_frame() -> Result<()> {
     let wasm = ae_sim::build::game("sandbox")?;
     let cfg = RuntimeConfig {
+        max_workers: 4,
         range_rows: 256,
         parallel_min_rows: 512,
         ..RuntimeConfig::default()
@@ -73,7 +74,7 @@ fn streaming_leaves_the_sim_alone_and_fills_the_frame() -> Result<()> {
             rt.tick(&mut world, 2)?;
             for (observer, writer) in writers.iter_mut().enumerate() {
                 let mut frame = writer.begin();
-                rt.stream(&mut world, observer as u32, &mut frame)?;
+                rt.stream(&mut world, observer as u32, 4, &mut frame)?;
                 frame.publish(world.tick);
             }
         }
@@ -146,6 +147,67 @@ fn streaming_leaves_the_sim_alone_and_fills_the_frame() -> Result<()> {
                 && !seen_pos.contains_key(&MARKER),
             "the made-up row"
         );
+    }
+    Ok(())
+}
+
+/// Every row of the newest frame in row order: the ids and the bytes of
+/// each chunk of `component`'s holders.
+fn frame_bytes(view: &View<'_>, world: &RenderWorld, component: &str) -> Result<Vec<(Vec<u64>, Vec<u8>)>> {
+    let c = id(component);
+    let size = world.component_size(c).unwrap();
+    let chunks = view.chunks(world.query(&[c])?, &[c])?;
+    Ok(chunks
+        .iter()
+        .map(|chunk| unsafe {
+            let ids = std::slice::from_raw_parts(chunk.entities, chunk.rows).to_vec();
+            (
+                ids,
+                std::slice::from_raw_parts(chunk.columns[0], chunk.rows * size).to_vec(),
+            )
+        })
+        .collect())
+}
+
+/// The frame is the same at any worker count, down to the order of its rows:
+/// with enough units that several workers copy too, not only run the ranges
+/// (`ae_sim::stream` copies small component sets on one).
+#[test]
+fn the_frame_does_not_depend_on_the_workers() -> Result<()> {
+    let wasm = ae_sim::build::game("sandbox")?;
+    let cfg = RuntimeConfig {
+        max_workers: 4,
+        range_rows: 256,
+        parallel_min_rows: 512,
+        ..RuntimeConfig::default()
+    };
+    let mut rt = Runtime::new(&wasm, cfg)?;
+    let mut world = rt.world((4 * UNITS) | STRESS)?;
+    for _ in 0..60 {
+        rt.tick(&mut world, 2)?;
+    }
+    let mut first = None;
+    // Which worker takes which range varies from run to run: several runs.
+    for workers in std::iter::once(1).chain([2, 4].into_iter().cycle().take(40)) {
+        let render = Arc::new(RenderWorld::new(
+            Box::new(Arc::new(PagePool::reserved(64 << 20))),
+            &rt.render_components(),
+        )?);
+        let mut writer = render.writer().unwrap();
+        let mut frame = writer.begin();
+        let stats = rt.stream(&mut world, 1, workers, &mut frame)?;
+        frame.publish(world.tick);
+        ensure!(stats.calls > 8, "{} ranges are too few to tell", stats.calls);
+        let mut reader = render.reader().unwrap();
+        let view = reader.acquire().unwrap();
+        let got = ["Position", "Position.prev", "Health"]
+            .map(|c| frame_bytes(&view, &render, c))
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
+        match &first {
+            None => first = Some(got),
+            Some(first) => ensure!(*first == got, "the frame differs at {workers} workers"),
+        }
     }
     Ok(())
 }

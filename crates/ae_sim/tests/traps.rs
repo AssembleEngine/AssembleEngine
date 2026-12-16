@@ -1,11 +1,14 @@
 //! A trapping system becomes a tick error that names the system and carries
 //! what the guest wrote to stderr: a panic's message, or Rust's message for a
-//! failed allocation (`trap_guest`), or the NaN trap. And the guest heap's room: the whole
+//! failed allocation (`trap_guest`), or the NaN trap. So does a stream system that breaks its rules. And the guest heap's room: the whole
 //! pool by default, less with a limit.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig};
+use ae_store::pages::PagePool;
+use ae_store::render::RenderWorld;
 use anyhow::{Result, ensure};
 use std::path::Path;
+use std::sync::Arc;
 
 fn runtime(cfg: RuntimeConfig) -> Result<Runtime> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trap_guest/Cargo.toml");
@@ -26,6 +29,28 @@ fn a_panic_names_the_system_and_says_why() -> Result<()> {
     let text = tick_error(1, RuntimeConfig::default())?;
     assert!(text.contains("system `fail` trapped"), "{text}");
     assert!(text.contains("trap_guest: deliberate panic at tick 1"), "{text}");
+    Ok(())
+}
+
+/// Ranges of a stream system run at once, so one that takes a channel's turn
+/// must say it is serial, whether or not the process has the channel.
+#[test]
+fn a_channel_turn_needs_a_serial_stream_system() -> Result<()> {
+    let mut rt = runtime(RuntimeConfig::default())?;
+    let mut world = rt.world(0)?;
+    rt.tick(&mut world, 1)?;
+    let render = Arc::new(RenderWorld::new(
+        Box::new(Arc::new(PagePool::reserved(16 << 20))),
+        &rt.render_components(),
+    )?);
+    let mut writer = render.writer().unwrap();
+    let mut frame = writer.begin();
+    let err = rt
+        .stream(&mut world, 0, 1, &mut frame)
+        .expect_err("the turn is refused");
+    let text = format!("{err:#}");
+    assert!(text.contains("system `turn` trapped"), "{text}");
+    assert!(text.contains("must be serial"), "{text}");
     Ok(())
 }
 
