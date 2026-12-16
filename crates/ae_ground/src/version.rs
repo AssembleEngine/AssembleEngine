@@ -8,9 +8,11 @@
 //! level. Each is a [`Paged`] field, so versions share every page neither
 //! edited, and holding an old version costs only the pages written since.
 //!
-//! A cell's one height ([`GroundVersion::bed`], decimetres, the mean of its
-//! corners) is derived from them and kept beside them for navigation, which
-//! reads cells in rows. [`crate::edit::apply_ground`] keeps it up to date.
+//! Two things are derived from the corners and kept beside them, out of the
+//! digest: each corner's slopes ([`GroundVersion::slope`]), which the normal
+//! under a unit blends, and a cell's one height ([`GroundVersion::bed`], decimetres, the mean of its
+//! corners) for navigation, which reads cells in rows.
+//! [`crate::edit::apply_ground`] keeps both up to date.
 //!
 //! The [`GroundStore`] holds the current version and a hash per page, and
 //! [`GroundStore::commit`] applies a patch's ground part to it, rehashing
@@ -46,8 +48,26 @@ pub struct GroundVersion {
     corners: Paged<i16>,
     blocked: Paged<u8>,
     material: Paged<u8>,
+    /// Derived: each corner's slopes ([`slope_of`]).
+    slopes: Paged<Slope>,
     /// Derived: each cell's mean of its corners, decimetres.
     bed: Paged<i16>,
+}
+
+/// The ground's rise at a corner along the grid's x and y, in centimetres
+/// over [`SLOPE_CELLS`] cells.
+pub type Slope = [i16; 2];
+/// The run of a [`Slope`], in cells: the Sobel's reach.
+pub const SLOPE_CELLS: f32 = 2.0;
+
+/// The slopes of the corner in the middle of `h` (centimetres,
+/// `[row][column]`): a 3×3 Sobel (the [1 2 1] weights across), whose sum is
+/// four times the rise over two cells, rounded.
+fn slope_of(h: [[i16; 3]; 3]) -> Slope {
+    let h = h.map(|row| row.map(i32::from));
+    let x = (h[0][2] + 2 * h[1][2] + h[2][2]) - (h[0][0] + 2 * h[1][0] + h[2][0]);
+    let y = (h[2][0] + 2 * h[2][1] + h[2][2]) - (h[0][0] + 2 * h[0][1] + h[0][2]);
+    [x, y].map(|s| ((s + 2) >> 2).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
 }
 
 /// One page of a version's cells: their bed and blocked flags, the page's
@@ -115,8 +135,14 @@ impl GroundVersion {
             corners: Paged::from_flat(cells_x + 1, cells_y + 1, corners),
             blocked: Paged::from_flat(cells_x, cells_y, blocked),
             material: Paged::from_flat(cells_x, cells_y, material),
+            slopes: Paged::from_flat(0, 0, &[]),
             bed: Paged::from_flat(0, 0, &[]),
         };
+        let slopes: Vec<Slope> = (0..=cells_y)
+            .flat_map(|y| (0..=cells_x).map(move |x| (x, y)))
+            .map(|(x, y)| slope_of(v.ring(x, y)))
+            .collect();
+        v.slopes = Paged::from_flat(cells_x + 1, cells_y + 1, &slopes);
         let bed: Vec<i16> = (0..cells_y)
             .flat_map(|y| (0..cells_x).map(move |x| (x, y)))
             .map(|(x, y)| v.mean(x, y))
@@ -160,6 +186,29 @@ impl GroundVersion {
     /// Every corner's height, row-major (a copy, for map files).
     pub fn corners_flat(&self) -> Vec<i16> {
         self.corners.to_flat()
+    }
+    /// Corner `(x, y)` and the eight around it; past the map the edge
+    /// corners repeat.
+    fn ring(&self, x: i32, y: i32) -> [[i16; 3]; 3] {
+        if x >= 1 && y >= 1 && x < self.cells_x && y < self.cells_y {
+            return self.corner_block::<3>(x - 1, y - 1);
+        }
+        std::array::from_fn(|j| {
+            std::array::from_fn(|i| {
+                let (cx, cy) = (x - 1 + i as i32, y - 1 + j as i32);
+                self.corner(cx.clamp(0, self.cells_x), cy.clamp(0, self.cells_y))
+            })
+        })
+    }
+    /// The bed's slopes at corner `(x, y)`.
+    #[inline]
+    pub fn slope(&self, x: i32, y: i32) -> Slope {
+        self.slopes.get(x, y)
+    }
+    /// The slopes at the corners of cell `(x, y)`, `[row][column]`.
+    #[inline]
+    pub(crate) fn cell_slopes(&self, x: i32, y: i32) -> [[Slope; 2]; 2] {
+        self.slopes.block(x, y)
     }
     /// The mean of cell `(x, y)`'s corners, rounded to the decimetre.
     fn mean(&self, x: i32, y: i32) -> i16 {
@@ -264,6 +313,12 @@ impl GroundVersion {
     /// Bring what derives from the corners up to date after those of `rect`
     /// (inclusive, on the map) changed.
     pub(crate) fn refresh(&mut self, (x0, y0, x1, y1): (i32, i32, i32, i32)) {
+        for y in (y0 - 1).max(0)..=(y1 + 1).min(self.cells_y) {
+            for x in (x0 - 1).max(0)..=(x1 + 1).min(self.cells_x) {
+                let slope = slope_of(self.ring(x, y));
+                self.slopes.set(x, y, slope);
+            }
+        }
         for y in (y0 - 1).max(0)..=y1.min(self.cells_y - 1) {
             for x in (x0 - 1).max(0)..=x1.min(self.cells_x - 1) {
                 let mean = self.mean(x, y);
@@ -465,6 +520,7 @@ mod tests {
     fn assert_derived(v: &GroundVersion, what: &str) {
         let fresh = deep(v);
         assert!(v.bed.to_flat() == fresh.bed.to_flat(), "{what}: the cells' heights");
+        assert!(v.slopes.to_flat() == fresh.slopes.to_flat(), "{what}: the slopes");
     }
 
     #[test]
@@ -507,6 +563,29 @@ mod tests {
         // Dry: the surface is the bed and nothing is under water.
         let v = version(65, 3, NO_WATER, false);
         assert!((0..65).all(|x| v.surface(x, 1) == v.bed(x, 1) && v.depth(x, 1) == 0));
+    }
+
+    /// A corner's slopes are the rise over the two cells around it, the
+    /// edge corners repeated past the map.
+    #[test]
+    fn slopes_are_the_rise_over_two_cells() {
+        // 30 cm a cell along x, -20 along y.
+        let corners: Vec<i16> = (0..6 * 5)
+            .map(|i| (3000 + 30 * (i % 6) - 20 * (i / 6)) as i16)
+            .collect();
+        let v = GroundVersion::from_corners(5, 4, &corners, &[0; 20], &[0; 20], NO_WATER, false);
+        assert_eq!(v.slope(2, 2), [60, -40]);
+        assert_eq!(v.slope(0, 2), [30, -40]);
+        assert_eq!(v.slope(5, 4), [30, -20]);
+        // One corner raised by 400: its neighbours' Sobels weigh it by 2 and
+        // by 1 of 4.
+        let mut v = v;
+        assert!(v.set_corner(2, 2, 3020 + 400));
+        v.refresh((2, 2, 2, 2));
+        assert_eq!(v.slope(2, 2), [60, -40]);
+        assert_eq!(v.slope(1, 2), [60 + 200, -40]);
+        assert_eq!(v.slope(3, 3), [60 - 100, -40 - 100]);
+        assert_eq!(v.slope(4, 2), [60, -40]);
     }
 
     /// A map made as cells: each corner is the mean of the cells around it.

@@ -3,9 +3,10 @@
 //! [`bed`] samples a [`GroundVersion`] where the client module draws its
 //! terrain and slopes (`client/skirmish`: `terrain_common.glsl`'s
 //! `sampleHeight` and `groundNormalAt`, `ground_slopes.comp`): the
-//! point's height is the four corners of its cell filtered bilinearly; each corner's slope is a 3×3 Sobel over the corners' heights
-//! (the [1 2 1] weights across, the edge corners repeated past the map),
-//! filtered the same way, and the normal is `normalize(-sx, 1, -sz)`.
+//! point's height is the four corners of its cell filtered bilinearly; the
+//! corners' slopes ([`GroundVersion::slope`], a 3×3 Sobel over their
+//! heights) are filtered the same way, and the normal is
+//! `normalize(-sx, 1, -sz)`.
 //!
 //! The arithmetic follows the sim's float rules (no fused multiply-add,
 //! nothing but `+ - * /` and `sqrt`), so the result is the same on every
@@ -13,7 +14,7 @@
 //! (its heights are normalised, its filter weights fixed-point and its
 //! slopes RG16F).
 
-use crate::version::{GroundVersion, NO_WATER};
+use crate::version::{GroundVersion, NO_WATER, SLOPE_CELLS};
 
 /// What a point stands on: its height (world units, metres) and the
 /// horizontal parts of the surface's unit normal along the grid's x
@@ -36,21 +37,6 @@ pub(crate) fn cell_corners(v: &GroundVersion, x: i32, y: i32) -> [[f32; 2]; 2] {
     v.corner_block::<2>(x, y).map(|row| row.map(|h| h as f32 * CM))
 }
 
-/// The heights of the corners of cell `(x, y)` and the ring around them,
-/// `[row][column]`, metres; past the map the edge corners repeat.
-#[inline]
-fn corners_around(v: &GroundVersion, x: i32, y: i32) -> [[f32; 4]; 4] {
-    if x >= 1 && y >= 1 && x + 2 <= v.cells_x && y + 2 <= v.cells_y {
-        return v.corner_block::<4>(x - 1, y - 1).map(|row| row.map(|h| h as f32 * CM));
-    }
-    std::array::from_fn(|j| {
-        std::array::from_fn(|i| {
-            let (cx, cy) = (x - 1 + i as i32, y - 1 + j as i32);
-            v.corner(cx.clamp(0, v.cells_x), cy.clamp(0, v.cells_y)) as f32 * CM
-        })
-    })
-}
-
 /// `a` to `b` by `t`.
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
@@ -65,24 +51,17 @@ pub fn bed(v: &GroundVersion, cell_size: f32, x: f32, y: f32) -> Sample {
     // map's far edges) and where in it the point lies.
     let (ix, iy) = ((gx as i32).min(v.cells_x - 1), (gy as i32).min(v.cells_y - 1));
     let (fx, fy) = (gx - ix as f32, gy - iy as f32);
-    // Corners ix - 1 ..= ix + 2 across, iy - 1 ..= iy + 2 down: the four
-    // around the point and the ring their Sobel reads.
-    let h = corners_around(v, ix, iy);
-    // The Sobel slopes (metres a world unit) of corner (i, j), 1..=2 each.
-    let scale = 1.0 / (8.0 * cell_size);
-    let slope = |i: usize, j: usize| -> (f32, f32) {
-        let sx = (h[j - 1][i + 1] + 2.0 * h[j][i + 1] + h[j + 1][i + 1])
-            - (h[j - 1][i - 1] + 2.0 * h[j][i - 1] + h[j + 1][i - 1]);
-        let sz = (h[j + 1][i - 1] + 2.0 * h[j + 1][i] + h[j + 1][i + 1])
-            - (h[j - 1][i - 1] + 2.0 * h[j - 1][i] + h[j - 1][i + 1]);
-        (sx * scale, sz * scale)
+    let (h, slopes) = (cell_corners(v, ix, iy), v.cell_slopes(ix, iy));
+    // The corners' slopes, metres a world unit.
+    let scale = CM / (SLOPE_CELLS * cell_size);
+    let blend = |at: fn([i16; 2]) -> i16| {
+        let [[a, b], [c, d]] = slopes.map(|row| row.map(|s| at(s) as f32));
+        lerp(lerp(a, b, fx), lerp(c, d, fx), fy) * scale
     };
-    let [s00, s10, s01, s11] = [slope(1, 1), slope(2, 1), slope(1, 2), slope(2, 2)];
-    let sx = lerp(lerp(s00.0, s10.0, fx), lerp(s01.0, s11.0, fx), fy);
-    let sz = lerp(lerp(s00.1, s10.1, fx), lerp(s01.1, s11.1, fx), fy);
+    let (sx, sz) = (blend(|s| s[0]), blend(|s| s[1]));
     let len = ae_math::sqrt(sx * sx + 1.0 + sz * sz);
     Sample {
-        y: lerp(lerp(h[1][1], h[1][2], fx), lerp(h[2][1], h[2][2], fx), fy),
+        y: lerp(lerp(h[0][0], h[0][1], fx), lerp(h[1][0], h[1][1], fx), fy),
         nx: -sx / len,
         nz: -sz / len,
     }
@@ -181,26 +160,6 @@ mod tests {
         // same way.
         let edge = bed(&v, CELL, 0.0, 64.0);
         assert!(edge.nx < 0.0 && edge.nx > -ax / len, "{edge:?}");
-    }
-
-    /// The corners a cell and its ring read, the map's edges and the pages'
-    /// borders among them, are the corners one at a time.
-    #[test]
-    fn a_cells_corners_are_the_corners() {
-        for (cx, cy) in [(1, 1), (2, 3), (5, 4), (131, 69)] {
-            let v = map(cx, cy, NO_WATER, |x, y| ((x * 7919 + y * 104_729) % 3000 - 500) as i16);
-            let one = |x: i32, y: i32| (v.corner(x.clamp(0, cx), y.clamp(0, cy)) as f32 * CM).to_bits();
-            for y in 0..cy {
-                for x in 0..cx {
-                    let ring = corners_around(&v, x, y);
-                    let cell = cell_corners(&v, x, y);
-                    let at = |i: usize, j: usize| one(x - 1 + i as i32, y - 1 + j as i32);
-                    let want: [[u32; 4]; 4] = std::array::from_fn(|j| std::array::from_fn(|i| at(i, j)));
-                    assert_eq!(ring.map(|r| r.map(f32::to_bits)), want, "around ({x}, {y})");
-                    assert_eq!([&ring[1][1..3], &ring[2][1..3]], [&cell[0][..], &cell[1][..]]);
-                }
-            }
-        }
     }
 
     /// The height is continuous across cell borders (the four corners
