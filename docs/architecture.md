@@ -519,7 +519,7 @@ version `host(ground)` committed this tick; ties go by `(toi, kind, entity)`.
 
 ```
  sim columns (end of tick)
-        │ Runtime::stream(world, observer, frame), outside the tick
+        │ Runtime::stream(world, observer, workers, frame), outside the tick
         ▼
  ┌──────────────────┐  Position · Team.ally · Sensor.los/radar
  │ host(sensors)    │──────────────────▸ ae_sensors::Coverage
@@ -529,7 +529,8 @@ version `host(ground)` committed this tick; ties go by `(toi, kind, entity)`.
         │ sensors:cover (ae_sdk::nav::cover), stream systems only
         ▼
  ┌──────────────────────────────────────────────────────────────────┐
- │ the game's stream system (Skirmish: games/skirmish/src/view.rs)  │
+ │ the game's stream systems (Skirmish: games/skirmish/src/view.rs) │
+ │   their ranges on the crew's workers; `serial` ones after them   │
  │   a level per row: OWN · SIGHT · RADAR · HIDDEN                  │
  │   RADAR rows' radar-class values, degraded (Position wobbled)    │
  │ ae-sdk Run::stream_view (game side)                              │
@@ -541,10 +542,13 @@ version `host(ground)` committed this tick; ties go by `(toi, kind, entity)`.
  └──────┬───────────────────────────────────────────────────────────┘
         ▼
  ┌──────────────────────────────────────────────────────────────────┐
- │ engine (ae_sim::imports::submit)                                 │
- │   reserve each reservation's rows in W's archetype {its ids}     │
+ │ engine (ae_sim::stream)                                          │
+ │ take, on the worker, in the call:                                │
  │   check: every row of every column once, sources in sim memory   │
- │   memcpy(sim + src, W row, rows × size), page ends split         │
+ │   keep what the next range reuses (ids, the system's own values) │
+ │ place, once every range ran, by (system, range, submit):         │
+ │   reserve the rows of each component set in W's archetype        │
+ │   memcpy(sim + src, W row, rows × size) on the crew's workers    │
  │   commit (ids non-zero, unique, index below 2^20)                │
  └──────┬───────────────────────────────────────────────────────────┘
         ▼

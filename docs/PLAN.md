@@ -14111,6 +14111,25 @@ the windowed client.
 The golden bot match keeps its pinned digest at 4 workers and at 1, and the replay matches all its
 checkpoints.
 
+### The stream pass on the workers (2026-12-16)
+
+The stream systems ran one after another, each as one job that also copied its rows into the render
+world: in the windowed battle `view_rows` took about 1.05 ms a tick and `view_bones` 0.6 to 1.0, of 2.6
+for the whole pass. Now (`ae_sim::stream`):
+
+- The plain stream systems run together, a job per range as in a tick's layer. `ae_stream_submit` checks
+  the batch on the worker and keeps the values the next range would overwrite (the entity ids, the
+  system's own).
+- Once every range ran, the sim thread reserves the rows of each component set, in the order of system
+  and range, and the workers copy the sim's columns into them. So the frame is the same at any worker
+  count, down to the order of its rows (`ae_sim --test stream` compares 1, 2 and 4 workers).
+- A stream system that takes a channel's turn is `#[system(stream, serial)]` and runs alone, after the
+  others (`view_fx`, `view_fx_lasting`); in any other the turn traps.
+- `Runtime::stream` takes a worker count. The guests' imports are as they were, and so is `ae_ecs`.
+
+**Not measured** yet. What stays on the sim thread: the rows' commits (the entity table), clearing the
+frame, and linking the bones to their units when it is published.
+
 ## Test run times (2026-12-13)
 
 The tests' time was setup and repeats, not their number (831, nearly all of them instant). Debug
@@ -14299,8 +14318,6 @@ time, without compiling (but with 17 s of building the client module) and withou
   - the serial steps left in `contexts` and `statuses` are each a pass over every `Unit` (60-90
     µs) and per-command work: counts kept as units change would replace the passes;
   - the hierarchy install's 4-7 ms spike (purge 1.2 ms, routes 1.0, crowd 0.6, slots 0.5);
-  - stream systems run as one job (one worker holds the frame): the stream pass's `view_rows`
-    and `view_bones` would need per-range frame writes (an ABI change);
   - the `Par` pool (`sim-par-*`, N threads) is not the crew (`sim-worker-*`): when a host
     system hands it work (nav's step, the ground samplers since item 26 of § Ground service,
     uprightness and unit volumes), the sim thread sleeps while the crew's helpers run the layer's module systems

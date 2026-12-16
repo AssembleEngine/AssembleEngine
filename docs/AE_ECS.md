@@ -230,7 +230,7 @@ Considered, not taken:
     `try_reserve` / `try_commit`). `ae_store --test render`: rotation, bad rows, and 400 frames
     against a reader that only ever sees whole ones.
   - *The sim's stream system* (`#[system(stream, read(..))]`, `MODE_STREAM`):
-    `Runtime::stream(world, observer, frame)` runs it serially between ticks and replays what it
+    `Runtime::stream(world, observer, workers, frame)` runs its ranges on the workers between ticks and replays what it
     asks into W: `Run::stream_view` (a level per row of the current range; the SDK picks the
     components their view classes show and the engine copies them, see below) and
     `ae_sdk::StreamRow` (a row it
@@ -249,9 +249,11 @@ Considered, not taken:
     dst_row, rows, src}`, the column an index into the set or the entity ids). It reserves,
     checks that every row of every reserved column and of the ids is written once and that
     every source lies in the sim's memory, copies (`memcpy`, split at page ends) and commits
-    (ids non-zero, unique, below 2^20); a bad batch shows nothing of its reservation. Copies
-    run inside the call, as the ids buffer and the system's own arrays are reused by the next
-    range. Everything else is game code, `ae-sdk`'s `stream` module: the levels
+    (ids non-zero, unique, below 2^20); a bad batch is an error and shows nothing. The check runs
+    inside the call, which also keeps the ids and the system's own values, as the next range
+    reuses them; the sim's columns are copied once every range ran, on the workers, into one
+    reservation per component set, by system and range, so the frame is the same at any worker
+    count (`ae_sim::stream`). A system that takes a channel's turn is `#[system(stream, serial)]`. Everything else is game code, `ae-sdk`'s `stream` module: the levels
     (`ae_sdk::level`: `OWN`, `SIGHT`, `RADAR`, `HIDDEN`), the class table (`shows`: own rows
     everything but `never`, in sight `always`, `los`, `ghost`, `radar`, radar-only `always` plus
     the degraded `radar` values; a shadow takes its component's class), and
