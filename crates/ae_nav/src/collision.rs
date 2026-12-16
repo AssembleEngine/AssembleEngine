@@ -132,8 +132,8 @@ impl Broadphase {
         let found = || parts.iter().flat_map(|p| &p.0);
         self.pairs.clear();
         if ids.windows(2).all(|w| w[0] < w[1]) {
-            // IDs ascend with storage index (always so in the simulation):
-            // a counting sort by first body, then by second within each.
+            // IDs ascend with storage index: a counting sort by first body,
+            // then by second within each.
             self.pairs.resize(found().count(), (0, 0));
             let start = &mut self.pair_start;
             start.clear();
