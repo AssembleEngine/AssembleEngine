@@ -30,7 +30,7 @@ pub struct Sample {
 
 /// World height of corner `(cx, cy)` (clamped to `0..=cells`): the mean of
 /// the cells around it, metres.
-pub(crate) fn corner(v: &GroundVersion, cx: i32, cy: i32) -> f32 {
+fn corner(v: &GroundVersion, cx: i32, cy: i32) -> f32 {
     let (cx, cy) = (cx.clamp(0, v.cells_x), cy.clamp(0, v.cells_y));
     let (mut sum, mut n) = (0.0f32, 0.0f32);
     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -41,6 +41,33 @@ pub(crate) fn corner(v: &GroundVersion, cx: i32, cy: i32) -> f32 {
         }
     }
     sum / n
+}
+
+/// The heights of the `N` by `N` corners from `(cx, cy)` on, `[row][column]`:
+/// [`corner`]'s, bit for bit. `M` is `N + 1`, the cells a side around them.
+/// Away from the map's edge each of those cells is read once, where `corner`
+/// by `corner` would read most of them four times.
+#[inline]
+pub(crate) fn corners<const N: usize, const M: usize>(v: &GroundVersion, cx: i32, cy: i32) -> [[f32; N]; N] {
+    const { assert!(M == N + 1) };
+    let mut h = [[0.0f32; N]; N];
+    if cx < 1 || cy < 1 || cx + N as i32 > v.cells_x || cy + N as i32 > v.cells_y {
+        for (j, row) in h.iter_mut().enumerate() {
+            for (i, c) in row.iter_mut().enumerate() {
+                *c = corner(v, cx + i as i32, cy + j as i32);
+            }
+        }
+        return h;
+    }
+    let cells = v.bed_block::<M>(cx - 1, cy - 1).map(|row| row.map(|c| c as f32 * 0.1));
+    for (j, row) in h.iter_mut().enumerate() {
+        let (above, below) = (&cells[j], &cells[j + 1]);
+        for (i, c) in row.iter_mut().enumerate() {
+            // In `corner`'s order.
+            *c = (below[i + 1] + below[i] + above[i + 1] + above[i]) / 4.0;
+        }
+    }
+    h
 }
 
 /// `a` to `b` by `t`.
@@ -59,12 +86,7 @@ pub fn bed(v: &GroundVersion, cell_size: f32, x: f32, y: f32) -> Sample {
     let (fx, fy) = (gx - ix as f32, gy - iy as f32);
     // Corners ix - 1 ..= ix + 2 across, iy - 1 ..= iy + 2 down: the four
     // around the point and the ring their Sobel reads.
-    let mut h = [[0.0f32; 4]; 4];
-    for (j, row) in h.iter_mut().enumerate() {
-        for (i, c) in row.iter_mut().enumerate() {
-            *c = corner(v, ix - 1 + i as i32, iy - 1 + j as i32);
-        }
-    }
+    let h = corners::<4, 5>(v, ix - 1, iy - 1);
     // The Sobel slopes (metres a world unit) of corner (i, j), 1..=2 each.
     let scale = 1.0 / (8.0 * cell_size);
     let slope = |i: usize, j: usize| -> (f32, f32) {
@@ -92,8 +114,8 @@ pub fn height(v: &GroundVersion, cell_size: f32, x: f32, y: f32) -> f32 {
     let gy = (y / cell_size).clamp(0.0, v.cells_y as f32);
     let (ix, iy) = ((gx as i32).min(v.cells_x - 1), (gy as i32).min(v.cells_y - 1));
     let (fx, fy) = (gx - ix as f32, gy - iy as f32);
-    let c = |i: i32, j: i32| corner(v, ix + i, iy + j);
-    lerp(lerp(c(0, 0), c(1, 0), fx), lerp(c(0, 1), c(1, 1), fx), fy)
+    let h = corners::<2, 3>(v, ix, iy);
+    lerp(lerp(h[0][0], h[0][1], fx), lerp(h[1][0], h[1][1], fx), fy)
 }
 
 /// What a surface mover (a ship, a hovercraft) stands on at world
@@ -178,6 +200,25 @@ mod tests {
         // same way.
         let edge = bed(&v, CELL, 0.0, 64.0);
         assert!(edge.nx < 0.0 && edge.nx > -ax / len, "{edge:?}");
+    }
+
+    /// Every block of corners, the map's edges and the pages' borders among
+    /// them, holds the bits `corner` gives one at a time.
+    #[test]
+    fn corners_are_the_corner_of_each() {
+        let bits = |h: f32| h.to_bits();
+        for (cx, cy) in [(1, 1), (2, 3), (5, 4), (131, 69)] {
+            let v = map(cx, cy, NO_WATER, |x, y| ((x * 7919 + y * 104_729) % 5000 - 1500) as i16);
+            for y in -1..=cy {
+                for x in -1..=cx {
+                    let one = |i: usize, j: usize| bits(corner(&v, x + i as i32, y + j as i32));
+                    let four: [[u32; 4]; 4] = std::array::from_fn(|j| std::array::from_fn(|i| one(i, j)));
+                    assert_eq!(corners::<4, 5>(&v, x, y).map(|r| r.map(bits)), four, "at ({x}, {y})");
+                    let two: [[u32; 2]; 2] = std::array::from_fn(|j| std::array::from_fn(|i| one(i, j)));
+                    assert_eq!(corners::<2, 3>(&v, x, y).map(|r| r.map(bits)), two, "at ({x}, {y})");
+                }
+            }
+        }
     }
 
     /// The height is continuous across cell borders (the four corners

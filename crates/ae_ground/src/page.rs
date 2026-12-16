@@ -114,6 +114,30 @@ impl<T: Copy + Default + PartialEq + 'static> Paged<T> {
         self.pages[self.page_of(x, y)][in_page(x, y)]
     }
 
+    /// The `N` by `N` cells from `(x, y)` on, `[row][column]`; all must lie
+    /// on the map. Most blocks lie on one page, and are read from it row by
+    /// row.
+    #[inline]
+    pub fn block<const N: usize>(&self, x: i32, y: i32) -> [[T; N]; N] {
+        let n = N as i32;
+        debug_assert!(x >= 0 && y >= 0 && x + n <= self.cells_x && y + n <= self.cells_y);
+        let mut out = [[T::default(); N]; N];
+        if (x & MASK) + n <= PAGE && (y & MASK) + n <= PAGE {
+            let page: &Page<T> = &self.pages[self.page_of(x, y)];
+            let at = in_page(x, y);
+            for (row, cells) in out.iter_mut().zip(page[at..].chunks(PAGE as usize)) {
+                row.copy_from_slice(&cells[..N]);
+            }
+        } else {
+            for (j, row) in out.iter_mut().enumerate() {
+                for (i, c) in row.iter_mut().enumerate() {
+                    *c = self.get(x + i as i32, y + j as i32);
+                }
+            }
+        }
+        out
+    }
+
     /// Page `(px, py)`.
     #[inline]
     pub fn page(&self, px: i32, py: i32) -> &Page<T> {
@@ -230,6 +254,18 @@ mod tests {
                 }
             }
             assert_eq!(p.page_count(), (((cx + 63) / 64) * ((cy + 63) / 64)) as usize);
+        }
+    }
+
+    #[test]
+    fn a_block_is_its_cells() {
+        let (_, p) = field(130, 70);
+        for y in 0..=70 - 5 {
+            for x in 0..=130 - 5 {
+                let want: [[i16; 5]; 5] =
+                    std::array::from_fn(|j| std::array::from_fn(|i| p.get(x + i as i32, y + j as i32)));
+                assert_eq!(p.block::<5>(x, y), want, "at ({x}, {y})");
+            }
         }
     }
 

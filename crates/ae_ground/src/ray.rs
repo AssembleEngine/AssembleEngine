@@ -165,8 +165,7 @@ fn in_cell(v: &GroundVersion, cell_size: f32, from: [f32; 3], d: [f32; 3], ta: f
         (g as i32).min(cells - 1)
     };
     let (ix, iy) = (cell(from[0], d[0], v.cells_x), cell(from[2], d[2], v.cells_y));
-    let c = |i: i32, j: i32| sample::corner(v, ix + i, iy + j);
-    let (h00, h10, h01, h11) = (c(0, 0), c(1, 0), c(0, 1), c(1, 1));
+    let [[h00, h10], [h01, h11]] = sample::corners::<2, 3>(v, ix, iy);
     // Height over the cell: A + B u + C v + D u v, (u, v) in 0..=1.
     let (b, cc, dd) = (h10 - h00, h01 - h00, h11 - h10 - h01 + h00);
     // The piece from `ta`: u = ua + s du, v = va + s dv, z = za + s dz.

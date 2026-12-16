@@ -85,6 +85,12 @@ impl GroundVersion {
     pub fn bed(&self, x: i32, y: i32) -> i16 {
         self.bed.get(x, y)
     }
+    /// The bed of the `N` by `N` cells from `(x, y)` on, `[row][column]`,
+    /// decimetres; all must lie on the map.
+    #[inline]
+    pub(crate) fn bed_block<const N: usize>(&self, x: i32, y: i32) -> [[i16; N]; N] {
+        self.bed.block(x, y)
+    }
     /// What lies on top at `(x, y)`: the water surface over the bed, or the
     /// bed where it is higher or the map is dry.
     #[inline]
