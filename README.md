@@ -179,6 +179,9 @@ What Skirmish's module draws today:
   ([docs/tilesets.md](docs/tilesets.md)). The hills cast exact shadows on everything at any distance.
   The sun is a disc 10° across by default (an art size; `--sun-angle`), so the hills' and the units'
   shadows are sharp at their casters and widen into a penumbra away from them.
+  A drifting layer of clouds (`--clouds X`: the share of the sky it covers, 0.45 by default, 0 for
+  none) is drawn in the sky and shades the ground, the water, the units and the smoke under it
+  ([docs/lighting.md](docs/lighting.md#sky-sun-and-clouds)).
 - **Units**: glTF models converted offline, skinned on the GPU, culled on the GPU, with generated
   levels of detail. They cast shadows through a cascaded shadow map.
 - **Water**: tiers from off to `full`. `full` has planar reflection, refraction with a lit seabed and

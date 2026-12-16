@@ -405,7 +405,8 @@ web, which the `refract` tier shares; the M7 and `reflect` frames are unchanged.
   its facets face the sun while it is young (its bubbles rise out within seconds). The composition is the prototype's: the sky's luminance through a
   dark teal (`ENV_COLOR`) weighted by a linear Fresnel floored at 0.1 and by the shadow, plus
   the planar reflection at 0.3 of twice that, added over the refraction.
-- **Foam**: the swell's crests breaking on the shore, timed by the shore field's travel time
+- **Foam**: crests at the swell's periods breaking on the shore, each a contour of the shore
+  field's travel time, so they run straight in whatever the swell's heading
   (the default graph's waves tier now bakes and samples `water.shore`); the simulated waves
   breaking in the shallows; an impact's whitewater, breaking into lace as it thins.
 - **Explosions on the water**: a shell or bomb landing in the water (X, `--explode`) throws a
@@ -440,8 +441,13 @@ Where an RTS map differs from the prototype's island, the port departs from it:
   prototype's 0.05 stays saturated a dozen records deep, which read as a ruler-straight band
   with a cut end), and it calms over half the record's life when that is under 9 s. Only
   young churn lightens: a convoy's overlapping trails otherwise laid a flat pale sheet.
+- The shore field is a signed distance smoothed over about 30 m near the waterline, which
+  steps along the 8 m cells; a broad noise shifts the crests' timing along the coast, and each
+  crest breaks in stretches of its own. The breakers thin out between about 40 and 95 m from
+  land. Bands too fine for the pixels tend to their mean brightness, so the surf has no
+  cutoff with the camera's distance.
 - The coast's beaches are nearly flat at 8 m cells: the breakers also run through the last
-  10 s of the crests' run in (about 30 m) wherever the water is under 4 m, and the swell's
+  10 s of the crests' run in (about 20 m) wherever the water is under 4 m, and the swell's
   run-up ends 0.15 m above the rest level (the prototype's metre flooded tens of metres of
   sand in tongues). The crest bands are wider and the shore foam stronger than the
   prototype's, so they read from an RTS camera.
@@ -455,10 +461,11 @@ Where an RTS map differs from the prototype's island, the port departs from it:
   and the underwater pass takes the two copies' mean, as the prototype does.
 - The coast's shelf is 0.8-4 m deep and 700 m wide, where the prototype's clear water hides
   nothing: the coast look absorbs about three times as fast (0.42, 0.15, 0.13 per metre) with
-  a greener, brighter in-scatter. The sea floor (`terrain.frag` `WATER_REFRACT_OWNER`) is
-  sand with weed beds tens of metres across in a turned domain, rock only on slopes, its
-  textures blurred by about a mip per metre of water, and it keeps only the floor's own
-  normal (the beach sand's 3.6 m ripple normals had striped the whole shelf).
+  a greener, brighter in-scatter. The sea floor is the map's own material with its fine
+  detail and normals damped (the beach sand's 3.6 m ripple normals had striped the whole
+  shelf). The water's colour goes on once: in the underwater pass, or in `terrain.frag` in the
+  tiers without one and with the surface off. The depth that sets it comes from the
+  heightfield, not the mesh, which coarsens with distance; only hulls use the depth buffer's.
 - The light the water scatters toward the eye is fogged with the scene under it; it was
   added after the fog, so from afar the sea stayed saturated while the land greyed.
 - The terrain refines where it crosses the water level, in every tier. Its LOD discounts a

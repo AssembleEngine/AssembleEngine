@@ -325,6 +325,35 @@ bridge left in the shaders.
   multiplied by the frame exposure when stored): the horizon matches the
   sky by construction.
 
+## Sky, sun and clouds
+
+The sky is shaded where the visibility buffer holds no surface (`terrain.frag`, `atmosphere.glsl`).
+
+- **The sun's disc** is 40 times the sun's illuminance, about 200 times the display's white at the
+  default exposure, and joins the bloom's light. SDR clips it to white, so its brightness reads from
+  the glare around it (`solarGlare`). The water's reflection has neither: its glints are the sun's.
+- **The clouds** (`clouds.rs`, `clouds.glsl`) are one layer of cumulus, 420 m thick. Its shape is one
+  512×512 repeating noise texture, baked once on the GPU.
+  - **In the sky** (`clouds_sky.glsl`) each pixel marches the layer: long strides in the gaps, short
+    steps from a cloud's surface in, at most 64. The layer bends down to the horizon and ends in its
+    haze. It is not drawn once the camera is as high as its base, so it never hides the map.
+  - **Shadows**: every `sunAt` (the ground, the water, the units, the particles) looks the same
+    texture up where the ray to the sun meets the layer's base, one sample at a coarse mip. The sky
+    light is not shaded. H turns them off with the other shadows.
+  - **The water** reflects them from one blurred sample.
+  - **Wind**: both follow the animation clock, so Pause stops them.
+
+`--clouds X` sets the cover. The module's other settings go through `--set`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `clouds.cover` | 0 (the client sends 0.45) | share of the sky covered; 0 declares no texture or pass |
+| `clouds.shadow` | 0.5 | share of the direct sun a thick cloud takes |
+| `clouds.height` | 800 | metres from the top of the map's height range to the base |
+| `clouds.wind` | 14 | metres a second |
+
+The GPU cost has not been measured.
+
 ## Glow and bloom
 
 The bloom is fed by a glow image, never by the scene: a lit white sail or

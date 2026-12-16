@@ -110,19 +110,23 @@ existing terrain uniforms:
   top of `main`. The sampling can therefore branch without breaking mip selection.
 
 **Two-level blending:**
-1. **Broad masks.** The four material cells around the pixel give bilinear weights. The lookup
+1. **Broad masks.** The 4×4 material cells around the pixel give cubic B-spline weights, and the
+   four largest materials are kept (the nearest four cells alone would print the 8 m staircase on
+   the boundary). Raised to the power 1.5 and normalised, the weights change across a boundary as
+   fast as bilinear ones. The lookup
    position is first displaced by up to `warp` cells by a smooth value noise, so boundaries
    meander across cells instead of tracing the 8 m grid. The cliff mask is
    `smoothstep(cliff_slope, 1 − n.y)`. Its slope is taken from the geometric normal tilted towards
    the ground layers' detail normals (`detail_tilt`), so the pixel normals of the ground already
    break up where cliffs begin.
-2. **Height blend.** The candidates are the four ground taps, weighted by their bilinear weight ×
+2. **Height blend.** The candidates are the four ground taps, weighted by their broad weight ×
    (1 − cliff), and the cliff tap, weighted by cliff. Each gets the score `layer height + weight`.
    Only candidates scoring within `blend_depth` of the best one survive, in proportion to how
    far above that floor they are. A layer whose texture is high at a pixel (a pebble, a rock
    ridge, a clump) wins there even with a lower broad weight. Boundaries become irregular and
    detailed, and follow the textures' own relief, rather than being a smooth line set by slope
-   alone.
+   alone. The relief flattens to each layer's mean under water and once the texture is too fine
+   for the pixels, where it would comb the boundary instead.
 
 **Finishing.** The blended albedo is modulated by `macro_variation` (a broad brightness noise
 against visible tiling), and the blended normal replaces the geometric one for lighting. Water
@@ -199,7 +203,7 @@ overrides its result.
 - Normals are unit vectors, generation is deterministic, and broken tables are rejected.
 
 **GPU test `tileset_boundaries_are_irregular_and_bounded`** (weights view, from straight above):
-- A grass/sand material boundary meanders across 15 px (more than a cell, 11.4 px) and frays: 66
+- A grass/sand material boundary meanders across 12 px (more than a cell, 11.4 px) and frays: 20
   of 232 rows jump 2+ px from the row before. It stays inside the band the warp allows around the
   cell boundary.
 - With the palette, the same boundary is a straight line (spread 0).
