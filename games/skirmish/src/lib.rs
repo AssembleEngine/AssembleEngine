@@ -245,6 +245,7 @@ pub mod effect;
 pub mod flight;
 pub mod hooks;
 pub mod near;
+mod seen;
 pub mod view;
 use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
@@ -1092,79 +1093,31 @@ fn scan(run: &Run) {
 #[system(reads_events(Presence, Incoming), emits(Seen))]
 fn sort_seen(run: &Run) {
     let seen = run.events::<Presence>();
-    // By target; a stable sort, so each one's are added in event order.
-    let mut due: Vec<Incoming> = run.events::<Incoming>().to_vec();
-    due.sort_by_key(|d| d.target.0);
-    let due_of = |p: &Presence| {
-        let from = due.partition_point(|d| d.target.0 < p.entity.0);
-        let (due, sure) = due[from..]
-            .iter()
-            .take_while(|d| d.target == p.entity)
-            .fold((0.0, 0.0), |(due, sure), d| (due + d.damage, sure + d.sure));
-        let hp = p.hp.max(1) as f32;
-        (due / hp, sure / hp)
-    };
-    let mut order: Vec<(u64, u32)> = seen
-        .iter()
-        .enumerate()
-        .map(|(k, p)| (Near::key(p.ally, p.x, p.y), k as u32))
+    let due = seen::Sums::new(run.events::<Incoming>().iter().map(|d| (d.target.0, d.damage, d.sure)));
+    let keys: Vec<u64> = seen.iter().map(|p| Near::key(p.ally, p.x, p.y)).collect();
+    let mut sorted: Vec<Seen> = seen::order(&keys)
+        .into_iter()
+        .map(|k| {
+            let p = &seen[k as usize];
+            let ((due, sure), hp) = (due.of(p.entity.0), p.hp.max(1) as f32);
+            Seen {
+                key: keys[k as usize],
+                entity: p.entity,
+                ally: p.ally,
+                radius: p.radius,
+                x: p.x,
+                y: p.y,
+                seq: k,
+                due: due / hp,
+                up: p.up,
+                domain: p.domain,
+                sure: sure / hp,
+                next_row: 0,
+            }
+        })
         .collect();
-    radix_sort(&mut order);
-    let mut sorted = Vec::with_capacity(order.len());
-    for (key, k) in order {
-        let p = seen[k as usize];
-        let (due, sure) = due_of(&p);
-        sorted.push(Seen {
-            key,
-            entity: p.entity,
-            ally: p.ally,
-            radius: p.radius,
-            x: p.x,
-            y: p.y,
-            seq: k,
-            due,
-            up: p.up,
-            domain: p.domain,
-            sure,
-            next_row: 0,
-        });
-    }
     near::order(&mut sorted);
     emit_all(&sorted);
-}
-
-/// Sort `(key, index)` pairs given in index order by key, then index: a
-/// stable sort by key, a byte at a time from the lowest, skipping bytes
-/// every key shares (the order `sort_unstable` gives the pairs, in a
-/// fraction of the time).
-fn radix_sort(pairs: &mut Vec<(u64, u32)>) {
-    let n = pairs.len();
-    if n < 2 {
-        return;
-    }
-    let mut counts = [[0u32; 256]; 8];
-    for &(key, _) in pairs.iter() {
-        for (byte, c) in counts.iter_mut().enumerate() {
-            c[(key >> (8 * byte)) as usize & 0xFF] += 1;
-        }
-    }
-    let mut tmp = vec![(0u64, 0u32); n];
-    for (byte, c) in counts.iter_mut().enumerate() {
-        let shift = 8 * byte;
-        if c[(pairs[0].0 >> shift) as usize & 0xFF] as usize == n {
-            continue;
-        }
-        let mut at = 0;
-        for slot in c.iter_mut() {
-            (*slot, at) = (at, at + *slot);
-        }
-        for &pair in pairs.iter() {
-            let d = (pair.0 >> shift) as usize & 0xFF;
-            tmp[c[d] as usize] = pair;
-            c[d] += 1;
-        }
-        std::mem::swap(pairs, &mut tmp);
-    }
 }
 
 /// The model's clips and bones the game uses: the Fox's, a mech's

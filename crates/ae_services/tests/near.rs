@@ -1,5 +1,6 @@
 //! Skirmish's searches for enemies (`games/skirmish/src/near.rs`, compiled
-//! here for the host) against ones that look at every `Seen`.
+//! here for the host) against ones that look at every `Seen`, and what sorts
+//! the `Seen`s (`seen.rs`) against a plain sort and plain sums.
 
 use ae_sdk::Entity;
 use ae_sdk::math::{floor, sqrt};
@@ -7,6 +8,8 @@ use near::{CELL, Near, PROBES, order};
 
 #[path = "../../../games/skirmish/src/near.rs"]
 mod near;
+#[path = "../../../games/skirmish/src/seen.rs"]
+mod seen;
 
 const ALLIES: u32 = 2;
 
@@ -182,4 +185,45 @@ fn every_search_finds_what_a_look_at_all_does() {
         found > 2_000 && none > 2_000 && ties > 50 && all_doomed > 500,
         "{found} {none} {ties} {all_doomed}"
     );
+}
+
+#[test]
+fn the_order_is_a_stable_sorts() {
+    let mut rng = Rng(5);
+    for round in 0..400 {
+        let n = [0, 1, 2, 60, 3000][round % 5];
+        // Far apart at the last one: not counted.
+        let half = [20.0, 300.0, 5000.0, 9e6][round % 4];
+        let keys: Vec<u64> = (0..n)
+            .map(|_| Near::key(rng.below(4) as u32, rng.place(half), rng.place(half)))
+            .collect();
+        let mut want: Vec<u32> = (0..n as u32).collect();
+        want.sort_by_key(|&k| keys[k as usize]);
+        assert_eq!(seen::order(&keys), want, "round {round}");
+    }
+}
+
+#[test]
+fn the_sums_are_added_in_order() {
+    let mut rng = Rng(6);
+    for round in 0..300 {
+        let (n, targets) = ([0, 1, 7, 900][round % 4], [1, 5, 700][round % 3]);
+        // As entity ids are: an index below a generation.
+        let id = |k: u64| (k % 3) << 32 | (k + 1);
+        let each: Vec<(u64, f32, f32)> = (0..n)
+            .map(|_| {
+                let a = rng.below(1 << 20) as f32 * 0.013;
+                (id(rng.below(targets)), a, if rng.below(2) == 0 { a } else { 0.0 })
+            })
+            .collect();
+        let sums = seen::Sums::new(each.iter().copied());
+        for target in (0..targets + 50).map(id) {
+            let want = each
+                .iter()
+                .filter(|e| e.0 == target)
+                .fold((0.0f32, 0.0f32), |s, e| (s.0 + e.1, s.1 + e.2));
+            let got = sums.of(target);
+            assert_eq!((got.0.to_bits(), got.1.to_bits()), (want.0.to_bits(), want.1.to_bits()));
+        }
+    }
 }
