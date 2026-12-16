@@ -107,7 +107,8 @@ void main() {
     // The field at this pixel, not the triangle's interpolation of it: a
     // large triangle across the waterline would otherwise ride over sand
     // the waves leave dry.
-    depth += waterDisplacement(P.xz);
+    float waveWeight = waveDetail(dist / clamp(u.lod.y, 1.0, 800.0));
+    depth += waterDisplacement(P.xz) * waveWeight;
 #endif
 #ifdef WATER_MESH
     // The prototype's soft waterline: the surface follows the ground
@@ -120,7 +121,7 @@ void main() {
 #ifdef WATER_MESH
     // The prototype's surface (ocean_waves.glsl, ocean.frag): the swell and
     // the patch's waves, wind ripples, the churned water's facets.
-    Ocean ocean = oceanSurface(P, t, depth);
+    Ocean ocean = oceanSurface(P, t, depth, waveWeight);
     vec3 N = ocean.N;
     float rough = ocean.rough;
 #else

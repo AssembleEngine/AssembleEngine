@@ -415,6 +415,12 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float height = relief / total;
     float moisture = 0.24 * (1.0 - macroNoise) + 0.46 * wx + 0.30 * wy + 0.32 * (0.5 - height);
     moisture = mix(moisture, 0.5 + 0.46 * (0.5 - macroNoise), overview);
+    // The wash darkens the low bank. Tie its reach to elevation so the
+    // beach remains legible when individual foam crests filter away.
+    if (u.water.y > 0.5 && (u.cfg.z & FLAG_WATER) != 0u) {
+        float bank = 1.0 - smoothstep(0.0, 0.36, abs(P.y - u.water.x));
+        moisture = mix(moisture, 0.73 + 0.12 * (wx - 0.5), bank);
+    }
     float wet = smoothstep(0.50, 0.72, moisture) * (1.0 - cliff);
     float dry = 1.0 - smoothstep(0.28, 0.49, moisture);
     float strength = min(tiles.warp.z * 3.0, 1.0);
@@ -541,7 +547,13 @@ void main() {
         float rockPatch = smoothstep(0.14, 0.47, slope);
         float beds = valueNoise(p * 0.011 + 59.0) * 0.6 + valueNoise(p * 0.027 + 13.0) * 0.28 +
                      valueNoise(p * 0.07 + 5.0) * 0.12;
-        float weedPatch = smoothstep(0.5, 0.64, beds);
+        // The bed textures have mips but their coverage mask does not.
+        // Resolve the close tufts into a continuous mix of sand and weed
+        // over the shelf. Leave the depth gradient to water_underwater.
+        float footprint = max(max(length(dPdx), length(dPdy)), distance(inWorld, TERRAIN_EYE) * 0.0014);
+        float overview = smoothstep(0.32, 2.3, footprint);
+        float meadow = 0.30 + (beds - 0.5) * 0.32;
+        float weedPatch = mix(smoothstep(0.5, 0.64, beds), meadow, overview);
         float blur = exp2(clamp(depth * 0.9, 0.0, 6.0));
         vec2 gx = dPdx.xz * blur, gy = dPdy.xz * blur;
         vec3 sand = textureGrad(AE_S2D_ARRAY(12, 2), vec3(inWorld.xz / 38.0, 0), gx / 38.0, gy / 38.0).rgb;

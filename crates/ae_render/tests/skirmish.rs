@@ -5465,6 +5465,50 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
     assert_clean(&gpu);
 }
 
+/// An even shelf viewed from above. At about five metres per pixel the
+/// weed beds should read as a subtle tint, without a second population
+/// of dark pixels or bright bands of repeated breaking waves.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn distant_shelf_filters_weeds_and_breakers() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::run_headless;
+
+    let gpu = gpu();
+    let (heights, scale, offset) = Heightmap::from_cells((256, 256), |_, _| -0.75, None);
+    let info = TerrainInfo::new(&heights, 8.0, scale, offset, Some(0.0));
+    let mut app = App::new(Arc::new(TerrainSource::corners(heights, info)))
+        .with_water()
+        .with_water_tiers(WaterTiers {
+            waves: true,
+            refract: true,
+            ..Default::default()
+        });
+    {
+        let view = app.view();
+        let mut v = view.lock().unwrap();
+        v.camera.target = glam::Vec2::splat(1024.0);
+        v.camera.distance = 1200.0;
+        v.camera.pitch = 1.55;
+        v.camera.fov_y = 0.8;
+        v.time = Some(0.0);
+        v.fog = false;
+    }
+    run_headless(&gpu, &mut app, target(192, 192), 12, config()).unwrap();
+    let pixels = app.readback().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
+    capture("distant_shelf", &pixels, 192, 192);
+    let mut red: Vec<_> = pixels.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+    red.sort_unstable();
+    let low = red[red.len() / 20];
+    let high = red[red.len() * 19 / 20];
+    assert!(
+        low > 50 && high < 245 && high - low < 22,
+        "shelf red codes {low}..{high}"
+    );
+}
+
 /// The M16.2 coast fixture renders (criterion 4): the map the client's
 /// `--map coast` builds, at 512 cells, from the navigation crate's own
 /// generator, with its water surface. The seaward half reads blue under the

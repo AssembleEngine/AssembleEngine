@@ -60,7 +60,8 @@ void main() {
         outColor = vec4(0.0);
         return;
     }
-    depth += waterDisplacement(world.xz);
+    float footprint = distance(world, u.camPos.xyz) / clamp(u.lod.y, 1.0, 800.0);
+    depth += waterDisplacement(world.xz) * waveDetail(footprint);
 #endif
     if (depth <= 0.0) {
         outColor = vec4(0.0);

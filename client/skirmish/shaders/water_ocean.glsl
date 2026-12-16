@@ -157,7 +157,7 @@ vec2 fineSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix) {
 // 30 m, wherever the water is shallower than SURF_DEPTH.
 const float SURF_SECONDS = 10.0;
 const float SURF_DEPTH = 4.0;
-float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind) {
+float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind, float overview) {
     if (still > SURF_DEPTH || water <= 0.0) return 0.0;
     vec2 uv = (p / u.map.w + 0.5) * u.height.zw;
     float tau = min(textureLod(shoreTex, uv, 0.0).r, 20.0);
@@ -186,7 +186,13 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
     vec2 q = p * 0.025 + vec2(0.010, 0.006) * t;
     float along = smoothstep(0.2, 0.7, valueNoise(q) * 0.7 + valueNoise(q * 2.3 + 7.1) * 0.3);
     float seaState = smoothstep(0.0, 0.5, sw.strength) * mix(0.8, 1.4, smoothstep(1.0, 4.0, sw.strength));
-    return (breaking * mix(0.5, 1.0, along) * 1.4 + edge) * seaState * mix(0.8, 1.0, wind);
+    // Once the crest width is down to a couple of pixels the regular
+    // phase bands look like rungs across the beach. Resolve them into a
+    // broken foam fringe that follows the shore rather than the wind.
+    float breakers = breaking * mix(0.5, 1.0, along) * 1.4 + edge;
+    float fringe = (1.0 - smoothstep(0.0, 5.0, tau)) * (1.0 - smoothstep(0.35, 1.5, still));
+    float wash = fringe * mix(0.24, 0.66, along) + 0.35 * runUp;
+    return mix(breakers, wash, overview) * seaState * mix(0.8, 1.0, wind);
 }
 
 // The swell's gradient as the surface shades it: each train fades out as
@@ -225,10 +231,10 @@ struct Ocean {
 };
 
 // The surface at P (displaced), with `water` metres of water under it.
-Ocean oceanSurface(vec3 P, float t, float water) {
+Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     Ocean o;
     Swell sw = surfaceSwell();
-    float seabed = water - (P.y - u.water.x);  // depth under the rest level, signed
+    float seabed = water - (P.y - u.water.x) * waveWeight;  // depth under the rest level, signed
     float still = max(seabed, 0.0);
     vec2 uvPatch = patchUV(P.xz);
     float patchMix = patchWeight(uvPatch);
@@ -247,7 +253,7 @@ Ocean oceanSurface(vec3 P, float t, float water) {
     swellLost *= shore * shore;
     // The patch's waves include the whole swell: it comes off them as it
     // is, and goes back on as shaded.
-    vec2 slope = swellShade + (wave.xy - swellGrad) * (patchMix * 2.2);
+    vec2 slope = swellShade + (wave.xy - swellGrad) * (patchMix * waveWeight * 2.2);
     // The wind ripples flatten in the lee of land and in the shallows.
     float wind = smoothstep(0.5, 6.0, still);
 
@@ -301,7 +307,9 @@ Ocean oceanSurface(vec3 P, float t, float water) {
     float simBreak = smoothstep(0.55, 0.95, simCrest / max(still, 0.05)) * smoothstep(0.15, 0.5, simCrest)
         * (1.0 - smoothstep(2.5, 4.0, still));
     float simEdge = (1.0 - smoothstep(0.0, 0.3, water)) * smoothstep(0.1, 0.4, simCrest);
-    float shoreFoam = clamp(max(shoreWaves(sw, P.xz, t, still, water, wind), max(simBreak, simEdge))
+    float unresolved = smoothstep(0.015, 0.075, pix * SWELL_FREQ[0] * sw.scale / 6.2831853);
+    float surfFoam = shoreWaves(sw, P.xz, t, still, water, wind, max(unresolved, 1.0 - waveWeight));
+    float shoreFoam = clamp(max(surfFoam, max(simBreak, simEdge) * waveWeight)
         * (0.3 + foamTexel * 0.6), 0.0, 0.92);
     float white = smoothstep(0.0, 1.0, churnSample.b);
     // Lacier than the prototype's dense sheet (0.45 + 0.5 foam): against the
