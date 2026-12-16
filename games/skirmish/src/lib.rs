@@ -171,7 +171,7 @@ use ae_sdk::weapons::{
     Arms, Attacked, Ctx, Engage, Explosion, Loadout, Reach, Stance, arc, blocked, collide, domain, medium, outcome,
     shot_hash, spread, target, turned,
 };
-use ae_sdk::{Entity, Run, Spawn, emit, schedule, system};
+use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, system};
 use std::ops::Range;
 
 /// The movement classes; a def's `NavAgent::profile` is an index.
@@ -1247,8 +1247,9 @@ fn scan(run: &Run) {
         run.read::<Ground>(),
         run.entities(),
     );
+    let mut found = Vec::with_capacity(run.len());
     for i in run.rows() {
-        emit(&Presence {
+        found.push(Presence {
             entity: ids[i],
             ally: teams[i].ally,
             radius: bodies[i].radius,
@@ -1270,6 +1271,7 @@ fn scan(run: &Run) {
             reserved: 0,
         });
     }
+    emit_all(&found);
 }
 
 /// [`Seen`]: this tick's `Presence`s sorted once (a system without rows
@@ -1295,10 +1297,11 @@ fn sort_seen(run: &Run) {
         .map(|(k, p)| (Near::key(p.ally, Near::cell(p.x), Near::cell(p.y)), k as u32))
         .collect();
     radix_sort(&mut order);
+    let mut sorted = Vec::with_capacity(order.len());
     for (key, k) in order {
         let p = seen[k as usize];
         let (due, sure) = due_of(&p);
-        emit(&Seen {
+        sorted.push(Seen {
             key,
             entity: p.entity,
             ally: p.ally,
@@ -1313,6 +1316,7 @@ fn sort_seen(run: &Run) {
             reserved: 0,
         });
     }
+    emit_all(&sorted);
 }
 
 /// Sort `(key, index)` pairs given in index order by key, then index: a
