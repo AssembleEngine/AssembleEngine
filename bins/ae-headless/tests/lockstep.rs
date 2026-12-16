@@ -294,11 +294,13 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
         "its world was there: {said}"
     );
     assert!(clients.iter().all(|c| c.status.success()), "{said}");
+    // Told of player 2 as it joins; that player 1 has caught up may be the
+    // game's last word, which the relay's close can overtake.
     let watched = text(&clients[3]);
     assert!(
         r.contains("spectator 0 joined at tick 0 of ")
             && watched.contains("spectator 0: 240 ticks, 0 orders sent")
-            && watched.contains("player 1 is connected: ping "),
+            && watched.contains("player 2 is connected: ping "),
         "{said}"
     );
     let end = |c: &Output| text(c).split("digest ").nth(1).unwrap()[..16].to_string();
