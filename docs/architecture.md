@@ -70,9 +70,8 @@ Three rules explain most of the code:
 | crew (N, persistent) | one wasmtime store/instance each, over one shared memory | touch rows outside its work range |
 | host service pools | nav field jobs, steering, avoidance, physics (behind `ae_nav`) | change results by thread count |
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
-| sim thread (client) | `Runtime::tick_with` at game rate | block the window |
+| sim thread (client) | `Runtime::tick_with` at game rate; in a network game also the connection (`ae_net::client::Session`), each bundle run when this client's clock says it is due (`ae_net::playout`) | block the window |
 | ground thread (client) | the ground version shown: takes nav's latest version and its rects (`GroundOut`), each tick one comes → texture regions, and makes it the source's ground (camera, picks) | affect the digest, wait on the sim |
-| net IO | QUIC connections, repeats, digest reports | pace the sim itself (the relay does) |
 | watch (dev) | rebuild render module/shader on file change | swap a broken one in |
 
 ```

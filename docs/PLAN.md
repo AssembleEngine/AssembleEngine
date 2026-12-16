@@ -2110,8 +2110,9 @@ Desync localisation (`--replay FILE --bisect --inject TICK:Component.field:ROW`)
   per-tick digests and rows (the relay's job); no Windows or aarch64 runs (no such machines here),
   so "replay digests equal on Linux and Windows" is not checked.
 
-Lockstep over QUIC (`ae_net`, `ae-relay`, `ae-headless --connect`; plain UDP until 2026-12-16):
-- Relay-paced: `ae-relay --players N --ticks T [--hz 30]` waits for N clients whose world headers
+Lockstep over QUIC (`ae_net`, `ae-relay`, `ae-client --connect`, `ae-headless --connect`; plain UDP
+until 2026-12-16):
+- Relay-paced: `ae-relay --players N [--ticks T] [--hz 30]` waits for N clients whose world headers
   agree (the replay header), then closes one bundle per tick on its own clock from every input a
   player sent for that tick or earlier, by player, then intended tick, then the player's order; a
   late input goes into a later bundle, so no client waits for another, only for the relay. Clients
@@ -2132,8 +2133,27 @@ Lockstep over QUIC (`ae_net`, `ae-relay`, `ae-headless --connect`; plain UDP unt
   input it needs. An item is repeated three times at most, 10 ms apart, in pieces if it is larger
   than a datagram. Without the pieces a lost part of a tick with many orders (4.5 KB for three
   players) held the game for a round trip: 5 bundles queued in a run with 100 ms of it.
-- Inputs are numbered and taken in order, and scheduled `rtt/2` in ticks plus 2 ahead (adaptive
-  input delay, from QUIC's round trip).
+- An item over 16 KB is not repeated, the stream alone carries it: an order is one command a unit,
+  so a thousand units ordered at once are tens of kilobytes.
+- **Each client's own clock** (`ae_net::playout`): a client times when bundles arrive against the
+  relay's even rate (which the relay tells it on joining).
+  - A shown tick runs evenly, behind the soonest arrivals by what all but the latest 2 of this
+    client's last 120 needed. An even latency adds almost nothing, however long it is; the delay
+    moves by 5% of a tick each tick, and at once when a bundle comes later than it. `ae-headless`
+    runs ticks as they come.
+  - Inputs are numbered and taken in order, and each is meant for the first tick it can reach the
+    relay in time for: the round trip and the unevenness measured, counted from the relay's clock.
+- `ae_net::client::Session` is the client's side of a game, without the world; `ae-client` and
+  `ae-headless` both drive it, and describe their worlds with the same header (`Header::of`,
+  `NavPlugin::config`).
+- **In the window** (`ae-client --connect ADDR --invite INVITE`): the sim thread's ticks are the
+  bundles and nothing else. The player's orders go to the relay as they are given and come back in a
+  bundle; the player the relay names is the observer; no bot plays unless `--battle` asks for this
+  side's. Pause, speed, Y and options the other players would not have (`--battle2`, `--model`) are
+  off or refused. The title shows the round trip and the delay. Closing the window tells the relay;
+  after the game the world stays as it was.
+- Without `--ticks` a game has no end: it goes on until every player has left or digests disagree.
+  Digests are compared among the players still there.
 - The game starts once every client has shown it knows that it joined: one whose answer was lost
   would begin behind.
 - The relay compares the digests every client reports at each checkpoint and at the end (a desync
@@ -2152,16 +2172,29 @@ Lockstep over QUIC (`ae_net`, `ae-relay`, `ae-headless --connect`; plain UDP unt
   all 15 checkpoints: with no emulation (rtt 1-2 ms, no input late) and with 40 ms + 0..30 ms
   jitter + 5% loss on every sender (rtt about 100 ms, at most 3 bundles queued, 7 input batches
   late). Both recordings verify on the PC. Not compared with the UDP version under equal conditions.
+  (Before each client had its own clock.)
+- The window between two machines: the relay and a bot on the Spark, `ae-client` on the PC, 300 foxes
+  a side, 20 s (about 600 ticks), in sync at every checkpoint. No emulation: round trip 2 ms, ticks held
+  4 ms, 4 ticks shown late. 40 ms + 0..30 ms jitter + 5% loss on what the relay sends: round trip
+  56 ms, ticks held 39 ms, 3 late. The relay took no input late in either. Validation clean.
+- Two windows on the PC from one `skirmish.aegame`, 12 and 14 s without orders: in sync, the relay
+  exits 0 when both have left, and its recording verifies.
 - Test `bins/ae-headless/tests/lockstep.rs` (builds `ae-relay`): 3 clients, 30 ms + 0..20 ms jitter +
   5% loss, 120 ticks: a client with a wrong token is refused, then in sync, 4 digest rounds, every
   order sent accounted for, the recording verifies; then a bit flipped in one client after tick 40 is
   reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. `ae_net`'s own tests
   cover the connection under 10% loss, a wrong certificate and the repeats.
+- Test `bins/ae-client/src/online_test.rs`: the window's sim thread, streaming, as player 1 against an
+  `ae-headless` bot (400 foxes a side, the relay on the same bad network): 5 digest rounds in sync,
+  an order to the whole army arrives once, an order from before the side was known and the observer
+  key do nothing; then a game without an end, which the window leaves and the relay hears.
 - `ae_net::receive` is both sides' receive loop: it returns when nothing is waiting or after 5 ms, and
   skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port.
 - Not done: players cannot join late or reconnect; nobody checks that a player owns the units it
-  orders (the relay runs no sim; the game is not told who sent an order); the windowed client has no
-  networking; checkpoints only carry totals over the network (parts stay local), so a network desync
+  orders (the relay runs no sim; the game is not told who sent an order); every client has the whole
+  world in memory, so a modified one could show what its player should not see; an order carries one
+  command a unit, not one with a list of them; a network game's state is in the title bar, not in the
+  HUD; checkpoints only carry totals over the network (parts stay local), so a network desync
   is localised by replaying the recording with `--bisect` on one machine.
 
 ### M6 progress
