@@ -11851,10 +11851,17 @@ fn water_volume_shows_snells_window_and_crosses_the_near_plane_smoothly() {
     let sky = surface_only.readback().unwrap();
     let pixel = |x, y| ((y * extent.width + x) * 4) as usize;
     let center = pixel(extent.width / 2, extent.height / 2);
-    let sky_color = &sky[center..center + 3];
-    assert!(sky.as_chunks::<4>().0.iter().filter(|p| &p[..3] == sky_color).count() > below.len() / 8);
+    // The dome varies by direction. Compare against the unoccluded sky
+    // along each ray so a leak anywhere in the frame fails the test.
+    let rays = sky.as_chunks::<4>().0;
+    assert!(rays.iter().filter(|p| p[2] > p[1] && p[1] > p[0]).count() > rays.len() / 2);
     assert!(
-        below.as_chunks::<4>().0.iter().all(|p| &p[..3] != sky_color),
+        below
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rays)
+            .all(|(p, sky)| p[..3] != sky[..3]),
         "no clear sky below the water"
     );
     let center_color = &below[center..center + 3];
