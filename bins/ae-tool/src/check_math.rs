@@ -51,14 +51,15 @@ const TRANSCENDENTALS: &[&str] = &[
 /// transcendental the `ae-headless` binary imports, in code that never
 /// computes sim state.
 ///
-/// Windows imports `fma`/`fmaf` from the C runtime for these (Linux and macOS
-/// do not import them); IEEE 754 defines a fused multiply-add's result, and
-/// neither caller runs for the sim.
+/// Windows imports `fma`/`fmaf` from the C runtime (Linux and macOS do not
+/// import them); IEEE 754 defines a fused multiply-add's result, and neither
+/// caller runs for the sim. macOS imports `cbrt` (Linux does not).
 const ALLOWED: &[(&str, &str, &str)] = &[
     ("wasmtime", "fma", RELAXED_MADD),
     ("wasmtime", "fmaf", RELAXED_MADD),
     ("pulley_interpreter", "fma", PULLEY),
     ("pulley_interpreter", "fmaf", PULLEY),
+    ("quinn_proto", "cbrt", CUBIC),
 ];
 
 /// wasmtime's `fma_f32x4`/`fma_f64x2` libcalls compute relaxed SIMD's
@@ -69,6 +70,10 @@ const RELAXED_MADD: &str = "relaxed SIMD's madd libcall; the sim runs with relax
 /// Pulley, wasmtime's portable interpreter; the sim compiles to native code
 /// with Cranelift and never runs on it.
 const PULLEY: &str = "Pulley's fma instruction; the sim runs natively compiled, never on Pulley";
+
+/// QUIC's Cubic congestion control: how fast a connection sends. A tick's
+/// commands are the ones the relay put in its bundle, whenever it arrives.
+const CUBIC: &str = "Cubic congestion control's window; it decides when packets leave, never sim state";
 
 /// The transcendental `name` names, if any (`sinf` → `sin`). macOS also
 /// lowers a paired `sin` and `cos` to `__sincosf_stret` / `__sincos_stret`.
