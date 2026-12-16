@@ -44,10 +44,8 @@ void main() {
     outColor = vec4(tint * bright, 0.0);
     outGlow = outColor * 0.1;
 #ifdef EFFECT_OIT
-    if (smokeAt(uvec2(gl_FragCoord.xy), uvec2(textureSize(AE_PROGRAM_IMAGE(0), 0)))) {
-        submitEffect(1.0 / gl_FragCoord.w, outColor, outGlow.rgb);
-    } else if (strength(outColor.rgb, outGlow.rgb, 0.0) <= FAINT) {
-        discard;
-    }
+    // Into the list everywhere: a choice by tile shows the tiles' edges,
+    // since light in the background is behind every beam.
+    submitEffect(1.0 / gl_FragCoord.w, outColor, outGlow.rgb);
 #endif
 }

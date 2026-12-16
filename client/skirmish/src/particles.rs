@@ -346,7 +346,7 @@ struct PacketTargets {
     puffs: BufferId,
     words: [u32; 6],
     /// Where the smoke's words begin in `masks`: one a 16x16 tile, whether a
-    /// puff may touch it. For the captured effects.
+    /// puff may touch it. Asked for with the effects captured.
     smoke: u32,
     /// Reconstruction is only available at full resolution.
     reconstruct: bool,
@@ -783,13 +783,13 @@ impl Particles {
 
     pub fn capture_effects<M>(&mut self, g: &mut Graph<M>, most: u64) -> Option<crate::beams::Capture> {
         let pk = self.packets.as_mut().filter(|_| self.downscale == 1)?;
-        pk.capture = crate::beams::Capture::new(g, pk.extent, most, (pk.masks, pk.smoke));
+        pk.capture = crate::beams::Capture::new(g, pk.extent, most);
         pk.capture
     }
 
     /// The packets' first pass: the puffs packed, and in which tiles they
-    /// are. After the sim and, with the effects captured, before those.
-    pub fn declare_bins<M: 'static>(&self, g: &mut Graph<M>, get: impl Fn(&mut M) -> &Particles + Copy + 'static) {
+    /// are.
+    fn declare_bins<M: 'static>(&self, g: &mut Graph<M>, get: impl Fn(&mut M) -> &Particles + Copy + 'static) {
         let Some(pk) = self.packets else { return };
         let cs = ShaderStage::Compute;
         let bin = g.pipeline(&Pipeline::Compute {
@@ -930,9 +930,7 @@ impl Particles {
         depth: ImageId,
         get: impl Fn(&mut M) -> &Particles + Copy + 'static,
     ) {
-        if pk.capture.is_none() {
-            self.declare_bins(g, get);
-        }
+        self.declare_bins(g, get);
         let cs = ShaderStage::Compute;
         let capture = pk.capture.is_some();
         let quad = pk.reconstruct && pk.quad.unwrap_or(capture);

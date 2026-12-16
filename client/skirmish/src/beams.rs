@@ -415,13 +415,11 @@ pub struct Capture {
     header_bytes: u64,
     tile_bytes: u64,
     nodes: u32,
-    /// Where the smoke is (`Particles::declare_bins`), and its first word.
-    smoke: (BufferId, u32),
 }
 
 impl Capture {
     /// At most `most` bytes: what the device's shaders may bind.
-    pub fn new<M>(g: &mut Graph<M>, (w, h): (u32, u32), most: u64, smoke: (BufferId, u32)) -> Option<Self> {
+    pub fn new<M>(g: &mut Graph<M>, (w, h): (u32, u32), most: u64) -> Option<Self> {
         let pixels = u64::from(w) * u64::from(h);
         let tiles = u64::from(w.div_ceil(16)) * u64::from(h.div_ceil(16));
         let tile_bytes = 4 * (3 + tiles);
@@ -446,7 +444,6 @@ impl Capture {
             header_bytes,
             tile_bytes,
             nodes: nodes as u32,
-            smoke,
         })
     }
 }
@@ -681,7 +678,6 @@ impl Beams {
             // comes before the metering, which a reader would follow.
             pass = pass
                 .read_write(c.buffer, ShaderStage::Fragment)
-                .read(c.smoke.0, ShaderStage::Fragment)
                 .image_read_write(exposure, ShaderStage::Fragment);
         }
         g.add_pass(pass.executes(move |m: &mut M, r| {
@@ -891,8 +887,6 @@ impl Beams {
             table[4] = ix.storage_buffer(c.buffer);
             table[5] = c.nodes;
             table[6] = ix.storage_image(self.exposure);
-            table[9] = ix.storage_buffer(c.smoke.0);
-            table[10] = c.smoke.1;
         }
         table[7] = ix.asset(self.noise)[0];
         table[8] = ix.sampler(self.noise_sampler);

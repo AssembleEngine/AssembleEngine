@@ -66,13 +66,6 @@ vec3 unpackLight(uint v) {
 }
 
 #ifdef EFFECT_CAPTURE
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer EffectSmoke { uint words[]; } effectSmoke[];
-// Whether a puff may be at this pixel (particles_bins.comp). Where none is,
-// light that hides nothing needs no place in the list: it goes behind all.
-bool smokeAt(uvec2 px, uvec2 size) {
-    return effectSmoke[AE_BUF(9)].words[AE_BUF(10) + (px.y / 16u) * ((size.x + 15u) / 16u) + px.x / 16u] != 0u;
-}
-
 // The scene attachments are the layer behind the sorted stream: what is left
 // in `color` and `glow` is blended there, and what is captured is not.
 void submitEffect(float z, inout vec4 color, inout vec3 glow) {

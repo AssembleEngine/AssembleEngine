@@ -4,7 +4,7 @@
 // blend shades and marks its ranks in every tile its quad's screen bounds
 // cover, as a bitset (one bit a rank) plus a word-of-words summary. With the
 // effects captured, also marks every 16x16 pixels a puff may touch, a word
-// each from smoke_words on (0: not asked for): effects_oit.glsl's smokeAt.
+// each from smoke_words on (0: not asked for), for the packet walk.
 // The push words (bindless.glsl's block): the target's size, the bins.
 #define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint smoke_words; uint aeTable;
 #define AE_TABLE ae.aeTable
