@@ -14404,6 +14404,41 @@ machine, mean ms:
 
 Every run ended on the replay's digest.
 
+### Searches for enemies (2026-12-16)
+
+`acquire` was the largest layer outside `host(nav)`. Counted over the recording's battle, its slots made
+24,000 searches a tick for an enemy in range; 93% found none, and 81% read no `Seen` at all. Together they
+read 820,000, of which 109,000 were in range. In a profile that loop was about half of `acquire`'s own time.
+
+`Near` is now a file of its own (`games/skirmish/src/near.rs`):
+
+- a search first looks at the box around the other side's cells, and ends there if it is out of reach (56% of
+  all searches, with those of `orders` and for shots);
+- the cells are 32 m (64 before), and of each row only what the circle covers is read. At 16 m it would read
+  half as many but visit twice the rows;
+- the rows come nearest first, and a nearest-enemy search narrows to the best it has;
+- `sort_seen` writes into each `Seen` where the next row starts (`next_row`, the event's spare field), so that
+  a reader builds its `Near` without a search;
+- `acquire` looks a slot's weapon up once, not twice.
+
+All of a tick's searches now read 181,000 `Seen`s. `ae_services --test near` compiles the file for the host and
+compares every search with one that looks at each `Seen`: the battle makes no `look` and no `find`.
+
+The recording and window of the sections above, one observer, 8 workers, four alternated rounds on each
+machine, the same `ae-headless` with two builds of the module, mean ms:
+
+| | PC before | PC now | Spark before | Spark now |
+|---|---|---|---|---|
+| tick | 16.12 | 15.68 | 15.69 | 15.27 |
+| tick and stream | 18.19 | 17.78 | 17.62 | 17.18 |
+| layer of `acquire` and `host(shots)` | 1.92 | 1.59 | 1.38 | 1.12 |
+| layer of `orders` and `guide` | 0.44 | 0.25 | 0.45 | 0.31 |
+| layer of `sort_seen` | 0.66 | 0.71 | 0.41 | 0.42 |
+
+Every run ended on the replay's digest.
+
+- TODO: `acquire` still keeps six workers busy for over a millisecond. It has not been profiled since.
+
 ## Test run times (2026-12-13)
 
 The tests' time was setup and repeats, not their number (831, nearly all of them instant). Debug
