@@ -91,8 +91,10 @@ Three rules explain most of the code:
 cores it may use. On a machine with fast and efficient cores (told apart by the kernel's
 `cpu_capacity`) the sim's threads and the render threads keep to the fast ones; nav's jobs, the
 ground thread, the audio loader and `wasm-epoch` to the efficient ones. The main thread and SDL's
-audio callback are not placed. Where all cores are alike nothing is. `AE_PLACE=cores` also gives
-each sim pool thread a core of its own, and `AE_PLACE=off` turns placement off.
+audio callback are not placed. Where all cores are alike, each sim pool thread gets a core of its
+own, and the render threads and nav's jobs share the rest, if the pool leaves three cores or more;
+with fewer left nothing is placed. `AE_PLACE` (`class`, `cores`, `off`) overrides this. Two
+processes get the same cores, so sims run side by side need `AE_PLACE=off`.
 
 Nothing in the render path can stall a tick: the renderer reads the last published capture and
 interpolates unit positions and rotations between the two ticks. Position uses linear

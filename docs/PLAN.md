@@ -9015,7 +9015,7 @@ reproduced.
   first pair; the two "before" runs flag the same 9 by the same amounts (the first run of the
   session is faster), and the second pair flags none.
 
-## One pool for the sim, and threads by core class (2026-12-16, not measured yet)
+## One pool for the sim, and threads by core class (2026-12-16)
 
 Branch `threads`. A client at 8 workers on 24 CPUs had the sim's work on three sets of threads
 (7 crew helpers, nav's 8, 2 job workers) beside `nav-dropper` and the 24 idle threads of rayon's
@@ -9054,9 +9054,47 @@ battle recorded by master replays with all 60 checkpoints equal at 1, 4, 8 and 1
 | efficient | `nav-worker-N` (a tick waits for a late job: `AE_PLACE=class,jobs=fast` to compare), `terrain edits`, `audio-loader`, `wasm-epoch` |
 | any | main, SDL's audio callback, `module watch` (it starts cargo), `load-N` |
 
-Left: timings against master (the 10,000-a-side battle here, `AE_PLACE` `class` against `cores`,
-3 job threads against 8) and on the DGX Spark, the one machine here with two kinds of core;
-placement on Windows.
+**Measured** against master `081fa4ca`: the battle recording and window of "The collision step" (ticks
+1500 to 2050), one observer, 8 workers, the same game module, four rounds in alternated order on each
+machine. "Paced" starts a tick every 33 ms, as a game does, so the pool sleeps between ticks. Mean ms of
+tick and stream together, and of the tick alone in brackets:
+
+| | PC | PC, paced | Spark | Spark, paced |
+|---|---|---|---|---|
+| master | 17.05 (14.98) | 17.72 (15.65) | 19.44 (17.21) | 19.98 (17.72) |
+| master, `taskset` to the fast cores | | | 16.48 (14.57) | 16.82 (14.89) |
+| `class` | 15.89 (13.87) | 16.40 (14.39) | 13.02 (11.40) | 14.36 (12.72) |
+| `cores` | 15.42 (13.40) | 15.82 (13.87) | 13.05 (11.45) | 14.56 (12.93) |
+| `off` | | | 13.04 (11.40) | |
+| `class,jobs=fast` | | | 14.61 (12.97) | |
+| `AE_JOB_THREADS=8` | 16.06 (14.03) | | | |
+
+Every run ended on the recording's digest. The four rounds behind each number lie within 4% of each other.
+
+- On the Spark `off` is as fast as `class`: with this few threads the scheduler keeps them on the fast
+  cores by itself, on a machine that does nothing else. The gain there is the one pool's. Nav's jobs on the
+  fast cores cost 12%: there they share ten cores with the sim's eight.
+- The earlier sections' Spark figures were taken under `taskset`; without it master was 18% slower.
+
+`ae-client --battle` in a window on the PC (3840x1600, 144 Hz, vsync on), 8 workers, four runs each,
+ticks 1500 to 2030:
+
+| | master | `class` | `cores` |
+|---|---|---|---|
+| tick, ms | 16.50 | 15.26 | 14.31 |
+| frames a second | 117.3 | 115.0 | 117.9 |
+
+Each `class` run drew fewer frames than every `master` run. The cause was not looked into; with `cores` the
+render thread and the sim's pool share no core, and the loss is gone. Before the fight (ticks 1000 to 1500) all
+three draw about 142, near the display's limit.
+
+So the default is `class` on a machine with two kinds of core and `cores` where all are alike, if the sim's
+pool leaves three cores or more for the render thread and nav's two or more job threads. The PC leaves four;
+8 cores leave one, and there nothing is placed.
+
+Left: `cores` with other programs busy on the same cores, and with fewer than four cores left (neither
+measured); two processes get the same cores, and need `AE_PLACE=off`; the client on the Spark; placement on
+Windows.
 
 ## Parallel sections and thread pools measured (2026-12-07)
 
