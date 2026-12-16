@@ -91,6 +91,10 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - A bench run never compares runs. Judge regressions with
     `ae-tool bench-diff <base> <head>`, which exits 1 on a regression.
   - Set `AE_BENCH_MACHINE` so wall times are compared only within one machine.
+- **Releases:** a tag `vX.Y.Z` (the version in `Cargo.toml`) publishes the archives through
+  `.github/workflows/release.yml`; `tools/release/release.py` writes and checks them (README
+  § Releases). A version bump must also refresh the guests' `Cargo.lock` files: CI builds with
+  `--locked`.
 - The pinned toolchain (`rust-toolchain.toml`, channel 1.98.1) formats and lints: `tools/fmt.sh`
   (`--check` is the read-only form; `cargo fmt --all` would follow the `ae_ecs` path dependency into
   `ae_ecs/`, which is formatted in its own repository) and `cargo clippy --workspace --all-targets -- -D warnings`.

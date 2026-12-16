@@ -3092,7 +3092,7 @@ M7 goal (after decals, before the stretch goal): decals that look like Recoil's 
 
 Recoil's scars (results):
 - **Licence.** Recoil is GPL; the scars' rights holder (this repository's owner) allowed their
-  use, so they are in `assets/decals/scars` (ten scars: the old `scar2` plus nine more 512²
+  use, so they are in Skirmish's content, `games/skirmish/content/decals/scars` (ten scars: the old `scar2` plus nine more 512²
   scars, `scar2`–`scar10`; the client discovers every `NAME.tga` with a matching
   `NAME_normal.tga`) and the client uses them by default (`--scars DIR` for another set,
   `--scars generated` for the engine's). The generated scorch and crater gained their own
@@ -14793,6 +14793,14 @@ time, without compiling (but with 17 s of building the client module) and withou
   compiles 32 crates and reaches its first test binary in 136 s, against 298 and 337 s before,
   and the jobs take 5m14s (Linux x86-64), 4m43s (Linux aarch64), 8m49s (Windows) and 5m25s
   (macOS). A hit that restores under ~100 MB is that failure; delete the key.
+  **Release archives** (built 2026-12-16; README § Releases): `.github/workflows/release.yml`, on a
+  version tag. Decided with the user: Linux x86-64 and arm64 and Windows, no macOS until the renderer
+  runs there; one archive a platform plus an SDK archive; a public prerelease straight from the tag,
+  with Windows marked as not tested on a real GPU; no licence yet. Checked locally on Linux x86-64
+  with the checkout hidden: the three scripts draw their scene, the packed game and one built from
+  the unpacked SDK play to the same checksum. The workflow itself has not run yet.
+  Not built for releases: signing, a join screen, a game other than Skirmish on equal terms (the
+  client picks the unit models and the bot, and offers `--battle`, by the name `skirmish`).
   Not built yet: a GPU runner (`ae_render --test gpu -- --ignored --test-threads=1` with the
   validation layers reporting zero messages, and `ae-client --test water_visibility`); clippy
   on the wasm guest crates; `ae-headless` digest and `--replay --verify` jobs that isolate the

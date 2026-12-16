@@ -778,6 +778,7 @@ Three rules keep this from tangling:
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
 | the render module contract (version 9) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
+| the release archives | `.github/workflows/release.yml`, `tools/release/` (`release.py`, the start scripts, the READMEs inside) |
 | sound: the device, decoding, the mixer, 3D, a module's sounds | `crates/ae_audio/src/{device,decode,load,mix,space,binaural,field,limit,timing,lib}.rs`, `assets/hrtf/` (the HRIR set, `ae-tool hrir`), `crates/ae_render_abi/src/module.rs` (`audio`), `crates/ae_render/src/module.rs` (`link_audio`), `sdk/ae-render-sdk/src/audio.rs`, `bins/ae-client/src/audio.rs`, `client/skirmish/src/sound_table.rs` (the table), `client/skirmish/src/sound.rs` (the culling, the movement hum and the din; `docs/sound-for-designers.md`), `games/skirmish/content/audio/` (`sounds.json`; the sounds, made by `games/skirmish/sounds/make.py`) |
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |

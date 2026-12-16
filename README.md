@@ -1,8 +1,9 @@
 # AssembleEngine
 
 AssembleEngine is a game engine for real-time strategy games, written in Rust. **It is at an early
-stage.** The core systems run and are tested, but there is no editor, no release and no stable SDK,
-and the interfaces still change from week to week.
+stage.** The core systems run and are tested, but there is no editor and no stable SDK, and the
+interfaces still change from week to week. No licence has been granted yet; third-party parts are
+listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 The simulation is deterministic lockstep, built on a custom ECS (`ae_ecs`). Game logic is compiled
 to WebAssembly and runs as WASM modules on many CPU cores at once, over one shared memory. The engine
@@ -115,7 +116,7 @@ names the relay's certificate and holds the player's secret:
 ```sh
 ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish
 ae-relay --players 2 --bind 0.0.0.0:7600        # prints an invite for each player; runs until they leave
-ae-client --package skirmish.aegame --map land --connect RELAY:7600 --invite INVITE     # each player
+ae-client --package skirmish.aegame --map land --units 500 --connect RELAY:7600 --invite INVITE     # each player
 ```
 
 Every player needs the same game file, map and parameters, or the relay refuses the join. A module
@@ -213,7 +214,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_services` | Engine services as host systems: `nav_spawn` + `nav` (the nav service over `Body`/`NavAgent` rows, `MoveOrder`/`OrderPoint` events as group commands, `TerrainEdit` events as terrain patches), `ground` (no query; its digest part is the world's ground store, which `nav` commits to), `spatial` (index for guest queries) | new |
 | `sdk/ae-sdk`, `sdk/ae-sdk-macros` | Guest SDK: `#[derive(Component)]`, `#[system(...)]`, `schedule!` (with `host(..)` entries), typed columns, commands, events, spatial queries; engine components and `movement_classes!` in `ae_sdk::nav` (feature `nav`) | new |
 | `games/sandbox`, `games/alloc`, `games/coro` | The sim's test guests: the M1 exit workload, the guest heap, unit coroutines (built for wasm32 by the tools; not workspace members) | new |
-| `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/` and `audio/`) | new |
+| `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/`, `audio/` and `decals/`), the check that a packed game was made for this engine version | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
 | `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, attack a unit, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
@@ -317,6 +318,30 @@ Not built yet: a GPU runner (`ae_render --test gpu`, `--test skirmish` and `--te
 `-- --ignored --test-threads=1`), clippy on the wasm guest crates, `ae-headless` digest and
 `--replay --verify` jobs of their own, and a nightly wall-time bench on one machine
 (`docs/PLAN.md` § TODO).
+
+## Releases
+
+`.github/workflows/release.yml` builds an archive for Linux x86-64, Linux arm64 and Windows x86-64
+(`ae-client`, `ae-headless`, `ae-relay`, `ae-tool`, `skirmish.aegame`, `crossing.aemap`, start
+scripts, the third-party licences), and one SDK archive (the `sdk/` crates with Skirmish's source).
+
+- **To release:** set `version` in `Cargo.toml` (then refresh the guests' `Cargo.lock` files), wait
+  for CI on `master`, and push the tag `vVERSION`. The workflow refuses a tag that is not the
+  version or a commit CI has not passed, and publishes a GitHub prerelease with
+  `tools/release/NOTES.md` as its text.
+- **To try one:** run the workflow by hand, or open a pull request that changes it or
+  `tools/release/`. It does everything but publish; the archives are the run's `release` artifact.
+
+The game file is packed once and shared by every platform. `ae-tool pack` writes the engine's version
+into it, and the client and `ae-headless` refuse a file made for another version. The programs link
+SDL3 in (`--features ae-client/bundled-sdl`; other builds use the system's). Before it publishes, the
+workflow checks that the programs need nothing a player's system lacks, that the packed game plays to
+one checksum on every platform, and that the SDK archive builds Skirmish outside the checkout. No
+runner has a Vulkan device, so it does not open the window.
+
+`tools/release/release.py` writes and checks the archives, and runs locally too. `ae-tool` and
+`ae-client` build games from the source tree around the current directory (this checkout, or the
+unpacked SDK), else from the checkout they were built in.
 
 ## Commands
 
