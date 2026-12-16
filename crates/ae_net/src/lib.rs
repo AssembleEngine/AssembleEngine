@@ -25,6 +25,11 @@
 //!   to take them in order.
 //! * [`Packet::Bundle`], [`Packet::Digest`], and [`Packet::End`]: the tick
 //!   the game ends at, after its last bundle.
+//! * [`Packet::Report`]: how a client does, every second, and
+//!   [`Packet::Players`]: how everyone does ([`Status`]), from the relay to
+//!   every client every second and whenever someone comes or goes. For the
+//!   players to see: the sim never learns of it, no bundle or recording has
+//!   it, and nothing waits for it.
 //!
 //! The relay closes the connections once it has every final digest, with
 //! [`IN_SYNC`] or [`DESYNC`].
@@ -113,6 +118,80 @@ pub struct Input {
     pub bundle: TickBundle,
 }
 
+/// Who a connection is in the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Player(u32),
+    /// Runs the world and sees all of it; gives no orders.
+    Spectator(u32),
+}
+
+impl std::fmt::Display for Seat {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Seat::Player(n) => write!(f, "player {n}"),
+            Seat::Spectator(n) => write!(f, "spectator {n}"),
+        }
+    }
+}
+
+/// How a seat is connected, as the relay sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Nobody has joined with its invite yet.
+    Waiting,
+    Connected,
+    /// Connected, its world on the way to the game's present.
+    CatchingUp,
+    /// Connected, and nothing has come from it for over a second.
+    Silent,
+    /// The connection is gone; it may come back.
+    Lost,
+    Left,
+}
+
+impl State {
+    const ALL: [State; 6] = [
+        State::Waiting,
+        State::Connected,
+        State::CatchingUp,
+        State::Silent,
+        State::Lost,
+        State::Left,
+    ];
+}
+
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            State::Waiting => "not here yet",
+            State::Connected => "connected",
+            State::CatchingUp => "catching up",
+            State::Silent => "not responding",
+            State::Lost => "lost",
+            State::Left => "gone",
+        })
+    }
+}
+
+/// How one seat does. The relay measures the state, `quiet` and `rtt`; the
+/// rest is what its client last said of itself. Times are whole
+/// milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub seat: Seat,
+    pub state: State,
+    /// Since the relay last heard from it.
+    pub quiet: Duration,
+    /// Its round trip to the relay.
+    pub rtt: Duration,
+    /// The part of the last second its sim thread was busy with ticks, in
+    /// percent: at 100 it cannot keep the game's pace.
+    pub load: u8,
+    /// How far its world was behind the game's newest tick.
+    pub behind: Duration,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Packet {
     // On the stream, from a client:
@@ -126,11 +205,18 @@ pub enum Packet {
         tick: u64,
         digest: u128,
     },
+    /// The client's world is at `tick`, at the game's present or not, and
+    /// [`Status::load`].
+    Report {
+        tick: u64,
+        live: bool,
+        load: u8,
+    },
     // and from the relay:
     /// `next` is the tick of the next bundle to close, `input` the number of
     /// the next input needed from this player.
     Joined {
-        player: u32,
+        seat: Seat,
         period: Duration,
         next: u64,
         input: u64,
@@ -139,6 +225,8 @@ pub enum Packet {
     End {
         tick: u64,
     },
+    /// Every seat of the game, players first.
+    Players(Vec<Status>),
     // In datagrams, from both: the next of the peer's items needed (a
     // bundle's tick, an input's number), and pieces of its own.
     Repeats {
@@ -160,6 +248,17 @@ impl W {
     }
     fn u128(&mut self, v: u128) {
         self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn ms(&mut self, d: Duration) {
+        self.u32(d.as_millis().min(u32::MAX as u128) as u32);
+    }
+    fn seat(&mut self, s: Seat) {
+        let (kind, n) = match s {
+            Seat::Player(n) => (0, n),
+            Seat::Spectator(n) => (1, n),
+        };
+        self.u8(kind);
+        self.u32(n);
     }
     fn str(&mut self, s: &str) {
         self.u32(s.len() as u32);
@@ -191,6 +290,16 @@ impl R<'_> {
     fn u128(&mut self) -> Result<u128> {
         Ok(u128::from_le_bytes(self.take(16)?.try_into().unwrap()))
     }
+    fn ms(&mut self) -> Result<Duration> {
+        Ok(Duration::from_millis(self.u32()? as u64))
+    }
+    fn seat(&mut self) -> Result<Seat> {
+        Ok(match (self.u8()?, self.u32()?) {
+            (0, n) => Seat::Player(n),
+            (1, n) => Seat::Spectator(n),
+            (k, _) => bail!("unknown seat kind {k}"),
+        })
+    }
     fn str(&mut self) -> Result<String> {
         let n = self.u32()? as usize;
         ensure!(n <= 4096, "a string of {n} bytes");
@@ -210,6 +319,8 @@ const JOINED: u8 = 4;
 const BUNDLE: u8 = 5;
 const END: u8 = 6;
 const REPEATS: u8 = 7;
+const REPORT: u8 = 8;
+const PLAYERS: u8 = 9;
 
 impl Packet {
     pub fn encode(&self) -> Vec<u8> {
@@ -241,14 +352,32 @@ impl Packet {
                 w.u64(*tick);
                 w.u128(*digest);
             }
+            Packet::Report { tick, live, load } => {
+                w.u8(REPORT);
+                w.u64(*tick);
+                w.u8(*live as u8);
+                w.u8(*load);
+            }
+            Packet::Players(all) => {
+                w.u8(PLAYERS);
+                w.u32(all.len() as u32);
+                for s in all {
+                    w.seat(s.seat);
+                    w.u8(s.state as u8);
+                    w.ms(s.quiet);
+                    w.ms(s.rtt);
+                    w.u8(s.load);
+                    w.ms(s.behind);
+                }
+            }
             Packet::Joined {
-                player,
+                seat,
                 period,
                 next,
                 input,
             } => {
                 w.u8(JOINED);
-                w.u32(*player);
+                w.seat(*seat);
                 w.u64(period.as_nanos() as u64);
                 w.u64(*next);
                 w.u64(*input);
@@ -313,8 +442,27 @@ impl Packet {
                 tick: r.u64()?,
                 digest: r.u128()?,
             },
+            REPORT => Packet::Report {
+                tick: r.u64()?,
+                live: r.u8()? != 0,
+                load: r.u8()?.min(100),
+            },
+            PLAYERS => Packet::Players(
+                (0..r.count(4096)?)
+                    .map(|_| {
+                        Ok(Status {
+                            seat: r.seat()?,
+                            state: *State::ALL.get(r.u8()? as usize).context("unknown state")?,
+                            quiet: r.ms()?,
+                            rtt: r.ms()?,
+                            load: r.u8()?.min(100),
+                            behind: r.ms()?,
+                        })
+                    })
+                    .collect::<Result<_>>()?,
+            ),
             JOINED => Packet::Joined {
-                player: r.u32()?,
+                seat: r.seat()?,
                 period: Duration::from_nanos(r.u64()?),
                 next: r.u64()?,
                 input: r.u64()?,
@@ -494,8 +642,30 @@ pub(crate) mod tests {
                 tick: 30,
                 digest: 0xABC,
             },
+            Packet::Report {
+                tick: 31,
+                live: true,
+                load: 40,
+            },
+            Packet::Players(
+                State::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &state)| Status {
+                        seat: match i % 2 {
+                            0 => Seat::Player(i as u32),
+                            _ => Seat::Spectator(i as u32),
+                        },
+                        state,
+                        quiet: Duration::from_millis(5),
+                        rtt: Duration::from_millis(60),
+                        load: 100,
+                        behind: Duration::from_millis(1200),
+                    })
+                    .collect(),
+            ),
             Packet::Joined {
-                player: 1,
+                seat: Seat::Spectator(1),
                 period: Duration::from_nanos(33_333_333),
                 next: 5,
                 input: 6,

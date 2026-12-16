@@ -10,7 +10,7 @@ use ae_render::scene::ModuleUi;
 use ae_render::window::{Click, WindowEvents};
 use ae_ui::module::Projector;
 use ae_ui::{Button, Command, Context, Event, Frame, MAX_FILE_BYTES, MouseButton};
-use ae_ui_sdk::Action;
+use ae_ui_sdk::{Action, Player};
 use anyhow::{Context as _, Result, ensure};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -168,6 +168,8 @@ pub struct Hud {
     pending: Vec<Event>,
     context: Context,
     view: Option<UiView>,
+    /// A network game's players, as the module last heard.
+    players: Arc<[Player]>,
     extent: [u32; 2],
     watch: Option<Watch>,
     dirty: bool,
@@ -219,6 +221,7 @@ impl Hud {
             pending: Vec::new(),
             context,
             view: None,
+            players: Arc::from([]),
             extent: [0; 2],
             watch: watch.then(|| Watch {
                 stamp: source.stamp(),
@@ -276,8 +279,23 @@ impl Hud {
             self.pending.push(Event::Observer { ally: view.ally });
             self.pending.push(Event::View { tick: view.tick });
         }
+        if !self.players.is_empty() {
+            self.pending.push(Event::Players {
+                players: self.players.to_vec(),
+            });
+        }
         self.dirty = true;
         Ok(())
+    }
+
+    /// How a network game's players do now, for the next update.
+    pub fn set_players(&mut self, players: &Arc<[Player]>) {
+        if self.players != *players {
+            self.players = players.clone();
+            self.pending.push(Event::Players {
+                players: players.to_vec(),
+            });
+        }
     }
 
     /// After a package change: the open documents reload and the models
@@ -812,6 +830,7 @@ mod tests {
     const INTEL: &str = "ui/intel.rml";
     const HUD: &str = "ui/hud.rml";
     const SELECT: &str = "ui/select.rml";
+    const PLAYERS: &str = "ui/players.rml";
     /// RmlUi allows one context per process; tests take turns.
     static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -910,6 +929,73 @@ mod tests {
         click(&mut hud, INTEL, "next")?;
         assert_eq!(value(&hud, "page_label"), "9–12 of 12");
         assert_eq!(value(&hud, "roster")[0]["id"], 9);
+        Ok(())
+    }
+
+    /// A network game's players reach the module, which shows how each does
+    /// for as long as there is a game.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn skirmish_shows_how_the_players_of_a_network_game_do() -> Result<()> {
+        use ae_ui_sdk::{Connection, Seat};
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let mut hud = Rig::new(&source, false)?;
+        let well = Player {
+            seat: Seat::Player(0),
+            you: true,
+            connection: Connection::Connected,
+            quiet_ms: 4,
+            ping_ms: 34,
+            cpu: 0.12,
+            behind_ms: 100,
+        };
+        let mut all = vec![
+            well.clone(),
+            Player {
+                seat: Seat::Player(1),
+                you: false,
+                cpu: 1.0,
+                behind_ms: 2400,
+                ..well.clone()
+            },
+            Player {
+                seat: Seat::Spectator(0),
+                you: false,
+                connection: Connection::Lost,
+                quiet_ms: 12_300,
+                ..well
+            },
+        ];
+        // Known before the module starts.
+        hud.set_players(&all.clone().into());
+        hud.update([800, 450], None, None);
+        let line = |hud: &Rig, i: usize| {
+            let p = &value(hud, "players")[i];
+            let text = |f: &str| p[f].as_str().unwrap().to_string();
+            (text("name"), text("status"), p["trouble"].as_bool().unwrap())
+        };
+        assert_eq!(
+            line(&hud, 0),
+            ("Player 1 (you)".into(), "34 ms · CPU 12%".into(), false)
+        );
+        assert_eq!(
+            line(&hud, 1),
+            ("Player 2".into(), "34 ms · CPU 100% · 2.4 s behind".into(), true)
+        );
+        assert_eq!(
+            line(&hud, 2),
+            ("Spectator 1".into(), "Connection lost · 12 s".into(), true)
+        );
+        assert!(hud.context.element_rect(PLAYERS, "players").is_some());
+        all[2].connection = Connection::CatchingUp;
+        hud.set_players(&all.into());
+        hud.update([800, 450], None, None);
+        assert_eq!(line(&hud, 2).1, "Catching up · 1 s behind");
+        // The game is over.
+        hud.set_players(&Arc::from([]));
+        hud.update([800, 450], None, None);
+        assert!(hud.context.element_rect(PLAYERS, "players").is_none());
         Ok(())
     }
 

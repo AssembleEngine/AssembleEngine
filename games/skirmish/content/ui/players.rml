@@ -1,0 +1,13 @@
+<rml>
+<head>
+    <title>Players</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+</head>
+<body data-model="hud">
+    <div class="panel bottom-left" id="players">
+        <h2>PLAYERS</h2>
+        <!-- Bindings go on a child, as in intel.rml. -->
+        <div data-for="player : players"><p class="player" data-class-trouble="player.trouble"><span class="who">{{player.name}}</span>{{player.status}}</p></div>
+    </div>
+</body>
+</rml>

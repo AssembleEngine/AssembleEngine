@@ -14,7 +14,7 @@
 use crate::playout::Playout;
 use crate::quic::{Event, Id, Link};
 use crate::repeat::{Inbox, Outbox, REPEAT_EVERY, encoded};
-use crate::{Emulator, Input, Invite, LEFT, Packet};
+use crate::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
 use ae_replay::Header;
 use ae_sim::input::{Command, TickBundle};
 use anyhow::{Result, bail};
@@ -40,6 +40,9 @@ const CAUGHT_UP: u64 = 5;
 /// was found lost.
 const DIGESTS_KEPT: u64 = 1800;
 
+/// Time between two reports of how this client does.
+const REPORT_EVERY: Duration = Duration::from_secs(1);
+
 /// How a game ended for this client: the code it was closed with
 /// ([`crate::IN_SYNC`], [`crate::DESYNC`], [`crate::REFUSED`],
 /// [`crate::REPLACED`]; none if the connection was lost), and why.
@@ -55,7 +58,7 @@ pub struct Session {
     relay: SocketAddr,
     invite: Invite,
     header: Header,
-    player: Option<u32>,
+    seat: Option<Seat>,
     /// The relay has answered on this connection.
     joined: bool,
     /// When something last came, and since when no connection does.
@@ -81,6 +84,14 @@ pub struct Session {
     end: Option<u64>,
     reported: u64,
     digests: VecDeque<(u64, u128)>,
+    /// Everyone as the relay last said, and whether the caller has it.
+    statuses: Vec<Status>,
+    told: bool,
+    /// Since when a tick taken is running, the time ticks ran since the last
+    /// report, when that was, and whether the world was live in it.
+    running: Option<Instant>,
+    busy: Duration,
+    last_report: Option<(Instant, bool)>,
     closed: Option<Closed>,
 }
 
@@ -95,7 +106,7 @@ impl Session {
             relay,
             invite,
             header,
-            player: None,
+            seat: None,
             joined: false,
             heard: Instant::now(),
             lost: None,
@@ -114,6 +125,11 @@ impl Session {
             end: None,
             reported: 0,
             digests: VecDeque::new(),
+            statuses: Vec::new(),
+            told: true,
+            running: None,
+            busy: Duration::ZERO,
+            last_report: None,
             closed: None,
         })
     }
@@ -140,12 +156,12 @@ impl Session {
                     self.link.send(self.id, &hello)?;
                 }
                 Event::Packet(Packet::Joined {
-                    player,
+                    seat,
                     period,
                     next,
                     input,
                 }) => {
-                    self.player = Some(player);
+                    self.seat = Some(seat);
                     self.playout = Some(Playout::new(period));
                     self.live_from = next;
                     self.caught_up = next <= self.tick;
@@ -161,9 +177,13 @@ impl Session {
                     self.outbox.reported(want);
                 }
                 Event::Packet(Packet::End { tick }) => self.end = Some(tick),
+                Event::Packet(Packet::Players(all)) => {
+                    self.statuses = all;
+                    self.told = false;
+                }
                 Event::Packet(other) => bail!("the relay sent a client's packet: {other:?}"),
                 // The relay ended it, or the game cannot go on.
-                Event::Closed { code, reason } if code.is_some() || self.player.is_none() => {
+                Event::Closed { code, reason } if code.is_some() || self.seat.is_none() => {
                     self.closed = Some(Closed { code, reason });
                 }
                 Event::Closed { .. } => self.lost = self.lost.or(Some(self.heard)),
@@ -203,6 +223,9 @@ impl Session {
         net.clear();
         (self.link, self.id) = Link::client(self.relay, self.invite.relay, net)?;
         self.joined = false;
+        self.told = false;
+        self.last_report = None;
+        self.busy = Duration::ZERO;
         self.heard = Instant::now();
         self.inbox = Inbox::default();
         Ok(())
@@ -244,8 +267,26 @@ impl Session {
     }
 
     /// Who this client plays, once the relay says.
-    pub fn player(&self) -> Option<u32> {
-        self.player
+    pub fn seat(&self) -> Option<Seat> {
+        self.seat
+    }
+
+    /// How everyone in the game does, this client included, if there is
+    /// news: about every second, and when someone comes or goes. While this
+    /// client has no connection it is [`State::Lost`] in it, and the others
+    /// are as they were last known.
+    pub fn statuses(&mut self) -> Option<Vec<Status>> {
+        if std::mem::replace(&mut self.told, true) {
+            return None;
+        }
+        let mut all = self.statuses.clone();
+        if let (false, Some(since)) = (self.joined, self.lost)
+            && let Some(me) = all.iter_mut().find(|s| Some(s.seat) == self.seat)
+        {
+            me.state = State::Lost;
+            me.quiet = since.elapsed();
+        }
+        Some(all)
     }
 
     /// Whether the connection is there.
@@ -277,7 +318,7 @@ impl Session {
 
     /// Whether the next tick's bundle is here.
     pub fn ready(&self) -> bool {
-        self.player.is_some() && self.bundles.contains_key(&self.tick)
+        self.seat.is_some() && self.bundles.contains_key(&self.tick)
     }
 
     /// Whether it is here and its time to be shown has come (a client that
@@ -293,10 +334,12 @@ impl Session {
     }
 
     /// The next tick's bundle, to run now, and the time until the tick after
-    /// it is due.
+    /// it is due. What the caller does from here to its [`Session::flush`]
+    /// is this client's load.
     pub fn take(&mut self) -> Option<(TickBundle, Duration)> {
-        self.player?;
+        self.seat?;
         let bundle = self.bundles.remove(&self.tick)?;
+        self.running = Some(Instant::now());
         self.tick += 1;
         let playout = self.playout.as_mut().filter(|_| bundle.tick >= self.live_from);
         let period = playout.map_or(Duration::ZERO, Playout::ran);
@@ -308,9 +351,9 @@ impl Session {
     /// in time for (a tick it has closed by then counts as its next). They
     /// take effect when they come back in a bundle, after the orders sent
     /// before them. One the relay has not got when the connection is lost
-    /// goes to it on the next.
+    /// goes to it on the next. A spectator has none to give.
     pub fn order(&mut self, commands: Vec<Command>) -> Result<()> {
-        if commands.is_empty() {
+        if commands.is_empty() || matches!(self.seat, Some(Seat::Spectator(_))) {
             return Ok(());
         }
         let now = Instant::now();
@@ -353,8 +396,32 @@ impl Session {
         Ok(())
     }
 
+    /// Tell the relay how this client does.
+    fn tell(&mut self) -> Result<()> {
+        self.busy += self.running.take().map_or(Duration::ZERO, |t| t.elapsed());
+        let live = self.live();
+        let passed = match self.last_report {
+            Some((at, was)) if at.elapsed() < REPORT_EVERY && was == live => return Ok(()),
+            Some((at, _)) => at.elapsed(),
+            None => REPORT_EVERY,
+        };
+        if !self.joined {
+            return Ok(());
+        }
+        let part = self.busy.as_secs_f64() / passed.as_secs_f64().max(1e-3);
+        self.busy = Duration::ZERO;
+        self.last_report = Some((Instant::now(), live));
+        let report = Packet::Report {
+            tick: self.tick,
+            live,
+            load: (part * 100.0).round().min(100.0) as u8,
+        };
+        self.link.send(self.id, &report)
+    }
+
     /// Send what is due.
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self) -> Result<()> {
+        self.tell()?;
         if self.joined && self.last_repeat.elapsed() >= REPEAT_EVERY {
             self.last_repeat = Instant::now();
             let want = (self.tick..).find(|t| !self.bundles.contains_key(t)).unwrap();
@@ -362,6 +429,7 @@ impl Session {
             self.link.repeat(self.id, |room| outbox.packets(want, room, true));
         }
         self.link.flush();
+        Ok(())
     }
 
     /// Tell the relay this player goes, and give it the time to hear it.

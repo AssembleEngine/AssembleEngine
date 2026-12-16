@@ -1044,6 +1044,7 @@ fn parse() -> Result<Options> {
             packages: package_names,
             emulate: (0, 0, 0.0),
             outage: None,
+            players: sim::PlayersFeed::default(),
         });
     }
     if (battle || battle2) && !observer_given {
@@ -2303,6 +2304,7 @@ fn run(o: Options) -> Result<ExitCode> {
             ui: ui.clone(),
             sim_speed: sim_speed.clone(),
             view: ui_view.clone(),
+            players: o.online.as_ref().map(|n| n.players.clone()),
             water_volume: o.water && o.water_quality.tiers().volume,
             observer: o.observer.is_some() && o.online.is_none(),
             exercise: o.exercise,

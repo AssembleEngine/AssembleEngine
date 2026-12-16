@@ -11,7 +11,7 @@
 
 use crate::hud::{Camera, Hud, Source};
 use crate::input::Router;
-use crate::sim::{self, SimSpeed, UiInput, UiQueue, UiViewFeed};
+use crate::sim::{self, PlayersFeed, SimSpeed, UiInput, UiQueue, UiViewFeed};
 use ae_render::scene::{ClientStep, ModuleUi};
 use ae_render::terrain::view::{TerrainSource, TerrainView};
 use ae_render::window::{Click, HeldKeys, WindowEvents, keys};
@@ -54,6 +54,8 @@ pub struct World {
     pub sim_speed: SimSpeed,
     /// The observer's view (with a HUD).
     pub view: Option<UiViewFeed>,
+    /// A network game's players.
+    pub players: Option<PlayersFeed>,
     pub water_volume: bool,
     /// Y may switch the observer (not in a network game, where it is the
     /// player).
@@ -136,6 +138,10 @@ impl ClientStep for Play {
                     let terrain = *self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
                     Some(crate::hud_camera(&terrain, &self.world.source, size))
                 };
+                if let Some(feed) = &self.world.players {
+                    let players = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    hud.set_players(&players);
+                }
                 hud.update(module, extent, view, camera);
                 hud.input(module, &mut self.router, &mut events);
             }
@@ -334,6 +340,7 @@ mod tests {
                 ui: orders.clone(),
                 sim_speed: speed.clone(),
                 view: Some(view.clone()),
+                players: None,
                 water_volume: false,
                 observer: true,
                 exercise: false,

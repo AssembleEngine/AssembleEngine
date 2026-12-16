@@ -18,7 +18,7 @@
 use ae_ground::out::GroundOut;
 use ae_nav::math::TICK_SECONDS;
 use ae_net::client::{CHECKPOINT_EVERY, Session};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REPLACED};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REPLACED, Seat, State, Status};
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};
@@ -31,6 +31,7 @@ use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::{Command, TickBundle};
 use ae_sim::runtime::{Runtime, RuntimeConfig, StreamStats, World};
+use ae_ui_sdk::{Connection, Player};
 use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -109,6 +110,35 @@ pub struct Online {
     pub emulate: (u64, u64, f64),
     /// When after the first tick the network is cut, and for how long (tests).
     pub outage: Option<(Duration, Duration)>,
+    /// Where the HUD finds how everyone does.
+    pub players: PlayersFeed,
+}
+
+/// Everyone in a network game, as last known; empty without a game.
+pub type PlayersFeed = Arc<Mutex<Arc<[Player]>>>;
+
+/// What the HUD learns of a seat's status; `me` is this client's.
+fn player(s: &Status, me: Option<Seat>) -> Player {
+    let ms = |d: Duration| d.as_millis() as u32;
+    Player {
+        seat: match s.seat {
+            Seat::Player(n) => ae_ui_sdk::Seat::Player(n),
+            Seat::Spectator(n) => ae_ui_sdk::Seat::Spectator(n),
+        },
+        you: Some(s.seat) == me,
+        connection: match s.state {
+            State::Waiting => Connection::Waiting,
+            State::Connected => Connection::Connected,
+            State::CatchingUp => Connection::CatchingUp,
+            State::Silent => Connection::Silent,
+            State::Lost => Connection::Lost,
+            State::Left => Connection::Left,
+        },
+        quiet_ms: ms(s.quiet),
+        ping_ms: ms(s.rtt),
+        cpu: s.load as f32 / 100.0,
+        behind_ms: ms(s.behind),
+    }
 }
 
 /// A player's action from the window, in world coordinates.
@@ -665,9 +695,13 @@ impl Sim {
         Ok(())
     }
 
-    /// Play allyteam `player` of a network game, before its first tick: see
-    /// the world as it, with its bot if `bot`; the others' are not here.
-    pub fn join(&mut self, player: u32, bot: bool) -> Result<()> {
+    /// Take this seat of a network game, before its first tick. A player has
+    /// the allyteam of its number: see the world as it, with its bot if
+    /// `bot`; the others' are not here.
+    pub fn join(&mut self, seat: Seat, bot: bool) -> Result<()> {
+        let Seat::Player(player) = seat else {
+            anyhow::bail!("no seat for a {seat}");
+        };
         anyhow::ensure!(
             player < self.allies,
             "the relay has more players than the game's {} sides",
@@ -1011,7 +1045,10 @@ fn run(
             if let Some((after, length)) = n.outage {
                 session.cut(after, length);
             }
-            play_online(&mut sim, session, o.own_bot, &ui, &mut show, stop)
+            let played = play_online(&mut sim, session, o.own_bot, &ui, &n.players, &mut show, stop);
+            // No game: nobody in it.
+            *n.players.lock().unwrap_or_else(|p| p.into_inner()) = Arc::default();
+            played
         }
         None => play_alone(&mut sim, &ui, &speed, &mut show, stop),
     }
@@ -1081,6 +1118,7 @@ fn play_online(
     mut session: Session,
     bot: bool,
     ui: &UiQueue,
+    players: &PlayersFeed,
     show: &mut Show,
     stop: &AtomicBool,
 ) -> Result<()> {
@@ -1110,11 +1148,15 @@ fn play_online(
             show.online(how);
             return Ok(());
         }
-        if let Some(player) = session.player().filter(|_| joined.is_none()) {
-            sim.join(player, bot)?;
-            joined = Some(player);
-            eprintln!("network game: joined as player {player}");
-            show.online(format!("player {player}, waiting for the others"));
+        if let Some(seat) = session.seat().filter(|_| joined.is_none()) {
+            sim.join(seat, bot)?;
+            joined = Some(seat);
+            eprintln!("network game: joined as {seat}");
+            show.online(format!("{seat}, waiting for the others"));
+        }
+        if let Some(all) = session.statuses() {
+            let all = all.iter().map(|s| player(s, joined)).collect();
+            *players.lock().unwrap_or_else(|p| p.into_inner()) = all;
         }
         if joined.is_some() && session.connected() != was_connected {
             was_connected = !was_connected;
@@ -1153,15 +1195,14 @@ fn play_online(
                     show.online(format!("catching up, {} ticks behind", session.behind()));
                 }
             }
-            if session.live() && sim.world.tick.is_multiple_of(15) {
-                let player = joined.unwrap_or_default();
-                show.online(format!("player {player}, {}", network(&session, late)));
+            if let Some(seat) = joined.filter(|_| session.live() && sim.world.tick.is_multiple_of(15)) {
+                show.online(format!("{seat}, {}", network(&session, late)));
             }
         }
         if session.wants_digest() {
             session.report(sim.digest()?)?;
         }
-        session.flush();
+        session.flush()?;
         if !session.due() {
             std::thread::sleep(Duration::from_millis(1));
         }

@@ -19,7 +19,7 @@ use super::replay::orders;
 use super::setup::Setup;
 use super::{Opts, Script};
 use ae_net::client::Session;
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, Seat, State};
 use ae_sim::input::Command;
 use anyhow::{Context, Result, bail};
 use std::net::SocketAddr;
@@ -49,10 +49,26 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
     // tick that waited.
     let mut most_queued = (0usize, 0u64);
     let mut rtt_ms = 0.0f64;
+    let mut states: Vec<State> = Vec::new();
     let closed = loop {
         session.poll()?;
         if let Some(closed) = session.closed() {
             break closed.clone();
+        }
+        if let Some(all) = session.statuses() {
+            for (i, s) in all.iter().enumerate() {
+                if states.get(i) != Some(&s.state) {
+                    eprintln!(
+                        "{} is {}: ping {} ms, load {}%, {:.1} s behind",
+                        s.seat,
+                        s.state,
+                        s.rtt.as_millis(),
+                        s.load,
+                        s.behind.as_secs_f32()
+                    );
+                }
+            }
+            states = all.iter().map(|s| s.state).collect();
         }
         if session.queued() > most_queued.0 {
             most_queued = (session.queued(), world.tick);
@@ -60,7 +76,7 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
         // Run the next tick if its bundle is here; one a pass, so that a long
         // queue of them does not keep the connection waiting.
         let ran = session.ready();
-        if let Some(player) = session.player().filter(|_| ran) {
+        if let Some(Seat::Player(player)) = session.seat().filter(|_| ran) {
             rtt_ms = session.rtt().as_secs_f64() * 1000.0;
             let mine: Vec<Command> = match o.script {
                 // Catching up: these ticks' orders were given long ago.
@@ -98,17 +114,17 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
         if session.wants_digest() {
             session.report(rt.digest(&world)?.total)?;
         }
-        session.flush();
+        session.flush()?;
         if !ran {
             std::thread::sleep(Duration::from_micros(500));
         }
     };
-    let (Some(player), Some(IN_SYNC | DESYNC)) = (session.player(), closed.code) else {
+    let (Some(seat), Some(IN_SYNC | DESYNC)) = (session.seat(), closed.code) else {
         bail!("no game with the relay at {relay}: {}", closed.reason);
     };
     let digest = rt.digest(&world)?;
     println!(
-        "player {player}: {} ticks, {sent_orders} orders sent, at most {} bundles queued (at tick {}), rtt {rtt_ms:.0} ms, sent {} datagrams (dropped {}); digest {:016x}{}",
+        "{seat}: {} ticks, {sent_orders} orders sent, at most {} bundles queued (at tick {}), rtt {rtt_ms:.0} ms, sent {} datagrams (dropped {}); digest {:016x}{}",
         world.tick,
         most_queued.0,
         most_queued.1,

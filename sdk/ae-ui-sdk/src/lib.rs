@@ -14,9 +14,9 @@ pub use serde_json::{Value, json};
 /// Version 3 added the input events (`pointer` through `viewport`); version
 /// 4 the `claim` and `select` commands and the view's screen positions;
 /// version 6 replaced the view with `project` (the module reads the render
-/// world) and made `select`'s ids sim entity ids (`u64`). A module of
-/// another version is refused.
-pub const VERSION: u32 = 6;
+/// world) and made `select`'s ids sim entity ids (`u64`); version 7 added
+/// the `players` event. A module of another version is refused.
+pub const VERSION: u32 = 7;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -171,6 +171,54 @@ pub enum Action {
     Set,
 }
 
+/// Who a connection is in a network game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Seat {
+    /// The player of this allyteam.
+    Player(u32),
+    /// Sees everything and gives no orders.
+    Spectator(u32),
+}
+
+/// How a player or spectator is connected to the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Connection {
+    /// Has not joined yet.
+    Waiting,
+    Connected,
+    /// Connected, and its world is on the way to the game's present.
+    CatchingUp,
+    /// Connected, and nothing has come from it for over a second.
+    Silent,
+    /// Cut off; may come back.
+    Lost,
+    Left,
+}
+
+/// How one player or spectator of a network game does. Other than `you`,
+/// it is all as the server of the game sees it, up to a second old.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Player {
+    pub seat: Seat,
+    /// This client's own seat.
+    pub you: bool,
+    pub connection: Connection,
+    /// Since something last came from it, ms: how long it has been silent
+    /// or lost.
+    pub quiet_ms: u32,
+    /// The round trip to it, ms (0 without a connection).
+    pub ping_ms: u32,
+    /// How busy its sim thread was over the last second, 0 to 1: its client
+    /// says so itself. At 1 it cannot keep the game's pace.
+    pub cpu: f32,
+    /// How far its world was behind the game's present, ms. Some is usual:
+    /// the way to it and back, and what it holds ticks to show them evenly.
+    pub behind_ms: u32,
+}
+
 /// Input to the module, in the order it happened.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
@@ -184,6 +232,10 @@ pub enum Event {
     /// observer's: a UI drops what it kept, such as a selection. The module
     /// is not restarted: its scene state stays.
     Observer { ally: u32 },
+    /// Everyone in the network game, players first, as they are now: about
+    /// once a second, and when someone comes or goes. Empty when the game
+    /// is over; never sent in a game without a network.
+    Players { players: Vec<Player> },
     /// A `data-event-*` callback ran in `document`.
     Ui {
         document: String,

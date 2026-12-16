@@ -26,6 +26,10 @@
 //! goes on. While nobody is connected no tick is closed, and the game ends
 //! if nobody comes back.
 //!
+//! Every second, and when someone comes or goes, it tells everyone how each
+//! player does: connected, catching up, not responding, lost or gone, the
+//! round trip it measures, and the load the player's client reports.
+//!
 //! After tick T it tells everyone the game ended, waits for every final
 //! digest, and exits 0 if no digest ever disagreed and every player reported
 //! every one. Without `--ticks` the
@@ -39,7 +43,7 @@
 
 use ae_net::quic::{Event, Id, Link, secret};
 use ae_net::repeat::{Inbox, Outbox, encoded};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REPLACED};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REPLACED, Seat, State, Status};
 use ae_replay::{Checkpoint, Header, Recorder};
 use ae_sim::input::{Command, TickBundle};
 use anyhow::{Context, Result, bail, ensure};
@@ -104,8 +108,27 @@ const BACK: Duration = Duration::from_secs(75);
 /// Bytes of old bundles on their way to a player at once, about.
 const HISTORY_AHEAD: usize = 256 * 1024;
 
+/// Time between two rounds of everyone's [`Status`].
+const TELL_EVERY: Duration = Duration::from_secs(1);
+
+/// A client says which bundle it needs every 10 ms: after this long without
+/// a packet it does not respond.
+const SILENT: Duration = Duration::from_secs(1);
+
+/// What a client last said of itself.
+#[derive(Default)]
+struct Report {
+    live: bool,
+    load: u8,
+    /// Ticks from its world to the newest one, when it said so.
+    behind: u64,
+}
+
 #[derive(Default)]
 struct Peer {
+    /// When something last came from it; none if it never joined.
+    heard: Option<Instant>,
+    report: Report,
     /// None: not joined yet, or lost.
     conn: Option<Id>,
     /// It knows that it joined: its repeats begin then.
@@ -137,6 +160,12 @@ impl Peer {
     /// not brought it brings again: inputs from `next_input`, and digests.
     fn connect(&mut self, id: Id, tick: u64, back: Option<u64>) {
         self.conn = Some(id);
+        self.heard = Some(Instant::now());
+        self.report = Report {
+            live: back.is_none_or(|closed| tick >= closed),
+            load: 0,
+            behind: back.map_or(0, |closed| closed - tick),
+        };
         self.lost = None;
         self.ready = false;
         self.next_bundle = tick;
@@ -152,6 +181,25 @@ impl Peer {
     /// Its world agreed with the others' at `tick`.
     fn agreed(&mut self, tick: u64) {
         self.unproven = self.unproven.filter(|&back| tick < back);
+    }
+
+    fn status(&self, seat: Seat, rtt: Duration, period: Duration) -> Status {
+        let quiet = self.heard.map_or(Duration::ZERO, |t| t.elapsed());
+        Status {
+            seat,
+            state: match (self.conn, self.lost, self.heard) {
+                (Some(_), ..) if quiet > SILENT => State::Silent,
+                (Some(_), ..) if self.report.live => State::Connected,
+                (Some(_), ..) => State::CatchingUp,
+                (None, Some(_), _) => State::Lost,
+                (None, None, Some(_)) => State::Left,
+                (None, None, None) => State::Waiting,
+            },
+            quiet,
+            rtt,
+            load: self.report.load,
+            behind: period * self.report.behind.min(u32::MAX as u64) as u32,
+        }
     }
 
     fn expected_back(&self) -> bool {
@@ -319,9 +367,14 @@ fn run() -> Result<bool> {
     let mut next_close = Instant::now();
     let mut started = Instant::now();
     let mut ended_at: Option<Instant> = None;
+    // What everyone was told last, and when.
+    let mut told: (Vec<State>, Instant) = (Vec::new(), started);
     loop {
         for (id, event) in link.poll() {
             let player = peers.iter().position(|p| p.conn == Some(id));
+            if let (Event::Packet(_), Some(p)) = (&event, player) {
+                peers[p].heard = Some(Instant::now());
+            }
             match (event, player) {
                 (Event::Connected, _) => {
                     strangers.insert(id, Instant::now());
@@ -341,7 +394,7 @@ fn run() -> Result<bool> {
                             link.send(
                                 id,
                                 &Packet::Joined {
-                                    player: player as u32,
+                                    seat: Seat::Player(player as u32),
                                     period,
                                     next: closed,
                                     input: peer.next_input,
@@ -375,6 +428,13 @@ fn run() -> Result<bool> {
                     }
                     let every = lobby.header.as_ref().map_or(1, |h| h.checkpoint_every);
                     peer.behind &= tick + 2 * every < closed;
+                }
+                (Event::Packet(Packet::Report { tick, live, load }), Some(p)) => {
+                    peers[p].report = Report {
+                        live,
+                        load,
+                        behind: closed.saturating_sub(tick),
+                    };
                 }
                 (Event::Packet(Packet::Repeats { want, pieces }), Some(p)) => {
                     let peer = &mut peers[p];
@@ -422,6 +482,19 @@ fn run() -> Result<bool> {
             }
             wait
         });
+        // How everyone does, for everyone to see.
+        let statuses: Vec<Status> = (peers.iter().enumerate())
+            .map(|(p, peer)| {
+                let rtt = peer.conn.map_or(Duration::ZERO, |id| link.rtt(id));
+                peer.status(Seat::Player(p as u32), rtt, period)
+            })
+            .collect();
+        if told.1.elapsed() >= TELL_EVERY || !told.0.iter().eq(statuses.iter().map(|s| &s.state)) {
+            told = (statuses.iter().map(|s| s.state).collect(), Instant::now());
+            for id in peers.iter().filter_map(|p| p.conn) {
+                link.send(id, &Packet::Players(statuses.clone()))?;
+            }
+        }
         if !lobby.started {
             if peers.iter().all(|p| p.conn.is_none()) {
                 lobby.header = None;
@@ -614,6 +687,29 @@ fn run() -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What everyone is told of a player, from before it joins until it left.
+    #[test]
+    fn a_player_s_state_is_told() {
+        let mut peer = Peer::default();
+        let ms = Duration::from_millis;
+        let state = |p: &Peer| p.status(Seat::Player(0), ms(40), ms(50)).state;
+        assert_eq!(state(&peer), State::Waiting);
+        let id = Id { 0: 1 };
+        peer.connect(id, 0, None);
+        assert_eq!(state(&peer), State::Connected);
+        peer.heard = Some(Instant::now() - SILENT * 3);
+        assert_eq!(state(&peer), State::Silent);
+        (peer.conn, peer.lost) = (None, Some(Instant::now()));
+        assert_eq!(state(&peer), State::Lost);
+        peer.connect(id, 100, Some(160));
+        let s = peer.status(Seat::Player(0), ms(40), ms(50));
+        assert_eq!((s.state, s.behind, s.rtt), (State::CatchingUp, ms(3000), ms(40)));
+        peer.report.live = true;
+        assert_eq!(state(&peer), State::Connected);
+        peer.conn = None;
+        assert_eq!(state(&peer), State::Left);
+    }
 
     /// A player who came back with another world is the one wrong, whichever
     /// digest comes first; a proven one is as good as any.

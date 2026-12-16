@@ -8,9 +8,12 @@
 //!   comes back by itself and catches up. The window closes, the relay hears
 //!   it, and another one with the same invite plays the game through to the
 //!   present.
+//! * The HUD's list of players says how both do: their round trips and
+//!   loads, the window's own outage, and a bot that is gone without a word.
 
-use crate::sim::{Online, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
+use crate::sim::{Online, PlayersFeed, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
 use ae_services::nav::Map;
+use ae_ui_sdk::{Connection, Player, Seat};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -125,6 +128,19 @@ struct Window {
     thread: SimThread,
     ui: UiQueue,
     view: UiViewFeed,
+    players: PlayersFeed,
+}
+
+impl Window {
+    /// What the HUD knows of a player.
+    fn player(&self, n: u32) -> Option<Player> {
+        let all = self.players.lock().unwrap().clone();
+        all.iter().find(|p| p.seat == Seat::Player(n)).cloned()
+    }
+
+    fn is(&self, n: u32, connection: Connection) -> bool {
+        self.player(n).is_some_and(|p| p.connection == connection)
+    }
 }
 
 fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Duration)>) -> Window {
@@ -137,12 +153,14 @@ fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Durati
     link.attach(Arc::new(world.expect("a render world")).writer().expect("its writer"));
     let vision = crate::observer_vision(&o);
     let (ui, view) = (UiQueue::default(), UiViewFeed::default());
+    let players = PlayersFeed::default();
     let online = Online {
         relay: addr.parse().unwrap(),
         invite: invite.parse().unwrap(),
         packages: Vec::new(),
         emulate: (30, 20, 0.05),
         outage,
+        players: players.clone(),
     };
     let thread = SimThread::start(
         o,
@@ -154,7 +172,12 @@ fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Durati
         Some(view.clone()),
         Some(online),
     );
-    Window { thread, ui, view }
+    Window {
+        thread,
+        ui,
+        view,
+        players,
+    }
 }
 
 #[test]
@@ -189,11 +212,22 @@ fn the_window_plays_in_step_with_a_headless_client() {
     w.ui.lock()
         .unwrap()
         .extend([order(view.epoch - 1), order(view.epoch), UiInput::NextObserver]);
+    until("how both players do", || {
+        w.thread.stats().failed
+            // The relay's 30 ms on the way to the bot, and the window's too.
+            || [(0, 30), (1, 60)].iter().all(|&(n, way)| {
+                w.player(n)
+                    .is_some_and(|p| p.connection == Connection::Connected && p.ping_ms >= way && p.cpu > 0.0)
+            })
+    });
+    assert!(w.player(1).unwrap().you && !w.player(0).unwrap().you);
     let over = || w.thread.stats().online.is_some_and(|s| s.starts_with("game over"));
     until("the end", || over() || w.thread.stats().failed);
     assert_eq!(now().unwrap().ally, 1, "no look at the other side");
+    let nobody = w.players.clone();
     let stats = w.thread.stop().expect("the sim thread");
     assert_eq!(stats.online.as_deref(), Some("game over"));
+    assert!(nobody.lock().unwrap().is_empty(), "nobody is in a game that is over");
     let (ok, bot_ok) = (child.wait().unwrap().success(), other.wait().unwrap().success());
     let said = log.join().unwrap();
     assert!(
@@ -220,6 +254,9 @@ fn the_window_plays_in_step_with_a_headless_client() {
     );
     until("the outage", || state(&w, "connection lost") || w.thread.stats().failed);
     let cut = tick(&w);
+    until("its own trouble", || {
+        w.is(1, Connection::Lost) || w.thread.stats().failed
+    });
     // A second of ticks past the catch-up, at the game's own pace.
     until("the way back", || {
         tick(&w) > cut + 120 && state(&w, "round trip") || w.thread.stats().failed
@@ -232,10 +269,17 @@ fn the_window_plays_in_step_with_a_headless_client() {
     });
     // Two checkpoints on, so that the relay has compared its world.
     until("more of the game", || tick(&w) > left + 90 || w.thread.stats().failed);
-    assert!(!w.thread.stats().failed);
-    w.thread.stop().expect("the sim thread");
+    assert!(w.is(0, Connection::Connected) && w.is(1, Connection::Connected));
     other.kill().unwrap();
     other.wait().unwrap();
+    until("the bot's silence", || {
+        w.is(0, Connection::Silent) || w.thread.stats().failed
+    });
+    until("the bot's loss", || {
+        w.is(0, Connection::Lost) || w.thread.stats().failed
+    });
+    assert!(!w.thread.stats().failed);
+    w.thread.stop().expect("the sim thread");
     // The bot cannot say that it goes; the relay need not wait for that.
     child.kill().unwrap();
     child.wait().unwrap();

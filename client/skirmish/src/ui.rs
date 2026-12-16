@@ -15,7 +15,7 @@
 
 use crate::feed::Shown as RowState;
 use crate::{View, ViewRow};
-use ae_ui_sdk::{Command, Declaration, Event, Model, MouseButton, Type, json, key, mods};
+use ae_ui_sdk::{Command, Connection, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -23,10 +23,16 @@ const MODEL: &str = "hud";
 const HUD: &str = "ui/hud.rml";
 const INTEL: &str = "ui/intel.rml";
 const SELECT: &str = "ui/select.rml";
+/// How everyone in a network game does; open during one.
+const PLAYERS: &str = "ui/players.rml";
 /// A click picks the nearest own unit this close on the screen (pixels).
 const PICK_RADIUS: f32 = 24.0;
 /// A press that moves this far (pixels, summed over both axes) is a drag.
 const DRAG: f32 = 6.0;
+/// A player this far behind the game, or with a sim this busy, has trouble
+/// to keep up.
+const LATE_MS: u32 = 1000;
+const BUSY: f32 = 0.9;
 const TICKS_PER_SECOND: u64 = 30;
 const PAGE: usize = 8;
 
@@ -73,6 +79,8 @@ struct State {
     /// Where the left button went down, and where the pointer is now.
     press: Option<([f32; 2], [f32; 2])>,
     selected: BTreeSet<u64>,
+    /// The players panel is open.
+    players_open: bool,
 }
 
 impl State {
@@ -89,6 +97,11 @@ thread_local! {
 fn init() -> Declaration {
     crate::sound::start();
     let layer = Type::record([("id", Type::Int), ("name", Type::String), ("on", Type::Bool)]);
+    let player = Type::record([
+        ("name", Type::String),
+        ("status", Type::String),
+        ("trouble", Type::Bool),
+    ]);
     let contact = Type::record([("id", Type::Int), ("status", Type::String), ("own", Type::Bool)]);
     // A contact's id is its entity's index (the low 32 bits).
     let fields = [
@@ -104,6 +117,7 @@ fn init() -> Declaration {
         ("tab", Type::String),
         ("filter", Type::String),
         ("roster", Type::list(contact)),
+        ("players", Type::list(player)),
         ("matches", Type::Int),
         ("page_label", Type::String),
         ("paged", Type::Bool),
@@ -150,6 +164,38 @@ fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
     } else {
         Command::hide(INTEL)
     });
+}
+
+/// A line of the players panel: who, how it does, and whether that is bad
+/// for the game.
+fn player_line(p: &Player) -> (String, String, bool) {
+    let name = match p.seat {
+        Seat::Player(n) => format!("Player {}", n + 1),
+        Seat::Spectator(n) => format!("Spectator {}", n + 1),
+    };
+    let quiet = p.quiet_ms / 1000;
+    let late = p.behind_ms >= LATE_MS;
+    let busy = p.cpu >= BUSY;
+    let status = match p.connection {
+        Connection::Waiting => "Not here yet".into(),
+        Connection::Connected => {
+            let mut s = format!("{} ms · CPU {:.0}%", p.ping_ms, p.cpu * 100.0);
+            if late {
+                s += &format!(" · {:.1} s behind", p.behind_ms as f32 / 1000.0);
+            }
+            s
+        }
+        Connection::CatchingUp => format!("Catching up · {} s behind", p.behind_ms.div_ceil(1000)),
+        Connection::Silent => format!("Not responding · {quiet} s"),
+        Connection::Lost => format!("Connection lost · {quiet} s"),
+        Connection::Left => "Left the game".into(),
+    };
+    let trouble = match p.connection {
+        Connection::Connected => late || busy,
+        Connection::Waiting | Connection::Left => false,
+        Connection::CatchingUp | Connection::Silent | Connection::Lost => true,
+    };
+    (if p.you { name + " (you)" } else { name }, status, trouble)
 }
 
 fn update(events: Vec<Event>) -> Vec<Command> {
@@ -225,6 +271,22 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         state.selected.clear();
                         commands.push(Command::select([]));
                     }
+                }
+                Event::Players { players } => {
+                    let open = !players.is_empty();
+                    if open != state.players_open {
+                        state.players_open = open;
+                        commands.push(match open {
+                            true => Command::open(PLAYERS),
+                            false => Command::close(PLAYERS),
+                        });
+                    }
+                    let lines: Vec<_> = players
+                        .iter()
+                        .map(player_line)
+                        .map(|(name, status, trouble)| json!({ "name": name, "status": status, "trouble": trouble }))
+                        .collect();
+                    commands.push(Command::set(MODEL, "players", json!(lines)));
                 }
                 // I, outside a text field, does what the button does.
                 Event::Key {
