@@ -11286,7 +11286,7 @@ fn auto_exposure_meters_the_glow_and_the_centre() {
 }
 
 /// The bundled scars' normal maps relight the ground. One real scar
-/// (`assets/decals/scars/scar1`, loaded as the client loads it: `read_tga`,
+/// (Skirmish's `decals/scars/scar1`, loaded as the client loads it: `read_tga`,
 /// `add_material_layer`, Recoil's modulate blend) on flat ground
 /// in the sun, against the same atlas with that layer's height made constant
 /// (roughness and glow kept), close up and at a gameplay distance. Inside
@@ -11313,7 +11313,7 @@ fn scar_height_relief_relights_the_ground() {
     let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, None);
     let source = Arc::new(TerrainSource::corners(heightmap, info));
 
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/decals/scars");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content/decals/scars");
     let read = |name: &str| read_tga(&std::fs::read(dir.join(name)).unwrap()).unwrap();
     let (colour, material) = (read("scar1.tga"), read("scar1_mat.tga"));
     let mut atlas = default_atlas(512);

@@ -575,7 +575,8 @@ fn bench_diff(args: &[String]) -> Result<ExitCode> {
 /// game's client module (its HUD and scene; an in-repo `client/NAME`,
 /// built, or a `.wasm` file) declared and added; the HUD's documents come
 /// from DIR's `ui/`. Use `--with` to include another package's
-/// content, such as a map, in the same archive.
+/// content, such as a map, in the same archive. A package with a module is
+/// marked with this engine's version, the only one that runs it.
 fn pack(args: &[String]) -> Result<()> {
     let [dir, out, rest @ ..] = args else {
         anyhow::bail!("usage: ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...")
@@ -618,10 +619,6 @@ fn pack(args: &[String]) -> Result<()> {
             .get_or_insert_with(|| ae_vfs::DEFAULT_CLIENT_MODULE.into());
         anyhow::ensure!(!files.contains_key(entry), "{dir} already provides {entry}");
         files.insert(entry.clone(), ae_render::module::build(name)?);
-        files.insert(
-            ae_vfs::MANIFEST.into(),
-            format!("{}\n", serde_json::to_string_pretty(&p.manifest)?).into_bytes(),
-        );
     }
     if let Some(entry) = &p.manifest.client_module {
         let bytes = files
@@ -630,6 +627,14 @@ fn pack(args: &[String]) -> Result<()> {
         anyhow::ensure!(
             bytes.starts_with(b"\0asm\x01\0\0\0"),
             "{entry} must be a WebAssembly module"
+        );
+    }
+    // A package with modules runs only on the engine version it was made for.
+    if p.manifest.client_module.is_some() || files.contains_key("module.wasm") {
+        p.manifest.engine = Some(ae_vfs::ENGINE_VERSION.into());
+        files.insert(
+            ae_vfs::MANIFEST.into(),
+            format!("{}\n", serde_json::to_string_pretty(&p.manifest)?).into_bytes(),
         );
     }
     let zip = ae_vfs::zip::write(&files)?;
@@ -696,6 +701,7 @@ fn map_export(args: &[String]) -> Result<()> {
         kind: "map".into(),
         depends: Vec::new(),
         client_module: None,
+        engine: None,
     };
     files.insert(
         ae_vfs::MANIFEST.into(),

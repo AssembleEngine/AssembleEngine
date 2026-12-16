@@ -3,7 +3,6 @@ name = "ae_framegraph"
 description = "Pure bake-then-execute frame graph: declarations, bake, barrier planning. No Vulkan calls."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 # Types only (formats, layouts, stage/access masks); nothing links libvulkan.

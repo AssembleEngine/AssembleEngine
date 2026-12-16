@@ -3,7 +3,6 @@ name = "ae-sdk-macros"
 description = "Derive and attribute macros of the sim module SDK: components, events, systems and the schedule, written into the schema section."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [lib]
 proc-macro = true

@@ -3,7 +3,6 @@ name = "ae_spatial"
 description = "Per-tick uniform grid over entity positions with deterministic batch queries: radius, box, nearest-k, segment sweeps."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 ae_math.workspace = true

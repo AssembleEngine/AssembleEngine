@@ -1065,7 +1065,7 @@ mod tests {
 
     #[test]
     fn bundled_scar_materials_preserve_the_source_channels() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/decals/scars");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content/decals/scars");
         let read = |name: &str| read_tga(&std::fs::read(dir.join(name)).unwrap()).unwrap();
         let mut atlas = default_atlas(512);
         for i in 1..=10 {

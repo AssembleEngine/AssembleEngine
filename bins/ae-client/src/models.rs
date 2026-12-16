@@ -9,6 +9,7 @@
 //! (its image decoders and the C++ Basis transcoder); `ae-tool` is built
 //! into `target/tools` on first use.
 
+use ae_sim::build::repo_root;
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -84,10 +85,6 @@ pub fn load(path: &Path) -> Result<Model> {
     };
     let bytes = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
     Model::from_bytes(&bytes).with_context(|| format!("{}", file.display()))
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// `fox` with a point light on its first bone: the bench scene of the

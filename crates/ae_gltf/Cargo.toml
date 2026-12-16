@@ -3,7 +3,6 @@ name = "ae_gltf"
 description = "Offline glTF 2.0 to engine model converter (ae_model); used by ae-tool. Pulls the image decoders and the Basis Universal transcoder and meshoptimizer (C++), which the runtime does not need."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 ae_model.workspace = true

@@ -62,7 +62,7 @@
 //! (`--no-particle-checkerboard`: every pixel)) and leave a scar on the ground (a decal,
 //! relit by its micro-height, its centre glowing like hot metal for up to
 //! two seconds; `--no-decals`). The scars are Recoil's
-//! (`assets/decals/scars`; `--scars DIR` for another set, `--scars
+//! (the content's `decals/scars`; `--scars DIR` for another set, `--scars
 //! generated` for the engine's generated scorch mark).
 //!
 //! On the crossing maps the sim runs beside the renderer: the skirmish game
@@ -333,7 +333,7 @@ struct Options {
     decal_debug: DecalDebug,
     decal_relief: DecalReliefSettings,
     /// The scars' directory (`--scars DIR`; `generated`: the generated
-    /// scorch mark); [`BUNDLED_SCARS`] when `None`.
+    /// scorch mark); the content's [`SCARS`] when `None`.
     scars: Option<String>,
     /// Particles at full resolution (`--particles-half` clears it;
     /// `--particles-full` sets it, the default).
@@ -540,6 +540,7 @@ const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N
 fn parse() -> Result<Options> {
     let mut o = Options::default();
     let mut observer_given = false;
+    let mut units_given = false;
     let mut battle = false;
     let mut battle2 = false;
     let mut crater_scale: Option<f64> = None;
@@ -648,7 +649,10 @@ fn parse() -> Result<Options> {
             }
             "--sharpen" => o.sharpen = Some(value("--sharpen", &mut args)?.parse().context("--sharpen")?),
             "--capture" => o.capture = Some(value("--capture", &mut args)?),
-            "--units" => o.units = value("--units", &mut args)?.parse().context("--units")?,
+            "--units" => {
+                o.units = value("--units", &mut args)?.parse().context("--units")?;
+                units_given = true;
+            }
             "--workers" => {
                 o.workers = value("--workers", &mut args)?
                     .parse::<usize>()
@@ -986,9 +990,14 @@ fn parse() -> Result<Options> {
             .map(|p| format!("{}@{}", p.manifest.name, p.manifest.version))
             .collect();
         o.mounts = packages.into_iter().map(|p| p.source).collect();
-        // The packages' defaults (start points, the game's own) rule, not
-        // the client's: parameter 0 unless `--param` says otherwise.
-        o.param.get_or_insert(0);
+        // On a map package the packages' defaults (its start points, the
+        // game's own starting units) rule, not the client's: parameter 0,
+        // unless an option says otherwise. Skirmish on one of the client's
+        // maps needs the map's side and takes `--units`, as without packages.
+        let client_rules = o.game == "skirmish" && (o.loaded_map.is_none() || units_given || battle || battle2);
+        if !client_rules {
+            o.param.get_or_insert(0);
+        }
         eprintln!(
             "packages: {} mount(s), game {}, {}",
             o.mounts.len(),
@@ -1152,7 +1161,13 @@ fn print_channel_stats(channels: &ae_store::channel::Channels, reset: bool) {
 fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result<()> {
     o.teams = o.teams.max(2);
     if o.content.is_none() && o.mounts.is_empty() {
-        o.content = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into());
+        let content = skirmish_content();
+        anyhow::ensure!(
+            content.is_dir(),
+            "no game to run: name one (--package skirmish.aegame --package crossing.aemap, as the scripts \
+             beside ae-client do), or run from the checkout or the unpacked SDK to build games/skirmish"
+        );
+        o.content = Some(content.to_string_lossy().into_owned());
     }
     if models && o.models.is_empty() {
         let mounts: Vec<std::path::PathBuf> = o
@@ -1288,6 +1303,16 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
 /// neither is given (a scene with no units still has the game's effects);
 /// `None` without content.
 fn content_reader(o: &Options) -> Result<Option<ae_store::channel::Content>> {
+    Ok(content_files(o)?.map(|vfs| -> ae_store::channel::Content { Arc::new(move |path: &str| vfs.read(path).ok()) }))
+}
+
+/// Skirmish's content in the source tree (the checkout, or the SDK).
+fn skirmish_content() -> std::path::PathBuf {
+    ae_sim::build::repo_root().join("games/skirmish/content")
+}
+
+/// The files [`content_reader`] reads.
+fn content_files(o: &Options) -> Result<Option<ae_vfs::Vfs>> {
     let mut vfs = ae_vfs::Vfs::new();
     let mut any = false;
     for m in &o.mounts {
@@ -1299,10 +1324,10 @@ fn content_reader(o: &Options) -> Result<Option<ae_store::channel::Content>> {
         any = true;
     }
     if !any && o.game == "skirmish" {
-        vfs.mount(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content"))?;
+        vfs.mount(skirmish_content())?;
         any = true;
     }
-    Ok(any.then(|| -> ae_store::channel::Content { Arc::new(move |path: &str| vfs.read(path).ok()) }))
+    Ok(any.then_some(vfs))
 }
 
 /// The units for the renderer: the render world the sim streams into
@@ -1416,34 +1441,39 @@ fn tileset(o: &Options) -> Result<Option<Arc<Tileset>>> {
 /// Most scorch marks at once.
 const DECALS: u32 = 1024;
 
-/// Recoil's scars, in the repository (`assets/decals/scars`).
-const BUNDLED_SCARS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/decals/scars");
+/// A game's scars in its content (Skirmish's are Recoil's).
+const SCARS: &str = "decals/scars";
 
-/// The generated atlas at 512² with the scars in `dir` added, and the
+/// The generated atlas at 512² with the scars in `vfs`'s directory `dir`
+/// (empty: its root; not the directories under it) added, and the
 /// scars' layers, blended as Recoil blends explosion scars (modulate).
 /// Pair each colour map with its `_mat.tga` surface, or a legacy
 /// `_normal.tga` with detected green handedness.
 fn recoil_scars(
-    dir: &std::path::Path,
+    vfs: &ae_vfs::Vfs,
+    dir: &str,
 ) -> Result<(ae_render::decals::DecalAtlas, Vec<(u32, ae_render::decals::Blend)>)> {
     use ae_render::decals::{Blend, default_atlas, normal_green_up, read_tga};
-    let read = |name: &str| -> Result<ae_render::decals::Image> {
-        let path = dir.join(name);
-        read_tga(&std::fs::read(&path).with_context(|| path.display().to_string())?)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+    let at = |name: &str| {
+        if dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{dir}/{name}")
+        }
     };
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".tga") && !n.ends_with("_mat.tga") && !n.ends_with("_normal.tga"))
+    let read = |name: &str| -> Result<ae_render::decals::Image> {
+        read_tga(&vfs.read(&at(name))?).map_err(|e| anyhow::anyhow!("{}: {e}", at(name)))
+    };
+    let mut names: Vec<String> = vfs
+        .list(dir, "tga")?
+        .iter()
+        .filter_map(|p| p.strip_prefix(&at("")))
+        .filter(|n| !n.contains('/') && !n.ends_with("_mat.tga") && !n.ends_with("_normal.tga"))
+        .map(str::to_string)
         .collect();
     names.sort();
     if names.is_empty() {
-        bail!(
-            "no scar colour maps (*.tga with a matching *_mat.tga or *_normal.tga) in {}",
-            dir.display()
-        );
+        bail!("no scar colour maps (*.tga with a matching *_mat.tga or *_normal.tga)");
     }
     let mut atlas = default_atlas(512);
     let mut scars = Vec::new();
@@ -1451,7 +1481,7 @@ fn recoil_scars(
         let stem = name.strip_suffix(".tga").unwrap_or(name);
         let colour = read(name)?;
         let material_name = format!("{stem}_mat.tga");
-        let layer = if dir.join(&material_name).try_exists()? {
+        let layer = if vfs.exists(&at(&material_name)) {
             atlas.add_material_layer(&colour, &read(&material_name)?)
         } else {
             let normal = read(&format!("{stem}_normal.tga"))?;
@@ -1800,12 +1830,20 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     // The decals' atlas: Recoil's scars as master loaded them (or the
     // generated scorch mark); the module places the scars itself.
     if o.decals {
-        let dir = match o.scars.as_deref() {
+        let found = match o.scars.as_deref() {
             Some("generated") => None,
-            Some(dir) => Some(dir),
-            None => Some(BUNDLED_SCARS),
+            Some(dir) => Some(
+                ae_vfs::Vfs::new()
+                    .mount_dir(dir)
+                    .and_then(|vfs| recoil_scars(vfs, ""))
+                    .with_context(|| format!("--scars {dir}")),
+            ),
+            // A game without scars of its own gets the generated mark.
+            None => content_files(o)?
+                .filter(|vfs| vfs.list(SCARS, "tga").is_ok_and(|l| !l.is_empty()))
+                .map(|vfs| recoil_scars(&vfs, SCARS)),
         };
-        let (atlas, scars) = match dir.map(|d| recoil_scars(std::path::Path::new(d))) {
+        let (atlas, scars) = match found {
             Some(Ok((atlas, scars))) => (Some(Arc::new(atlas)), scars),
             Some(Err(e)) => {
                 eprintln!("scars: {e:#}; using the generated scorch mark");
