@@ -315,6 +315,26 @@ fn commands_reach_the_sim_identically() -> Result<()> {
         "an order for nowhere changed the world"
     );
 
+    // Nonsense for units of the sender's own: whatever it does to them, the
+    // sim goes on.
+    let nonsense = |t: u64, s: u64, units: &[Unit]| {
+        let mut b = TickBundle::new(t);
+        if (10..40).contains(&t) {
+            let own = chosen(units);
+            for (k, (e, at, ally)) in own.iter().enumerate() {
+                let targets = [*e, own[0].0, 0, u64::MAX, 0x7777_0000_0123_4567];
+                b.commands
+                    .push(ae_bot::attack_command(*ally, s, *e, targets[k % 5], k % 2 == 0));
+                let kind = [0, ae_bot::MOVE, ae_bot::STANCE, 6, u32::MAX][(k + t as usize) % 5];
+                let mut c = ae_bot::unit_command(*ally, s, *e, kind, true, at.x, at.y);
+                c.bytes[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+                b.commands.push(c);
+            }
+        }
+        b
+    };
+    run(&nonsense)?;
+
     // Off the map, but somewhere: the unit goes as far as it can.
     let off_map = |t: u64, s: u64, units: &[Unit]| {
         let mut b = TickBundle::new(t);

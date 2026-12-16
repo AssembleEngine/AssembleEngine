@@ -155,13 +155,16 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
             "{}",
             text(&other)
         );
-        let said = said.lock().unwrap();
-        let part = said
-            .lines()
-            .find(|l| l.starts_with("  Position: "))
-            .expect("what differs");
+        let started = Instant::now();
+        let part = loop {
+            let log = said.lock().unwrap().clone();
+            if let Some(part) = log.lines().find(|l| l.starts_with("  Position: ")) {
+                break part.to_string();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "what differs:\n{log}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(part.contains("player 1 ") && part.contains("; the game "), "{part}");
-        drop(said);
         clients[1] = client(&invites[1], 1, &[]);
         clients.push(client(&invites[3], 3, &[]));
     }
