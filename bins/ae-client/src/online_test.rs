@@ -1,7 +1,6 @@
 //! A network game of the window's sim thread, without the window: `ae-relay`
-//! on a bad network, `ae-headless` with a bot as player 0, and this
-//! process's [`SimThread`] as player 1, streaming as it does for the
-//! renderer.
+//! and this process's [`SimThread`] (player 1, streaming as it does for the
+//! renderer), both on a bad network, and `ae-headless` with a bot as player 0.
 //! * Both build the same world: the relay takes the join, and every digest
 //!   agrees.
 //! * The orders of a whole army arrive, once each.
@@ -125,6 +124,7 @@ fn window(addr: &str, invite: &str) -> Window {
         relay: addr.parse().unwrap(),
         invite: invite.parse().unwrap(),
         packages: Vec::new(),
+        emulate: (30, 20, 0.05),
     };
     let thread = SimThread::start(
         o,

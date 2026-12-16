@@ -104,6 +104,9 @@ pub struct Online {
     /// The mounted packages, `name@version` in mount order: every player's
     /// must be the same.
     pub packages: Vec<String>,
+    /// A bad network for what this client sends: latency and jitter in ms,
+    /// and the part lost (tests).
+    pub emulate: (u64, u64, f64),
 }
 
 /// A player's action from the window, in world coordinates.
@@ -1000,7 +1003,9 @@ fn run(
     match online.zip(header) {
         Some((n, header)) => {
             // Only now: the game starts when every player is there.
-            let session = Session::connect(n.relay, n.invite, header, Emulator::new(0, 0, 0.0, 0))?;
+            let (latency, jitter, loss) = n.emulate;
+            let net = Emulator::new(latency, jitter, loss, 1);
+            let session = Session::connect(n.relay, n.invite, header, net)?;
             play_online(&mut sim, session, o.own_bot, &ui, &mut show, stop)
         }
         None => play_alone(&mut sim, &ui, &speed, &mut show, stop),

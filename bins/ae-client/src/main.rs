@@ -1030,6 +1030,7 @@ fn parse() -> Result<Options> {
             relay,
             invite,
             packages: package_names,
+            emulate: (0, 0, 0.0),
         });
     }
     if (battle || battle2) && !observer_given {
