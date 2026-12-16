@@ -13,7 +13,7 @@
 //! bit-identical results.
 use crate::math::WorldPos;
 use crate::par::Par;
-use std::ops::{Add, Sub};
+use std::ops::{Add, Range, Sub};
 
 #[derive(Clone, Copy, Debug)]
 pub struct AvoidanceConfig {
@@ -78,79 +78,156 @@ fn len_sq(a: WorldPos) -> f32 {
     dot(a, a)
 }
 
-/// Agents sorted by (bucket row, bucket column, index), with a dense index
-/// of where each bucket row starts. A row's buckets are a contiguous range
-/// found by a short binary search within that row, so memory and build time
-/// scale with the number of agents, not the size of the map.
+/// Buckets a grid has a table for: as many per point, and at least so many.
+const TABLE_BUCKETS_PER_POINT: i64 = 8;
+const TABLE_BUCKETS_MIN: i64 = 1 << 12;
+
+/// Points by (bucket row, bucket column, index).
+///
+/// Where the points stand close enough together (`TABLE_BUCKETS_PER_POINT`),
+/// a table says where each bucket starts: the points are counted into it, not
+/// sorted, and a lookup is two reads. A few points far apart are sorted, and a
+/// row's buckets are found by binary search, so that memory and time follow
+/// the number of points and not the size of the map.
 struct Grid {
     cell: f32,
-    keys: Vec<(i32, i32, u32)>,
+    min_x: i32,
     min_y: i32,
-    row_start: Vec<u32>,
+    /// Bucket columns of the table; 0 without one.
+    cols: usize,
+    rows: usize,
+    /// Where each bucket starts, row by row, or without a table each row.
+    start: Vec<u32>,
+    /// The points' bucket columns, without a table only.
+    columns: Vec<i32>,
+    /// The points' positions and indices, in the grid's order.
+    at: Vec<WorldPos>,
+    ids: Vec<u32>,
 }
 
 impl Grid {
-    fn build(agents: &[Agent], cell: f32, par: &Par) -> Self {
-        let mut keys: Vec<(i32, i32, u32)> = agents
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                (
-                    ae_math::floor(a.pos.y / cell) as i32,
-                    ae_math::floor(a.pos.x / cell) as i32,
-                    i as u32,
-                )
-            })
-            .collect();
-        par.sort_unstable(&mut keys);
-        let min_y = keys.first().map(|k| k.0).unwrap_or(0);
-        let max_y = keys.last().map(|k| k.0).unwrap_or(0);
-        let mut row_start = vec![0u32; (max_y - min_y + 2) as usize];
-        for k in &keys {
-            row_start[(k.0 - min_y + 1) as usize] += 1;
+    fn build(n: usize, cell: f32, par: &Par, pos: impl Fn(usize) -> WorldPos + Sync) -> Self {
+        let mut buckets = vec![(0i32, 0i32); n];
+        par.chunks_mut_at(&mut buckets, |first, chunk| {
+            for (k, b) in chunk.iter_mut().enumerate() {
+                let p = pos(first + k);
+                *b = (ae_math::floor(p.y / cell) as i32, ae_math::floor(p.x / cell) as i32);
+            }
+        });
+        let (mut min, mut max) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+        for b in &buckets {
+            min = (min.0.min(b.0), min.1.min(b.1));
+            max = (max.0.max(b.0), max.1.max(b.1));
         }
-        for r in 1..row_start.len() {
-            row_start[r] += row_start[r - 1];
+        if n == 0 {
+            (min, max) = ((0, 0), (0, 0));
         }
-        Self {
+        let rows = (max.0 as i64 - min.0 as i64 + 1) as usize;
+        let cols = max.1 as i64 - min.1 as i64 + 1;
+        let most = (n as i64 * TABLE_BUCKETS_PER_POINT).max(TABLE_BUCKETS_MIN);
+        let cols = if (rows as i64).saturating_mul(cols) <= most {
+            cols as usize
+        } else {
+            0
+        };
+        let mut grid = Self {
             cell,
-            keys,
-            min_y,
-            row_start,
+            min_x: min.1,
+            min_y: min.0,
+            cols,
+            rows,
+            start: vec![0u32; rows * cols.max(1) + 1],
+            columns: Vec::new(),
+            at: Vec::new(),
+            ids: Vec::new(),
+        };
+        if cols > 0 {
+            let of = |b: &(i32, i32)| (b.0 - min.0) as usize * cols + (b.1 - min.1) as usize;
+            for b in &buckets {
+                grid.start[of(b)] += 1;
+            }
+            // Each bucket's end, then filled from the back: the points come
+            // out in index order and the ends have become the starts.
+            let mut sum = 0;
+            for s in &mut grid.start {
+                sum += *s;
+                *s = sum;
+            }
+            grid.ids = vec![0; n];
+            for (i, b) in buckets.iter().enumerate().rev() {
+                let s = &mut grid.start[of(b)];
+                *s -= 1;
+                grid.ids[*s as usize] = i as u32;
+            }
+        } else {
+            let mut keys: Vec<(i32, i32, u32)> =
+                buckets.iter().enumerate().map(|(i, b)| (b.0, b.1, i as u32)).collect();
+            par.sort_unstable(&mut keys);
+            for k in &keys {
+                grid.start[(k.0 - min.0) as usize + 1] += 1;
+            }
+            for r in 1..grid.start.len() {
+                grid.start[r] += grid.start[r - 1];
+            }
+            grid.columns = keys.iter().map(|k| k.1).collect();
+            grid.ids = keys.iter().map(|k| k.2).collect();
         }
+        grid.at = vec![WorldPos::ZERO; n];
+        let ids = &grid.ids;
+        par.chunks_mut_at(&mut grid.at, |first, chunk| {
+            for (q, &i) in chunk.iter_mut().zip(&ids[first..]) {
+                *q = pos(i as usize);
+            }
+        });
+        grid
     }
 
-    /// Whether any agent other than `i` lies within `range` of `p`.
-    fn any_within(&self, agents: &[Agent], i: usize, p: WorldPos, range: f32) -> bool {
+    /// Whether any point lies within `range` of `p`.
+    fn any_within(&self, p: WorldPos, range: f32) -> bool {
         let r = ae_math::ceil(range / self.cell) as i32;
         let bx = ae_math::floor(p.x / self.cell) as i32;
         let by = ae_math::floor(p.y / self.cell) as i32;
         let range_sq = range * range;
         (by - r..=by + r).any(|y| {
-            self.row(y, bx - r, bx + r)
+            self.at[self.row(y, bx - r, bx + r)]
                 .iter()
-                .any(|&(_, _, j)| j as usize != i && len_sq(agents[j as usize].pos.sub(p)) <= range_sq)
+                .any(|q| len_sq(q.sub(p)) <= range_sq)
         })
     }
 
-    /// Agents in bucket row `y`, columns `x0..=x1`.
-    fn row(&self, y: i32, x0: i32, x1: i32) -> &[(i32, i32, u32)] {
+    /// Places of the points in bucket row `y`, columns `x0..=x1`.
+    #[inline]
+    fn row(&self, y: i32, x0: i32, x1: i32) -> Range<usize> {
         let r = y - self.min_y;
-        if r < 0 || r as usize + 1 >= self.row_start.len() {
-            return &[];
+        if r < 0 || r as usize >= self.rows {
+            return 0..0;
         }
-        let row = &self.keys[self.row_start[r as usize] as usize..self.row_start[r as usize + 1] as usize];
-        let lo = row.partition_point(|k| k.1 < x0);
-        let hi = row.partition_point(|k| k.1 <= x1);
-        &row[lo..hi.max(lo)]
+        let r = r as usize;
+        if self.cols > 0 {
+            let x0 = (x0 - self.min_x).max(0);
+            let x1 = (x1 - self.min_x).min(self.cols as i32 - 1);
+            if x0 > x1 {
+                return 0..0;
+            }
+            let row = r * self.cols;
+            return self.start[row + x0 as usize] as usize..self.start[row + x1 as usize + 1] as usize;
+        }
+        let first = self.start[r] as usize;
+        let row = &self.columns[first..self.start[r + 1] as usize];
+        let lo = row.partition_point(|&x| x < x0);
+        let hi = row.partition_point(|&x| x <= x1);
+        first + lo..first + hi.max(lo)
     }
 
-    /// The `k` nearest other agents within `range`, as (distance², index),
-    /// sorted by that pair. Rings of buckets are scanned outwards; the scan
-    /// stops once the next ring is farther than the current k-th neighbour.
-    fn nearest(&self, agents: &[Agent], i: usize, k: usize, range: f32, out: &mut Vec<(f32, u32)>) {
+    /// The `k` nearest other points to point `i` at `p` within `range`, the
+    /// nearest first and the lowest index among equals ([`Near`]). Rings of
+    /// buckets are scanned outwards; the scan stops once the next ring is
+    /// farther than the current k-th neighbour.
+    fn nearest(&self, i: u32, p: WorldPos, k: usize, range: f32, out: &mut Vec<Near>) {
         out.clear();
-        let p = agents[i].pos;
+        if k == 0 {
+            return;
+        }
         let bx = ae_math::floor(p.x / self.cell) as i32;
         let by = ae_math::floor(p.y / self.cell) as i32;
         // Distance from p to the inner edge of ring 1 (the nearest side of
@@ -158,112 +235,157 @@ impl Grid {
         let fx = p.x / self.cell - bx as f32;
         let fy = p.y / self.cell - by as f32;
         let edge = fx.min(1.0 - fx).min(fy).min(1.0 - fy) * self.cell;
-        let range_sq = range * range;
         let max_ring = (range / self.cell) as i32 + 1;
-        let less = |a: (f32, u32), b: (f32, u32)| a.0 < b.0 || (a.0 == b.0 && a.1 < b.1);
-        let take = |items: &[(i32, i32, u32)], out: &mut Vec<(f32, u32)>| {
-            for &(_, _, j) in items {
-                if j as usize == i {
+        // Places not taken yet hold the farthest a neighbour may be, with an
+        // index past every point's.
+        let none = Near::new(range * range, u32::MAX);
+        out.resize(k, none);
+        let near = &mut out[..];
+        let take = |places: Range<usize>, near: &mut [Near]| {
+            for (q, &j) in self.at[places.clone()].iter().zip(&self.ids[places]) {
+                let c = Near::new(len_sq(q.sub(p)), j);
+                if c >= near[k - 1] || j == i {
                     continue;
                 }
-                let d = len_sq(agents[j as usize].pos.sub(p));
-                if d > range_sq {
-                    continue;
+                let mut at = k - 1;
+                while at > 0 && near[at - 1] > c {
+                    near[at] = near[at - 1];
+                    at -= 1;
                 }
-                let c = (d, j);
-                // Bounded insertion: `out` stays sorted and at most k long.
-                if out.len() == k {
-                    if !less(c, out[k - 1]) {
-                        continue;
-                    }
-                    out.pop();
-                }
-                let pos = out.iter().position(|&o| less(c, o)).unwrap_or(out.len());
-                out.insert(pos, c);
+                near[at] = c;
             }
         };
         for ring in 0..=max_ring {
-            if ring >= 1 && out.len() == k {
-                let near = edge + (ring - 1) as f32 * self.cell;
-                if near * near > out[k - 1].0 {
+            if ring >= 1 && near[k - 1] != none {
+                let from = edge + (ring - 1) as f32 * self.cell;
+                if from * from > near[k - 1].dist_sq() {
                     break;
                 }
             }
             if ring == 0 {
-                take(self.row(by, bx, bx), out);
+                take(self.row(by, bx, bx), near);
             } else {
-                take(self.row(by - ring, bx - ring, bx + ring), out);
-                take(self.row(by + ring, bx - ring, bx + ring), out);
+                take(self.row(by - ring, bx - ring, bx + ring), near);
+                take(self.row(by + ring, bx - ring, bx + ring), near);
                 for y in by - ring + 1..by + ring {
-                    take(self.row(y, bx - ring, bx - ring), out);
-                    take(self.row(y, bx + ring, bx + ring), out);
+                    take(self.row(y, bx - ring, bx - ring), near);
+                    take(self.row(y, bx + ring, bx + ring), near);
                 }
             }
         }
+        let found = out.partition_point(|&c| c < none);
+        out.truncate(found);
+    }
+}
+
+/// A neighbour: its distance² above its index in one integer, which orders
+/// neighbours by the pair (a distance² is not negative, and the bits of such
+/// floats are in the floats' order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Near(u64);
+
+impl Near {
+    #[inline]
+    fn new(dist_sq: f32, index: u32) -> Self {
+        Self((dist_sq.to_bits() as u64) << 32 | index as u64)
+    }
+    #[inline]
+    fn dist_sq(self) -> f32 {
+        f32::from_bits((self.0 >> 32) as u32)
+    }
+    #[inline]
+    fn index(self) -> usize {
+        self.0 as u32 as usize
     }
 }
 
 /// New velocities for all agents (non-avoiders keep their velocity).
-/// `threads` > 1 splits agents into contiguous chunks on scoped threads; the
-/// result is identical for any value.
+/// The agents are solved in pieces on `par`; the result is identical for any
+/// number of threads.
 pub fn compute_velocities(agents: &[Agent], cfg: &AvoidanceConfig, dt: f32, par: &Par) -> Vec<WorldPos> {
     if agents.is_empty() {
         return Vec::new();
     }
+    let still = |a: &Agent| !a.moving && len_sq(a.vel) < EPS && len_sq(a.pref) < EPS;
+    // Whether anyone has to be solved, whether anyone may keep standing, and
+    // the largest radius and speed.
+    let parts = par.ranges(agents.len(), |lo, hi| {
+        let (mut any, mut rest, mut max_r, mut max_v) = (false, false, 0.0f32, 0.0f32);
+        for a in &agents[lo..hi] {
+            let s = still(a);
+            any |= a.avoids && !s;
+            rest |= a.avoids && s;
+            max_r = max_r.max(a.radius);
+            max_v = max_v.max(a.max_speed);
+        }
+        (any, rest, max_r, max_v)
+    });
+    let (any, rest, max_r, max_v) = parts.into_iter().fold((false, false, 0.0f32, 0.0f32), |t, p| {
+        (t.0 | p.0, t.1 | p.1, t.2.max(p.2), t.3.max(p.3))
+    });
     // A crowd entirely at rest: every agent gets what the per-agent idle
     // shortcut below would give it, without building the grids.
-    let still = |a: &Agent| !a.moving && len_sq(a.vel) < EPS && len_sq(a.pref) < EPS;
-    if agents.iter().all(|a| !a.avoids || still(a)) {
+    if !any {
         return agents
             .iter()
             .map(|a| if a.avoids { WorldPos::ZERO } else { a.vel })
             .collect();
     }
-    let max_r = agents.iter().map(|a| a.radius).fold(0.0f32, f32::max);
-    let max_v = agents.iter().map(|a| a.max_speed).fold(0.0f32, f32::max);
-    // Movers only (index into `movers`), for the idle shortcut below.
-    let movers: Vec<Agent> = agents.iter().filter(|a| a.moving).copied().collect();
-    let (grid, mover_grid) = par.join(
-        || Grid::build(agents, (max_r * 4.0).max(1.0), par),
-        || Grid::build(&movers, (max_v * cfg.time_horizon).max(max_r * 4.0).max(1.0), par),
-    );
-    let solve_range = |lo: usize, hi: usize| -> Vec<WorldPos> {
-        let mut nbrs = Vec::with_capacity(cfg.max_neighbors * 4);
-        let mut lines = Vec::with_capacity(cfg.max_neighbors);
-        (lo..hi)
-            .map(|i| {
-                let a = &agents[i];
-                if !a.avoids {
-                    return a.vel;
-                }
-                let range = a.max_speed.max(max_v) * cfg.time_horizon + a.radius + max_r;
-                // A still agent that wants to stay put keeps standing unless a
-                // mover is within reach (overlaps between still agents are left
-                // to the collision pass).
-                if still(a) && !mover_grid.any_within(&movers, usize::MAX, a.pos, range) {
-                    return WorldPos::ZERO;
-                }
-                grid.nearest(agents, i, cfg.max_neighbors, range, &mut nbrs);
-                agent_velocity(agents, i, &nbrs, cfg, dt, &mut lines)
+    let (grid, movers) = par.join(
+        || Grid::build(agents.len(), (max_r * 4.0).max(1.0), par, |i| agents[i].pos),
+        // Movers only, for the idle shortcut below.
+        || {
+            rest.then(|| {
+                let at: Vec<WorldPos> = agents.iter().filter(|a| a.moving).map(|a| a.pos).collect();
+                let cell = (max_v * cfg.time_horizon).max(max_r * 4.0).max(1.0);
+                Grid::build(at.len(), cell, par, |i| at[i])
             })
-            .collect()
-    };
-    par.ranges(agents.len(), solve_range).into_iter().flatten().collect()
+        },
+    );
+    // In the grid's order: agents solved one after the other share most of
+    // their neighbours.
+    let solved = par.ranges(agents.len(), |lo, hi| {
+        let mut nbrs = Vec::with_capacity(cfg.max_neighbors);
+        let mut lines = Vec::with_capacity(cfg.max_neighbors);
+        let mut proj = Vec::with_capacity(cfg.max_neighbors);
+        let mut solve = |i: u32| {
+            let a = &agents[i as usize];
+            if !a.avoids {
+                return a.vel;
+            }
+            let range = a.max_speed.max(max_v) * cfg.time_horizon + a.radius + max_r;
+            // A still agent that wants to stay put keeps standing unless a
+            // mover is within reach (overlaps between still agents are left
+            // to the collision pass).
+            if still(a) && !movers.as_ref().is_some_and(|m| m.any_within(a.pos, range)) {
+                return WorldPos::ZERO;
+            }
+            grid.nearest(i, a.pos, cfg.max_neighbors, range, &mut nbrs);
+            agent_velocity(agents, i as usize, &nbrs, cfg, dt, &mut lines, &mut proj)
+        };
+        grid.ids[lo..hi].iter().map(|&i| solve(i)).collect::<Vec<_>>()
+    });
+    let mut out = vec![WorldPos::ZERO; agents.len()];
+    for (&i, v) in grid.ids.iter().zip(solved.into_iter().flatten()) {
+        out[i as usize] = v;
+    }
+    out
 }
 
 fn agent_velocity(
     agents: &[Agent],
     i: usize,
-    nbrs: &[(f32, u32)],
+    nbrs: &[Near],
     cfg: &AvoidanceConfig,
     dt: f32,
     lines: &mut Vec<Line>,
+    proj: &mut Vec<Line>,
 ) -> WorldPos {
     let a = &agents[i];
     let inv_tau = 1.0 / if a.horizon > 0.0 { a.horizon } else { cfg.time_horizon };
     lines.clear();
-    for &(dist_sq, j) in nbrs {
-        let b = &agents[j as usize];
+    for &near in nbrs {
+        let (b, dist_sq) = (&agents[near.index()], near.dist_sq());
         let rel_pos = b.pos.sub(a.pos);
         let rel_vel = a.vel.sub(b.vel);
         let r = a.radius + b.radius;
@@ -316,7 +438,7 @@ fn agent_velocity(
     let mut result = WorldPos::ZERO;
     let fail = linear_program2(lines, a.max_speed, pref, false, &mut result);
     if fail < lines.len() {
-        linear_program3(lines, fail, a.max_speed, &mut result);
+        linear_program3(lines, fail, a.max_speed, proj, &mut result);
     }
     result
 }
@@ -325,11 +447,11 @@ fn agent_velocity(
 /// of nearby movers: perpendicular to each mover's preferred direction, away
 /// from its path, never along it (pushing a stationary unit ahead of a crowd
 /// would bulldoze it into the next chokepoint). Capped at 60% of max speed.
-fn make_way(agents: &[Agent], i: usize, nbrs: &[(f32, u32)]) -> WorldPos {
+fn make_way(agents: &[Agent], i: usize, nbrs: &[Near]) -> WorldPos {
     let a = &agents[i];
     let mut push = WorldPos::ZERO;
-    for &(_, j) in nbrs {
-        let b = &agents[j as usize];
+    for near in nbrs {
+        let b = &agents[near.index()];
         if !b.moving {
             continue;
         }
@@ -434,9 +556,9 @@ fn linear_program2(lines: &[Line], radius: f32, opt: WorldPos, direction_opt: bo
 }
 
 /// Infeasible: minimise the largest constraint violation.
-fn linear_program3(lines: &[Line], begin: usize, radius: f32, result: &mut WorldPos) {
+/// `proj` is scratch space.
+fn linear_program3(lines: &[Line], begin: usize, radius: f32, proj: &mut Vec<Line>, result: &mut WorldPos) {
     let mut distance = 0.0f32;
-    let mut proj: Vec<Line> = Vec::with_capacity(lines.len());
     for i in begin..lines.len() {
         if det(lines[i].dir, lines[i].point.sub(*result)) > distance {
             proj.clear();
@@ -459,7 +581,7 @@ fn linear_program3(lines: &[Line], begin: usize, radius: f32, result: &mut World
             }
             let saved = *result;
             if linear_program2(
-                &proj,
+                proj,
                 radius,
                 WorldPos::new(-lines[i].dir.y, lines[i].dir.x),
                 true,
@@ -511,6 +633,40 @@ mod tests {
         assert!(a[0].pos.x > 10.0 && a[1].pos.x < 0.0, "agents should pass each other");
     }
 
+    /// Both ways to build a grid find what looking at every point finds.
+    #[test]
+    fn the_grid_finds_the_nearest_with_and_without_its_table() {
+        let mut rng = crate::rng::Rng::new(9);
+        for (n, side, table) in [(900, 400, true), (60, 400, true), (300, 40_000, false), (1, 10, true)] {
+            // On half units: many pairs stand equally far apart.
+            let at: Vec<WorldPos> = (0..n)
+                .map(|_| {
+                    let mut c = || rng.range_i32(-side, side) as f32 * 0.5;
+                    WorldPos::new(c(), c())
+                })
+                .collect();
+            let grid = Grid::build(n, 20.0, &Par::new(3), |i| at[i]);
+            assert_eq!(grid.cols > 0, table, "{n} points over {side}");
+            let mut near = Vec::new();
+            for (i, &p) in at.iter().enumerate() {
+                for (k, range) in [(10, 36.0), (3, 15.0), (10, 300.0), (0, 36.0)] {
+                    let mut all: Vec<Near> = (0..n)
+                        .filter(|&j| j != i)
+                        .map(|j| Near::new(len_sq(at[j].sub(p)), j as u32))
+                        .filter(|c| c.dist_sq() <= range * range)
+                        .collect();
+                    all.sort_unstable();
+                    all.truncate(k);
+                    grid.nearest(i as u32, p, k, range, &mut near);
+                    assert_eq!(near, all, "point {i}, {k} within {range}");
+                    let q = p.add(WorldPos::new(range, 0.5));
+                    let any = at.iter().any(|o| len_sq(o.sub(q)) <= range * range);
+                    assert_eq!(grid.any_within(q, range), any);
+                }
+            }
+        }
+    }
+
     #[test]
     fn result_is_independent_of_thread_count() {
         let mut agents = Vec::new();
@@ -559,13 +715,14 @@ mod timing {
         let max_r = 5.0;
         let max_v = 112.0;
         let t = std::time::Instant::now();
-        let grid = Grid::build(&agents, max_r * 4.0, &Par::new(1));
+        let grid = Grid::build(agents.len(), max_r * 4.0, &Par::new(1), |i| agents[i].pos);
         let build = t.elapsed();
         let mut nb = Vec::new();
         let t = std::time::Instant::now();
         let mut total = 0usize;
-        for i in 0..agents.len() {
-            grid.nearest(&agents, i, 10, max_v * cfg.time_horizon + 2.0 * max_r, &mut nb);
+        for (i, a) in agents.iter().enumerate() {
+            let range = max_v * cfg.time_horizon + 2.0 * max_r;
+            grid.nearest(i as u32, a.pos, 10, range, &mut nb);
             total += nb.len();
         }
         let search = t.elapsed();
