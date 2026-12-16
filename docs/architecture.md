@@ -634,8 +634,8 @@ wall time, its pieces' busy time and threads, by item count (nav's `Par`, the cr
 nav jobs, sensors, spatial), counts sampled per tick (`par::gauge`: nav's live commands,
 cohorts, cached contexts and fields), and each thread group's CPU and CPU wait from `/proc`
 (`ae-headless --par-stats`, also with `--replay`; `ae-client` with `AE_PAR_STATS=FROM-TO`).
-Nav's `Par::shared` hands one `sim-par` pool per size to the nav service and to the sensors'
-stamping.
+Nav's `Par::shared` hands one `sim-par` pool per size to the nav service, the ground samplers, the
+flying shots, `spatial:rays` calls of 64 rays or more and the sensors' stamping.
 
 ---
 

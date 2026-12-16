@@ -8910,7 +8910,7 @@ and nav, sensors and the loaders split work by fixed rules.
 | threads | size | what runs on them |
 |---|---|---|
 | the sim crew (`sim-worker-N`, `ae_sim::crew`) | `--workers` - 1 helpers, spinning 20,000 times before they sleep | module systems' row-range jobs; stream systems on one worker |
-| nav's rayon pool (`sim-par-N`, `ae_nav::par::Par`) | `worker_count` (the sim's workers) | avoidance, collision, steering passes, sorts |
+| nav's rayon pool (`sim-par-N`, `ae_nav::par::Par`) | `worker_count` (the sim's workers) | avoidance, collision, steering passes, sorts; `spatial:rays` calls of 64 rays or more (since 2026-12-16) |
 | rayon's global pool | one per core (24 here) | sensor stamping (one piece per allyteam), `ae_spatial`'s batches (no runtime caller), the water's detail maps at load |
 | nav's job pool (`nav-worker-N`, `ComputePool`) | 2 | flow-field builds and hierarchy repairs |
 | scoped threads per call | as asked, or one per core | hierarchy builds and repairs (`par_map`), the terrain's heightmap and tileset at load |
@@ -13316,7 +13316,7 @@ weapons physical and re-pins.
   this tick's positions, `Ground` and ground commit, and the last tick's `Orientation` and `Volume`
   (`face` and `fit_volumes` run later).
 - **The `spatial:rays` query** (`ae_abi::query::SPATIAL_RAYS`, `ae_sdk::spatial::rays`): 40 bytes a
-  ray in (from, to, a `skip` entity, flags; since stage 2b a `collide` mask and the shooter's allyteam), 32 bytes out (entity, toi, kind, point), the first hit by `(toi, kind, entity)`; 102 rays a call (the wrapper
+  ray in (from, to, a `skip` entity, flags; since stage 2b a `collide` mask and the shooter's allyteam), 32 bytes out (entity, toi, kind, point), the first hit by `(toi, kind, entity)`; 1,638 rays a call (102 until 2026-12-16; the wrapper
   splits a batch). A coordinate that is not finite or beyond `RAY_LIMIT` (65,536 m), an unknown
   flag or too many rays traps. Answered per world and build (`SpatialIndex::{ops, answers}`;
   `ae_query` asks stream answers, then the batch's index, then the plugins): a system in a layer
@@ -14007,6 +14007,43 @@ texture, and a beam's box turns to the eye. "Checkerboard" is "now" with `partic
 
 Open items are under TODO, "Weapons".
 
+## The battle's tick: searches, rays, serial systems (2026-12-16)
+
+In `--battle` (10,000 a side) once the armies shoot at each other, the client's tick with its stream
+pass took 31 to 35 ms (with `perf` sampling it; the budget is 33.3). Three causes in the game and the services, none
+of them in the WASM's compiled code:
+
+- **Target searches** (`Near`). Every row of cells of every search began with a binary search over all
+  20,000 `Seen`, and `acquire` searched a second time when every enemy in range was doomed. `Near` now
+  lists the rows that hold any, with their runs and end cells (`CellRow`), and `nearest_spared` finds the
+  nearest and the nearest not doomed in one pass.
+- **Beams' rays.** `beams` casts about 520 rays a tick, about 5 µs each, on one worker, in calls of 102.
+  `Rays::answer` now splits a call of `MIN_POOLED_RAYS` (64) or more over `Par::shared` in slices of 16,
+  and a query takes 64 KiB (`ae_abi::query::MAX_BYTES`, was 4 KiB), so the beams go in one call.
+- **Serial systems.** `scan`, `fire` and `on_hit` ran all their ranges on one worker for no recorded
+  reason. They are no longer `serial`.
+
+A recorded battle replayed headless without the stream pass (`ae-headless --replay --verify`, 8 workers,
+Ryzen 9 5900X, other work on the machine), mean over ticks 1,500-2,050, ms. Rounds alternated; before is
+two rounds (a third is left out: nav, which did not change, ran 8% slow in it), now is three:
+
+| | before | now |
+|---|---|---|
+| tick | 28.7 (28.5, 28.9) | 23.1 (22.9, 23.4, 23.0) |
+| layer of `acquire` | 3.7 | 2.3 |
+| layer of `beams` | 3.3 | 0.8 |
+| layer of `spatial` and `scan` | 1.8 | 1.2 |
+| layer of `on_hit` | 1.3 | 0.3 |
+| layer of `fire` | 0.8 | 0.2 |
+| layer of `nav` | 10.8 | 10.6 |
+
+- Behaviour is unchanged: the golden bot match ends at its pinned digest at 4 workers and at 1, and the
+  replay matches all its checkpoints. `rays_hit_units_and_the_ground` checks a full call against its rays
+  in a small one.
+- Tried without gain (two rounds each): LTO for the sim guest, with and without SIMD (both
+  slightly slower). The NaN trap costs about 0.5 ms a tick.
+- **Not measured**: the windowed client with these changes, and so the share of late ticks.
+
 ## Test run times (2026-12-13)
 
 The tests' time was setup and repeats, not their number (831, nearly all of them instant). Debug
@@ -14045,6 +14082,9 @@ Before the last five changes the workspace's tests and the GPU tests took 311 s 
 time, without compiling (but with 17 s of building the client module) and without `battle2_census`.
 
 ## TODO (open, not a priority now)
+
+- **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
+  refuse each other's replays ("the game schema differs"): hash the records in a sorted order.
 
 - **Sound** (§ Sound: our own mixer over SDL3, HRTF from the `hrtf` crate; built and measured,
   § Step 1 progress, § Step 2 progress, § Step 3 progress, the HRIR set and the voices, § Step 4
@@ -14192,8 +14232,8 @@ time, without compiling (but with 17 s of building the client module) and withou
   - the serial steps left in `contexts` and `statuses` are each a pass over every `Unit` (60-90
     µs) and per-command work: counts kept as units change would replace the passes;
   - the hierarchy install's 4-7 ms spike (purge 1.2 ms, routes 1.0, crowd 0.6, slots 0.5);
-  - `sort_seen`'s 18,000 `emit` host calls a tick (about 0.7 ms): an `emit` of a slice (an ABI
-    addition);
+  - `sort_seen`'s 20,000 `emit` host calls a tick (its layer is 1.3 ms in the fight), and `scan`'s as
+    many: an `emit` of a slice (an ABI addition);
   - stream systems run as one job (one worker holds the frame): the stream pass's `view_rows`
     and `view_bones` would need per-range frame writes (an ABI change);
   - the `Par` pool (`sim-par-*`, N threads) is not the crew (`sim-worker-*`): when a host
