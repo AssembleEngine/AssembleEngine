@@ -234,6 +234,16 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_item_is_left_to_the_stream() {
+        let mut outbox = Outbox::default();
+        let start = Instant::now();
+        outbox.sent(0, encoded(&bundle(0, 1000)), start);
+        outbox.sent(1, encoded(&bundle(1, 1)), start);
+        let repeated = outbox.repeat(start + REPEAT_EVERY, ROOM);
+        assert!(repeated.iter().flatten().all(|p| p.item == 1) && repeated.len() == 1);
+    }
+
+    #[test]
     fn what_the_peer_has_is_not_repeated() {
         let mut outbox = Outbox::default();
         let start = Instant::now();
