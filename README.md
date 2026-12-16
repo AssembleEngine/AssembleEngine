@@ -37,7 +37,7 @@ summarise what exists. The numbers come from PLAN.md, which states how each was 
 | M2 Native services (navigation, spatial index, terrain edits) | Runs inside the sim |
 | M3 Frame-graph renderer, terrain, units | Done |
 | M4 Sensors and fog of war | Runs; the copy layer was later replaced by the game's stream systems |
-| M5 Lockstep and replays | Runs over plain UDP; no encryption, late join or reconnect |
+| M5 Lockstep and replays | Runs over QUIC, encrypted, with an invite per player; no late join or reconnect |
 | M6 Content and the Skirmish game | Runs: bases, factories, weapons, bots |
 | M7 Water, shadows, particles, decals | Runs |
 | M8 Game UI (RmlUi) | Runs: Skirmish's HUD and intelligence panel |
@@ -109,8 +109,19 @@ with 40 ms latency, jitter and 5% packet loss, the clients stayed in sync at 29.
 the bundles with checksums, and `ae-headless --replay --verify` checks them. `--bisect` finds the first tick
 where the checksums differ, and the entity and field that differ.
 
-Not done yet: QUIC, encryption and authentication, late join, reconnecting, and the relay checking
-that a player owns the units it orders.
+The connections are QUIC: encrypted, and each player joins with an invite the relay prints, which
+names the relay's certificate and holds the player's secret:
+
+```sh
+ae-relay --players 2 --ticks 900 --bind 0.0.0.0:7600        # prints an invite for each player
+ae-headless --game skirmish ... --connect RELAY:7600 --invite INVITE
+```
+
+Every client needs the same game module file (`--game PATH.wasm`): builds on different machines
+differ in bytes, and the relay refuses a different one.
+
+Not done yet: late join, reconnecting, a check that a player owns the units it orders, and
+networking in the windowed client.
 
 ### The game: Skirmish
 

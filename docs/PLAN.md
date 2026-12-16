@@ -2110,50 +2110,59 @@ Desync localisation (`--replay FILE --bisect --inject TICK:Component.field:ROW`)
   per-tick digests and rows (the relay's job); no Windows or aarch64 runs (no such machines here),
   so "replay digests equal on Linux and Windows" is not checked.
 
-Lockstep over UDP (`ae_net`, `ae-relay`, `ae-headless --connect`):
+Lockstep over QUIC (`ae_net`, `ae-relay`, `ae-headless --connect`; plain UDP until 2026-12-16):
 - Relay-paced: `ae-relay --players N --ticks T [--hz 30]` waits for N clients whose world headers
   agree (the replay header), then closes one bundle per tick on its own clock from every input a
   player sent for that tick or earlier, by player, then intended tick, then the player's order; a
   late input goes into a later bundle, so no client waits for another, only for the relay. Clients
   run tick t only with bundle t.
-- Loss needs no handshakes: every 10 ms a client resends all inputs the relay has not reported taken,
-  the next bundle it needs and its recent digests; the relay sends each client the bundles from the
-  one it needs (up to 48 KB per datagram), once when a bundle closes and once for each packet it
-  hears from that client. Inputs are scheduled `rtt/2` in ticks plus 2 ahead (adaptive input delay
-  from the echoed timestamps; the relay echoes each one once, as a repeat would lengthen the round
-  trip by its age).
-- The relay used to send on every pass of its loop. Same game before and after (3 clients, 200 foxes
-  a side, 300 ticks, 40 ms + 0..30 ms jitter + 5% loss on every sender, six runs each on the DGX
-  Spark): about 13,100 datagrams before, 2,960 after. A lost datagram is made up later than it was
-  (within about 10 ms, not 2): at most 2 bundles queued, not 1, and 15 input batches taken late
-  over the six runs, not 3. All in sync.
-- The client binds any local address of the relay's family and hears only the relay. The relay's
-  default address is loopback; `--bind 0.0.0.0:7600` takes players from the network.
-- Run between two machines over Wi-Fi: the relay and one client on the DGX Spark (arm64), two
-  clients on the x86-64 PC, all with one game module file, 200 foxes a side, 900 ticks. In sync at
-  all 30 checkpoints: with no emulation (rtt 3-4 ms, no input late) and with 40 ms + 0..30 ms
-  jitter + 5% loss on every sender (rtt 116-120 ms, 5 input batches late). Both recordings verify
-  on the PC.
+- **Transport** (`ae_net::quic`): `quinn-proto`, the QUIC state machine without an async runtime,
+  driven from the relay's and the client's own loops over one non-blocking UDP socket. Packets are
+  1,200 bytes at most. TLS 1.3 encrypts everything (ring's crypto; no post-quantum key exchange).
+  Cubic with a window of at least 64 KB, as random loss alone would take it below what a game sends.
+- **Who is who:** the relay makes a certificate and one secret token per player each run, and prints
+  an invite for each (`--connect ADDR --invite INVITE`): the certificate's SHA-256 and the token. A
+  client talks to that relay or to none, and the token decides its player; whoever has an invite
+  plays as that player. A connection with no valid token, another world or a taken place is closed
+  with the reason, and the lobby goes on. An address must answer once before the relay spends
+  anything on it, and connections are capped at the players' plus 16.
+- **Stream and repeats:** each client has one stream, which carries every bundle, input and digest
+  once, in order. Bundles and inputs are also repeated in datagrams (`ae_net::repeat`): every 10 ms
+  a client says which bundle it needs next, and the relay answers with the missing ones and which
+  input it needs. An item is repeated three times at most, 10 ms apart, in pieces if it is larger
+  than a datagram. Without the pieces a lost part of a tick with many orders (4.5 KB for three
+  players) held the game for a round trip: 5 bundles queued in a run with 100 ms of it.
+- Inputs are numbered and taken in order, and scheduled `rtt/2` in ticks plus 2 ahead (adaptive
+  input delay, from QUIC's round trip).
+- The game starts once every client has shown it knows that it joined: one whose answer was lost
+  would begin behind.
 - The relay compares the digests every client reports at each checkpoint and at the end (a desync
   is reported with each player's digest and makes it exit 1), and `--record` writes the game as a
   replay (bundles, plus the agreed digests as checkpoints) that `ae-headless --replay --verify` checks
-  alone. `ae_net::Emulator` delays (latency + jitter, so reordering) and drops (seeded) outgoing
-  datagrams on either side.
+  alone. `ae_net::Emulator` delays (latency + jitter, so reordering) and drops (seeded) outgoing UDP
+  datagrams on either side, below QUIC.
+- A player that vanishes is given up after 30 s without a packet; the others play on to the end, and
+  the game counts as incomplete (exit 1).
 - Clients with `--script orders` send their own player's orders (at most 32 per order tick);
   `--inject` makes one client diverge.
-- Run: relay + 4 clients (2,000 units, 512 cells, 2 workers each), 40 ms latency + 0..30 ms jitter
-  + 5% loss on every sender, 300 ticks: 29.4 Hz, 1,024 commands (1 taken late), 10 digest rounds, in
-  sync, the relay dropped 922 of 17,280 datagrams; the recorded replay verifies (10 checkpoints).
+- The client binds any local address of the relay's family. The relay's default address is loopback;
+  `--bind 0.0.0.0:7600` takes players from the network.
+- Run between two machines over Wi-Fi: the relay and one client on the DGX Spark (arm64), two
+  clients on the x86-64 PC, all with one game module file, 200 foxes a side, 450 ticks. In sync at
+  all 15 checkpoints: with no emulation (rtt 1-2 ms, no input late) and with 40 ms + 0..30 ms
+  jitter + 5% loss on every sender (rtt about 100 ms, at most 3 bundles queued, 7 input batches
+  late). Both recordings verify on the PC. Not compared with the UDP version under equal conditions.
 - Test `bins/ae-headless/tests/lockstep.rs` (builds `ae-relay`): 3 clients, 30 ms + 0..20 ms jitter +
-  5% loss, 240 ticks: in sync, 8 digest rounds, every client at the agreed digest, the recording
-  verifies; then a bit flipped in one client after tick 100 is reported as a desync at tick 120 (the
-  next checkpoint) and the relay exits 1.
+  5% loss, 120 ticks: a client with a wrong token is refused, then in sync, 4 digest rounds, every
+  order sent accounted for, the recording verifies; then a bit flipped in one client after tick 40 is
+  reported as a desync at tick 60 (the next checkpoint) and the relay exits 1. `ae_net`'s own tests
+  cover the connection under 10% loss, a wrong certificate and the repeats.
 - `ae_net::receive` is both sides' receive loop: it returns when nothing is waiting or after 5 ms, and
   skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port.
-- Not done: QUIC (`quinn`) as planned; plain UDP with idempotent packets instead, no encryption or
-  authentication; players cannot join late or reconnect; the relay does not validate ownership;
-  checkpoints only carry totals over the network (parts stay local), so a network desync is
-  localised by replaying the recording with `--bisect` on one machine.
+- Not done: players cannot join late or reconnect; nobody checks that a player owns the units it
+  orders (the relay runs no sim; the game is not told who sent an order); the windowed client has no
+  networking; checkpoints only carry totals over the network (parts stay local), so a network desync
+  is localised by replaying the recording with `--bisect` on one machine.
 
 ### M6 progress
 

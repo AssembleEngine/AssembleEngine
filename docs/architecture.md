@@ -72,7 +72,7 @@ Three rules explain most of the code:
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
 | sim thread (client) | `Runtime::tick_with` at game rate | block the window |
 | ground thread (client) | the ground version shown: takes nav's latest version and its rects (`GroundOut`), each tick one comes → texture regions, and makes it the source's ground (camera, picks) | affect the digest, wait on the sim |
-| net IO | packets, resend, digest reports | pace the sim itself (the relay does) |
+| net IO | QUIC connections, repeats, digest reports | pace the sim itself (the relay does) |
 | watch (dev) | rebuild render module/shader on file change | swap a broken one in |
 
 ```
@@ -588,12 +588,12 @@ hash, so "missing" cannot differ between machines.
 ### Net, replay, bots (`ae_net`, `ae_replay`, `ae_bot`)
 
 ```
- player input ──▸ client ──Packet::Client──▸ relay ──Packet::Relay──▸ every client
+ player input ──▸ client ───Packet::Input───▸ relay ──Packet::Bundle─▸ every client
                     │                        │
                     │                        ├─ closes one TickBundle{tick, commands}
                     │                        └─ compares reported digests
                     ▼
-              tick_with(bundle)        idempotent packets: loss needs no handshake
+              tick_with(bundle)        one QUIC stream each, repeats in datagrams
                                        a late input lands in a later bundle
 ```
 
