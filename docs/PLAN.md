@@ -3124,7 +3124,21 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     | 48 decals stacked on one spot | 4.31 ms | 4.75 ms (+10 %) | +42 % |
 
     The three-slope column is from an earlier run against its own baseline. No battle with units
-    was measured.
+    was measured on this card.
+  - The final shader (4925b37a) against the one before it (f25920a9) on the DGX Spark (2026-12-17,
+    medians of 4 alternating runs, terrain pass) costs the same to about 1 %:
+
+    | Scene | before | now |
+    |---|---|---|
+    | `scar-close` | 298 µs | 297 µs (−0.2 %) |
+    | `scar-orbit` | 297 µs | 298 µs (+0.4 %) |
+    | 48 decals stacked on one spot | 6.56 ms | 6.49 ms (−1.1 %) |
+    | `scorched` | 4.51 ms | 4.54 ms (+0.6 %) |
+    | `battle` (10,000 a side, 2 explosions a frame) | 679 µs | 671 µs (−1.2 %) |
+    | `live-mech` (1,000 a side fighting; whether scars were in view was not checked) | 787 µs | 786 µs (−0.1 %) |
+
+    The final shader was not benchmarked on the RTX 3060 Ti: the experiment's build did the same
+    work, and nothing hung on the exact figure.
   - The slope read in a cell is the bilinear surface's exact gradient, which steps at cell edges
     where the forward differences ramped over a quarter cell. On seeds 6 and 8 of the scripted map, 0.01 to
     0.02 % of pixels changed by more than 2 %, all in the cracks below the crease, with no seam.
@@ -14714,11 +14728,6 @@ digest on both. What does not work there:
   shows no Xid after them.
 
 ## TODO (open, not a priority now)
-
-- **Benchmark the decals' unfold** from cell to cell (2026-12-17) once the machine is idle. Its 5 to
-  10 % on the terrain pass was measured on the experiment's build, not on the shader kept (§ M7's
-  decals, Cost). Compare f25920a9 with 4925b37a on `scar-close`, `scorched` and 48 stacked
-  decals, and add a battle with units, which was never measured.
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
   refuse each other's replays ("the game schema differs"): hash the records in a sorted order.
