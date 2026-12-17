@@ -14742,6 +14742,9 @@ The battle on the real map, "first" against master (2026-12-16):
 - It is lighter because it is another battle, not because the code is faster: 13,818 streamed rows a tick against
   17,289 in ticks 1,500-2,050. The gap narrows later but was still there at tick 3,000.
 - Peak memory of a 3,000-tick recording: 753 MB, before 650 MB.
+- The `nav` and `nav-sim` baselines are recorded again: paths and speeds changed, so their work did. Making a map of
+  2,560 by 2,560 cells takes 1.26 s, 0.90 in the baseline before (2026-11-25): part of it is working out what derives
+  from the corners, on one thread.
 
 ## Test run times (2026-12-13)
 

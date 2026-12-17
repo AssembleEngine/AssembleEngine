@@ -1,47 +1,47 @@
 {
   "suite": "nav-sim",
-  "commit": "a14e464-dirty",
+  "commit": "c45b3d99",
   "machine": "rtx3060ti",
   "records": [
     {
       "metric": "land_units10000_map2560_ticks600/tick_1t",
       "kind": "time",
-      "value": 16004974.0,
+      "value": 10714645.0,
       "unit": "ns",
-      "spread": 0.13068049969965587
+      "spread": 0.21343982931772354
     },
     {
       "metric": "land_units10000_map2560_ticks600/tick_p95_1t",
       "kind": "time",
-      "value": 16830412.0,
+      "value": 11897652.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/fields_built",
       "kind": "counter",
-      "value": 151.0,
+      "value": 102.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/field_expansions",
       "kind": "counter",
-      "value": 539395.0,
+      "value": 386593.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/abstract_expansions",
       "kind": "counter",
-      "value": 104280.0,
+      "value": 62568.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/contexts_built",
       "kind": "counter",
-      "value": 10.0,
+      "value": 6.0,
       "unit": "",
       "spread": 0.0
     },
@@ -69,112 +69,112 @@
     {
       "metric": "land_units10000_map2560_ticks600/state_hash_low32",
       "kind": "info",
-      "value": 381878280.0,
+      "value": 744515259.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/tick_2t",
       "kind": "time",
-      "value": 8868082.0,
+      "value": 6019748.0,
       "unit": "ns",
-      "spread": 0.1505027806463675
+      "spread": 0.21340444815962395
     },
     {
       "metric": "land_units10000_map2560_ticks600/tick_p95_2t",
       "kind": "time",
-      "value": 9461785.0,
+      "value": 6765305.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/tick_4t",
       "kind": "time",
-      "value": 5093046.0,
+      "value": 3445758.0,
       "unit": "ns",
-      "spread": 0.18825885334630788
+      "spread": 0.2836278693976768
     },
     {
       "metric": "land_units10000_map2560_ticks600/tick_p95_4t",
       "kind": "time",
-      "value": 5795252.0,
+      "value": 4179726.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/tick_8t",
       "kind": "time",
-      "value": 3635283.0,
+      "value": 2414245.0,
       "unit": "ns",
-      "spread": 0.18350043174080258
+      "spread": 0.3208531031440471
     },
     {
       "metric": "land_units10000_map2560_ticks600/tick_p95_8t",
       "kind": "time",
-      "value": 4152285.0,
+      "value": 3355036.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/phase_steer_8t",
       "kind": "time",
-      "value": 721341.5983333333,
+      "value": 687430.1983333336,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/phase_avoidance_8t",
       "kind": "time",
-      "value": 1759091.6850000005,
+      "value": 989303.2433333334,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/phase_physics_8t",
       "kind": "time",
-      "value": 917421.4616666674,
+      "value": 665306.7416666669,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "land_units10000_map2560_ticks600/phase_jobs_wait_8t",
       "kind": "time",
-      "value": 36806.321666666634,
+      "value": 23145.395000000004,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_1t",
       "kind": "time",
-      "value": 15604354.0,
+      "value": 13172031.0,
       "unit": "ns",
-      "spread": 0.12875739681373544
+      "spread": 0.15482479505248659
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_p95_1t",
       "kind": "time",
-      "value": 16719770.0,
+      "value": 14701336.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/fields_built",
       "kind": "counter",
-      "value": 205.0,
+      "value": 221.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/field_expansions",
       "kind": "counter",
-      "value": 745251.0,
+      "value": 812160.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/abstract_expansions",
       "kind": "counter",
-      "value": 115011.0,
+      "value": 115170.0,
       "unit": "",
       "spread": 0.0
     },
@@ -209,77 +209,77 @@
     {
       "metric": "water_units10000_map2560_ticks600/state_hash_low32",
       "kind": "info",
-      "value": 1832349649.0,
+      "value": 1303814942.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_2t",
       "kind": "time",
-      "value": 8813100.0,
+      "value": 7213445.0,
       "unit": "ns",
-      "spread": 0.13633307235819406
+      "spread": 0.16932242499942815
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_p95_2t",
       "kind": "time",
-      "value": 9596689.0,
+      "value": 8149196.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_4t",
       "kind": "time",
-      "value": 5077045.0,
+      "value": 4161005.0,
       "unit": "ns",
-      "spread": 0.20728494626303293
+      "spread": 0.26921284641570964
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_p95_4t",
       "kind": "time",
-      "value": 5778231.0,
+      "value": 5060816.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_8t",
       "kind": "time",
-      "value": 3655163.0,
+      "value": 2843225.0,
       "unit": "ns",
-      "spread": 0.19060846260481407
+      "spread": 0.2669704297057039
     },
     {
       "metric": "water_units10000_map2560_ticks600/tick_p95_8t",
       "kind": "time",
-      "value": 4170075.0,
+      "value": 3703434.0,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/phase_steer_8t",
       "kind": "time",
-      "value": 694970.9366666664,
+      "value": 628702.2666666668,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/phase_avoidance_8t",
       "kind": "time",
-      "value": 1721778.7033333331,
+      "value": 1231599.385,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/phase_physics_8t",
       "kind": "time",
-      "value": 942523.6566666669,
+      "value": 862823.128333334,
       "unit": "ns",
       "spread": 0.0
     },
     {
       "metric": "water_units10000_map2560_ticks600/phase_jobs_wait_8t",
       "kind": "time",
-      "value": 51840.12666666657,
+      "value": 46046.94500000001,
       "unit": "ns",
       "spread": 0.0
     }

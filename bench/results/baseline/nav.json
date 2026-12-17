@@ -1,35 +1,35 @@
 {
   "suite": "nav",
-  "commit": "ce6f6b1",
+  "commit": "c45b3d99",
   "machine": "rtx3060ti",
   "records": [
     {
       "metric": "map2560/terrain_generate",
       "kind": "time",
-      "value": 900920112.0,
+      "value": 1262172812.0,
       "unit": "ns",
-      "spread": 0.01972987922374187
+      "spread": 0.01052106722134021
     },
     {
       "metric": "map2560/terrain_digest_low32",
       "kind": "info",
-      "value": 558620204.0,
+      "value": 1742832228.0,
       "unit": "",
       "spread": 0.0
     },
     {
       "metric": "map2560/hierarchy_build_1t",
       "kind": "time",
-      "value": 3702550863.0,
+      "value": 3325908350.0,
       "unit": "ns",
-      "spread": 0.011719290998434016
+      "spread": 0.015197001444733136
     },
     {
       "metric": "map2560/hierarchy_build_8t",
       "kind": "time",
-      "value": 665459024.0,
+      "value": 532189454.0,
       "unit": "ns",
-      "spread": 0.021251436211645693
+      "spread": 0.011835734347340148
     },
     {
       "metric": "map2560/abstract_nodes",
@@ -62,9 +62,9 @@
     {
       "metric": "map2560/context_build",
       "kind": "time",
-      "value": 617834.0,
+      "value": 481581.0,
       "unit": "ns",
-      "spread": 0.02717558438027043
+      "spread": 0.029237033853079752
     },
     {
       "metric": "map2560/field_expansions",
@@ -83,23 +83,23 @@
     {
       "metric": "map2560/flow_field_build",
       "kind": "time",
-      "value": 245659.0,
+      "value": 214884.0,
       "unit": "ns",
-      "spread": 0.034279224453408995
+      "spread": 0.023412631931646843
     },
     {
       "metric": "orca10000/step_1t",
       "kind": "time",
-      "value": 6218919.0,
+      "value": 3789007.0,
       "unit": "ns",
-      "spread": 0.03177031249321626
+      "spread": 0.022658179306609884
     },
     {
       "metric": "orca10000/step_8t",
       "kind": "time",
-      "value": 1223847.0,
+      "value": 726787.0,
       "unit": "ns",
-      "spread": 0.20386453535450103
+      "spread": 0.28376264297517706
     }
   ]
 }
