@@ -52,10 +52,8 @@ in the same frame's bloom and tonemap.
 - **Split tone** follows exposure and bloom. `--set tone.grade=0` bypasses it.
   At the default of 1, shadows cool and highlights warm. The channel gains
   preserve working-space luminance before output clipping.
-- **Sky visibility** uses the opaque prepass depth to reduce diffuse and
-  specular sky light on dry ground and models. It leaves direct sun, local
-  lights, emission, water and particle shading alone. Atmospheric fog has
-  optical depth one at 16 km regardless of map dimensions.
+- **Atmospheric fog** has optical depth one at 16 km regardless of map
+  dimensions.
 
 - **Metering** (`exposure.meter`, compute): the scene is sampled at a
   quarter resolution (four taps per 4×4 block, averaged), and its Rec. 709

@@ -14818,31 +14818,36 @@ digest on both. What does not work there:
   XY and its squared length through the mip chain. The game uses their variance to
   widen GGX, with a two-pixel normal footprint and up to 8× anisotropic filtering.
   A one-pixel normal footprint left close highlights sparkling. See [tilesets.md](tilesets.md).
-- Terrain and model visibility resolves sample the opaque depth prepass. Eight fixed
-  directions, five radii, a 2.5 m cutoff and interpolation of the occlusion estimates
-  keep depth discontinuities out of the filter. This attenuates both lobes of sky
-  light only. The units pass now reads depth, including the same sample under MSAA.
-  There is no extra pass. Off-screen and hidden geometry cannot occlude.
-- The first daylight pass set the disc to 2° across and the sky 10,000 lx against 100,000 lx of
-  direct sun. Fog optical depth is (distance in metres / 6000)^1.5 on every map.
-  The initial automatic exposure key was 0.11. The split tone preserves luminance before
-  output clipping. `--set tone.grade=0` skips it. There is still no tone curve.
-- Release captures at 1920×1080, land, 256 cells, 500 units per side, automatic
-  exposure. In the crop x 10–86%, y 24–86%, base (camera 360,395,45,0.6,0.75,
-  tick 60) went from 56/114 to 30/95 for the fifth percentile and median of
-  display luma on a 0–255 scale. Contrast (32 px block means' standard deviation
-  divided by mean luma) went from 0.22 to 0.30. The mostly empty ground views
-  at 505,615 settled at medians 94 and 95 (110 m and 45 m, respectively).
-  Their contrast remains low at 0.10 and 0.14.
-- **Battle readability follow-up.** The initial 0.11 key and 6 km fog left units hard
-  to see at the 3,600 m battle camera. The current defaults are 0.18 and 16 km.
-  `--set tone.compensation=0.5` adds half a stop while keeping automatic exposure.
-  Release captures at 1920×1080 with `--battle --msaa 4 --capture-frames 480`,
-  10,000 units per side and the same crop as above gave median luma 94 → 120
-  and contrast 0.07 → 0.11. At `--camera 810,810,150,3.54,0.95` the median
-  went from 108 to 135 and the fifth percentile from 36 to 47.
-- Still to check with approval: GPU cost of the depth taps, anisotropic terrain
-  reads and grade, and bandwidth and residency of the expanded normal array.
+- The sun's disc is 5° across (it was 10°): crisp at the casters, with a penumbra that
+  still widens away from them. The sky gives 10,000 lx (it was 20,000) against 100,000 lx of direct
+  sun. Fog optical depth is (distance in metres / 16,000)^1.5 on every map.
+- The automatic exposure key is 0.18 (it was 0.32). `--set tone.compensation=0.5` adds half
+  a stop while keeping automatic exposure. A key of 0.11 with fog at 6 km was tried first and
+  left units hard to see from the 3,600 m battle camera.
+- The split tone preserves luminance before output clipping; `--set tone.grade=0` skips it, and
+  the frame is then the ungraded one bit for bit. There is still no tone curve.
+- Release captures at 1920×1080, automatic exposure, before (`edd0f880`) and now. Display luma
+  0–255 in the crop x 10–86%, y 24–86%; contrast is the standard deviation of 32 px block means
+  over the mean luma. The first four rows are land, 256 cells, 500 units a side.
+
+  | Frame (`--camera`) | 5th percentile | Median | Contrast |
+  |---|---|---|---|
+  | units, tick 60 (360,395,45,0.6,0.75) | 56 → 35 | 114 → 104 | 0.22 → 0.28 |
+  | open ground, 80 s (505,615,110,0.6,0.9) | 108 → 80 | 151 → 119 | 0.09 → 0.10 |
+  | open ground, 60 s (505,615,45,0.6,0.75) | 110 → 80 | 152 → 119 | 0.11 → 0.14 |
+  | from 1,100 m, tick 60 (700,700,1100,0.6,1.3) | 78 → 38 | 84 → 51 | 0.14 → 0.40 |
+  | lake, no units (10700,12800,200,2.5,0.7) | 77 → 65 | 109 → 93 | 0.24 → 0.26 |
+  | lake, desert tileset | 80 → 67 | 109 → 93 | 0.23 → 0.25 |
+
+  With `--battle --msaa 4 --capture-frames 480` (10,000 units a side) the median is 120 and the
+  contrast 0.11; at `--camera 810,810,150,3.54,0.95` the median is 134 and the 5th percentile 50.
+- **Open ground is still flat** (contrast 0.10 to 0.14; the daylight references have 0.27 to 0.38).
+  That is the ground's content, not its light: see the TODO below.
+- **Ambient occlusion from the depth prepass was tried and removed.** Eight directions, five radii
+  and four interpolated taps, 160 depth reads a pixel, darkened 6% of the pixels of the units frame
+  by more than 5 of 255 (1.4% by more than 15) under the 20,000 lx sky, and under 2% of the lake's.
+- TODO: ground detail that reads from the play camera (scanned layers, low-frequency colour and
+  wetness variation, scattered rocks and shrubs).
 
 ## TODO (open, not a priority now)
 
