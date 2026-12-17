@@ -65,7 +65,11 @@ void main() {
     // with the sky) and fades out over the sky alone. Less where the water
     // is shallower than that, so the side still closes at the shore.
     float reach = clamp(u.lod.x, 1.0, 4.0) + 1.0;
-    float below = min(reach * pixel, depth);
+    // No more pixels straight down than across the edge: a side seen almost
+    // edge-on would hang below the map's corner.
+    vec3 ray = P - u.camPos.xyz;
+    float down = dot(ray, ray) / max(length(ray.xz) * u.lod.y, 1e-6);
+    float below = min(reach * min(pixel, down), depth);
     float bottom = edgeCoverage(P.y - bed + below);
     // Into the water from outside the map, the wall runs past the surface's
     // edge, which draws over it. On the far side it ends a pixel short, or

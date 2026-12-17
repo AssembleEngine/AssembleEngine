@@ -320,13 +320,16 @@ void main() {
 #endif
 #ifdef REFRACT
     // The surface's own edge at the map's, smoothed over a pixel: the pass
-    // has one sample a pixel, and the water's side (water_wall.frag) or the
-    // sky is behind it.
+    // has one sample a pixel. Over wet ground it fades into the refraction
+    // image, which the water's side (water_wall.frag) goes on with, and not
+    // into what is drawn there: that is bare bed where the side is less than
+    // a pixel wide. Elsewhere the sky is behind it.
     vec2 inside = min(P.xz, u.map.xy * u.map.w - P.xz);
     vec2 across = vec2(length(vec2(dFdx(P.x), dFdy(P.x))), length(vec2(dFdx(P.z), dFdy(P.z))));
     vec2 rimCover = clamp(inside / max(across, vec2(1e-6)), vec2(0.0), vec2(1.0));
     float rimShare = min(rimCover.x, rimCover.y);
     outColor *= rimShare;
     outGlow.rgb *= rimShare;
+    if (center.a >= 0.999) outColor += vec4(center.rgb, 1.0) * ((1.0 - rimShare) * waterline);
 #endif
 }
