@@ -6,7 +6,7 @@
 /// Direct-normal solar illuminance (lux).
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;
 /// Sky irradiance on an upward-facing surface (lux).
-pub const SKY_ILLUMINANCE: f32 = 20_000.0;
+pub const SKY_ILLUMINANCE: f32 = 10_000.0;
 
 /// The default camera exposure (EV100): calibrated so the sunlit terrain
 /// keeps the brightness of the old `1.6` sun coefficient.

@@ -25,7 +25,9 @@ pub const WORLD_UNIT_METRES: f32 = 1.0;
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;
 /// Sky irradiance on an upward-facing surface (lux): the default of
 /// `tone.sky`.
-pub const SKY_ILLUMINANCE: f32 = 20_000.0;
+pub const SKY_ILLUMINANCE: f32 = 10_000.0;
+/// Inverse metres. Atmospheric optical depth reaches one at 6 km.
+pub const FOG_DENSITY: f32 = 1.0 / 6000.0;
 /// The sun's linear tint; normalised to unit luminance by [`sun_tint`].
 pub const SUN_TINT: [f32; 3] = [1.0, 0.95, 0.85];
 /// The sky's linear tint; normalised to unit luminance by [`sky_tint`].

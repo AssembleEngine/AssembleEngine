@@ -930,6 +930,8 @@ fn terrain_renders_offscreen() {
     let gpu = gpu();
     let source = source(generate(513, 513, 7), 8.0, 400.0, Some(30.0));
     let mut app = App::new(source);
+    // Compare the ungraded sky directly with its radiance.
+    app.settings += "tone.grade=0\n";
     {
         // Low over the south edge, looking north: terrain below, sky above.
         let view = app.view();
@@ -940,6 +942,7 @@ fn terrain_renders_offscreen() {
     let (w, h) = (320, 200);
     run_headless(&gpu, &mut app, target(w, h), 24, config()).unwrap();
     let pixels = app.readback().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
     capture("terrain_renders_offscreen", &pixels, w, h);
     let exposure = lighting::exposure(lighting::DEFAULT_EV100);
     let sky_radiance = lighting::sky_radiance(WorkingSpace::Bt709, lighting::SKY_ILLUMINANCE);
@@ -956,10 +959,9 @@ fn terrain_renders_offscreen() {
     );
     let top = &pixels[..(w * 4) as usize];
     let bottom = &pixels[pixels.len() - (w * 4) as usize..];
-    let blue = |p: &&[u8]| p[0] < sky[0].saturating_sub(8) && p[2].saturating_sub(p[1]) > 18;
+    let blue = |p: &&[u8]| p[0] < sky[0].saturating_sub(8) && p[2].saturating_sub(p[1]) > sky[2].saturating_sub(sky[1]);
     assert!(top.chunks(4).filter(blue).count() > w as usize * 3 / 4);
     assert!(bottom.chunks(4).filter(blue).count() < w as usize / 4);
-    RenderApp::destroy(&mut app, &gpu);
     assert_clean(&gpu);
 }
 
@@ -3235,9 +3237,10 @@ fn photometric_sun_exposure_and_inverse_square() {
         let mut app = App::new(source.clone()).with_lights(lights).with_tone(ToneParams {
             ev100,
             sun_illuminance: sun,
+            // Keep the two sky samples inside the calibrated linear range.
+            sky_illuminance: 20_000.0,
             bloom: 0.0,
             auto: false,
-            ..Default::default()
         });
         // Master compared the clusters with an unculled reference here
         // (`unculled` is false throughout): the module has none.
@@ -3719,6 +3722,11 @@ fn hills_shade_away_from_the_sun() {
     };
     let info = TerrainInfo::new(&heightmap, cell, scale, 0.0, None);
     assert!(info.sun_angle > 0.0, "the default sun is a disc");
+    // Resolve a penumbra across several samples at the fixture resolution.
+    let info = TerrainInfo {
+        sun_angle: 10.0_f32.to_radians(),
+        ..info
+    };
     let source = Arc::new(TerrainSource::corners(heightmap, info));
     let extent = vk::Extent2D {
         width: 320,
@@ -4304,6 +4312,11 @@ fn units_cast_shadows() {
     };
     let info = TerrainInfo::new(&heightmap, cell, scale, 0.0, None);
     assert!(info.sun_angle > 0.0, "the default sun is a disc");
+    // Resolve a penumbra across several samples at the fixture resolution.
+    let info = TerrainInfo {
+        sun_angle: 10.0_f32.to_radians(),
+        ..info
+    };
     // The same map under a point sun: hard shadows, for the penumbrae.
     let hard = Arc::new(TerrainSource::corners(
         heightmap.clone(),
@@ -12411,7 +12424,10 @@ fn water_wall_is_watertight() {
                 waves: true,
                 volume: true,
             });
-            app.settings = format!("msaa={msaa}\n");
+            // The bare-bed colour classifier includes partial sky coverage.
+            // Keep its reference sky and bypass the colour grade.
+            app.tone.sky_illuminance = 20_000.0;
+            app.settings = format!("msaa={msaa}\ntone.grade=0\n");
             {
                 let view = app.view();
                 let mut v = view.lock().unwrap();

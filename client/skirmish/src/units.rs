@@ -1010,11 +1010,7 @@ impl Units {
                 fog[0],
                 fog[1],
                 fog[2],
-                if fog_on {
-                    1.0 / (g.cells.0.max(g.cells.1) as f32 * g.cell_size * 1.2)
-                } else {
-                    0.0
-                },
+                if fog_on { crate::lighting::FOG_DENSITY } else { 0.0 },
             ],
             counts: [
                 self.rows,

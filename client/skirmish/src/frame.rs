@@ -151,11 +151,7 @@ pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
             sky[0],
             sky[1],
             sky[2],
-            if fog {
-                1.0 / (g.cells.0.max(g.cells.1) as f32 * g.cell_size * 1.2)
-            } else {
-                0.0
-            },
+            if fog { crate::lighting::FOG_DENSITY } else { 0.0 },
         ],
         water: match g.water_level {
             Some(level) => [level, 1.0, 0.08, f.time],
