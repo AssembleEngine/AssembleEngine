@@ -10,7 +10,7 @@ use ae_nav::math::{CellPos, WorldPos};
 use ae_nav::reference::sim::brush_patch;
 use ae_nav::service::{BodyColumns, CommandKind, CommandPayload, NavConfig, NavService, UnitMode, UnitSpec};
 
-/// Same values as `reference_sim.rs` (pathsim's own output).
+/// Same values as `reference_sim.rs`.
 const REFERENCE: &[(u64, u64)] = &[
     (60, 0x4b6bbbb5ee000d2f),
     (120, 0x427b87df2554c948),

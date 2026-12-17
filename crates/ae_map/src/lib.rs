@@ -6,9 +6,7 @@
 //!   start points (world units) and a description.
 //! * `height.png`: 16-bit greyscale, one pixel per corner of the cell grid
 //!   (`cells + 1` a side, row 0 = the map's first edge), ground height in
-//!   centimetres (0..=24000), under any water. In `map.json` version 1 it has
-//!   one pixel per cell, in decimetres (0..=2400): a corner is then the mean
-//!   of the cells around it ([`ae_ground::version::corners_of_cells`]).
+//!   centimetres (0..=24000), under any water.
 //! * `types.png`: 8-bit greyscale, one pixel per cell: an index into the
 //!   type table. A type is what gameplay needs of a cell (traversal cost in
 //!   tenths, whether it is solid) and the material it shows.
@@ -23,7 +21,7 @@
 //! deterministically ([`GameMap::files`]): `map.json` with sorted keys,
 //! PNGs with fixed settings.
 
-use ae_ground::version::{CM_PER_DM, GroundVersion, corners_of_cells};
+use ae_ground::version::{CM_PER_DM, GroundVersion};
 use ae_nav::service::NavConfig;
 use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_vfs::Vfs;
@@ -34,7 +32,7 @@ use std::collections::BTreeMap;
 pub const MAP_JSON: &str = "map.json";
 pub const HEIGHT_PNG: &str = "height.png";
 pub const TYPES_PNG: &str = "types.png";
-/// The `map.json` version written.
+/// The `map.json` version written, and the only one read.
 pub const VERSION: u32 = 2;
 /// Highest ground height, decimetres.
 pub const MAX_HEIGHT: u16 = 2400;
@@ -178,7 +176,6 @@ pub struct MapInfo {
 /// (centimetres, `cells + 1` a side) and the cells' type indices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameMap {
-    /// Version [`VERSION`], whichever the file had.
     pub info: MapInfo,
     pub corners: Vec<i16>,
     pub types: Vec<u8>,
@@ -229,10 +226,10 @@ impl GameMap {
     /// The map at the root of `vfs` (the map package mounted, possibly
     /// under others).
     pub fn load(vfs: &Vfs) -> Result<Self> {
-        let mut info: MapInfo = serde_json::from_slice(&vfs.read(MAP_JSON)?).context(MAP_JSON)?;
+        let info: MapInfo = serde_json::from_slice(&vfs.read(MAP_JSON)?).context(MAP_JSON)?;
         ensure!(
-            (1..=VERSION).contains(&info.version),
-            "{MAP_JSON} version {} (this engine reads 1 to {VERSION})",
+            info.version == VERSION,
+            "{MAP_JSON} version {} (this engine reads {VERSION})",
             info.version
         );
         ensure!(
@@ -267,28 +264,19 @@ impl GameMap {
                 "start {s:?} outside the map (0..{extent})"
             );
         }
-        // Version 1 has a height per cell, in decimetres.
-        let per_cell = info.version == 1;
-        let (side, max, what) = match per_cell {
-            true => (info.cells, MAX_HEIGHT, "cell"),
-            false => (info.cells + 1, MAX_HEIGHT * CM_PER_DM as u16, "corner"),
-        };
+        let side = info.cells + 1;
+        let max = (MAX_HEIGHT as i32 * CM_PER_DM) as u16;
         let raw = decode_png(&vfs.read(HEIGHT_PNG)?, HEIGHT_PNG, side, png::BitDepth::Sixteen)?;
         let height: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect();
         if let Some(i) = height.iter().position(|&h| h > max) {
             bail!(
-                "{HEIGHT_PNG}: {what} ({}, {}) is {} high (at most {max})",
+                "{HEIGHT_PNG}: corner ({}, {}) is {} cm high (at most {max})",
                 i as i32 % side,
                 i as i32 / side,
                 height[i]
             );
         }
-        let height: Vec<i16> = height.iter().map(|&h| h as i16).collect();
-        let corners = match per_cell {
-            true => corners_of_cells(info.cells, info.cells, &height),
-            false => height,
-        };
-        info.version = VERSION;
+        let corners = height.iter().map(|&h| h as i16).collect();
         let types = decode_png(&vfs.read(TYPES_PNG)?, TYPES_PNG, info.cells, png::BitDepth::Eight)?;
         if let Some(i) = types.iter().position(|&t| t as usize >= info.types.len()) {
             bail!(
@@ -481,31 +469,6 @@ mod tests {
         }
     }
 
-    /// A version 1 map (a height per cell) loads with each corner the mean
-    /// of the cells around it, and is written again as version 2.
-    #[test]
-    fn a_version_1_map_gets_its_corners_from_its_cells() {
-        let t = ae_nav::scenario::land_crossing_terrain(256);
-        let mut files = GameMap::from_terrain(&t, vec![], "old").unwrap().files().unwrap();
-        let cells: Vec<i16> = (0..256 * 256).map(|i| (i * 37 % 2401) as i16).collect();
-        let be: Vec<u8> = cells.iter().flat_map(|h| h.to_be_bytes()).collect();
-        files.insert(HEIGHT_PNG.into(), encode_png(&be, 256, png::BitDepth::Sixteen).unwrap());
-        // A version 2 map must have a height per corner.
-        let (vfs, path) = mount(&files, "wrong-side");
-        assert!(GameMap::load(&vfs).unwrap_err().to_string().contains("257x257"));
-        std::fs::remove_file(path).ok();
-        let json = String::from_utf8(files[MAP_JSON].clone()).unwrap();
-        files.insert(
-            MAP_JSON.into(),
-            json.replace("\"version\": 2", "\"version\": 1").into_bytes(),
-        );
-        let (vfs, path) = mount(&files, "old");
-        let m = GameMap::load(&vfs).unwrap();
-        std::fs::remove_file(path).ok();
-        assert_eq!(m.corners, corners_of_cells(256, 256, &cells));
-        assert_eq!(m.info.version, VERSION);
-    }
-
     /// The optional water settings (M16.4): an archive without them loads
     /// and re-exports byte for byte; one with them round-trips; a partial
     /// object takes the defaults for the rest; an unknown field is refused.
@@ -617,6 +580,14 @@ mod tests {
                 )
             },
             "material \"lava\"",
+        );
+        check(
+            &|f| {
+                let json = String::from_utf8(f[MAP_JSON].clone()).unwrap();
+                let old = json.replace("\"version\": 2", "\"version\": 1");
+                drop(f.insert(MAP_JSON.into(), old.into_bytes()))
+            },
+            "version 1 (this engine reads 2)",
         );
         check(
             &|f| {

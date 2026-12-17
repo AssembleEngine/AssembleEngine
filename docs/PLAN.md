@@ -2393,7 +2393,7 @@ Archives and packages (`ae_vfs`):
 Map packages (`ae_map`) and games from archives:
 - A map package (kind `map`) is `map.json` (version, side in cells, terrain seed, water level in
   dm or none, a terrain-type table of name / cost / solid / material, start points, description) and
-  two PNGs an image editor opens: `height.png` (16-bit greyscale; since version 2 a pixel per
+  two PNGs an image editor opens: `height.png` (16-bit greyscale, a pixel per
   corner of the cell grid, ground height in cm, 0..=24000, under any water) and `types.png` (8-bit, indices into the type table). Colour and normal detail stay
   in the shared tilesets. Loading checks sizes, bit depths, height range, type indices, materials and
   unknown keys, naming the file and cell. `GameMap::to_terrain` floods water last, as the generators
@@ -14692,8 +14692,8 @@ neighbouring cells. Now (`ae_ground::version`):
   over the step's cost where it is and goes, so a path's cost is its time: 1.25 times on a road (the most), 0.67 in a
   forest, 0.59 in mud, slower uphill, no faster downhill. Uphill it gathers speed more slowly and downhill it brakes
   more slowly, to a quarter at the least. Overlays draw paths only. The reference simulation does the same.
-- **Map files** are version 2: `height.png` has a pixel per corner, in centimetres (0..=24000). Version 1 loads, each
-  corner the mean of the cells around it. The generators still make cells, turned into corners the same way.
+- **Map files** are version 2: `height.png` has a pixel per corner, in centimetres (0..=24000). Version 1
+  (a height per cell) is refused. The generators still make cells; each corner is the mean of those around it.
 
 Passable cells per movement class, before and after, on land maps of 256, 1,024 and 2,560 cells: the same cells in
 number, and the same places reachable. On the water and coast maps they differ by at most 0.2% at 2,560 cells and 1%

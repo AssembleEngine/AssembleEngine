@@ -154,8 +154,8 @@ pub struct RowSpan<'a> {
 /// The corners' heights (centimetres, row-major, `cells + 1` a side) of a
 /// map given as a height per cell (decimetres, row-major): each corner the
 /// mean of the up to four cells around it, rounded to the centimetre. For
-/// maps made as cells (the generators, version 1 map files).
-pub fn corners_of_cells(cells_x: i32, cells_y: i32, bed: &[i16]) -> Vec<i16> {
+/// maps made as cells (the generators).
+fn corners_of_cells(cells_x: i32, cells_y: i32, bed: &[i16]) -> Vec<i16> {
     assert_eq!(bed.len(), cells_x as usize * cells_y as usize, "a height per cell");
     let mut out = Vec::with_capacity((cells_x as usize + 1) * (cells_y as usize + 1));
     for cy in 0..=cells_y {
@@ -222,7 +222,7 @@ impl GroundVersion {
     }
 
     /// [`Self::from_corners`] of a map given as a height per cell
-    /// (decimetres): see [`corners_of_cells`].
+    /// (decimetres): each corner the mean of the cells around it.
     #[allow(clippy::too_many_arguments)]
     pub fn from_cells(
         cells_x: i32,
