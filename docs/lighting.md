@@ -600,12 +600,16 @@ changes.
 
 - **The display intermediate** (`post.encode`, `ae_render::encode`) is
   RGBA16F linear light in units of paper white, in the working space, from 0
-  to `peak / paper_white`. `post.tonemap` writes it instead of the target
-  when the output is HDR, and `post.encode` maps it to the target;
+  to `peak / paper_white`. The game writes it whatever the output, and
+  `post.encode`, in the engine's tail, maps it to the target;
   `DisplayLevels {paper_white, peak}` (nits) comes from
-  `LibraryEnv`/`TerrainApp::with_display`. SDR graphs have neither: the
-  tonemap writes the sRGB target directly, so SDR output is byte-identical
-  to what it was before HDR existed.
+  `LibraryEnv`/`TerrainApp::with_display`.
+- **SDR's noise**: before the sRGB target rounds to 8 bits, the encode adds
+  up to half a code either way (interleaved gradient noise, the same every
+  frame, a third of a period apart in the channels). Without it the sky's
+  slow gradient showed the codes as rings. The mean over a few pixels stays
+  the value's (`post_encode_dithers_sdr_around_the_value`), and the UI is
+  drawn after it. HDR10 and scRGB get none.
 - **Above paper white is the scene's own light.** With no tone curve the
   display carries the exposed scene as is: anything above 1 (an emitter, a
   glint, a bright sky) displays above paper white up to the display's peak
