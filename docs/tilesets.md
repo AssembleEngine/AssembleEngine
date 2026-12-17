@@ -106,20 +106,21 @@ existing terrain uniforms:
   either axis.
 - **Combining normals:** tangent normals are combined with the geometric normal by a whiteout
   blend.
-- **Gradients:** every sample uses `textureGrad` with world-position derivatives taken once at the
+- **Gradients:** every layer sample uses `textureGrad` with world-position derivatives taken once at the
   top of `main`. The sampling can therefore branch without breaking mip selection.
 
 **Two-level blending:**
-1. **Broad masks.** The 4×4 material cells around the pixel give cubic B-spline weights, and the
-   four largest materials are kept (the nearest four cells alone would print the 8 m staircase on
-   the boundary). Raised to the power 1.5 and normalised, the weights change across a boundary as
+1. **Broad masks.** The 4×4 material cells around the pixel give cubic B-spline weights (the
+   nearest four cells alone would print the 8 m staircase on the boundary). The two largest
+   materials are kept, each less the third's weight, so nothing jumps where the second and the
+   third change places. Raised to the power 1.5 and normalised, the weights change across a boundary as
    fast as bilinear ones. The lookup
    position is first displaced by up to `warp` cells by a smooth value noise, so boundaries
    meander across cells instead of tracing the 8 m grid. The cliff mask is
    `smoothstep(cliff_slope, 1 − n.y)`. Its slope is taken from the geometric normal tilted towards
    the ground layers' detail normals (`detail_tilt`), so the pixel normals of the ground already
    break up where cliffs begin.
-2. **Height blend.** The candidates are the four ground taps, weighted by their broad weight ×
+2. **Height blend.** The candidates are the two ground taps, weighted by their broad weight ×
    (1 − cliff), and the cliff tap, weighted by cliff. Each gets the score `layer height + weight`.
    Only candidates scoring within `blend_depth` of the best one survive, in proportion to how
    far above that floor they are. A layer whose texture is high at a pixel (a pebble, a rock

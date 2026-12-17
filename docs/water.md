@@ -400,7 +400,7 @@ web, which the `refract` tier shares; the M7 and `reflect` frames are unchanged.
   moves vertically only, so the other consumers of `water.waves` keep its layout.
 - **Surface** (`water_ocean.glsl`, under `WATER_MESH` in `water.frag`): the waves' slope
   (2.2 times for the simulated part, as RA3's normal takes it), two ±55° octaves of a 64-frame
-  12 s loop of wind ripples (from 0.25 to 0.7 m a pixel they go over to one copy with stochastic
+  12 s loop of wind ripples (from 0.3 to 0.5 m a pixel they go over to one copy with stochastic
   tiling: the 48 m tile showed as a weave from afar), fine ripples and the churned water's facets from the static map
   with stochastic tiling, growing and easing as the churn ages; churned water lightens where
   its facets face the sun while it is young (its bubbles rise out within seconds). The composition is the prototype's: the sky's luminance through a
