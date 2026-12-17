@@ -14,6 +14,18 @@ pub struct Camera {
 }
 
 impl Camera {
+    /// The eye's least height over the ground, metres.
+    pub const CLEARANCE: f32 = 4.0;
+    /// How fast [`Self::rise_ahead`] changes with the zoom, radians per
+    /// octave.
+    const RISE_PER_OCTAVE: f32 = 0.35;
+    /// The steepest raised view, radians.
+    const STEEPEST: f32 = 1.55;
+    /// The closest distance [`Self::rise_ahead`] looks at, metres, and its
+    /// steps per octave from there on.
+    const AHEAD_FROM: f32 = 20.0;
+    const AHEAD_STEPS: f32 = 128.0;
+
     pub fn target3(&self) -> Vec3 {
         Vec3::new(self.target.x, self.ground, self.target.y)
     }
@@ -25,9 +37,52 @@ impl Camera {
     }
 
     pub fn eye(&self, terrain_height: impl Fn(Vec2) -> f32) -> Vec3 {
+        self.eye_raised(0.0, terrain_height)
+    }
+
+    /// [`Self::eye`] raised by `rise` radians over the pitch, straight up
+    /// ([`Self::rise_ahead`]).
+    pub fn eye_raised(&self, rise: f32, terrain_height: impl Fn(Vec2) -> f32) -> Vec3 {
         let mut e = self.target3() + self.offset_dir() * self.distance;
-        e.y = e.y.max(terrain_height(Vec2::new(e.x, e.z)) + 4.0);
+        if rise > 0.0 {
+            let up = (self.pitch + rise).min(Self::STEEPEST).tan() * self.pitch.cos() * self.distance;
+            e.y = e.y.max(self.ground + up);
+        }
+        e.y = e.y.max(terrain_height(Vec2::new(e.x, e.z)) + Self::CLEARANCE);
         e
+    }
+
+    /// How far over its pitch the camera looks down (radians) so that a zoom
+    /// rises for a hill before the eye reaches it: the most that any
+    /// distance along the orbit's ray needs to clear the ground, less
+    /// [`Self::RISE_PER_OCTAVE`] for each octave of zoom between there and
+    /// here. A zoom then tilts the view by a bounded amount per notch, where
+    /// [`Self::eye`] follows the hill's every slope. 0 with no hill near.
+    /// `top`: no ground is higher (the search ends where the ray is above
+    /// it).
+    pub fn rise_ahead(&self, top: f32, terrain_height: impl Fn(Vec2) -> f32) -> f32 {
+        let dir = self.offset_dir();
+        let (flat, across) = (Vec2::new(dir.x, dir.z), self.pitch.cos());
+        // Looking up, the ray runs into the ground farther out: a level ray
+        // stands in, so only hills count.
+        let pitch = self.pitch.max(0.0);
+        let needed = |ground: f32, s: f32| (ground + Self::CLEARANCE - self.ground).atan2(across * s) - pitch;
+        let mut rise = 0.0f32;
+        // The distances are fixed (not relative to this one), so the rise is
+        // continuous in the distance.
+        for i in 0.. {
+            let s = Self::AHEAD_FROM * (i as f32 / Self::AHEAD_STEPS).exp2();
+            let octaves = (s / self.distance).log2();
+            if needed(top, s) <= Self::RISE_PER_OCTAVE * octaves.max(0.0) {
+                break;
+            }
+            let least = Self::RISE_PER_OCTAVE * octaves.abs();
+            // Nothing needs more than straight down.
+            if least < std::f32::consts::FRAC_PI_2 {
+                rise = rise.max(needed(terrain_height(self.target + flat * s), s) - least);
+            }
+        }
+        rise
     }
 
     /// Horizontal unit vectors (forward = screen up, right = screen right) as world (x, z).

@@ -191,9 +191,17 @@ pub struct TerrainView {
     pub decal_debug: crate::decals::DecalDebug,
     /// Look at a fixed world height instead of the ground under the target.
     pub camera_focus: Option<f32>,
+    /// The height the camera looks at with no [`Self::camera_focus`], on its
+    /// way to the ground under the target: the client glides it there as the
+    /// camera pans over cliffs. `None`: the ground.
+    pub pivot: Option<f32>,
     /// The camera may dive (the client sets it when it draws the water
     /// volume): the eye then keeps out of the waves, see [`clear_of_waves`].
     pub underwater_camera: bool,
+    /// How far over its pitch the camera looks down, radians, to rise for a
+    /// hill before it reaches it ([`Camera::rise_ahead`]): the client sets it
+    /// as input moves the camera. At 0 only the ground under the eye lifts it.
+    pub rise: f32,
     pub tau: f32,
     pub wireframe: Wireframe,
     pub lod_colors: bool,
@@ -237,7 +245,9 @@ impl TerrainView {
             decal_debug: Default::default(),
             camera: source.overview_camera(),
             camera_focus: None,
+            pivot: None,
             underwater_camera: false,
+            rise: 0.0,
             tau: 2.0,
             wireframe: Wireframe::Off,
             lod_colors: false,
@@ -277,9 +287,16 @@ impl TerrainView {
         Camera {
             ground: self
                 .camera_focus
+                .or(self.pivot)
                 .unwrap_or_else(|| source.height_at(self.camera.target)),
             ..self.camera
         }
+    }
+
+    /// [`Camera::rise_ahead`] over the map for the camera as it is now.
+    pub fn rise_ahead(&self, source: &TerrainSource) -> f32 {
+        let top = source.info.height_offset + source.info.height_scale;
+        self.resolved_camera(source).rise_ahead(top, |p| source.height_at(p))
     }
 
     pub fn lod_view(&self, source: &TerrainSource, width: u32, height: u32) -> LodView {
@@ -293,7 +310,7 @@ impl TerrainView {
     }
 
     pub(crate) fn eye_of(&self, camera: &Camera, source: &TerrainSource) -> Vec3 {
-        let mut eye = camera.eye(|p| source.height_at(p));
+        let mut eye = camera.eye_raised(self.rise, |p| source.height_at(p));
         if let Some(level) = source.info.water_level.filter(|_| self.underwater_camera) {
             let floor = source.height_at(Vec2::new(eye.x, eye.z)) + 4.0;
             eye.y = clear_of_waves(eye.y, level, floor);

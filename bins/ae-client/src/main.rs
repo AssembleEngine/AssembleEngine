@@ -88,7 +88,9 @@
 //! Controls: WASD / arrows pan, wheel zooms (a glide: `Zoom`; at the closest
 //! distance, looking down, it lowers a raised orbit point to the ground), right- or
 //! middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page Up/Page Down raise and lower the
-//! orbit point (Home: back to the ground), shift faster; `+`/`-` sim speed (doubles
+//! orbit point (Home: back to the ground), the eye rises for a hill before a
+//! zoom (`Rise`), a pan or an orbit (`Climb`) reaches it, and the orbit point
+//! glides to the ground's height (`Pivot`), shift faster; `+`/`-` sim speed (doubles
 //! with no upper limit; the sim becomes compute-bound; `--sim-speed X|max` sets
 //! where it starts), Pause pauses and
 //! resumes the sim and every animation clock (water, decals, particles),
@@ -229,6 +231,7 @@ use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, DecalReliefSettings};
 use ae_render::encode::HdrSettings;
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
+use ae_render::terrain::camera::Camera;
 use ae_render::terrain::heightmap::generate;
 use ae_render::terrain::info::{TerrainInfo, Wireframe};
 use ae_render::terrain::tileset::{self, Tileset};
@@ -1595,6 +1598,7 @@ fn steer(
     zoom: &mut Zoom,
 ) {
     view.underwater_camera = water_volume && source.info.water_level.is_some();
+    let was = (view.camera.pitch, view.camera.distance);
     let camera = &mut view.camera;
     let speed = camera.distance * if held.fast { 2.5 } else { 0.9 } * dt;
     let (forward, right) = camera.ground_axes();
@@ -1602,8 +1606,12 @@ fn steer(
     pan += forward * (held.forward as i32 - held.back as i32) as f32;
     pan += right * (held.right as i32 - held.left as i32) as f32;
     let (w, h) = source.info.extent();
-    camera.target = (camera.target + pan * speed).clamp(Vec2::ZERO, Vec2::new(w, h));
-    camera.yaw += (held.orbit_right as i32 - held.orbit_left as i32) as f32 * 1.5 * dt - events.drag.0 * 0.005;
+    let turn = (held.orbit_right as i32 - held.orbit_left as i32) as f32 * 1.5;
+    let from = camera.target;
+    camera.target = (from + pan * speed).clamp(Vec2::ZERO, Vec2::new(w, h));
+    // Where the held keys take the camera, a second (nowhere at the edge).
+    let heading = ((camera.target - from) / dt.max(1e-6), turn);
+    camera.yaw += turn * dt - events.drag.0 * 0.005;
     let min_pitch = if water_volume && source.info.water_level.is_some() {
         -1.5
     } else {
@@ -1637,6 +1645,9 @@ fn steer(
     }
     let sink = zoom.sink(dt);
     view.camera_focus = sunk(view.camera_focus, ground, min, sink);
+    view.pivot = Some(zoom.pivot.step(view.camera_focus, ground, dt));
+    view.rise = zoom.rise.step(view, source, was, dt);
+    view.rise = zoom.climb.step(view, source, heading, dt);
     if events.pressed & (keys::PLUS | keys::MINUS) != 0 {
         if events.pressed & keys::PLUS != 0 {
             sim_speed.faster();
@@ -1757,6 +1768,133 @@ pub struct Zoom {
     /// The notches turned in past the closest distance and not yet glided,
     /// as the logarithm of their factor.
     over: f32,
+    rise: Rise,
+    pivot: Pivot,
+    climb: Climb,
+}
+
+/// A critically damped spring: a value that follows a goal without a jump in
+/// it or in its speed.
+#[derive(Clone, Copy, Debug, Default)]
+struct Spring {
+    at: f32,
+    /// Per second.
+    speed: f32,
+}
+
+impl Spring {
+    /// The value `dt` seconds on towards `goal`: nine tenths of a step in
+    /// 3.9 / `rate` seconds. The exact solution, the same at any frame rate.
+    fn step(&mut self, goal: f32, rate: f32, dt: f32) -> f32 {
+        let (off, decay) = (self.at - goal, (-rate * dt).exp());
+        let pull = self.speed + rate * off;
+        self.at = goal + (off + pull * dt) * decay;
+        self.speed = (self.speed - rate * pull * dt) * decay;
+        if (self.at - goal).abs() < 1e-3 && self.speed.abs() < 1e-2 {
+            (self.at, self.speed) = (goal, 0.0);
+        }
+        self.at
+    }
+}
+
+/// The height the camera looks at as it follows the ground
+/// ([`TerrainView::pivot`]): a spring to the ground under the target, so a
+/// pan over a cliff does not throw the camera up or down by the cliff's
+/// height in a few frames. At rest it is on the ground.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pivot(Option<Spring>);
+
+impl Pivot {
+    /// The spring's rate, 1/s: there in 0.8 s.
+    const RATE: f32 = 5.0;
+
+    /// The height `dt` seconds on, over `ground`; a fixed `focus` is taken as
+    /// it is, and left from where it was.
+    fn step(&mut self, focus: Option<f32>, ground: f32, dt: f32) -> f32 {
+        let start = Spring {
+            at: focus.unwrap_or(ground),
+            speed: 0.0,
+        };
+        let spring = self.0.get_or_insert(start);
+        match focus {
+            Some(_) => *spring = start,
+            None => _ = spring.step(ground, Self::RATE, dt),
+        }
+        spring.at
+    }
+}
+
+/// The eye's climb, metres, for the ground a held pan or orbit is taking it
+/// to: it starts [`Climb::AHEAD`] seconds before the eye is there, where the
+/// ground under the eye alone lifts it in the frame it meets a cliff.
+#[derive(Clone, Copy, Debug, Default)]
+struct Climb(Spring);
+
+impl Climb {
+    /// How far ahead it looks, seconds; the climb is whole for the first
+    /// [`Self::WHOLE`] and fades in over the rest.
+    const AHEAD: f32 = 1.0;
+    const WHOLE: f32 = 0.5;
+    /// The spring's rate, 1/s.
+    const RATE: f32 = 8.0;
+
+    /// The rise ([`TerrainView::rise`]) of `view` with the climb in it, for a
+    /// target moving `pan` metres and a yaw turning `turn` radians a second.
+    fn step(&mut self, view: &TerrainView, source: &TerrainSource, (pan, turn): (Vec2, f32), dt: f32) -> f32 {
+        let camera = view.resolved_camera(source);
+        let across = camera.pitch.cos() * camera.distance;
+        // The eye over the orbit point, without the ground under it.
+        let up = (camera.pitch + view.rise).tan() * across;
+        let mut goal = 0.0f32;
+        let speed = pan.length() + turn.abs() * across;
+        if speed > 0.0 {
+            // A cell apart.
+            let steps = (speed * Self::AHEAD / source.info.cell_size).ceil().clamp(1.0, 1024.0);
+            for i in 0..=steps as u32 {
+                let t = i as f32 / steps * Self::AHEAD;
+                let (sin, cos) = (camera.yaw + turn * t).sin_cos();
+                let at = camera.target + pan * t + Vec2::new(sin, cos) * across;
+                let needed = source.height_at(at) + Camera::CLEARANCE - camera.ground - up;
+                let fade = ((Self::AHEAD - t) / (Self::AHEAD - Self::WHOLE)).min(1.0);
+                goal = goal.max(needed * fade);
+            }
+        }
+        let climb = self.0.step(goal, Self::RATE, dt);
+        if climb > 0.0 {
+            (up + climb).atan2(across) - camera.pitch
+        } else {
+            view.rise
+        }
+    }
+}
+
+/// The camera's rise over its pitch for the hills around it
+/// ([`TerrainView::rise`]). A zoom or a tilt takes
+/// [`TerrainView::rise_ahead`] as it is, which changes gently with both.
+/// What a pan or an orbit changes in it (a hill comes onto the ray at once)
+/// glides in, closing by a factor e every [`Rise::EASE`] seconds.
+#[derive(Clone, Copy, Debug, Default)]
+struct Rise {
+    /// The last frame's rise, before the glide (`None` before the first).
+    last: Option<f32>,
+    /// What is left to glide.
+    left: f32,
+}
+
+impl Rise {
+    const EASE: f32 = 0.25;
+
+    /// The rise for `view`, `dt` seconds on; `was`: its pitch and distance
+    /// in the last frame.
+    fn step(&mut self, view: &TerrainView, source: &TerrainSource, was: (f32, f32), dt: f32) -> f32 {
+        let now = view.rise_ahead(source);
+        let mut moved = *view;
+        (moved.camera.pitch, moved.camera.distance) = was;
+        let moved = moved.rise_ahead(source);
+        self.left = (self.left + self.last.unwrap_or(moved) - moved) * (-dt / Self::EASE).exp();
+        self.last = Some(now);
+        (now + self.left).max(0.0)
+    }
 }
 
 impl Zoom {
@@ -2939,6 +3077,157 @@ mod tests {
         let mut rig = start(-0.733);
         frame(&mut rig, 3.0, 60.0);
         assert_eq!(rig.0.camera_focus, Some(110.0));
+    }
+
+    /// The wheel does not swing the view over the generated map's hills
+    /// (3 km high): the eye rises for a hill before it reaches it. Lifted by
+    /// the ground under it alone, the view tilted by over 10 degrees in one
+    /// frame. A pan and an orbit, which meet hills at once, are no worse for
+    /// it.
+    #[test]
+    fn the_wheel_does_not_swing_the_view_over_hills() {
+        let heightmap = generate(769, 769, 1);
+        let info = TerrainInfo::new(&heightmap, 8.0, 3000.0, 0.0, None);
+        let source = TerrainSource::corners(heightmap, info);
+        let speed = sim::SimSpeed::default();
+        let (w, h) = source.info.extent();
+        // The worst tilt in a frame, degrees, over two seconds of `held`, or
+        // of ten notches a second in and as many out again (`wheel`).
+        let worst = |start: &TerrainView, held: HeldKeys, wheel: bool, ahead: bool| {
+            let (mut view, mut zoom) = (*start, Zoom::default());
+            let (mut worst, mut before) = (0.0f32, None);
+            let frames = if wheel { 600 } else { 120 };
+            for frame in 0..frames {
+                let notch = if frame < frames / 2 { 1.0 } else { -1.0 };
+                let events = ae_render::window::WindowEvents {
+                    wheel: if wheel && frame % 6 == 0 { notch } else { 0.0 },
+                    ..Default::default()
+                };
+                let (size, dt) = ((1600, 900), 1.0 / 60.0);
+                steer(held, size, &events, &mut view, &source, dt, &speed, true, &mut zoom);
+                if !ahead {
+                    (view.rise, view.pivot) = (0.0, None);
+                }
+                let eye = view.eye(&source);
+                let ground = source.height_at(Vec2::new(eye.x, eye.z));
+                assert!(eye.y >= ground + 3.99, "{} m over the ground", eye.y - ground);
+                let to = (eye - view.resolved_camera(&source).target3()).normalize();
+                let tilt = to.y.asin().to_degrees();
+                worst = worst.max((tilt - before.unwrap_or(tilt)).abs());
+                before = Some(tilt);
+            }
+            worst
+        };
+        let pan = HeldKeys {
+            forward: true,
+            ..Default::default()
+        };
+        let orbit = HeldKeys {
+            orbit_right: true,
+            ..Default::default()
+        };
+        // (under, ahead) by the wheel, a pan and an orbit.
+        let mut all = [(0.0f32, 0.0f32); 3];
+        for pose in 0..3 * 3 * 4 * 2 {
+            let mut view = TerrainView::new(&source);
+            view.camera.target = Vec2::new(w * (pose % 3 + 1) as f32, h * (pose / 3 % 3 + 1) as f32) / 4.0;
+            view.camera.yaw = (pose / 9 % 4) as f32 * 1.6;
+            view.camera.pitch = [0.3, 0.75][pose / 36];
+            let mut near = view;
+            near.camera.distance = 600.0;
+            let moves = [
+                (view, HeldKeys::default(), true),
+                (near, pan, false),
+                (near, orbit, false),
+            ];
+            for (all, (view, held, wheel)) in all.iter_mut().zip(moves) {
+                all.0 = all.0.max(worst(&view, held, wheel, false));
+                all.1 = all.1.max(worst(&view, held, wheel, true));
+            }
+        }
+        println!("worst degrees in a frame, (under, ahead), by the wheel, a pan, an orbit: {all:.2?}");
+        let [(under, ahead), pan, orbit] = all;
+        assert!(under > 10.0, "the hills do not lift the eye: {under}");
+        // 20 degrees an octave (`Camera::RISE_PER_OCTAVE`), at 1.8 octaves a
+        // second, is 0.6 a frame; a notch's glide starts at twice its mean.
+        assert!(ahead < 1.2, "{ahead} degrees in a frame");
+        assert!(pan.1 <= pan.0 && orbit.1 <= orbit.0, "pan {pan:?}, orbit {orbit:?}");
+    }
+
+    /// A pan over the generated map's plateaus (cliffs of 100 to 500 m)
+    /// does not throw the camera: the orbit point glides to the ground's
+    /// height, and the eye climbs before it meets a cliff. With both on the
+    /// ground as it is, the eye jumped by over a fifth of its distance in
+    /// one frame.
+    #[test]
+    fn a_pan_over_cliffs_does_not_throw_the_camera() {
+        let heightmap = generate(769, 769, 1);
+        let info = TerrainInfo::new(&heightmap, 8.0, 3000.0, 0.0, None);
+        let source = TerrainSource::corners(heightmap, info);
+        let speed = sim::SimSpeed::default();
+        // The eye's largest rise or fall in a frame, as a share of the
+        // distance, over 2.4 km across the middle of the map.
+        let worst = |distance: f32, yaw: f32, held: HeldKeys, lane: f32, steady: bool| {
+            let (mut view, mut zoom) = (TerrainView::new(&source), Zoom::default());
+            (view.camera.distance, view.camera.yaw) = (distance, yaw);
+            let (forward, right) = view.camera.ground_axes();
+            let (go, side) = match (held.forward, held.back) {
+                (true, _) => (forward, right),
+                (_, true) => (-forward, right),
+                _ => (right, forward),
+            };
+            view.camera.target = Vec2::splat(3072.0) - go * 1200.0 + side * lane;
+            let (mut worst, mut before) = (0.0f32, None);
+            for _ in 0..(2400.0 * 60.0 / (0.9 * distance)) as u32 {
+                let (size, events, dt) = ((1600, 900), Default::default(), 1.0 / 60.0);
+                steer(held, size, &events, &mut view, &source, dt, &speed, true, &mut zoom);
+                if !steady {
+                    (view.rise, view.pivot) = (0.0, None);
+                }
+                let y = view.eye(&source).y;
+                worst = worst.max((y - before.unwrap_or(y)).abs() / distance);
+                before = Some(y);
+            }
+            worst
+        };
+        let none = HeldKeys::default();
+        let pans = [
+            HeldKeys { forward: true, ..none },
+            HeldKeys { back: true, ..none },
+            HeldKeys { right: true, ..none },
+        ];
+        for distance in [600.0, 1200.0] {
+            let (mut raw, mut steady) = (0.0f32, 0.0f32);
+            for pose in 0..3 * 4 * 3 {
+                let (held, yaw) = (pans[pose % 3], (pose / 3 % 4) as f32 * 0.785);
+                let lane = (pose / 12) as f32 * 500.0 - 500.0;
+                raw = raw.max(worst(distance, yaw, held, lane, false));
+                steady = steady.max(worst(distance, yaw, held, lane, true));
+            }
+            println!("at {distance} m: {raw:.3} of the distance in a frame on the ground, {steady:.3} steady");
+            assert!(raw > 0.2, "the cliffs do not throw the camera: {raw}");
+            assert!(steady < 0.06, "{steady} of {distance} m in a frame");
+        }
+    }
+
+    #[test]
+    fn the_spring_is_the_same_at_any_frame_rate_and_settles() {
+        let run = |fps: u32, seconds: f32| {
+            let mut spring = Spring::default();
+            (0..(seconds * fps as f32).round() as u32).for_each(|_| {
+                spring.step(100.0, 5.0, 1.0 / fps as f32);
+            });
+            spring.at
+        };
+        for seconds in [0.1, 0.4, 0.8] {
+            let (slow, fast) = (run(60, seconds), run(240, seconds));
+            assert!(
+                (slow - fast).abs() < 0.01,
+                "{seconds} s: {slow} at 60 fps, {fast} at 240"
+            );
+        }
+        assert!((run(60, 0.8) - 90.0).abs() < 2.0);
+        assert_eq!(run(60, 5.0), 100.0);
     }
 
     #[test]
