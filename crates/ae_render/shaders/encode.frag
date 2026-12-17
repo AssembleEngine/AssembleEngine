@@ -40,6 +40,19 @@ vec3 pq(vec3 nits) {
     return pow((c1 + c2 * n1) / (1.0 + c3 * n1), vec3(m2));
 }
 
+// Half a code of noise either way before the sRGB attachment rounds to 8
+// bits, so a smooth sky shows no rings: a pixel's mean stays its value, and
+// a colour that is a code already all but keeps it. The same every frame
+// (interleaved gradient noise, Jimenez 2014), a third of a period apart in
+// the channels so their errors do not add up to a brightness.
+vec3 dither8(vec3 linear) {
+    float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec3 noise = fract(n + vec3(0.0, 1.0 / 3.0, 2.0 / 3.0)) - 0.5;
+    // Linear light per unit of the sRGB curve, at this value.
+    vec3 slope = max(2.2749 * pow(linear, vec3(0.583333)), vec3(1.0 / 12.92));
+    return linear + noise * slope / 255.0;
+}
+
 void main() {
     // The display is sampled 1:1: the texel under this pixel, unfiltered.
     vec3 v = texelFetch(display, ivec2(gl_FragCoord.xy), 0).rgb;
@@ -61,7 +74,7 @@ void main() {
         o = aeGamutCompress(o, e.luma.xyz);
     }
     if (sdr) {
-        color = vec4(o, 1.0);
+        color = vec4(dither8(max(o, vec3(0.0))), 1.0);
         return;
     }
     vec3 w = e.toContainer * o;
