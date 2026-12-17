@@ -14841,6 +14841,20 @@ digest on both. What does not work there:
 
   With `--battle --msaa 4 --capture-frames 480` (10,000 units a side) the median is 120 and the
   contrast 0.11; at `--camera 810,810,150,3.54,0.95` the median is 134 and the 5th percentile 50.
+- **Cost** (DGX Spark, offscreen at 1920×1080, `ae-client --bench`, medians of four rounds with
+  the order rotated; the rounds of a variant agree within 1%). GPU ms a frame. "Before" is
+  `4dd2d073`; the last two columns are the branch with one thing changed.
+
+  | Scene | Before | Now | Now, ground filtered 1× | With the removed occlusion |
+  |---|---|---|---|---|
+  | close | 2.07 | 2.19 | 2.10 | 6.59 |
+  | overview | 2.84 | 2.91 | 2.90 | 5.35 |
+  | cliffs | 2.30 | 2.74 | 2.34 | 6.55 |
+  | near-fox | 3.78 | 3.82 | 3.76 | 8.28 |
+  | battle-mech | 4.70 | 4.76 | 4.74 | 5.86 |
+  | battle-mech, MSAA 4× | 5.67 | 5.71 | 5.70 | 6.84 |
+
+  The 8× filtering is most of what the branch adds, and costs most on cliffs seen at a low angle.
 - **Open ground is still flat** (contrast 0.10 to 0.14; the daylight references have 0.27 to 0.38).
   That is the ground's content, not its light: see the TODO below.
 - **Ambient occlusion from the depth prepass was tried and removed.** Eight directions, five radii
