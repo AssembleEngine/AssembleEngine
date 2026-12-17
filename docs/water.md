@@ -348,6 +348,17 @@ to ±4 m): an eye in it moves to the nearer edge, or above the
 water when the seabed leaves no room below. Without it the swell carried an eye at the
 surface in and out of the water every few seconds.
 
+The surface and the ground both end at the map's edge. In the tiers with refraction the bed's
+tint is in the refraction image, which only the surface samples, so from outside the map the bare
+bed showed under the surface's edge. `water_wall.vert` and `water_wall.frag` close that side: four
+upright quads along the map's edges, drawn in the `water` pass before the surface, show the
+refraction image, or the water's own colour over an assumed bed where a ray meets no ground (the
+far side, seen from inside the map). The `water` pass has one sample a pixel and comes after the
+MSAA resolve, so the wall smooths its own edges: its bottom runs a few pixels past the bed's edge,
+over the ground mesh's, and fades out over the sky; its top runs under the surface, whose own edge
+at the map's fades over a pixel (`water.frag`). `m7` and `reflect` have no wall: their terrain tints its own
+bed. The land's side at the map's edge stays open.
+
 The client defaults to `full` on maps with water. `--water-quality m7` selects the analytic
 surface, `reflect` adds planar reflection, `refract` adds the shaded seabed and submerged
 hulls, and `off` removes the surface. Unsupported rich formats or usages trigger an M7
