@@ -85,6 +85,8 @@ pub struct Config {
     pub sun_lux: f32,
     pub sky_lux: f32,
     pub bloom: f32,
+    /// Split tone strength (tone.grade). Zero bypasses it completely.
+    pub grade: f32,
     pub auto_exposure: bool,
     /// The clouds (`clouds.*`; none by default).
     pub clouds: crate::clouds::Settings,
@@ -172,6 +174,12 @@ impl Config {
             ev100: env.setting_or("tone.ev100", crate::lighting::DEFAULT_EV100),
             sun_lux: env.setting_or("tone.sun", crate::lighting::SUN_ILLUMINANCE),
             sky_lux: env.setting_or("tone.sky", crate::lighting::SKY_ILLUMINANCE),
+            // Decal diagnostics encode positions and normals as raw colour.
+            grade: if env.setting_or("decals.debug", 0u32) == 0 {
+                env.setting_or("tone.grade", 1.0_f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
             bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
             clouds: crate::clouds::Settings::new(env),

@@ -53,6 +53,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tonem
                    // or in HDR the working space itself (the identity)
     vec4 outLuma;  // xyz: the written gamut's luminance row (the compression);
                    // w: 1 when it is narrower than the working space
+    vec4 grade;     // xyz: warm shift, w: split tone strength
 } ae_uniforms[];
 // Sampled images, in the pass's order: scene 0, bloom 1, exposure 2.
 #define t AE_UNIFORMS
@@ -72,6 +73,16 @@ void main() {
     // The bloom joins the scene's light (RA3's post.frag).
     if (t.params.y > 0.5) {
         c += texture(bloom, uv).rgb * t.params.x;
+    }
+    // Cool the shadows and warm the lights around middle grey. Subtract
+    // the luma-weighted mean shift so the gain preserves luminance in
+    // either working gamut. No offset, even at black.
+    if (t.grade.w > 0.0) {
+        vec3 weights = c * t.outLuma.xyz;
+        float y = dot(weights, vec3(1.0));
+        float split = smoothstep(0.025, 0.11, y) + smoothstep(0.11, 0.32, y) - 1.0;
+        vec3 shift = t.grade.xyz * (split * t.grade.w);
+        c *= 1.0 + shift - dot(weights, shift) / max(y, 1e-10);
     }
     // SDR's output is BT.709; a BT.2020 working space is mapped into it
     // (and out-of-gamut colour compressed) here, since SDR has no

@@ -163,7 +163,7 @@ impl Post {
         } else {
             spirv!("tonemap.frag")
         };
-        let tonemap = Program::declare(g, "tonemap", shader, DISPLAY_FORMAT, 80);
+        let tonemap = Program::declare(g, "tonemap", shader, DISPLAY_FORMAT, 96);
         let cs = ShaderStage::Compute;
         let fs = ShaderStage::Fragment;
         g.add_pass(
@@ -337,6 +337,8 @@ impl Post {
         }
         let out = c.working.gamut().luminance_row();
         tone.extend_from_slice(&[out[0], out[1], out[2], 0.0]);
+        tone.extend_from_slice(&c.working.from_709([0.065, 0.0, -0.085]));
+        tone.push(c.grade);
         let stats = self.inputs.stats.map(|s| s.handles(ix)).unwrap_or_default();
         self.tonemap.write(
             up,
