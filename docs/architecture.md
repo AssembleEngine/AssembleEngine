@@ -148,26 +148,25 @@ that is what keys the commands and events; the parallel speedup never changes th
 A real schedule, from `games/skirmish`:
 
 ```
-schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), host(ground),
+schedule!(host(map_starts), start, produce, host(catalog_spawn), host(ground),
           host(nav), host(ground_units), host(ground_fixed), host(spatial), scan,
           incoming, sort_seen, guide, host(shots), mount, engage, orders, face, acquire, scripts,
           animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, craters,
           blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_bones, view_shots, view_beams,
-          view_fx, view_fx_lasting, view_match)
+          view_fx, view_fx_lasting, view_singles)
 ```
 
-`ae-headless` prints the 16 layers it packs into:
+`ae-headless` prints the 19 layers it packs into:
 
 ```
-map_starts publish_bases ground bones expire | start | produce | catalog_spawn | nav mount census
-  | ground_units engage craters judge | ground_fixed | spatial scan | incoming face | sort_seen
-  | guide orders | shots acquire | scripts impacts | animate | fire fit_volumes
-  | shoot_down on_hit blasts
+map_starts ground bones expire | start | produce | catalog_spawn | nav mount census
+  | ground_units engage | ground_fixed | spatial scan | incoming face | sort_seen | guide orders
+  | shots acquire judge | scripts impacts | animate | fire fit_volumes | beam_aims | beams
+  | shoot_down on_hit craters | blasts
 ```
 
-`start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `publish_bases` touches
-neither and shares the first, as do `bones` (it reads only `BoneAnim`, and despawns the released
-custom bones whose fade has ended) and `expire` (it reads only `Expires`, and despawns the lasting
+`start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `bones` (it reads only `BoneAnim`, and despawns the released
+custom bones whose fade has ended) shares the first, as do `expire` (it reads only `Expires`, and despawns the lasting
 effects whose time is up), and `host(ground)`, which reads only the terrain edit and crater events
 (it commits them to the world's ground store and carries the store's digest as its part); `nav`
 runs after it by an explicit `after` edge, since it queues the patch `ground` hands it.
@@ -186,7 +185,8 @@ after `face`. `fit_volumes` (each unfitted `Volume` fitted to its model) reads `
 from its `Loadout` after `catalog_spawn` creates it, and `engage` writes each unit's `Engage`
 from its hooks before `orders` reads it. `fire` asks `host(spatial)`'s build of the tick for each
 shot's line of fire and first hit (`spatial:rays`); for a unit whose line is blocked it finds a place
-to shoot from and leaves it in `Seek`, which `orders` sends the unit to the next tick. A weapon whose shots fly
+to shoot from and leaves it in `Seek`, which `orders` sends the unit to the next tick. The match is a singleton, a value of the world and of no
+entity: `start` sets it, `orders` reads the bases in it, and `judge`, which writes the winner into it, comes after. A weapon whose shots fly
 (`ae_sdk::shots`) spawns a `Shot` row instead: from the next tick on `host(shots)` steps it and sweeps the step through `host(spatial)`'s build,
 and `impacts` (over the shots' rows) puts those whose flight ended (`ShotImpact`) into their next
 phase, or turns them into explosions and despawns their rows. Before that, `incoming` reads the
@@ -199,7 +199,7 @@ target point, and `beams` (over the beams) turns it, casts its ray and emits its
 once a tick) shows each blast's effect and emits its crater, which `host(ground)` takes the next
 tick, as it takes `craters`'. `host(nav)` and `host(spatial)` sit in the list like any
 other system; only their body is Rust instead of WASM. The stream systems (`host(sensors)`,
-`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`, `view_match`) run outside the tick, so they are in no
+`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`, `view_singles`) run outside the tick, so they are in no
 layer.
 
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
@@ -322,7 +322,7 @@ image description carries (203 on Wayland), and the client applies them to the
 `vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
 the tail; the module redeclares for the new display spec.
 
-### The render contract (version 9)
+### The render contract (version 10)
 
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
@@ -344,7 +344,7 @@ Version 9 adds the sound imports, `ae_audio`: `sound`, `ready`, `length`, `submi
 (`ae_render_abi::module::audio`). The module names its sound files and sends batches of commands
 (`Play`, `Stop`, …) on voice handles it picks; the client hands each module instance its own sink
 (`ae_render::module::AudioOut`, `AudioSink`), implemented over `ae_audio`, so `ae_render` does not
-depend on it. Without a sink every `Play`'s handle ends at once. When the render thread stops
+depend on it. Version 10 adds `ae_world` `single`: the frame's value of a singleton. Without a sink every `Play`'s handle ends at once. When the render thread stops
 making frames (the window minimized; `RenderApp::frames_stopped`), the scene fades every voice of
 its module out (`AudioSink::end_all`), as it does when the module traps.
 
@@ -804,7 +804,7 @@ Three rules keep this from tangling:
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract (version 9) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
+| the render module contract (version 10) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
 | the release archives | `.github/workflows/release.yml`, `tools/release/` (`release.py`, the start scripts, the READMEs inside) |
 | sound: the device, decoding, the mixer, 3D, a module's sounds | `crates/ae_audio/src/{device,decode,load,mix,space,binaural,field,limit,timing,lib}.rs`, `assets/hrtf/` (the HRIR set, `ae-tool hrir`), `crates/ae_render_abi/src/module.rs` (`audio`), `crates/ae_render/src/module.rs` (`link_audio`), `sdk/ae-render-sdk/src/audio.rs`, `bins/ae-client/src/audio.rs`, `client/skirmish/src/sound_table.rs` (the table), `client/skirmish/src/sound.rs` (the culling, the movement hum and the din; `docs/sound-for-designers.md`), `games/skirmish/content/audio/` (`sounds.json`; the sounds, made by `games/skirmish/sounds/make.py`) |

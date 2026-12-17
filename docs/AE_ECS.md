@@ -259,7 +259,9 @@ Considered, not taken:
     the degraded `radar` values; a shadow takes its component's class), and
     `Run::stream_view`, which turns a range's levels into one batch (one reservation per level,
     one copy per run and column, degraded values as one copy). A game can build its own
-    `ae_sdk::stream::Batch` instead. The render archetype is keyed by the copied component set,
+    `ae_sdk::stream::Batch` instead. A stream system with no query terms gets a table of the world's
+    singletons instead of an archetype's, and `Run::stream_singles` sends the `always` ones
+    (`ae_stream_single`); `Run::stream_single` sends one the system made. The render archetype is keyed by the copied component set,
     so sim archetypes that copy the same set share it (every blip is `Position`,
     `Position.prev`, `Team`). `Run::stream_rows` and its hand-written component lists are
     gone. The classes were
@@ -334,6 +336,7 @@ Considered, not taken:
 | `set_component` | `set_bytes` | Alive and size checked first (`set_bytes` panics on either) |
 | `remove_component`, `delete_entity` | `remove_by_id`, `despawn` | No-ops on missing entities or components |
 | `entity_alive`, `has_component`, `get_component` | `is_alive`, `has_by_id`, `get_ptr_by_id` through `World::read(0)` | `&World`; one read guard per call. Workers look up through `World::reading`, one guard per batch (`ae_get`, `ae_parent`) |
+| `set_single`, `single` | `try_set_singleton_bytes`, `singleton_ptr` | A component declared `singleton`; the value lies in the world's pages, so a guest uses it in place |
 | `create_query`, `delete_query` | `create_query_desc(QueryDesc::all(..).without(..))`, `delete_query` | A query creates no entity, so captures and counts use the same call |
 | `for_each_chunk` | `matches(query)` then `segments(archetype, ids)` | Empty archetypes skipped; one chunk per page |
 

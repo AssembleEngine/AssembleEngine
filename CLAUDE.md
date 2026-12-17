@@ -148,7 +148,9 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   - catalogue validation,
   - view classes (`#[component(view = ...)]`, one per component),
   - interpolated components' shadows (`#[component(interpolated)]`: a `<Name>.prev` column the
-    runtime fills at each tick's start; outside the digest).
+    runtime fills at each tick's start; outside the digest),
+  - singletons (`#[component(singleton)]`: one value of the world, of no entity; a system names it
+    with `single(T)` or `single_mut(T)`, and only a serial or row-less one may write it).
 
   The engine hard-codes no component names.
 - **Native services are host systems.** `host(nav)`, `host(spatial)`, `host(nav_spawn)`,
@@ -164,7 +166,7 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     renderer runs with no sim (`--units 0`, GPU tests).
 - **Guests never see the ECS.** They talk to the engine over `ae_abi` (sim), `ae_render_abi` (a
   client module's scene half) and `ae-ui-sdk` (its HUD half). They build for WASM. A client
-  module reads the render world's R only as chunks of rows (`ae_world` imports,
+  module reads the render world's R only as chunks of rows, and its singletons (`ae_world` imports,
   `ae-render-sdk`'s `world`; Skirmish's module turns them into its instance rows and poses in
   `client/skirmish/src/feed.rs`), and only a sim stream system (`#[system(stream, ..)]`) decides
   what reaches it (Skirmish's: `games/skirmish/src/view.rs`): it gives each row a level, and

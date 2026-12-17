@@ -1208,8 +1208,8 @@ and the heap grew under 8-way load (263 -> 280 MiB) and then stopped.
   blocks a world leaves allocated stay allocated.
 
 Not done: per-worker bump arenas for parallel systems; enable-bit columns; structural apply batched by
-source/destination table (needs a design that keeps the key order's result); singletons and
-NOT/OPTIONAL terms in the SDK; editor hints in the schema; save→load→continue; cross-platform digest
+source/destination table (needs a design that keeps the key order's result);
+OPTIONAL terms in the SDK; editor hints in the schema; save→load→continue; cross-platform digest
 CI; per-system wall time inside a parallel layer.
 
 ### M2 progress
@@ -2264,7 +2264,7 @@ until 2026-12-16):
   winner: Victory, Defeat or Draw, or who won for a spectator, with the match's time (the HUD's clock stops
   there; the sim runs on).
   - The winner did not reach the client before: `Match` is `view = "always"`, but no stream system went over
-    its row, which has no `Position` or `Team`. `view_match` does. The golden bot match's digest is unchanged.
+    its row, which had no `Position` or `Team`. It is a singleton now, and `view_singles` sends it.
   - The screen follows from the view at every update (`client/skirmish/src/outcome.rs`), not from the moment
     of the win, so an observer switch or a module reload after the end shows the right one.
   - `ae-ui-sdk` version 8: `Command::Leave` (the client closes, as with Escape; there is no menu),
@@ -2286,6 +2286,27 @@ until 2026-12-16):
   - Not done: the digests since the last checkpoint of a game that ends in a rematch are not compared; a
     player cannot take a request back; the sides and the map stay the same; the bot of `ae-headless` asks at a
     tick, not at the match's end.
+- **Singletons** (2026-12-17): `#[component(singleton)]`, one value of the world and of no entity.
+  - A system sets one with `ae_sdk::set_single`, a command that applies when its layer is done (the world has
+    none before: `Run::single` gives an `Option`). `single(T)` and `single_mut(T)` order systems as a
+    component's `read` and `write` do, and the value is read and written in place: `ae_ecs` keeps it in the
+    world's pages. Only a `serial` system or one with no rows may write one.
+  - The derive gives it a trait of its own (`Singleton`, not `Component`), so it cannot be a query term, be
+    spawned or be added to an entity. Its view class is `never` or `always`. It has a digest part by its name.
+  - To the client: one stream system calls `Run::stream_singles`, which sends every `always` one; a system can
+    send a value made for the observer with `Run::stream_single`. The engine only copies. The module reads
+    them with `ae_render_sdk::world::single` (render contract version 10).
+  - The tools' inspections by name (`Runtime::rows`, `poke`, `--bisect`) show one as a row of entity 0.
+  - Skirmish's `Match` is the first. `publish_bases` and its `Base` events are gone: `orders` reads the bases
+    from the match.
+  - The goldens moved on purpose: `Match` was the first entity spawned, so every later entity has another id.
+    With a placeholder entity in its place the bot match kept its winner, its tick (21,731) and the hash of
+    every part but the match's and the events' (measured before the ground became a height per corner).
+    Without it, on the per-corner ground, allyteam 1 wins at tick 28,364 (29,351 with the entity), digest
+    `7e2bed3e…`, the same at 4 workers and at 1; the archives' run is `d7890a4c…`. `ae-headless --test replay`
+    damages row 16, not 17: the same unit as before.
+  - Tests: `ae_sim --test singles` (at 1, 2 and 4 workers) and `schema_records`, `every_observer_learns_who_won`.
+  - Not done: host systems and unit scripts cannot name one, one cannot be removed, and none is interpolated.
 - Not done: the game does not wait for a lost player (its units stand where they were ordered); a
   player who was not in the lobby cannot join late (a spectator can); players have numbers, no names;
   a client's load and lag are what it says of itself; the relay's own loss ends the game; every client has the whole
