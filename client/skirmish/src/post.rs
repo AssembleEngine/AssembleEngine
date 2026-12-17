@@ -290,7 +290,7 @@ impl Post {
             ],
             rates: [
                 if c.auto_exposure { 1.0 } else { 0.0 },
-                crate::lighting::KEY_LUMINANCE,
+                c.exposure_key,
                 crate::lighting::TOWARD_BRIGHTER_PER_SECOND,
                 crate::lighting::TOWARD_DARKER_PER_SECOND,
             ],

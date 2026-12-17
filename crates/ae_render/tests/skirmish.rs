@@ -3383,13 +3383,14 @@ fn auto_exposure_holds_the_key_across_sunlight() {
         height: 32,
         cell_size: 32.0,
     };
-    let render = |sun: f32, auto: bool, fog: bool| -> Vec<u8> {
+    let render = |sun: f32, auto: bool, fog: bool, settings: &str| -> Vec<u8> {
         let mut app = App::new(source.clone()).with_tone(ToneParams {
             sun_illuminance: sun,
             auto,
             bloom: 0.0,
             ..Default::default()
         });
+        app.settings += settings;
         if fog {
             app = app.with_vision(Arc::new(ae_render::terrain::view::VisionFeed::new(grid)));
         }
@@ -3437,12 +3438,20 @@ fn auto_exposure_holds_the_key_across_sunlight() {
             .sum::<f32>()
             / total
     };
+    let compensated = mean(&render(100_000.0, true, false, "tone.compensation=0.5\n"));
+    let manual = mean(&render(100_000.0, false, false, "tone.compensation=0.5\n"));
+    let render = |sun, auto, fog| render(sun, auto, fog, "");
     let bright_auto = mean(&render(100_000.0, true, false));
     let dim_auto = mean(&render(25_000.0, true, false));
     let bright_manual = mean(&render(100_000.0, false, false));
     let dim_manual = mean(&render(25_000.0, false, false));
     let fog_auto = mean(&render(100_000.0, true, true));
     let fog_manual = mean(&render(100_000.0, false, true));
+    assert!(
+        (compensated / bright_auto - 2.0_f32.sqrt()).abs() < 0.04,
+        "half a stop of compensation"
+    );
+    assert_eq!(manual, bright_manual, "manual EV ignores automatic compensation");
     let auto_ratio = bright_auto / dim_auto;
     let manual_ratio = bright_manual / dim_manual;
     let (fog_auto_ratio, fog_manual_ratio) = (fog_auto / bright_auto, fog_manual / bright_manual);

@@ -12,7 +12,7 @@
 //!   scales it in the tonemap by the eased EV against that reference.
 //!
 //! The scene's sun and sky default to 100 000 lx of direct normal sun and
-//! 20 000 lx of sky on an upward-facing surface (the `tone.sun` and
+//! 10 000 lx of sky on an upward-facing surface (the `tone.sun` and
 //! `tone.sky` settings override them), with tints normalised to unit
 //! luminance so the scalars are the illuminances. The
 //! horizon and fog use [`sky_radiance`]. The visible sky varies with
@@ -26,8 +26,8 @@ pub const SUN_ILLUMINANCE: f32 = 100_000.0;
 /// Sky irradiance on an upward-facing surface (lux): the default of
 /// `tone.sky`.
 pub const SKY_ILLUMINANCE: f32 = 10_000.0;
-/// Inverse metres. Atmospheric optical depth reaches one at 6 km.
-pub const FOG_DENSITY: f32 = 1.0 / 6000.0;
+/// Inverse metres. Atmospheric optical depth reaches one at 16 km.
+pub const FOG_DENSITY: f32 = 1.0 / 16_000.0;
 /// The sun's linear tint; normalised to unit luminance by [`sun_tint`].
 pub const SUN_TINT: [f32; 3] = [1.0, 0.95, 0.85];
 /// The sky's linear tint; normalised to unit luminance by [`sky_tint`].
@@ -44,9 +44,9 @@ pub const MIN_VISIBLE_ILLUMINANCE: f32 = 0.002;
 
 /// Auto-exposure's key: the display-linear luminance the metered scene's
 /// trimmed mean log luminance maps to. There is no tone curve, so white is
-/// log2(1 / key) = 3.18 stops above it. This controls the settled
+/// log2(1 / key) = 2.47 stops above it. This controls the settled
 /// image only. Manual exposure and the scene's storage EV are unchanged.
-pub const KEY_LUMINANCE: f32 = 0.11;
+pub const KEY_LUMINANCE: f32 = 0.18;
 /// The brightest auto-exposure (the lowest EV100), four EV above the
 /// reference sun's: an overcast dusk still gets the display's range. Night
 /// scenes are meant to stay dark, so the bound sits far above a real

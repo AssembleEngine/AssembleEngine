@@ -88,6 +88,8 @@ pub struct Config {
     /// Split tone strength (tone.grade). Zero bypasses it completely.
     pub grade: f32,
     pub auto_exposure: bool,
+    /// Automatic exposure target after the player's compensation in stops.
+    pub exposure_key: f32,
     /// The clouds (`clouds.*`; none by default).
     pub clouds: crate::clouds::Settings,
     /// The fog of war's grid as the shaders read it (cells wide, high,
@@ -181,6 +183,8 @@ impl Config {
                 0.0
             },
             bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
+            exposure_key: crate::lighting::KEY_LUMINANCE
+                * env.setting_or("tone.compensation", 0.0_f32).clamp(-2.0, 2.0).exp2(),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
             clouds: crate::clouds::Settings::new(env),
             tiers: crate::water::Tiers {
