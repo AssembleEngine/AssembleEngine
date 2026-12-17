@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 pub const MAP_JSON: &str = "map.json";
 pub const HEIGHT_PNG: &str = "height.png";
 pub const TYPES_PNG: &str = "types.png";
-/// The `map.json` version written, and the only one read.
+/// The `map.json` version.
 pub const VERSION: u32 = 2;
 /// Highest ground height, decimetres.
 pub const MAX_HEIGHT: u16 = 2400;
@@ -584,10 +584,10 @@ mod tests {
         check(
             &|f| {
                 let json = String::from_utf8(f[MAP_JSON].clone()).unwrap();
-                let old = json.replace("\"version\": 2", "\"version\": 1");
-                drop(f.insert(MAP_JSON.into(), old.into_bytes()))
+                let other = json.replace("\"version\": 2", "\"version\": 99");
+                drop(f.insert(MAP_JSON.into(), other.into_bytes()))
             },
-            "version 1 (this engine reads 2)",
+            "version 99 (this engine reads 2)",
         );
         check(
             &|f| {

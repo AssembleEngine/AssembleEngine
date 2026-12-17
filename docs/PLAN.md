@@ -14692,8 +14692,7 @@ neighbouring cells. Now (`ae_ground::version`):
   over the step's cost where it is and goes, so a path's cost is its time: 1.25 times on a road (the most), 0.67 in a
   forest, 0.59 in mud, slower uphill, no faster downhill. Uphill it gathers speed more slowly and downhill it brakes
   more slowly, to a quarter at the least. Overlays draw paths only. The reference simulation does the same.
-- **Map files** are version 2: `height.png` has a pixel per corner, in centimetres (0..=24000). Version 1
-  (a height per cell) is refused. The generators still make cells; each corner is the mean of those around it.
+- **Map files**: `height.png` has a pixel per corner, in centimetres (0..=24000). The generators still make cells; each corner is the mean of those around it.
 
 Passable cells per movement class, before and after, on land maps of 256, 1,024 and 2,560 cells: the same cells in
 number, and the same places reachable. On the water and coast maps they differ by at most 0.2% at 2,560 cells and 1%
