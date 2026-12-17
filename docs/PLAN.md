@@ -14682,7 +14682,7 @@ neighbouring cells. Now (`ae_ground::version`):
     bed and on the water over it. Corners that touch a blocked cell are left out: they belong to the rock's side;
   - each cell's mean height in decimetres, which only water depths need.
 - At 2,560 by 2,560 cells that is 13 MB of corners, 13 MB of flags and materials and 92 MB derived (26 of corner
-  slopes, 52 of cell slopes, 13 of means).
+  slopes, 26 of cell slopes, 26 of steepness, 13 of means).
 - **Edits**: a height edit sets or lowers the corners of its cells, so a rectangle is flat to its border, and a corner
   that different edits share takes the mean of what they ask. Craters dig corners, so a small one keeps its depth.
   Either changes the cells around, which nav repairs too (`TerrainPatch::touched_rects`).
@@ -14700,30 +14700,49 @@ number, and the same places reachable. On the water and coast maps they differ b
 at 256 (but for a pond of 20 ship cells, now 17), with the same places reachable. The generated lakes' banks ramp 40 dm a cell, not 50: 115 of 14,817
 bank cells were too steep for the heaviest class where the bank meets the lake's floor; 14 at the jagged rim still are.
 
-This broke old recordings and the bit-equality with pathsim on purpose. The golden bot match takes 29,351 ticks, not
+This broke old recordings and the bit-equality with pathsim on purpose. Pathsim has a height a cell, and a unit's
+speed there ignores the ground, so on the same map its path costs, its flow fields and its units' speeds are others.
+The crowd golden (avoidance and collision) is still pathsim's own value, and so is the hierarchy's (portals, regions,
+passable cells); terrain, context, flow field and the whole-tick reference run are pinned to this code. The service is
+still checked bit for bit against the reference simulation, which shares the new terrain and pace. The golden bot match takes 29,351 ticks, not
 21,731: its units cross forest and mud at their pace.
 
-Measured against `3504b294`, each version replaying its own recording of the 10,000-a-side bot battle, 8 workers, mean
-of a tick and its stream pass in ms. "Level map" is the same battle with the generated map made level, open, ordinary
-ground by a temporary patch, so that both versions do about the same work (18,256 and 18,299 streamed rows a tick):
+Measured against master (`c07ed641`, the same simulation as `3504b294`), each version replaying its own recording of
+the 10,000-a-side bot battle, 8 workers, mean of a tick and its stream pass in ms. "Level map" is the same battle with
+the generated map made level, open, ordinary ground by a temporary patch, so that both versions do about the same work
+(18,256 and 18,299 streamed rows a tick). "First" is the branch before the fixes below:
 
-| | PC before | PC now | Spark before | Spark now |
+| | PC master | PC first | PC now | Spark master | Spark first | Spark now |
+|---|---|---|---|---|---|---|
+| level map, ticks 1,500-2,050 (6 runs each, 2026-12-17) | 15.25 | 15.33 | 15.22 | 12.74 | 12.98 | 12.81 |
+
+"First" was 0.08 to 0.5 ms slower than master on the PC from one set of runs to another, 0.23 to 0.29 on the Spark.
+Profiled, the cost was in three places, none of which changed a result when fixed (the recordings made before replay
+to the same digests):
+
+- The flow-field search (background jobs) read 8 bytes a cell for a step's climb, the slopes with the steepness, where
+  it had read a 2-byte height. The two are apart now, and the search reads the cell it stands on once. A field still
+  takes 4 to 5% longer to build than master's: a climb is two slopes along the step, not a difference of heights.
+- Units' pace had a parallel pass of its own, and each unit read its cell twice. The steering pass reads it once. It
+  still takes 0.04 to 0.08 ms more than master's, which read nothing of the ground.
+- A commit of craters copied the page tables of six fields, 1,600 counted pointers each, where it had copied three.
+  What derives from a cell's corners shares a table, and a table nothing was written to is not copied. `host(ground)`
+  takes 0.02 ms more than master's on the PC and 0.04 on the Spark, for the slopes it keeps up to date.
+- `host(ground_units)` takes 0.04 and 0.07 ms less than master's: it reads the slopes it used to work out.
+
+The battle on the real map, "first" against master (2026-12-16):
+
+| | PC before | PC first | Spark before | Spark first |
 |---|---|---|---|---|
-| level map, ticks 1,500-2,050 (3 runs each) | 15.27 | 15.79 | 12.93 | 13.22 |
 | ticks 1,500-2,050 (4 runs each) | 15.14 | 12.96 | 12.70 | 10.90 |
 | ticks 500-1,000 (2 runs each) | 8.19 | 8.21 | | |
 | ticks 1,000-1,500 (2 runs each) | 11.26 | 9.23 | | |
 | ticks 2,050-2,500 (2 runs each) | 15.22 | 13.63 | | |
 | ticks 2,500-3,000 (2 runs each) | 14.58 | 13.33 | | |
 
-- The code costs 3% more on the PC and 2% on the Spark. `host(nav)` takes 0.2 ms more on both, where each moving unit
-  now reads its terrain type and slope for its speed and its acceleration; `host(ground)` 0.05 and 0.11 ms more;
-  `host(ground_units)` 0.03 and 0.07 ms less. The rest of the PC's difference is in the stream pass and
-  `host(spatial)`, whose code did not change; its cause is open. None of this was profiled.
-- The battle on the real map is lighter because it is another battle, not because the code is faster: 13,818 streamed
-  rows a tick against 17,289 in ticks 1,500-2,050. The gap narrows later but was still there at tick 3,000.
+- It is lighter because it is another battle, not because the code is faster: 13,818 streamed rows a tick against
+  17,289 in ticks 1,500-2,050. The gap narrows later but was still there at tick 3,000.
 - Peak memory of a 3,000-tick recording: 753 MB, before 650 MB.
-- TODO: one read of a unit's cell for both its speed and its acceleration.
 
 ## Test run times (2026-12-13)
 

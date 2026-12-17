@@ -1,6 +1,6 @@
 //! Golden digests for the navigation services.
 //!
-//! The crowd's value comes from running the same code
+//! The crowd's and the hierarchy's values come from running the same code
 //! (`common/golden_body.rs`) against the original `pathsim` prototype: a pass
 //! means that lift is bit-faithful. The others were pathsim's until the
 //! ground became a height per corner, and are this code's. The test must pass unchanged on every
