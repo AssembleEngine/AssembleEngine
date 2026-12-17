@@ -14,7 +14,7 @@
 //! - albedo: `R8G8B8A8_SRGB` 2D array, one layer per tileset layer, full
 //!   mip chain (made on the GPU from mip 0, `upload::image_mipped`); RGB =
 //!   albedo, A = height (linear in an sRGB format);
-//! - normals: `R8G8_UNORM` 2D array, same shape; tangent-space x, y (z is
+//! - normals: `R8G8B8A8_UNORM` (B = squared XY length) 2D array, same shape; tangent-space x, y (z is
 //!   reconstructed), y along the texture's v axis.
 
 pub const MAX_LAYERS: usize = 8;
@@ -257,7 +257,7 @@ impl Tileset {
     pub fn bytes(&self) -> usize {
         self.layers
             .iter()
-            .map(|l| (l.albedo.len() + l.normal.len()) * 4 / 3)
+            .map(|l| (l.albedo.len() + 2 * l.normal.len()) * 4 / 3)
             .sum()
     }
 }

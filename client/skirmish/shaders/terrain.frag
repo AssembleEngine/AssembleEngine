@@ -129,14 +129,19 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
 
 // One projected layer: albedo (a = height) and the world normal with the
 // layer's detail applied.
-struct Tap { vec4 albedo; vec3 normal; };
+struct Tap { vec4 albedo; vec3 normal; float variance; };
 
 // One texel of a layer: albedo (a = height) and the tangent-space normal's
 // x, y (-1..1, before the layer's strength).
-struct Texel { vec4 albedo; vec2 normal; };
+struct Texel { vec4 albedo; vec2 normal; float variance; };
 
 Texel texel(float l, vec2 uv, vec2 gx, vec2 gy) {
-    return Texel(textureGrad(tileAlbedo, vec3(uv, l), gx, gy), textureGrad(tileNormal, vec3(uv, l), gx, gy).xy * 2.0 - 1.0);
+    // The same footprint for both moments, including between mip levels.
+    // Integrate normals over two pixels to suppress subpixel glints even
+    // where anisotropy keeps the albedo sharp along the short axis.
+    vec3 m = textureGrad(tileNormal, vec3(uv, l), 2.0 * gx, 2.0 * gy).rgb;
+    vec2 xy = m.xy * 2.0 - 1.0;
+    return Texel(textureGrad(tileAlbedo, vec3(uv, l), gx, gy), xy, max(m.z - dot(xy, xy), 0.0));
 }
 
 // Per seed (anti-tiling): the rotation's cos and sin and the offset, a
@@ -233,7 +238,7 @@ Texel layerTexel(uint layer, vec2 uv, vec2 gx, vec2 gy) {
     float k = inversesqrt(dot(wt, wt));
     vec4 albedo = (a.albedo * wt.x + b.albedo * wt.y - mean) * k + mean;
     vec2 normal = (a.normal * wt.x + b.normal * wt.y) * k;
-    return Texel(clamp(albedo, 0.0, 1.0), normal);
+    return Texel(clamp(albedo, 0.0, 1.0), normal, dot(wt * wt, vec2(a.variance, b.variance)) * k * k);
 }
 
 // Sample `layer` projected along the axes weighted by `axes` (x, y, z
@@ -249,6 +254,7 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
     vec3 sg = vec3(n.x < 0.0 ? -1.0 : 1.0, n.y < 0.0 ? -1.0 : 1.0, n.z < 0.0 ? -1.0 : 1.0);
     vec4 a = vec4(0.0);
     vec3 w = vec3(0.0);
+    float variance = 0.0;
     if (axes.x > 0.0) {
         vec2 uv = vec2(P.z * sg.x, P.y) * k;
         vec2 gx = vec2(dx.z * sg.x, dx.y) * k, gy = vec2(dy.z * sg.x, dy.y) * k;
@@ -257,6 +263,7 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
         float tz = sqrt(max(1.0 - dot(t, t), 0.0));
         t.x *= sg.x;
         vec3 tn = vec3(t + n.zy, tz * n.x);
+        variance += axes.x * x.variance;
         a += axes.x * x.albedo;
         w += axes.x * tn.zyx;
     }
@@ -268,6 +275,7 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
         float tz = sqrt(max(1.0 - dot(t, t), 0.0));
         t.x *= sg.y;
         vec3 tn = vec3(t + n.xz, tz * n.y);
+        variance += axes.y * x.variance;
         a += axes.y * x.albedo;
         w += axes.y * tn.xzy;
     }
@@ -279,10 +287,11 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
         float tz = sqrt(max(1.0 - dot(t, t), 0.0));
         t.x *= -sg.z;
         vec3 tn = vec3(t + n.xy, tz * n.z);
+        variance += axes.z * x.variance;
         a += axes.z * x.albedo;
         w += axes.z * tn.xyz;
     }
-    return Tap(a, normalize(w));
+    return Tap(a, normalize(w), variance * strength * strength);
 }
 
 vec3 triplanarAxes(vec3 n) {
@@ -431,7 +440,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float slope = 1.0 - mix(n.y, groundN.y, tiles.params.w);
     float cliff = smoothstep(tiles.params.x, tiles.params.y, slope);
     layer[2] = tiles.materials[mats[0]].y;
-    taps[2] = cliff > 0.0 ? cliffTap(layer[2], P, dx, dy, n) : Tap(vec4(0.0), n);
+    taps[2] = cliff > 0.0 ? cliffTap(layer[2], P, dx, dy, n) : Tap(vec4(0.0), n, 0.0);
     w[0] = wc[0] * (1.0 - cliff);
     w[1] = wc[1] * (1.0 - cliff);
     w[2] = cliff;
@@ -479,11 +488,13 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
     float total = 0.0;
     float relief = 0.0;
+    float variance = 0.0;
     for (int i = 0; i < 3; i++) {
         float b = w[i] > 0.0 ? max(tall[i] + w[i] - floorH, 0.0) : 0.0;
         // Keep the height-defined rock edge across a sloping cliff.
         b = mix(b, w[i] * tiles.params.z, coverage);
         s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered[i]);
+        variance += b * taps[i].variance;
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
         s.roughness += b * tiles.roughness[layer[i]].x;
@@ -535,6 +546,10 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
     float flatten = mix(smoothstep(0.65, 2.1, footprint), 1.0, 0.7 * settle);
     s.normal = normalize(mix(s.normal / total, n, flatten));
+    // Add unresolved slope variance per axis to GGX alpha squared.
+    float alpha = s.roughness * s.roughness;
+    float detail = 1.0 - flatten;
+    s.roughness = sqrt(sqrt(min(1.0, alpha * alpha + 0.5 * detail * detail * variance / total)));
     return s;
 }
 

@@ -214,7 +214,10 @@ impl Ground {
                 t.validate().map_err(anyhow::Error::msg)?;
                 // Mip 0 of each layer; the mips are made on the GPU.
                 let albedo: Vec<&[u8]> = t.layers.iter().map(|l| l.albedo.as_slice()).collect();
-                let normal: Vec<&[u8]> = t.layers.iter().map(|l| l.normal.as_slice()).collect();
+                // Average both moments in the existing mip chain. Renormalising
+                // each mip would lose the spread of normals in its footprint.
+                let moments: Vec<Vec<u8>> = t.layers.iter().map(|l| normal_moments(&l.normal)).collect();
+                let normal: Vec<&[u8]> = moments.iter().map(Vec::as_slice).collect();
                 (
                     upload::image_mipped(
                         gpu,
@@ -228,11 +231,11 @@ impl Ground {
                     )?,
                     upload::image_mipped(
                         gpu,
-                        vk::Format::R8G8_UNORM,
+                        vk::Format::R8G8B8A8_UNORM,
                         t.size,
                         t.size,
                         &normal,
-                        MipFilter::Normal,
+                        MipFilter::Average,
                         array,
                         "tileset normals",
                     )?,
@@ -251,10 +254,10 @@ impl Ground {
                 )?,
                 upload::image_layers(
                     gpu,
-                    vk::Format::R8G8_UNORM,
+                    vk::Format::R8G8B8A8_UNORM,
                     1,
                     1,
-                    &[vec![&[128u8, 128][..]]],
+                    &[vec![&[128u8, 128, 0, 0][..]]],
                     array,
                     "tileset normals",
                 )?,
@@ -430,9 +433,29 @@ fn destroy(gpu: &GpuDevice, i: &mut Images) {
     }
 }
 
+/// RG retains the original tangent XY. B stores their squared length.
+fn normal_moments(rg: &[u8]) -> Vec<u8> {
+    rg.as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|p| {
+            let x = 2 * i32::from(p[0]) - 255;
+            let y = 2 * i32::from(p[1]) - 255;
+            [p[0], p[1], ((x * x + y * y + 127) / 255).min(255) as u8, 0]
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opposing_normals_keep_their_second_moment() {
+        assert_eq!(
+            normal_moments(&[0, 128, 255, 128, 128, 128]),
+            [0, 128, 255, 0, 255, 128, 255, 0, 128, 128, 0, 0]
+        );
+    }
 
     #[test]
     fn water_mask_tracks_overlapping_rectangles_and_exact_water_level() {

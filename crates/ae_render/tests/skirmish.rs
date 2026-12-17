@@ -5435,7 +5435,8 @@ fn tileset_boundaries_are_irregular_and_bounded() {
 
 /// Anti-tiling on flat fields of mud (temperate layer 6, 20 m repeats) and
 /// grass (layer 0, 24 m), from straight above,
-/// about 20 repeats across: without it the image correlates with itself
+/// about 14 repeats across so detail survives the normal filter.
+/// Without anti-tiling the image correlates with itself
 /// shifted by one repeat (above its correlation at 1.5 repeats, the broad
 /// variation's share); with it much less, while the mean and the
 /// contrast (standard deviation) stay close, as the variance-preserving
@@ -5454,7 +5455,7 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
                 |_, _| material,
                 Some(Arc::new(t)),
                 false,
-                300.0,
+                240.0,
                 None,
             );
             let (x0, y0) = project(0.0, 0.0, 50.0);
@@ -5524,9 +5525,8 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
             base(&luma_on)
         );
         eprintln!("  mean {mean_off:.1} / {mean_on:.1}; sd {sd_off:.2} / {sd_on:.2}");
-        // Measured above the baseline: mud 0.44 off, 0.20 at degree 0.1,
-        // 0.09 on; grass 0.35 off, 0.17, 0.12 on. The patches of settled
-        // soil hide part of the repeat without anti-tiling too.
+        // The patches of settled soil hide part of the repeat even
+        // without anti-tiling. Require a measurable signal in both layers.
         assert!(c_off > 0.3, "without anti-tiling the field repeats: {c_off:.3}");
         assert!(
             c_soft < c_off * 0.7 && c_soft > c_on,

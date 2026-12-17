@@ -249,6 +249,7 @@ impl Samplers {
         let nearest = clamp(tvk::FILTER_NEAREST, tvk::MIPMAP_NEAREST);
         let linear = clamp(tvk::FILTER_LINEAR, tvk::MIPMAP_NEAREST);
         let repeat = Sampler {
+            anisotropy: 8.0,
             mipmap: tvk::MIPMAP_LINEAR,
             address: [tvk::ADDRESS_REPEAT, tvk::ADDRESS_REPEAT, tvk::ADDRESS_CLAMP_TO_EDGE],
             ..linear
