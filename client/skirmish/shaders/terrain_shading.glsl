@@ -114,3 +114,19 @@ float valueNoise(vec2 p) {
           d = hash12(vec2(k + ivec2(1, 1)));
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
+
+// Three independent ones, for little more than the price of one.
+vec3 hash32(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+vec3 valueNoise3(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 t = f * f * (3.0 - 2.0 * f);
+    ivec2 k = ivec2(i);
+    vec3 a = hash32(vec2(k)), b = hash32(vec2(k + ivec2(1, 0))), c = hash32(vec2(k + ivec2(0, 1))),
+         d = hash32(vec2(k + ivec2(1, 1)));
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}

@@ -36,7 +36,7 @@ Swell surfaceSwell() {
 const float RIPPLE_LOOP = 12.0;
 const float OCTAVE_SCALE = 0.021;
 // Metres a pixel over which they go over to an untiled copy.
-const vec2 RIPPLE_UNTILED = vec2(0.25, 0.7);
+const vec2 RIPPLE_UNTILED = vec2(0.3, 0.5);
 
 vec3 animatedNormal(vec2 uv, float t) {
     float frames = float(textureSize(rippleTex, 0).z);
@@ -265,8 +265,11 @@ vec2 swellShadeGrad(Swell s, vec2 p, float t, float pix, out float lost) {
         if (broken > 0.0) {
             float travel = t * SWELL_SPEED[i] * sqrt(s.scale);
             vec2 q = (p * k + swellDir(s, i) * (0.5 * travel)) / 6.2831853 + float(i) * vec2(37.7, 11.3);
-            phase += 11.0 * (valueNoise(q * 0.27) - 0.5) + 4.0 * (valueNoise(q.yx * 0.47 + 5.3) - 0.5);
-            float group = 1.8 * smoothstep(0.3, 0.75, valueNoise(q * 0.37 + 19.1));
+            // Three noises from one lattice: two bend the crests, one groups
+            // them.
+            vec3 n = valueNoise3(q * 0.33 + 19.1);
+            phase += 10.0 * (n.x - 0.5) + 5.0 * (n.y - 0.5);
+            float group = 1.8 * smoothstep(0.3, 0.75, n.z);
             wave = mix(wave, group * (0.5 + 0.5 * sin(phase)) * cos(phase), broken);
         }
         grad += swellDir(s, i) * (a * wave * resolved);

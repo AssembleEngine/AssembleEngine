@@ -178,6 +178,13 @@ const vec4 ANTI_TILING_SEEDS[16] = vec4[](
 // number of versions and each version's transform, so it is a continuous
 // control, not a switch.
 #define antiTilingNoise AE_S2D(11, 2)
+
+// The same noise as a broad field over the ground: `pixel` a pixel's size
+// in its repeats. One mip for both axes; the features are wide and soft.
+float fieldNoise(vec2 uv, float pixel) {
+    return textureLod(antiTilingNoise, uv, log2(max(pixel * float(textureSize(antiTilingNoise, 0).x), 1.0))).r;
+}
+
 const float ANTI_TILING_NOISE_SCALE = 1.0 / 48.0; // 16 features per texture
 const float ANTI_TILING_VERSIONS = 8.0;          // at degree 1
 // The part of each index step where two versions blend (Quilez: 0.2..0.8;
@@ -322,20 +329,32 @@ struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; };
 // The shares of the map's eight materials around `p` (cells, from a cell's
 // centre): a cubic B-spline over the 4x4 cells. Blending the nearest four
 // alone prints the cells' staircase on a boundary; this rounds it off.
-void materialShares(vec2 p, out vec4 lo, out vec4 hi) {
-    ivec2 c0 = ivec2(floor(p)), last = ivec2(u.map.xy) - 1;
-    vec2 f = p - vec2(c0), g = 1.0 - f;
-    vec2 w[4] = vec2[](g * g * g / 6.0, (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
-                       (4.0 - 6.0 * g * g + 3.0 * g * g * g) / 6.0, f * f * f / 6.0);
+// False, with the material in `only`, where the 16 cells share one.
+bool materialShares(vec2 p, out vec4 lo, out vec4 hi, out uint only) {
+    vec2 c0 = floor(p);
+    // Four gathers of 2x2 cells; the sampler clamps at the map's edge.
+    uvec4 g[4];
+    for (int i = 0; i < 4; i++) {
+        g[i] = min(textureGather(materialTex, (c0 + vec2(2 * (i & 1), i & 2)) / u.map.xy, 0), uvec4(7u));
+    }
     lo = hi = vec4(0.0);
-    for (int y = 0; y < 4; y++) {
-        for (int x = 0; x < 4; x++) {
-            uint m = min(texelFetch(materialTex, clamp(c0 + ivec2(x, y) - 1, ivec2(0), last), 0).r, 7u);
-            float share = w[x].x * w[y].y;
-            lo += share * vec4(equal(uvec4(m), uvec4(0u, 1u, 2u, 3u)));
-            hi += share * vec4(equal(uvec4(m), uvec4(4u, 5u, 6u, 7u)));
+    only = g[0].x;
+    if (g[0] == uvec4(only) && g[1] == uvec4(only) && g[2] == uvec4(only) && g[3] == uvec4(only)) {
+        return false;
+    }
+    vec2 f = p - c0, h = 1.0 - f;
+    vec2 w[4] = vec2[](h * h * h / 6.0, (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
+                       (4.0 - 6.0 * h * h + 3.0 * h * h * h) / 6.0, f * f * f / 6.0);
+    for (int i = 0; i < 4; i++) {
+        vec2 x = vec2(w[2 * (i & 1)].x, w[2 * (i & 1) + 1].x), y = vec2(w[i & 2].y, w[(i & 2) + 1].y);
+        // A gather's order: (0, 1), (1, 1), (1, 0), (0, 0).
+        vec4 share = x.xyyx * y.yyxx;
+        for (int k = 0; k < 4; k++) {
+            lo += share[k] * vec4(equal(uvec4(g[i][k]), uvec4(0u, 1u, 2u, 3u)));
+            hi += share[k] * vec4(equal(uvec4(g[i][k]), uvec4(4u, 5u, 6u, 7u)));
         }
     }
+    return true;
 }
 
 // Take the largest share out of `lo` and `hi`: its material and its size.
@@ -356,8 +375,8 @@ uint takeShare(inout vec4 lo, inout vec4 hi, out float share) {
 // `bed`: the ground's height at the pixel from the heightfield. P.y is the
 // mesh's, metres off it in a distant view.
 Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
-    uint mats[4] = uint[](0u, 0u, 0u, 0u);
-    float wc[4] = float[](1.0, 0.0, 0.0, 0.0);
+    uint mats[2] = uint[](0u, 0u);
+    float wc[2] = float[](1.0, 0.0);
     // Meandering boundaries: displace the cell lookup by a smooth value
     // noise (features of `1 / warp.y` world units, two octaves), so
     // boundaries cut across cells instead of tracing their edges.
@@ -367,40 +386,45 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     vec2 p = cell + (vec2(wx, wy) - 0.5) * 2.0 * tiles.warp.x - 0.5;
     if ((u.cfg.z & FLAG_MATERIALS) != 0u) {
         vec4 lo, hi;
-        materialShares(p, lo, hi);
-        // To the power 1.5 the wide kernel's slope across a boundary is one
-        // a cell, as between the nearest cells, so the blend below is as
-        // narrow and frays as far.
-        float sum = 0.0;
-        for (int i = 0; i < 4; i++) {
-            mats[i] = takeShare(lo, hi, wc[i]);
-            wc[i] *= sqrt(wc[i]);
-            sum += wc[i];
+        if (materialShares(p, lo, hi, mats[0])) {
+            // The two largest shares, less the third's: where the second and
+            // the third change places both are 0, so nothing jumps, and
+            // between two materials they are the shares themselves.
+            float third;
+            mats[0] = takeShare(lo, hi, wc[0]);
+            mats[1] = takeShare(lo, hi, wc[1]);
+            third = max(max(max(lo.x, lo.y), max(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));
+            vec2 two = max(vec2(wc[0], wc[1]) - third, vec2(1e-6, 0.0));
+            // To the power 1.5 the wide kernel's slope across a boundary is
+            // one a cell, as between the nearest cells, so the blend below
+            // is as narrow and frays as far.
+            two *= sqrt(two);
+            two /= two.x + two.y;
+            wc[0] = two.x;
+            wc[1] = two.y;
         }
-        for (int i = 0; i < 4; i++) wc[i] /= sum;
     }
 
-    Tap taps[5];
-    uint layer[5];
-    float w[5];
-    vec3 groundN = vec3(0.0);
+    Tap taps[3];
+    uint layer[3];
+    float w[3];
     // Explicit gradients make branching safe: a material without a share, or
-    // with an earlier one's layer, reuses its tap (inside a material all do),
+    // with the first one's layer, reuses its tap (inside a material it does),
     // and the cliff layer is sampled only where the cliff mask is not 0.
     // Indices stay constant (no runtime indexing into the tap array).
-    for (int i = 0; i < 4; i++) layer[i] = tiles.materials[mats[wc[i] > 0.0 ? i : 0]].x;
+    layer[0] = tiles.materials[mats[0]].x;
+    layer[1] = wc[1] > 0.0 ? tiles.materials[mats[1]].x : layer[0];
     taps[0] = groundTap(layer[0], P, dx, dy, n);
     taps[1] = layer[1] == layer[0] ? taps[0] : groundTap(layer[1], P, dx, dy, n);
-    taps[2] = layer[2] == layer[0] ? taps[0] : layer[2] == layer[1] ? taps[1] : groundTap(layer[2], P, dx, dy, n);
-    taps[3] = layer[3] == layer[0] ? taps[0] : layer[3] == layer[1] ? taps[1] : layer[3] == layer[2] ? taps[2] : groundTap(layer[3], P, dx, dy, n);
-    for (int i = 0; i < 4; i++) groundN += wc[i] * taps[i].normal;
+    vec3 groundN = wc[0] * taps[0].normal + wc[1] * taps[1].normal;
     groundN = normalize(groundN);
     float slope = 1.0 - mix(n.y, groundN.y, tiles.params.w);
     float cliff = smoothstep(tiles.params.x, tiles.params.y, slope);
-    layer[4] = tiles.materials[mats[0]].y;
-    taps[4] = cliff > 0.0 ? cliffTap(layer[4], P, dx, dy, n) : Tap(vec4(0.0), n);
-    for (int i = 0; i < 4; i++) w[i] = wc[i] * (1.0 - cliff);
-    w[4] = cliff;
+    layer[2] = tiles.materials[mats[0]].y;
+    taps[2] = cliff > 0.0 ? cliffTap(layer[2], P, dx, dy, n) : Tap(vec4(0.0), n);
+    w[0] = wc[0] * (1.0 - cliff);
+    w[1] = wc[1] * (1.0 - cliff);
+    w[2] = cliff;
 
     // Once several metres fit in a pixel, a height winner flickers
     // between cells. Integrate their coverage instead and let the last
@@ -418,8 +442,8 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     if (middle > 0.0) {
         mat2 a = mat2(0.8, 0.6, -0.6, 0.8) / 840.0;
         mat2 b = mat2(0.6, -0.8, 0.8, 0.6) / 224.0;
-        float broad = textureGrad(antiTilingNoise, a * P.xz, a * dx.xz, a * dy.xz).r;
-        float fine = textureGrad(antiTilingNoise, b * P.xz, b * dx.xz, b * dy.xz).r;
+        float broad = fieldNoise(a * P.xz, footprint / 840.0);
+        float fine = fieldNoise(b * P.xz, footprint / 224.0);
         deposit = 0.63 * broad + 0.37 * fine;
     }
     float settle = middle * smoothstep(0.18, 0.78, deposit) * (1.0 - cliff);
@@ -430,10 +454,10 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // The layers' relief frays the boundaries on land while a pixel still
     // resolves it. Under water, where the ripples themselves scatter away,
     // it would only comb the edges of the rock and weed beds.
-    float filtered[5];
-    float tall[5];
+    float filtered[3];
+    float tall[3];
     float top = -1e9;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 3; i++) {
         filtered[i] = smoothstep(0.055, 0.14, footprint * tiles.layers[layer[i]].x);
         filtered[i] = mix(filtered[i], 1.0, 0.64 * settle);
         filtered[i] = mix(filtered[i], 1.0, 0.86 * submerged);
@@ -445,7 +469,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
     float total = 0.0;
     float relief = 0.0;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 3; i++) {
         float b = w[i] > 0.0 ? max(tall[i] + w[i] - floorH, 0.0) : 0.0;
         // Keep the height-defined rock edge across a sloping cliff.
         b = mix(b, w[i] * tiles.params.z, coverage);
@@ -466,9 +490,9 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     if (overview > 0.0) {
         float scale = tiles.warp.w / 56.0;
         mat2 r = mat2(0.8, 0.6, -0.6, 0.8) * (scale * 2.3);
-        float region = textureGrad(antiTilingNoise, P.xz * scale, dx.xz * scale, dy.xz * scale).r;
-        float local = textureGrad(antiTilingNoise, r * P.xz, r * dx.xz, r * dy.xz).r;
-        float grain = textureGrad(antiTilingNoise, m * 0.25, dx.xz * tiles.warp.w * 0.25, dy.xz * tiles.warp.w * 0.25).r;
+        float region = fieldNoise(P.xz * scale, footprint * scale);
+        float local = fieldNoise(r * P.xz, footprint * scale * 2.3);
+        float grain = fieldNoise(m * 0.25, footprint * tiles.warp.w * 0.25);
         macroNoise = mix(macroNoise, 0.42 * region + 0.22 * local + 0.14 * macroNoise + 0.22 * grain, overview);
     }
     macroNoise = mix(macroNoise, deposit, 0.48 * middle);
