@@ -41,16 +41,18 @@ vec3 pq(vec3 nits) {
 }
 
 // Half a code of noise either way before the sRGB attachment rounds to 8
-// bits, so a smooth sky shows no rings: a pixel's mean stays its value, and
-// a colour that is a code already all but keeps it. The same every frame
-// (interleaved gradient noise, Jimenez 2014), a third of a period apart in
-// the channels so their errors do not add up to a brightness.
+// bits, so a smooth sky shows no rings: a pixel's mean stays its value. The
+// same every frame (interleaved gradient noise, Jimenez 2014), a third of a
+// period apart in the channels so their errors do not add up to a
+// brightness. It fades out over the first code and the last, so black and
+// white stay exact.
 vec3 dither8(vec3 linear) {
     float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     vec3 noise = fract(n + vec3(0.0, 1.0 / 3.0, 2.0 / 3.0)) - 0.5;
     // Linear light per unit of the sRGB curve, at this value.
     vec3 slope = max(2.2749 * pow(linear, vec3(0.583333)), vec3(1.0 / 12.92));
-    return linear + noise * slope / 255.0;
+    vec3 ends = clamp(255.0 * min(12.92 * linear, (1.0 - linear) / 2.2749), 0.0, 1.0);
+    return linear + noise * ends * slope / 255.0;
 }
 
 void main() {

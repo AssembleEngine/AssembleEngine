@@ -1193,7 +1193,8 @@ fn encode_values(
 
 /// The SDR encode's noise hides the 8-bit steps and nothing more: over a
 /// block of pixels the mean code is the value's own, between two codes too,
-/// and no pixel is further off than the two codes around it. The tolerance
+/// no pixel is further off than the two codes around it, and black and white
+/// stay exact at every pixel. The tolerance
 /// is the hardware's: an sRGB attachment may round 0.1 of a code off, and
 /// an RTX 3060 Ti does at some values.
 #[test]
@@ -1234,7 +1235,17 @@ fn post_encode_dithers_sdr_around_the_value() {
             let got: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|p| p[channel] as f32).collect();
             let mean = got.iter().sum::<f32>() / got.len() as f32;
             assert!(got.iter().all(|g| (g - code).abs() < 1.1), "code {code}");
-            assert!((mean - code).abs() < 0.2, "code {code} channel {channel}: mean {mean}");
+            let exact = code == 0.0 || code == 255.0;
+            assert!(
+                !exact || got.iter().all(|g| *g == code),
+                "code {code} channel {channel} is not exact"
+            );
+            // Within a code of the ends the noise is fading out.
+            let fades = !(1.0..=254.0).contains(&code);
+            assert!(
+                fades || (mean - code).abs() < 0.2,
+                "code {code} channel {channel}: mean {mean}"
+            );
         }
     }
     assert_clean(&gpu);
