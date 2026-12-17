@@ -83,7 +83,8 @@
 //! rest pose. A model shows the class colour (and the enemy tint) only on
 //! its `ae.class_colour` materials.
 //!
-//! Controls: WASD / arrows pan, wheel zooms (a glide: `Zoom`), right- or
+//! Controls: WASD / arrows pan, wheel zooms (a glide: `Zoom`; at the closest
+//! distance, looking down, it lowers a raised orbit point to the ground), right- or
 //! middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page Up/Page Down raise and lower the
 //! orbit point (Home: back to the ground), shift faster; `+`/`-` sim speed (doubles
 //! with no upper limit; the sim becomes compute-bound; `--sim-speed X|max` sets
@@ -1613,7 +1614,16 @@ fn steer(
             .info
             .water_level
             .is_some_and(|level| view.camera_focus.unwrap_or(ground) < level);
-    camera.distance = zoom.step(camera.distance, events.wheel, dt, (min_zoom(submerged), w.max(h) * 2.0));
+    let min = min_zoom(submerged);
+    camera.distance = zoom.step(camera.distance, events.wheel, dt, (min, w.max(h) * 2.0));
+    // Closer than the closest: looking down, the wheel goes on by lowering
+    // a raised orbit point to the ground. Looking up it would only move
+    // away from what the camera shows.
+    if view.camera_focus.is_none() || camera.pitch <= 0.0 {
+        zoom.stop_sinking();
+    }
+    let sink = zoom.sink(dt);
+    view.camera_focus = sunk(view.camera_focus, ground, min, sink);
     if events.pressed & (keys::PLUS | keys::MINUS) != 0 {
         if events.pressed & keys::PLUS != 0 {
             sim_speed.faster();
@@ -1690,9 +1700,10 @@ fn steer(
     }
     if events.pressed & keys::P != 0 {
         let c = &view.camera;
-        let focus = view.camera_focus.map_or_else(String::new, |y| format!(",{y:.2}"));
-        // The distance the wheel's glide ends at: the line places the
-        // camera where it settles.
+        // The distance and the orbit point the wheel's glide ends at: the
+        // line places the camera where it settles.
+        let focus = sunk(view.camera_focus, ground, min, zoom.over);
+        let focus = focus.map_or_else(String::new, |y| format!(",{y:.2}"));
         println!(
             "--camera {:.0},{:.0},{:.0},{:.3},{:.3}{focus}  (error target {:.2} px)",
             c.target.x,
@@ -1720,7 +1731,9 @@ fn scaling(o: &Options) -> Result<Option<ae_render::scaling::Scaling>> {
 /// than the finest shadow cascades' fade (a tenth of an octave,
 /// `client/skirmish/src/shadows.rs`), so every shadow's texel size could
 /// switch in one frame. A distance set by anything else (`--camera`, the
-/// test rigs) is taken as it is: the aim snaps to it.
+/// test rigs) is taken as it is: the aim snaps to it. Notches in past the
+/// closest distance lower a raised orbit point instead ([`Zoom::sink`],
+/// [`sunk`]), with the same glide.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Zoom {
     /// The distance the wheel aims at.
@@ -1728,6 +1741,9 @@ pub struct Zoom {
     /// The distance this zoom last gave the camera (`None` before the first
     /// frame).
     set: Option<f32>,
+    /// The notches turned in past the closest distance and not yet glided,
+    /// as the logarithm of their factor.
+    over: f32,
 }
 
 impl Zoom {
@@ -1743,8 +1759,15 @@ impl Zoom {
         if self.set != Some(distance) {
             distance = distance.clamp(min, max);
             self.aim = distance;
+            self.over = 0.0;
         }
-        self.aim = (self.aim * Self::NOTCH.powf(wheel)).clamp(min, max);
+        let aim = self.aim * Self::NOTCH.powf(wheel);
+        if wheel > 0.0 && aim < min {
+            self.over += (min / aim).ln();
+        } else if wheel < 0.0 {
+            self.over = 0.0;
+        }
+        self.aim = aim.clamp(min, max);
         let left = (distance / self.aim).ln() * (-dt / Self::EASE).exp();
         // Within a hundredth of a percent: there.
         let next = if left.abs() < 1e-4 {
@@ -1754,6 +1777,19 @@ impl Zoom {
         };
         self.set = Some(next);
         next
+    }
+
+    /// The part of the notches past the closest distance that glides in this
+    /// frame, for [`sunk`].
+    fn sink(&mut self, dt: f32) -> f32 {
+        let left = self.over * (-dt / Self::EASE).exp();
+        let left = if left < 1e-4 { 0.0 } else { left };
+        std::mem::replace(&mut self.over, left) - left
+    }
+
+    /// Drop the notches past the closest distance: there is nothing to lower.
+    fn stop_sinking(&mut self) {
+        self.over = 0.0;
     }
 
     /// Where the camera at `distance` settles: the wheel's aim while it
@@ -1777,6 +1813,19 @@ fn orbit_height(focus: Option<f32>, ground: f32, climb: f32) -> Option<f32> {
         None if climb == 0.0 => None,
         focus => Some((focus.unwrap_or(ground) + climb).max(ground)),
     }
+}
+
+/// The orbit point's fixed height after the wheel zoomed in by `sink` (the
+/// logarithm of the factor) past the closest distance `min`. The height over
+/// the ground plus `min` shrinks by the factor, as the distance does in a
+/// zoom, so the point reaches the ground after finitely many notches, and
+/// then follows it (`None`).
+fn sunk(focus: Option<f32>, ground: f32, min: f32, sink: f32) -> Option<f32> {
+    if sink <= 0.0 {
+        return focus;
+    }
+    let height = (focus? - ground + min) * (-sink).exp() - min;
+    (height > 0.0).then_some(ground + height)
 }
 
 /// Apply `--camera`.
@@ -2808,6 +2857,74 @@ mod tests {
         // The wheel goes down to the seabed only under water.
         assert!(min_zoom(true) < min_zoom(false));
         assert_eq!(min_zoom(false), 20.0);
+    }
+
+    /// The wheel alone dives from an orbit point pinned in the air
+    /// (`--camera ..,110`): past the closest distance it lowers the point,
+    /// which then follows the ground.
+    #[test]
+    fn the_wheel_lowers_a_raised_orbit_point_into_the_water() {
+        let source = nav_source(&ae_nav::scenario::coast_terrain(256));
+        let level = source.info.water_level.expect("the coast has water");
+        let speed = sim::SimSpeed::default();
+        let (w, h) = source.info.extent();
+        let start = |pitch: f32| {
+            let mut view = TerrainView::new(&source);
+            let at = [w * 0.7, h * 0.5, 20.0, 2.474, pitch];
+            place_camera(&mut view, Some(at), Some(110.0));
+            (view, Zoom::default())
+        };
+        // A frame of `1 / fps` seconds with `wheel` notches.
+        let frame = |(view, zoom): &mut (TerrainView, Zoom), wheel: f32, fps: f32| {
+            let events = ae_render::window::WindowEvents {
+                wheel,
+                ..Default::default()
+            };
+            let held = HeldKeys::default();
+            steer(held, (1600, 900), &events, view, &source, 1.0 / fps, &speed, true, zoom);
+        };
+        let mut rig = start(1.249);
+        frame(&mut rig, 0.0, 60.0);
+        assert_eq!((rig.0.camera.distance, rig.0.camera_focus), (20.0, Some(110.0)));
+
+        // A notch glides, and lands at the same height at any frame rate.
+        let sunk_by = |fps: f32| {
+            let mut rig = start(1.249);
+            frame(&mut rig, 1.0, fps);
+            let first = 110.0 - rig.0.camera_focus.unwrap();
+            for _ in 0..fps as u32 {
+                frame(&mut rig, 0.0, fps);
+            }
+            (first, 110.0 - rig.0.camera_focus.unwrap())
+        };
+        let ((first, slow), (_, fast)) = (sunk_by(60.0), sunk_by(240.0));
+        assert!(first > 0.0 && first < slow * 0.25, "{first} m of {slow} m at once");
+        assert!((slow - fast).abs() < 0.01, "{slow} m at 60 fps, {fast} m at 240");
+
+        // A notch every tenth of a second, down into the water.
+        let (mut notches, mut eye) = (0, rig.0.eye(&source).y);
+        while rig.0.camera_focus.is_some() || rig.0.camera.distance > 5.0 {
+            assert!(notches < 60, "the wheel is stuck at {eye} m");
+            notches += 1;
+            for i in 0..6 {
+                frame(&mut rig, if i == 0 { 1.0 } else { 0.0 }, 60.0);
+                let next = rig.0.eye(&source).y;
+                assert!(next <= eye + 1e-3, "zooming in rose from {eye} m to {next} m");
+                eye = next;
+            }
+        }
+        println!("{notches} notches to {eye} m, water at {level} m");
+        assert!(eye < level - 2.0, "{eye} m, water at {level} m");
+
+        // Out: the distance alone, the point stays where it is.
+        let mut rig = start(1.249);
+        frame(&mut rig, -3.0, 60.0);
+        assert!(rig.0.camera.distance > 20.0);
+        assert_eq!(rig.0.camera_focus, Some(110.0));
+        // Looking up, lowering the point would lead away from the view.
+        let mut rig = start(-0.733);
+        frame(&mut rig, 3.0, 60.0);
+        assert_eq!(rig.0.camera_focus, Some(110.0));
     }
 
     #[test]
