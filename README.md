@@ -584,6 +584,9 @@ WASD / arrows pan, the wheel zooms (the distance glides to each notch's, closing
 0.1 s, and notches add up; at the closest distance, looking down, further notches in lower a raised
 orbit point to the ground), right- or middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page
 Up/Page Down raise and lower the orbit point (Home returns it to the ground), shift moves faster;
+the camera stays 4 m over the ground and rises for a hill before a zoom reaches it, tilting by at
+most 20 degrees per doubling of the distance, and before a held pan or orbit does; the orbit point
+glides to the height of the ground it pans over in about 0.8 s;
 `+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail, T
 wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera (as `--camera`, at the
 distance the zoom glides to), V v-sync, N render module flag 0, M tileset, B blend weights, O water,

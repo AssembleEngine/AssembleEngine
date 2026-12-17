@@ -6779,6 +6779,15 @@ plan; this section records what exists, what is open and what was measured.
   the closest distance lower the point until it follows the ground again. The
   eye keeps out of a 2 m band around the water level (the swell would carry it in and out),
   and the underwater light falls from above and with depth, so up and down stay legible.
+- **The camera over cliffs (2026-12-17).** The window's camera does not jump at steep ground: the
+  orbit point glides to the ground's height (`Pivot`, 0.8 s), the eye rises for a hill before a
+  zoom reaches it (`Rise`, at most 20 degrees an octave) and climbs up to 1 s before a held pan or
+  orbit meets a cliff (`Climb`; not a mouse drag). In the unit tests on the generated map
+  (plateaus of 100 to 500 m, 60 fps), the eye's largest vertical step in a frame of a pan fell
+  from 30% to 2.2% of its distance at 600 m, and the zoom's largest tilt in a frame from 14.5 to
+  1.1 degrees. At 100 m a pan over such a cliff is still rough. Captures and benches place the
+  camera without these, so a `--camera` line printed beside a hill captures a less raised eye.
+  The frame's cost of the extra height samples is not measured.
 - **M16 delivery 4 (prototype parity).** `full` ports the prototype's pieces instead of
   cut-down versions: its three-train swell and static displacement, wave particles in closed
   form (Kelvin wakes laid per metre of path, 24 s churned trails, blasts with a crater stamp,
