@@ -326,34 +326,44 @@ struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; };
 // only what lies within `blend depth` of the highest, so boundaries follow
 // the textures' relief (pebbles poke through sand, rock shows through
 // grass in its cracks) instead of a smooth line.
+// The materials of the 2x2 cells that meet at `corner`.
+uvec4 materialCells(vec2 corner) {
+    return min(textureGather(materialTex, corner / u.map.xy, 0), uvec4(7u));
+}
+
+void addShares(uvec4 m, vec2 x, vec2 y, inout vec4 lo, inout vec4 hi) {
+    // A gather's order: (0, 1), (1, 1), (1, 0), (0, 0).
+    vec4 share = x.xyyx * y.yyxx;
+    for (int k = 0; k < 4; k++) {
+        lo += share[k] * vec4(equal(uvec4(m[k]), uvec4(0u, 1u, 2u, 3u)));
+        hi += share[k] * vec4(equal(uvec4(m[k]), uvec4(4u, 5u, 6u, 7u)));
+    }
+}
+
 // The shares of the map's eight materials around `p` (cells, from a cell's
 // centre): a cubic B-spline over the 4x4 cells. Blending the nearest four
 // alone prints the cells' staircase on a boundary; this rounds it off.
 // False, with the material in `only`, where the 16 cells share one.
 bool materialShares(vec2 p, out vec4 lo, out vec4 hi, out uint only) {
     vec2 c0 = floor(p);
-    // Four gathers of 2x2 cells; the sampler clamps at the map's edge.
-    uvec4 g[4];
-    for (int i = 0; i < 4; i++) {
-        g[i] = min(textureGather(materialTex, (c0 + vec2(2 * (i & 1), i & 2)) / u.map.xy, 0), uvec4(7u));
-    }
+    // Four gathers of 2x2 cells; the sampler clamps at the map's edge. Not
+    // an array: shaderc 2023.8 gives a uvec4[4] here a uniform block's
+    // stride, which validation rejects.
+    uvec4 a = materialCells(c0), b = materialCells(c0 + vec2(2.0, 0.0)),
+          c = materialCells(c0 + vec2(0.0, 2.0)), d = materialCells(c0 + 2.0);
     lo = hi = vec4(0.0);
-    only = g[0].x;
-    if (g[0] == uvec4(only) && g[1] == uvec4(only) && g[2] == uvec4(only) && g[3] == uvec4(only)) {
+    only = a.x;
+    if (a == uvec4(only) && b == uvec4(only) && c == uvec4(only) && d == uvec4(only)) {
         return false;
     }
     vec2 f = p - c0, h = 1.0 - f;
-    vec2 w[4] = vec2[](h * h * h / 6.0, (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
-                       (4.0 - 6.0 * h * h + 3.0 * h * h * h) / 6.0, f * f * f / 6.0);
-    for (int i = 0; i < 4; i++) {
-        vec2 x = vec2(w[2 * (i & 1)].x, w[2 * (i & 1) + 1].x), y = vec2(w[i & 2].y, w[(i & 2) + 1].y);
-        // A gather's order: (0, 1), (1, 1), (1, 0), (0, 0).
-        vec4 share = x.xyyx * y.yyxx;
-        for (int k = 0; k < 4; k++) {
-            lo += share[k] * vec4(equal(uvec4(g[i][k]), uvec4(0u, 1u, 2u, 3u)));
-            hi += share[k] * vec4(equal(uvec4(g[i][k]), uvec4(4u, 5u, 6u, 7u)));
-        }
-    }
+    vec2 w0 = h * h * h / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
+         w2 = (4.0 - 6.0 * h * h + 3.0 * h * h * h) / 6.0, w3 = f * f * f / 6.0;
+    vec2 x0 = vec2(w0.x, w1.x), x1 = vec2(w2.x, w3.x), y0 = vec2(w0.y, w1.y), y1 = vec2(w2.y, w3.y);
+    addShares(a, x0, y0, lo, hi);
+    addShares(b, x1, y0, lo, hi);
+    addShares(c, x0, y1, lo, hi);
+    addShares(d, x1, y1, lo, hi);
     return true;
 }
 
