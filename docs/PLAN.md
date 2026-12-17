@@ -14789,15 +14789,20 @@ The Spark is arm64 (GB10, Ubuntu, glibc 2.39, NVIDIA driver 580.196.07). On `22e
 workspace tests as the x86-64 PC, the pinned digests among them, and the battle recording ends on the same
 digest on both. What does not work there:
 
-- **The GPU tests fail when they share a process.** With the documented `-- --ignored --test-threads=1`, 63 of
-  93 fail (none on the PC). After a number of device creations the loader reports `libnvidia-tls.so: cannot
-  allocate memory in static TLS block` and skips the NVIDIA driver. The tests then probably run on llvmpipe,
-  which is installed there too: some fail on the loader's error alone, others on wrong pixels. The device they
-  ran on was not logged.
-  - Run each test in its own `cargo test … -- --ignored --exact <name>`: 92 of 93 pass, with no validation
-    message but those that tests provoke.
-  - `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536` did not help.
-  - TODO: make a test fail at once when it gets a software device, or run the GPU tests one to a process.
+- **arm64 glibc leaks static TLS when libraries are unloaded** (worked around 2026-12-17). Each test
+  made a Vulkan instance of its own, which loaded the NVIDIA driver and unloaded it again. After 16 to 18 instances in one process the loader reported
+  `libnvidia-tls.so: cannot allocate memory in static TLS block` and skipped the driver; 63 of 93 GPU tests failed
+  in a shared process.
+  - It is not the driver's fault: two small libraries loaded and closed in turn fail on cycle 29, the same on glibc
+    2.39, 2.43 and 2.44.9000 (Fedora rawhide), so an upgrade does not help. Related: glibc bug 25051.
+  - `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536` is not a fix: with the validation layer it still failed.
+  - The process now makes one `VkInstance` per configuration (extensions, validation settings) and never destroys
+    it, so the drivers stay loaded (`SharedInstance`, `crates/ae_render/src/device.rs`). A `GpuInstance` is a
+    handle to it with a validation messenger and counters of its own, so each test still counts only its messages.
+    The layer's checks at `vkDestroyInstance` (a surface left behind) therefore no longer run.
+  - With it 100 of the 101 ignored GPU tests pass on the Spark with `--test-threads=1`, one process per test
+    binary; the other is the next item. On the PC all 101 pass.
+  - TODO: make a test fail at once when it gets a software device.
 - **One GPU test fails there every time**, in a process of its own too:
   `decals_relief::tests::gpu_relaxed_cones_and_first_hits_match_the_bilinear_reference`. A relief cone comes out
   of the compute shader as 0.27155 where the CPU's brute force gives 0.27655 (allowed: 2e-6).
