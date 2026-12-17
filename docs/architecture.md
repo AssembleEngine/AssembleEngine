@@ -153,7 +153,7 @@ schedule!(host(map_starts), start, publish_bases, produce, host(catalog_spawn), 
           incoming, sort_seen, guide, host(shots), mount, engage, orders, face, acquire, scripts,
           animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, craters,
           blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_bones, view_shots, view_beams,
-          view_fx, view_fx_lasting)
+          view_fx, view_fx_lasting, view_match)
 ```
 
 `ae-headless` prints the 16 layers it packs into:
@@ -199,7 +199,7 @@ target point, and `beams` (over the beams) turns it, casts its ray and emits its
 once a tick) shows each blast's effect and emits its crater, which `host(ground)` takes the next
 tick, as it takes `craters`'. `host(nav)` and `host(spatial)` sit in the list like any
 other system; only their body is Rust instead of WASM. The stream systems (`host(sensors)`,
-`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`) run outside the tick, so they are in no
+`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`, `view_match`) run outside the tick, so they are in no
 layer.
 
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
@@ -615,6 +615,10 @@ hash, so "missing" cannot differ between machines.
  each client ──Packet::Report (its load, its tick), 1 s──▸ relay
  relay ──Packet::Players (everyone's connection, ping, load, lag)──▸ every client
        ──▸ Event::Players ──▸ the client module's HUD; never the sim, a bundle or a recording
+
+ rematch: HUD ──Command::Rematch──▸ client ──Packet::Rematch──▸ relay (no sim: it counts who asked)
+          every player asked ──▸ each connection closed with REMATCH ──▸ a lobby, the same invites
+          client: a new world ──▸ a new Session from tick 0; the module is loaded again
 ```
 
 ```

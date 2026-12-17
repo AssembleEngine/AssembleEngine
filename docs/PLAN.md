@@ -2260,6 +2260,32 @@ until 2026-12-16):
   rounds agree, the recording verifies, 0 validation messages.
 - `ae_net::receive` is both sides' receive loop: it returns when nothing is waiting or after 5 ms, and
   skips `ConnectionReset`, which Windows reports on a socket that sent to a closed port.
+- **The match's end and the rematch** (2026-12-17). Skirmish's HUD opens `ui/end.rml` once `Match` names a
+  winner: Victory, Defeat or Draw, or who won for a spectator, with the match's time (the HUD's clock stops
+  there; the sim runs on).
+  - The winner did not reach the client before: `Match` is `view = "always"`, but no stream system went over
+    its row, which has no `Position` or `Team`. `view_match` does. The golden bot match's digest is unchanged.
+  - The screen follows from the view at every update (`client/skirmish/src/outcome.rs`), not from the moment
+    of the win, so an observer switch or a module reload after the end shows the right one.
+  - `ae-ui-sdk` version 8: `Command::Leave` (the client closes, as with Escape; there is no menu),
+    `Command::Rematch` and `Player::rematch`.
+  - The relay runs no sim, so it cannot tell that a match is over: a rematch is what every player asks for
+    (`Packet::Rematch`; protocol `ae-lockstep/6`), all of them connected. It closes every connection with
+    `REMATCH` and goes back to its lobby with the same invites. The new game has connections of its own, so a
+    late repeat of an old bundle cannot reach it. Games are numbered, and a client that was cut off during the
+    change is told to begin again when it comes back. If no player comes for 75 s the relay ends.
+  - The client builds its world again on the sim thread, and what the last match left goes: the module is
+    loaded again as by a hot reload (`RenderLink::restart`; entity ids repeat, so its selection, poses,
+    decals and effects would name the wrong units), the channels are emptied, and the ground goes back to the
+    map's own (`GroundOut::restart`). A game without a relay begins again at once.
+  - Tests: `every_observer_learns_who_won` (`ae_services --test skirmish_stream`),
+    `skirmish_shows_how_the_match_ended` (the HUD, ignored), `a_rematch_is_a_new_game_for_everyone`
+    (`online_test.rs`: a window, a bot and a spectator on the bad network; the second game's 5 digest rounds
+    agree) and `a_restart_takes_the_craters_back`. In a real window, matches ended by hand: three rematches in
+    a run, twice, the second with craters; 0 validation messages.
+  - Not done: the digests since the last checkpoint of a game that ends in a rematch are not compared; a
+    player cannot take a request back; the sides and the map stay the same; the bot of `ae-headless` asks at a
+    tick, not at the match's end.
 - Not done: the game does not wait for a lost player (its units stand where they were ordered); a
   player who was not in the lobby cannot join late (a spectator can); players have numbers, no names;
   a client's load and lag are what it says of itself; the relay's own loss ends the game; every client has the whole
