@@ -10545,6 +10545,189 @@ fn decals_wrap_over_cliffs() {
     assert_clean(&gpu);
 }
 
+/// A decal over two folds that cross: flat ground that rises past x = 64 and,
+/// by another slope, past z = 64, so four planar facets meet in a corner.
+/// The decal's centre is on the flat one. Where each pixel lands in the decal
+/// (the UV view) and the decal's normals (the normal view) are those of the
+/// facets turned about their folds into the flat one's plane, in the order
+/// the line from the centre crosses them: the far facet is right only if the
+/// decal's frame is carried over both folds.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn decals_turn_over_folds_that_cross() {
+    use ae_render::decals::{DecalAtlas, DecalDebug, DecalReliefMode, DecalReliefSettings, Image};
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Quat, Vec2, Vec3};
+
+    const CORNER: f32 = 64.0;
+    const SLOPE: Vec2 = Vec2::new(0.9, 0.7);
+    const HALF: f32 = 16.0;
+    const ANGLE: f32 = 0.6;
+    let centre = Vec2::new(CORNER - 2.3, CORNER - 2.1);
+    let rise = |x: f32, z: f32| SLOPE.x * (x - CORNER).max(0.0) + SLOPE.y * (z - CORNER).max(0.0);
+
+    let gpu = gpu();
+    let (n, cell, scale) = (65usize, 2.0f32, 250.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: (0..n * n)
+            .map(|i| rise((i % n) as f32 * cell, (i / n) as f32 * cell) / scale)
+            .collect(),
+    };
+    let info = TerrainInfo::new(&heightmap, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    // Opaque, its height rising along the decal's x.
+    let mut atlas = DecalAtlas {
+        size: 16,
+        colour: vec![],
+        surface: vec![],
+        height_layers: vec![],
+        materials: vec![],
+    };
+    let image = |texels| Image {
+        width: 16,
+        height: 16,
+        texels,
+    };
+    let ramp = (0..256).map(|i| [64 + 8 * (i % 16) as u8, 77, 153, 255]).collect();
+    atlas
+        .add_material_layer(&image(vec![[128, 128, 128, 255]; 256]), &image(ramp))
+        .unwrap();
+    let atlas = Arc::new(atlas);
+    let extent = vk::Extent2D {
+        width: 640,
+        height: 480,
+    };
+    let camera = Camera {
+        target: Vec2::splat(CORNER),
+        ground: 0.0,
+        distance: 55.0,
+        yaw: 0.4,
+        pitch: 1.5,
+        fov_y: 1.0,
+    };
+    let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
+    let render = |relief, mode, debug| {
+        let feed = Arc::new(DecalFeed::default());
+        feed.place_all(&[Decal {
+            relief: Relief::World(relief),
+            ..Decal::permanent(centre.to_array(), [HALF, HALF], ANGLE, 0)
+        }]);
+        let mut app = App::new(source.clone()).with_decals(DecalsSetup {
+            atlas: Some(atlas.clone()),
+            debug,
+            relief: DecalReliefSettings {
+                mode,
+                ..Default::default()
+            },
+            ..DecalsSetup::new(feed, 8)
+        });
+        app.view().lock().unwrap().camera = camera;
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        run_headless(&gpu, &mut app, target, 4, ExecutorConfig::default()).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let at = |pixels: &[u8], p: Vec3| {
+        let clip = view_proj * p.extend(1.0);
+        let u = ((clip.x / clip.w * 0.5 + 0.5) * extent.width as f32) as usize;
+        let v = ((clip.y / clip.w * 0.5 + 0.5) * extent.height as f32) as usize;
+        let px = (v * extent.width as usize + u) * 4;
+        Vec3::from_array(std::array::from_fn(|k| {
+            let s = f32::from(pixels[px + k]) / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        }))
+    };
+    let uvs = render(0.0, DecalReliefMode::RobustConeStepMapping, DecalDebug::DisplacedUv);
+    // A slope of 0.4 along the decal's x: 8 of 255 a texel of 2 m.
+    let normals = render(25.5, DecalReliefMode::NormalMapping, DecalDebug::Normal);
+
+    let (sin, cos) = ANGLE.sin_cos();
+    let axis = Vec3::new(cos, 0.0, sin);
+    let corner = Vec3::new(CORNER, 0.0, CORNER);
+    let to_corner = Vec2::splat(CORNER) - centre;
+    let normal = |x: bool, z: bool| Vec3::new(-SLOPE.x * f32::from(x), 1.0, -SLOPE.y * f32::from(z)).normalize();
+    // The facets: flat, up x, up z, and the far one past x's fold first and
+    // past z's. Points checked, the worst UV error (metres) and normal error.
+    let names = ["flat", "up x", "up z", "far, over x first", "far, over z first"];
+    let mut found = [(0usize, 0.0f32, 0usize, 0.0f32); 5];
+    for i in 0..=160 {
+        for j in 0..=160 {
+            let p = centre + Vec2::new(i as f32 - 80.0, j as f32 - 80.0) * 0.25;
+            let (x, z) = (p.x > CORNER, p.y > CORNER);
+            let side = to_corner.perp_dot(p - centre);
+            let facet = match (x, z) {
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) if side < 0.0 => 3,
+                (true, true) => 4,
+            };
+            // The line behind the corner, where the image tears.
+            if facet > 2 && side.abs() < 0.5 * to_corner.length() {
+                continue;
+            }
+            // Both folds pass the corner, so about it the facets' turns are
+            // all there is.
+            let here = normal(x, z);
+            let turn = match facet {
+                3 => {
+                    Quat::from_rotation_arc(normal(true, false), Vec3::Y)
+                        * Quat::from_rotation_arc(here, normal(true, false))
+                }
+                4 => {
+                    Quat::from_rotation_arc(normal(false, true), Vec3::Y)
+                        * Quat::from_rotation_arc(here, normal(false, true))
+                }
+                _ => Quat::from_rotation_arc(here, Vec3::Y),
+            };
+            let world = Vec3::new(p.x, rise(p.x, p.y), p.y);
+            let flat = corner + turn * (world - corner) - Vec3::new(centre.x, 0.0, centre.y);
+            assert!(flat.y.abs() < 1e-3, "the facets unfold into the flat one's plane");
+            let q = Vec2::new(flat.dot(axis), flat.dot(Vec3::new(-sin, 0.0, cos))) / HALF;
+            if q.abs().max_element() > 0.8 || p.distance(centre) > HALF * 1.4 {
+                continue;
+            }
+            let f = &mut found[facet];
+            let uv = at(&uvs, world);
+            f.0 += 1;
+            f.1 = f.1.max((uv.truncate() * 2.0 - 1.0 - q).length() * HALF);
+            // The ground's own normal leans within a cell of a fold.
+            if (p.x - CORNER).abs().min((p.y - CORNER).abs()) > cell + 0.1 {
+                let want = turn.inverse() * (Vec3::Y - 0.4 * axis).normalize();
+                f.2 += 1;
+                f.3 = f.3.max((at(&normals, world) * 2.0 - 1.0).distance(want));
+            }
+        }
+    }
+    for (name, (points, uv, leaning, normal)) in names.iter().zip(found) {
+        println!("{name}: {points} points, {uv:.3} m off at worst; {leaning} normals, {normal:.3} off at worst");
+    }
+    for (name, (points, uv, leaning, normal)) in names.iter().zip(found) {
+        assert!(
+            points > 200 && leaning > 50,
+            "{name}: {points} points, {leaning} normals"
+        );
+        assert!(uv < 0.35, "{name}: the decal is {uv} m off");
+        assert!(normal < 0.03, "{name}: the decal's normal is {normal} off");
+    }
+    assert_clean(&gpu);
+}
+
 /// Decal shading (Recoil's scars) on a plateau 30 m high over ground at
 /// 10 m (2 m cells): its west cliff faces -x, toward the sun
 /// (-0.5, 0.55, 0.35), its east edge drops into the hill's shadow.
