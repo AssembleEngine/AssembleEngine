@@ -3433,7 +3433,7 @@ fn auto_exposure_holds_the_key_across_sunlight() {
         let total = (extent.width * extent.height) as f32;
         pixels
             .chunks(4)
-            .map(|p| (linear(p[0]) + linear(p[1]) + linear(p[2])) / 3.0)
+            .map(|p| 0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]))
             .sum::<f32>()
             / total
     };
@@ -3450,11 +3450,8 @@ fn auto_exposure_holds_the_key_across_sunlight() {
         "mean auto {bright_auto:.3} / {dim_auto:.3} = {auto_ratio:.3}; manual {bright_manual:.3} / {dim_manual:.3} = {manual_ratio:.3}; \
          fogged auto {fog_auto:.3} ({fog_auto_ratio:.3} of clear), manual {fog_manual:.3} ({fog_manual_ratio:.3})"
     );
-    // The key sits below the untextured reference's look (KEY_LUMINANCE:
-    // it is tuned on the textured default map), so auto settles at the key,
-    // not at the manual frame; the frame's arithmetic mean of display-linear
-    // light reads a little under the meter's trimmed mean log (0.297 against
-    // 0.32 measured).
+    // Use the meter's BT.709 luminance weights. Averaging the three
+    // channels equally would also measure the tint of the light.
     let key = lighting::KEY_LUMINANCE;
     assert!(
         (bright_auto / key - 1.0).abs() < 0.1,

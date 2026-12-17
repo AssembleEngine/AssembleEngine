@@ -44,16 +44,9 @@ pub const MIN_VISIBLE_ILLUMINANCE: f32 = 0.002;
 
 /// Auto-exposure's key: the display-linear luminance the metered scene's
 /// trimmed mean log luminance maps to. There is no tone curve, so white is
-/// log2(1 / key) = 1.6 stops above it. Measured on the default map
-/// (`ae-client --capture`, crossing water map, 10,000 units, default camera,
-/// 1280×720, a fixed 1/60 s a frame): it settles at its start's look at
-/// [`DEFAULT_EV100`] (mean sRGB luma 143.5 at 0.5 s, 152.8 at 10 s). At 0.5,
-/// one stop below white, the same map adapted brighter until its road and
-/// the lights on it clipped (150, then 186). The untextured reference
-/// terrain (brighter than the textured map) meters about 0.5 at
-/// [`DEFAULT_EV100`], so auto-exposure darkens it by about 0.64 EV. A white
-/// Lambertian surface under the full sun stores about 1.6 at that EV.
-pub const KEY_LUMINANCE: f32 = 0.32;
+/// log2(1 / key) = 3.18 stops above it. This controls the settled
+/// image only. Manual exposure and the scene's storage EV are unchanged.
+pub const KEY_LUMINANCE: f32 = 0.11;
 /// The brightest auto-exposure (the lowest EV100), four EV above the
 /// reference sun's: an overcast dusk still gets the display's range. Night
 /// scenes are meant to stay dark, so the bound sits far above a real
