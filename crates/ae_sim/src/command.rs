@@ -33,6 +33,8 @@ pub enum Command {
     /// the second is null (a no-op when an entity is gone, or when the
     /// first is the second or one of its ancestors).
     SetParent(EntityId, EntityId),
+    /// Set the world's singleton, the first or over the one there.
+    SetSingle(ComponentId, Vec<u8>),
 }
 
 /// A channel send by a system: channel name id and the record's bytes.
@@ -216,6 +218,13 @@ impl Applier {
                     } else {
                         stats.ignored += 1;
                     }
+                }
+                Command::SetSingle(component, bytes) => {
+                    match world.single(*component) {
+                        Some(_) => stats.overwritten += 1,
+                        None => stats.added += 1,
+                    }
+                    world.set_single(*component, bytes)?;
                 }
                 Command::SetParent(child, parent) => {
                     if world.set_parent(*child, *parent) {

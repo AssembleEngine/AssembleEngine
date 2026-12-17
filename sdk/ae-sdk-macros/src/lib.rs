@@ -106,6 +106,10 @@ fn parse_id(meta: &syn::meta::ParseNestedMeta) -> syn::Result<u64> {
 /// * `#[component(interpolated)]`: the engine keeps the component's value
 ///   at the end of the previous tick beside it, for the renderer to
 ///   interpolate from. Not for events.
+/// * `#[component(singleton)]`: one value of the world, of no entity
+///   (implements `ae_sdk::Singleton` instead of `ae_sdk::Component`). The
+///   world has none until a system calls `ae_sdk::set_single`. Its view
+///   class is `never` or `always`.
 /// * `#[field(unhashed)]`, `#[field(unsynced)]`, `#[field(unsaved)]`: clear
 ///   the default flags.
 /// * `#[field(bytes)]`: opaque bytes instead of a typed value.
@@ -141,6 +145,7 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
     let mut command = false;
     let mut view = abi::VIEW_NEVER;
     let mut interpolated = false;
+    let mut singleton = false;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("component")) {
         attr.parse_nested_meta(|m| {
             if m.path.is_ident("id") {
@@ -151,12 +156,16 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
                 command = true;
             } else if m.path.is_ident("interpolated") {
                 interpolated = true;
+            } else if m.path.is_ident("singleton") {
+                singleton = true;
             } else if m.path.is_ident("view") {
                 let lit: syn::LitStr = m.value()?.parse()?;
                 view = abi::view_class(&lit.value())
                     .ok_or_else(|| m.error("view classes: never, always, owner, los, radar, ghost"))?;
             } else {
-                return Err(m.error("expected `id = N`, `event`, `command`, `interpolated` or `view = \"...\"`"));
+                return Err(
+                    m.error("expected `id = N`, `event`, `command`, `interpolated`, `singleton` or `view = \"...\"`")
+                );
             }
             Ok(())
         })?;
@@ -177,6 +186,18 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
         return Err(Error::new_spanned(
             ty,
             "events have no view class: only components reach views",
+        ));
+    }
+    if singleton && (event || interpolated) {
+        return Err(Error::new_spanned(
+            ty,
+            "a singleton is neither an event nor interpolated",
+        ));
+    }
+    if singleton && !matches!(view, abi::VIEW_NEVER | abi::VIEW_ALWAYS) {
+        return Err(Error::new_spanned(
+            ty,
+            "a singleton has no owner and no place: its view class is `never` or `always`",
         ));
     }
     let Data::Struct(data) = &input.data else {
@@ -200,6 +221,7 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
         if event { abi::COMPONENT_EVENT } else { 0 }
             | if command { abi::COMPONENT_COMMAND } else { 0 }
             | if interpolated { abi::COMPONENT_INTERPOLATED } else { 0 }
+            | if singleton { abi::COMPONENT_SINGLETON } else { 0 }
             | view << abi::COMPONENT_VIEW_SHIFT,
     );
     r.u32(fields.named.len() as u32);
@@ -257,6 +279,8 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
     let (n, value) = r.finish();
     let trait_path = if event {
         quote!(::ae_sdk::Event)
+    } else if singleton {
+        quote!(::ae_sdk::Singleton)
     } else {
         quote!(::ae_sdk::Component)
     };
@@ -282,6 +306,8 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
 #[derive(Default)]
 struct SystemArgs {
     terms: Vec<(Path, u32)>,
+    /// Singletons, with `ACCESS_SINGLE` or `ACCESS_SINGLE_MUT`.
+    singles: Vec<(Path, u32)>,
     emits: Vec<Path>,
     reads: Vec<Path>,
     gets: Vec<Path>,
@@ -305,6 +331,8 @@ fn list<T: syn::parse::Parse>(m: &syn::meta::ParseNestedMeta) -> syn::Result<Vec
 /// order written), `without(C, ..)` (query terms the rows must not have; no
 /// column), `emits(E, ..)`, `reads_events(E, ..)`, `get(T, ..)` (components
 /// read of other entities during the run, not query terms),
+/// `single(T, ..)`, `single_mut(T, ..)` (singletons, read, or written in
+/// place too, by a system that is `serial` or has no query terms),
 /// `after(system, ..)`, `serial`, and one cadence: `every(n)`,
 /// `every(n, phase)`, `staggered(n)` or `once`.
 ///
@@ -333,6 +361,14 @@ pub fn system(args: TokenStream, item: TokenStream) -> TokenStream {
         } else if is("without") {
             for p in list::<Path>(&m)? {
                 a.terms.push((p, abi::ACCESS_WITHOUT));
+            }
+        } else if is("single") || is("single_mut") {
+            let access = match is("single") {
+                true => abi::ACCESS_SINGLE,
+                false => abi::ACCESS_SINGLE_MUT,
+            };
+            for p in list::<Path>(&m)? {
+                a.singles.push((p, access));
             }
         } else if is("emits") {
             a.emits.extend(list::<Path>(&m)?);
@@ -379,10 +415,10 @@ pub fn system(args: TokenStream, item: TokenStream) -> TokenStream {
 fn system_impl(func: ItemFn, a: SystemArgs) -> syn::Result<Tokens> {
     let name = &func.sig.ident;
     let name_s = name.to_string();
-    if a.terms.len() > abi::MAX_TERMS {
+    if a.terms.len() + a.singles.len() > abi::MAX_TERMS {
         return Err(Error::new_spanned(
             name,
-            format!("at most {} query terms", abi::MAX_TERMS),
+            format!("at most {} query terms and singletons", abi::MAX_TERMS),
         ));
     }
     if a.reads.len() > abi::MAX_EVENT_READS {
@@ -404,7 +440,7 @@ fn system_impl(func: ItemFn, a: SystemArgs) -> syn::Result<Tokens> {
         a.cadence.0,
         a.cadence.1,
         a.cadence.2,
-        a.terms.len() as u32,
+        (a.terms.len() + a.singles.len()) as u32,
         a.emits.len() as u32,
         a.reads.len() as u32,
         a.gets.len() as u32,
@@ -417,6 +453,11 @@ fn system_impl(func: ItemFn, a: SystemArgs) -> syn::Result<Tokens> {
     r.raw_name(&name_s);
     for (ty, access) in &a.terms {
         r.patch_u64(quote! { <#ty as ::ae_sdk::Component>::ID });
+        r.u32(*access);
+        r.u32(0);
+    }
+    for (ty, access) in &a.singles {
+        r.patch_u64(quote! { <#ty as ::ae_sdk::Singleton>::ID });
         r.u32(*access);
         r.u32(0);
     }
@@ -442,6 +483,7 @@ fn system_impl(func: ItemFn, a: SystemArgs) -> syn::Result<Tokens> {
     let types: Vec<&Path> = a
         .terms
         .iter()
+        .chain(&a.singles)
         .map(|(t, _)| t)
         .chain(&a.emits)
         .chain(&a.reads)

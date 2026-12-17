@@ -19,6 +19,8 @@
 //! | `ae_stream_observer() -> u32` | a stream system's observer |
 //! | `ae_stream_submit(record: u32, len: u32)` | a stream system: rows for the render world, copied from guest memory (`ae_abi::stream`, [`crate::stream`]): the system's own values at once, the sim's columns once every range ran; the range's archetype table is at `RunDesc::stream_table` |
 //! | `ae_stream_row(record: u32, len: u32)` | a stream system: a row it made (`u64` entity, then a spawn record) |
+//! | `ae_set_single(component: u64, data: u32, len: u32)` | set the world's singleton (a command, as `ae_add`) |
+//! | `ae_stream_single(component: u64, data: u32, len: u32)` | a stream system: the frame's value of a singleton |
 //! | `ae_pages_alloc(bytes: u32) -> u32` | pages of the runtime's pool for the guest heap (`ae-sdk`'s allocator): their address, 0 when there are none |
 //! | `ae_pages_free(addr: u32, bytes: u32)` | give pages from `ae_pages_alloc` back (traps on pages the heap does not hold) |
 //! | `ae_sbrk(increment: i32) -> u32` | wasi-libc's own malloc's break, in a small fixed region |
@@ -83,6 +85,8 @@ pub const MAX_QUERY_BYTES: usize = ae_abi::query::MAX_BYTES;
 pub struct SchemaTables {
     /// Component id -> value size.
     pub components: BTreeMap<u64, usize>,
+    /// Singleton id -> value size.
+    pub singles: BTreeMap<u64, usize>,
     /// Event stream id -> event size.
     pub streams: BTreeMap<u64, usize>,
     /// Streams each system (by schedule position) declared in `emits`.
@@ -98,10 +102,20 @@ impl SchemaTables {
         let &size = self
             .components
             .get(&id)
-            .with_context(|| format!("unknown component id {id:#x}"))?;
+            .with_context(|| match self.singles.contains_key(&id) {
+                true => format!("{id:#x} is a singleton, which no entity has"),
+                false => format!("unknown component id {id:#x}"),
+            })?;
         if let Some(len) = len {
             ensure!(len == size, "component {id:#x} is {size} bytes, got {len}");
         }
+        Ok(ComponentId(id))
+    }
+
+    /// `id` as a declared singleton whose value is `len` bytes.
+    fn single(&self, id: u64, len: usize) -> Result<ComponentId> {
+        let size = self.singles.get(&id).with_context(|| format!("no singleton {id:#x}"))?;
+        ensure!(len == *size, "singleton {id:#x} is {size} bytes, got {len}");
         Ok(ComponentId(id))
     }
 }
@@ -189,6 +203,8 @@ pub enum StreamRequest {
         entity: u64,
         values: Vec<(ComponentId, Vec<u8>)>,
     },
+    /// The frame's value of a singleton.
+    Single { component: ComponentId, value: Vec<u8> },
 }
 
 /// A stream system's call, in the order the frame takes them: the system's
@@ -447,6 +463,41 @@ pub fn link(linker: &mut Linker<WorkerCtx>) -> Result<()> {
                     .data_mut()
                     .commands
                     .push(Command::Remove(EntityId(entity), component))
+            };
+            run().map_err(trap)
+        },
+    )?;
+    /// A singleton's value as the guest hands it over.
+    fn single_at(ctx: &WorkerCtx, id: u64, ptr: u32, len: u32) -> Result<(ComponentId, Vec<u8>)> {
+        let ids = ctx
+            .ids
+            .as_ref()
+            .context("a module without a schema has no singletons")?;
+        Ok((ids.single(id, len as usize)?, ctx.memory.read(ptr, len as usize)?))
+    }
+    linker.func_wrap(
+        "env",
+        ae_abi::imports::SET_SINGLE,
+        |mut caller: Caller<'_, WorkerCtx>, component: u64, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let mut run = || -> Result<()> {
+                let (component, value) = single_at(caller.data(), component, ptr, len)?;
+                let commands = &mut caller.data_mut().commands;
+                commands.push(Command::SetSingle(component, value))
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        "env",
+        ae_abi::imports::STREAM_SINGLE,
+        |mut caller: Caller<'_, WorkerCtx>, component: u64, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let mut run = || -> Result<()> {
+                let (component, value) = single_at(caller.data(), component, ptr, len)?;
+                let stream = caller.data_mut().stream.as_mut();
+                let stream = stream.context("only a stream system may stream")?;
+                let request = StreamRequest::Single { component, value };
+                stream.requests.push((stream.key, request));
+                Ok(())
             };
             run().map_err(trap)
         },

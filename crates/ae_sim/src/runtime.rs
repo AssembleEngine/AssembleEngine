@@ -17,7 +17,7 @@ use crate::events::{EventLog, EventStore};
 use crate::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, SpatialIndex, StreamAnswers};
 use crate::imports::{self, GuestPages, SchemaTables, StreamQueries, StreamRequest, WorkerCtx, WorldPtr};
 use crate::schedule::{self, Cadence, Mode, Schedule, SystemDecl};
-use crate::schema::{ComponentDecl, Schema, Slot};
+use crate::schema::{ComponentDecl, FieldDecl, Schema, Slot};
 use crate::work::{WorkRange, ranges};
 use ae_abi::{EventSpan, MAX_EVENT_READS, MAX_TERMS, RUN_DESC_BYTES};
 use ae_store::backend::{self, Query};
@@ -135,6 +135,8 @@ struct SystemRt {
     /// Leading `decl.terms` that are real query terms (a host system's
     /// `creates` follow them, for ordering only).
     query_len: usize,
+    /// The singletons it names, in `decl.terms` right after the query's.
+    singles: Vec<(u64, Access)>,
     /// Stable component ids of the readable query terms (no `Without`),
     /// and which are written.
     term_ids: Vec<u64>,
@@ -305,9 +307,8 @@ impl Runtime {
             match slot {
                 Slot::Module(i) => {
                     let s = &schema.systems[*i];
-                    let terms: Vec<Term> = s
-                        .terms
-                        .iter()
+                    // Singletons order like components, after the query's.
+                    let terms: Vec<Term> = (s.terms.iter().chain(&s.singles))
                         .map(|&(id, access)| Term {
                             component: ComponentId(id),
                             access,
@@ -331,6 +332,7 @@ impl Runtime {
                         query_len: s.terms.len(),
                         term_ids: readable.iter().map(|t| t.0).collect(),
                         write_mask: write_mask(&readable),
+                        singles: s.singles.clone(),
                         kind: Kind::Module(*i),
                     });
                 }
@@ -374,7 +376,7 @@ impl Runtime {
                         .collect();
                     for &(id, _) in &query {
                         ensure!(
-                            schema.component(id).is_some_and(|c| !c.event),
+                            schema.component(id).is_some_and(|c| !c.event && !c.singleton),
                             "host system `{name}` queries component {id:#x}, which the module does not declare"
                         );
                     }
@@ -436,6 +438,7 @@ impl Runtime {
                         query_len: query.len(),
                         term_ids: readable.iter().map(|t| t.0).collect(),
                         write_mask: write_mask(&readable),
+                        singles: Vec::new(),
                         kind: Kind::Host(hosts.len()),
                     });
                     hosts.push(HostSlot { plugin, decl });
@@ -684,7 +687,11 @@ impl Runtime {
                 if c.interpolated {
                     world.register_shadow(id)?;
                 }
-                ids.components.insert(c.id, c.size as usize);
+                let sizes = match c.singleton {
+                    true => &mut ids.singles,
+                    false => &mut ids.components,
+                };
+                sizes.insert(c.id, c.size as usize);
             }
         }
         let mut emits = vec![Vec::new(); self.systems.len()];
@@ -742,18 +749,18 @@ impl Runtime {
                     })
                     .collect();
                 terms.extend(shadows);
+                let used = terms.len() + s.singles.len();
                 ensure!(
-                    terms.len() <= MAX_TERMS,
-                    "stream system `{}`: {} terms with its shadows (at most {MAX_TERMS})",
-                    s.name,
-                    terms.len()
+                    used <= MAX_TERMS,
+                    "stream system `{}`: {used} terms with its shadows and singletons (at most {MAX_TERMS})",
+                    s.name
                 );
             }
             queries.push(Some((world.create_query(&terms)?, terms)));
         }
         let mut hash_queries = Vec::new();
         for (i, c) in self.schema.components.iter().enumerate() {
-            if !c.event && c.fields.iter().any(|f| f.hashed()) {
+            if !c.event && !c.singleton && c.fields.iter().any(|f| f.hashed()) {
                 let terms = [Term {
                     component: ComponentId(c.id),
                     access: Access::Read,
@@ -1088,6 +1095,33 @@ impl Runtime {
         Ok(())
     }
 
+    /// Tell a system where the singletons it names are: their ids and
+    /// addresses (0: the world has none) go in the slots from `first`, in
+    /// each of its ranges. The written ones' bits.
+    fn place_singles(
+        &self,
+        w: &World,
+        s: &SystemRt,
+        first: usize,
+        term_ids: &mut [u64; MAX_TERMS],
+        ranges: &mut [WorkRange],
+    ) -> Result<u32> {
+        let mut written = 0;
+        for (slot, &(id, access)) in (first..).zip(&s.singles) {
+            let at = match w.world.single(ComponentId(id)) {
+                Some(p) => {
+                    ensure!(self.pool.contains(p), "a singleton is outside the page pool");
+                    self.memory.offset(p)
+                }
+                None => 0,
+            };
+            term_ids[slot] = id;
+            ranges.iter_mut().for_each(|r| r.columns[slot] = at);
+            written |= ((access == Access::Write) as u32) << slot;
+        }
+        Ok(written)
+    }
+
     /// Work ranges, staged events and jobs of one layer; `None` if no
     /// system of the layer runs this tick.
     fn prepare(&self, w: &mut World, layer: usize, tick: u64) -> Result<Option<Batch>> {
@@ -1100,7 +1134,7 @@ impl Runtime {
             if !s.decl.cadence.runs_on(tick) {
                 continue;
             }
-            let ranges: Vec<WorkRange> = match &w.queries[i] {
+            let mut ranges: Vec<WorkRange> = match &w.queries[i] {
                 Some((q, terms)) => ranges(&w.world, *q, terms, self.cfg.range_rows, self.memory, &self.pool)?,
                 None => vec![WorkRange {
                     index: 0,
@@ -1142,6 +1176,7 @@ impl Runtime {
             }
             let mut term_ids = [0u64; MAX_TERMS];
             term_ids[..s.term_ids.len()].copy_from_slice(&s.term_ids);
+            let singles = self.place_singles(w, s, s.term_ids.len(), &mut term_ids, &mut ranges)?;
             systems.push(BatchSystem {
                 name: s.name.clone(),
                 index: i,
@@ -1149,7 +1184,7 @@ impl Runtime {
                 position: self.schedule.position[i],
                 term_count: s.term_ids.len() as u32,
                 term_ids,
-                write_mask: s.write_mask,
+                write_mask: s.write_mask | singles,
                 stagger: s.decl.cadence.stagger(tick),
                 events,
                 event_count: s.decl.reads_events.len() as u32,
@@ -1304,12 +1339,16 @@ impl Runtime {
             .with_context(|| format!("stream systems `{names}`"))?;
         for (_, request) in requests {
             stats.requests += 1;
-            let StreamRequest::Row { entity, values } = request;
-            let values: Vec<(ComponentId, &[u8])> = values.iter().map(|(c, bytes)| (*c, bytes.as_slice())).collect();
-            frame
-                .push(entity, &values)
-                .with_context(|| format!("stream systems `{names}`"))?;
-            stats.rows += 1;
+            match request {
+                StreamRequest::Row { entity, values } => {
+                    let values: Vec<(ComponentId, &[u8])> =
+                        values.iter().map(|(c, bytes)| (*c, bytes.as_slice())).collect();
+                    stats.rows += 1;
+                    frame.push(entity, &values)
+                }
+                StreamRequest::Single { component, value } => frame.set_single(component, &value),
+            }
+            .with_context(|| format!("stream systems `{names}`"))?;
         }
         Ok(())
     }
@@ -1321,7 +1360,7 @@ impl Runtime {
         let Kind::Module(module) = s.kind else {
             anyhow::bail!("`{}` is a host system", s.name)
         };
-        let ranges: Vec<WorkRange> = match &w.queries[i] {
+        let mut ranges: Vec<WorkRange> = match &w.queries[i] {
             Some((q, terms)) => ranges(&w.world, *q, terms, self.cfg.range_rows, self.memory, &self.pool)?,
             None => vec![WorkRange {
                 index: 0,
@@ -1339,6 +1378,10 @@ impl Runtime {
                 term_ids[slot] = t.component.0;
             }
         }
+        let columns = (w.queries[i].as_ref()).map_or(0, |(_, terms)| {
+            terms.iter().filter(|t| t.access != Access::Without).count()
+        });
+        self.place_singles(w, s, columns, &mut term_ids, &mut ranges)?;
         let mut gets = [0; ae_abi::MAX_GETS];
         gets[..s.decl.gets.len()].copy_from_slice(&s.decl.gets);
         Ok(BatchSystem {
@@ -1365,9 +1408,9 @@ impl Runtime {
     /// guest offset at the range's first row, its size and the view class
     /// the module declared. Data only; the system decides what to copy.
     fn stream_tables(&self, w: &World, name: &str, i: usize, ranges: &[WorkRange]) -> Result<Vec<Vec<u8>>> {
-        use ae_abi::stream::{MAX_COLUMNS, TABLE_BYTES};
+        use ae_abi::stream::MAX_COLUMNS;
         let Some((q, _)) = &w.queries[i] else {
-            return Ok(Vec::new());
+            return Ok(vec![self.singles_table(w)?]);
         };
         let full = full_ranges(&w.world, *q, self.cfg.range_rows)?;
         ensure!(
@@ -1387,21 +1430,41 @@ impl Runtime {
                 "stream system `{name}`: an archetype of {} columns (at most {MAX_COLUMNS})",
                 f.columns.len()
             );
-            // `TableHeader`, then a `Column` per column, little-endian.
-            let mut table = Vec::with_capacity(TABLE_BYTES);
-            table.extend_from_slice(&(f.columns.len() as u32).to_le_bytes());
-            table.extend_from_slice(&f.archetype.to_le_bytes());
-            for &(id, column) in &f.columns {
-                let view = w.view_classes.get(&id.0).copied().unwrap_or(ae_abi::VIEW_NEVER);
-                table.extend_from_slice(&id.0.to_le_bytes());
-                table.extend_from_slice(&self.memory.offset(column).to_le_bytes());
-                table.extend_from_slice(&(w.world.component_size(id)? as u32).to_le_bytes());
-                table.extend_from_slice(&view.to_le_bytes());
-                table.extend_from_slice(&0u32.to_le_bytes());
-            }
-            tables.push(table);
+            tables.push(self.table(w, f.archetype, &f.columns)?);
         }
         Ok(tables)
+    }
+
+    /// The table of a stream system with no query: the singletons the world
+    /// has, as an archetype's columns.
+    fn singles_table(&self, w: &World) -> Result<Vec<u8>> {
+        let singles: Vec<(ComponentId, *const u8)> = (self.schema.components.iter())
+            .filter(|c| c.singleton)
+            .filter_map(|c| Some((ComponentId(c.id), w.world.single(ComponentId(c.id))?)))
+            .collect();
+        ensure!(
+            singles.len() <= ae_abi::stream::MAX_COLUMNS,
+            "{} singletons (at most {})",
+            singles.len(),
+            ae_abi::stream::MAX_COLUMNS
+        );
+        self.table(w, u32::MAX, &singles)
+    }
+
+    /// `TableHeader`, then a `Column` per column, little-endian.
+    fn table(&self, w: &World, archetype: u32, columns: &[(ComponentId, *const u8)]) -> Result<Vec<u8>> {
+        let mut table = Vec::with_capacity(ae_abi::stream::TABLE_BYTES);
+        table.extend_from_slice(&(columns.len() as u32).to_le_bytes());
+        table.extend_from_slice(&archetype.to_le_bytes());
+        for &(id, column) in columns {
+            let view = w.view_classes.get(&id.0).copied().unwrap_or(ae_abi::VIEW_NEVER);
+            table.extend_from_slice(&id.0.to_le_bytes());
+            table.extend_from_slice(&self.memory.offset(column).to_le_bytes());
+            table.extend_from_slice(&(w.world.component_size(id)? as u32).to_le_bytes());
+            table.extend_from_slice(&view.to_le_bytes());
+            table.extend_from_slice(&0u32.to_le_bytes());
+        }
+        Ok(table)
     }
 
     /// Run the stream host systems on the world as the tick left it; their
@@ -1501,12 +1564,16 @@ impl Runtime {
         let mut total = StateHash::new();
         let mut parts = Vec::new();
         let mut row = Vec::new();
+        // By the hash of each name, so the digest does not depend on the
+        // fields' declaration order.
+        let hashed = |c: &ComponentDecl| {
+            let mut fields: Vec<FieldDecl> = c.fields.iter().filter(|f| f.hashed()).cloned().collect();
+            fields.sort_by_key(|f| ae_abi::name_id(&f.name));
+            fields
+        };
         for (ci, q, terms) in &w.hash_queries {
             let c: &ComponentDecl = &self.schema.components[*ci];
-            let mut fields: Vec<_> = c.fields.iter().filter(|f| f.hashed()).collect();
-            // By the hash of each name, so the digest does not depend on the
-            // fields' declaration order.
-            fields.sort_by_key(|f| ae_abi::name_id(&f.name));
+            let fields = hashed(c);
             let mut part = StateHash::new();
             unsafe {
                 w.world.for_each_chunk(*q, terms, |chunk| {
@@ -1522,6 +1589,23 @@ impl Runtime {
                     }
                     Ok(())
                 })?;
+            }
+            total.merge(&part);
+            parts.push((c.name.clone(), part.finish(), part.rows()));
+        }
+        // Singletons: a part each, of one row of no entity, or none.
+        for c in self.schema.components.iter().filter(|c| c.singleton) {
+            let fields = hashed(c);
+            if fields.is_empty() {
+                continue;
+            }
+            let mut part = StateHash::new();
+            if let Some(value) = self.single(w, c) {
+                row.clear();
+                for f in &fields {
+                    row.extend_from_slice(&value[f.offset as usize..(f.offset + f.size) as usize]);
+                }
+                part.add_row(0, c.id, &row);
             }
             total.merge(&part);
             parts.push((c.name.clone(), part.finish(), part.rows()));
@@ -1557,7 +1641,14 @@ impl Runtime {
         })
     }
 
-    /// Live rows of a component, by name.
+    /// The world's value of singleton `c`, if it has one.
+    fn single<'w>(&self, w: &'w World, c: &ComponentDecl) -> Option<&'w [u8]> {
+        let at = w.world.single(ComponentId(c.id)).filter(|_| c.singleton)?;
+        // SAFETY: `size` bytes, which nothing writes without `&mut World`.
+        Some(unsafe { std::slice::from_raw_parts(at, c.size as usize) })
+    }
+
+    /// Live rows of a component, by name; a singleton has one or none.
     pub fn count(&self, w: &World, component: &str) -> Result<usize> {
         let i = self
             .schema
@@ -1565,6 +1656,9 @@ impl Runtime {
             .iter()
             .position(|c| c.name == component)
             .with_context(|| format!("no component `{component}`"))?;
+        if self.schema.components[i].singleton {
+            return Ok(self.single(w, &self.schema.components[i]).is_some() as usize);
+        }
         let id = self.component_id(i)?;
         let terms = [Term {
             component: id,
@@ -1588,7 +1682,8 @@ impl Runtime {
     }
 
     /// Every live row of a component, by name: `(entity, value bytes)`,
-    /// sorted by entity.
+    /// sorted by entity. A singleton is a row of entity 0, as in every
+    /// inspection by name.
     pub fn rows(&self, w: &World, component: &str) -> Result<Vec<(u64, Vec<u8>)>> {
         let mut out = Vec::new();
         self.each_row(w, component, |e, bytes| out.push((e, bytes.to_vec())))?;
@@ -1653,6 +1748,12 @@ impl Runtime {
             .iter()
             .position(|c| c.name == component)
             .with_context(|| format!("no component `{component}`"))?;
+        if self.schema.components[i].singleton {
+            if let Some(value) = self.single(w, &self.schema.components[i]) {
+                f(&[0], value);
+            }
+            return Ok(());
+        }
         let mut id = self.component_id(i)?;
         if shadow {
             id = w
@@ -1698,6 +1799,14 @@ impl Runtime {
         ensure!(f.size == 4, "`{component}.{field}` is {} bytes; poke writes 4", f.size);
         let id = self.component_id(i)?;
         let (size, offset) = (c.size as usize, f.offset as usize);
+        if c.singleton {
+            let at = w.world.single(id).filter(|_| entity == 0);
+            if let Some(at) = at {
+                // SAFETY: a field of the world's value, which `w` lends.
+                unsafe { at.cast_mut().add(offset).cast::<u32>().write_unaligned(bits) };
+            }
+            return Ok(at.is_some());
+        }
         let terms = [Term {
             component: id,
             access: Access::Write,

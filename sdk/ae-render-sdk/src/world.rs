@@ -148,6 +148,19 @@ impl Chunk {
     }
 }
 
+/// The frame's value of singleton `id` (a world's one value of no entity:
+/// `ae_sdk::Singleton::ID`), copied out; `None` when the frame has none.
+///
+/// # Safety
+///
+/// `T` must be the singleton's layout.
+pub unsafe fn single<T: Copy>(id: u64) -> Option<T> {
+    match unsafe { host::single(id) } {
+        0 => None,
+        at => Some(unsafe { *(at as usize as *const T) }),
+    }
+}
+
 /// Each of `ids`' parent in R (0: a root, or not in R), in order.
 pub fn parents(ids: &[u64]) -> Vec<u64> {
     let mut out = vec![0u64; ids.len()];
@@ -184,6 +197,7 @@ mod host {
         pub fn acquire(out: u32) -> u32;
         pub fn query(ids: u32, n: u32) -> u32;
         pub fn chunks(query: u32, ids: u32, n: u32, out: u32, cap: u32) -> u32;
+        pub fn single(id: u64) -> u32;
         pub fn parents(ids: u32, n: u32, out: u32);
         pub fn children(entity: u64, out: u32, cap: u32) -> u32;
     }
@@ -200,6 +214,9 @@ mod host {
         0
     }
     pub unsafe fn chunks(_: u32, _: u32, _: u32, _: u32, _: u32) -> u32 {
+        0
+    }
+    pub unsafe fn single(_: u64) -> u32 {
         0
     }
     pub unsafe fn parents(_: u32, _: u32, _: u32) {}

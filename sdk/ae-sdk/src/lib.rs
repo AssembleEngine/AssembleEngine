@@ -105,6 +105,20 @@ pub unsafe trait Component: Copy + 'static {
     const SCHEMA: &'static [u8];
 }
 
+/// A singleton type: one value of the world, of no entity (a match's state,
+/// a score). Implemented by `#[derive(Component)]` with
+/// `#[component(singleton)]`. A system names it with `single(T)` or
+/// `single_mut(T)` ([`Run::single`], [`Run::single_mut`]), which order it
+/// against other systems as a component's `read` and `write` do.
+///
+/// # Safety
+/// As for [`Component`].
+pub unsafe trait Singleton: Copy + 'static {
+    const ID: u64;
+    const NAME: &'static str;
+    const SCHEMA: &'static [u8];
+}
+
 /// An event stream type. Implemented by `#[derive(Component)]` with
 /// `#[component(event)]`.
 ///
@@ -279,6 +293,37 @@ impl Run {
         unsafe { core::slice::from_raw_parts_mut(self.desc.columns[i] as usize as *mut T, self.len()) }
     }
 
+    /// The slot of singleton `T`, past the query's terms.
+    fn single_slot<T: Singleton>(&self) -> usize {
+        let n = self.desc.term_count as usize;
+        match self.desc.term_ids[n..].iter().position(|&t| t == T::ID) {
+            Some(i) => n + i,
+            None => panic!("system does not declare the singleton {}", T::NAME),
+        }
+    }
+
+    /// The singleton `T`, which the system declares `single` or
+    /// `single_mut`; `None` until a system has set it ([`set_single`]).
+    pub fn single<T: Singleton>(&self) -> Option<&T> {
+        let at = self.desc.columns[self.single_slot::<T>()] as usize;
+        // SAFETY: the host's address of the world's value, which only a
+        // system in another layer, or this one through `single_mut`, writes.
+        (at != 0).then(|| unsafe { &*(at as *const T) })
+    }
+
+    /// The singleton `T` to write in place, which the system declares
+    /// `single_mut`; `None` until it is set. Call once per run: two
+    /// borrows of it alias.
+    #[allow(clippy::mut_from_ref)]
+    pub fn single_mut<T: Singleton>(&self) -> Option<&mut T> {
+        let i = self.single_slot::<T>();
+        assert!(self.desc.write_mask & (1 << i) != 0, "{} is read-only here", T::NAME);
+        let at = self.desc.columns[i] as usize;
+        // SAFETY: as in `single`; no other system of the layer has it, and
+        // this one runs on one worker.
+        (at != 0).then(|| unsafe { &mut *(at as *mut T) })
+    }
+
     /// Events of a stream this system declared in `reads_events`: every
     /// event emitted since this system last ran (see `ae_sim::events`).
     pub fn events<E: Event>(&self) -> &[E] {
@@ -318,6 +363,8 @@ mod host {
         pub fn ae_add(entity: u64, component: u64, data: u32, len: u32);
         pub fn ae_remove(entity: u64, component: u64);
         pub fn ae_emit(stream: u64, data: u32, len: u32);
+        pub fn ae_set_single(component: u64, data: u32, len: u32);
+        pub fn ae_stream_single(component: u64, data: u32, len: u32);
         pub fn ae_get(entity: u64, component: u64, out: u32, len: u32) -> u32;
         pub fn ae_spawn_child(parent: u64, record: u32, len: u32);
         pub fn ae_set_parent(child: u64, parent: u64);
@@ -357,6 +404,12 @@ mod host {
         native()
     }
     pub unsafe fn ae_emit(_: u64, _: u32, _: u32) {
+        native()
+    }
+    pub unsafe fn ae_set_single(_: u64, _: u32, _: u32) {
+        native()
+    }
+    pub unsafe fn ae_stream_single(_: u64, _: u32, _: u32) {
         native()
     }
     pub unsafe fn ae_get(_: u64, _: u64, _: u32, _: u32) -> u32 {
@@ -478,6 +531,14 @@ pub fn add<C: Component>(entity: Entity, value: &C) {
 
 pub fn remove<C: Component>(entity: Entity) {
     unsafe { host::ae_remove(entity.0, C::ID) }
+}
+
+/// Give the world `value` as its singleton `T` when the system's commands
+/// apply: the first one, or over the one there. A system that declares
+/// `single_mut(T)` can change it in place instead.
+pub fn set_single<T: Singleton>(value: &T) {
+    let (ptr, len) = bytes_of(value);
+    unsafe { host::ae_set_single(T::ID, ptr, len) }
 }
 
 pub fn emit<E: Event>(event: &E) {

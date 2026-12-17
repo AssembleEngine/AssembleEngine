@@ -52,6 +52,12 @@ pub const COMPONENT_COMMAND: u32 = 1 << 1;
 /// from. The shadow is derived (each tick starts by copying the component
 /// into it), so digests and saves leave it out.
 pub const COMPONENT_INTERPOLATED: u32 = 1 << 2;
+/// Component flag: a singleton, one value of the world itself, of no
+/// entity. The world has none until a system sets it
+/// ([`imports::SET_SINGLE`]). Systems name it with [`ACCESS_SINGLE`] or
+/// [`ACCESS_SINGLE_MUT`]. Its view class is [`VIEW_NEVER`] or
+/// [`VIEW_ALWAYS`]: it has neither an owner nor a place.
+pub const COMPONENT_SINGLETON: u32 = 1 << 3;
 
 /// Component flags bits 8..12: the component's view class, what an observer
 /// may see of it, the same for all its fields. 0 is `VIEW_NEVER`. The
@@ -113,6 +119,12 @@ pub const ACCESS_WRITE: u32 = 1;
 /// A query term the rows must not have (a NOT term): no column, and
 /// neither a read nor a write for the scheduler.
 pub const ACCESS_WITHOUT: u32 = 2;
+/// A singleton the system reads, and one it also writes in place: for the
+/// scheduler like a component, but no query term. Its address is in the
+/// [`RunDesc::columns`] entry past the query's terms where `term_ids` has
+/// its id, or 0 while the world has none.
+pub const ACCESS_SINGLE: u32 = 3;
+pub const ACCESS_SINGLE_MUT: u32 = 4;
 
 pub const MODE_PARALLEL: u32 = 0;
 pub const MODE_SERIAL: u32 = 1;
@@ -286,8 +298,11 @@ pub struct RunDesc {
     pub write_mask: u32,
     /// Stream systems only: guest offset of the range's archetype table
     /// ([`stream::TableHeader`], then its [`stream::Column`]s); 0 otherwise.
+    /// One with no query terms gets every singleton the world has instead.
     pub stream_table: u32,
-    /// Guest offset of each term's column at the range's first row.
+    /// Guest offset of each term's column at the range's first row. Past
+    /// `term_count`: a stream system's shadows, then the system's
+    /// singletons ([`ACCESS_SINGLE`]).
     pub columns: [u32; MAX_TERMS],
     /// Stable component id of each term, for SDK type checks.
     pub term_ids: [u64; MAX_TERMS],
@@ -418,6 +433,12 @@ pub mod imports {
     pub const ADD: &str = "ae_add";
     /// `ae_remove(entity: u64, component: u64)`.
     pub const REMOVE: &str = "ae_remove";
+    /// `ae_set_single(component: u64, data: u32, len: u32)`: give the world
+    /// this value of a singleton when the system's layer is done.
+    pub const SET_SINGLE: &str = "ae_set_single";
+    /// `ae_stream_single(component: u64, data: u32, len: u32)`, from a
+    /// stream system: the frame's value of a singleton (once a frame).
+    pub const STREAM_SINGLE: &str = "ae_stream_single";
     /// `ae_emit(stream: u64, data: u32, len: u32)`: one or more events of the
     /// stream, packed at `data`; `len` is a multiple of the event's size.
     pub const EMIT: &str = "ae_emit";

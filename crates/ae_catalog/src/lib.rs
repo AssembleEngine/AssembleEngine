@@ -225,6 +225,7 @@ fn component<'a>(schema: &'a Schema, name: &str) -> Result<&'a ComponentDecl> {
         .find(|c| c.name == name)
         .with_context(|| format!("no component `{name}` in the game's schema"))?;
     ensure!(!c.event, "`{name}` is an event stream, not a component");
+    ensure!(!c.singleton, "`{name}` is a singleton, which no entity has");
     Ok(c)
 }
 
@@ -306,6 +307,7 @@ mod tests {
             event: false,
             sender: None,
             interpolated: false,
+            singleton: false,
             view: 0,
             fields,
         };

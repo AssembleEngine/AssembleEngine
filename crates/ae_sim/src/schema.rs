@@ -41,6 +41,8 @@ pub struct ComponentDecl {
     /// The world keeps a shadow of it: its value at the end of the previous
     /// tick (`abi::COMPONENT_INTERPOLATED`).
     pub interpolated: bool,
+    /// One value of the world, of no entity (`abi::COMPONENT_SINGLETON`).
+    pub singleton: bool,
     pub fields: Vec<FieldDecl>,
 }
 
@@ -51,6 +53,8 @@ pub struct SystemRecord {
     pub cadence: Cadence,
     /// `(component id, access)` in declaration order.
     pub terms: Vec<(u64, Access)>,
+    /// Singletons, read or written; no query terms.
+    pub singles: Vec<(u64, Access)>,
     pub emits: Vec<u64>,
     pub reads_events: Vec<u64>,
     /// Components read of other entities during the run (`get(T)`).
@@ -212,6 +216,14 @@ fn component(rec: &[u8]) -> Result<ComponentDecl> {
         flags & abi::COMPONENT_EVENT == 0 || flags & abi::COMPONENT_INTERPOLATED == 0,
         "{name}: an event stream cannot be interpolated"
     );
+    let singleton = flags & abi::COMPONENT_SINGLETON != 0;
+    let view = (flags & abi::COMPONENT_VIEW_MASK) >> abi::COMPONENT_VIEW_SHIFT;
+    ensure!(
+        !singleton
+            || flags & (abi::COMPONENT_EVENT | abi::COMPONENT_INTERPOLATED) == 0
+                && matches!(view, abi::VIEW_NEVER | abi::VIEW_ALWAYS),
+        "{name}: a singleton is no event, is not interpolated and has view class never or always"
+    );
     let command = flags & abi::COMPONENT_COMMAND != 0;
     let senders: Vec<&FieldDecl> = fields.iter().filter(|f| f.flags & abi::FIELD_SENDER != 0).collect();
     ensure!(
@@ -229,7 +241,8 @@ fn component(rec: &[u8]) -> Result<ComponentDecl> {
         event: flags & abi::COMPONENT_EVENT != 0,
         sender,
         interpolated: flags & abi::COMPONENT_INTERPOLATED != 0,
-        view: (flags & abi::COMPONENT_VIEW_MASK) >> abi::COMPONENT_VIEW_SHIFT,
+        singleton,
+        view,
         fields,
     })
 }
@@ -266,19 +279,23 @@ fn system(rec: &[u8]) -> Result<SystemRecord> {
         "system `{name}`: reads {reads} streams"
     );
     ensure!(gets as usize <= abi::MAX_GETS, "system `{name}`: {gets} gets");
-    let terms = (0..terms)
-        .map(|_| -> Result<(u64, Access)> {
-            let id = r.u64()?;
-            let access = match r.u32()? {
-                abi::ACCESS_READ => Access::Read,
-                abi::ACCESS_WRITE => Access::Write,
-                abi::ACCESS_WITHOUT => Access::Without,
-                a => bail!("system `{name}`: unknown access {a}"),
-            };
-            r.u32()?;
-            Ok((id, access))
-        })
-        .collect::<Result<_>>()?;
+    let (mut query, mut singles) = (Vec::new(), Vec::new());
+    for _ in 0..terms {
+        let id = r.u64()?;
+        match r.u32()? {
+            abi::ACCESS_READ => query.push((id, Access::Read)),
+            abi::ACCESS_WRITE => query.push((id, Access::Write)),
+            abi::ACCESS_WITHOUT => query.push((id, Access::Without)),
+            abi::ACCESS_SINGLE => singles.push((id, Access::Read)),
+            abi::ACCESS_SINGLE_MUT => singles.push((id, Access::Write)),
+            a => bail!("system `{name}`: unknown access {a}"),
+        }
+        r.u32()?;
+    }
+    ensure!(
+        mode == Mode::Serial || query.is_empty() || singles.iter().all(|s| s.1 != Access::Write),
+        "system `{name}` writes a singleton from ranges that run at once: make it `serial`"
+    );
     let emits = (0..emits).map(|_| r.u64()).collect::<Result<_>>()?;
     let reads_events = (0..reads).map(|_| r.u64()).collect::<Result<_>>()?;
     let gets = (0..gets).map(|_| r.u64()).collect::<Result<_>>()?;
@@ -288,7 +305,8 @@ fn system(rec: &[u8]) -> Result<SystemRecord> {
         name,
         mode,
         cadence,
-        terms,
+        terms: query,
+        singles,
         emits,
         reads_events,
         gets,
@@ -438,6 +456,19 @@ impl Schema {
                     .component(*id)
                     .with_context(|| format!("system `{}` queries unknown component {id:#x}", s.name))?;
                 ensure!(!c.event, "system `{}` queries event type `{}`", s.name, c.name);
+                ensure!(
+                    !c.singleton,
+                    "system `{}` queries `{}`, a singleton: name it with `single` or `single_mut`",
+                    s.name,
+                    c.name
+                );
+            }
+            for (id, _) in &s.singles {
+                ensure!(
+                    schema.component(*id).is_some_and(|c| c.singleton),
+                    "system `{}` names {id:#x} as a singleton, which it is not",
+                    s.name
+                );
             }
             for id in s.emits.iter().chain(&s.reads_events) {
                 let c = schema
@@ -462,6 +493,12 @@ impl Schema {
                     .component(*id)
                     .with_context(|| format!("system `{}` gets unknown component {id:#x}", s.name))?;
                 ensure!(!c.event, "system `{}` gets event type `{}`", s.name, c.name);
+                ensure!(
+                    !c.singleton,
+                    "system `{}` gets `{}`, a singleton, which no entity has",
+                    s.name,
+                    c.name
+                );
                 ensure!(
                     !written.contains(id),
                     "system `{}` gets `{}`, which it writes",

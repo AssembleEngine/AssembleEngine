@@ -10,10 +10,13 @@
 //!   component's class, and radar-only rows take `radar` components from
 //!   the [`Degraded`] values the system made (a wobbled position).
 //! * [`Batch`]: any other rule, by hand.
+//!
+//! The world's singletons go on their own: [`Run::stream_singles`] sends
+//! every `always` one, [`Run::stream_single`] a value the system made.
 
 use crate::abi::stream::{Column, Copy, ENTITIES, Reservation, SubmitHeader, TableHeader};
 use crate::abi::{VIEW_ALWAYS, VIEW_GHOST, VIEW_LOS, VIEW_NEVER, VIEW_OWNER_ONLY, VIEW_RADAR_DEGRADED};
-use crate::{Component, Run, abi, host};
+use crate::{Component, Run, Singleton, abi, host};
 
 /// How well a stream system's observer sees a row ([`Run::stream_view`]).
 pub mod level {
@@ -173,6 +176,27 @@ impl Batch {
 }
 
 impl Run {
+    /// From a stream system with no query terms: every singleton the world
+    /// has whose view class is `always`, as it is. One such system in the
+    /// game sends them all.
+    pub fn stream_singles(&self) {
+        assert!(
+            self.desc.term_count == 0,
+            "`stream_singles` is for a stream system with no query terms"
+        );
+        for c in self.stream_columns().iter().filter(|c| c.view == VIEW_ALWAYS) {
+            unsafe { host::ae_stream_single(c.id, c.offset, c.size) }
+        }
+    }
+
+    /// From a stream system: the observer's value of singleton `T`, which
+    /// may differ from the world's (a score it may not know). Each singleton
+    /// goes once a frame.
+    pub fn stream_single<T: Singleton>(&self, value: &T) {
+        let (at, size) = (value as *const T as usize as u32, core::mem::size_of::<T>() as u32);
+        unsafe { host::ae_stream_single(T::ID, at, size) }
+    }
+
     /// From a stream system: the first entity index above every live sim
     /// entity's, as the tick left them. A made-up row (one of no sim
     /// entity: an effect, a ghost) takes an index from here on, so that

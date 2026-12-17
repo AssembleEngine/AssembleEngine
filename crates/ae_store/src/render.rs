@@ -495,6 +495,30 @@ impl Frame<'_> {
         unsafe { self.copy(&ids, 1, &entity, &columns) }
     }
 
+    /// The frame's value of singleton `component`, once a frame: a frame
+    /// begins with none.
+    pub fn set_single(&mut self, component: ComponentId, bytes: &[u8]) -> Result<()> {
+        let size = self
+            .world
+            .component_size(component)
+            .with_context(|| format!("unknown component {:#x}", component.0))?;
+        ensure!(
+            bytes.len() == size,
+            "component {:#x} is {size} bytes, got {}",
+            component.0,
+            bytes.len()
+        );
+        let id = ae_ecs::ComponentId::from_raw(component.0);
+        ensure!(
+            !self.store.has_singleton_id(id),
+            "the frame's singleton {:#x} was sent twice",
+            component.0
+        );
+        self.store
+            .try_set_singleton_bytes(id, bytes)
+            .map_err(|e| anyhow::anyhow!("render world: {e}"))
+    }
+
     /// Rows written so far.
     pub fn rows(&self) -> usize {
         self.rows
@@ -615,6 +639,11 @@ impl View<'_> {
     /// Rows in the frame.
     pub fn rows(&self) -> usize {
         self.store.entity_count()
+    }
+
+    /// The frame's singleton of `component`, if it has one.
+    pub fn single(&self, component: ComponentId) -> Option<*const u8> {
+        self.store.singleton_ptr(ae_ecs::ComponentId::from_raw(component.0))
     }
 
     /// The parent of each of `ids` into `out` (same length): its id, or 0

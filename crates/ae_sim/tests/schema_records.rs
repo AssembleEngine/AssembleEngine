@@ -2,7 +2,7 @@
 //! read back by the host parser, plus the parser's rejections.
 
 use ae_sdk::abi;
-use ae_sdk::{Component, Entity, Event};
+use ae_sdk::{Component, Entity, Event, Singleton};
 use ae_sim::schedule::{Cadence, Mode};
 use ae_sim::schema::Schema;
 
@@ -28,6 +28,13 @@ pub struct Tagged {
 pub struct Hit {
     pub target: Entity,
     pub damage: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(singleton, view = "always")]
+pub struct Score {
+    pub points: u32,
 }
 
 fn string(out: &mut Vec<u8>, s: &str) {
@@ -200,4 +207,37 @@ fn bad_schemas_are_rejected() {
     assert!(Schema::parse(&body[..body.len() - 4]).is_err());
     // Identical duplicates (the same type seen twice) are fine.
     assert!(Schema::parse(&section(&[Body::SCHEMA, Body::SCHEMA, &order(&[])])).is_ok());
+}
+
+/// A singleton is named as one and as nothing else, and only a serial system
+/// writes it.
+#[test]
+fn singletons_are_no_query_terms() {
+    let parse = |sys: Vec<u8>| Schema::parse(&section(&[Body::SCHEMA, Score::SCHEMA, &sys, &order(&["s"])]));
+    let every = (abi::CADENCE_EVERY_TICK, 0, 0);
+    let sys = |terms: &[(u64, u32)]| system("s", terms, &[], &[], every);
+    let both = [(Body::ID, abi::ACCESS_READ), (Score::ID, abi::ACCESS_SINGLE_MUT)];
+    let schema = parse(sys(&both)).unwrap();
+    assert!(schema.component(Score::ID).unwrap().singleton);
+    assert_eq!(schema.systems[0].terms, [(Body::ID, ae_store::Access::Read)]);
+    assert_eq!(schema.systems[0].singles, [(Score::ID, ae_store::Access::Write)]);
+    let refused = |sys: Vec<u8>, why: &str| {
+        let error = format!("{:#}", parse(sys).unwrap_err());
+        assert!(error.contains(why), "{error}");
+    };
+    refused(sys(&[(Score::ID, abi::ACCESS_READ)]), "`Score`, a singleton");
+    refused(
+        sys(&[(Body::ID, abi::ACCESS_SINGLE)]),
+        "as a singleton, which it is not",
+    );
+    refused(
+        system_gets("s", &[], &[], &[], &[Score::ID], every),
+        "which no entity has",
+    );
+    let mut parallel = sys(&both);
+    abi::put_u32(&mut parallel, abi::system::MODE, abi::MODE_PARALLEL);
+    refused(parallel, "make it `serial`");
+    let mut alone = sys(&both[1..]);
+    abi::put_u32(&mut alone, abi::system::MODE, abi::MODE_PARALLEL);
+    assert!(parse(alone).is_ok(), "no rows, one range");
 }

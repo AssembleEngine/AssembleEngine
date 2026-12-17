@@ -469,6 +469,17 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
     )?;
     linker.func_wrap(
         "ae_world",
+        "single",
+        |caller: Caller<'_, ModuleHost>, component: u64| -> u32 {
+            let host = caller.data();
+            let view = host.world.as_ref().and_then(|l| l.reader.current());
+            let base = host.memory.data().as_ptr() as usize;
+            view.and_then(|v| v.single(ComponentId(component)))
+                .map_or(0, |p| (p as usize - base) as u32)
+        },
+    )?;
+    linker.func_wrap(
+        "ae_world",
         "parents",
         |caller: Caller<'_, ModuleHost>, at: u32, n: u32, out: u32| -> wasmtime::Result<()> {
             let host = caller.data();

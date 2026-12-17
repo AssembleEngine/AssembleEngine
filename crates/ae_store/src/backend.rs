@@ -240,6 +240,20 @@ impl World {
         Ok(EntityId(entity.id()))
     }
 
+    /// Set the world's singleton of `component`, the first or over the one
+    /// there (in place: its address stays).
+    pub fn set_single(&mut self, component: ComponentId, bytes: &[u8]) -> Result<()> {
+        self.check(component, bytes)?;
+        self.ecs.view(0).try_set_singleton_bytes(ecs_id(component), bytes)?;
+        Ok(())
+    }
+
+    /// The world's singleton of `component`, if it has one; written through
+    /// only while nothing else reads it.
+    pub fn single(&self, component: ComponentId) -> Option<*const u8> {
+        self.ecs.read(0).singleton_ptr(ecs_id(component))
+    }
+
     pub fn entity_alive(&self, entity: EntityId) -> bool {
         entity.0 != 0 && self.ecs.read(0).is_alive(ecs_entity(entity))
     }
