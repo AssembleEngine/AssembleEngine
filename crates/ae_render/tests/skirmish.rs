@@ -12291,6 +12291,148 @@ fn water_volume_shows_snells_window_and_crosses_the_near_plane_smoothly() {
     );
 }
 
+/// From outside the map the water's side hides the bare bed: every pixel of
+/// a sandy bed under the surface's edge shows the water's colour, in the
+/// tiers with and without waves, and the same camera over a dry map shows
+/// the bed there.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn water_wall_closes_the_maps_edge() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let (w, h) = (320, 240);
+    // The dry map has no water level: its terrain would tint the bed itself.
+    let map = |level: Option<f32>| {
+        let (heightmap, scale, offset) = Heightmap::from_cells((64, 64), |_, _| -20.0, None);
+        let info = TerrainInfo::new(&heightmap, 8.0, scale, offset, level);
+        Arc::new(TerrainSource::corners(heightmap, info))
+    };
+    let (dry_map, wet_map) = (map(None), map(Some(0.0)));
+    // Looking at the middle of the side at z = `edge`.
+    let render = |name: &str, tiers: Option<WaterTiers>, yaw: f32, edge: f32| {
+        let mut app = match tiers {
+            Some(tiers) => App::new(wet_map.clone()).with_water().with_water_tiers(tiers),
+            None => App::new(dry_map.clone()),
+        };
+        let camera = {
+            let view = app.view();
+            let mut v = view.lock().unwrap();
+            v.time = Some(0.0);
+            v.fog = false;
+            v.camera.target = glam::Vec2::new(256.0, edge);
+            v.camera.yaw = yaw;
+            v.camera.pitch = 0.6;
+            v.camera.distance = 150.0;
+            v.camera_focus = Some(0.0);
+            v.camera.ground = 0.0;
+            v.camera
+        };
+        let mut run = Headless::new(&gpu, &mut app, target(w, h), config()).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        capture(&format!("water_wall_{name}"), &pixels, w, h);
+        (pixels, camera)
+    };
+    // The pixel a world point lands on.
+    let pixel = |pixels: &[u8], camera: &Camera, at: glam::Vec3| -> [i32; 3] {
+        let eye = camera.target3() + camera.offset_dir() * camera.distance;
+        let clip = camera.proj(w as f32 / h as f32) * camera.view(eye) * at.extend(1.0);
+        let x = ((clip.x / clip.w * 0.5 + 0.5) * w as f32) as usize;
+        let y = ((clip.y / clip.w * 0.5 + 0.5) * h as f32) as usize;
+        let i = (y * w as usize + x) * 4;
+        [0, 1, 2].map(|c| i32::from(pixels[i + c]))
+    };
+    let refract = WaterTiers {
+        refract: true,
+        ..Default::default()
+    };
+    let full = WaterTiers {
+        reflect: true,
+        refract: true,
+        waves: true,
+        volume: true,
+    };
+    // Two opposite sides, each with the eye outside the map.
+    for (side, yaw, edge) in [("south", 0.0, 512.0), ("north", std::f32::consts::PI, 0.0)] {
+        let (dry, camera) = render(&format!("{side}_dry"), None, yaw, edge);
+        for (tier, tiers) in [("refract", refract), ("full", full)] {
+            let (wet, _) = render(&format!("{side}_{tier}"), Some(tiers), yaw, edge);
+            for x in [200.0, 256.0, 312.0] {
+                for y in [-3.0, -8.0, -13.0, -18.0] {
+                    let at = glam::Vec3::new(x, y, edge);
+                    let (bed, water) = (pixel(&dry, &camera, at), pixel(&wet, &camera, at));
+                    // The water absorbs red first.
+                    assert!(
+                        water[0] + 25 < bed[0] && water[0] < water[2],
+                        "{side} {tier} {at}: {water:?} over the bed's {bed:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert_clean(&gpu);
+}
+
+/// The water's side leaves no bare bed along its edges: from outside the
+/// map, close to the waves and steeply down as well as low, no pixel of the
+/// frame shows the bed's sand or grass (well less blue than green or red),
+/// with and without MSAA, whose resolved edge pixels hold bare bed averaged
+/// with the sky.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn water_wall_is_watertight() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let (w, h) = (640, 400);
+    let (heightmap, scale, offset) = Heightmap::from_cells((64, 64), |_, _| -20.0, None);
+    let info = TerrainInfo::new(&heightmap, 8.0, scale, offset, Some(0.0));
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    for msaa in [1, 4] {
+        for (distance, yaw, pitch) in [
+            (60.0, 0.2, 1.0),
+            (90.0, 0.2, 0.75),
+            (90.0, -0.4, 0.5),
+            (300.0, 0.3, 0.6),
+        ] {
+            let mut app = App::new(source.clone()).with_water().with_water_tiers(WaterTiers {
+                reflect: true,
+                refract: true,
+                waves: true,
+                volume: true,
+            });
+            app.settings = format!("msaa={msaa}\n");
+            {
+                let view = app.view();
+                let mut v = view.lock().unwrap();
+                v.time = Some(3.0);
+                v.fog = false;
+                v.camera.target = glam::Vec2::new(256.0, 512.0);
+                v.camera.yaw = yaw;
+                v.camera.pitch = pitch;
+                v.camera.distance = distance;
+                v.camera_focus = Some(0.0);
+            }
+            let mut run = Headless::new(&gpu, &mut app, target(w, h), config()).unwrap();
+            run.frames(&mut app, 24).unwrap();
+            run.wait().unwrap();
+            let pixels = app.readback().unwrap();
+            RenderApp::destroy(&mut app, &gpu);
+            capture(&format!("water_tight_{msaa}_{distance}_{pitch}"), &pixels, w, h);
+            let bare = pixels
+                .chunks(4)
+                .filter(|p| i32::from(p[0].max(p[1])) > i32::from(p[2]) + 20)
+                .count();
+            assert_eq!(bare, 0, "msaa {msaa}, {distance} m, pitch {pitch}: pixels of bare bed");
+        }
+    }
+    assert_clean(&gpu);
+}
+
 /// The water volume's pass shades nothing while the near plane is above
 /// the highest the waves reach (the post chain reads the scene, and the
 /// frame is the one without the volume tier), and every pixel below.

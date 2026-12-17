@@ -7,7 +7,9 @@
 //! * Refract: `water underwater` draws what lies under the surface (the
 //!   scene and its depth, the caustic web) into the refraction image, and
 //!   the surface samples it (`water_refract`, or `water_full` with the
-//!   reflection).
+//!   reflection). The water's side at the map's edge (`water_wall.frag`) is
+//!   drawn before the surface: without it the untinted bed shows under the
+//!   surface's edge from outside the map.
 //! * Volume (with refraction): `water volume` shades the underwater volume
 //!   over the scene into its own image, which the post chain reads, and the
 //!   surface becomes its rich variant. On frames where the near plane is
@@ -210,6 +212,16 @@ impl Water {
             }
             (false, ..) => Self::flat_surface(g, vertex, reflection.is_some(), refraction.is_some(), volume),
         };
+        // Without the refraction the terrain tints its own bed.
+        let wall = refraction.map(|_| match waves {
+            Some(_) => surface_pipeline(
+                g,
+                "water wall waves",
+                spirv!("water_wall_waves.vert"),
+                spirv!("water_wall_waves.frag"),
+            ),
+            None => surface_pipeline(g, "water wall", spirv!("water_wall.vert"), spirv!("water_wall.frag")),
+        });
         let (gs, fs) = (ShaderStage::Graphics, ShaderStage::Fragment);
         let mut pass = Pass::raster("water")
             .color(targets.scene, LoadOp::Load)
@@ -247,6 +259,11 @@ impl Water {
             }
             if let Some((rf, _)) = w.refraction {
                 push.image(13, r.sampled(rf.color));
+            }
+            if let Some(wall) = wall {
+                r.bind(wall);
+                r.push(&push);
+                r.draw(4 * 6, 1);
             }
             r.bind(w.surface);
             r.push(&push);
