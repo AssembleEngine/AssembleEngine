@@ -454,7 +454,7 @@ impl SceneModule for Scene {
             )
         });
         if let Some(u) = &units {
-            u.declare_draw(g, targets.prepass_depth, shading, sun, units_of);
+            u.declare_draw(g, shading, sun, units_of);
         }
         // MSAA: every kind shaded, the samples averaged in.
         shading.declare_resolve(g, (w, h));

@@ -847,7 +847,6 @@ impl Units {
     pub fn declare_draw<M: 'static>(
         &self,
         g: &mut Graph<M>,
-        depth: ImageId,
         shading: crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
@@ -855,8 +854,7 @@ impl Units {
         let cs = ShaderStage::Compute;
         let pass = self
             .camera_reads(Pass::compute("units"), true, Some(cs))
-            .sampled(self.visibility, cs)
-            .sampled(depth, cs);
+            .sampled(self.visibility, cs);
         let pass = self
             .lights
             .reads(self.received.sampled_shadows_at(shading.reads(pass), cs), cs);
@@ -864,7 +862,7 @@ impl Units {
             Some(sun) => sun.reads(pass, cs),
             None => pass,
         };
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_resolve(r, depth, &shading, sun)));
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_resolve(r, &shading, sun)));
     }
 
     /// The water overlay: the blips and ghosts the SUB cull split off,
@@ -1256,7 +1254,6 @@ impl Units {
     fn record_resolve(
         &self,
         r: &mut Recorder<'_>,
-        depth: ImageId,
         shading: &crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
     ) {
@@ -1276,7 +1273,6 @@ impl Units {
             .image(8, scene)
             .image(9, glow);
         push.words[2] = shading.samples_index(r);
-        push.image(15, r.sampled(depth));
         if let Some(sun) = sun {
             push.image(2, r.sampled(sun.mask)).image(3, r.sampled(sun.tint));
         }

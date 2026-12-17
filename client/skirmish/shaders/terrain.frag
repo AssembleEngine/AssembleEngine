@@ -45,7 +45,6 @@
 #define resolveDepthAt(p) texelFetch(resolveDepth, p, 0)
 #define resolveSize vec2(textureSize(resolveDepth, 0))
 #endif
-#include "sky_visibility.glsl"
 
 // Sunlight reaching the shaded pixel past the units, `tint` past the
 // particles: the sun mask's (sun_mask.comp, its blur), images 7 and 8 in
@@ -728,11 +727,6 @@ void main() {
     vec3 skyR = aeUnitTint(AE_SKY_TINT, wide) * (u.photometry.w / AE_PI);
     SurfaceBRDF s = SurfaceBRDF(albedo, mix(vec3(0.04), albedo, metallic), max(roughness, 0.04), metallic);
     vec3 color = brdfLight(s, shadeN, V, L, sunE);
-#ifdef RESOLVE
-    if (u.water.y < 0.5 || bed >= u.water.x) {
-        skyR *= skyVisibility(inWorld - TERRAIN_EYE, heightNormal);
-    }
-#endif
     color += brdfSky(s, shadeN, V) * skyR;
     // The clustered lights (no shadows).
 #ifndef MIRROR

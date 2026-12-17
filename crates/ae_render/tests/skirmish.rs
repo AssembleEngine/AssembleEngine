@@ -3986,7 +3986,7 @@ fn hills_shade_away_from_the_sun() {
         shaded_b.len(),
         penumbra.len()
     );
-    // The sun's disc (10 degrees by default) shortens the umbrae; the
+    // The sun's disc (10 degrees here) shortens the umbrae; the
     // penumbrae lie at the shadows' ends (measured: 9 and 9 deep points,
     // 10 in a penumbra).
     assert!(

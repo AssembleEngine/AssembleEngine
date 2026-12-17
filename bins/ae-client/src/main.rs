@@ -44,7 +44,7 @@
 //! is drawn over the ground under it, which is tinted by its depth and lit
 //! by caustics; `--no-water` leaves only the tint. The hills cast the
 //! sun's shadows over the ground, the units and the water; `--no-shadows`
-//! turns them off. The sun is a disc `--sun-angle DEG` across (2 by
+//! turns them off. The sun is a disc `--sun-angle DEG` across (5 by
 //! default, an art size; 0 is a point sun with hard shadows): the hills'
 //! and the units' shadows widen into a penumbra away from their casters.
 //! A layer of clouds drifts over the map and shades it: `--clouds X` is the

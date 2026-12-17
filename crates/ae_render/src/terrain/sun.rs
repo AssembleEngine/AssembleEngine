@@ -12,9 +12,10 @@ pub fn direction() -> Vec3 {
     Vec3::new(-0.5, 0.55, 0.35).normalize()
 }
 
-/// The sun's angular diameter by default, in radians: 2 degrees,
-/// keeping short contact shadows distinct at play distance (`ae-client --sun-angle`).
-pub const ANGLE: f32 = 2.0 * core::f32::consts::PI / 180.0;
+/// The sun's angular diameter by default, in radians: 5 degrees, an art
+/// size (the real sun is 0.53 degrees): shadows are sharp at their casters
+/// and visibly soften away from them at play distance (`ae-client --sun-angle`).
+pub const ANGLE: f32 = 5.0 * core::f32::consts::PI / 180.0;
 
 /// The largest angular diameter, in radians: the disc's lower edge keeps
 /// at least a degree above the horizon.
