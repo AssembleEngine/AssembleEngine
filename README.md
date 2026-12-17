@@ -431,6 +431,7 @@ cargo run --release -p ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100
 cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 2 degrees across; up to 30)
 cargo run --release -p ae-client -- --battle --shadow-blend 0.5          # the units' shadows blend two levels over half of each level's step (0.01 to 1; default 0.125)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
+cargo run --release -p ae-client -- --battle --msaa 4 --set tone.compensation=0.5  # half a stop brighter with automatic exposure
 cargo run --release -p ae-client -- --battle2                            # as --battle on the water map, the bases on either side of the causeway over the river
 cargo run --release -p ae-client -- --battle2 --crater-scale 10          # killed units' craters 10 times as deep (the second game parameter's crater bits; 0.01 to 655.35, default 1)
 cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)

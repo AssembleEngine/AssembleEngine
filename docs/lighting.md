@@ -44,7 +44,9 @@ Eye adaptation (`ae_render::exposure`, `ToneParams::auto`) closes the HDR
 loop on the GPU: the CPU never reads a value back, and a new EV takes effect
 in the same frame's bloom and tonemap.
 
-- **The key is 0.11** (`KEY_LUMINANCE`), with white 3.18 stops above it.
+- **The key is 0.18** (`KEY_LUMINANCE`), with white 2.47 stops above it.
+  `--set tone.compensation=0.5` adds half a stop to the automatic target.
+  The default is zero and the range is −2 to +2 stops.
   Only automatic exposure follows this target. Short captures still show the
   transition from the storage EV.
 - **Split tone** follows exposure and bloom. `--set tone.grade=0` bypasses it.
@@ -53,7 +55,7 @@ in the same frame's bloom and tonemap.
 - **Sky visibility** uses the opaque prepass depth to reduce diffuse and
   specular sky light on dry ground and models. It leaves direct sun, local
   lights, emission, water and particle shading alone. Atmospheric fog has
-  optical depth one at 6 km regardless of map dimensions.
+  optical depth one at 16 km regardless of map dimensions.
 
 - **Metering** (`exposure.meter`, compute): the scene is sampled at a
   quarter resolution (four taps per 4×4 block, averaged), and its Rec. 709
@@ -99,7 +101,7 @@ in the same frame's bloom and tonemap.
   (`METER_LOW_PERCENTILE`/`METER_HIGH_PERCENTILE`), so a small glint or a
   dark corner does not set the exposure — gives the target EV100
   `scene_ev100 + (mean_log2 - log2(KEY_LUMINANCE))`: a brighter scene needs
-  less exposure. `KEY_LUMINANCE` is 0.11 (display-linear, above). The GPU test
+  less exposure. `KEY_LUMINANCE` is 0.18 (display-linear, above). The GPU test
   `auto_exposure_holds_the_key_across_sunlight` checks the settled image
   against that target on flat untextured ground. The EV eases
   exponentially in EV space,
@@ -832,8 +834,8 @@ it say so below and in `tests/gpu.rs`.
   441-nit peak.
 - GPU `auto_exposure_holds_the_key_across_sunlight` with validation on.
   Looking straight down at flat ground under 100 000 and 25 000 lx of sun,
-  the display's mean linear BT.709 luminance settled at 0.109 and 0.108
-  with the 0.11 key after 600 readback frames. Manual EV14 gave 0.477 and
+  the display's mean linear BT.709 luminance settled at 0.179 and 0.176
+  with the 0.18 key after 600 readback frames. Manual EV14 gave 0.477 and
   0.166. The sky was 10 000 lx in both cases.
 - GPU `photometric_sun_exposure_and_inverse_square` (validation on): the sun
   scales with its illuminance and one EV doubles the stored scene (so the

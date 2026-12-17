@@ -14823,9 +14823,9 @@ digest on both. What does not work there:
   keep depth discontinuities out of the filter. This attenuates both lobes of sky
   light only. The units pass now reads depth, including the same sample under MSAA.
   There is no extra pass. Off-screen and hidden geometry cannot occlude.
-- The default disc is now 2° across and the sky 10,000 lx against 100,000 lx of
+- The first daylight pass set the disc to 2° across and the sky 10,000 lx against 100,000 lx of
   direct sun. Fog optical depth is (distance in metres / 6000)^1.5 on every map.
-  The automatic exposure key is 0.11. The split tone preserves luminance before
+  The initial automatic exposure key was 0.11. The split tone preserves luminance before
   output clipping. `--set tone.grade=0` skips it. There is still no tone curve.
 - Release captures at 1920×1080, land, 256 cells, 500 units per side, automatic
   exposure. In the crop x 10–86%, y 24–86%, base (camera 360,395,45,0.6,0.75,
@@ -14834,6 +14834,13 @@ digest on both. What does not work there:
   divided by mean luma) went from 0.22 to 0.30. The mostly empty ground views
   at 505,615 settled at medians 94 and 95 (110 m and 45 m, respectively).
   Their contrast remains low at 0.10 and 0.14.
+- **Battle readability follow-up.** The initial 0.11 key and 6 km fog left units hard
+  to see at the 3,600 m battle camera. The current defaults are 0.18 and 16 km.
+  `--set tone.compensation=0.5` adds half a stop while keeping automatic exposure.
+  Release captures at 1920×1080 with `--battle --msaa 4 --capture-frames 480`,
+  10,000 units per side and the same crop as above gave median luma 94 → 120
+  and contrast 0.07 → 0.11. At `--camera 810,810,150,3.54,0.95` the median
+  went from 108 to 135 and the fifth percentile from 36 to 47.
 - Still to check with approval: GPU cost of the depth taps, anisotropic terrain
   reads and grade, and bandwidth and residency of the expanded normal array.
 
