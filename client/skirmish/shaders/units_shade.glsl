@@ -23,6 +23,14 @@
 #define resolveSize vec2(textureSize(resolveVisibility, 0))
 #endif
 
+// Image 15 is the opaque depth at the same sample as the visibility buffer.
+#ifdef MSAA
+#define resolveDepthAt(p) texelFetch(ae_ShadeImagesMs[AE_IMAGE(15)], p, shadeSample)
+#else
+#define resolveDepthAt(p) texelFetch(sampler2D(ae_images[AE_IMAGE(15)], ae_samplers[AE_SAMPLER(1)]), p, 0)
+#endif
+#include "sky_visibility.glsl"
+
 // Sunlight reaching the shaded pixel past the units, `tint` past the
 // particles: the sun mask's (sun_mask.comp, its blur), images 2 and 3 in
 // place of the shadow map and the coloured shadows. p and n are the mask's

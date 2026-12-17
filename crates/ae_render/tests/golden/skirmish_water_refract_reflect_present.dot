@@ -172,6 +172,7 @@ digraph frame_graph {
   p17 -> p22 [label="visibility"];
   p17 -> p24 [label="depth"];
   p17 -> p24 [label="visibility"];
+  p17 -> p28 [label="depth"];
   p17 -> p28 [label="visibility"];
   p17 -> p30 [label="depth"];
   p17 -> p30 [label="visibility"];
@@ -211,6 +212,7 @@ digraph frame_graph {
   p28 -> p30 [label="scene"];
   p28 -> p31 [label="scene"];
   p28 -> p31 [label="glow"];
+  p28 -> p32 [label="depth"];
   p29 -> p16 [label="particles.state"];
   p29 -> p16 [label="particles.keys"];
   p29 -> p16 [label="particles.indirect"];
