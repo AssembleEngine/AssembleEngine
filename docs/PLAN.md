@@ -6709,7 +6709,9 @@ plan; this section records what exists, what is open and what was measured.
   surface crossing and byte identity above the water. Final coast captures and the underwater
   camera command are in [water.md](water.md). Page Up/Page Down move the camera's orbit point
   off the ground (Home returns it), so the interactive camera can look up from below the surface.
-  Over water the wheel zooms to 5 m instead of 20 m, so zooming in reaches the seabed. The
+  Over water the wheel zooms to 5 m instead of 20 m, so zooming in reaches the seabed. From a
+  raised orbit point (Page Up, `--camera`'s sixth value) it does too: looking down, notches past
+  the closest distance lower the point until it follows the ground again. The
   eye keeps out of a 2 m band around the water level (the swell would carry it in and out),
   and the underwater light falls from above and with depth, so up and down stay legible.
 - **M16 delivery 4 (prototype parity).** `full` ports the prototype's pieces instead of
