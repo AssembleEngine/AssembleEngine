@@ -1,4 +1,4 @@
-//! The render contract (version 9): what a game's render module (a WASM
+//! The render contract (version 10): what a game's render module (a WASM
 //! module with its own memory; among its imports are the render world's rows
 //! and hierarchy, `ae_world`, the loaded models, `ae_model`, and its sounds,
 //! `ae_audio`) exports and what the host and the module hand each other.
@@ -242,8 +242,9 @@ pub const EXPOSURE_BINS: u32 = 128;
 pub const SHADOW_CASCADES: u32 = 3;
 
 /// The render contract a game's scene module is built for.
-/// Version 9 added the sound imports ([`audio`]).
-pub const CONTRACT_VERSION: u32 = 9;
+/// Version 9 added the sound imports ([`audio`]), version 10 `ae_world`'s
+/// `single` (the render world's singletons).
+pub const CONTRACT_VERSION: u32 = 10;
 pub const DECLARE_AREA_BYTES: usize = 4096;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;

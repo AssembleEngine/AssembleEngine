@@ -495,26 +495,17 @@ pub struct UnitCommand {
 }
 
 /// The match: the winning allyteam (`NO_WINNER` until decided) and when,
-/// and where each allyteam's base is (every player knows).
+/// and where each allyteam's base is (every player knows). The world has
+/// one once `start` ran.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
-#[component(view = "always")]
+#[component(singleton, view = "always")]
 pub struct Match {
     pub winner: u32,
     pub reserved: u32,
     pub ended_at: u64,
     pub base_x: [f32; ALLIES as usize],
     pub base_y: [f32; ALLIES as usize],
-}
-
-/// Allyteam `ally`'s base, published every tick by `bases` (from `Match`).
-#[repr(C)]
-#[derive(Clone, Copy, Component)]
-#[component(event)]
-pub struct Base {
-    pub ally: u32,
-    pub x: f32,
-    pub y: f32,
 }
 
 pub const NO_WINNER: u32 = u32::MAX;

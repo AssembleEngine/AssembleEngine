@@ -273,7 +273,7 @@ fn streaming_leaves_the_match_alone() -> Result<()> {
     Ok(())
 }
 
-/// The match's row reaches each player and the spectator, before and after
+/// The match reaches each player and the spectator, before and after
 /// the sim names a winner: here allyteam 0, which holds both factories.
 #[test]
 fn every_observer_learns_who_won() -> Result<()> {
@@ -286,9 +286,9 @@ fn every_observer_learns_who_won() -> Result<()> {
         rt.stream(world, observer, 1, &mut frame)?;
         frame.publish(world.tick);
         let view = reader.acquire().context("a frame")?;
-        let rows = frame_rows(&view, &render, "Match")?;
-        ensure!(rows.len() == 1, "{} match rows for observer {observer}", rows.len());
-        let row = rows.values().next().unwrap();
+        let at = view.single(id("Match")).context("the frame has no match")?;
+        // SAFETY: a `Match`, 32 bytes, in the frame `view` holds.
+        let row = unsafe { std::slice::from_raw_parts(at, 32) };
         Ok((
             u32::from_le_bytes(row[..4].try_into()?),
             u64::from_le_bytes(row[8..16].try_into()?),

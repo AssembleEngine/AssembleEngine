@@ -35,10 +35,9 @@
 //! * `map_starts` (host, tick 0): the map's start points.
 //! * `start` (tick 0): each allyteam's factory at its base and its
 //!   starting units ([`FACTIONS`]) in a disc around it ([`place`]), as
-//!   `SpawnRequest`s, and the `Match` entity (with the bases); the
+//!   `SpawnRequest`s, and the `Match` (with the bases); the
 //!   engine's catalogue service spawns the defs (`content/defs/`). The
 //!   starting units hold their places until ordered.
-//! * `publish_bases`: the bases as `Base` events, every tick.
 //! * `produce`: from its `start_tick` (content: 1,800, a minute in), a
 //!   factory earns `income` metal a tick; when it has `cost`
 //!   it starts a unit and spawns it `build_ticks` later beside itself,
@@ -139,7 +138,7 @@
 //!   their last in the same tick it is a draw (`DRAW`).
 //! * `expire`: lasting effects' entities whose time is up are despawned.
 //! * `host(sensors)`, `view_rows`, `view_bones`, `view_shots`,
-//!   `view_beams`, `view_fx`, `view_fx_lasting`, `view_match`: outside the tick, when a player's frame is
+//!   `view_beams`, `view_fx`, `view_fx_lasting`, `view_singles`: outside the tick, when a player's frame is
 //!   streamed: what each player sees ([`view`]), effects included (on the
 //!   `fx` channel).
 //!
@@ -171,7 +170,7 @@ use ae_sdk::weapons::{
     Arms, Attacked, Ctx, Engage, Explosion, Loadout, Reach, Stance, arc, blocked, collide, domain, medium, outcome,
     shot_hash, spread, target, turned,
 };
-use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, system};
+use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, set_single, system};
 
 /// The movement classes; a def's `NavAgent::profile` is an index.
 pub const MOVERS: [MovementClass; 5] = [
@@ -251,7 +250,7 @@ use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_match, view_rows, view_shots};
+use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_rows, view_shots, view_singles};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -524,15 +523,13 @@ fn start(run: &Run) {
         },
     ];
     let at = bases(run, run.events::<MapStart>(), count.map(reach));
-    Spawn::new()
-        .with(&Match {
-            winner: NO_WINNER,
-            reserved: 0,
-            ended_at: 0,
-            base_x: at.map(|b| b.0),
-            base_y: at.map(|b| b.1),
-        })
-        .submit();
+    set_single(&Match {
+        winner: NO_WINNER,
+        reserved: 0,
+        ended_at: 0,
+        base_x: at.map(|b| b.0),
+        base_y: at.map(|b| b.1),
+    });
     for ally in 0..ALLIES {
         let (bx, by) = at[ally as usize];
         let faction = &FACTIONS[ally as usize];
@@ -603,25 +600,10 @@ fn produce(run: &Run) {
     }
 }
 
-/// Every allyteam's base as an event, for systems over other rows.
-#[system(serial, read(Match), emits(Base))]
-fn publish_bases(run: &Run) {
-    let matches = run.read::<Match>();
-    for i in run.rows() {
-        for ally in 0..ALLIES {
-            emit(&Base {
-                ally,
-                x: matches[i].base_x[ally as usize],
-                y: matches[i].base_y[ally as usize],
-            });
-        }
-    }
-}
-
 /// Where allyteam `ally`'s new units gather: [`RALLY`] metres from its
-/// base toward the enemy's (`None` before the bases are known).
-fn rally_point(bases: &[Base], ally: u32) -> Option<(f32, f32)> {
-    let at = |a: u32| bases.iter().find(|b| b.ally == a).map(|b| (b.x, b.y));
+/// base toward the enemy's.
+fn rally_point(m: &Match, ally: u32) -> Option<(f32, f32)> {
+    let at = |a: u32| Some((*m.base_x.get(a as usize)?, *m.base_y.get(a as usize)?));
     let ((bx, by), (ex, ey)) = (at(ally)?, at((ally + 1) % ALLIES)?);
     let (dx, dy) = (ex - bx, ey - by);
     let d = ae_sdk::math::sqrt(dx * dx + dy * dy).max(1.0);
@@ -745,7 +727,8 @@ const FAR: f32 = 1e6;
 #[system(
     read(Team, Position, NavMode, Arms, Engage),
     write(Queue, Stance, Seek),
-    reads_events(UnitCommand, Seen, Base),
+    reads_events(UnitCommand, Seen),
+    single(Match),
     emits(MoveOrder),
     get(Position),
     without(Dying)
@@ -772,7 +755,7 @@ fn orders(run: &Run) {
     cmds.sort_unstable();
     let all = run.events::<UnitCommand>();
     let seen = run.events::<Seen>();
-    let bases = run.events::<Base>();
+    let the_match = run.single::<Match>();
     let mut groups = Groups { tick };
     let near = Near::new(seen);
     for i in run.rows() {
@@ -788,7 +771,7 @@ fn orders(run: &Run) {
                 // A starting unit: it holds its place.
                 q.state = state::IDLE;
             } else if q.state == state::NEW
-                && let Some((x, y)) = rally_point(bases, ally)
+                && let Some((x, y)) = the_match.and_then(|m| rally_point(m, ally))
             {
                 push(q, command::MOVE, x, y, Entity(0));
                 q.state = state::IDLE;
@@ -3285,31 +3268,27 @@ fn census(run: &Run) {
     }
 }
 
-#[system(serial, write(Match), reads_events(FactoryCount))]
+#[system(single_mut(Match), reads_events(FactoryCount))]
 fn judge(run: &Run) {
-    let matches = run.write::<Match>();
-    let counts = run.events::<FactoryCount>();
-    for i in run.rows() {
-        let m = &mut matches[i];
-        if m.winner != NO_WINNER || run.tick() == 0 {
-            continue;
+    let Some(m) = run.single_mut::<Match>() else { return };
+    if m.winner != NO_WINNER || run.tick() == 0 {
+        return;
+    }
+    // One count per allyteam from each of `census`'s row ranges.
+    let mut total = [0u32; ALLIES as usize];
+    for c in run.events::<FactoryCount>() {
+        if let Some(t) = total.get_mut(c.ally as usize) {
+            *t += c.count;
         }
-        // One count per allyteam from each of `census`'s row ranges.
-        let mut total = [0u32; ALLIES as usize];
-        for c in counts {
-            if let Some(t) = total.get_mut(c.ally as usize) {
-                *t += c.count;
-            }
-        }
-        let lost: Vec<u32> = (0..ALLIES).filter(|&a| total[a as usize] == 0).collect();
-        match lost.len() {
-            0 => {}
-            1 => m.winner = (lost[0] + 1) % ALLIES,
-            _ => m.winner = DRAW,
-        }
-        if m.winner != NO_WINNER {
-            m.ended_at = run.tick();
-        }
+    }
+    let lost: Vec<u32> = (0..ALLIES).filter(|&a| total[a as usize] == 0).collect();
+    match lost.len() {
+        0 => {}
+        1 => m.winner = (lost[0] + 1) % ALLIES,
+        _ => m.winner = DRAW,
+    }
+    if m.winner != NO_WINNER {
+        m.ended_at = run.tick();
     }
 }
 
@@ -3643,7 +3622,6 @@ fn expire(run: &Run) {
 schedule!(
     host(map_starts),
     start,
-    publish_bases,
     produce,
     host(catalog_spawn),
     host(ground),
@@ -3683,5 +3661,5 @@ schedule!(
     view_beams,
     view_fx,
     view_fx_lasting,
-    view_match
+    view_singles
 );

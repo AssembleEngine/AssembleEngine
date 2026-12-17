@@ -1,5 +1,5 @@
 //! Skirmish's client module: its HUD (`ui.rs`, through `ae-ui-sdk`) and
-//! its scene renderer (render contract version 9), one program whose
+//! its scene renderer (render contract version 10), one program whose
 //! halves share their state. The scene is declared as one frame graph
 //! that ends at `display`. The engine gives it
 //! the ground, the units' instance stream, the camera and the content it

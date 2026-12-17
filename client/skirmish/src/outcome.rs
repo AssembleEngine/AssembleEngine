@@ -30,12 +30,9 @@ pub fn outcome(m: &Match, observer: u32) -> Option<(Outcome, u64)> {
 
 /// The match as the render world has it.
 pub fn read() -> Option<Match> {
-    use ae_sdk::Component;
-    let chunks = ae_render_sdk::world::Query::new(&[Match::ID]).chunks();
-    // SAFETY: the column holds the query's component.
-    chunks
-        .iter()
-        .find_map(|c| unsafe { c.column::<Match>(0) }.first().copied())
+    use ae_sdk::Singleton;
+    // SAFETY: `Match`'s own id.
+    unsafe { ae_render_sdk::world::single::<Match>(Match::ID) }
 }
 
 #[cfg(test)]

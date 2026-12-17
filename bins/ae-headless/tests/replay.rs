@@ -86,7 +86,7 @@ fn record_replay_and_bisect() {
         file,
         "--bisect",
         "--inject",
-        "60:Position.y:17",
+        "60:Position.y:16",
         "--workers",
         "2",
     ]);

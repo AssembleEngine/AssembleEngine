@@ -833,7 +833,7 @@ mod tests {
             // `Match`: the winner, padding, the tick, the bases.
             let (winner, at) = self.ended.unwrap_or((u32::MAX, 0));
             let row = [winner, 0, at as u32, (at >> 32) as u32, 0, 0, 0, 0];
-            f.push((1 << 20) - 1, &[(id("Match"), bytes(&row))]).expect("the match");
+            f.set_single(id("Match"), bytes(&row)).expect("the match");
             f.publish_as(tick, Duration::ZERO, ally);
             Some(UiView { ally, epoch, tick })
         }
