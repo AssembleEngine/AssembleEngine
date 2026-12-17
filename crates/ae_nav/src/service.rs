@@ -49,7 +49,7 @@ const CROWD_REKEYS_PER_UPDATE: usize = 32;
 const CROWD_QUEUED_TICKS: u32 = 45;
 use crate::nav::fields::{FieldCache, FieldCacheStats, FieldKey, FlowField};
 use crate::nav::hierarchy::{NavHierarchy, NavStats, Portal, ProfileHierarchy};
-use crate::nav::pace::{accel, on_ground, pace};
+use crate::nav::pace::Footing;
 use crate::nav::planner::{
     build_context, context_key, field_recipe, regions_ahead, route_polyline, ContextKey, DestContext,
 };
@@ -717,8 +717,9 @@ pub struct NavService {
     last_avoidance_ms: f64,
     /// The last tick's avoidance input, kept for its allocation.
     agents: Vec<Agent>,
-    /// The last tick's top speeds ([`pace`]), kept for their allocation.
-    tops: Vec<f32>,
+    /// The ground under each unit in the last tick and its top speed there,
+    /// kept for their allocation.
+    footings: Vec<(Footing, f32)>,
     nav: NavRuntimeStats,
     latency_ticks: Vec<u64>,
     latency_ms: Vec<f64>,
@@ -845,7 +846,7 @@ impl NavService {
             collision_stats: CollisionStats::default(),
             last_avoidance_ms: 0.0,
             agents: Vec::new(),
-            tops: Vec::new(),
+            footings: Vec::new(),
             nav: NavRuntimeStats {
                 worker_count: cfg.nav_worker_count,
                 ..Default::default()
@@ -2534,7 +2535,7 @@ impl NavService {
                 }
                 let along = (u.body.vel.x * to.x + u.body.vel.y * to.y) / d;
                 // Of what the ground lets it go at: a slow hill is no jam.
-                let top = u.max_speed * pace(terrain, u.body.pos, to.scaled(1.0 / d));
+                let top = u.max_speed * Footing::at(terrain, u.body.pos).pace(to.scaled(1.0 / d));
                 Some((u.body.pos, u.body.radius, (along / top).clamp(0.0, 1.0)))
             });
             self.traffic.update(&self.crowd, geom, movers);
@@ -3435,6 +3436,8 @@ impl NavService {
         let n = self.units.len();
         let mut desired = vec![WorldPos::ZERO; n];
         let mut nav_driven = vec![false; n];
+        let mut footings = std::mem::take(&mut self.footings);
+        footings.resize(n, Default::default());
         let mut needy: Vec<usize> = Vec::new();
         let mut outs: Vec<SteerOut> = Vec::new();
         {
@@ -3451,15 +3454,21 @@ impl NavService {
             let piece = self.par.piece(n);
             let work: Vec<_> = (self.units.chunks_mut(piece))
                 .zip(desired.chunks_mut(piece).zip(nav_driven.chunks_mut(piece)))
+                .zip(footings.chunks_mut(piece))
                 .enumerate()
                 .collect();
-            let parts = self.par.each(n, work, |(c, (units, (desired, driven)))| {
+            let parts = self.par.each(n, work, |(c, ((units, (desired, driven)), footings))| {
                 let mut out = SteerOut::default();
                 let mut chain = Vec::with_capacity(LOOKAHEAD_STEPS);
                 let mut needy = Vec::new();
                 for (k, u) in units.iter_mut().enumerate() {
+                    let ground = Footing::at(&h.terrain, u.body.pos);
+                    footings[k] = (ground, u.max_speed);
                     match steer_one(&env, u, &mut out, &mut chain) {
-                        Steer::Done(Some(v)) => (desired[k], driven[k]) = (v, true),
+                        Steer::Done(Some(v)) => {
+                            (desired[k], footings[k].1) = ground.steer(v, u.max_speed);
+                            driven[k] = true;
+                        }
                         Steer::Done(None) => {}
                         Steer::NeedSlots => needy.push(c * piece + k),
                     }
@@ -3499,7 +3508,10 @@ impl NavService {
                         continue;
                     }
                     match steer_one(&env, u, &mut out, &mut chain) {
-                        Steer::Done(v) => steps.push((start + k, v)),
+                        Steer::Done(v) => {
+                            let ground = footings[start + k].0;
+                            steps.push((start + k, v.map(|v| ground.steer(v, u.max_speed))));
+                        }
                         Steer::NeedSlots => {
                             debug_assert!(false, "slots were just created");
                             u.mode = UnitMode::WaitingForNav;
@@ -3511,7 +3523,7 @@ impl NavService {
             for (steps, out) in parts {
                 for (i, v) in steps {
                     if let Some(v) = v {
-                        desired[i] = v;
+                        (desired[i], footings[i].1) = v;
                         nav_driven[i] = true;
                     }
                 }
@@ -3524,28 +3536,18 @@ impl NavService {
             self.nav.stranded_units += out.stranded_units;
             self.nav.local_recenters += out.local_recenters;
         }
-        // The ground's share of each unit's speed, then the yielding rule (see
-        // `NavConfig::yield_after_ticks`): 20-tick phases, one in three spent
-        // backing off at 30% speed.
+        // Yielding rule (see `NavConfig::yield_after_ticks`): 20-tick phases,
+        // one in three spent backing off at 30% speed.
         let ya = self.cfg.yield_after_ticks;
-        let mut tops = std::mem::take(&mut self.tops);
-        tops.resize(n, 0.0);
-        {
-            let terrain = &*h.terrain;
+        if ya > 0 {
             let piece = self.par.piece(n);
             let work: Vec<_> = (self.units.chunks_mut(piece))
-                .zip(desired.chunks_mut(piece))
-                .zip(nav_driven.chunks(piece).zip(tops.chunks_mut(piece)))
+                .zip(desired.chunks_mut(piece).zip(nav_driven.chunks(piece)))
                 .collect();
-            let yields = self.par.each(n, work, |((units, desired), (driven, tops))| {
+            let yields = self.par.each(n, work, |(units, (desired, driven))| {
                 let mut yields = 0;
                 for (k, u) in units.iter_mut().enumerate() {
-                    tops[k] = u.max_speed;
-                    if !driven[k] {
-                        continue;
-                    }
-                    (desired[k], tops[k]) = on_ground(terrain, u.body.pos, desired[k], u.max_speed);
-                    if ya == 0 || u.stuck_ticks < ya {
+                    if !driven[k] || u.stuck_ticks < ya {
                         continue;
                     }
                     let phase = (u.stuck_ticks / 20 + crate::rng::hash2(0x71E1D, u.id as i32, 0)) % 3;
@@ -3571,7 +3573,7 @@ impl NavService {
             let t0 = Instant::now();
             let mut agents = std::mem::take(&mut self.agents);
             agents.resize(n, Agent::default());
-            let (units, tops) = (&self.units, &tops);
+            let (units, footings) = (&self.units, &footings);
             self.par.chunks_mut_at(&mut agents, |start, chunk| {
                 for (k, agent) in chunk.iter_mut().enumerate() {
                     let i = start + k;
@@ -3592,7 +3594,7 @@ impl NavService {
                         pos: u.body.pos,
                         vel: u.body.vel,
                         radius: u.body.radius,
-                        max_speed: tops[i],
+                        max_speed: footings[i].1,
                         pref,
                         avoids: !Self::braking(u),
                         moving: nav_driven[i],
@@ -3612,15 +3614,13 @@ impl NavService {
             self.agents = agents;
             self.last_avoidance_ms = t0.elapsed().as_secs_f64() * 1000.0;
         }
-        self.tops = tops;
         // Velocity update with explicit acceleration limits.
-        let (desired, driven) = (&desired, &nav_driven);
-        let terrain = &*h.terrain;
+        let (desired, driven, ground) = (&desired, &nav_driven, &footings);
         self.par.chunks_mut_at(&mut self.units, |start, chunk| {
             for (k, u) in chunk.iter_mut().enumerate() {
                 let i = start + k;
                 // What it can change its velocity by, towards `delta`.
-                let limit = |u: &Unit, delta: WorldPos| u.accel * dt * accel(terrain, u.body.pos, u.body.vel, delta);
+                let limit = |u: &Unit, delta: WorldPos| u.accel * dt * ground[i].0.accel(u.body.vel, delta);
                 if Self::braking(u) {
                     // A stopped unit brakes at full rate, outside avoidance:
                     // sharing it with units still streaming behind would carry
@@ -3680,6 +3680,7 @@ impl NavService {
                 u.body.vel = u.body.vel.add(delta);
             }
         });
+        self.footings = footings;
         nav_driven
     }
 

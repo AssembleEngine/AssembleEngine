@@ -1,7 +1,8 @@
 //! A field of cells on square pages of [`PAGE`] by [`PAGE`] cells, each
-//! behind an `Arc`. Cloning a field clones only its page table; a write
-//! copies a page only while another field still holds it (copy-on-write),
-//! so versions of the ground share every page neither edited.
+//! behind an `Arc`, and the page table behind one too. Cloning a field
+//! copies nothing; a write copies the table and the page only while another
+//! field still holds them (copy-on-write), so versions of the ground share
+//! every page neither edited, and the tables of the fields no edit touched.
 //!
 //! A page's refcount decides only whether a write copies it, never a
 //! value: nothing read from a field depends on which pages are shared.
@@ -19,16 +20,20 @@ const MASK: i32 = PAGE - 1;
 /// One page, row-major.
 pub type Page<T> = [T; PAGE_CELLS];
 
-/// A `cells_x` by `cells_y` field on pages, row-major. The edge pages are
-/// padded with `T::default()`; pad cells are never written ([`Paged::set`]
-/// is bounds-checked) and never read by a loop over the map's cells.
+/// A map's pages, each a `P`: one array of cells ([`Paged`]) or several
+/// that change together, which then share a page table.
 #[derive(Clone, Debug)]
-pub struct Paged<T: Copy + Default + PartialEq + 'static> {
+pub struct Pages<P> {
     cells_x: i32,
     cells_y: i32,
     pages_x: i32,
-    pages: Vec<Arc<Page<T>>>,
+    pages: Arc<[Arc<P>]>,
 }
+
+/// A `cells_x` by `cells_y` field on pages, row-major. The edge pages are
+/// padded with `T::default()`; pad cells are never written ([`Paged::set`]
+/// is bounds-checked) and never read by a loop over the map's cells.
+pub type Paged<T> = Pages<Page<T>>;
 
 /// The index of cell `(x, y)` within its page.
 #[inline(always)]
@@ -36,48 +41,23 @@ pub fn in_page(x: i32, y: i32) -> usize {
     (((y & MASK) << PAGE_SHIFT) | (x & MASK)) as usize
 }
 
-impl<T: Copy + Default + PartialEq + 'static> Paged<T> {
-    /// The field of `cells_x` by `cells_y` cells from a row-major `flat`.
-    pub fn from_flat(cells_x: i32, cells_y: i32, flat: &[T]) -> Self {
+impl<P: Clone> Pages<P> {
+    /// The pages of a map of `cells_x` by `cells_y` cells, each made from
+    /// its first cell.
+    pub fn build(cells_x: i32, cells_y: i32, mut page: impl FnMut(i32, i32) -> Arc<P>) -> Self {
         assert!(cells_x >= 0 && cells_y >= 0, "negative field size");
-        assert_eq!(flat.len(), cells_x as usize * cells_y as usize, "flat field size");
         let pages_x = (cells_x + MASK) >> PAGE_SHIFT;
         let pages_y = (cells_y + MASK) >> PAGE_SHIFT;
-        let mut pages = Vec::with_capacity((pages_x * pages_y) as usize);
-        for py in 0..pages_y {
-            for px in 0..pages_x {
-                let mut page: Box<Page<T>> = vec![T::default(); PAGE_CELLS]
-                    .into_boxed_slice()
-                    .try_into()
-                    .ok()
-                    .unwrap();
-                let (x0, y0) = (px * PAGE, py * PAGE);
-                let x1 = (x0 + PAGE).min(cells_x);
-                for y in y0..(y0 + PAGE).min(cells_y) {
-                    let row = (y * cells_x) as usize;
-                    let at = in_page(0, y);
-                    page[at..at + (x1 - x0) as usize].copy_from_slice(&flat[row + x0 as usize..row + x1 as usize]);
-                }
-                pages.push(Arc::from(page));
-            }
-        }
+        let pages = (0..pages_y)
+            .flat_map(|py| (0..pages_x).map(move |px| (px * PAGE, py * PAGE)))
+            .map(|(x0, y0)| page(x0, y0))
+            .collect();
         Self {
             cells_x,
             cells_y,
             pages_x,
             pages,
         }
-    }
-
-    /// The field as one row-major slice of the map's cells.
-    pub fn to_flat(&self) -> Vec<T> {
-        let mut out = Vec::with_capacity(self.cells_x as usize * self.cells_y as usize);
-        for y in 0..self.cells_y {
-            for (_, span) in self.row(y, 0, self.cells_x) {
-                out.extend_from_slice(span);
-            }
-        }
-        out
     }
 
     pub fn cells_x(&self) -> i32 {
@@ -105,6 +85,103 @@ impl<T: Copy + Default + PartialEq + 'static> Paged<T> {
     #[inline(always)]
     pub fn page_of(&self, x: i32, y: i32) -> usize {
         ((y >> PAGE_SHIFT) * self.pages_x + (x >> PAGE_SHIFT)) as usize
+    }
+
+    /// Page `(px, py)`.
+    #[inline]
+    pub fn page(&self, px: i32, py: i32) -> &P {
+        &self.pages[(py * self.pages_x + px) as usize]
+    }
+
+    /// Page `p` in row-major page order.
+    #[inline(always)]
+    pub fn page_at(&self, p: usize) -> &P {
+        &self.pages[p]
+    }
+
+    /// Page `p`, to write: the table and the page are copied first, each
+    /// only if another field still holds it.
+    pub fn page_mut(&mut self, p: usize) -> &mut P {
+        Arc::make_mut(&mut Arc::make_mut(&mut self.pages)[p])
+    }
+
+    /// `each` of the in-page indices of page `p`'s cells that lie on the
+    /// map, row-major.
+    pub fn each_on_page(&self, p: usize, mut each: impl FnMut(usize)) {
+        let (px, py) = (p as i32 % self.pages_x, p as i32 / self.pages_x);
+        let w = (self.cells_x - px * PAGE).min(PAGE);
+        let h = (self.cells_y - py * PAGE).min(PAGE);
+        for y in 0..h {
+            for x in 0..w {
+                each(in_page(x, y));
+            }
+        }
+    }
+
+    /// Row `y` from `x0` to `x1` (exclusive, both clamped to the map), in
+    /// spans of one page each, of the array `of` picks from a page:
+    /// `(first x, cells)`.
+    pub fn row_of<'a, T: 'a>(
+        &'a self,
+        of: impl Fn(&'a P) -> &'a Page<T>,
+        y: i32,
+        x0: i32,
+        x1: i32,
+    ) -> impl Iterator<Item = (i32, &'a [T])> {
+        let x0 = x0.max(0);
+        let x1 = x1.min(self.cells_x);
+        let on = y >= 0 && y < self.cells_y && x0 < x1;
+        let (mut x, end) = if on { (x0, x1) } else { (0, 0) };
+        std::iter::from_fn(move || {
+            if x >= end {
+                return None;
+            }
+            let stop = ((x | MASK) + 1).min(end);
+            let page = of(&self.pages[self.page_of(x, y)]);
+            let at = in_page(x, y);
+            let span = &page[at..at + (stop - x) as usize];
+            let start = x;
+            x = stop;
+            Some((start, span))
+        })
+    }
+
+    /// Whether page `p` is the same allocation in both fields. A reader's
+    /// shortcut for skipping unchanged pages; the sim never asks it.
+    pub fn same_page(&self, other: &Self, p: usize) -> bool {
+        Arc::ptr_eq(&self.pages[p], &other.pages[p])
+    }
+}
+
+impl<T: Copy + Default + PartialEq + 'static> Paged<T> {
+    /// The field of `cells_x` by `cells_y` cells from a row-major `flat`.
+    pub fn from_flat(cells_x: i32, cells_y: i32, flat: &[T]) -> Self {
+        assert_eq!(flat.len(), cells_x as usize * cells_y as usize, "flat field size");
+        Self::build(cells_x, cells_y, |x0, y0| {
+            let mut page: Box<Page<T>> = vec![T::default(); PAGE_CELLS]
+                .into_boxed_slice()
+                .try_into()
+                .ok()
+                .unwrap();
+            let x1 = (x0 + PAGE).min(cells_x);
+            for y in y0..(y0 + PAGE).min(cells_y) {
+                let row = (y * cells_x) as usize;
+                let at = in_page(0, y);
+                page[at..at + (x1 - x0) as usize].copy_from_slice(&flat[row + x0 as usize..row + x1 as usize]);
+            }
+            Arc::from(page)
+        })
+    }
+
+    /// The field as one row-major slice of the map's cells.
+    pub fn to_flat(&self) -> Vec<T> {
+        let mut out = Vec::with_capacity(self.cells_x as usize * self.cells_y as usize);
+        for y in 0..self.cells_y {
+            for (_, span) in self.row(y, 0, self.cells_x) {
+                out.extend_from_slice(span);
+            }
+        }
+        out
     }
 
     /// Cell `(x, y)`, which must lie on the map.
@@ -138,31 +215,6 @@ impl<T: Copy + Default + PartialEq + 'static> Paged<T> {
         out
     }
 
-    /// Page `(px, py)`.
-    #[inline]
-    pub fn page(&self, px: i32, py: i32) -> &Page<T> {
-        &self.pages[(py * self.pages_x + px) as usize]
-    }
-
-    /// Page `p` in row-major page order.
-    #[inline]
-    pub fn page_at(&self, p: usize) -> &Page<T> {
-        &self.pages[p]
-    }
-
-    /// `each` of the in-page indices of page `p`'s cells that lie on the
-    /// map, row-major.
-    pub fn each_on_page(&self, p: usize, mut each: impl FnMut(usize)) {
-        let (px, py) = (p as i32 % self.pages_x, p as i32 / self.pages_x);
-        let w = (self.cells_x - px * PAGE).min(PAGE);
-        let h = (self.cells_y - py * PAGE).min(PAGE);
-        for y in 0..h {
-            for x in 0..w {
-                each(in_page(x, y));
-            }
-        }
-    }
-
     /// Set cell `(x, y)` to `v`; `false`, with nothing written, when the
     /// cell is off the map or already holds `v`. The page is copied first
     /// only if another field still holds it.
@@ -170,46 +222,17 @@ impl<T: Copy + Default + PartialEq + 'static> Paged<T> {
         if x < 0 || y < 0 || x >= self.cells_x || y >= self.cells_y {
             return false;
         }
-        let p = self.page_of(x, y);
-        let k = in_page(x, y);
+        let (p, k) = (self.page_of(x, y), in_page(x, y));
         if self.pages[p][k] == v {
             return false;
         }
-        Arc::make_mut(&mut self.pages[p])[k] = v;
+        self.page_mut(p)[k] = v;
         true
     }
 
-    /// Row `y` from `x0` to `x1` (exclusive, both clamped to the map), in
-    /// spans of one page each: `(first x, cells)`.
+    /// [`Pages::row_of`] of the field.
     pub fn row(&self, y: i32, x0: i32, x1: i32) -> impl Iterator<Item = (i32, &[T])> {
-        let x0 = x0.max(0);
-        let x1 = x1.min(self.cells_x);
-        let on = y >= 0 && y < self.cells_y && x0 < x1;
-        let (mut x, end) = if on { (x0, x1) } else { (0, 0) };
-        std::iter::from_fn(move || {
-            if x >= end {
-                return None;
-            }
-            let stop = ((x | MASK) + 1).min(end);
-            let page = &self.pages[self.page_of(x, y)];
-            let at = in_page(x, y);
-            let span = &page[at..at + (stop - x) as usize];
-            let start = x;
-            x = stop;
-            Some((start, span))
-        })
-    }
-
-    /// Whether page `p` is the same allocation in both fields. A reader's
-    /// shortcut for skipping unchanged pages; the sim never asks it.
-    pub fn same_page(&self, other: &Self, p: usize) -> bool {
-        Arc::ptr_eq(&self.pages[p], &other.pages[p])
-    }
-
-    /// The page table, for tests that write pad cells behind `set`.
-    #[cfg(test)]
-    pub(crate) fn pages_mut(&mut self) -> &mut [Arc<Page<T>>] {
-        &mut self.pages
+        self.row_of(|page| page, y, x0, x1)
     }
 }
 

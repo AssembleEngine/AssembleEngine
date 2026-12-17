@@ -3,7 +3,7 @@
 use crate::math::{CellPos, NEIGHBORS8};
 use crate::terrain::{Medium, Terrain};
 use ae_ground::page::{in_page, Page, PAGE, PAGE_SHIFT};
-use ae_ground::version::{CellSlope, GroundVersion, Tile, CM_PER_DM};
+use ae_ground::version::{CellSlope, CellSteep, GroundVersion, Tile, CM_PER_DM};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -151,7 +151,7 @@ impl ProfileGrid {
 
     /// How far from a changed cell passability can change: a blocked cell
     /// takes its corners out of the steepness of the eight around it
-    /// ([`ae_ground::version::CellSlope`]), then clearance widens the
+    /// ([`CellSteep`]), then clearance widens the
     /// influence by `clearance_cells`.
     pub fn influence_margin(&self) -> i32 {
         self.profile.clearance_cells.max(0) + 1
@@ -231,12 +231,8 @@ impl ProfileGrid {
             true => (terrain.water_level() as i32 - cell.bed() as i32).max(0) as i16,
             false => 0,
         };
-        let slope = cell.slope();
-        let steep = if m.on_surface() {
-            slope.steep_surface
-        } else {
-            slope.steep
-        };
+        let steep = cell.steep();
+        let steep = if m.on_surface() { steep.surface } else { steep.bed };
         !cell.blocked() && m.allows(depth) && steep as i32 <= self.profile.max_slope as i32 * CM_PER_DM
     }
 
@@ -284,8 +280,8 @@ impl CellAt<'_, '_> {
         self.page.blocked[self.k] != 0
     }
     #[inline(always)]
-    fn slope(&self) -> CellSlope {
-        self.page.slopes[self.k]
+    fn steep(&self) -> CellSteep {
+        self.page.steep[self.k]
     }
 }
 
@@ -370,28 +366,53 @@ pub fn traversal_cost_units(terrain: &Terrain, from: CellPos, dx: i32, dy: i32) 
 }
 
 /// Added to a step's cost per decimetre it climbs.
-pub(crate) const CLIMB_COST: i64 = 3;
+pub(crate) const CLIMB_COST: u32 = 3;
 
 /// [`traversal_cost_units`] with the climb read from `slopes`, which must
 /// hold both ends of the edge.
+#[inline]
+pub fn traversal_cost_in<S: Slopes + ?Sized>(terrain: &Terrain, slopes: &S, from: CellPos, dx: i32, dy: i32) -> u64 {
+    let (a, b) = (from, CellPos::new(from.x + dx, from.y + dy));
+    step_cost(
+        StepCell::at(terrain, slopes, a),
+        StepCell::at(terrain, slopes, b),
+        dx,
+        dy,
+    )
+}
+
+/// What a step reads of a cell: its terrain cost and its slopes.
+#[derive(Clone, Copy)]
+pub struct StepCell {
+    cost: u8,
+    slope: CellSlope,
+}
+
+impl StepCell {
+    #[inline(always)]
+    pub fn at<S: Slopes + ?Sized>(terrain: &Terrain, slopes: &S, c: CellPos) -> Self {
+        Self {
+            cost: terrain.move_cost[terrain.geom.cell_index(c)],
+            slope: slopes.slope(c.x, c.y),
+        }
+    }
+}
+
+/// The cost of the step `(dx, dy)` from cell `a` to its neighbour `b`.
 ///
 /// A step costs the mean of its two cells' terrain costs over its length,
 /// and what it climbs: the two cells' slopes in its direction, half a step
 /// over each. They are the slopes of what a unit stands on there, the water
 /// surface over water, the same for every profile.
-#[inline]
-pub fn traversal_cost_in<S: Slopes + ?Sized>(terrain: &Terrain, slopes: &S, from: CellPos, dx: i32, dy: i32) -> u64 {
-    let to = CellPos::new(from.x + dx, from.y + dy);
-    let fi = terrain.geom.cell_index(from);
-    let ti = terrain.geom.cell_index(to);
-    let base = ((terrain.move_cost[fi] as u64 + terrain.move_cost[ti] as u64) / 2).max(1);
-    let cost = base * step_base(dx, dy);
-    let (a, b) = (slopes.slope(from.x, from.y), slopes.slope(to.x, to.y));
+#[inline(always)]
+pub fn step_cost(a: StepCell, b: StepCell, dx: i32, dy: i32) -> u64 {
+    let base = ((a.cost as u64 + b.cost as u64) / 2).max(1);
+    let (a, b) = (a.slope, b.slope);
     // Twice the climb, centimetres.
-    let climb = (a.x as i64 + b.x as i64) * dx as i64 + (a.y as i64 + b.y as i64) * dy as i64;
+    let climb = (a.x as i32 + b.x as i32) * dx + (a.y as i32 + b.y as i32) * dy;
     // Downhill is not made cheaper, so that the octile heuristic remains
     // admissible for all directed edges.
-    cost + (climb.max(0) * CLIMB_COST / (2 * CM_PER_DM as i64)) as u64
+    base * step_base(dx, dy) + (climb.max(0) as u32 * CLIMB_COST / (2 * CM_PER_DM as u32)) as u64
 }
 
 pub fn diagonal_corner_ok(passable: impl Fn(i32, i32) -> bool, x: i32, y: i32, dx: i32, dy: i32) -> bool {

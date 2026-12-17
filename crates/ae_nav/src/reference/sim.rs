@@ -38,7 +38,7 @@ const CROWD_REKEYS_PER_UPDATE: usize = 32;
 const CROWD_QUEUED_TICKS: u32 = 45;
 use crate::nav::fields::{FieldCache, FieldCacheStats, FieldKey, FlowField};
 use crate::nav::hierarchy::{NavHierarchy, NavStats, Portal, ProfileHierarchy};
-use crate::nav::pace::{accel, on_ground, pace};
+use crate::nav::pace::Footing;
 use crate::nav::planner::{
     build_context, context_key, field_recipe, regions_ahead, route_polyline, ContextKey, DestContext,
 };
@@ -2082,7 +2082,7 @@ impl Simulation {
                 }
                 let along = (u.body.vel.x * to.x + u.body.vel.y * to.y) / d;
                 // Of what the ground lets it go at: a slow hill is no jam.
-                let top = u.max_speed * pace(terrain, u.body.pos, to.scaled(1.0 / d));
+                let top = u.max_speed * Footing::at(terrain, u.body.pos).pace(to.scaled(1.0 / d));
                 Some((u.body.pos, u.body.radius, (along / top).clamp(0.0, 1.0)))
             });
             self.traffic.update(&self.crowd, geom, movers);
@@ -2911,7 +2911,7 @@ impl Simulation {
         let mut tops: Vec<f32> = self.units.iter().map(|u| u.max_speed).collect();
         for (i, u) in self.units.iter().enumerate() {
             if nav_driven[i] {
-                (desired[i], tops[i]) = on_ground(&h.terrain, u.body.pos, desired[i], u.max_speed);
+                (desired[i], tops[i]) = Footing::at(&h.terrain, u.body.pos).steer(desired[i], u.max_speed);
             }
         }
         // Yielding rule (see `SimConfig::yield_after_ticks`): 20-tick phases,
@@ -2987,7 +2987,8 @@ impl Simulation {
         for i in 0..self.units.len() {
             let u = &mut self.units[i];
             // What it can change its velocity by, towards `delta`.
-            let limit = |u: &Unit, delta: WorldPos| u.accel * dt * accel(terrain, u.body.pos, u.body.vel, delta);
+            let limit =
+                |u: &Unit, delta: WorldPos| u.accel * dt * Footing::at(terrain, u.body.pos).accel(u.body.vel, delta);
             if Self::braking(u) {
                 // A stopped unit brakes at full rate, outside avoidance:
                 // sharing it with units still streaming behind would carry

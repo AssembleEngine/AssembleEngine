@@ -13,7 +13,7 @@
 //! their minimum (`u32`, saturating) so fields that differ only by a constant
 //! offset share one cache entry.
 use crate::math::{CellPos, SectorPos, NEIGHBORS4, NEIGHBORS8};
-use crate::nav::base::{diagonal_corner_ok, traversal_cost_in, ProfileGrid, SectorView, Slopes};
+use crate::nav::base::{diagonal_corner_ok, step_cost, traversal_cost_in, ProfileGrid, SectorView, Slopes, StepCell};
 use crate::nav::crowd::{BLOCK_CELLS, LEVELS};
 use crate::nav::open::Open;
 use crate::terrain::Terrain;
@@ -149,6 +149,7 @@ fn dijkstra_in<S: Slopes + ?Sized>(
         expansions += 1;
         let cx = x0 + ci as i32 % w;
         let cy = y0 + ci as i32 / w;
+        let here = StepCell::at(terrain, slopes, CellPos::new(cx, cy));
         for &(dx, dy) in &NEIGHBORS8 {
             let ox = cx + dx;
             let oy = cy + dy;
@@ -161,21 +162,18 @@ fn dijkstra_in<S: Slopes + ?Sized>(
             if dist[oi] <= cost {
                 continue;
             }
+            let there = || StepCell::at(terrain, slopes, CellPos::new(ox, oy));
             let step = if reverse {
                 // Edge other -> current, costed in its forward direction.
                 if !diagonal_corner_ok(passable, ox, oy, -dx, -dy) {
                     continue;
                 }
-                crowd_cost(
-                    ox,
-                    oy,
-                    traversal_cost_in(terrain, slopes, CellPos::new(ox, oy), -dx, -dy),
-                )
+                crowd_cost(ox, oy, step_cost(there(), here, -dx, -dy))
             } else {
                 if !diagonal_corner_ok(passable, cx, cy, dx, dy) {
                     continue;
                 }
-                crowd_cost(cx, cy, traversal_cost_in(terrain, slopes, CellPos::new(cx, cy), dx, dy))
+                crowd_cost(cx, cy, step_cost(here, there(), dx, dy))
             };
             let cand = cost.saturating_add(step);
             if cand < dist[oi] {

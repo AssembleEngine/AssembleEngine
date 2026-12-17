@@ -11,9 +11,9 @@
 //! Derived from the corners and kept beside them, out of the digest:
 //! - each corner's slopes ([`GroundVersion::slope`]), which the normal under
 //!   a unit blends;
-//! - each cell's slopes ([`CellSlope`]), what navigation needs of the
-//!   ground's shape: how far a step over the cell climbs and how steep its
-//!   steepest way is;
+//! - each cell's slopes ([`CellSlope`]): how far a step over the cell climbs,
+//!   which path searches read for every step;
+//! - each cell's steepest way ([`CellSteep`]), which says who can cross it;
 //! - each cell's one height ([`GroundVersion::bed`], decimetres, the mean of
 //!   its corners), for the water's depth over it.
 //!
@@ -30,7 +30,7 @@ use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use crate::crater::Crater;
 use crate::edit::{CellEdit, apply_ground};
-use crate::page::{PAGE, Page, Paged};
+use crate::page::{PAGE, PAGE_CELLS, Page, Paged, Pages, in_page};
 
 /// The water level of a dry map.
 pub const NO_WATER: i16 = i16::MIN;
@@ -55,35 +55,48 @@ pub struct GroundVersion {
     material: Paged<u8>,
     /// Derived: each corner's slopes ([`slope_of`]).
     slopes: Paged<Slope>,
-    /// Derived: each cell's slopes.
-    cell_slopes: Paged<CellSlope>,
-    /// Derived: each cell's mean of its corners, decimetres.
-    bed: Paged<i16>,
+    /// Derived: each cell's slopes, steepness and height.
+    shape: Pages<ShapePage>,
 }
 
-/// The shape of the ground over one cell, centimetres a cell.
+/// What derives from the corners for one page of cells. One page, as they
+/// change together: a commit copies a page table per [`Pages`] it writes.
+/// Arrays of their own, as a path search reads the slopes alone.
+#[derive(Clone, Debug)]
+struct ShapePage {
+    slopes: Page<CellSlope>,
+    steep: Page<CellSteep>,
+    /// The mean of the cell's corners, decimetres.
+    bed: Page<i16>,
+}
+
+/// The rise over one cell along the grid's x and y, centimetres a cell, of
+/// what a unit stands on (the water's surface where it covers the bed): the
+/// mean of the cell's two edges that way.
 ///
 /// Corners that touch a blocked cell are left out: a rock stands higher than
 /// the ground around it, and the corners they share are part of its side,
 /// not of the way past it. A cell with no edge left is level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CellSlope {
-    /// The rise along the grid's x and y of what a unit stands on, the
-    /// water's surface where it covers the bed: the mean of the cell's two
-    /// edges that way.
     pub x: i16,
     pub y: i16,
-    /// The greatest difference between two of the cell's corners, on the
-    /// bed.
-    pub steep: i16,
-    /// The same on the water's surface where it covers the bed.
-    pub steep_surface: i16,
 }
 
-/// The [`CellSlope`] of a cell whose corners are `h` (centimetres,
+/// The greatest difference between two of a cell's corners, centimetres,
+/// without the corners a [`CellSlope`] leaves out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellSteep {
+    /// On the bed.
+    pub bed: i16,
+    /// On the water's surface where it covers the bed.
+    pub surface: i16,
+}
+
+/// The shape of a cell whose corners are `h` (centimetres,
 /// `[row][column]`), `open` where no cell around them is blocked, under
 /// water up to `level` (centimetres).
-fn cell_slope_of(h: [[i16; 2]; 2], open: [[bool; 2]; 2], level: i32) -> CellSlope {
+fn cell_shape_of(h: [[i16; 2]; 2], open: [[bool; 2]; 2], level: i32) -> (CellSlope, CellSteep) {
     let bed = h.map(|row| row.map(i32::from));
     let top = bed.map(|row| row.map(|h| h.max(level)));
     let steep = |h: [[i32; 2]; 2]| {
@@ -109,12 +122,15 @@ fn cell_slope_of(h: [[i16; 2]; 2], open: [[bool; 2]; 2], level: i32) -> CellSlop
         }
         (sum / n.max(1)).clamp(-(i16::MAX as i32), i16::MAX as i32) as i16
     };
-    CellSlope {
+    let slope = CellSlope {
         x: rise([((0, 0), (0, 1)), ((1, 0), (1, 1))]),
         y: rise([((0, 0), (1, 0)), ((0, 1), (1, 1))]),
-        steep: steep(bed),
-        steep_surface: steep(top),
-    }
+    };
+    let steep = CellSteep {
+        bed: steep(bed),
+        surface: steep(top),
+    };
+    (slope, steep)
 }
 
 /// The ground's rise at a corner along the grid's x and y, in centimetres
@@ -133,11 +149,12 @@ fn slope_of(h: [[i16; 3]; 3]) -> Slope {
     [x, y].map(|s| ((s + 2) >> 2).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
 }
 
-/// One page of a version's cells: their bed, slopes and blocked flags, the
-/// page's first cell and the water level. Cells off the map are padding.
+/// One page of a version's cells: their bed, slopes, steepness and blocked
+/// flags, the page's first cell and the water level. Cells off the map are padding.
 pub struct Tile<'a> {
     pub bed: &'a Page<i16>,
     pub slopes: &'a Page<CellSlope>,
+    pub steep: &'a Page<CellSteep>,
     pub blocked: &'a Page<u8>,
     pub origin: (i32, i32),
     pub water_level: i16,
@@ -200,24 +217,29 @@ impl GroundVersion {
             blocked: Paged::from_flat(cells_x, cells_y, blocked),
             material: Paged::from_flat(cells_x, cells_y, material),
             slopes: Paged::from_flat(0, 0, &[]),
-            cell_slopes: Paged::from_flat(0, 0, &[]),
-            bed: Paged::from_flat(0, 0, &[]),
+            shape: Pages::build(0, 0, |_, _| unreachable!()),
         };
         let slopes: Vec<Slope> = (0..=cells_y)
             .flat_map(|y| (0..=cells_x).map(move |x| (x, y)))
             .map(|(x, y)| slope_of(v.ring(x, y)))
             .collect();
         v.slopes = Paged::from_flat(cells_x + 1, cells_y + 1, &slopes);
-        let cell_slopes: Vec<CellSlope> = (0..cells_y)
-            .flat_map(|y| (0..cells_x).map(move |x| (x, y)))
-            .map(|(x, y)| v.slope_over(x, y))
-            .collect();
-        v.cell_slopes = Paged::from_flat(cells_x, cells_y, &cell_slopes);
-        let bed: Vec<i16> = (0..cells_y)
-            .flat_map(|y| (0..cells_x).map(move |x| (x, y)))
-            .map(|(x, y)| v.mean(x, y))
-            .collect();
-        v.bed = Paged::from_flat(cells_x, cells_y, &bed);
+        v.shape = Pages::build(cells_x, cells_y, |x0, y0| {
+            let mut page = Arc::new(ShapePage {
+                slopes: [CellSlope::default(); PAGE_CELLS],
+                steep: [CellSteep::default(); PAGE_CELLS],
+                bed: [0; PAGE_CELLS],
+            });
+            let to = Arc::make_mut(&mut page);
+            for y in y0..(y0 + PAGE).min(cells_y) {
+                for x in x0..(x0 + PAGE).min(cells_x) {
+                    let k = in_page(x, y);
+                    (to.slopes[k], to.steep[k]) = v.shape_over(x, y);
+                    to.bed[k] = v.mean(x, y);
+                }
+            }
+            page
+        });
         v
     }
 
@@ -275,13 +297,14 @@ impl GroundVersion {
     pub fn slope(&self, x: i32, y: i32) -> Slope {
         self.slopes.get(x, y)
     }
-    /// The ground's shape over cell `(x, y)`.
+    /// The ground's slopes over cell `(x, y)`.
     #[inline]
     pub fn cell_slope(&self, x: i32, y: i32) -> CellSlope {
-        self.cell_slopes.get(x, y)
+        self.shape_page(x, y).slopes[in_page(x, y)]
     }
-    /// [`Self::cell_slope`], made from the corners and the blocked flags.
-    fn slope_over(&self, x: i32, y: i32) -> CellSlope {
+    /// Cell `(x, y)`'s slopes and steepness, made from the corners and the
+    /// blocked flags.
+    fn shape_over(&self, x: i32, y: i32) -> (CellSlope, CellSteep) {
         let inside = x >= 1 && y >= 1 && x + 2 <= self.cells_x && y + 2 <= self.cells_y;
         let open = match inside && self.blocked.block::<3>(x - 1, y - 1) == [[0; 3]; 3] {
             true => [[true; 2]; 2],
@@ -289,7 +312,7 @@ impl GroundVersion {
                 .map(|row| row.map(|(cx, cy)| self.corner_open(cx, cy))),
         };
         let level = self.water_level as i32 * CM_PER_DM;
-        cell_slope_of(self.cell_corners(x, y), open, level)
+        cell_shape_of(self.cell_corners(x, y), open, level)
     }
     /// The slopes at the corners of cell `(x, y)`, `[row][column]`.
     #[inline]
@@ -303,11 +326,17 @@ impl GroundVersion {
         (sum + 2 * CM_PER_DM).div_euclid(4 * CM_PER_DM) as i16
     }
 
+    #[inline(always)]
+    fn shape_page(&self, x: i32, y: i32) -> &ShapePage {
+        debug_assert!(x >= 0 && y >= 0 && x < self.cells_x && y < self.cells_y);
+        self.shape.page_at(self.shape.page_of(x, y))
+    }
+
     /// Ground under any water at the middle of cell `(x, y)`: the mean of
     /// its corners, decimetres.
     #[inline]
     pub fn bed(&self, x: i32, y: i32) -> i16 {
-        self.bed.get(x, y)
+        self.shape_page(x, y).bed[in_page(x, y)]
     }
     /// What lies on top at `(x, y)`: the water surface over the bed, or the
     /// bed where it is higher or the map is dry.
@@ -361,9 +390,11 @@ impl GroundVersion {
 
     /// Page `(px, py)` of the cells.
     pub fn tile(&self, px: i32, py: i32) -> Tile<'_> {
+        let shape = self.shape.page(px, py);
         Tile {
-            bed: self.bed.page(px, py),
-            slopes: self.cell_slopes.page(px, py),
+            bed: &shape.bed,
+            slopes: &shape.slopes,
+            steep: &shape.steep,
             blocked: self.blocked.page(px, py),
             origin: (px * PAGE, py * PAGE),
             water_level: self.water_level,
@@ -373,8 +404,8 @@ impl GroundVersion {
     /// Row `y` from `x0` to `x1` (exclusive, clamped to the map), a span
     /// per page.
     pub fn row(&self, y: i32, x0: i32, x1: i32) -> impl Iterator<Item = RowSpan<'_>> {
-        self.bed
-            .row(y, x0, x1)
+        self.shape
+            .row_of(|page| &page.bed, y, x0, x1)
             .zip(self.blocked.row(y, x0, x1))
             .map(|((x0, bed), (_, blocked))| RowSpan { x0, bed, blocked })
     }
@@ -408,9 +439,13 @@ impl GroundVersion {
         }
         for y in (y0 - 1).max(0)..=y1.min(self.cells_y - 1) {
             for x in (x0 - 1).max(0)..=x1.min(self.cells_x - 1) {
-                let (mean, slope) = (self.mean(x, y), self.slope_over(x, y));
-                self.bed.set(x, y, mean);
-                self.cell_slopes.set(x, y, slope);
+                let (bed, (slope, steep)) = (self.mean(x, y), self.shape_over(x, y));
+                let (p, k) = (self.shape.page_of(x, y), in_page(x, y));
+                let old = self.shape.page_at(p);
+                if (old.bed[k], old.slopes[k], old.steep[k]) != (bed, slope, steep) {
+                    let page = self.shape.page_mut(p);
+                    (page.bed[k], page.slopes[k], page.steep[k]) = (bed, slope, steep);
+                }
             }
         }
     }
@@ -607,12 +642,13 @@ mod tests {
     /// What derives from the corners, made from scratch.
     fn assert_derived(v: &GroundVersion, what: &str) {
         let fresh = deep(v);
-        assert!(v.bed.to_flat() == fresh.bed.to_flat(), "{what}: the cells' heights");
         assert!(v.slopes.to_flat() == fresh.slopes.to_flat(), "{what}: the slopes");
-        assert!(
-            v.cell_slopes.to_flat() == fresh.cell_slopes.to_flat(),
-            "{what}: the cells' slopes"
-        );
+        for p in 0..v.shape.page_count() {
+            let (a, b) = (v.shape.page_at(p), fresh.shape.page_at(p));
+            assert!(a.bed == b.bed, "{what}: the cells' heights on page {p}");
+            assert!(a.slopes == b.slopes, "{what}: the cells' slopes on page {p}");
+            assert!(a.steep == b.steep, "{what}: the cells' steepness on page {p}");
+        }
     }
 
     #[test]
@@ -689,33 +725,23 @@ mod tests {
         let h = [[100, 130], [60, 85]];
         let dry = NO_WATER as i32 * CM_PER_DM;
         assert_eq!(
-            cell_slope_of(h, all, dry),
-            CellSlope {
-                x: 27,
-                y: -42,
-                steep: 70,
-                steep_surface: 70
-            }
+            cell_shape_of(h, all, dry),
+            (CellSlope { x: 27, y: -42 }, CellSteep { bed: 70, surface: 70 })
         );
         // Mirrored ground, mirrored slopes.
-        let m = cell_slope_of([[130, 100], [85, 60]], all, dry);
+        let (m, _) = cell_shape_of([[130, 100], [85, 60]], all, dry);
         assert_eq!((m.x, m.y), (-27, -42));
         // Water up to 90 covers the lower edge.
         assert_eq!(
-            cell_slope_of(h, all, 90),
-            CellSlope {
-                x: 15,
-                y: -25,
-                steep: 70,
-                steep_surface: 40
-            }
+            cell_shape_of(h, all, 90),
+            (CellSlope { x: 15, y: -25 }, CellSteep { bed: 70, surface: 40 })
         );
         // A rock beside the cell: only the edge away from it.
-        let wall = cell_slope_of([[100, 900], [60, 900]], [[true, false]; 2], dry);
-        assert_eq!((wall.x, wall.y, wall.steep), (0, -40, 40));
+        let (wall, steep) = cell_shape_of([[100, 900], [60, 900]], [[true, false]; 2], dry);
+        assert_eq!((wall.x, wall.y, steep.bed), (0, -40, 40));
         assert_eq!(
-            cell_slope_of([[0, 900], [900, 900]], [[false; 2]; 2], dry),
-            CellSlope::default()
+            cell_shape_of([[0, 900], [900, 900]], [[false; 2]; 2], dry),
+            (CellSlope::default(), CellSteep::default())
         );
         // In a version: blocking a cell takes its corners out of the eight
         // around it.
@@ -759,10 +785,10 @@ mod tests {
         assert!(padded.material.page_at(1)[in_page(1, 0)] == 0);
         // Write pad cells and corners directly, past Paged::set's bounds
         // check. The corners (66 x 71) reach one further.
-        Arc::make_mut(&mut padded.corners.pages_mut()[1])[in_page(2, 5)] = 1234;
-        Arc::make_mut(&mut padded.corners.pages_mut()[2])[in_page(0, 7)] = 1234;
-        Arc::make_mut(&mut padded.blocked.pages_mut()[3])[in_page(63, 63)] = 1;
-        Arc::make_mut(&mut padded.material.pages_mut()[2])[in_page(0, 63)] = 9;
+        padded.corners.page_mut(1)[in_page(2, 5)] = 1234;
+        padded.corners.page_mut(2)[in_page(0, 7)] = 1234;
+        padded.blocked.page_mut(3)[in_page(63, 63)] = 1;
+        padded.material.page_mut(2)[in_page(0, 63)] = 9;
         let other = GroundStore::new(Arc::new(padded));
         assert_eq!(store.digest(), other.digest());
         // The last corner is hashed.
