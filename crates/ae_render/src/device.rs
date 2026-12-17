@@ -13,7 +13,7 @@
 use anyhow::{Context as _, Result, anyhow, bail};
 use ash::vk;
 use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -43,8 +43,8 @@ unsafe extern "system" fn debug_callback(
     data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     user: *mut c_void,
 ) -> vk::Bool32 {
-    // Safety: `user` is the `ValidationCounters` of a `GpuInstance`, which
-    // outlives its messenger, or of a `SharedInstance`, which is never freed.
+    // Safety: `user` is the `ValidationCounters` owned by `GpuInstance`,
+    // which outlives the messenger.
     let counters = unsafe { &*(user as *const ValidationCounters) };
     if severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
         counters.errors.fetch_add(1, Ordering::AcqRel);
@@ -76,40 +76,8 @@ fn env_flag(key: &str, default: bool) -> bool {
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
-/// What an instance is created with: two callers that ask for the same get
-/// the same `VkInstance`.
-#[derive(Clone, PartialEq, Eq)]
-struct InstanceKey {
-    extensions: Vec<CString>,
-    validation: bool,
-    sync_validation: bool,
-    gpu_assisted: bool,
-}
-
-/// A `VkInstance`, made once per [`InstanceKey`] and never destroyed.
-///
-/// The process keeps it because destroying the last instance unloads the
-/// drivers, and on arm64 glibc (2.39 to 2.44) does not get back all the
-/// static TLS of a library it unloads: after some 16 instances made and
-/// destroyed in turn the NVIDIA driver failed to load ("cannot allocate
-/// memory in static TLS block").
-struct SharedInstance {
-    entry: ash::Entry,
-    instance: ash::Instance,
-    validation: bool,
-    debug_utils_enabled: bool,
-    gpu_assisted: bool,
-    /// The messages of the instance's creation.
-    created: Arc<ValidationCounters>,
-}
-
-static INSTANCES: Mutex<Vec<(InstanceKey, Arc<SharedInstance>)>> = Mutex::new(Vec::new());
-
 /// Instance-level state; may be created on the main thread (surface
-/// creation) and shared with the render thread. The `VkInstance` is the
-/// process's ([`SharedInstance`]); the messenger and its counters are this
-/// value's own, so they count from its creation to its drop. Two values of
-/// one configuration alive at once each count the messages of both.
+/// creation) and shared with the render thread.
 pub struct GpuInstance {
     pub entry: ash::Entry,
     pub instance: ash::Instance,
@@ -124,32 +92,11 @@ pub struct GpuInstance {
     pub surface_loader: ash::khr::surface::Instance,
 }
 
-/// The messenger's settings. `counters` must outlive the messenger.
-fn messenger_info(counters: &Arc<ValidationCounters>) -> vk::DebugUtilsMessengerCreateInfoEXT<'static> {
-    vk::DebugUtilsMessengerCreateInfoEXT::default()
-        .message_severity(vk::DebugUtilsMessageSeverityFlagsEXT::WARNING | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR)
-        .message_type(
-            vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
-                | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
-        )
-        .pfn_user_callback(Some(debug_callback))
-        .user_data(Arc::as_ptr(counters) as *mut c_void)
-}
-
-impl SharedInstance {
-    /// The process's instance for `key`, made on the first call.
-    fn get(key: InstanceKey) -> Result<Arc<Self>> {
-        let mut instances = INSTANCES.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((_, shared)) = instances.iter().find(|(k, _)| *k == key) {
-            return Ok(shared.clone());
-        }
-        let shared = Arc::new(Self::create(&key)?);
-        instances.push((key, shared.clone()));
-        Ok(shared)
-    }
-
-    fn create(key: &InstanceKey) -> Result<Self> {
+impl GpuInstance {
+    /// `extensions`: what the surface needs (empty for headless).
+    /// `validation`: `None` reads `AE_VK_VALIDATION` (default: on in
+    /// debug builds).
+    pub fn new(extensions: &[*const c_char], validation: Option<bool>) -> Result<Self> {
         let entry = unsafe { ash::Entry::load() }.context("loading the Vulkan library")?;
         let version = unsafe { entry.try_enumerate_instance_version() }?.unwrap_or(vk::API_VERSION_1_0);
         if version < vk::API_VERSION_1_3 {
@@ -163,7 +110,7 @@ impl SharedInstance {
         let has_validation = layers
             .iter()
             .any(|layer| layer.layer_name_as_c_str().ok() == Some(VALIDATION_LAYER));
-        let want_validation = key.validation;
+        let want_validation = validation.unwrap_or_else(|| env_flag("AE_VK_VALIDATION", cfg!(debug_assertions)));
         if want_validation && !has_validation {
             eprintln!("[vulkan] validation requested but VK_LAYER_KHRONOS_validation is not installed");
         }
@@ -175,7 +122,7 @@ impl SharedInstance {
                 .unwrap_or_default()
                 .iter()
                 .any(|ext| ext.extension_name_as_c_str().ok() == Some(ash::ext::validation_features::NAME));
-        let want_sync = validation && key.sync_validation;
+        let want_sync = validation && env_flag("AE_VK_SYNC_VALIDATION", true);
         if want_sync && !has_validation_features {
             eprintln!("[vulkan] synchronization validation unavailable: the layer lacks VK_EXT_validation_features");
         }
@@ -183,7 +130,7 @@ impl SharedInstance {
         // GPU-assisted validation (M15 F): the layer runs shader-side checks
         // (a descriptor read past what the set binds is reported). It is
         // slow and is meant for one test at a time, not with sync validation.
-        let want_gpu_av = validation && key.gpu_assisted;
+        let want_gpu_av = validation && env_flag("AE_VK_GPU_AV", false);
         if want_gpu_av && !has_validation_features {
             eprintln!("[vulkan] GPU-assisted validation unavailable: the layer lacks VK_EXT_validation_features");
         }
@@ -200,7 +147,7 @@ impl SharedInstance {
             .iter()
             .any(|ext| ext.extension_name_as_c_str().ok() == Some(ash::ext::swapchain_colorspace::NAME));
 
-        let mut extension_names: Vec<*const c_char> = key.extensions.iter().map(|name| name.as_ptr()).collect();
+        let mut extension_names: Vec<*const c_char> = extensions.to_vec();
         if has_debug_utils {
             extension_names.push(ash::ext::debug_utils::NAME.as_ptr());
         }
@@ -229,7 +176,17 @@ impl SharedInstance {
             .engine_name(c"AssembleEngine")
             .api_version(vk::API_VERSION_1_3);
         let counters = Arc::new(ValidationCounters::default());
-        let mut messenger_info = messenger_info(&counters);
+        let mut messenger_info = vk::DebugUtilsMessengerCreateInfoEXT::default()
+            .message_severity(
+                vk::DebugUtilsMessageSeverityFlagsEXT::WARNING | vk::DebugUtilsMessageSeverityFlagsEXT::ERROR,
+            )
+            .message_type(
+                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                    | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                    | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
+            )
+            .pfn_user_callback(Some(debug_callback))
+            .user_data(Arc::as_ptr(&counters) as *mut c_void);
         let mut enabled_features = Vec::new();
         if sync_validation {
             enabled_features.push(vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION);
@@ -251,44 +208,13 @@ impl SharedInstance {
             create_info = create_info.push_next(&mut validation_features);
         }
         let instance = unsafe { entry.create_instance(&create_info, None) }.context("vkCreateInstance")?;
-        Ok(Self {
-            entry,
-            instance,
-            validation,
-            debug_utils_enabled: has_debug_utils,
-            gpu_assisted,
-            created: counters,
-        })
-    }
-}
-
-impl GpuInstance {
-    /// `extensions`: what the surface needs (empty for headless).
-    /// `validation`: `None` reads `AE_VK_VALIDATION` (default: on in
-    /// debug builds). The `VkInstance` is made on the first call with a
-    /// configuration; its creation's messages count in every later value too.
-    pub fn new(extensions: &[*const c_char], validation: Option<bool>) -> Result<Self> {
-        let mut extensions: Vec<CString> = extensions
-            .iter()
-            .map(|name| unsafe { CStr::from_ptr(*name) }.to_owned())
-            .collect();
-        extensions.sort();
-        extensions.dedup();
-        let shared = SharedInstance::get(InstanceKey {
-            extensions,
-            validation: validation.unwrap_or_else(|| env_flag("AE_VK_VALIDATION", cfg!(debug_assertions))),
-            sync_validation: env_flag("AE_VK_SYNC_VALIDATION", true),
-            gpu_assisted: env_flag("AE_VK_GPU_AV", false),
-        })?;
-        let (entry, instance) = (shared.entry.clone(), shared.instance.clone());
-        let counters = Arc::new(ValidationCounters {
-            errors: AtomicU64::new(shared.created.errors()),
-            warnings: AtomicU64::new(shared.created.warnings()),
-            printed: AtomicU64::new(0),
-        });
-        let debug_utils = if shared.validation && shared.debug_utils_enabled {
+        let debug_utils = if validation && has_debug_utils {
             let loader = ash::ext::debug_utils::Instance::new(&entry, &instance);
-            let messenger = unsafe { loader.create_debug_utils_messenger(&messenger_info(&counters), None) }?;
+            let messenger_info = vk::DebugUtilsMessengerCreateInfoEXT {
+                p_next: std::ptr::null(),
+                ..messenger_info
+            };
+            let messenger = unsafe { loader.create_debug_utils_messenger(&messenger_info, None) }?;
             Some((loader, messenger))
         } else {
             None
@@ -297,9 +223,9 @@ impl GpuInstance {
         Ok(Self {
             entry,
             instance,
-            validation: shared.validation,
-            debug_utils_enabled: shared.debug_utils_enabled,
-            gpu_assisted: shared.gpu_assisted,
+            validation,
+            debug_utils_enabled: has_debug_utils,
+            gpu_assisted,
             counters,
             debug_utils,
             surface_loader,
@@ -315,9 +241,11 @@ impl GpuInstance {
 
 impl Drop for GpuInstance {
     fn drop(&mut self) {
-        // The `VkInstance` stays: it is the process's ([`SharedInstance`]).
-        if let Some((loader, messenger)) = self.debug_utils.take() {
-            unsafe { loader.destroy_debug_utils_messenger(messenger, None) };
+        unsafe {
+            if let Some((loader, messenger)) = self.debug_utils.take() {
+                loader.destroy_debug_utils_messenger(messenger, None);
+            }
+            self.instance.destroy_instance(None);
         }
     }
 }

@@ -9,6 +9,8 @@ use ae_framegraph::{BakeOptions, BufferDesc, FrameGraph, ImageDesc, PassKind, Re
 #[allow(dead_code)]
 #[path = "support/demo.rs"]
 mod demo;
+#[path = "support/drivers.rs"]
+mod drivers;
 
 use demo::{DemoOutput, DemoRenderer, build_demo_graph};
 
@@ -25,6 +27,7 @@ use gpu_allocator::MemoryLocation;
 use std::sync::Arc;
 
 fn gpu() -> Arc<GpuDevice> {
+    drivers::keep_loaded();
     let instance = Arc::new(GpuInstance::new(&[], Some(true)).expect("Vulkan instance"));
     assert!(instance.validation, "these tests need VK_LAYER_KHRONOS_validation");
     Arc::new(GpuDevice::new(instance, None).expect("Vulkan device"))

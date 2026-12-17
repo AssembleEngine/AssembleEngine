@@ -1,6 +1,6 @@
 //! The GPU render thread (§3.6, §4.1): the only owner of the device,
 //! swapchain, frame graph executor and queue. The main thread keeps SDL (the
-//! window and the event pump), creates the instance and surface, and
+//! window and the event pump), holds the instance, creates the surface, and
 //! forwards resize/minimize/close as messages; it never touches the
 //! swapchain.
 //!
@@ -220,11 +220,15 @@ pub struct GpuRenderThread {
 }
 
 impl GpuRenderThread {
-    /// Create the instance and surface here (main thread), then start the
-    /// render thread with `app`.
-    pub fn start<A: RenderApp>(window: &SdlWindow, app: A, config: GpuRenderConfig) -> Result<Self> {
-        let extensions = window.instance_extensions()?;
-        let instance = Arc::new(GpuInstance::new(&extensions, None)?);
+    /// Create the surface here (main thread), then start the render thread
+    /// with `app`. `instance` is the run's, made with the window's
+    /// [`SurfaceSource::instance_extensions`].
+    pub fn start<A: RenderApp>(
+        instance: Arc<GpuInstance>,
+        window: &SdlWindow,
+        app: A,
+        config: GpuRenderConfig,
+    ) -> Result<Self> {
         let surface = window.create_surface(&instance.entry, &instance.instance)?;
         let control = Arc::new(Control::default());
         control.profile.store(config.profile, Ordering::Release);

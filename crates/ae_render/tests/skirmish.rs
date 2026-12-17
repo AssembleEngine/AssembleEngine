@@ -58,6 +58,8 @@ mod effect {
 #[allow(dead_code)]
 #[path = "support/demo.rs"]
 mod demo;
+#[path = "support/drivers.rs"]
+mod drivers;
 /// Skirmish's photometry (the module's own `lighting.rs`).
 #[allow(dead_code)]
 #[path = "../../../client/skirmish/src/lighting.rs"]
@@ -246,6 +248,7 @@ impl DecalsSetup {
 }
 
 fn gpu() -> Arc<GpuDevice> {
+    drivers::keep_loaded();
     let instance = Arc::new(GpuInstance::new(&[], Some(true)).expect("Vulkan instance"));
     assert!(instance.validation, "these tests need VK_LAYER_KHRONOS_validation");
     Arc::new(GpuDevice::new(instance, None).expect("Vulkan device"))

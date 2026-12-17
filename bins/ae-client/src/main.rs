@@ -229,6 +229,7 @@ mod watch;
 use ae_ground::out::GroundOut;
 use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, DecalReliefSettings};
+use ae_render::device::GpuInstance;
 use ae_render::encode::HdrSettings;
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
 use ae_render::terrain::camera::Camera;
@@ -238,7 +239,7 @@ use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
 use ae_render::units::{RenderLink, UnitsSetup};
-use ae_render::window::{HeldKeys, SdlWindow, keys};
+use ae_render::window::{HeldKeys, SdlWindow, SurfaceSource as _, keys};
 use ae_services::nav::Map;
 use anyhow::{Context, Result, bail};
 use glam::Vec2;
@@ -2094,7 +2095,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
 /// A capture through the scene module: the ground, the units after
 /// `--ticks` of the sim, the HUD, then the frame read back.
 fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
-    use ae_render::device::{GpuDevice, GpuInstance};
+    use ae_render::device::GpuDevice;
     use ae_render::executor::ExecutorConfig;
     use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
     use ae_render::thread::{Headless, RenderApp, TargetInfo};
@@ -2355,6 +2356,9 @@ fn run(o: Options) -> Result<ExitCode> {
         return capture(source, nav, &o, path);
     }
     let mut window = SdlWindow::new("AssembleEngine", 1280, 720)?;
+    // The run's one Vulkan instance: held until the run ends, dropped before
+    // the window.
+    let vulkan = Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?);
     let content = content_reader(&o)?;
     // After the window (SDL's init on the main thread), dropped before it.
     let sound = if o.no_audio {
@@ -2515,7 +2519,11 @@ fn run(o: Options) -> Result<ExitCode> {
             name.map(|name| watch::ModuleWatch::start(name, wasm, app.reload.clone())),
             app.status.clone(),
         );
-        (GpuRenderThread::start(&window, app, config)?, terrain, module)
+        (
+            GpuRenderThread::start(vulkan.clone(), &window, app, config)?,
+            terrain,
+            module,
+        )
     };
     let label = match o.map {
         MapKind::Water => "water crossing",
