@@ -399,4 +399,37 @@ mod tests {
         let span = source.info.height_scale;
         assert!(worst <= 1e-4 * span.max(1.0), "worst {worst} m over a span of {span} m");
     }
+
+    /// A new match shows the map's own ground again, whatever the last one
+    /// dug, and what the new one digs from there.
+    #[test]
+    fn a_restart_takes_the_craters_back() {
+        let terrain = ae_nav::scenario::land_crossing_terrain(256);
+        let source = Arc::new(crate::nav_source(&terrain));
+        let start = Arc::clone(&terrain.ground);
+        let at = Vec2::new(60.5, 60.5) * source.info.cell_size;
+        let height = || source.height_at(at);
+        let before = height();
+        let out = GroundOut::default();
+        let mut shown = Shown::new(source.clone(), start.clone());
+        let dig = |store: &mut GroundStore, x| out.publish(store.commit(&[lower(x, 60), lower(x + 1, 60)], &[]));
+        let mut store = GroundStore::new(start.clone());
+        dig(&mut store, 60);
+        let (version, rects) = out.take().unwrap();
+        assert!(shown.show(version, &rects).is_some());
+        assert!(height() < before);
+        out.restart(start.clone());
+        // The new match is quicker than the reader.
+        dig(&mut GroundStore::new(start.clone()), 100);
+        let (version, rects) = out.take().unwrap();
+        let cells = changed_cells(&shown.version, &version, &rects);
+        // A dug cell moves its four corners, so its neighbours change too.
+        let around = |x: i32| (x - 1..=x + 2).map(|x| (x, 0));
+        let both: Vec<(i32, i32)> = (59..=61)
+            .flat_map(|y| around(60).chain(around(100)).map(move |(x, _)| (x, y)))
+            .collect();
+        assert_eq!(cells, both);
+        assert!(shown.show(version, &rects).is_some());
+        assert_eq!(height(), before);
+    }
 }

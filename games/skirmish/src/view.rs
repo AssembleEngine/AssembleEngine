@@ -27,6 +27,9 @@
 //! **Ids.** Every row is under its sim entity id, own or not: the client
 //! names units (orders, selection) by them.
 //!
+//! **The match** ([`view_match`]) goes to every observer: its row says who
+//! won.
+//!
 //! **Effects** ([`view_fx`], [`view_fx_lasting`]): not rows but records
 //! on the `fx` channel's shared buffer, which the client module takes
 //! turns on: the effects of no lifetime sent this tick, and each lasting
@@ -43,8 +46,8 @@
 //! by a hash of (observer seed, entity, tick bucket), blended over
 //! [`WOBBLE_TICKS`], so blips drift instead of jittering.
 
-use crate::ShotLook;
 use crate::{Beam, BeamLine, FX_CHANNEL, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
+use crate::{Match, ShotLook};
 use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
 use ae_sdk::anim::BoneId;
 use ae_sdk::channel;
@@ -378,4 +381,11 @@ pub fn view_fx_lasting(run: &Run) {
         turn.shared = fx_write(&header, &records);
         turn.commit();
     }
+}
+
+/// The match's row, for every observer: who won, and when. It has no place
+/// and no owner, so [`view_rows`] does not find it.
+#[system(stream, read(Match))]
+pub fn view_match(run: &Run) {
+    run.stream_view(&vec![SIGHT; run.len()], &[]);
 }

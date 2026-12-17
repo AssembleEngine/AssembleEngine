@@ -15,12 +15,15 @@
 //! makes this client diverge (the relay must notice). With `--script bot`
 //! (the skirmish game) player P is allyteam P's bot of
 //! `ae_bot::SkirmishBot::pair` instead, sending what it decides the same way.
+//!
+//! `--rematch TICK` asks for a rematch at that tick of every game: it begins
+//! when the other players have asked too, with a new world here.
 
 use super::replay::orders;
 use super::setup::Setup;
 use super::{Opts, Script};
 use ae_net::client::Session;
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, Seat, State};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REMATCH, Seat, State};
 use ae_sim::input::Command;
 use anyhow::{Context, Result, bail};
 use std::net::SocketAddr;
@@ -35,13 +38,32 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
     let setup = Setup::new(o, None)?;
     let params = o.params();
     let h = setup.header(params, o.checkpoint_every.max(1))?;
+    let mut outage = o.outage;
+    loop {
+        if let Some(in_sync) = play(o, &setup, relay, invite, h.clone(), outage.take())? {
+            return Ok(in_sync);
+        }
+    }
+}
+
+/// One game, with a world of its own: whether it ended in sync, or `None` if
+/// the players began another.
+fn play(
+    o: &Opts,
+    setup: &Setup,
+    relay: SocketAddr,
+    invite: Invite,
+    h: ae_replay::Header,
+    outage: Option<(Duration, Duration)>,
+) -> Result<Option<bool>> {
+    let params = o.params();
     let workers = o.workers[0];
     let mut rt = setup.runtime(workers, o.range_rows)?;
     let mut world = rt.world_with(params, workers)?;
 
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed ^ 0x9E37);
     let mut session = Session::connect(relay, invite, h, net)?;
-    if let Some((after, length)) = o.outage {
+    if let Some((after, length)) = outage {
         session.cut(after, length);
     }
     let mut bot = None;
@@ -118,6 +140,9 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
             let (bundle, _) = session.take().expect("it is here");
             rt.tick_with(&mut world, workers, &bundle)?;
         }
+        if o.rematch.is_some_and(|at| world.tick >= at) {
+            session.rematch()?;
+        }
         if session.wants_digest() {
             session.report(&rt.digest(&world)?)?;
         }
@@ -126,6 +151,10 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
             std::thread::sleep(Duration::from_micros(500));
         }
     };
+    if closed.code == Some(REMATCH) {
+        println!("rematch: the game ended at tick {}", world.tick);
+        return Ok(None);
+    }
     let (Some(seat), Some(IN_SYNC | DESYNC)) = (session.seat(), closed.code) else {
         bail!("no game with the relay at {relay}: {}", closed.reason);
     };
@@ -144,5 +173,5 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
             (_, n) => format!("; reconnected {n} times"),
         }
     );
-    Ok(closed.code == Some(IN_SYNC))
+    Ok(Some(closed.code == Some(IN_SYNC)))
 }

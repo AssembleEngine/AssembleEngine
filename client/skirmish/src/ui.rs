@@ -14,6 +14,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use crate::feed::Shown as RowState;
+use crate::outcome::Outcome;
 use crate::{View, ViewRow};
 use ae_ui_sdk::{Command, Connection, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods};
 use std::cell::RefCell;
@@ -25,6 +26,8 @@ const INTEL: &str = "ui/intel.rml";
 const SELECT: &str = "ui/select.rml";
 /// How everyone in a network game does; open during one.
 const PLAYERS: &str = "ui/players.rml";
+/// How the match ended; open once it has.
+const END: &str = "ui/end.rml";
 /// A click picks the nearest own unit this close on the screen (pixels).
 const PICK_RADIUS: f32 = 24.0;
 /// A press that moves this far (pixels, summed over both axes) is a drag.
@@ -81,6 +84,14 @@ struct State {
     selected: BTreeSet<u64>,
     /// The players panel is open.
     players_open: bool,
+    /// The match's end is open.
+    end_open: bool,
+    /// Everyone in the network game, as last told, and whether this is (or
+    /// was: no one is in one that is over) a network game.
+    players: Vec<Player>,
+    online: bool,
+    /// The player pressed the rematch button.
+    asked: bool,
 }
 
 impl State {
@@ -136,6 +147,12 @@ fn init() -> Declaration {
         ("beam_layers", Type::list(layer.clone())),
         ("burst_mode", Type::String),
         ("burst_parts", Type::list(layer)),
+        ("end_look", Type::String),
+        ("end_title", Type::String),
+        ("end_text", Type::String),
+        ("end_note", Type::String),
+        ("end_rematch", Type::Bool),
+        ("end_asked", Type::Bool),
     ];
     Declaration {
         models: vec![Model {
@@ -150,6 +167,8 @@ fn init() -> Declaration {
                 "beams",
                 "beam_layer",
                 "burst_part",
+                "leave",
+                "rematch",
             ]
             .map(String::from)
             .into(),
@@ -164,6 +183,13 @@ fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
     } else {
         Command::hide(INTEL)
     });
+}
+
+fn name(seat: Seat) -> String {
+    match seat {
+        Seat::Player(n) => format!("Player {}", n + 1),
+        Seat::Spectator(n) => format!("Spectator {}", n + 1),
+    }
 }
 
 /// A player's light in the players panel, and what opens on it: green for
@@ -277,10 +303,7 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     let lines: Vec<_> = players
                         .iter()
                         .map(|p| {
-                            let name = match p.seat {
-                                Seat::Player(n) => format!("Player {}", n + 1),
-                                Seat::Spectator(n) => format!("Spectator {}", n + 1),
-                            };
+                            let name = name(p.seat);
                             let (light, details) = player_light(p);
                             json!({
                                 "name": if p.you { name + " (you)" } else { name },
@@ -290,6 +313,8 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         })
                         .collect();
                     commands.push(Command::set(MODEL, "players", json!(lines)));
+                    state.online |= open;
+                    state.players = players;
                 }
                 // I, outside a text field, does what the button does.
                 Event::Key {
@@ -320,6 +345,11 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                             let step = args.first().and_then(|step| step.as_i64()).unwrap_or(0);
                             state.page = state.page.saturating_add_signed(step as isize);
                         }
+                        "leave" => commands.push(Command::Leave),
+                        "rematch" if !state.asked => {
+                            state.asked = true;
+                            commands.push(Command::Rematch);
+                        }
                         _ => {}
                     }
                 }
@@ -327,6 +357,7 @@ fn update(events: Vec<Event>) -> Vec<Command> {
             }
         }
         commands.extend(values(state, view.as_deref()));
+        commands.extend(end(state, view.as_deref()));
         commands
     })
 }
@@ -399,6 +430,80 @@ fn enemy_at(view: &View, x: f32, y: f32) -> Option<u64> {
         .map(|(id, _)| id)
 }
 
+/// The match's end: open for as long as the view has one, which another
+/// observer's or a new match's may not.
+fn end(state: &mut State, view: Option<&View>) -> Vec<Command> {
+    let ended = view.and_then(|view| view.ended);
+    let mut commands = Vec::new();
+    if let Some((outcome, tick)) = ended {
+        let (look, title) = match outcome {
+            Outcome::Victory => ("victory", "Victory".into()),
+            Outcome::Defeat => ("defeat", "Defeat".into()),
+            Outcome::Draw => ("draw", "Draw".into()),
+            Outcome::Won(ally) => ("won", format!("Player {} won", ally + 1)),
+        };
+        commands.push(Command::set(MODEL, "end_look", json!(look)));
+        commands.push(Command::set(MODEL, "end_title", json!(title)));
+        let (rematch, asked, note) = rematch(state);
+        commands.push(Command::set(MODEL, "end_rematch", json!(rematch)));
+        commands.push(Command::set(MODEL, "end_asked", json!(asked)));
+        commands.push(Command::set(MODEL, "end_note", json!(note)));
+        commands.push(Command::set(
+            MODEL,
+            "end_text",
+            json!(format!("Match time {}", clock(tick))),
+        ));
+    }
+    if ended.is_none() {
+        state.asked = false;
+    }
+    if ended.is_some() != state.end_open {
+        state.end_open = ended.is_some();
+        commands.push(match state.end_open {
+            true => Command::open(END),
+            false => Command::close(END),
+        });
+    }
+    commands
+}
+
+/// Whether the player can ask for a rematch, whether they have, and what is to say of it: a
+/// network game's begins when every player has asked.
+fn rematch(state: &State) -> (bool, bool, String) {
+    if !state.online {
+        return (true, state.asked, String::new());
+    }
+    let Some(me) = state.players.iter().find(|p| p.you) else {
+        return (false, false, "The network game is over".into());
+    };
+    if matches!(me.seat, Seat::Spectator(_)) {
+        return (false, false, "The players may begin a rematch".into());
+    }
+    // The first of the other players who...
+    let other = |is: &dyn Fn(&Player) -> bool| {
+        let mut others = state.players.iter().filter(|p| !p.you);
+        others
+            .find(|p| matches!(p.seat, Seat::Player(_)) && is(p))
+            .map(|p| name(p.seat))
+    };
+    if let Some(gone) = other(&|p| matches!(p.connection, Connection::Left | Connection::Differs)) {
+        return (false, false, format!("{gone} left the game"));
+    }
+    let asked = state.asked || me.rematch;
+    let note = match (asked, other(&|p| !p.rematch), other(&|p| p.rematch)) {
+        (true, Some(waiting), _) => format!("Waiting for {waiting}"),
+        (false, _, Some(wants)) => format!("{wants} wants a rematch"),
+        _ => String::new(),
+    };
+    (true, asked, note)
+}
+
+/// The time of `tick`, as the HUD writes it.
+fn clock(tick: u64) -> String {
+    let seconds = tick / TICKS_PER_SECOND;
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
 fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     let set = |field, value| Command::set(MODEL, field, value);
     let drag = state.dragging();
@@ -420,7 +525,6 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         commands.push(set("clock", json!("—")));
         return commands;
     };
-    let seconds = view.tick / TICKS_PER_SECOND;
     let mut counts = [0i64; 4];
     let mut matches = Vec::new();
     // Units that died or left the observer leave the selection (the sim
@@ -458,7 +562,8 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     state.selected = alive;
     commands.extend([
         set("selected", json!(state.selected.len())),
-        set("clock", json!(format!("{:02}:{:02}", seconds / 60, seconds % 60))),
+        // It stops with the match; the world goes on.
+        set("clock", json!(clock(view.ended.map_or(view.tick, |(_, at)| at)))),
         set("own", json!(own)),
         set("seen", json!(seen)),
         set("radar", json!(radar)),

@@ -44,6 +44,13 @@
 //! begins at tick 0. The newest connection is the player's
 //! ([`REPLACED`] closes the older one).
 //!
+//! **Rematch.** A player asks for another game with [`Packet::Rematch`]. The
+//! relay knows nothing of who won: once every player is there and has asked,
+//! it closes the connections with [`REMATCH`], and each client builds its
+//! world again and joins anew with the same invite. Games are numbered
+//! ([`Packet::Joined`]), and a client that comes back says which its world is
+//! of: one that missed the change is sent away with [`REMATCH`] too.
+//!
 //! **Who is who.** An [`Invite`] names the relay's certificate by its hash,
 //! so a client talks to that relay or to none, and holds one player's
 //! secret token. The player is the connection's from then on: no packet
@@ -80,6 +87,9 @@ pub const REFUSED: u32 = 2;
 pub const REPLACED: u32 = 3;
 /// Why a client closes it: its player leaves the game.
 pub const LEFT: u32 = 4;
+/// Why the relay closes one: the players began another game, to join with a
+/// new world.
+pub const REMATCH: u32 = 5;
 
 /// One player's way into a game: printed by the relay, given to the client.
 /// Whoever has it plays as that player.
@@ -198,6 +208,8 @@ pub struct Status {
     pub load: u8,
     /// How far its world was behind the game's newest tick.
     pub behind: Duration,
+    /// Its player asked for a rematch.
+    pub rematch: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -207,8 +219,12 @@ pub enum Packet {
         token: [u8; 16],
         header: Header,
         tick: u64,
+        /// The game the world is of, once the relay said.
+        game: Option<u32>,
     },
     Input(Input),
+    /// The player wants another game.
+    Rematch,
     /// The client's world at a checkpoint.
     Digest(Checkpoint),
     /// The client's world is at `tick`, at the game's present or not, and
@@ -220,9 +236,10 @@ pub enum Packet {
     },
     // and from the relay:
     /// `next` is the tick of the next bundle to close, `input` the number of
-    /// the next input needed from this player.
+    /// the next input needed from this player; `game` counts the rematches.
     Joined {
         seat: Seat,
+        game: u32,
         period: Duration,
         next: u64,
         input: u64,
@@ -337,12 +354,18 @@ const END: u8 = 6;
 const REPEATS: u8 = 7;
 const REPORT: u8 = 8;
 const PLAYERS: u8 = 9;
+const REMATCH_WANTED: u8 = 10;
 
 impl Packet {
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W(Vec::new());
         match self {
-            Packet::Hello { token, header, tick } => {
+            Packet::Hello {
+                token,
+                header,
+                tick,
+                game,
+            } => {
                 w.u8(HELLO);
                 w.0.extend_from_slice(token);
                 w.str(&header.engine);
@@ -357,7 +380,10 @@ impl Packet {
                 w.u64(header.checkpoint_every);
                 w.u64(header.param2);
                 w.u64(*tick);
+                w.u8(game.is_some() as u8);
+                w.u32(game.unwrap_or(0));
             }
+            Packet::Rematch => w.u8(REMATCH_WANTED),
             Packet::Input(i) => {
                 w.u8(INPUT);
                 w.u64(i.seq);
@@ -390,16 +416,19 @@ impl Packet {
                     w.ms(s.rtt);
                     w.u8(s.load);
                     w.ms(s.behind);
+                    w.u8(s.rematch as u8);
                 }
             }
             Packet::Joined {
                 seat,
+                game,
                 period,
                 next,
                 input,
             } => {
                 w.u8(JOINED);
                 w.seat(*seat);
+                w.u32(*game);
                 w.u64(period.as_nanos() as u64);
                 w.u64(*next);
                 w.u64(*input);
@@ -454,8 +483,13 @@ impl Packet {
                         checkpoint_every,
                     },
                     tick: r.u64()?,
+                    game: match (r.u8()?, r.u32()?) {
+                        (0, _) => None,
+                        (_, game) => Some(game),
+                    },
                 }
             }
+            REMATCH_WANTED => Packet::Rematch,
             INPUT => Packet::Input(Input {
                 seq: r.u64()?,
                 bundle: r.bundle()?,
@@ -482,12 +516,14 @@ impl Packet {
                             rtt: r.ms()?,
                             load: r.u8()?.min(100),
                             behind: r.ms()?,
+                            rematch: r.u8()? != 0,
                         })
                     })
                     .collect::<Result<_>>()?,
             ),
             JOINED => Packet::Joined {
                 seat: r.seat()?,
+                game: r.u32()?,
                 period: Duration::from_nanos(r.u64()?),
                 next: r.u64()?,
                 input: r.u64()?,
@@ -676,7 +712,15 @@ pub(crate) mod tests {
                 token: [9; 16],
                 header: header(),
                 tick: 4,
+                game: None,
             },
+            Packet::Hello {
+                token: [9; 16],
+                header: header(),
+                tick: 4,
+                game: Some(2),
+            },
+            Packet::Rematch,
             Packet::Input(Input {
                 seq: 3,
                 bundle: bundle(9, 3),
@@ -701,11 +745,13 @@ pub(crate) mod tests {
                         rtt: Duration::from_millis(60),
                         load: 100,
                         behind: Duration::from_millis(1200),
+                        rematch: i % 3 == 0,
                     })
                     .collect(),
             ),
             Packet::Joined {
                 seat: Seat::Spectator(1),
+                game: 3,
                 period: Duration::from_nanos(33_333_333),
                 next: 5,
                 input: 6,

@@ -10,11 +10,15 @@
 //!   present.
 //! * A spectator's window comes late, sees all of the map, and gives no
 //!   orders.
+//! * The players ask for a rematch: a new game, in step from its first tick
+//!   to its last, for a spectator too. A game without a relay begins again
+//!   at once.
 //! * The HUD's list of players says how both do: their round trips and
 //!   loads, the window's own outage, and a bot that is gone without a word.
 
 use crate::sim::{Online, PlayersFeed, SPECTATOR, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
 use ae_render::terrain::view::VisionFeed;
+use ae_render::units::RenderLink;
 use ae_services::nav::Map;
 use ae_ui_sdk::{Connection, Player, Seat};
 use std::io::{BufRead, BufReader, Read};
@@ -116,12 +120,13 @@ fn relay(ticks: Option<&str>) -> (Child, String, Vec<String>, std::thread::JoinH
     (relay, addr, invites, log)
 }
 
-fn bot(addr: &str, invite: &str, units: u32) -> Child {
+fn bot(addr: &str, invite: &str, units: u32, more: &[&str]) -> Child {
     built("ae-headless")
         .args(["--game", "skirmish", "--content", CONTENT, "--nav", "land"])
         .args(["--map-cells", "256", "--units", "0", "--workers", "1"])
         .args(["--param-hi", &(2048u32 >> 8 | units << 8).to_string()])
         .args(["--connect", addr, "--invite", invite, "--script", "bot"])
+        .args(more)
         .stdout(Stdio::null())
         .spawn()
         .expect("start the bot")
@@ -129,6 +134,8 @@ fn bot(addr: &str, invite: &str, units: u32) -> Child {
 
 struct Window {
     thread: SimThread,
+    link: Arc<RenderLink>,
+    channels: ae_store::channel::Channels,
     ui: UiQueue,
     view: UiViewFeed,
     players: PlayersFeed,
@@ -148,15 +155,6 @@ impl Window {
 }
 
 fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Duration)>) -> Window {
-    let mut o = options(units);
-    let link = o.render_link().expect("the render link");
-    let world = ae_store::render::RenderWorld::new(
-        Box::new(Arc::new(ae_store::pages::PagePool::reserved(64 << 20))),
-        link.components(),
-    );
-    link.attach(Arc::new(world.expect("a render world")).writer().expect("its writer"));
-    let vision = crate::observer_vision(&o).expect("an observer's");
-    let (ui, view) = (UiQueue::default(), UiViewFeed::default());
     let players = PlayersFeed::default();
     let online = Online {
         relay: addr.parse().unwrap(),
@@ -166,23 +164,48 @@ fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Durati
         outage,
         players: players.clone(),
     };
+    open(units, players, Some(online))
+}
+
+fn open(units: u32, players: PlayersFeed, online: Option<Online>) -> Window {
+    let mut o = options(units);
+    let link = o.render_link().expect("the render link");
+    attach(&link);
+    let vision = crate::observer_vision(&o).expect("an observer's");
+    let (ui, view) = (UiQueue::default(), UiViewFeed::default());
+    let channels = o.channels.clone();
+    let speed = match online {
+        Some(_) => SimSpeed::fixed(),
+        None => SimSpeed::default(),
+    };
     let thread = SimThread::start(
         o,
-        link,
+        link.clone(),
         Arc::default(),
         Some(vision.clone()),
         ui.clone(),
-        SimSpeed::fixed(),
+        speed,
         Some(view.clone()),
-        Some(online),
+        online,
     );
     Window {
         thread,
+        link,
+        channels,
         ui,
         view,
         players,
         vision,
     }
+}
+
+/// A render world for the sim to write, as a module load brings one.
+fn attach(link: &RenderLink) {
+    let world = ae_store::render::RenderWorld::new(
+        Box::new(Arc::new(ae_store::pages::PagePool::reserved(64 << 20))),
+        link.components(),
+    );
+    link.attach(Arc::new(world.expect("a render world")).writer().expect("its writer"));
 }
 
 #[test]
@@ -197,7 +220,7 @@ fn the_window_plays_in_step_with_a_headless_client() {
     assert!(army.len() > UNITS as usize);
 
     let (mut child, addr, invites, log) = relay(Some("150"));
-    let mut other = bot(&addr, &invites[0], UNITS);
+    let mut other = bot(&addr, &invites[0], UNITS, &[]);
     let w = window(&addr, &invites[1], UNITS, None);
     let now = || *w.view.lock().unwrap();
     until("tick 20", || {
@@ -248,7 +271,7 @@ fn the_window_plays_in_step_with_a_headless_client() {
 
     // No last tick: it goes on until the players leave.
     let (mut child, addr, invites, log) = relay(None);
-    let mut other = bot(&addr, &invites[0], FEW);
+    let mut other = bot(&addr, &invites[0], FEW, &[]);
     let tick = |w: &Window| w.view.lock().unwrap().map_or(0, |v| v.tick);
     let state = |w: &Window, what: &str| w.thread.stats().online.is_some_and(|s| s.contains(what));
     let w = window(
@@ -326,4 +349,55 @@ fn the_window_plays_in_step_with_a_headless_client() {
     assert!(said.contains("spectator 0 left the game"), "{said}");
     assert!(!said.contains("out of place"), "{said}");
     assert!(!said.contains("DESYNC") && !said.contains("differs"), "{said}");
+}
+
+#[test]
+fn a_rematch_is_a_new_game_for_everyone() {
+    let _one = crate::ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let tick = |w: &Window| w.view.lock().unwrap().map_or(0, |v| v.tick);
+    let failed = |w: &Window| w.thread.stats().failed;
+    // What the last match left in a channel.
+    let left = |w: &Window| w.channels.get(7).unwrap();
+    let leave = |w: &Window| left(w).send([&[1u8, 2, 3][..]]);
+
+    let (mut child, addr, invites, log) = relay(Some("150"));
+    // Both ask at once; the spectator has no say.
+    let mut others = [0, 2].map(|seat| bot(&addr, &invites[seat], FEW, &["--rematch", "1"]));
+    let w = window(&addr, &invites[1], FEW, None);
+    until("the other's wish", || {
+        w.player(0).is_some_and(|p| p.rematch) && tick(&w) >= 60 || failed(&w)
+    });
+    assert!(!w.link.take_restart(), "one player alone begins nothing");
+    leave(&w);
+    w.ui.lock().unwrap().push(UiInput::Rematch);
+    until("the rematch", || w.link.take_restart() || failed(&w));
+    until("its first ticks", || (1..60).contains(&tick(&w)) || failed(&w));
+    assert_eq!(left(&w).outbox_len(), 0, "nothing of the last match");
+    assert_eq!(w.view.lock().unwrap().unwrap().ally, 1, "the same side");
+    attach(&w.link);
+    let over = || w.thread.stats().online.is_some_and(|s| s.starts_with("game over"));
+    until("the end", || over() || failed(&w));
+    let stats = w.thread.stop().expect("the sim thread");
+    assert_eq!(stats.online.as_deref(), Some("game over"));
+    let ok = child.wait().unwrap().success();
+    let others_ok = others.each_mut().map(|o| o.wait().unwrap().success());
+    let said = log.join().unwrap();
+    assert!(ok && others_ok == [true; 2], "{others_ok:?} {said}");
+    assert_eq!(said.matches("wants a rematch").count(), 3, "{said}");
+    assert_eq!(said.matches("the players want a rematch").count(), 1, "{said}");
+    assert_eq!(said.matches("2 players joined; game of 150 ticks").count(), 2, "{said}");
+    assert!(
+        said.contains("relay: 150 ticks") && said.contains("5 of 5 digest rounds"),
+        "{said}"
+    );
+    assert!(!said.contains("DESYNC") && !said.contains("differs"), "{said}");
+
+    let w = open(FEW, PlayersFeed::default(), None);
+    until("a game alone", || tick(&w) >= 60 || failed(&w));
+    leave(&w);
+    w.ui.lock().unwrap().push(UiInput::Rematch);
+    until("the rematch", || w.link.take_restart() || failed(&w));
+    until("its first ticks", || (1..60).contains(&tick(&w)) || failed(&w));
+    assert_eq!(left(&w).outbox_len(), 0, "nothing of the last match");
+    w.thread.stop().expect("the sim thread");
 }

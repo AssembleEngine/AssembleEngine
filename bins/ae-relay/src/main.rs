@@ -37,13 +37,20 @@
 //! spectators alone. A spectator's world that differs is sent away: it has
 //! no say in what the right one is.
 //!
+//! **Rematch.** The relay runs no sim and does not know who won: when every
+//! player is here and has asked for another game, it ends this one, closes
+//! the connections and waits for the players again, as at the start and with
+//! the same invites. Nothing of the old game can reach the new one, as that
+//! has connections of its own. A client still in the old game that comes
+//! later is told to begin again. If no player comes, the relay ends.
+//!
 //! After tick T it tells everyone the game ended, waits for every final
 //! digest, and exits 0 if no digest ever disagreed and every player reported
 //! every one. Without `--ticks` the
 //! game goes on until every player has left, or until digests disagree. `--record` writes the
 //! game as a replay (bundles, and the clients' digests as checkpoints, with
 //! their parts) that `ae-headless --replay --verify` can check alone, on any
-//! machine.
+//! machine; a rematch goes beside it, as `FILE-2.aerep` and so on.
 //! `--latency/--jitter/--loss` emulate a bad network on what the relay
 //! sends (clients have the same options for theirs). The default address
 //! takes players on this machine only; `--bind 0.0.0.0:7600` takes them from
@@ -51,7 +58,7 @@
 
 use ae_net::quic::{Event, Id, Link, secret};
 use ae_net::repeat::{Inbox, Outbox, encoded};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REPLACED, Seat, State, Status};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REMATCH, REPLACED, Seat, State, Status};
 use ae_replay::{Checkpoint, Header, Recorder};
 use ae_sim::input::{Command, TickBundle};
 use anyhow::{Context, Result, bail, ensure};
@@ -168,6 +175,8 @@ struct Peer {
     /// Bundles sent to it.
     outbox: Outbox,
     final_digest: Option<u128>,
+    /// It asked for a rematch.
+    rematch: bool,
 }
 
 impl Peer {
@@ -191,6 +200,7 @@ impl Peer {
             inbox: Inbox::default(),
             outbox: Outbox::default(),
             final_digest: None,
+            rematch: false,
         }
     }
 
@@ -211,6 +221,8 @@ impl Peer {
         self.lost = None;
         self.differs = false;
         self.ready = false;
+        // It asks again if it did.
+        self.rematch = false;
         self.next_bundle = tick;
         self.told_end = false;
         self.behind = back.is_some();
@@ -243,6 +255,7 @@ impl Peer {
             rtt,
             load: self.report.load,
             behind: period * self.report.behind.min(u32::MAX as u64) as u32,
+            rematch: self.rematch,
         }
     }
 
@@ -447,30 +460,84 @@ fn main() -> ExitCode {
     }
 }
 
+/// How a game ended.
+enum End {
+    /// For good, and whether all went well.
+    Over(bool),
+    /// Every player wants another.
+    Rematch,
+}
+
+/// Whether the players begin another game: each is here and asked for one.
+fn all_want_rematch(players: &[Peer]) -> bool {
+    players.iter().all(|p| p.conn.is_some() && p.rematch)
+}
+
+/// Where game `game` is recorded: the first one at `path`, a rematch beside
+/// it with its number.
+fn recording(path: &str, game: u32) -> std::path::PathBuf {
+    let path = std::path::Path::new(path);
+    if game == 0 {
+        return path.into();
+    }
+    let part = |p: Option<&std::ffi::OsStr>| p.map_or(String::new(), |p| p.to_string_lossy().into_owned());
+    let name = format!("{}-{}", part(path.file_stem()), game + 1);
+    match path.extension() {
+        Some(e) => path.with_file_name(format!("{name}.{}", part(Some(e)))),
+        None => path.with_file_name(name),
+    }
+}
+
 fn run() -> Result<bool> {
     let o = parse()?;
     let bind = o.bind.parse().with_context(|| format!("address {}", o.bind))?;
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed);
     let players = o.players as usize;
     let (mut link, relay) = Link::relay(bind, players + o.spectators as usize + SPARE_CONNECTIONS, net)?;
-    let period = Duration::from_secs_f64(1.0 / o.hz);
-    let last = o.ticks.unwrap_or(u64::MAX);
-    let mut peers: Vec<Peer> = (0..o.players)
-        .map(Seat::Player)
-        .chain((0..o.spectators).map(Seat::Spectator))
-        .map(Peer::new)
-        .collect();
-    let mut lobby = Lobby {
-        tokens: peers.iter().map(|_| secret()).collect::<Result<_>>()?,
-        header: None,
-        started: false,
-    };
+    let seats = seats(&o);
+    let tokens: Vec<[u8; 16]> = seats.iter().map(|_| secret()).collect::<Result<_>>()?;
     eprintln!("relay on {}: waiting for {players} players", link.local_addr()?);
-    for (peer, &token) in peers.iter().zip(&lobby.tokens) {
-        eprintln!("{}: --invite {}", peer.seat, Invite { relay, token });
+    for (seat, &token) in seats.iter().zip(&tokens) {
+        eprintln!("{seat}: --invite {}", Invite { relay, token });
     }
     // Connections that have not joined, and since when.
     let mut strangers: BTreeMap<Id, Instant> = BTreeMap::new();
+    let mut game = 0;
+    loop {
+        match play(&o, &mut link, &tokens, game, &mut strangers)? {
+            End::Over(well) => return Ok(well),
+            End::Rematch => game += 1,
+        }
+    }
+}
+
+/// Every seat, players first.
+fn seats(o: &Opts) -> Vec<Seat> {
+    let spectators = (0..o.spectators).map(Seat::Spectator);
+    (0..o.players).map(Seat::Player).chain(spectators).collect()
+}
+
+/// One game, from its lobby to its end: `game` is 0 for the first, and one
+/// more each rematch.
+fn play(
+    o: &Opts,
+    link: &mut Link,
+    tokens: &[[u8; 16]],
+    game: u32,
+    strangers: &mut BTreeMap<Id, Instant>,
+) -> Result<End> {
+    let players = o.players as usize;
+    let period = Duration::from_secs_f64(1.0 / o.hz);
+    let last = o.ticks.unwrap_or(u64::MAX);
+    let mut peers: Vec<Peer> = seats(o).into_iter().map(Peer::new).collect();
+    let mut lobby = Lobby {
+        tokens: tokens.to_vec(),
+        header: None,
+        started: false,
+    };
+    // Since when no player is in the lobby.
+    let mut nobody = Instant::now();
+    let mut rematch = false;
     let mut recorder = None;
     let mut recorded = 0;
 
@@ -485,7 +552,7 @@ fn run() -> Result<bool> {
     let mut started = Instant::now();
     let mut ended_at: Option<Instant> = None;
     // What everyone was told last, and when.
-    let mut told: (Vec<State>, Instant) = (Vec::new(), started);
+    let mut told: (Vec<(State, bool)>, Instant) = (Vec::new(), started);
     loop {
         for (id, event) in link.poll() {
             let player = peers.iter().position(|p| p.conn == Some(id));
@@ -496,7 +563,17 @@ fn run() -> Result<bool> {
                 (Event::Connected, _) => {
                     strangers.insert(id, Instant::now());
                 }
-                (Event::Packet(Packet::Hello { token, header, tick }), None) if strangers.remove(&id).is_some() => {
+                (Event::Packet(Packet::Hello { game: of, .. }), None)
+                    if of.is_some_and(|of| of != game) && strangers.remove(&id).is_some() =>
+                {
+                    link.close(id, REMATCH, "the players began another game");
+                }
+                (
+                    Event::Packet(Packet::Hello {
+                        token, header, tick, ..
+                    }),
+                    None,
+                ) if strangers.remove(&id).is_some() => {
                     let joined = lobby.join(token, &header).and_then(|p| {
                         ensure!(tick <= closed, "a world at tick {tick} of a game at {closed}");
                         Ok(p)
@@ -525,6 +602,7 @@ fn run() -> Result<bool> {
                                 id,
                                 &Packet::Joined {
                                     seat,
+                                    game,
                                     period,
                                     next: closed,
                                     input: peer.next_input,
@@ -550,7 +628,7 @@ fn run() -> Result<bool> {
                     let peer = &mut peers[p];
                     let tick = digest.tick;
                     if !digests.report(p, &digest) {
-                        send_away(&mut link, peer, &digest, &digests.agreed[&tick].0);
+                        send_away(link, peer, &digest, &digests.agreed[&tick].0);
                         digests.forget(p, peer);
                         continue;
                     }
@@ -569,6 +647,11 @@ fn run() -> Result<bool> {
                         load,
                         behind: closed.saturating_sub(tick),
                     };
+                }
+                (Event::Packet(Packet::Rematch), Some(p)) if p < players => {
+                    if !std::mem::replace(&mut peers[p].rematch, true) {
+                        eprintln!("{} wants a rematch", peers[p].seat);
+                    }
                 }
                 // A spectator has no inputs to repeat.
                 (Event::Packet(Packet::Repeats { want, pieces }), Some(p)) if p < players || pieces.is_empty() => {
@@ -617,12 +700,18 @@ fn run() -> Result<bool> {
             }
             wait
         });
+        // Worlds that differ end the relay, not the game alone.
+        if lobby.started && desync == 0 && all_want_rematch(&peers[..players]) {
+            rematch = true;
+            break;
+        }
         // How everyone does, for everyone to see.
         let statuses: Vec<Status> = (peers.iter())
             .map(|peer| peer.status(peer.conn.map_or(Duration::ZERO, |id| link.rtt(id)), period))
             .collect();
-        if told.1.elapsed() >= TELL_EVERY || !told.0.iter().eq(statuses.iter().map(|s| &s.state)) {
-            told = (statuses.iter().map(|s| s.state).collect(), Instant::now());
+        let said = |s: &Status| (s.state, s.rematch);
+        if told.1.elapsed() >= TELL_EVERY || !told.0.iter().copied().eq(statuses.iter().map(said)) {
+            told = (statuses.iter().map(said).collect(), Instant::now());
             for id in peers.iter().filter_map(|p| p.conn) {
                 link.send(id, &Packet::Players(statuses.clone()))?;
             }
@@ -630,6 +719,16 @@ fn run() -> Result<bool> {
         if !lobby.started {
             if peers[..players].iter().all(|p| p.conn.is_none()) {
                 lobby.header = None;
+            } else {
+                nobody = Instant::now();
+            }
+            if game > 0 && nobody.elapsed() > BACK {
+                println!("relay: nobody came for the rematch");
+                for id in peers.iter().filter_map(|p| p.conn) {
+                    link.close(id, IN_SYNC, "the game ended");
+                }
+                link.finish();
+                return Ok(End::Over(true));
             }
             // A player lost here joins again, so `ready` is asked of this
             // connection.
@@ -650,7 +749,7 @@ fn run() -> Result<bool> {
                 o.hz
             );
             if let Some(path) = &o.record {
-                let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+                let file = std::io::BufWriter::new(std::fs::File::create(recording(path, game))?);
                 recorder = Some(Recorder::new(file, lobby.header.as_ref().unwrap())?);
             }
             started = Instant::now();
@@ -662,7 +761,7 @@ fn run() -> Result<bool> {
                     let tick = digest.tick;
                     for (p, peer) in peers.iter_mut().enumerate() {
                         if let Some((_, theirs)) = wrong.iter().find(|w| w.0 == p) {
-                            send_away(&mut link, peer, theirs, &digest);
+                            send_away(link, peer, theirs, &digest);
                             digests.forget(p, peer);
                         } else if digests.agreed[&tick].1.contains(&p) {
                             peer.agreed(tick);
@@ -760,6 +859,7 @@ fn run() -> Result<bool> {
     let finals: Vec<Option<u128>> = peers[..players].iter().map(|p| p.final_digest).collect();
     // Say how it ended, and stay until everyone had the time to hear it.
     let (code, reason) = match desync {
+        0 if rematch => (REMATCH, "the players began another game".to_string()),
         0 => (IN_SYNC, "the game ended".to_string()),
         tick => (DESYNC, format!("DESYNC at tick {tick}{desync_in}")),
     };
@@ -767,13 +867,16 @@ fn run() -> Result<bool> {
         link.close(id, code, &reason);
     }
     let wall = started.elapsed().as_secs_f64();
-    link.finish();
+    // The new game's players come on the same link, which hears them.
+    if !rematch {
+        link.finish();
+    }
     // Every input came before its player's final digest: these were for a
     // tick after the last, or arrived after it.
     let unused: usize = peers.iter().flat_map(|p| p.pending.values()).map(Vec::len).sum();
     // A game without a last tick has no final digests: its players leave at
     // ticks of their own.
-    let agree = o.ticks.is_none() || finals.iter().all(|d| d.is_some() && *d == finals[0]);
+    let agree = o.ticks.is_none() || rematch || finals.iter().all(|d| d.is_some() && *d == finals[0]);
     if let Some(r) = recorder {
         r.finish(closed)?;
     }
@@ -781,7 +884,7 @@ fn run() -> Result<bool> {
     // Every checkpoint round must have been compared, or "in sync" means
     // nothing (a round only completes once every player reported it).
     let every = lobby.header.map_or(1, |h| h.checkpoint_every.max(1));
-    let expected = o.ticks.map(|t| t.div_ceil(every));
+    let expected = o.ticks.filter(|_| !rematch).map(|t| t.div_ceil(every));
     let complete = expected.is_none_or(|e| checked == e);
     println!(
         "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} batches taken late), {unused} after the end, {checked}{} digest rounds compared{}, {}{}; sent {} datagrams ({} KB), dropped {}{}",
@@ -804,12 +907,16 @@ fn run() -> Result<bool> {
         link.net.sent_bytes / 1000,
         link.net.dropped,
         match finals[0] {
+            _ if rematch => "; the players want a rematch".to_string(),
             _ if o.ticks.is_none() => String::new(),
             Some(d) if agree => format!("; final digests agree ({:016x})", d as u64),
             _ => format!("; final digests DIFFER {finals:x?}"),
         },
     );
-    Ok(desync == 0 && agree && complete)
+    Ok(match rematch {
+        true => End::Rematch,
+        false => End::Over(desync == 0 && agree && complete),
+    })
 }
 
 #[cfg(test)]
@@ -839,6 +946,29 @@ mod tests {
         assert_eq!(state(&peer), State::Connected);
         peer.conn = None;
         assert_eq!(state(&peer), State::Left);
+    }
+
+    /// Every player has to be here and ask: not one who asked and was lost,
+    /// nor the others alone.
+    #[test]
+    fn a_rematch_takes_every_player() {
+        let mut peers = [0, 1].map(|n| Peer::new(Seat::Player(n)));
+        for (n, peer) in peers.iter_mut().enumerate() {
+            peer.connect(Id { 0: n }, 0, None);
+        }
+        assert!(!all_want_rematch(&peers));
+        peers[0].rematch = true;
+        assert!(!all_want_rematch(&peers));
+        peers[1].rematch = true;
+        assert!(all_want_rematch(&peers));
+        peers[1].conn = None;
+        assert!(!all_want_rematch(&peers));
+        peers[1].connect(Id { 0: 7 }, 60, Some(90));
+        assert!(!all_want_rematch(&peers), "a client started again did not ask");
+        let at = |path, game| recording(path, game).display().to_string();
+        assert_eq!(at("a/game.aerep", 0), "a/game.aerep");
+        assert_eq!(at("a/game.aerep", 2), "a/game-3.aerep");
+        assert_eq!(at("a/game", 1), "a/game-2");
     }
 
     /// A world of two parts; `total` makes the second.

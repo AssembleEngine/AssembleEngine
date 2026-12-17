@@ -151,7 +151,7 @@ impl ClientStep for Play {
             self.typing = events.typing;
             self.request(Request::TextInput(self.typing));
         }
-        if events.quit {
+        if events.quit || self.hud.as_mut().is_some_and(Hud::take_leave) {
             self.request(Request::Quit);
         }
         if events.pressed & keys::U != 0 {
@@ -160,7 +160,13 @@ impl ClientStep for Play {
         if events.pressed & keys::V != 0 {
             self.request(Request::ToggleVsync);
         }
-        if events.pressed & keys::PAUSE != 0 {
+        let rematch = self.hud.as_mut().is_some_and(Hud::take_rematch);
+        if rematch {
+            let mut ui = self.world.ui.lock().unwrap_or_else(|p| p.into_inner());
+            ui.push(UiInput::Rematch);
+        }
+        // A new match does not begin paused.
+        if events.pressed & keys::PAUSE != 0 || rematch && self.world.sim_speed.paused() {
             let paused = self.world.sim_speed.toggle_pause();
             self.world.terrain.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
             println!(

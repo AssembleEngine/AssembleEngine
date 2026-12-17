@@ -1,0 +1,17 @@
+<rml>
+<head>
+    <title>Match end</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+</head>
+<body data-model="hud">
+    <div class="panel" id="end">
+        <h1 id="end-title" data-class-victory="end_look == 'victory'" data-class-defeat="end_look == 'defeat'">{{end_title}}</h1>
+        <p>{{end_text}}</p>
+        <p id="end-note" data-if="end_note != ''">{{end_note}}</p>
+        <div class="row">
+            <button id="rematch" data-if="end_rematch" data-class-asked="end_asked" data-event-click="rematch()">Rematch</button>
+            <button id="leave" data-event-click="leave()">Leave</button>
+        </div>
+    </div>
+</body>
+</rml>

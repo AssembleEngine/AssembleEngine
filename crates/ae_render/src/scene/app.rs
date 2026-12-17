@@ -412,7 +412,11 @@ impl RenderApp for SceneApp {
         bindless: &mut Bindless,
     ) -> Result<(FrameGraph<GamePass>, Option<ResourceId>)> {
         let gpu = self.gpu.clone().context("declare before create")?;
-        if let Some(bytes) = self.reload.lock().unwrap().take() {
+        // A new match loads the module again as it is, unless a newer one
+        // is there.
+        let restart = self.inputs.render_link().is_some_and(|link| link.take_restart());
+        let newer = self.reload.lock().unwrap().take();
+        if let Some(bytes) = newer.or_else(|| restart.then(|| self.wasm.clone())) {
             unsafe { gpu.device.device_wait_idle() }?;
             let loaded = self.load_scene(&bytes);
             match loaded {

@@ -31,6 +31,16 @@ impl GroundOut {
         }
     }
 
+    /// Go back to `start`, the map's own ground: a new match. Every cell may
+    /// differ.
+    pub fn restart(&self, start: Arc<GroundVersion>) {
+        let all = (0, 0, start.cells_x - 1, start.cells_y - 1);
+        self.publish(Commit {
+            version: start,
+            rects: vec![all],
+        });
+    }
+
     /// The latest version and every rect published since the last call,
     /// in commit order; `None` if nothing was published since.
     pub fn take(&self) -> Option<(Arc<GroundVersion>, Vec<Rect>)> {

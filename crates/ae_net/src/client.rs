@@ -46,7 +46,7 @@ const REPORT_EVERY: Duration = Duration::from_secs(1);
 
 /// How a game ended for this client: the code it was closed with
 /// ([`crate::IN_SYNC`], [`crate::DESYNC`], [`crate::REFUSED`],
-/// [`crate::REPLACED`]; none if the connection was lost), and why.
+/// [`crate::REPLACED`], [`crate::REMATCH`]; none if the connection was lost), and why.
 #[derive(Clone, Debug)]
 pub struct Closed {
     pub code: Option<u32>,
@@ -60,6 +60,10 @@ pub struct Session {
     invite: Invite,
     header: Header,
     seat: Option<Seat>,
+    /// The game the world is of, once the relay said.
+    game: Option<u32>,
+    /// The player asked for a rematch.
+    rematch: bool,
     /// The relay has answered on this connection.
     joined: bool,
     /// When something last came, and since when no connection does.
@@ -108,6 +112,8 @@ impl Session {
             invite,
             header,
             seat: None,
+            game: None,
+            rematch: false,
             joined: false,
             heard: Instant::now(),
             lost: None,
@@ -153,16 +159,19 @@ impl Session {
                         token: self.invite.token,
                         header: self.header.clone(),
                         tick: self.tick,
+                        game: self.game,
                     };
                     self.link.send(self.id, &hello)?;
                 }
                 Event::Packet(Packet::Joined {
                     seat,
+                    game,
                     period,
                     next,
                     input,
                 }) => {
                     self.seat = Some(seat);
+                    self.game = Some(game);
                     self.playout = Some(Playout::new(period));
                     self.live_from = next;
                     self.caught_up = next <= self.tick;
@@ -246,6 +255,24 @@ impl Session {
         // The last ones may not have arrived; the relay has seen the others.
         for digest in &self.digests {
             self.link.send(self.id, &Packet::Digest(digest.clone()))?;
+        }
+        // It forgets that with the connection.
+        if self.rematch {
+            self.link.send(self.id, &Packet::Rematch)?;
+        }
+        Ok(())
+    }
+
+    /// Ask for another game. It begins once every player has: this session
+    /// is then closed with [`crate::REMATCH`], and a new one joins it with a
+    /// new world and the same invite. A spectator has no say.
+    pub fn rematch(&mut self) -> Result<()> {
+        if self.rematch || !matches!(self.seat, Some(Seat::Player(_))) {
+            return Ok(());
+        }
+        self.rematch = true;
+        if self.joined {
+            self.link.send(self.id, &Packet::Rematch)?;
         }
         Ok(())
     }

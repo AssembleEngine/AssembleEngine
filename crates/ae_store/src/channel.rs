@@ -71,6 +71,20 @@ impl Channels {
         Some(channels.entry(name).or_insert_with(made).clone())
     }
 
+    /// Empty every channel, in a turn of the sim's: between two matches,
+    /// with no sim running.
+    pub fn clear(&self) {
+        let Some(hub) = &self.0 else { return };
+        let channels: Vec<_> = {
+            let channels = hub.channels.lock().unwrap_or_else(|p| p.into_inner());
+            channels.values().cloned().collect()
+        };
+        for channel in channels {
+            channel.begin(Side::Sim);
+            channel.commit(Side::Sim, Vec::new());
+        }
+    }
+
     /// Each channel's [`Stats`] by name id; with `reset`, they start over.
     pub fn stats(&self, reset: bool) -> Vec<(u64, Stats)> {
         let Some(hub) = &self.0 else { return Vec::new() };

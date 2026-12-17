@@ -14,11 +14,16 @@
 //! nothing else: the player's orders go to the relay and come back in one,
 //! no bot plays the other side, and the observer is the player the relay
 //! says this client is.
+//!
+//! A rematch ([`UiInput::Rematch`]) builds the world again on this thread and
+//! has the rest of the client forget the last match ([`RenderLink::restart`],
+//! [`GroundOut::restart`], the channels). In a network game the relay says
+//! when, once every player has asked.
 
 use ae_ground::out::GroundOut;
 use ae_nav::math::TICK_SECONDS;
 use ae_net::client::{CHECKPOINT_EVERY, Session};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REPLACED, Seat, State, Status};
+use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REMATCH, REPLACED, Seat, State, Status};
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};
@@ -137,6 +142,7 @@ fn player(s: &Status, me: Option<Seat>) -> Player {
         ping_ms: ms(s.rtt),
         cpu: s.load as f32 / 100.0,
         behind_ms: ms(s.behind),
+        rematch: s.rematch,
     }
 }
 
@@ -145,6 +151,8 @@ fn player(s: &Status, me: Option<Seat>) -> Player {
 pub enum UiInput {
     /// Cycle through the available allyteam observers.
     NextObserver,
+    /// The player wants another match ([`Next::Rematch`]).
+    Rematch,
     /// Order units `ids` (sim entities, picked while observer epoch
     /// `epoch` was shown, [`UiView::epoch`]) to `(x, y)`: in the skirmish
     /// game an attack-move with `attack`, added to each unit's queue with
@@ -991,6 +999,15 @@ impl Show<'_> {
     }
 }
 
+/// What comes after a match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    /// Nothing: the window closes, or the network game is over.
+    Over,
+    /// Another, from the start.
+    Rematch,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run(
     mut o: SimOptions,
@@ -1004,47 +1021,75 @@ fn run(
     stop: &AtomicBool,
     stats: &Mutex<SimStats>,
 ) -> Result<()> {
-    let started = Instant::now();
     let header = online.as_ref().map(|n| o.header(&n.packages)).transpose()?;
-    let mut sim = Sim::new(&o, Some(ground))?;
-    if let Some(feed) = vision {
-        sim = sim.with_vision(feed);
-    }
-    eprintln!(
-        "sim: {} game, {} workers, world built in {:.2} s",
-        o.game,
-        o.workers,
-        started.elapsed().as_secs_f32()
-    );
-    let mut show = Show {
-        link,
-        ui_view,
-        stats,
-        count: 0,
-        tick_sum: 0.0,
-        capture_sum: 0.0,
-        since: Instant::now(),
-    };
-    match online.zip(header) {
-        Some((n, header)) => {
-            // Only now: the game starts when every player is there.
-            let (latency, jitter, loss) = n.emulate;
-            let net = Emulator::new(latency, jitter, loss, 1);
-            let mut session = Session::connect(n.relay, n.invite, header, net)?;
-            if let Some((after, length)) = n.outage {
-                session.cut(after, length);
-            }
-            let played = play_online(&mut sim, session, o.own_bot, &ui, &n.players, &mut show, stop);
-            // No game: nobody in it.
-            *n.players.lock().unwrap_or_else(|p| p.into_inner()) = Arc::default();
-            played
+    let online = online.zip(header);
+    // The map's ground before any match changed it.
+    let start = o.terrain.as_ref().map(|t| Arc::clone(&t.ground));
+    let mut again = false;
+    loop {
+        let started = Instant::now();
+        let mut sim = Sim::new(&o, Some(ground.clone()))?;
+        if let Some(feed) = &vision {
+            sim = sim.with_vision(feed.clone());
         }
-        None => play_alone(&mut sim, &ui, &speed, &mut show, stop),
+        eprintln!(
+            "sim: {} game, {} workers, world built in {:.2} s",
+            o.game,
+            o.workers,
+            started.elapsed().as_secs_f32()
+        );
+        if again {
+            // What was clicked since is about the last match's units.
+            ui.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
+        let mut show = Show {
+            link,
+            ui_view,
+            stats,
+            count: 0,
+            tick_sum: 0.0,
+            capture_sum: 0.0,
+            since: Instant::now(),
+        };
+        let next = match &online {
+            Some((n, header)) => {
+                // Only now: the game starts when every player is there.
+                let (latency, jitter, loss) = n.emulate;
+                let net = Emulator::new(latency, jitter, loss, 1);
+                let mut session = Session::connect(n.relay, n.invite, header.clone(), net)?;
+                if let Some((after, length)) = n.outage.filter(|_| !again) {
+                    session.cut(after, length);
+                }
+                let played = play_online(&mut sim, session, o.own_bot, &ui, &n.players, &mut show, stop);
+                if !matches!(played, Ok(Next::Rematch)) {
+                    // No game: nobody in it.
+                    *n.players.lock().unwrap_or_else(|p| p.into_inner()) = Arc::default();
+                }
+                played?
+            }
+            None => play_alone(&mut sim, &ui, &speed, &mut show, stop)?,
+        };
+        if next == Next::Over {
+            return Ok(());
+        }
+        eprintln!("rematch: the match ended at tick {}", sim.world.tick);
+        // Nothing of the last match stays: its world, its effects, what the
+        // client module and the HUD kept, and its craters.
+        drop(sim);
+        link.restart();
+        o.channels.clear();
+        if let Some(feed) = ui_view {
+            *feed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        if let Some(start) = &start {
+            ground.restart(Arc::clone(start));
+        }
+        again = true;
     }
 }
 
 /// Tick at the nav rate times `speed`.
-fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, stop: &AtomicBool) -> Result<()> {
+fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, stop: &AtomicBool) -> Result<Next> {
     let mut rate = speed.current();
     let mut period = Duration::from_secs_f32(TICK_SECONDS / rate);
     let mut next = Instant::now();
@@ -1071,6 +1116,9 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
         }
         let t0 = Instant::now();
         let inputs = std::mem::take(&mut *ui.lock().unwrap_or_else(|p| p.into_inner()));
+        if inputs.iter().any(|i| matches!(i, UiInput::Rematch)) {
+            return Ok(Next::Rematch);
+        }
         sim.tick_with(&inputs)?;
         // Interpolate over the tick length the viewer actually sees.
         let (tick_ms, stream_ms) = show.tick(sim, t0, period, late)?;
@@ -1091,7 +1139,7 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
             }
         }
     }
-    Ok(())
+    Ok(Next::Over)
 }
 
 /// Run the relay's bundles, each when it is due on this client's clock
@@ -1110,7 +1158,7 @@ fn play_online(
     players: &PlayersFeed,
     show: &mut Show,
     stop: &AtomicBool,
-) -> Result<()> {
+) -> Result<Next> {
     let mut joined = None;
     // Ticks whose bundle came after the one before had been shown in full.
     let mut late = 0;
@@ -1122,6 +1170,10 @@ fn play_online(
     while !stop.load(Ordering::Relaxed) {
         session.poll()?;
         if let Some(closed) = session.closed() {
+            if closed.code == Some(REMATCH) {
+                show.online("rematch: waiting for the others".into());
+                return Ok(Next::Rematch);
+            }
             anyhow::ensure!(joined.is_some(), "no game with the relay: {}", closed.reason);
             let how = match closed.code {
                 Some(IN_SYNC) => "game over".to_string(),
@@ -1135,7 +1187,7 @@ fn play_online(
                 network(&session, late)
             );
             show.online(how);
-            return Ok(());
+            return Ok(Next::Over);
         }
         if let Some(seat) = session.seat().filter(|_| joined.is_none()) {
             sim.join(seat, bot)?;
@@ -1160,6 +1212,9 @@ fn play_online(
             }
         }
         let inputs = std::mem::take(&mut *ui.lock().unwrap_or_else(|p| p.into_inner()));
+        if inputs.iter().any(|i| matches!(i, UiInput::Rematch)) {
+            session.rematch()?;
+        }
         let mut orders = Vec::new();
         let live = session.live();
         if live {
@@ -1202,7 +1257,7 @@ fn play_online(
         network(&session, late)
     );
     session.leave();
-    Ok(())
+    Ok(Next::Over)
 }
 
 /// How often a world that catches up is shown.

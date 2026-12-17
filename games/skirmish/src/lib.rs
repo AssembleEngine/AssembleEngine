@@ -139,7 +139,7 @@
 //!   their last in the same tick it is a draw (`DRAW`).
 //! * `expire`: lasting effects' entities whose time is up are despawned.
 //! * `host(sensors)`, `view_rows`, `view_bones`, `view_shots`,
-//!   `view_beams`, `view_fx`, `view_fx_lasting`: outside the tick, when a player's frame is
+//!   `view_beams`, `view_fx`, `view_fx_lasting`, `view_match`: outside the tick, when a player's frame is
 //!   streamed: what each player sees ([`view`]), effects included (on the
 //!   `fx` channel).
 //!
@@ -251,7 +251,7 @@ use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_rows, view_shots};
+use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_match, view_rows, view_shots};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -3682,5 +3682,6 @@ schedule!(
     view_shots,
     view_beams,
     view_fx,
-    view_fx_lasting
+    view_fx_lasting,
+    view_match
 );

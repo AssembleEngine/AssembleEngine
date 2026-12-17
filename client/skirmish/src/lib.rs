@@ -30,6 +30,7 @@ mod hills;
 mod leb;
 mod lighting;
 mod lights;
+mod outcome;
 mod params;
 mod particles;
 mod pick;
@@ -85,6 +86,8 @@ pub struct View {
     pub tick: u64,
     pub observer: u32,
     pub rows: Vec<ViewRow>,
+    /// How the match ended for the observer, and the tick it did.
+    pub ended: Option<(outcome::Outcome, u64)>,
 }
 
 thread_local! {
@@ -133,7 +136,12 @@ fn set_view(tick: u64, observer: u32, rows: &[feed::Row<'_>]) -> std::rc::Rc<Vie
             dead: r.dead,
         })
         .collect();
-    let view = std::rc::Rc::new(View { tick, observer, rows });
+    let view = std::rc::Rc::new(View {
+        tick,
+        observer,
+        rows,
+        ended: outcome::read().and_then(|m| outcome::outcome(&m, observer)),
+    });
     VIEW.with_borrow_mut(|v| *v = Some(view.clone()));
     view
 }

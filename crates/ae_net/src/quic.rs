@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Both sides must name the same protocol: change it with [`Packet`].
-const ALPN: &[u8] = b"ae-lockstep/5";
+const ALPN: &[u8] = b"ae-lockstep/6";
 
 /// The name in the relay's certificate. The client checks the certificate's
 /// hash, not this.
@@ -538,6 +538,7 @@ mod tests {
             token,
             header: header(),
             tick: 0,
+            game: None,
         };
         let mut got: Vec<Packet> = Vec::new();
         let mut outbox = crate::repeat::Outbox::default();

@@ -184,6 +184,10 @@ pub struct Hud {
     selection: (u64, Arc<[u64]>),
     /// The entities this step's clicks were on, with the clicks' pixels.
     targets: Vec<(u64, [f32; 2])>,
+    /// The module said that the player leaves.
+    leaves: bool,
+    /// The module said that the player wants a rematch.
+    rematch: bool,
     /// Selections the module made, in order (for tests).
     #[cfg(test)]
     choices: Vec<(u64, Arc<[u64]>)>,
@@ -233,6 +237,8 @@ impl Hud {
             camera: None,
             selection: (0, Arc::from([])),
             targets: Vec::new(),
+            leaves: false,
+            rematch: false,
             #[cfg(test)]
             choices: Vec::new(),
             frame: None,
@@ -250,6 +256,16 @@ impl Hud {
         let at = [x * self.extent[0] as f32, y * self.extent[1] as f32];
         let near = |p: &[f32; 2]| (p[0] - at[0]).abs() < 0.5 && (p[1] - at[1]).abs() < 0.5;
         self.targets.iter().find(|t| near(&t.1)).map(|t| t.0)
+    }
+
+    /// Whether the player left since the last call.
+    pub fn take_leave(&mut self) -> bool {
+        std::mem::take(&mut self.leaves)
+    }
+
+    /// Whether the player asked for a rematch since the last call.
+    pub fn take_rematch(&mut self) -> bool {
+        std::mem::take(&mut self.rematch)
     }
 
     /// A frame drawn since the last call.
@@ -501,6 +517,14 @@ impl Hud {
                         self.targets.push((id, [x, y]));
                         continue;
                     }
+                    Command::Leave => {
+                        self.leaves = true;
+                        continue;
+                    }
+                    Command::Rematch => {
+                        self.rematch = true;
+                        continue;
+                    }
                     command => command,
                 };
                 let result = self.context.apply(&command);
@@ -513,7 +537,11 @@ impl Hud {
                         Command::Show { document } => (Action::Show, document),
                         Command::Hide { document } => (Action::Hide, document),
                         Command::Set { model, field, .. } => (Action::Set, format!("{model}.{field}")),
-                        Command::Claim { .. } | Command::Select { .. } | Command::Target { .. } => {
+                        Command::Claim { .. }
+                        | Command::Select { .. }
+                        | Command::Target { .. }
+                        | Command::Leave
+                        | Command::Rematch => {
                             unreachable!("applied above")
                         }
                     };
@@ -740,6 +768,8 @@ mod tests {
         /// The module's render world, as the sim writes it.
         world: Writer,
         generation: u64,
+        /// The match's winner and the tick it was decided at.
+        ended: Option<(u32, u64)>,
     }
 
     impl Rig {
@@ -751,6 +781,7 @@ mod tests {
                 wasm,
                 world,
                 generation: 0,
+                ended: None,
             })
         }
 
@@ -799,6 +830,10 @@ mod tests {
                 }
                 f.push(entity, &values).expect("a test row");
             }
+            // `Match`: the winner, padding, the tick, the bases.
+            let (winner, at) = self.ended.unwrap_or((u32::MAX, 0));
+            let row = [winner, 0, at as u32, (at >> 32) as u32, 0, 0, 0, 0];
+            f.push((1 << 20) - 1, &[(id("Match"), bytes(&row))]).expect("the match");
             f.publish_as(tick, Duration::ZERO, ally);
             Some(UiView { ally, epoch, tick })
         }
@@ -831,6 +866,7 @@ mod tests {
     const HUD: &str = "ui/hud.rml";
     const SELECT: &str = "ui/select.rml";
     const PLAYERS: &str = "ui/players.rml";
+    const END: &str = "ui/end.rml";
     /// RmlUi allows one context per process; tests take turns.
     static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -949,6 +985,7 @@ mod tests {
             ping_ms: 34,
             cpu: 0.12,
             behind_ms: 100,
+            rematch: false,
         };
         let mut all = vec![
             well.clone(),
@@ -1009,6 +1046,104 @@ mod tests {
         hud.set_players(&Arc::from([]));
         hud.update([800, 450], None, None);
         assert!(hud.context.element_rect(PLAYERS, "players").is_none());
+        Ok(())
+    }
+
+    /// The match's end opens over the world once there is a winner, as who
+    /// looks on sees it, and its button leaves the game.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn skirmish_shows_how_the_match_ended() -> Result<()> {
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let mut hud = Rig::new(&source, false)?;
+        let show = |hud: &mut Rig, ally, tick| {
+            let view = hud.frame(ally, 0, tick, &[]);
+            hud.update([800, 450], view, None);
+        };
+        // A spectator's number is the one for no winner yet.
+        for (ally, tick) in [(u32::MAX, 30), (0, 60)] {
+            show(&mut hud, ally, tick);
+            assert!(hud.context.element_rect(END, "end").is_none(), "the match goes on");
+        }
+        hud.ended = Some((0, 2700));
+        show(&mut hud, 0, 2760);
+        assert!(hud.context.element_rect(END, "end").is_some());
+        assert_eq!(value(&hud, "end_title"), "Victory");
+        assert_eq!(value(&hud, "end_text"), "Match time 01:30");
+        assert_eq!(value(&hud, "clock"), "01:30", "the clock stops with the match");
+        show(&mut hud, 1, 2790);
+        assert_eq!(value(&hud, "end_title"), "Defeat");
+        show(&mut hud, u32::MAX, 2820);
+        assert_eq!(value(&hud, "end_title"), "Player 1 won");
+        hud.ended = Some((u32::MAX - 1, 2700));
+        show(&mut hud, 1, 2850);
+        assert_eq!(value(&hud, "end_title"), "Draw");
+        assert!(!hud.take_leave());
+        click(&mut hud, END, "leave")?;
+        assert!(hud.take_leave() && !hud.take_leave());
+        // Alone a rematch takes one press, and is asked for once.
+        assert_eq!(
+            (value(&hud, "end_rematch"), value(&hud, "end_note")),
+            (true.into(), "".into())
+        );
+        click(&mut hud, END, "rematch")?;
+        assert!(hud.take_rematch());
+        click(&mut hud, END, "rematch")?;
+        assert!(!hud.take_rematch());
+        // Another match.
+        hud.ended = None;
+        show(&mut hud, 1, 30);
+        assert!(hud.context.element_rect(END, "end").is_none());
+
+        // With others it waits for them.
+        use ae_ui_sdk::{Connection, Seat};
+        let player = |seat, you, rematch, connection| Player {
+            seat,
+            you,
+            connection,
+            quiet_ms: 4,
+            ping_ms: 34,
+            cpu: 0.1,
+            behind_ms: 100,
+            rematch,
+        };
+        hud.ended = Some((0, 60));
+        let mut tick = 60;
+        let mut told = |hud: &mut Rig, all: &[Player]| {
+            tick += 1;
+            hud.set_players(&all.to_vec().into());
+            show(hud, 0, tick);
+            (
+                value(hud, "end_rematch") == true,
+                value(hud, "end_note").as_str().unwrap().to_string(),
+            )
+        };
+        let (me, them) = (Seat::Player(0), Seat::Player(1));
+        let here = Connection::Connected;
+        let both = |mine, theirs, how| [player(me, true, mine, here), player(them, false, theirs, how)];
+        assert_eq!(told(&mut hud, &both(false, false, here)), (true, "".into()));
+        assert_eq!(
+            told(&mut hud, &both(false, true, here)),
+            (true, "Player 2 wants a rematch".into())
+        );
+        assert_eq!(
+            told(&mut hud, &both(true, false, here)),
+            (true, "Waiting for Player 2".into())
+        );
+        assert_eq!(
+            told(&mut hud, &both(true, false, Connection::Left)),
+            (false, "Player 2 left the game".into())
+        );
+        let watching = [
+            player(me, false, true, here),
+            player(Seat::Spectator(0), true, false, here),
+        ];
+        assert_eq!(
+            told(&mut hud, &watching),
+            (false, "The players may begin a rematch".into())
+        );
+        assert_eq!(told(&mut hud, &[]), (false, "The network game is over".into()));
         Ok(())
     }
 

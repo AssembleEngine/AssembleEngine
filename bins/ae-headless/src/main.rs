@@ -68,7 +68,7 @@ const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PAT
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
        ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
-       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS]";
+       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
 
 /// Who sends player commands (`--script`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +132,8 @@ struct Opts {
     /// `--outage`: the network is cut this long after the first tick, for this
     /// long.
     outage: Option<(Duration, Duration)>,
+    /// `--rematch`: ask for another game at this tick of each.
+    rematch: Option<u64>,
     seed: u64,
 }
 
@@ -170,6 +172,7 @@ fn parse() -> Result<Opts> {
         jitter: 0,
         loss: 0.0,
         outage: None,
+        rematch: None,
         seed: 1,
     };
     let mut args = std::env::args().skip(1);
@@ -226,6 +229,7 @@ fn parse() -> Result<Opts> {
                 let seconds = |s: &str| -> Result<Duration> { Ok(Duration::try_from_secs_f64(s.parse()?)?) };
                 o.outage = Some((seconds(after)?, seconds(length)?));
             }
+            "--rematch" => o.rematch = Some(value()?.parse()?),
             "--seed" => o.seed = value()?.parse()?,
             "--inject" => o.inject = Some(replay::Inject::parse(&value()?)?),
             "--checkpoint-every" => o.checkpoint_every = value()?.parse()?,

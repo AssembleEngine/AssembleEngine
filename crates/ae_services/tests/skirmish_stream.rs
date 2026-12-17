@@ -45,7 +45,7 @@ use ae_store::ComponentId;
 use ae_store::channel::{Channel, Channels, Side};
 use ae_store::pages::PagePool;
 use ae_store::render::{RenderWorld, View};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -268,6 +268,46 @@ fn streaming_leaves_the_match_alone() -> Result<()> {
         ensure!(
             run(workers, observers)? == plain,
             "{observers} observers at {workers} workers changed the match"
+        );
+    }
+    Ok(())
+}
+
+/// The match's row reaches each player and the spectator, before and after
+/// the sim names a winner: here allyteam 0, which holds both factories.
+#[test]
+fn every_observer_learns_who_won() -> Result<()> {
+    let s = setup()?;
+    let (mut rt, mut world, _) = runtime(&s, 1)?;
+    let render = render_world(&rt)?;
+    let (mut writer, mut reader) = (render.writer().unwrap(), render.reader().unwrap());
+    let mut seen = |rt: &mut Runtime, world: &mut World, observer: u32| -> Result<(u32, u64)> {
+        let mut frame = writer.begin();
+        rt.stream(world, observer, 1, &mut frame)?;
+        frame.publish(world.tick);
+        let view = reader.acquire().context("a frame")?;
+        let rows = frame_rows(&view, &render, "Match")?;
+        ensure!(rows.len() == 1, "{} match rows for observer {observer}", rows.len());
+        let row = rows.values().next().unwrap();
+        Ok((
+            u32::from_le_bytes(row[..4].try_into()?),
+            u64::from_le_bytes(row[8..16].try_into()?),
+        ))
+    };
+    rt.tick(&mut world, 1)?;
+    rt.tick(&mut world, 1)?;
+    for observer in [0, 1, u32::MAX] {
+        ensure!(seen(&mut rt, &mut world, observer)? == (u32::MAX, 0), "no winner yet");
+    }
+    for (factory, _) in rt.rows(&world, "Factory")? {
+        rt.poke(&mut world, factory, "Team", "ally", 0)?;
+    }
+    let decided = world.tick;
+    rt.tick(&mut world, 1)?;
+    for observer in [0, 1, u32::MAX] {
+        ensure!(
+            seen(&mut rt, &mut world, observer)? == (0, decided),
+            "observer {observer}"
         );
     }
     Ok(())

@@ -15,8 +15,9 @@ pub use serde_json::{Value, json};
 /// 4 the `claim` and `select` commands and the view's screen positions;
 /// version 6 replaced the view with `project` (the module reads the render
 /// world) and made `select`'s ids sim entity ids (`u64`); version 7 added
-/// the `players` event. A module of another version is refused.
-pub const VERSION: u32 = 7;
+/// the `players` event; version 8 the `leave` and `rematch` commands and
+/// a player's `rematch`. A module of another version is refused.
+pub const VERSION: u32 = 8;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -112,6 +113,13 @@ pub enum Command {
         x: f32,
         y: f32,
     },
+    /// The player leaves the game: the client closes, and a network game
+    /// goes on without them.
+    Leave,
+    /// The player wants another match. Alone it begins at once; in a network
+    /// game when every player has asked ([`Player::rematch`]). The module
+    /// starts again with it.
+    Rematch,
 }
 
 impl Command {
@@ -220,6 +228,8 @@ pub struct Player {
     /// How far its world was behind the game's present, ms. Some is usual:
     /// the way to it and back, and what it holds ticks to show them evenly.
     pub behind_ms: u32,
+    /// Asked for another match.
+    pub rematch: bool,
 }
 
 /// Input to the module, in the order it happened.

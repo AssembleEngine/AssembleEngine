@@ -16,6 +16,7 @@
 
 use ae_store::render::{RenderComponent, Writer};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The attributes of an instance stream, in column order. Positions are on
@@ -95,6 +96,8 @@ pub struct RenderLink {
     /// Written into each new world as it attaches (a static scene's
     /// frame).
     on_attach: Option<WriteFrame>,
+    /// See [`RenderLink::restart`].
+    restart: AtomicBool,
 }
 
 impl RenderLink {
@@ -104,6 +107,7 @@ impl RenderLink {
             models: Arc::default(),
             writer: Mutex::new(None),
             on_attach: None,
+            restart: AtomicBool::new(false),
         }
     }
 
@@ -135,6 +139,20 @@ impl RenderLink {
             write(&mut writer);
         }
         *self.writer.lock().unwrap_or_else(|p| p.into_inner()) = Some(writer);
+    }
+
+    /// A new match begins, whose entities and ticks have nothing to do with
+    /// the last one's: the module is loaded again, with nothing of what it
+    /// kept (the sim thread, before the new world's first tick). Until it is,
+    /// there is no world to write.
+    pub fn restart(&self) {
+        *self.writer.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.restart.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Self::restart`] was called since the last time.
+    pub fn take_restart(&self) -> bool {
+        self.restart.swap(false, Ordering::AcqRel)
     }
 
     /// Run `f` on the current writer, if a module has attached one (the

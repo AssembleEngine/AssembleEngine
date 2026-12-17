@@ -124,6 +124,32 @@ progress fill { background-color: #73cfca; }
     z-index: 1;
 }
 .player:hover .details { display: block; }
+/* The match's end (end.rml), over the middle of the screen. */
+#end {
+    top: 26%;
+    left: 50%;
+    width: 340px;
+    margin-left: -187px;
+    padding: 26px 16px 22px;
+    text-align: center;
+}
+#end h1 {
+    font-size: 44px;
+    margin: 0 0 10px;
+}
+#end h1.victory { color: #8fe6a4; }
+#end h1.defeat { color: #f08476; }
+#end .row { margin-top: 14px; }
+#end button {
+    font-size: 17px;
+    margin: 0 5px;
+    padding: 7px 20px;
+}
+/* The player asked already. */
+#end button.asked {
+    color: #8aa0ab;
+    background-color: #182834;
+}
 /* The drag-select box (select.rml), below the panels. */
 #drag-box {
     position: absolute;
