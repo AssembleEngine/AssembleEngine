@@ -177,7 +177,7 @@ What Skirmish's module draws today:
 
 - **Terrain**: a GPU-refined adaptive mesh (CBT/LEB) dressed by reusable material tilesets
   ([docs/tilesets.md](docs/tilesets.md)). The hills cast exact shadows on everything at any distance.
-  The sun is a disc 10° across by default (an art size; `--sun-angle`), so the hills' and the units'
+  The sun is a disc 2° across by default (an art size; `--sun-angle`), so the hills' and the units'
   shadows are sharp at their casters and widen into a penumbra away from them.
   A drifting layer of clouds (`--clouds X`: the share of the sky it covers, 0.45 by default, 0 for
   none) is drawn in the sky and shades the ground, the water, the units and the smoke under it
@@ -427,8 +427,8 @@ cargo run --release -p ae-client -- --tileset desert                     # anoth
 cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --msaa 4                            # 4x MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 1: none)
-cargo run --release -p ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8   # night: dim sun and sky (lux; defaults 100,000 and 20,000), manual exposure, stronger bloom (default 0.3)
-cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 10 degrees across; up to 30)
+cargo run --release -p ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8   # night: dim sun and sky (lux; defaults 100,000 and 10,000), manual exposure, stronger bloom (default 0.3)
+cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 2 degrees across; up to 30)
 cargo run --release -p ae-client -- --battle --shadow-blend 0.5          # the units' shadows blend two levels over half of each level's step (0.01 to 1; default 0.125)
 cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
 cargo run --release -p ae-client -- --battle2                            # as --battle on the water map, the bases on either side of the causeway over the river

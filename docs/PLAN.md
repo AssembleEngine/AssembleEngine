@@ -14812,6 +14812,31 @@ digest on both. What does not work there:
   about 118,000 frames, were clean, so the cause is open. The GPU tests draw offscreen, and the kernel log
   shows no Xid after them.
 
+## Skirmish daylight (2026-12-17)
+
+- The ground loader expands the existing tangent XY data at upload. The GPU averages
+  XY and its squared length through the mip chain. The game uses their variance to
+  widen GGX, with a two-pixel normal footprint and up to 8× anisotropic filtering.
+  A one-pixel normal footprint left close highlights sparkling. See [tilesets.md](tilesets.md).
+- Terrain and model visibility resolves sample the opaque depth prepass. Eight fixed
+  directions, five radii, a 2.5 m cutoff and interpolation of the occlusion estimates
+  keep depth discontinuities out of the filter. This attenuates both lobes of sky
+  light only. The units pass now reads depth, including the same sample under MSAA.
+  There is no extra pass. Off-screen and hidden geometry cannot occlude.
+- The default disc is now 2° across and the sky 10,000 lx against 100,000 lx of
+  direct sun. Fog optical depth is (distance in metres / 6000)^1.5 on every map.
+  The automatic exposure key is 0.11. The split tone preserves luminance before
+  output clipping. `--set tone.grade=0` skips it. There is still no tone curve.
+- Release captures at 1920×1080, land, 256 cells, 500 units per side, automatic
+  exposure. In the crop x 10–86%, y 24–86%, base (camera 360,395,45,0.6,0.75,
+  tick 60) went from 56/114 to 30/95 for the fifth percentile and median of
+  display luma on a 0–255 scale. Contrast (32 px block means' standard deviation
+  divided by mean luma) went from 0.22 to 0.30. The mostly empty ground views
+  at 505,615 settled at medians 94 and 95 (110 m and 45 m, respectively).
+  Their contrast remains low at 0.10 and 0.14.
+- Still to check with approval: GPU cost of the depth taps, anisotropic terrain
+  reads and grade, and bandwidth and residency of the expanded normal array.
+
 ## TODO (open, not a priority now)
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can

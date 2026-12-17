@@ -51,14 +51,14 @@ The blend-weight debug view (`--weights` or B) shows each pixel's mix of layers 
 |---|---|
 | Layers | 1 to 8 (`MAX_LAYERS`). Both procedural sets have 7. |
 | Albedo array | `R8G8B8A8_SRGB` 2D array, one array layer per tileset layer, full mip chain (made on the GPU from mip 0, `upload::image_mipped`). RGB is albedo; A is the layer's height (0..1, linear: alpha is never sRGB-encoded). |
-| Normal array | `R8G8_UNORM` 2D array with the same shape. Tangent-space normal x and y (z is reconstructed); x runs along the texture's u axis, y along v. |
+| Normal array | `R8G8B8A8_UNORM` 2D array with the same shape. B carries squared XY length. Tangent-space normal x and y (z is reconstructed); x runs along the texture's u axis, y along v. |
 | Size | Square, a power of two (`--tileset-size`, default 512). |
 | Material table | Per gameplay material id (8 slots): a **ground** layer for flat ground and a **cliff** layer for steep slopes. |
 | Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `roughness`: the layer's GGX specular response (0 mirror, 1 matte; the procedural sets use 0.45 for wet beds and mud to 0.95 for forest floor). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. |
 | Per-tileset settings | `anti_tiling`: the degree of anti-tiling, 0..1 (0 samples each layer once, 1 uses 8 versions; see "Anti-tiling" below). `cliff_slope`: the slope range over which ground turns to cliff, as 1 − n.y; default 0.18..0.42, about 35°..55°. `blend_depth`: the sharpness of the height blend, default 0.22. `detail_tilt`: how much detail normals move the cliff mask, default 0.35. `warp`: boundary meander, default 2 cells with 40 m features. `macro_variation`: anti-tiling brightness, default ±22 % with 150 m features. |
 
-**Memory.** One 512² layer is 512² × (4 + 2) bytes × 4/3 for mips = 2.0 MB. A 7-layer set is
-14.0 MB, and the client prints the size at start-up. Generation of a procedural set is
+**Memory.** One 512² layer is 512² × (4 + 4) bytes × 4/3 for mips ≈ 2.67 MiB. A 7-layer set is
+18.7 MiB, and the client prints the size at start-up. Generation of a procedural set is
 multithreaded (layers in parallel, rows within each) and takes about 0.06 s on a 24-thread CPU.
 
 **GPU side.** The renderer uploads both arrays once with `upload::image_mipped` (2D-array views;
@@ -73,7 +73,10 @@ placeholders and the shader takes the palette path.
 No texture source has been chosen yet, so the layers are generated. They use periodic gradient
 noise and periodic cellular noise, so every layer tiles exactly. A `Layer` holds mip 0 only; the
 GPU makes the mips as 2×2 boxes, which never cross a power-of-two tile's edge, so every mip tiles
-too. Albedo is averaged in linear light, and normals as vectors, then renormalised.
+too. Albedo is averaged in linear light, and tangent XY and its squared length are averaged independently.
+Skirmish requests up to 8× anisotropy where available. It samples the normal moments over
+two pixels and adds half the unresolved XY variance to squared GGX alpha, accounting for
+the strength and flattening of the detail normal. The albedo keeps its original footprint.
 
 | Slot (material) | `temperate` | `desert` |
 |---|---|---|
@@ -238,8 +241,7 @@ default degree 1 the temperate columns are 0.23 ms (close), 0.30 ms (overview) a
 
 - **Normal signs:** checked by eye only, from opposite camera yaws (lit faces and relief agree on
   east- and west-facing cliffs). No automated test.
-- **Textures:** procedural only. There is no texture import yet, and no anisotropic filtering
-  (`samplerAnisotropy` is not enabled on the device).
+- **Textures:** procedural only. There is no texture import yet.
 - **Maps without materials** (the generated map) use material slot 0 everywhere, plus cliffs. The
   palette's height bands (dry ground, snow) are not reproduced.
 - **Under water:** the river bed is just its layer under the existing depth tint until a water pass

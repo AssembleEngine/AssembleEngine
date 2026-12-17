@@ -18,7 +18,7 @@ eased EV (Automatic exposure below).
   luminance in cd/m². Surfaces are glTF metallic-roughness: a Lambertian
   diffuse term plus a GGX specular, with `albedo / pi * E` for the
   illuminance `E` they receive (Speculars below).
-- Scene defaults (`ae_render::lighting`): 100 000 lx sun, 20 000 lx sky on an
+- Scene defaults (`ae_render::lighting`): 100 000 lx sun, 10 000 lx sky on an
   upward-facing surface, sun tint `(1, 0.95, 0.85)` and sky tint
   `(0.45, 0.55, 0.70)`, both normalised to unit luminance so the scalars are
   the illuminances. The tints are mirrored in `shaders/photometry.glsl`.
@@ -44,13 +44,16 @@ Eye adaptation (`ae_render::exposure`, `ToneParams::auto`) closes the HDR
 loop on the GPU: the CPU never reads a value back, and a new EV takes effect
 in the same frame's bloom and tonemap.
 
-- **The key is 0.32** (`KEY_LUMINANCE`), white 1.6 stops above it. At 0.5
-  (Lottes' mid anchor) with no curve white is one stop above the mean, and
-  the default map adapted brighter than its start until its road and lights
-  clipped (mean sRGB luma 150 at 0.5 s, 186 at 10 s); at 0.32 it settles at
-  its start's look (143.5, then 152.8). Measured with `ae-client --capture`
-  (crossing water map, 10,000 units, default camera, 1280×720, 30 and 600
-  frames at a fixed 1/60 s).
+- **The key is 0.11** (`KEY_LUMINANCE`), with white 3.18 stops above it.
+  Only automatic exposure follows this target. Short captures still show the
+  transition from the storage EV.
+- **Split tone** follows exposure and bloom. `--set tone.grade=0` bypasses it.
+  At the default of 1, shadows cool and highlights warm. The channel gains
+  preserve working-space luminance before output clipping.
+- **Sky visibility** uses the opaque prepass depth to reduce diffuse and
+  specular sky light on dry ground and models. It leaves direct sun, local
+  lights, emission, water and particle shading alone. Atmospheric fog has
+  optical depth one at 6 km regardless of map dimensions.
 
 - **Metering** (`exposure.meter`, compute): the scene is sampled at a
   quarter resolution (four taps per 4×4 block, averaged), and its Rec. 709
@@ -96,11 +99,9 @@ in the same frame's bloom and tonemap.
   (`METER_LOW_PERCENTILE`/`METER_HIGH_PERCENTILE`), so a small glint or a
   dark corner does not set the exposure — gives the target EV100
   `scene_ev100 + (mean_log2 - log2(KEY_LUMINANCE))`: a brighter scene needs
-  less exposure. `KEY_LUMINANCE` is 0.32 (display-linear, above). The
-  reference scene (untextured terrain under 100 000 lx) is brighter than the
-  textured map: its manual EV14 frame has a display mean of 0.492, and
-  auto-exposure settles it at 0.297, at the key (the GPU test
-  `auto_exposure_holds_the_key_across_sunlight`). The EV eases
+  less exposure. `KEY_LUMINANCE` is 0.11 (display-linear, above). The GPU test
+  `auto_exposure_holds_the_key_across_sunlight` checks the settled image
+  against that target on flat untextured ground. The EV eases
   exponentially in EV space,
   `ev += (target - ev) * (1 - exp(-rate * dt))` (`dt` is wall-clock time
   in the window, pauses included, so the eye keeps adapting on a paused
@@ -829,12 +830,11 @@ it say so below and in `tests/gpu.rs`.
 - GPU `hdr_emitters_reach_above_paper_white_and_stop_at_peak` (validation
   on): an explosion's core decodes to 437.7 nits with no channel above the
   441-nit peak.
-- GPU `auto_exposure_holds_the_key_across_sunlight` (validation on): a flat
-  ground lit by 100 000 and 25 000 lx, looked at straight down, converges
-  over 10 s of the readback clock to display means 0.297 and 0.282 (ratio
-  1.051, at the 0.32 key within 10%), while at a manual EV14 the same change
-  gives 2.317 (0.492 and 0.212). Both are in range, so it is the eased EV and
-  not a clip.
+- GPU `auto_exposure_holds_the_key_across_sunlight` with validation on.
+  Looking straight down at flat ground under 100 000 and 25 000 lx of sun,
+  the display's mean linear BT.709 luminance settled at 0.109 and 0.108
+  with the 0.11 key after 600 readback frames. Manual EV14 gave 0.477 and
+  0.166. The sky was 10 000 lx in both cases.
 - GPU `photometric_sun_exposure_and_inverse_square` (validation on): the sun
   scales with its illuminance and one EV doubles the stored scene (so the
   exposure happens before storage, and the tonemap does not change it); a white
