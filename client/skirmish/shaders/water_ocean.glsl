@@ -35,6 +35,8 @@ Swell surfaceSwell() {
 // The ripple loop's length (detail.rs RIPPLE_LOOP) and the octaves' scale.
 const float RIPPLE_LOOP = 12.0;
 const float OCTAVE_SCALE = 0.021;
+// Metres a pixel over which they go over to an untiled copy.
+const vec2 RIPPLE_UNTILED = vec2(0.25, 0.7);
 
 vec3 animatedNormal(vec2 uv, float t) {
     float frames = float(textureSize(rippleTex, 0).z);
@@ -45,37 +47,69 @@ vec3 animatedNormal(vec2 uv, float t) {
     return mix(a, b, f - f0) * 2.0 - 1.0;
 }
 
-// The static map without its tiling (Heitz and Neyret's stochastic tiling):
-// a triangle lattice over the texture, each vertex its own random offset
-// and rotation; a point blends its triangle's three samples, normalised to
-// keep the slope variance. The slope in the uv frame.
-vec2 untiledNormal(vec2 uv, float lod) {
+// A texture without its tiling (Heitz and Neyret's stochastic tiling): a
+// triangle lattice over it, each vertex its own random offset and rotation;
+// a point blends its triangle's three samples, normalised to keep the slope
+// variance.
+struct Untiled {
+    vec3 w;
+    mat2 rot[3];
+    vec2 offset[3];
+};
+
+Untiled untile(vec2 uv) {
     const mat2 TO_SKEWED = mat2(1.0, -0.57735027, 0.0, 1.15470054);
     vec2 skewed = TO_SKEWED * (uv * 1.7);
     ivec2 base = ivec2(floor(skewed));
     vec3 b = vec3(fract(skewed), 0.0);
     b.z = 1.0 - b.x - b.y;
     ivec2 v[3];
-    vec3 w;
+    Untiled o;
     if (b.z > 0.0) {
-        w = vec3(b.z, b.y, b.x);
+        o.w = vec3(b.z, b.y, b.x);
         v[0] = base; v[1] = base + ivec2(0, 1); v[2] = base + ivec2(1, 0);
     } else {
-        w = vec3(-b.z, 1.0 - b.y, 1.0 - b.x);
+        o.w = vec3(-b.z, 1.0 - b.y, 1.0 - b.x);
         v[0] = base + ivec2(1, 1); v[1] = base + ivec2(1, 0); v[2] = base + ivec2(0, 1);
     }
-    w = w * w;
-    vec2 n = vec2(0.0);
+    o.w = o.w * o.w;
+    o.w /= sqrt(dot(o.w, o.w));
     for (int k = 0; k < 3; ++k) {
         uint h = uint(v[k].x) * 0x8da6b343u ^ uint(v[k].y) * 0xd8163841u;
         h ^= h >> 13; h *= 0x85ebca6bu; h ^= h >> 16;
         float a = float(h & 0xffu) * (6.2831853 / 256.0);
-        vec2 offset = vec2(float((h >> 8) & 0xfffu), float(h >> 20)) / 4096.0;
-        mat2 r = mat2(cos(a), sin(a), -sin(a), cos(a));
-        vec2 nk = textureLod(staticTex, r * uv + offset, lod).xy * 2.0 - 1.0;
-        n += w[k] * (transpose(r) * nk);
+        o.offset[k] = vec2(float((h >> 8) & 0xfffu), float(h >> 20)) / 4096.0;
+        o.rot[k] = mat2(cos(a), sin(a), -sin(a), cos(a));
     }
-    return n / sqrt(dot(w, w));
+    return o;
+}
+
+// The static map's slope in the uv frame, untiled.
+vec2 untiledNormal(vec2 uv, float lod) {
+    Untiled m = untile(uv);
+    vec2 n = vec2(0.0);
+    for (int k = 0; k < 3; ++k) {
+        vec2 nk = textureLod(staticTex, m.rot[k] * uv + m.offset[k], lod).xy * 2.0 - 1.0;
+        n += m.w[k] * (transpose(m.rot[k]) * nk);
+    }
+    return n;
+}
+
+// The ripple loop, untiled.
+vec3 untiledRipples(vec2 uv, vec2 dx, vec2 dy, float t) {
+    float frames = float(textureSize(rippleTex, 0).z);
+    float f = fract(t / RIPPLE_LOOP) * frames;
+    float f0 = floor(f), f1 = mod(f0 + 1.0, frames);
+    Untiled m = untile(uv);
+    vec3 n = vec3(0.0);
+    for (int k = 0; k < 3; ++k) {
+        vec2 at = m.rot[k] * uv + m.offset[k], ax = m.rot[k] * dx, ay = m.rot[k] * dy;
+        vec3 nk = mix(textureGrad(rippleTex, vec3(at, f0), ax, ay).xyz, textureGrad(rippleTex, vec3(at, f1), ax, ay).xyz,
+                      f - f0) * 2.0 - 1.0;
+        n += vec3(m.w[k] * (transpose(m.rot[k]) * nk.xy), m.w[k] * nk.z);
+    }
+    n.z /= m.w.x + m.w.y + m.w.z;
+    return n;
 }
 
 const int CHURN_OCTAVES = 3;
@@ -211,17 +245,31 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
 // faded, their slope counts as roughness, which shows only where the swell
 // is steeper than the fine ripples. Shading only: the patch's height, which
 // the floating units ride, keeps the whole swell.
+//
+// Straight trains also read as ruled stripes once many crests are in view.
+// From SWELL_BROKEN metres a pixel the shading goes over to the same trains
+// with their crests bent, and in groups that travel at half their speed.
 const vec2 SWELL_FADE = vec2(20.0, 8.0);
+const vec2 SWELL_BROKEN = vec2(0.3, 1.0);
 vec2 swellShadeGrad(Swell s, vec2 p, float t, float pix, out float lost) {
     vec2 grad = vec2(0.0);
     lost = 0.0;
+    float broken = smoothstep(SWELL_BROKEN.x, SWELL_BROKEN.y, pix);
     for (int i = 0; i < 3; ++i) {
         float k = SWELL_FREQ[i] * s.scale;
         float resolved = 1.0 - smoothstep(1.0 / SWELL_FADE.x, 1.0 / SWELL_FADE.y, pix * k / 6.2831853);
         float phase = swellPhase(s, i, p, t);
         float h = 0.5 + 0.5 * sin(phase);
         float a = SWELL_AMP[i] * k * s.strength;
-        grad += swellDir(s, i) * (a * h * cos(phase) * resolved);
+        float wave = h * cos(phase);
+        if (broken > 0.0) {
+            float travel = t * SWELL_SPEED[i] * sqrt(s.scale);
+            vec2 q = (p * k + swellDir(s, i) * (0.5 * travel)) / 6.2831853 + float(i) * vec2(37.7, 11.3);
+            phase += 11.0 * (valueNoise(q * 0.27) - 0.5) + 4.0 * (valueNoise(q.yx * 0.47 + 5.3) - 0.5);
+            float group = 1.8 * smoothstep(0.3, 0.75, valueNoise(q * 0.37 + 19.1));
+            wave = mix(wave, group * (0.5 + 0.5 * sin(phase)) * cos(phase), broken);
+        }
+        grad += swellDir(s, i) * (a * wave * resolved);
         // The mean of (h cos)^2 over a period is 5/32.
         lost += a * a * (5.0 / 32.0) * (1.0 - resolved);
     }
@@ -268,7 +316,17 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     float ca = cos(radians(55.0)), sa = sin(radians(55.0));
     mat2 rot = mat2(ca, -sa, sa, ca);
     vec2 nUV = P.xz * OCTAVE_SCALE;
-    vec3 detail = animatedNormal(rot * nUV, t) + animatedNormal(transpose(rot) * nUV, t);
+    // From afar the loop's tile repeats across the view, a woven pattern.
+    float far = smoothstep(RIPPLE_UNTILED.x, RIPPLE_UNTILED.y, pix);
+    vec3 detail = vec3(0.0);
+    if (far < 1.0) {
+        detail = (animatedNormal(rot * nUV, t) + animatedNormal(transpose(rot) * nUV, t)) * (1.0 - far);
+    }
+    if (far > 0.0) {
+        // One copy stands for the two: their slopes add as noise does.
+        vec3 n = untiledRipples(nUV, dpx * OCTAVE_SCALE, dpy * OCTAVE_SCALE, t);
+        detail += vec3(n.xy * 1.4142, n.z * 2.0) * far;
+    }
     detail.xy *= mix(0.25, 1.0, wind);
 
     // Churn: the particles' (with their mean age) and a little at the edge.
