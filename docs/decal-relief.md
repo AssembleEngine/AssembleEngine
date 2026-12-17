@@ -157,9 +157,10 @@ Cold preprocessing of the ten distinct non-flat bundled fields took 524 ms
 including GPU readback, CPU correction and writing the cache. The cache directory
 contained 46,137,696 bytes. Subsequent benchmark processes used the cache.
 
-The exact-intersection test compared 1,801 valid rays with zero misses and
-a maximum normalized-depth error below 0.0000005. A one-proposal cap produced
-1,709 deliberate fallbacks.
+The exact-intersection test compared 3,082 valid rays with zero misses and
+a maximum normalized-depth error below 0.0000005. Of these, 1,024 end on a flat
+floor at the layer's lowest height. A one-proposal cap produced 2,943 deliberate
+fallbacks.
 
 In the 22 m comparison view, covered pixels that attempted RCSM produced 88,421
 hits and 6,345 bump fallbacks. Successful pixels averaged 10.89 cone proposals
