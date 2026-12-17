@@ -607,8 +607,8 @@ changes.
 - **SDR's noise**: before the sRGB target rounds to 8 bits, the encode adds
   up to half a code either way (interleaved gradient noise, the same every
   frame, a third of a period apart in the channels). Without it the sky's
-  slow gradient showed the codes as rings. The mean over a few pixels stays
-  the value's (`post_encode_dithers_sdr_around_the_value`), and the UI is
+  slow gradient showed the codes as rings. Black and white stay exact, and
+  the mean over a few pixels stays the value's (`post_encode_dithers_sdr_around_the_value`), and the UI is
   drawn after it. HDR10 and scRGB get none.
 - **Above paper white is the scene's own light.** With no tone curve the
   display carries the exposed scene as is: anything above 1 (an emitter, a
