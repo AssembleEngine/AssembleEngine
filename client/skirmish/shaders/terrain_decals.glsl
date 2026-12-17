@@ -1,6 +1,6 @@
 // Decals (src/decals.rs), applied to the terrain's albedo, normal and
 // surface material (roughness, metallic) before lighting.
-// Needs terrain_common.glsl (u, groundAt).
+// Needs terrain_common.glsl (u, heightTex).
 //
 // The buffer, in 32-bit words: a header (bucket mask, debug view, cell size as float
 // bits, decal capacity), the decals (17 words each: centre x, z, half-sizes
@@ -35,48 +35,86 @@ vec4 decalFloats(uint at) {
     return uintBitsToFloat(uvec4(decalWords[at], decalWords[at + 1u], decalWords[at + 2u], decalWords[at + 3u]));
 }
 
-// One segment of the ground flattened into the plane: plan vector `d`
-// (along the unit ray `dir`), rise `dh`, the ground's slope at its start,
-// middle and end. The rise is taken along the slope where it happens (the
-// three averaged by their steepness: across a fold, the face's), flattened
-// as that tangent plane is, isometrically: with G.d = dh, |d'|^2 = |d|^2 +
-// dh^2, the direction across G kept. Over a ridge or a valley within the
-// segment the rise and the steepest slope can disagree along the ray; the
-// gain along it is held at 0 or more, so a segment never comes out shorter
-// along the ray than in plan.
-vec2 unfoldSegment(vec2 d, vec2 dir, float dh, vec2 g0, vec2 gm, vec2 g1) {
-    vec3 w = vec3(dot(g0, g0), dot(gm, gm), dot(g1, g1)) + 1e-3;
-    vec2 G = (w.x * g0 + w.y * gm + w.z * g1) / (w.x + w.y + w.z);
-    vec2 gain = dh / (1.0 + sqrt(1.0 + dot(G, G))) * G;
-    float along = dot(gain, dir);
-    return d + gain + dir * (max(along, 0.0) - along);
+vec2 cmul(vec2 a, vec2 b) {
+    return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
 }
 
-// A point's offset from a decal's centre c (its ground gc, groundAt), unfolded
-// over the ground (metres, world xz). The plan ray from c to the point
-// (its ground gp; d = its plan offset) is read every `stride` metres,
-// fixed per decal, and each segment flattened along its slope, so the
-// result is continuous in the point (a new step starts where the last
-// segment has become the step), exact over a planar slope and over a fold
-// (a cliff's edge or foot) at any angle, the plan offset on flat ground,
-// and never nearer the centre along the ray than in plan.
-vec2 unfoldRay(vec2 c, vec3 gc, vec2 d, vec3 gp, float stride) {
-    float rho = length(d);
-    if (rho < 1e-4) return d;
-    vec2 dir = d / rho;
-    // At most 12: rho < the half-diagonal <= sqrt(2) 8 strides.
-    int n = min(int(rho / stride), 12);
-    vec2 sum = vec2(0.0), at = c;
-    vec3 g = gc;
-    for (int i = 1; i <= n; i++) {
-        vec2 next = c + dir * (stride * float(i));
-        vec3 gi = groundAt(next);
-        sum += unfoldSegment(dir * stride, dir, gi.x - g.x, g.yz, groundAt((at + next) * 0.5).yz, gi.yz);
-        at = next;
-        g = gi;
+// A slope's lean: tan of half its angle, uphill. Flattening the tangent
+// plane by the smallest rotation to level adds `dh * lean` to a plan vector
+// of rise dh; with the ground's normal n it is -n.xz / (1 + n.y).
+vec2 lean(vec2 g) {
+    return g / (1.0 + sqrt(1.0 + dot(g, g)));
+}
+
+// Parallel transport from a slope of lean k0 to one of lean k1, in the
+// levelled planes' coordinates (world xz): carrying a frame by the smallest
+// rotation between the two normals turns it, against levelling each normal
+// on its own, by twice this complex number's angle (the product of the
+// rotations up -> n0 -> n1 -> up, which is a turn about up). Not a unit
+// number (its length is under 2); the real part is over 0, since |k| < 1.
+vec2 turnBetween(vec2 k0, vec2 k1) {
+    return vec2(1.0 + dot(k0, k1), k0.y * k1.x - k0.x * k1.y);
+}
+
+// The rotation (cos, sin) of a half-turn number from turnBetween.
+vec2 fullTurn(vec2 h) {
+    return cmul(h, h) / dot(h, h);
+}
+
+// The corners of heightmap cell `cell`, in cells' widths: w (0, 0),
+// z (1, 0), x (0, 1), y (1, 1).
+vec4 cellCorners(vec2 cell) {
+    return textureGather(heightTex, (cell + 1.0) * u.height.zw, 0) * (u.height.x / u.map.w);
+}
+
+// The ground's slope at `f` (0 to 1) in a cell of corners `q`: the bilinear
+// surface's exact gradient (no filter weights, so it does not ramp over part
+// of a cell).
+vec2 cellSlope(vec4 q, vec2 f) {
+    return vec2(mix(q.z - q.w, q.y - q.x, f.y), mix(q.x - q.w, q.y - q.z, f.x));
+}
+
+// The offset d (plan, world xz) of a point from a decal's centre c, unfolded
+// over the ground (metres). The plan line from c to the point is cut where
+// it crosses the heightmap's grid lines, the only places the bilinear
+// ground folds, and each piece is flattened, isometrically, as the tangent
+// plane at its middle. The pieces' frame is carried along the line from
+// slope to slope (parallel transport), from the centre's slope on, so the
+// result is exact over planar facets folded at any angle to each other, and
+// the plan offset on flat ground. `turn` is the frame's turn at the point
+// (cos, sin).
+//
+// Each point walks its own line, so two that pass a sharp corner on either
+// side can arrive with different turns: the image tears behind the corner.
+vec2 unfold(vec2 c, vec2 d, out vec2 turn) {
+    vec2 x0 = c / u.map.w, dx = d / u.map.w;
+    vec2 cell = floor(x0), end = floor(x0 + dx);
+    vec2 way = vec2(greaterThanEqual(dx, vec2(0.0))) * 2.0 - 1.0;
+    vec2 inv = 1.0 / max(abs(dx), vec2(1e-9));
+    // Where along the line (0 to 1) each axis next meets a grid line.
+    vec2 next = abs(cell + max(way, 0.0) - x0) * inv;
+    // The lines crossed. A decal's radius is at most 32 m, so 48 is enough
+    // for cells of 1 m; under 64, h's square cannot overflow.
+    int n = min(int(abs(end.x - cell.x) + abs(end.y - cell.y)), 48);
+    vec4 q = cellCorners(cell);
+    vec2 sum = vec2(0.0), h = vec2(1.0, 0.0), k = lean(cellSlope(q, x0 - cell));
+    float t0 = 0.0;
+    for (int i = 0;; i++) {
+        float t1 = i == n ? 1.0 : clamp(min(next.x, next.y), t0, 1.0);
+        vec2 g = cellSlope(q, x0 + dx * (0.5 * (t0 + t1)) - cell);
+        vec2 km = lean(g), s = d * (t1 - t0);
+        h = cmul(h, turnBetween(k, km));
+        sum += cmul(fullTurn(h), s + dot(g, s) * km);
+        k = km;
+        if (i == n) break;
+        t0 = t1;
+        vec2 hop = next.x < next.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        cell += way * hop;
+        next += inv * hop;
+        q = cellCorners(cell);
     }
-    vec2 p = c + d;
-    return sum + unfoldSegment(p - at, dir, gp.x - g.x, g.yz, groundAt((at + p) * 0.5).yz, gp.yz);
+    turn = fullTurn(cmul(h, turnBetween(k, lean(cellSlope(q, x0 + dx - cell)))));
+    return sum;
 }
 
 // Recoil's black body (shadertoy MslSDl): the colour of a body at `t`
@@ -120,24 +158,27 @@ vec3 reorientDecalNormal(vec3 base, vec3 detail) {
     return normalize(t * (dot(t, reflected) / max(t.z, 1e-4)) - reflected);
 }
 
-void decalGround(vec3 P, vec3 hn, out vec3 groundP, out vec3 groundX, out vec3 groundZ) {
-    groundP = groundAt(P.xz);
-    // The shortest rotation from up to hn, applied to the flat X and Z axes.
+// World x and z in the tangent plane of the ground's normal hn: turned by the
+// shortest rotation from up to hn.
+void decalGround(vec3 hn, out vec3 groundX, out vec3 groundZ) {
     vec2 k = hn.xz / (1.0 + hn.y);
     float xz = -hn.x * k.y;
     groundX = vec3(1.0 - hn.x * k.x, -hn.x, xz);
     groundZ = vec3(xz, -hn.z, 1.0 - hn.z * k.y);
 }
 
-vec2 decalPoint(vec4 a, vec4 b, vec3 P, vec3 groundP) {
-    float stride = max(u.map.w, max(a.z, a.w) * 0.125);
-    vec2 un = unfoldRay(a.xy, groundAt(a.xy), P.xz - a.xy, groundP, stride);
+// World point p (xz) in the decal a, b (-1 to 1 over its half-sizes), and the
+// decal's x axis in the tangent plane there (`local`, of groundX, groundZ).
+vec2 decalPoint(vec4 a, vec4 b, vec2 p, out vec2 local) {
+    vec2 turn;
+    vec2 un = unfold(a.xy, p - a.xy, turn);
+    local = cmul(vec2(turn.x, -turn.y), b.xy);
     return vec2(dot(un, b.xy), dot(un, vec2(-b.y, b.x))) / a.zw;
 }
 
 // Local differential of the unfolded projection. Exact for a plane;
 // the local slope approximates the full unfolded ray on curved ground.
-void decalUvAxes(vec4 a, vec4 b, vec3 groundX, vec3 groundZ, out vec3 gradU, out vec3 gradV) {
+void decalUvAxes(vec4 a, vec2 b, vec3 groundX, vec3 groundZ, out vec3 gradU, out vec3 gradV) {
     gradU = (b.x * groundX + b.y * groundZ) * (0.5 / a.z);
     gradV = (-b.y * groundX + b.x * groundZ) * (0.5 / a.w);
 }
@@ -233,11 +274,9 @@ DecalTrace traceDecal(vec3 uv, vec2 gx, vec2 gy, vec2 bounds, float range, float
 // normal `n` and the surface's roughness and metallic.
 //
 // Each decal is unfolded over the ground: u is the length along the ground
-// from its centre line along its x axis, v along its z axis (the ground
-// read every heightmap cell), so a decal across a cliff's edge or into its
-// foot continues onto the face, and the image stays continuous over any
-// ground. Its extent is the square in unfolded metres, faded over its last
-// 15 %.
+// from its centre line along its x axis, v along its z axis (`unfold`), so
+// a decal across a cliff's edge or into its foot continues onto the face.
+// Its extent is the square in unfolded metres, faded over its last 15 %.
 //
 // Decal normals are blended in the terrain tangent frame. Glow (Recoil's
 // scars) is the glow mask lit as a black body, hotter with the
@@ -258,12 +297,8 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
     uint first = entry >> 8u, count = entry & 255u;
     float time = u.effects.x;
     float layers = float(textureSize(decalAtlas, 0).z);
-    // The pixel's own ground, gathered on the first decal that reaches the
-    // unfold: a pixel with no decals never pays for it, and a bucket with
-    // many never pays more than once.
-    vec3 groundP = vec3(0.0);
-    vec3 groundX = vec3(0.0), groundZ = vec3(0.0);
-    bool haveGroundP = false;
+    vec3 groundX, groundZ;
+    decalGround(hn, groundX, groundZ);
     uint policy = u.decalRelief.x & 3u;
     float noV = 0.0;
     vec3 tangentPerHeight = vec3(0.0);
@@ -283,11 +318,8 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
             if (dot(dxz, dxz) >= dot(a.zw, a.zw) || b.z >= layers || b.w <= 0.0) continue;
             vec2 bounds = decalMaterials[uint(b.z)].zw;
             if (bounds.x >= bounds.y) continue;
-            if (!haveGroundP) {
-                decalGround(P, hn, groundP, groundX, groundZ);
-                haveGroundP = true;
-            }
-            vec2 q = decalPoint(a, b, P, groundP);
+            vec2 local;
+            vec2 q = decalPoint(a, b, P.xz, local);
             if (max(abs(q.x), abs(q.y)) >= 1.0) continue;
             vec3 uv = vec3(q * 0.5 + 0.5, b.z);
             vec2 fades = decalFades(decalFloats(at + 8u), time);
@@ -295,7 +327,7 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
             // and its filtered alpha change with the camera.
             if (textureLod(decalAtlas, uv, 0.0).a * b.w * fades.x * fades.y <= 0.0) continue;
             vec3 gu, gv;
-            decalUvAxes(a, b, groundX, groundZ, gu, gv);
+            decalUvAxes(a, local, groundX, groundZ, gu, gv);
             vec2 gx = decalUvStep(dPdx, gu, gv), gy = decalUvStep(dPdy, gu, gv);
             float range = decalFloats(at + 12u).y * u.effects.y * fades.x * fades.y;
             dominant = traceDecal(uv, gx, gy, bounds, range, 0.0, false, noV, tangentPerHeight, gu, gv);
@@ -308,10 +340,11 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
         vec4 b = decalFloats(at + 4u);  // cos, sin, layer, opacity
         // Decal frame, scaled to -1..1 over the half-sizes (x, z). Outside
         // its bounding circle in plan (another cell's decal in this bucket,
-        // or past its edge) before anything else is read: unfolding never
-        // shortens the distance from the centre, but on a slope across the
-        // decal's axes it can turn a point past the plan square's corner
-        // back inside.
+        // or past its edge) before anything else is read. Not its square:
+        // on a slope across the decal's axes the unfold can turn a point
+        // past the plan square's corner back inside. It seldom brings one
+        // nearer the centre, only behind a sharp corner, where the circle
+        // cuts what is left of the image.
         vec2 ax = b.xy, az = vec2(-b.y, b.x);
         vec2 inv = 1.0 / a.zw;
         vec2 dxz = P.xz - a.xy;
@@ -319,20 +352,13 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
         vec4 f = decalFloats(at + 8u);   // start, 1 / fade-in, end, 1 / fade-out
         vec4 mat = decalMaterials[uint(b.z)];
         vec4 g = decalFloats(at + 12u);  // glow, height range, 1 / glow life, blend
-        // Unfolded over the ground from the centre, so a decal across a
-        // cliff's edge or into its foot continues onto the face, and over
-        // any ground it is one continuous image (no projections to blend,
-        // so no seams).
-        if (!haveGroundP) {
-            decalGround(P, hn, groundP, groundX, groundZ);
-            haveGroundP = true;
-        }
-        vec2 q = decalPoint(a, b, P, groundP);
+        vec2 local, unused;
+        vec2 q = decalPoint(a, b, P.xz, local);
         // Square, in unfolded metres.
         float r = max(abs(q.x), abs(q.y));
         if (r >= 1.0) continue;
         vec3 gradU, gradV;
-        decalUvAxes(a, b, groundX, groundZ, gradU, gradV);
+        decalUvAxes(a, local, groundX, groundZ, gradU, gradV);
         vec2 gx = decalUvStep(dPdx, gradU, gradV);
         vec2 gy = decalUvStep(dPdy, gradU, gradV);
         vec3 uv = vec3(q * 0.5 + 0.5, b.z);
@@ -369,7 +395,7 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
                 vec3 s = tangentPerHeight / plan;
                 float eps = 0.1 * u.map.w;
                 vec2 moved = P.xz + eps * s.xz;
-                vec2 q1 = decalPoint(a, b, vec3(moved.x, 0.0, moved.y), groundAt(moved));
+                vec2 q1 = decalPoint(a, b, moved, unused);
                 vec2 measured = (q1 - q) * a.zw / eps;
                 vec2 predicted = decalUvStep(s, gradU, gradV) * 2.0 * a.zw;
                 vec2 mw = measured.x * ax + measured.y * az;
@@ -393,8 +419,8 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
             // twentieth of a cell) turns over. Solid red.
             float eps = 0.05 * u.map.w;
             vec2 px = P.xz + vec2(eps, 0.0), pz = P.xz + vec2(0.0, eps);
-            vec2 jx = decalPoint(a, b, vec3(px.x, 0.0, px.y), groundAt(px)) - q;
-            vec2 jz = decalPoint(a, b, vec3(pz.x, 0.0, pz.y), groundAt(pz)) - q;
+            vec2 jx = decalPoint(a, b, px, unused) - q;
+            vec2 jz = decalPoint(a, b, pz, unused) - q;
             if (determinant(mat2(jx, jz)) <= 0.0) debugColour = vec3(1.0, 0.0, 0.0);
         }
         if (debug == 5u) debugColour = vec3(textureLod(decalCones, uv, 0.0).r);
@@ -421,7 +447,7 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
                 if (debug == 4u) debugColour = 0.5 + 0.5 * tn;
                 if (mode != RELIEF_DISABLED) {
                     vec2 xy = tn.xy * (0.5 * inv * heightRange / (max(tn.z, 1e-4) * DEFAULT_HEIGHT_RATIO));
-                    vec3 detail = normalize(vec3(xy.x * ax + xy.y * az, 1.0));
+                    vec3 detail = normalize(vec3(xy.x * local + xy.y * vec2(-local.y, local.x), 1.0));
                     scarNormal = mix(scarNormal, detail, cover);
                 }
             }
