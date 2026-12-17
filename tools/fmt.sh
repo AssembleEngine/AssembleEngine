@@ -14,6 +14,7 @@
 # which does not follow path dependencies) instead of using `--all`.
 #
 # `ae_ecs/` is a separate git repository with its own workspace; it is formatted there.
+# `.claude/` holds other checkouts of this repository (Claude Code's worktrees), each formatted in its own place.
 set -eu
 
 # shellcheck disable=SC2086 # $members and $guests are word lists built below
@@ -38,7 +39,8 @@ esac
 # first `name = "..."` line in its manifest. A manifest under a guest's
 # directory (e.g. `games/skirmish/components`) belongs to that guest's
 # workspace and is formatted with it.
-manifests=$(find . -name Cargo.toml -not -path './vendor/*' -not -path './target/*' -not -path './ae_ecs/*' -print | sort)
+manifests=$(find . -name Cargo.toml -not -path './vendor/*' -not -path './target/*' -not -path './ae_ecs/*' \
+    -not -path './.claude/*' -print | sort)
 members=""
 guests=""
 for manifest in $manifests; do
