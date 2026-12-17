@@ -3093,6 +3093,14 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
       of 150; the step straddled the edge, which pieces cut at the grid lines cannot);
     - the specialization forced off (no stripes).
   - All 38 GPU tests pass, run with `--test-threads=1`.
+  - The step map's folds are parallel, so the frame never turns on it. `decals_turn_over_folds_that_cross`
+    covers that: flat ground that rises past one grid line along x and, by another slope, past one
+    along z (2 m cells), with a decal of half-size 16 m, turned by 0.6 rad, centred on the flat part.
+    Each pixel's place in the decal (the UV view) and the decal's normal are compared with the four
+    facets turned in 3D about their folds. The places are within 0.24 m (a pixel and the view's
+    8 bits) and the normals within 0.007. Mutations, each past the test's bounds (0.35 m, 0.03) on
+    the far facets: the turn's sign flipped (4.0 m), no transport (2.1 m), the normals' frame left
+    unturned (0.076).
   - Cost: `battle`'s terrain pass 420 µs before, 423 µs after (`bench-diff`: 27 of 28 metrics
     unchanged, none regressed). From 900 m the scorch marks are a few pixels each, so this hides
     the cost.
@@ -14706,6 +14714,11 @@ digest on both. What does not work there:
   shows no Xid after them.
 
 ## TODO (open, not a priority now)
+
+- **Benchmark the decals' unfold** from cell to cell (2026-12-17) once the machine is idle. Its 5 to
+  10 % on the terrain pass was measured on the experiment's build, not on the shader kept (§ M7's
+  decals, Cost). Compare f25920a9 with 4925b37a on `scar-close`, `scorched` and 48 stacked
+  decals, and add a battle with units, which was never measured.
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
   refuse each other's replays ("the game schema differs"): hash the records in a sorted order.
