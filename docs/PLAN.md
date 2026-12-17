@@ -14854,6 +14854,18 @@ digest on both. What does not work there:
   | battle-mech | 4.70 | 4.76 | 4.74 | 5.86 |
   | battle-mech, MSAA 4× | 5.67 | 5.71 | 5.70 | 6.84 |
 
+
+  The same on the PC (RTX 3060 Ti, four rounds, each variant's rounds within 0.5%):
+
+  | Scene | Before | Now | Now, ground filtered 1× |
+  |---|---|---|---|
+  | close | 1.39 | 1.44 | 1.41 |
+  | overview | 1.92 | 1.94 | 1.94 |
+  | cliffs | 1.58 | 1.75 | 1.60 |
+  | near-fox | 2.71 | 2.68 | 2.67 |
+  | battle-mech | 3.12 | 3.12 | 3.12 |
+  | battle-mech, MSAA 4× | 3.59 | 3.62 | 3.62 |
+
   The 8× filtering is most of what the branch adds, and costs most on cliffs seen at a low angle.
 - **Open ground is still flat** (contrast 0.10 to 0.14; the daylight references have 0.27 to 0.38).
   That is the ground's content, not its light: see the TODO below.
