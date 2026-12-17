@@ -325,6 +325,37 @@ bridge left in the shaders.
   multiplied by the frame exposure when stored): the horizon matches the
   sky by construction.
 
+## Sky, sun and clouds
+
+The sky is shaded where the visibility buffer holds no surface (`terrain.frag`, `atmosphere.glsl`).
+
+- **The sun's disc** is 40 times the sun's illuminance, about 200 times the display's white at the
+  default exposure, and joins the bloom's light. SDR clips it to white, so its brightness reads from
+  the glare around it (`solarGlare`). The water's reflection has neither: its glints are the sun's.
+- **The clouds** (`clouds.rs`, `clouds.glsl`) are one layer of cumulus, 420 m thick. Its shape is one
+  512×512 repeating noise texture, baked once on the GPU.
+  - **In the sky** (`clouds_sky.glsl`) each pixel marches the layer: long strides in the gaps, short
+    steps in a cloud, at most 80 in all. The steps start where the ray enters the cloud, solved and
+    not stepped to, and the density between two samples is integrated in closed form: started
+    anywhere else, the steps show as bands. The layer bends down to the horizon and ends in its
+    haze. It is not drawn once the camera is as high as its base, so it never hides the map.
+  - **Shadows**: every `sunAt` (the ground, the water, the units, the particles) looks the same
+    texture up where the ray to the sun meets the layer's base, one sample at a coarse mip. The sky
+    light is not shaded. H turns them off with the other shadows.
+  - **The water** reflects them from one blurred sample.
+  - **Wind**: both follow the animation clock, so Pause stops them.
+
+`--clouds X` sets the cover. The module's other settings go through `--set`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `clouds.cover` | 0 (the client sends 0.45) | share of the sky covered; 0 declares no texture or pass |
+| `clouds.shadow` | 0.5 | share of the direct sun a thick cloud takes |
+| `clouds.height` | 800 | metres from the top of the map's height range to the base |
+| `clouds.wind` | 14 | metres a second |
+
+The GPU cost has not been measured.
+
 ## Glow and bloom
 
 The bloom is fed by a glow image, never by the scene: a lit white sail or
@@ -569,12 +600,16 @@ changes.
 
 - **The display intermediate** (`post.encode`, `ae_render::encode`) is
   RGBA16F linear light in units of paper white, in the working space, from 0
-  to `peak / paper_white`. `post.tonemap` writes it instead of the target
-  when the output is HDR, and `post.encode` maps it to the target;
+  to `peak / paper_white`. The game writes it whatever the output, and
+  `post.encode`, in the engine's tail, maps it to the target;
   `DisplayLevels {paper_white, peak}` (nits) comes from
-  `LibraryEnv`/`TerrainApp::with_display`. SDR graphs have neither: the
-  tonemap writes the sRGB target directly, so SDR output is byte-identical
-  to what it was before HDR existed.
+  `LibraryEnv`/`TerrainApp::with_display`.
+- **SDR's noise**: before the sRGB target rounds to 8 bits, the encode adds
+  up to half a code either way (interleaved gradient noise, the same every
+  frame, a third of a period apart in the channels). Without it the sky's
+  slow gradient showed the codes as rings. Black and white stay exact, and
+  the mean over a few pixels stays the value's (`post_encode_dithers_sdr_around_the_value`), and the UI is
+  drawn after it. HDR10 and scRGB get none.
 - **Above paper white is the scene's own light.** With no tone curve the
   display carries the exposed scene as is: anything above 1 (an emitter, a
   glint, a bright sky) displays above paper white up to the display's peak

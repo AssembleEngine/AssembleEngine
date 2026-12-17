@@ -918,9 +918,7 @@ fn source(
     Arc::new(TerrainSource::corners(heightmap, info))
 }
 
-/// The terrain and the sky both show, the sky above, at the sky's
-/// radiance through the default exposure (master's
-/// `terrain_renders_offscreen`; its leaf count was a readback).
+/// The sky meets the fog at the horizon and deepens to blue above it.
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn terrain_renders_offscreen() {
@@ -946,20 +944,136 @@ fn terrain_renders_offscreen() {
         .iter()
         .map(|&c| (srgb_encode((c * exposure).min(1.0)) * 255.0).round() as u8)
         .collect();
-    let is_sky = |p: &[u8]| p[..3].iter().zip(&sky).all(|(a, b)| a.abs_diff(*b) <= 2);
-    let sky_pixels = pixels.chunks(4).filter(|p| is_sky(p)).count();
+    let is_horizon = |p: &[u8]| p[..3].iter().zip(&sky).all(|(a, b)| a.abs_diff(*b) <= 2);
+    let horizon = pixels.chunks(4).filter(|p| is_horizon(p)).count();
     let total = (w * h) as usize;
     assert!(
-        sky_pixels > total / 50 && sky_pixels < total * 9 / 10,
-        "terrain and sky both visible: {sky_pixels} of {total}"
+        horizon > total / 50 && horizon < total / 3,
+        "visible horizon at sky radiance: {horizon} of {total}"
     );
     let top = &pixels[..(w * 4) as usize];
     let bottom = &pixels[pixels.len() - (w * 4) as usize..];
-    assert!(
-        top.chunks(4).filter(|p| is_sky(p)).count() > bottom.chunks(4).filter(|p| is_sky(p)).count(),
-        "sky is at the top"
-    );
+    let blue = |p: &&[u8]| p[0] < sky[0].saturating_sub(8) && p[2].saturating_sub(p[1]) > 18;
+    assert!(top.chunks(4).filter(blue).count() > w as usize * 3 / 4);
+    assert!(bottom.chunks(4).filter(blue).count() < w as usize / 4);
     RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
+}
+
+/// Looking straight at the shadow-casting sun puts its disc in the
+/// middle of the sky. With the direct light off only skylight remains.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn sky_disc_tracks_the_direct_light() {
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::thread::run_headless;
+    let gpu = gpu();
+    let map = source(generate(65, 65, 7), 8.0, 20.0, None);
+    let render = |lux| {
+        let mut app = App::new(map.clone()).with_tone(ToneParams {
+            sun_illuminance: lux,
+            bloom: 0.0,
+            ..Default::default()
+        });
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            let sun = ae_render::terrain::sun::direction();
+            view.camera.yaw = (-sun.x).atan2(-sun.z);
+            view.camera.pitch = -sun.y.asin();
+            view.camera.distance = 100.0;
+            view.camera_focus = Some(160.0);
+        }
+        run_headless(&gpu, &mut app, target(256, 192), 4, config()).unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let lit = render(100_000.0);
+    let unlit = render(0.0);
+    let red = |frame: &[u8], x: usize| frame[(96 * 256 + x) * 4];
+    assert!(red(&lit, 128) > 245 && red(&lit, 128) > red(&lit, 64).saturating_add(40));
+    assert!(red(&unlit, 128) < 180);
+    assert_clean(&gpu);
+}
+
+/// The clouds (`clouds.cover`): from above, flat ground is darker in some
+/// places and as bright as without clouds in others, and a look at the sun
+/// from the darkest and the brightest of them finds its disc hidden and
+/// shown. Where the sky's clouds are is where their shadows come from.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn clouds_shade_the_ground_they_hide_the_sun_from() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::run_headless;
+    use glam::Vec2;
+    let gpu = gpu();
+    let n = 513;
+    let flat = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.5; n * n],
+    };
+    let map = source(flat, 8.0, 20.0, None);
+    let ground = 10.0;
+    let centre = Vec2::splat(4.0 * (n - 1) as f32);
+    let (w, h) = (256u32, 256u32);
+    // The wind is still, so every run sees the same sky.
+    let render = |clouds: &str, target2: Vec2, distance: f32, yaw: f32, pitch: f32, focus: f32| {
+        let mut app = App::new(map.clone()).with_tone(ToneParams {
+            bloom: 0.0,
+            ..Default::default()
+        });
+        app.settings += clouds;
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.fog = false;
+            view.camera.target = target2;
+            view.camera.distance = distance;
+            view.camera.yaw = yaw;
+            view.camera.pitch = pitch;
+            view.camera_focus = Some(focus);
+        }
+        run_headless(&gpu, &mut app, target(w, h), 8, config()).unwrap();
+        let fov = app.view().lock().unwrap().camera.fov_y;
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        (pixels, fov)
+    };
+    let on = "clouds.cover=0.55\nclouds.shadow=1\nclouds.wind=0\n";
+    let red = |p: &[u8], x: u32, y: u32| f32::from(p[((y * w + x) * 4) as usize]);
+    // Straight down (as near as the camera's up allows).
+    let down = std::f32::consts::FRAC_PI_2 - 1e-4;
+    let distance = 3000.0;
+    let (clear, fov) = render("", centre, distance, 0.0, down, ground);
+    let (shaded, _) = render(on, centre, distance, 0.0, down, ground);
+    let mut spots: Vec<(f32, u32, u32)> = (16..240)
+        .step_by(4)
+        .flat_map(|y| (16..240).step_by(4).map(move |x| (x, y)))
+        .map(|(x, y)| (red(&shaded, x, y) / red(&clear, x, y).max(1.0), x, y))
+        .collect();
+    spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (dark, bright) = (spots[0], spots[spots.len() - 1]);
+    assert!(
+        dark.0 < 0.7 && bright.0 > 0.97,
+        "darkest {dark:?}, brightest {bright:?}"
+    );
+    let sun = ae_render::terrain::sun::direction();
+    let disc = |(_, x, y): (f32, u32, u32)| {
+        let metres = 2.0 * distance * (fov * 0.5).tan() / h as f32;
+        let spot = centre + (Vec2::new(x as f32, y as f32) + 0.5 - 128.0) * metres;
+        // The eye above the ground on the spot's line to the sun.
+        let focus = ground + 60.0;
+        let at = spot + Vec2::new(sun.x, sun.z) / sun.y * (focus - ground);
+        let (sky, _) = render(on, at, 40.0, (-sun.x).atan2(-sun.z), -sun.y.asin(), focus);
+        red(&sky, w / 2, h / 2)
+    };
+    let (hidden, shown) = (disc(dark), disc(bright));
+    assert!(
+        hidden < 240.0 && shown > 250.0,
+        "the disc: {hidden} from the shade, {shown} from the light"
+    );
     assert_clean(&gpu);
 }
 
@@ -5407,16 +5521,16 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
             base(&luma_on)
         );
         eprintln!("  mean {mean_off:.1} / {mean_on:.1}; sd {sd_off:.2} / {sd_on:.2}");
-        // Measured above the baseline: mud 0.56 off, 0.21 at degree 0.1,
-        // 0.02 on; grass 0.41 off, 0.25, 0.11 on (its low contrast leaves
-        // the macro variation a baseline of 0.4-0.5).
+        // Measured above the baseline: mud 0.44 off, 0.20 at degree 0.1,
+        // 0.09 on; grass 0.35 off, 0.17, 0.12 on. The patches of settled
+        // soil hide part of the repeat without anti-tiling too.
         assert!(c_off > 0.3, "without anti-tiling the field repeats: {c_off:.3}");
         assert!(
             c_soft < c_off * 0.7 && c_soft > c_on,
             "a tenth of the degree is partway: {c_soft:.3} against {c_off:.3} off and {c_on:.3} on"
         );
         assert!(
-            c_on < c_off * 0.35,
+            c_on < c_off * 0.4,
             "anti-tiling breaks the repeat: {c_on:.3} against {c_off:.3}"
         );
         assert!(
@@ -5429,6 +5543,114 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
         );
     }
     assert_clean(&gpu);
+}
+
+/// The surface may tint or distort the shore, but it must not replace
+/// sand on the left and rock on the right with an unrelated texture.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn submerged_materials_survive_zoom_and_surface_toggle() {
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let cells = CellArray::new((256, 256), |_, _| -1.5, |x, _| if x < 128 { 2 } else { 3 });
+    let map = TerrainSource::cells(Arc::new(cells), 8.0, None, Some(0.0));
+    let mut app = App::new(Arc::new(map))
+        .with_tileset(Arc::new(ae_render::terrain::tileset::temperate(128)))
+        .with_water()
+        .with_water_tiers(WaterTiers {
+            refract: true,
+            waves: true,
+            ..Default::default()
+        });
+    let view = app.view();
+    {
+        let mut v = view.lock().unwrap();
+        v.camera.target = glam::Vec2::splat(1024.0);
+        v.camera.pitch = 1.55;
+        v.time = Some(0.0);
+        v.fog = false;
+    }
+    let mut headless = Headless::new(&gpu, &mut app, target(256, 192), config()).unwrap();
+    let mut samples = Vec::new();
+    for distance in [120, 240, 480, 960] {
+        view.lock().unwrap().camera.distance = distance as f32;
+        for water in [false, true] {
+            view.lock().unwrap().water = water;
+            headless.frames(&mut app, 6).unwrap();
+            headless.wait().unwrap();
+            let pixels = app.readback().unwrap();
+            capture(&format!("shelf-{distance}-{water}"), &pixels, 256, 192);
+            // Sample two strips well away from the warped boundary.
+            let red = |x: usize| {
+                let sum: u32 = (48..144)
+                    .map(|y| {
+                        let start = (y * 256 + x) * 4;
+                        pixels[start..start + 32 * 4]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|p| u32::from(p[0]))
+                            .sum::<u32>()
+                    })
+                    .sum();
+                sum / (96 * 32)
+            };
+            samples.push((distance, water, red(24), red(200)));
+        }
+    }
+    RenderApp::destroy(&mut app, &gpu);
+    drop(headless);
+    assert_clean(&gpu);
+    for (distance, water, sand, rock) in samples {
+        assert!(
+            sand > rock + 10,
+            "at {distance} m with surface {water}: sand {sand}, rock {rock}"
+        );
+    }
+}
+
+/// An even shelf viewed from above. At about five metres per pixel the
+/// weed beds should read as a subtle tint, without a second population
+/// of dark pixels or bright bands of repeated breaking waves.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn distant_shelf_filters_weeds_and_breakers() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::run_headless;
+
+    let gpu = gpu();
+    let (heights, scale, offset) = Heightmap::from_cells((256, 256), |_, _| -0.75, None);
+    let info = TerrainInfo::new(&heights, 8.0, scale, offset, Some(0.0));
+    let mut app = App::new(Arc::new(TerrainSource::corners(heights, info)))
+        .with_water()
+        .with_water_tiers(WaterTiers {
+            waves: true,
+            refract: true,
+            ..Default::default()
+        });
+    {
+        let view = app.view();
+        let mut v = view.lock().unwrap();
+        v.camera.target = glam::Vec2::splat(1024.0);
+        v.camera.distance = 1200.0;
+        v.camera.pitch = 1.55;
+        v.camera.fov_y = 0.8;
+        v.time = Some(0.0);
+        v.fog = false;
+    }
+    run_headless(&gpu, &mut app, target(192, 192), 12, config()).unwrap();
+    let pixels = app.readback().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+    assert_clean(&gpu);
+    capture("distant_shelf", &pixels, 192, 192);
+    let mut red: Vec<_> = pixels.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+    red.sort_unstable();
+    let low = red[red.len() / 20];
+    let high = red[red.len() * 19 / 20];
+    assert!(
+        low > 50 && high < 245 && high - low < 22,
+        "shelf red codes {low}..{high}"
+    );
 }
 
 /// The M16.2 coast fixture renders (criterion 4): the map the client's
@@ -5515,7 +5737,7 @@ fn coast_fixture_renders() {
 
 /// M13 stage 3: unlit content in a BT.2020 working space reaches SDR within
 /// one 8-bit code of the same content lit in BT.709. The sky is the unlit
-/// case (the clear colour, converted into the working space and back by the
+/// case (the sky, converted into the working space and back by the
 /// tonemap): a camera looking up sees only it, and the default curve's clamp
 /// is a linear read.
 #[test]
@@ -5552,7 +5774,7 @@ fn bt2020_unlit_content_reaches_sdr_within_one_code() {
             let view = app.view();
             let mut view = view.lock().unwrap();
             view.camera.target = Vec2::new(256.0, 256.0);
-            // Up: the clear colour (the sky) fills the frame, no terrain.
+            // Up: the sky fills the frame, no terrain.
             view.camera.pitch = -1.4;
             view.camera.distance = 100.0;
             view.fog = false;
@@ -5902,7 +6124,7 @@ fn hdr10_bt2020_working_space_maps_to_the_output_once() {
             let view = app.view();
             let mut view = view.lock().unwrap();
             view.camera.target = Vec2::new(256.0, 256.0);
-            // Up: the clear colour (the sky) fills the frame.
+            // Up: the sky fills the frame.
             view.camera.pitch = -1.4;
             view.camera.distance = 100.0;
             view.fog = false;
@@ -11803,9 +12025,9 @@ fn decal_normals_follow_the_footprint_and_compose() {
         },
         decal(7, 3, 0.0),
     ];
-    let render = |camera: Camera, tileset: Option<Arc<Tileset>>, relief, debug| {
+    let render_decals = |decals: &[Decal], camera: Camera, tileset: Option<Arc<Tileset>>, relief, debug| {
         let feed = Arc::new(DecalFeed::default());
-        feed.place_all(&decals);
+        feed.place_all(decals);
         let mut app = App::new(source.clone()).with_decals(DecalsSetup {
             atlas: Some(atlas.clone()),
             debug,
@@ -11841,6 +12063,7 @@ fn decal_normals_follow_the_footprint_and_compose() {
             }))
         })
     };
+    let render = |camera, tileset, relief, debug| render_decals(&decals, camera, tileset, relief, debug);
     let u = Vec3::new(-0.4, 1.0, 0.0);
     let v = Vec3::new(0.0, 1.0, -0.8);
     let rotated_u = Vec3::new(0.0, 1.0, -0.4);
@@ -11914,13 +12137,18 @@ fn decal_normals_follow_the_footprint_and_compose() {
             *normal = [128, 179];
         }
     }
-    let normals = render(camera, Some(Arc::new(tileset)), normal, DecalDebug::Normal);
+    let tileset = Some(Arc::new(tileset));
+    let normals = render(camera, tileset.clone(), normal, DecalDebug::Normal);
     let terrain = normals[7].normalize();
+    // The patches of settled soil flatten part of it: 0.26 here.
     assert!(
-        terrain.z > 0.3,
+        terrain.z > 0.25,
         "the tileset's detail normal should tilt along Z: {terrain}"
     );
-    let expected = glam::Quat::from_rotation_arc(Vec3::Y, terrain) * u.normalize();
+    // They lie unevenly, so the ground under the ramp is measured in its own
+    // place, through the flat decal.
+    let under = render_decals(&[decal(0, 3, 0.0)], camera, tileset, normal, DecalDebug::Normal)[0].normalize();
+    let expected = glam::Quat::from_rotation_arc(Vec3::Y, under) * u.normalize();
     assert!(normals[0].distance(expected) < 0.02, "{} vs {expected}", normals[0]);
     assert_clean(&gpu);
 }
@@ -12000,10 +12228,17 @@ fn water_volume_shows_snells_window_and_crosses_the_near_plane_smoothly() {
     let sky = surface_only.readback().unwrap();
     let pixel = |x, y| ((y * extent.width + x) * 4) as usize;
     let center = pixel(extent.width / 2, extent.height / 2);
-    let sky_color = &sky[center..center + 3];
-    assert!(sky.as_chunks::<4>().0.iter().filter(|p| &p[..3] == sky_color).count() > below.len() / 8);
+    // The dome varies by direction. Compare against the unoccluded sky
+    // along each ray so a leak anywhere in the frame fails the test.
+    let rays = sky.as_chunks::<4>().0;
+    assert!(rays.iter().filter(|p| p[2] > p[1] && p[1] > p[0]).count() > rays.len() / 2);
     assert!(
-        below.as_chunks::<4>().0.iter().all(|p| &p[..3] != sky_color),
+        below
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rays)
+            .all(|(p, sky)| p[..3] != sky[..3]),
         "no clear sky below the water"
     );
     let center_color = &below[center..center + 3];

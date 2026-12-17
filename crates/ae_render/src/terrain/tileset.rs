@@ -433,14 +433,42 @@ enum Recipe {
     },
 }
 
+// Gravel embedded in the soil. A dark rim under the raised centre
+// survives in the albedo when the normal map filters down at distance.
+fn gravel(u: f32, v: f32, seed: u32, grain: f32, amount: f32, h: f32, soil: [f32; 3]) -> (f32, [f32; 3]) {
+    let (d, _, id) = cellular(u + grain * 0.002, v, 39, seed);
+    let r = d / (0.07 + 0.35 * unit(id).powi(3));
+    let rim = (1.0 - smooth(0.8, 1.42, r)) * amount;
+    let stone = (1.0 - smooth(0.5, 1.0, r)) * amount;
+    let mineral = scale3(
+        [0.34, 0.29, 0.23],
+        0.48 + unit(id.rotate_left(16)) * 0.76 + grain * 0.25,
+    );
+    (
+        h + stone * 0.22 - rim * 0.04,
+        mix3(scale3(soil, 1.0 - 0.6 * rim), mineral, stone),
+    )
+}
+
 fn sample(recipe: Recipe, u: f32, v: f32, seed: u32) -> (f32, [f32; 3]) {
     match recipe {
         Recipe::Grass { base, tip } => {
-            let clumps = fbm(u, v, 6, 4, 0.5, seed) * 0.5 + 0.5;
-            let blades = fbm(u, v, 48, 2, 0.5, seed + 1) * 0.5 + 0.5;
-            let h = clumps * 0.6 + blades * 0.4;
-            let tint = fbm(u, v, 3, 3, 0.5, seed + 2) * 0.5 + 0.5;
-            (h, scale3(mix3(base, tip, tint * 0.7 + blades * 0.3), 0.75 + 0.5 * h))
+            // Tufts over bare loam. Two crossed grain directions keep the
+            // blades narrow, with integer UV transforms for seamless wrapping.
+            let cover = fbm(u, v, 5, 5, 0.62, seed);
+            let grain = fbm(u, v, 64, 2, 0.6, seed + 1);
+            let blades = gradient((3.0 * u + v) * 64.0, v * 64.0, 64, seed + 2).max(gradient(
+                (2.0 * v - u) * 64.0,
+                u * 64.0,
+                64,
+                seed + 3,
+            ));
+            let grass = smooth(-0.19, 0.09, cover + grain * 0.21 + blades * 0.13);
+            let tips = smooth(0.04, 0.68, blades + grain * 0.35);
+            let foliage = mix3(base, tip, tips);
+            let loam = scale3([0.16, 0.10, 0.055], 0.85 + 0.65 * grain);
+            let h = 0.34 + 0.21 * cover + 0.12 * grain + grass * (0.14 + 0.18 * tips);
+            gravel(u, v, seed + 4, grain, 1.0 - grass, h, mix3(loam, foliage, grass))
         }
         Recipe::Forest => {
             let (d1, _, id) = cellular(u, v, 14, seed);
@@ -459,7 +487,11 @@ fn sample(recipe: Recipe, u: f32, v: f32, seed: u32) -> (f32, [f32; 3]) {
             (h, scale3(mix3(dark, light, broad * 0.6 + r * 0.25 + grain * 0.15), 1.0))
         }
         Recipe::Rock { light, dark, strata } => {
-            let ridged = 1.0 - fbm(u, v, 4, 5, 0.55, seed).abs();
+            // Fracture the strata along irregular, eroded joints.
+            let erosion = fbm(u, v, 5, 6, 0.62, seed);
+            let ridged = 1.0 - erosion.abs();
+            let u = u + 0.09 * erosion;
+            let v = v + 0.06 * fbm(u, v, 8, 5, 0.6, seed + 3);
             let (d1, d2, id) = cellular(u, v, 6, seed + 1);
             let crack = smooth(0.0, 0.08, d2 - d1);
             let bands = (std::f32::consts::TAU * (v * strata + fbm(u, v, 2, 2, 0.5, seed + 2) * 0.6)).sin() * 0.5 + 0.5;
@@ -469,18 +501,19 @@ fn sample(recipe: Recipe, u: f32, v: f32, seed: u32) -> (f32, [f32; 3]) {
                 light,
                 (ridged * 0.5 + bands * 0.3 + unit(id) * 0.2).clamp(0.0, 1.0),
             );
-            (h, scale3(col, 0.55 + 0.45 * crack))
+            (h, scale3(col, (0.32 + 0.68 * crack) * (0.78 + 0.7 * erosion)))
         }
         Recipe::Pebbles { stone, fill, cells } => {
-            let (d1, _, id) = cellular(u, v, cells, seed);
-            let dome = (1.0 - d1 / 0.6).max(0.0);
+            let grit = fbm(u, v, 82, 2, 0.6, seed + 1);
+            let (d1, _, id) = cellular(u + grit * 0.003, v, cells, seed);
+            let dome = (1.0 - d1 / (0.12 + 0.38 * unit(id))).max(0.0);
             let stone_h = dome.sqrt();
-            let is_stone = smooth(0.05, 0.2, stone_h);
-            let fine = fbm(u, v, 32, 2, 0.5, seed + 1) * 0.5 + 0.5;
-            let h = stone_h * (0.7 + 0.3 * unit(id)) * 0.85 + fine * 0.15;
+            let is_stone = smooth(0.08, 0.58, stone_h);
+            let fine = fbm(u, v, 7, 4, 0.6, seed + 2) + grit * 0.45;
+            let h = 0.21 + stone_h * 0.43 + fine * 0.26;
             let col = mix3(
-                scale3(fill, 0.8 + 0.4 * fine),
-                scale3(stone, 0.75 + 0.5 * unit(id)),
+                scale3(fill, 0.71 + 0.55 * fine),
+                scale3(stone, 0.36 + 0.47 * unit(id.rotate_left(16)) + 0.2 * grit),
                 is_stone,
             );
             (h, col)
@@ -488,15 +521,29 @@ fn sample(recipe: Recipe, u: f32, v: f32, seed: u32) -> (f32, [f32; 3]) {
         Recipe::Mud { wet, dry } => {
             let puddles = fbm(u, v, 4, 4, 0.5, seed) * 0.5 + 0.5;
             let fine = fbm(u, v, 24, 3, 0.5, seed + 1) * 0.5 + 0.5;
-            let h = puddles * 0.7 + fine * 0.3;
-            (h, mix3(wet, dry, smooth(0.35, 0.65, h)))
+            let grit = fbm(u, v, 105, 2, 0.6, seed + 2);
+            let crust = smooth(0.36, 0.58, puddles + 0.33 * (fine - 0.5) + grit * 0.09);
+            let h = puddles * 0.62 + fine * 0.26 + crust * (0.12 + grit * 0.16);
+            let soil = scale3(mix3(wet, dry, crust), 0.92 + grit * 0.52);
+            gravel(u, v, seed + 4, grit, crust, h, soil)
         }
         Recipe::Cracked { clay, crack } => {
-            let (d1, d2, id) = cellular(u, v, 10, seed);
-            let edge = smooth(0.0, 0.06, d2 - d1);
-            let plate = fbm(u, v, 16, 2, 0.5, seed + 1) * 0.5 + 0.5;
-            let h = edge * (0.7 + 0.2 * unit(id) + 0.1 * plate);
-            (h, mix3(crack, scale3(clay, 0.85 + 0.3 * plate), edge))
+            let plate = fbm(u, v, 6, 6, 0.6, seed + 1);
+            let grit = fbm(u, v, 96, 2, 0.5, seed + 2);
+            let (d1, d2, id) = cellular(u + plate * 0.032, v + grit * 0.004, 14, seed);
+            let edge = smooth(0.0, 0.09, d2 - d1);
+            let exposed = smooth(-0.23, 0.15, plate + grit * 0.16);
+            let h = 0.46 + exposed * (edge * (0.22 + 0.13 * unit(id)) - 0.19) + 0.14 * plate + grit * 0.09;
+            let col = scale3(clay, 0.62 + 0.3 * plate + 0.26 * grit + 0.18 * unit(id) * exposed);
+            gravel(
+                u,
+                v,
+                seed + 4,
+                grit,
+                1.0 - exposed,
+                h,
+                mix3(col, crack, (1.0 - edge) * exposed),
+            )
         }
     }
 }
@@ -664,7 +711,7 @@ fn build(
         blend_depth: 0.22,
         detail_tilt: 0.35,
         warp: (2.0, 40.0),
-        macro_variation: (0.22, 150.0),
+        macro_variation: (0.25, 120.0),
     };
     debug_assert_eq!(t.validate(), Ok(()));
     t
@@ -683,8 +730,8 @@ pub fn temperate(size: u32) -> Tileset {
         (
             "grass",
             Recipe::Grass {
-                base: [0.08, 0.14, 0.03],
-                tip: [0.20, 0.26, 0.06],
+                base: [0.054, 0.090, 0.032],
+                tip: [0.29, 0.34, 0.105],
             },
             24.0,
             1.0,

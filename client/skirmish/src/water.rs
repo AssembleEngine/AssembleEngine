@@ -77,7 +77,6 @@ fn fullscreen<M>(g: &mut Graph<M>, name: &str, fragment: &'static [u8]) -> Pipel
 pub struct Refraction {
     pub color: ImageId,
     pub caustics: ImageId,
-    pub seabed: ImageId,
 }
 
 impl Refraction {
@@ -94,7 +93,6 @@ impl Refraction {
                 Class::Transient,
             ),
             caustics: g.engine_image("engine.water.caustics"),
-            seabed: g.engine_image("engine.water.seabed"),
         }
     }
 }
@@ -137,6 +135,7 @@ impl Water {
             .color_clear(refraction.color, clear)
             .sampled(targets.scene, fs)
             .sampled(targets.depth, fs)
+            .sampled(targets.visibility, fs)
             .sampled(refraction.caustics, fs)
             .uniform(terrain.frame, gs)
             .uniform(terrain.table, gs);
@@ -161,7 +160,8 @@ impl Water {
             if let Some(sun) = sun {
                 push.image(7, r.sampled(sun.mask)).image(8, r.sampled(sun.tint));
             }
-            push.image(12, r.sampled(w.targets.scene))
+            push.image(9, r.sampled(w.targets.visibility))
+                .image(12, r.sampled(w.targets.scene))
                 .image(13, r.sampled(w.targets.depth))
                 .image(14, r.sampled(refraction.caustics));
             if let Some((patch, image)) = w.ride {

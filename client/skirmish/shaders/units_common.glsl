@@ -63,6 +63,8 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     uvec4 lists;              // x: the placement records' first word in each visible list (placedUnit); y: the selection's buffer (bindless index); z: its words (0: none selected)
     uvec4 pose;               // x: the custom records' first cell; y: seconds a sim frame (float bits); z: the palette's first pose scratch entry; w: the pose's most workgroups
     vec4 lod;                 // x: the most pixels a level of detail's error may cover (0: the full level everywhere); y: 1 = tint units by their level; z: the triangle budget a pixel of the unit's box (0: none)
+    vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
+    uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).
@@ -131,6 +133,7 @@ uint levelAt(uint i) { return u.lists.x + 8u * u.counts.y + i; }
 #define sunShadowTex AE_S2D(1, 1)
 
 #include "unit_shadows.glsl"
+#include "clouds.glsl"
 
 // Sunlight reaching world point p (normal n) past the units; `tint` past
 // the particles. Handles: the units' shadow map 2 with the nearest
@@ -148,14 +151,15 @@ float unitSunAt(vec3 p, vec3 n, out vec3 tint) {
 }
 #endif
 
-// Sunlight reaching world point p past the hills (terrain_shading.glsl's
+// Sunlight reaching world point p past the hills and the clouds (terrain_shading.glsl's
 // sunAt with the units' uniforms).
 float sunAt(vec3 p) {
+    float clouds = cloudSunAt(u.clouds, u.cloudMap, u.sun.xyz, p);
     if ((u.counts.z & 1u) == 0u) {
-        return 1.0;
+        return clouds;
     }
     vec2 s = textureLod(sunShadowTex, (p.xz / u.map.x + 0.5) * u.map.yz, 0.0).rg;
-    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.x) + (s.x - s.y), s.x - p.y);
+    return clouds * (1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.x) + (s.x - s.y), s.x - p.y));
 }
 
 float attrf(uint a, uint i) { return uintBitsToFloat(inst.words[a * u.counts.y + i]); }

@@ -18,6 +18,7 @@
 #![allow(dead_code)] // the port is in progress: removed when every feature is wired
 
 mod beams;
+mod clouds;
 mod colorspace;
 mod decals;
 mod effects;
@@ -162,6 +163,7 @@ struct Scene {
     feed_refract: bool,
     shadows: Option<shadows::Shadows>,
     hills: hills::Hills,
+    clouds: clouds::Clouds,
     slopes: slopes::Slopes,
     pyramid: pyramid::Pyramid,
     lights: lights::Lights,
@@ -203,6 +205,10 @@ fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
 
 fn hills_of(s: &mut Scene) -> &mut hills::Hills {
     &mut s.hills
+}
+
+fn clouds_of(s: &mut Scene) -> &mut clouds::Clouds {
+    &mut s.clouds
 }
 
 fn slopes_of(s: &mut Scene) -> &mut slopes::Slopes {
@@ -277,11 +283,13 @@ impl SceneModule for Scene {
         // The hills' shadows first: everything that shades samples them.
         let heights = g.engine_image("engine.ground.heights");
         let hills = hills::Hills::declare(g, &c, heights, samplers, hills_of);
+        // The clouds' noise: they take the sun with the hills.
+        let clouds = clouds::Clouds::declare(g, &c, samplers, clouds_of);
         // The ground's slopes too (its normal).
         let slopes = slopes::Slopes::declare(g, &c, heights, samplers, slopes_of);
         // And the LOD's error pyramid.
         let pyramid = pyramid::Pyramid::declare(g, &c, heights, samplers, pyramid_of);
-        let ground = terrain::GroundInputs::declare(g, heights, hills.image, slopes.image, &pyramid);
+        let ground = terrain::GroundInputs::declare(g, heights, hills.image, slopes.image, clouds.image, &pyramid);
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
         let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
@@ -297,7 +305,7 @@ impl SceneModule for Scene {
         let refract = c.water && (c.tiers.refract || c.tiers.volume);
         let reflect_tier = c.water && c.tiers.reflect;
         let refraction = refract.then(|| water::Refraction::declare(g, w, h));
-        // The sky behind the terrain: its radiance, stored exposed like the
+        // The horizon radiance for the clears, exposed like the
         // scene.
         let sky = lighting::sky_radiance(c.working, c.sky_lux);
         let e = lighting::exposure(c.ev100);
@@ -315,7 +323,7 @@ impl SceneModule for Scene {
             lights.buffers,
             samplers,
             frame_tail,
-            refraction.map(|r| r.seabed),
+            refract,
             |s: &mut Scene| &mut s.terrain,
         );
         // The waves, the mesh and the shore field.
@@ -449,7 +457,7 @@ impl SceneModule for Scene {
             u.declare_draw(g, shading, sun, units_of);
         }
         // MSAA: every kind shaded, the samples averaged in.
-        shading.declare_resolve(g, clear, (w, h));
+        shading.declare_resolve(g, (w, h));
         // With refraction the particles' sim runs before the view under the
         // water, which draws the split's particles below the surface.
         let split_waves = wave_images.map(|w| w.waves).filter(|_| split);
@@ -530,6 +538,7 @@ impl SceneModule for Scene {
             feed_refract: false,
             shadows,
             hills,
+            clouds,
             slopes,
             pyramid,
             lights,
@@ -562,6 +571,7 @@ impl SceneModule for Scene {
                 *new = old;
             }
             scene.hills.baked = old.hills.baked;
+            scene.clouds.baked = old.clouds.baked && old.clouds.image.is_some();
             scene.slopes.baked = old.slopes.baked;
             scene.pyramid.baked = old.pyramid.baked;
             scene.explode = old.explode;
@@ -745,6 +755,7 @@ impl SceneModule for Scene {
             }
         }
         self.hills.update(f, up);
+        let clouds = self.clouds.update(f, ix);
         self.slopes.update(f);
         self.pyramid.update(f);
         let c = &self.config;
@@ -770,6 +781,7 @@ impl SceneModule for Scene {
                 water_drawn,
                 unit_shadow,
                 relief: c.relief,
+                clouds,
             },
         );
         let mut tail = Vec::new();
@@ -791,7 +803,7 @@ impl SceneModule for Scene {
         };
         if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
             u.ride = ride.filter(|_| u.waves.is_some());
-            u.update(c, f, feed, ix, unit_shadow, up);
+            u.update(c, f, feed, ix, unit_shadow, clouds, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
         if let Some(wt) = self.water.as_mut() {
@@ -810,7 +822,7 @@ impl SceneModule for Scene {
             p.ride = ride;
             p.water_drawn = water_drawn;
             let tint = (casting && tinted).then_some(unit_shadow);
-            p.update(c, f, ix, tint, &mut self.lights.dynamic, up);
+            p.update(c, f, ix, tint, clouds, &mut self.lights.dynamic, up);
         }
         if let Some(b) = self.beams.as_mut() {
             b.update(c, f, &self.started.lines, ix, &mut self.lights.dynamic, up);

@@ -35,6 +35,8 @@ Swell surfaceSwell() {
 // The ripple loop's length (detail.rs RIPPLE_LOOP) and the octaves' scale.
 const float RIPPLE_LOOP = 12.0;
 const float OCTAVE_SCALE = 0.021;
+// Metres a pixel over which they go over to an untiled copy.
+const vec2 RIPPLE_UNTILED = vec2(0.3, 0.5);
 
 vec3 animatedNormal(vec2 uv, float t) {
     float frames = float(textureSize(rippleTex, 0).z);
@@ -45,37 +47,69 @@ vec3 animatedNormal(vec2 uv, float t) {
     return mix(a, b, f - f0) * 2.0 - 1.0;
 }
 
-// The static map without its tiling (Heitz and Neyret's stochastic tiling):
-// a triangle lattice over the texture, each vertex its own random offset
-// and rotation; a point blends its triangle's three samples, normalised to
-// keep the slope variance. The slope in the uv frame.
-vec2 untiledNormal(vec2 uv, float lod) {
+// A texture without its tiling (Heitz and Neyret's stochastic tiling): a
+// triangle lattice over it, each vertex its own random offset and rotation;
+// a point blends its triangle's three samples, normalised to keep the slope
+// variance.
+struct Untiled {
+    vec3 w;
+    mat2 rot[3];
+    vec2 offset[3];
+};
+
+Untiled untile(vec2 uv) {
     const mat2 TO_SKEWED = mat2(1.0, -0.57735027, 0.0, 1.15470054);
     vec2 skewed = TO_SKEWED * (uv * 1.7);
     ivec2 base = ivec2(floor(skewed));
     vec3 b = vec3(fract(skewed), 0.0);
     b.z = 1.0 - b.x - b.y;
     ivec2 v[3];
-    vec3 w;
+    Untiled o;
     if (b.z > 0.0) {
-        w = vec3(b.z, b.y, b.x);
+        o.w = vec3(b.z, b.y, b.x);
         v[0] = base; v[1] = base + ivec2(0, 1); v[2] = base + ivec2(1, 0);
     } else {
-        w = vec3(-b.z, 1.0 - b.y, 1.0 - b.x);
+        o.w = vec3(-b.z, 1.0 - b.y, 1.0 - b.x);
         v[0] = base + ivec2(1, 1); v[1] = base + ivec2(1, 0); v[2] = base + ivec2(0, 1);
     }
-    w = w * w;
-    vec2 n = vec2(0.0);
+    o.w = o.w * o.w;
+    o.w /= sqrt(dot(o.w, o.w));
     for (int k = 0; k < 3; ++k) {
         uint h = uint(v[k].x) * 0x8da6b343u ^ uint(v[k].y) * 0xd8163841u;
         h ^= h >> 13; h *= 0x85ebca6bu; h ^= h >> 16;
         float a = float(h & 0xffu) * (6.2831853 / 256.0);
-        vec2 offset = vec2(float((h >> 8) & 0xfffu), float(h >> 20)) / 4096.0;
-        mat2 r = mat2(cos(a), sin(a), -sin(a), cos(a));
-        vec2 nk = textureLod(staticTex, r * uv + offset, lod).xy * 2.0 - 1.0;
-        n += w[k] * (transpose(r) * nk);
+        o.offset[k] = vec2(float((h >> 8) & 0xfffu), float(h >> 20)) / 4096.0;
+        o.rot[k] = mat2(cos(a), sin(a), -sin(a), cos(a));
     }
-    return n / sqrt(dot(w, w));
+    return o;
+}
+
+// The static map's slope in the uv frame, untiled.
+vec2 untiledNormal(vec2 uv, float lod) {
+    Untiled m = untile(uv);
+    vec2 n = vec2(0.0);
+    for (int k = 0; k < 3; ++k) {
+        vec2 nk = textureLod(staticTex, m.rot[k] * uv + m.offset[k], lod).xy * 2.0 - 1.0;
+        n += m.w[k] * (transpose(m.rot[k]) * nk);
+    }
+    return n;
+}
+
+// The ripple loop, untiled.
+vec3 untiledRipples(vec2 uv, vec2 dx, vec2 dy, float t) {
+    float frames = float(textureSize(rippleTex, 0).z);
+    float f = fract(t / RIPPLE_LOOP) * frames;
+    float f0 = floor(f), f1 = mod(f0 + 1.0, frames);
+    Untiled m = untile(uv);
+    vec3 n = vec3(0.0);
+    for (int k = 0; k < 3; ++k) {
+        vec2 at = m.rot[k] * uv + m.offset[k], ax = m.rot[k] * dx, ay = m.rot[k] * dy;
+        vec3 nk = mix(textureGrad(rippleTex, vec3(at, f0), ax, ay).xyz, textureGrad(rippleTex, vec3(at, f1), ax, ay).xyz,
+                      f - f0) * 2.0 - 1.0;
+        n += vec3(m.w[k] * (transpose(m.rot[k]) * nk.xy), m.w[k] * nk.z);
+    }
+    n.z /= m.w.x + m.w.y + m.w.z;
+    return n;
 }
 
 const int CHURN_OCTAVES = 3;
@@ -142,51 +176,65 @@ vec2 fineSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix) {
     return untiledNormal(uv, lod) * exp2(0.45 * min(lod, 5.0)) * 0.8 * patches * resolved;
 }
 
-// The swell's own crests breaking on the shore (after Recoil's shore waves
-// and 0 A.D.'s look), keeping the swell's period. A crest's phase is the
-// swell's plus its travel time to the shore (the shore field), so further
-// out it runs ahead and turns to meet the beach. It foams where the water
-// is shallower than ~1.3 wave heights, densest on its face, trailing a
-// wash; the waterline runs up and back with the swell, foaming as it
-// rises. `still` is the depth under the rest level, `water` under the
-// displaced surface; the foam's strength.
+// The swell breaking on the shore (after Recoil's shore waves and 0 A.D.'s
+// look), keeping the swell's periods. Waves slow down in the shallows and
+// turn to meet the beach, so a crest here is a contour of the travel time
+// to the shore (the shore field, smoothed): it runs straight in, whatever
+// the swell's own heading. A broad noise shifts its timing, so that long
+// beaches do not break all at once. It foams where the water is shallower
+// than ~1.3 wave heights, densest on its face, trailing a wash; the
+// waterline foams as each crest arrives. `still` is the depth under the
+// rest level, `water` under the displaced surface; the foam's strength.
 //
 // An RTS map's beaches are steep against the prototype's island (8 m
 // cells), so the depth rule alone leaves a strip a few metres wide: the
 // crests also break through the last SURF_SECONDS of their run in, some
-// 30 m, wherever the water is shallower than SURF_DEPTH.
+// 20 m, wherever the water is shallower than SURF_DEPTH.
 const float SURF_SECONDS = 10.0;
 const float SURF_DEPTH = 4.0;
+const float SURF_REACH = 50.0;  // seconds: no foam beyond, on any shelf
 float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind) {
-    if (still > SURF_DEPTH || water <= 0.0) return 0.0;
     vec2 uv = (p / u.map.w + 0.5) * u.height.zw;
-    float tau = min(textureLod(shoreTex, uv, 0.0).r, 20.0);
+    float tau = textureLod(shoreTex, uv, 0.0).r;
+    float tauPixel = fwidth(tau);
+    if (still > SURF_DEPTH || water <= 0.0 || tau >= SURF_REACH) return 0.0;
+    float shift = (valueNoise(p * 0.006 + 31.0) - 0.5) * 5.0;
     const int TRAINS[2] = int[2](0, 2);
     const float WEIGHT[2] = float[2](1.0, 0.35);
     float crests = 0.0, rise = 0.0;
     for (int k = 0; k < 2; ++k) {
         int i = TRAINS[k];
         float speed = SWELL_SPEED[i] * sqrt(sw.scale);
-        float swellPhase = swellPhase(sw, i, p, t);
-        float phase = swellPhase + tau * speed;
+        float phase = (t + tau) * speed + shift;
         // 0 as a crest passes, rising to 1 just before the next.
-        float s = fract((phase - 1.5707963) / 6.2831853);
+        float cycle = (phase - 1.5707963) / 6.2831853;
+        float s = fract(cycle);
         // Wider than the prototype's (0.9, 9): a crest must read from an
         // RTS camera.
-        crests += WEIGHT[k] * max(smoothstep(0.75, 1.0, s), exp(-s * 5.0));
-        float h = 0.5 + 0.5 * sin(swellPhase);
-        rise += SWELL_AMP[i] * h * cos(swellPhase) * speed;
+        float pulse = max(smoothstep(0.75, 1.0, s), exp(-s * 5.0));
+        // Each crest breaks in stretches of its own (one set of gaps for
+        // all of them reads as a grid); the next crest's begin in the
+        // trough, where there is no foam to jump.
+        float crest = mod(floor(cycle + 0.4), 64.0);
+        vec2 q = p * 0.02 + crest * vec2(17.3, 9.1);
+        pulse *= mix(0.25, 1.0, smoothstep(0.3, 0.6, valueNoise(q) * 0.7 + valueNoise(q * 2.3 + 7.1) * 0.3));
+        // Too fine for the pixels, the pulse tends to its mean (0.2): the
+        // same foam, without the bands.
+        crests += WEIGHT[k] * mix(pulse, 0.2, smoothstep(0.15, 0.5, tauPixel * speed / 6.2831853));
+        rise += SWELL_AMP[i] * (0.5 + 0.5 * sin(phase)) * cos(phase) * speed;
     }
     float height = (SWELL_AMP[0] + SWELL_AMP[2]) * sw.strength;
     float breakDepth = clamp(height / 0.78, 0.3, 1.8);
-    float surf = smoothstep(SURF_SECONDS, SURF_SECONDS * 0.3, tau) * (1.0 - smoothstep(SURF_DEPTH * 0.6, SURF_DEPTH, still));
-    float breaking = max(smoothstep(breakDepth * 1.25, breakDepth * 0.55, still), surf) * crests;
-    float runUp = max(1.0 - smoothstep(0.0, 0.3, water), 0.6 * smoothstep(3.0, 0.0, tau));
+    float surf = (1.0 - smoothstep(SURF_SECONDS * 0.3, SURF_SECONDS, tau)) * (1.0 - smoothstep(SURF_DEPTH * 0.6, SURF_DEPTH, still));
+    float breaking = max(1.0 - smoothstep(breakDepth * 0.55, breakDepth * 1.25, still), surf) * crests;
+    float runUp = max(1.0 - smoothstep(0.0, 0.3, water), 0.6 * (1.0 - smoothstep(0.0, 3.0, tau)));
     float edge = runUp * mix(0.3, 1.0, smoothstep(-0.05, 0.15, rise * sw.strength));
-    vec2 q = p * 0.025 + vec2(0.010, 0.006) * t;
-    float along = smoothstep(0.2, 0.7, valueNoise(q) * 0.7 + valueNoise(q * 2.3 + 7.1) * 0.3);
     float seaState = smoothstep(0.0, 0.5, sw.strength) * mix(0.8, 1.4, smoothstep(1.0, 4.0, sw.strength));
-    return (breaking * mix(0.5, 1.0, along) * 1.4 + edge) * seaState * mix(0.8, 1.0, wind);
+    // The outer breakers thin out with the distance to the shore, each
+    // stretch at its own reach, so the surf ends in no line.
+    float reach = mix(0.45, 1.0, valueNoise(p * 0.01 + vec2(0.004, 0.0024) * t)) * SURF_REACH;
+    float shore = 1.0 - smoothstep(0.2 * reach, reach, tau);
+    return (breaking * 1.4 + edge) * shore * seaState * mix(0.8, 1.0, wind);
 }
 
 // The swell's gradient as the surface shades it: each train fades out as
@@ -197,17 +245,34 @@ float shoreWaves(Swell sw, vec2 p, float t, float still, float water, float wind
 // faded, their slope counts as roughness, which shows only where the swell
 // is steeper than the fine ripples. Shading only: the patch's height, which
 // the floating units ride, keeps the whole swell.
+//
+// Straight trains also read as ruled stripes once many crests are in view.
+// From SWELL_BROKEN metres a pixel the shading goes over to the same trains
+// with their crests bent, and in groups that travel at half their speed.
 const vec2 SWELL_FADE = vec2(20.0, 8.0);
+const vec2 SWELL_BROKEN = vec2(0.3, 1.0);
 vec2 swellShadeGrad(Swell s, vec2 p, float t, float pix, out float lost) {
     vec2 grad = vec2(0.0);
     lost = 0.0;
+    float broken = smoothstep(SWELL_BROKEN.x, SWELL_BROKEN.y, pix);
     for (int i = 0; i < 3; ++i) {
         float k = SWELL_FREQ[i] * s.scale;
         float resolved = 1.0 - smoothstep(1.0 / SWELL_FADE.x, 1.0 / SWELL_FADE.y, pix * k / 6.2831853);
         float phase = swellPhase(s, i, p, t);
         float h = 0.5 + 0.5 * sin(phase);
         float a = SWELL_AMP[i] * k * s.strength;
-        grad += swellDir(s, i) * (a * h * cos(phase) * resolved);
+        float wave = h * cos(phase);
+        if (broken > 0.0) {
+            float travel = t * SWELL_SPEED[i] * sqrt(s.scale);
+            vec2 q = (p * k + swellDir(s, i) * (0.5 * travel)) / 6.2831853 + float(i) * vec2(37.7, 11.3);
+            // Three noises from one lattice: two bend the crests, one groups
+            // them.
+            vec3 n = valueNoise3(q * 0.33 + 19.1);
+            phase += 10.0 * (n.x - 0.5) + 5.0 * (n.y - 0.5);
+            float group = 1.8 * smoothstep(0.3, 0.75, n.z);
+            wave = mix(wave, group * (0.5 + 0.5 * sin(phase)) * cos(phase), broken);
+        }
+        grad += swellDir(s, i) * (a * wave * resolved);
         // The mean of (h cos)^2 over a period is 5/32.
         lost += a * a * (5.0 / 32.0) * (1.0 - resolved);
     }
@@ -225,10 +290,10 @@ struct Ocean {
 };
 
 // The surface at P (displaced), with `water` metres of water under it.
-Ocean oceanSurface(vec3 P, float t, float water) {
+Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     Ocean o;
     Swell sw = surfaceSwell();
-    float seabed = water - (P.y - u.water.x);  // depth under the rest level, signed
+    float seabed = water - (P.y - u.water.x) * waveWeight;  // depth under the rest level, signed
     float still = max(seabed, 0.0);
     vec2 uvPatch = patchUV(P.xz);
     float patchMix = patchWeight(uvPatch);
@@ -247,14 +312,24 @@ Ocean oceanSurface(vec3 P, float t, float water) {
     swellLost *= shore * shore;
     // The patch's waves include the whole swell: it comes off them as it
     // is, and goes back on as shaded.
-    vec2 slope = swellShade + (wave.xy - swellGrad) * (patchMix * 2.2);
+    vec2 slope = swellShade + (wave.xy - swellGrad) * (patchMix * waveWeight * 2.2);
     // The wind ripples flatten in the lee of land and in the shallows.
     float wind = smoothstep(0.5, 6.0, still);
 
     float ca = cos(radians(55.0)), sa = sin(radians(55.0));
     mat2 rot = mat2(ca, -sa, sa, ca);
     vec2 nUV = P.xz * OCTAVE_SCALE;
-    vec3 detail = animatedNormal(rot * nUV, t) + animatedNormal(transpose(rot) * nUV, t);
+    // From afar the loop's tile repeats across the view, a woven pattern.
+    float far = smoothstep(RIPPLE_UNTILED.x, RIPPLE_UNTILED.y, pix);
+    vec3 detail = vec3(0.0);
+    if (far < 1.0) {
+        detail = (animatedNormal(rot * nUV, t) + animatedNormal(transpose(rot) * nUV, t)) * (1.0 - far);
+    }
+    if (far > 0.0) {
+        // One copy stands for the two: their slopes add as noise does.
+        vec3 n = untiledRipples(nUV, dpx * OCTAVE_SCALE, dpy * OCTAVE_SCALE, t);
+        detail += vec3(n.xy * 1.4142, n.z * 2.0) * far;
+    }
     detail.xy *= mix(0.25, 1.0, wind);
 
     // Churn: the particles' (with their mean age) and a little at the edge.
@@ -301,7 +376,8 @@ Ocean oceanSurface(vec3 P, float t, float water) {
     float simBreak = smoothstep(0.55, 0.95, simCrest / max(still, 0.05)) * smoothstep(0.15, 0.5, simCrest)
         * (1.0 - smoothstep(2.5, 4.0, still));
     float simEdge = (1.0 - smoothstep(0.0, 0.3, water)) * smoothstep(0.1, 0.4, simCrest);
-    float shoreFoam = clamp(max(shoreWaves(sw, P.xz, t, still, water, wind), max(simBreak, simEdge))
+    float surfFoam = shoreWaves(sw, P.xz, t, still, water, wind);
+    float shoreFoam = clamp(max(surfFoam, max(simBreak, simEdge) * waveWeight)
         * (0.3 + foamTexel * 0.6), 0.0, 0.92);
     float white = smoothstep(0.0, 1.0, churnSample.b);
     // Lacier than the prototype's dense sheet (0.45 + 0.5 foam): against the

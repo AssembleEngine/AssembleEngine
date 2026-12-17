@@ -22,6 +22,13 @@ vec4 waterWave(vec2 world) {
     return textureLod(AE_S2D(WAVE_SAMPLE, WAVE_SAMPLER), patchUV(world), 0.0);
 }
 
+// The camera patch contains the full periodic swell. In a distant
+// view its height would print the patch on the shallow-water tint even
+// after the corresponding normal has filtered away. Shading only.
+float waveDetail(float metresPerPixel) {
+    return 1.0 - smoothstep(0.55, 2.0, metresPerPixel);
+}
+
 float waterDisplacement(vec2 world) {
     return waterWave(world).z * patchWeight(patchUV(world));
 }

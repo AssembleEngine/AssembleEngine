@@ -15,8 +15,8 @@
 //! 20 000 lx of sky on an upward-facing surface (the `tone.sun` and
 //! `tone.sky` settings override them), with tints normalised to unit
 //! luminance so the scalars are the illuminances. The
-//! sky's radiance is [[`sky_radiance`]] (the clear colour, the fog and the
-//! water's reflection).
+//! horizon and fog use [`sky_radiance`]. The visible sky varies with
+//! elevation and angle from the sun (`atmosphere.glsl`).
 
 /// One world unit is one metre (the renderer's terrain, units and lights).
 pub const WORLD_UNIT_METRES: f32 = 1.0;

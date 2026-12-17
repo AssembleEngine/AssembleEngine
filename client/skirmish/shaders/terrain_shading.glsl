@@ -8,6 +8,7 @@
 #define sunShadowTex AE_S2D(6, 1)
 
 #include "unit_shadows.glsl"
+#include "clouds.glsl"
 
 // Sunlight reaching world point p (normal n) past the units; `tint` past
 // the particles. Handles: the units' shadow map 7 with the comparison
@@ -36,15 +37,17 @@ vec3 unitShadowReceiver(vec3 world) {
     return vec3(world.x, clamp(ground, world.y - margin, world.y + margin), world.z);
 }
 
-// Sunlight reaching height `y` over world point `xz` past the hills: 1 at
+// Sunlight reaching height `y` over world point `xz` past the hills and
+// the clouds. Past the hills: 1 at
 // the lit height and above, 0 a metre or so (a third of a cell on coarse
 // maps) under the umbra's. With FLAG_SHADOWS off, 1.
 float sunAt(vec2 xz, float y) {
+    float clouds = cloudSunAt(u.clouds, u.cloudMap, u.sun.xyz, vec3(xz.x, y, xz.y));
     if ((u.cfg.z & FLAG_SHADOWS) == 0u) {
-        return 1.0;
+        return clouds;
     }
     vec2 s = textureLod(sunShadowTex, (xz / u.map.w + 0.5) * u.height.zw, 0.0).rg;
-    return 1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.w) + (s.x - s.y), s.x - y);
+    return clouds * (1.0 - smoothstep(0.0, max(1.0, 0.8 * u.map.w) + (s.x - s.y), s.x - y));
 }
 
 // Vision (fog of war): two bit planes over the vision grid, line of sight
@@ -109,5 +112,21 @@ float valueNoise(vec2 p) {
     ivec2 k = ivec2(i);
     float a = hash12(vec2(k)), b = hash12(vec2(k + ivec2(1, 0))), c = hash12(vec2(k + ivec2(0, 1))),
           d = hash12(vec2(k + ivec2(1, 1)));
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
+}
+
+// Three independent ones, for little more than the price of one.
+vec3 hash32(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+vec3 valueNoise3(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 t = f * f * (3.0 - 2.0 * f);
+    ivec2 k = ivec2(i);
+    vec3 a = hash32(vec2(k)), b = hash32(vec2(k + ivec2(1, 0))), c = hash32(vec2(k + ivec2(0, 1))),
+         d = hash32(vec2(k + ivec2(1, 1)));
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }

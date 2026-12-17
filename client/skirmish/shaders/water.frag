@@ -27,6 +27,9 @@
 #endif
 #include "terrain_common.glsl"
 #include "photometry.glsl"
+#include "atmosphere.glsl"
+#include "clouds.glsl"
+#include "clouds_sky.glsl"
 #include "terrain_shading.glsl"
 #include "lights.glsl"
 #ifdef REFRACT
@@ -85,13 +88,6 @@ vec2 waveSlope(vec2 p, float t, float pix, out float lost) {
     return slope;
 }
 
-vec3 skyRadiance(vec3 dir, bool wide) {
-    // A uniform hemisphere at the sky's radiance; the zenith a little
-    // darker than the horizon (the fog colour is the horizon).
-    vec3 zenith = aeUnitTint(AE_SKY_TINT, wide) * (u.photometry.w / AE_PI) * 0.6;
-    return mix(u.fog.rgb, zenith, sqrt(clamp(dir.y, 0.0, 1.0)));
-}
-
 void main() {
 #ifndef RICH
     // Uniform per draw: no surface seen from below.
@@ -113,7 +109,8 @@ void main() {
     // The field at this pixel, not the triangle's interpolation of it: a
     // large triangle across the waterline would otherwise ride over sand
     // the waves leave dry.
-    depth += waterDisplacement(P.xz);
+    float waveWeight = waveDetail(dist / clamp(u.lod.y, 1.0, 800.0));
+    depth += waterDisplacement(P.xz) * waveWeight;
 #endif
 #ifdef WATER_MESH
     // The prototype's soft waterline: the surface follows the ground
@@ -126,7 +123,7 @@ void main() {
 #ifdef WATER_MESH
     // The prototype's surface (ocean_waves.glsl, ocean.frag): the swell and
     // the patch's waves, wind ripples, the churned water's facets.
-    Ocean ocean = oceanSurface(P, t, depth);
+    Ocean ocean = oceanSurface(P, t, depth, waveWeight);
     vec3 N = ocean.N;
     float rough = ocean.rough;
 #else
@@ -152,7 +149,13 @@ void main() {
 
     vec3 R = reflect(-E, N);
     vec3 L = normalize(u.sun.xyz);
-    vec3 reflection = skyRadiance(R, wide);
+    // Direct sun already contributes through GGX below.
+    vec3 sky = daylight(R, L, u.fog.rgb, u.photometry, false);
+    // The clouds in it, blurred: waves far smaller than a cloud tilt each
+    // pixel its own way, and a sharp look-up would tear into streaks.
+    vec3 calm = reflect(-E, normalize(mix(vec3(0.0, 1.0, 0.0), N, 0.2)));
+    vec4 cloud = cloudsFlat(u.clouds, u.cloudMap, P, calm, u.fog.rgb, u.photometry, 3.5 + 1.5 * rough);
+    vec3 reflection = sky * cloud.a + cloud.rgb;
 #ifdef REFLECT
     // Points on the water plane project to the same UV in both views.
     vec4 clip = u.viewProj * vec4(P, 1.0);
@@ -189,22 +192,22 @@ void main() {
     vec3 surfaceGlow = glint * (1.0 - rough);
 
 #ifdef WATER_MESH
-    // The prototype's composition (ocean.frag): the water adds its
-    // environment -- the sky's luminance through a dark teal (the cube map
-    // RA3's ocean maps author, which gives the water its colour and lets
-    // shadows on it read), weighted by a linear Fresnel floored at 0.1 so
-    // the detail normals show from straight above -- and the planar
-    // reflection at 0.3 of twice that. It hides nothing of what lies under
-    // it (the refraction, tinted by its depth).
-    float fresnelLinear = clamp(1.0 - cosE, 0.1, 1.0);
+    // Keep the teal sheen and the refracted bed at overhead RTS angles.
+    // At grazing angles the reflected sky (or a mirrored surface) replaces
+    // transmission. Use the same weight for premultiplied RGB and alpha,
+    // so the depth tint cannot shine through a near-perfect reflection.
+    float fresnelLinear = max(f, 0.1);
     const vec3 ENV_COLOR = vec3(0.15, 0.24, 0.24);
-    float skyLuminance = dot(skyRadiance(R, wide), vec3(0.2126, 0.7152, 0.0722));
+    float skyLuminance = dot(sky, wide ? AE_LUMA_2020 : AE_LUMA_709);
     float shade = min(sunAt(P.xz, P.y), units);
-    vec3 rgb = skyLuminance * aeToWorking(ENV_COLOR, wide) * (fresnelLinear * 2.0 * shade) + glint;
+    vec3 sheen = skyLuminance * aeToWorking(ENV_COLOR, wide) * (fresnelLinear * 2.0 * shade);
 #ifdef REFLECT
-    rgb += planar.rgb / max(u.photometry.x, 1e-6) * (0.3 * clamp(fresnelLinear * 2.0, 0.0, 1.0));
+    sheen += planar.rgb / max(u.photometry.x, 1e-6) * (0.3 * min(fresnelLinear * 2.0, 1.0));
 #endif
-    float alpha = 0.0;
+    // As the camera crosses the waves, the volume takes over. Fade the
+    // sky contribution before back-facing facets clamp cosE to zero.
+    float alpha = f2 * f2 * f * smoothstep(0.0, 2.0, u.camPos.y - u.water.x);
+    vec3 rgb = mix(sheen, reflection, alpha) + glint;
 #else
     // Premultiplied: alpha is how much of what lies under the surface it
     // hides; the glints are added light.

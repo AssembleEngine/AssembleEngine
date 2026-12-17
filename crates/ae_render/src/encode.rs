@@ -4,12 +4,9 @@
 //! or scRGB (BT.709-relative, `v * paper_white / 80`, negatives allowed), as
 //! one fullscreen triangle (`shaders/encode.frag`).
 //!
-//! An SDR graph has no display intermediate and no encode pass: `post.tonemap`
-//! writes the sRGB target directly, so SDR output is byte-identical to what
-//! it was before HDR existed. An HDR graph declares the display between the
-//! tonemap and the encode (a render module's grade and vignette write
-//! intermediates from it; the UI is still to come), and the encode maps the
-//! display's values to the output's encoding.
+//! The scene's tail ([`crate::scene`]) runs it for SDR too: to BT.709 into
+//! the sRGB target, with half a code of noise either way before the
+//! attachment rounds to 8 bits, so a smooth sky shows no rings.
 //!
 //! The display is in the working space ([`WorkingSpace`]); the encode maps
 //! it to the output gamut ([`Gamut`], P3 by default for HDR10), compresses

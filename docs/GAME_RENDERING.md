@@ -345,8 +345,10 @@ CPU-made textures: engine inputs (`engine.water.seabed`, `engine.water.caustics`
 
 Refraction and volume (done, `70f803c`): `water.rs` (underwater view, refract/full/rich surfaces,
 volume pass), `params.rs` (`WaterParams` from `water.*` settings, `UnderwaterFrame`), the
-terrain's `terrain_refract_owner` draw over `engine.water.seabed`, the units' `SUB` variants and
-`units water overlay`, `SUB` casters. `--water-quality refract` matches master outside the HUD.
+terrain's `terrain_refract_owner` draw over the map's own materials, the units' `SUB` variants and
+`units water overlay`, `SUB` casters. Skirmish uses the same submerged ground with the surface
+on and off. The refraction pass takes over absorption and scattering when the surface is on.
+The host still offers `engine.water.seabed` for other modules.
 As on master, the refract variants (the terrain's owner draw, the units' `SUB` cull, draws, model
 lights and casters) are used only while the water is drawn; with the water switched off the
 plain pipelines draw and the overlay records nothing (`water_quality_draws_and_resizes_*`).

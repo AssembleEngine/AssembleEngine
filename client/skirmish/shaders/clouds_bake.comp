@@ -1,0 +1,86 @@
+#version 460
+// The clouds' noise (src/clouds.rs), once: a repeating texture whose red is
+// the clouds' shapes (about even between 0 and 1, so a threshold is the
+// share of the sky covered) and green the billows that fray their edges.
+// Mode 0 makes mip 0; mode 1 a mip from the one above it.
+//
+// Push words: the mode, the texels a side of the mip written; then global
+// storage indices: the mip written, the mip read (mode 1).
+#include "bindless.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_cloud_images[];
+#define OUT ae_cloud_images[ae.words.z]
+#define ABOVE ae_cloud_images[ae.words.w]
+
+uvec3 scramble(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+// Two numbers in 0..1 for lattice point `c`, repeating every `period`.
+vec2 lattice(ivec2 c, int period, uint seed) {
+    uvec2 w = uvec2((c % period + period) % period);
+    return vec2(scramble(uvec3(w, seed)).xy >> 8u) / 16777215.0;
+}
+
+float gradientNoise(vec2 uv, int period, uint seed) {
+    vec2 p = uv * float(period);
+    ivec2 i = ivec2(floor(p));
+    vec2 f = p - vec2(i);
+    vec2 s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float v[4];
+    for (int k = 0; k < 4; ++k) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        float a = 6.2831853 * lattice(i + o, period, seed).x;
+        v[k] = dot(vec2(cos(a), sin(a)), f - vec2(o));
+    }
+    return mix(mix(v[0], v[1], s.x), mix(v[2], v[3], s.x), s.y);
+}
+
+// 1 at a cell's point, down to 0 between them: round heads.
+float heads(vec2 uv, int period, uint seed) {
+    vec2 p = uv * float(period);
+    ivec2 i = ivec2(floor(p));
+    float d = 1.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 q = vec2(i + ivec2(x, y)) + lattice(i + ivec2(x, y), period, seed) - p;
+            d = min(d, dot(q, q));
+        }
+    }
+    return 1.0 - sqrt(d);
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    int side = int(ae.words.y);
+    if (any(greaterThanEqual(at, ivec2(side)))) {
+        return;
+    }
+    if (ae.words.x == 1u) {
+        vec4 sum = vec4(0.0);
+        for (int k = 0; k < 4; ++k) {
+            sum += imageLoad(ABOVE, at * 2 + ivec2(k & 1, k >> 1));
+        }
+        imageStore(OUT, at, sum * 0.25);
+        return;
+    }
+    vec2 uv = (vec2(at) + 0.5) / float(side);
+    float broad = 0.0, weight = 1.0;
+    for (int o = 0; o < 5; ++o) {
+        broad += weight * gradientNoise(uv, 7 << o, uint(o));
+        weight *= 0.5;
+    }
+    float round_ = 0.6 * heads(uv, 17, 20u) + 0.3 * heads(uv, 35, 21u) + 0.1 * heads(uv, 71, 22u);
+    // The sum's spread, through a logistic: about even in 0..1.
+    float shape = 1.0 / (1.0 + exp(-(broad * 1.0 + (round_ - 0.56) * 1.1) * 5.5));
+    float billow = 0.55 * heads(uv, 9, 30u) + 0.3 * heads(uv, 19, 31u) + 0.15 * heads(uv, 41, 32u);
+    imageStore(OUT, at, vec4(shape, clamp((billow - 0.2) * 1.6, 0.0, 1.0), 0.0, 1.0));
+}

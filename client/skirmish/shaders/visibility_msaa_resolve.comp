@@ -3,12 +3,12 @@
 // scene and the glow, after every kind's shading (visibility_shade.glsl). The
 // others (one texel in every sample) have their result already. A
 // sample takes the result of the first sample of its pixel with its texel:
-// sample 0's is in the scene and the glow already (the clear's where it is
-// the sky), another's in the samples buffer, or the clear's for the sky.
+// sample 0's is in the scene and the glow already, another's in
+// the samples buffer. Sky participates like every other surface.
 // Push: words.x the MS visibility buffer's sampled index, words.y the
 // samples buffer, words.z the scene's, words.w the glow's storage images;
 // words2.xy the target's size, words2.z the edges
-// (visibility_classify.comp), words2.w the spans (the edges' count first); images 0..3 the sky's clear colour's bits.
+// (visibility_classify.comp), words2.w the spans (the edges' count first).
 #extension GL_EXT_samplerless_texture_functions : require
 #include "bindless.glsl"
 #include "visibility.glsl"
@@ -36,8 +36,6 @@ void main() {
     uvec2 at = uvec2(e & 0x3fffu, e >> 14u);
     ivec2 p = ivec2(at);
     int n = min(textureSamples(visibilityImage), MAX_SAMPLES);
-    vec4 sky = vec4(uintBitsToFloat(AE_IMAGE(0)), uintBitsToFloat(AE_IMAGE(1)), uintBitsToFloat(AE_IMAGE(2)),
-                    uintBitsToFloat(AE_IMAGE(3)));
     vec4 first = imageLoad(sceneImage, p);
     vec4 firstGlow = imageLoad(glowImage, p);
     uvec2 v[MAX_SAMPLES];
@@ -51,9 +49,6 @@ void main() {
         if (t == 0) {
             color += first;
             glow += firstGlow;
-        } else if (v[t].x == VIS_SKY) {
-            color += sky;
-            glow += vec4(0.0, 0.0, 0.0, 1.0);
         } else {
             uvec4 w = shaded[(uint(t - 1) * size.y + at.y) * size.x + at.x];
             color += vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));

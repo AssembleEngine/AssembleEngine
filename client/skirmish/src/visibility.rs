@@ -8,7 +8,7 @@
 //! every pixel is shaded once whatever its place), Morton order within.
 //! Each kind is shaded by a compute dispatch over its run (the terrain's,
 //! the models'), writing the scene and the glow, which are
-//! cleared first: the sky keeps the clear colour.
+//! cleared first. Sky pixels share the terrain dispatch.
 //!
 //! MSAA (`msaa=N`, [`Multisampled`]): the depth prepass draws into a
 //! multisampled depth and visibility buffer, and a fullscreen pass copies
@@ -27,7 +27,7 @@ use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 
-/// The kinds (`visibility.glsl`'s `visKind`); 0, the sky, is not shaded.
+/// The kinds (`visibility.glsl`'s `visKind`); 0, the sky, runs with terrain.
 pub const KIND_TERRAIN: u64 = 1;
 pub const KIND_MODEL: u64 = 2;
 /// The kinds, the sky's included.
@@ -272,8 +272,8 @@ impl Shading {
     }
 
     /// MSAA: the edges' samples averaged into the scene and the glow, after every
-    /// kind's shading (`visibility_msaa_resolve.comp`); `clear`, the sky's.
-    pub fn declare_resolve<M: 'static>(&self, g: &mut Graph<M>, clear: [f32; 4], (w, h): (u32, u32)) {
+    /// kind's shading (`visibility_msaa_resolve.comp`).
+    pub fn declare_resolve<M: 'static>(&self, g: &mut Graph<M>, (w, h): (u32, u32)) {
         let Some((visibility, samples, edges)) = self.ms else {
             return;
         };
@@ -295,7 +295,7 @@ impl Shading {
                 .access(scene, Role::StorageImageReadWrite(cs))
                 .access(glow, Role::StorageImageReadWrite(cs))
                 .executes(move |_: &mut M, r| {
-                    let mut push = Push {
+                    let push = Push {
                         words: [
                             r.sampled(visibility),
                             r.storage_buffer(samples),
@@ -305,9 +305,6 @@ impl Shading {
                         words2: [w, h, r.storage_buffer(edges), r.storage_buffer(spans)],
                         ..Push::default()
                     };
-                    for (i, c) in clear.iter().enumerate() {
-                        push.image(i, c.to_bits());
-                    }
                     r.bind(pipeline);
                     r.push(&push);
                     r.dispatch_indirect(dispatch, 0);

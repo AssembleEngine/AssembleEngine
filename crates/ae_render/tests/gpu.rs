@@ -1191,6 +1191,66 @@ fn encode_values(
     frames
 }
 
+/// The SDR encode's noise hides the 8-bit steps and nothing more: over a
+/// block of pixels the mean code is the value's own, between two codes too,
+/// no pixel is further off than the two codes around it, and black and white
+/// stay exact at every pixel. The tolerance
+/// is the hardware's: an sRGB attachment may round 0.1 of a code off, and
+/// an RTX 3060 Ti does at some values.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn post_encode_dithers_sdr_around_the_value() {
+    use ae_render::colorspace::{Gamut, WorkingSpace};
+    use ae_render::encode::{DisplayLevels, OutputEncoding};
+    let gpu = gpu();
+    let codes: Vec<f32> = (0..=255)
+        .step_by(15)
+        .flat_map(|c| [c as f32, c as f32 + 0.25, c as f32 + 0.5])
+        .collect();
+    let values: Vec<[f32; 4]> = codes
+        .iter()
+        .map(|c| {
+            let s = c.min(255.0) / 255.0;
+            let v = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            };
+            [v, v, v, 1.0]
+        })
+        .collect();
+    let extent = vk::Extent2D { width: 64, height: 64 };
+    let frames = encode_values(
+        &gpu,
+        OutputEncoding::Sdr,
+        extent,
+        DisplayLevels::FLAT,
+        WorkingSpace::Bt709,
+        Gamut::Bt709,
+        &values,
+    );
+    for (code, bytes) in codes.iter().zip(&frames) {
+        let code = code.min(255.0);
+        for channel in 0..3 {
+            let got: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|p| p[channel] as f32).collect();
+            let mean = got.iter().sum::<f32>() / got.len() as f32;
+            assert!(got.iter().all(|g| (g - code).abs() < 1.1), "code {code}");
+            let exact = code == 0.0 || code == 255.0;
+            assert!(
+                !exact || got.iter().all(|g| *g == code),
+                "code {code} channel {channel} is not exact"
+            );
+            // Within a code of the ends the noise is fading out.
+            let fades = !(1.0..=254.0).contains(&code);
+            assert!(
+                fades || (mean - code).abs() < 0.2,
+                "code {code} channel {channel}: mean {mean}"
+            );
+        }
+    }
+    assert_clean(&gpu);
+}
+
 /// `post.encode` writes ST.2084 (M13 stage 2): display values at 100, 203 and
 /// 1000 nits with a 203-nit paper white and a 1000-nit peak encode to the
 /// standard's 10-bit codes (within 1 LSB), and a value above the peak stops

@@ -47,6 +47,8 @@
 //! turns them off. The sun is a disc `--sun-angle DEG` across (10 by
 //! default, an art size; 0 is a point sun with hard shadows): the hills'
 //! and the units' shadows widen into a penumbra away from their casters.
+//! A layer of clouds drifts over the map and shades it: `--clouds X` is the
+//! share of the sky it covers (0 to 1, 0.45 by default, 0 for none).
 //! The units' shadows read the levels of their virtual shadow map each
 //! receiver's pixel calls for, two blended over `--shadow-blend X` of
 //! each level's step (0.01 to 1; default 0.125); a coarse page over the
@@ -363,6 +365,8 @@ struct Options {
     /// `--set KEY=VALUE`: settings for the client module, a line each (the
     /// module's own, such as Skirmish's `beams.look`).
     set: String,
+    /// `--clouds X`: the share of the sky the clouds cover (0: none).
+    clouds: f32,
     /// `--explode`: explosions around the camera target before a capture.
     explode: u32,
     /// `--capture-size WxH`: the capture's size in pixels (default 1280x720).
@@ -496,6 +500,7 @@ impl Default for Options {
             unit_min_pixels: UNIT_MIN_PIXELS,
             bolts_show: 0,
             set: String::new(),
+            clouds: 0.45,
             explode: 0,
             capture_size: (1280, 720),
             capture_frames: 60,
@@ -538,7 +543,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
@@ -729,6 +734,14 @@ fn parse() -> Result<Options> {
             "--auto-exposure" => auto_given = true,
             "--sun-lux" => o.tone.sun_illuminance = value("--sun-lux", &mut args)?.parse().context("--sun-lux")?,
             "--sky-lux" => o.tone.sky_illuminance = value("--sky-lux", &mut args)?.parse().context("--sky-lux")?,
+            "--clouds" => {
+                o.clouds = value("--clouds", &mut args)?.parse().context("--clouds")?;
+                anyhow::ensure!(
+                    (0.0..=1.0).contains(&o.clouds),
+                    "--clouds {}: expected 0 to 1",
+                    o.clouds
+                );
+            }
             "--bloom" => o.tone.bloom = value("--bloom", &mut args)?.parse().context("--bloom")?,
             "--no-particles" => o.particles = false,
             "--no-decals" => o.decals = false,
@@ -1907,6 +1920,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
         inputs.options += "audio.debug=1\n";
     }
     inputs.options += &format!("msaa={}\n", o.msaa);
+    inputs.options += &format!("clouds.cover={}\n", o.clouds);
     inputs.options += &o.shadow_lod;
     // The module's own bursts and test lights (the engine gathers none).
     let blend = o.particle_blend;

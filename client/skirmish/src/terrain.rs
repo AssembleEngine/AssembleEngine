@@ -157,6 +157,9 @@ pub struct GroundInputs {
     pub errors: ImageId,
     pub materials: ImageId,
     pub shadows: ImageId,
+    /// The clouds' noise (`clouds.rs`; none without clouds), read wherever
+    /// the hills' shadows are.
+    pub clouds: Option<ImageId>,
     /// The ground's slopes (`slopes.rs`; its normal).
     pub slopes: ImageId,
     pub albedo: ImageId,
@@ -169,10 +172,19 @@ impl GroundInputs {
     /// A unit pass's ground reads: the heights, the hill shadows, the
     /// slopes, the pyramid.
     pub fn sampled_heights<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
-        pass.sampled(self.heights, stage)
+        self.sampled_clouds(pass, stage)
+            .sampled(self.heights, stage)
             .sampled(self.shadows, stage)
             .sampled(self.slopes, stage)
             .sampled(self.pyramid, stage)
+    }
+
+    /// The clouds' noise, when there are clouds.
+    pub fn sampled_clouds<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        match self.clouds {
+            Some(clouds) => pass.sampled(clouds, stage),
+            None => pass,
+        }
     }
 
     /// The engine's ground images, with `heights` declared already and the
@@ -183,6 +195,7 @@ impl GroundInputs {
         heights: ImageId,
         shadows: ImageId,
         slopes: ImageId,
+        clouds: Option<ImageId>,
         pyramid: &crate::pyramid::Pyramid,
     ) -> Self {
         Self {
@@ -191,6 +204,7 @@ impl GroundInputs {
             errors: pyramid.errors,
             materials: g.engine_image("engine.ground.materials"),
             shadows,
+            clouds,
             slopes,
             albedo: g.engine_image("engine.tileset.albedo"),
             normals: g.engine_image("engine.tileset.normals"),
@@ -200,7 +214,8 @@ impl GroundInputs {
     }
 
     fn sampled<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
-        pass.sampled(self.heights, stage)
+        self.sampled_clouds(pass, stage)
+            .sampled(self.heights, stage)
             .sampled(self.pyramid, stage)
             .sampled(self.errors, stage)
             .sampled(self.materials, stage)
@@ -279,8 +294,7 @@ pub struct Terrain {
     draw: PipelineId,
     /// The draw with decals, one per relief mode (with decals).
     decal_draws: Option<[PipelineId; crate::decals::RELIEF_MODES]>,
-    /// The refract-owner draws (with the seabed), used while the water is
-    /// drawn.
+    /// The refraction pass handles the water column when these pipelines draw.
     owner: Option<(PipelineId, Option<[PipelineId; crate::decals::RELIEF_MODES]>)>,
     /// This frame's relief mode when decals may be on screen.
     pub decals_live: Option<u32>,
@@ -296,7 +310,6 @@ pub struct Terrain {
     update_lod: bool,
     wireframe: bool,
     water: bool,
-    seabed: Option<ImageId>,
     init: Option<(Cbt, Vec<[i32; 4]>, Vec<u16>)>,
     index_count: u32,
 }
@@ -318,7 +331,7 @@ impl Terrain {
         lights: LightBuffers,
         samplers: Samplers,
         extra_frame_bytes: usize,
-        seabed: Option<ImageId>,
+        refract: bool,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) -> Self {
         let max_depth = max_depth(c.ground.root_cells);
@@ -411,9 +424,8 @@ impl Terrain {
                 spirv!("terrain_resolve.comp")
             },
         );
-        // With refraction the terrain owns the sea floor's look (the seabed
-        // layers in image 12) while the water is drawn.
-        let owner = seabed.map(|_| {
+        // Defer the water tint to the refraction pass only when it runs.
+        let owner = refract.then(|| {
             set(
                 g,
                 [
@@ -544,7 +556,6 @@ impl Terrain {
             update_lod: true,
             wireframe: false,
             water: false,
-            seabed,
             index_count: idx.len() as u32,
             init: Some((cbt, vertices, idx)),
         }
@@ -564,7 +575,7 @@ impl Terrain {
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) {
         let (frame, table, leaves) = (self.frame, self.table, self.leaves);
-        let (ground, received, seabed) = (self.ground, self.received, self.seabed);
+        let (ground, received) = (self.ground, self.received);
         let (depth, v) = (targets.prepass_depth, targets.prepass_visibility);
         let cs = ShaderStage::Compute;
         let pass = Pass::compute("terrain")
@@ -574,10 +585,6 @@ impl Terrain {
             .sampled(depth, cs)
             .sampled(v, cs);
         let pass = shading.reads(pass);
-        let pass = match seabed {
-            Some(image) => pass.sampled(image, cs),
-            None => pass,
-        };
         let pass = lights.reads(received.sampled_at(ground.sampled(pass, cs), cs), cs);
         let pass = match sun {
             Some(sun) => sun.reads(pass, cs),
@@ -811,17 +818,13 @@ impl Terrain {
 
     /// The shading's pipeline this frame (the sea floor's owner while the
     /// water is drawn, the decals' relief mode) and its push block.
-    fn shading(&self, r: &Recorder<'_>) -> (PipelineId, Push) {
+    fn shading(&self) -> (PipelineId, Push) {
         let owner = self.owner.filter(|_| self.water);
         let (draw, decal_draws) = owner.unwrap_or((self.draw, self.decal_draws));
         let draw = decal_draws
             .zip(self.decals_live)
             .map_or(draw, |(p, mode)| p[mode as usize]);
-        let mut push = self.push;
-        if let (Some(seabed), Some(_)) = (self.seabed, owner) {
-            push.image(12, r.sampled(seabed));
-        }
-        (draw, push)
+        (draw, self.push)
     }
 
     /// The shading from the visibility buffer (`terrain.frag`'s RESOLVE):
@@ -834,7 +837,7 @@ impl Terrain {
         shading: &crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
     ) {
-        let (pipeline, mut push) = self.shading(r);
+        let (pipeline, mut push) = self.shading();
         if let Some(sun) = sun {
             push.image(7, r.sampled(sun.mask)).image(8, r.sampled(sun.tint));
         }

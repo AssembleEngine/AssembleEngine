@@ -1,6 +1,6 @@
 #version 460
 // The visibility buffer's pixels grouped by kind (src/visibility.rs;
-// visibility.glsl's visKind: terrain, model; the sky is not shaded). A
+// visibility.glsl's visKind: terrain including sky, model). A
 // workgroup takes a 32x32 block in Morton order, a 2x2 quad a lane, sums its
 // lanes' counts before each lane, and takes the block's run in each kind with
 // one atomic add on the kind's count (spans[4k]). The terrain's runs grow from
@@ -60,7 +60,8 @@ uint compact(uint v) {
 // Sample s's bit in an entry word: terrain in 0..7, models in 8..15.
 uint entryBit(uvec2 v, uint s) {
     uint k = visKind(v);
-    return k == VIS_KIND_SKY ? 0u : 1u << (s + 8u * (k - 1u));
+    // Sky shares the terrain dispatch and its inverse camera matrix.
+    return 1u << (s + (k == VIS_KIND_MODEL ? 8u : 0u));
 }
 
 void main() {

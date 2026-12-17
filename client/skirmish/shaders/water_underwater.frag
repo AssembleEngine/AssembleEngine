@@ -4,6 +4,7 @@
 #include "terrain_common.glsl"
 #include "photometry.glsl"
 #include "terrain_shading.glsl"
+#include "visibility.glsl"
 
 #ifdef WATER_MESH
 #define WAVE_SAMPLE 15
@@ -51,6 +52,10 @@ void main() {
         return;
     }
     vec3 world = worldAt(pixel, size, z);
+    // The ground's depth comes from the heightfield. Its mesh may be metres
+    // off in a distant view, and the sea's colour would shift with the zoom.
+    uvec2 vis = texelFetch(AE_US2D(9, 0), pixel, 0).xy;
+    if (visKind(vis) == VIS_KIND_TERRAIN) world.y = sampleHeight(world.xz / u.map.w);
     float depth = u.water.x - world.y;
 #ifdef WATER_MESH
     // The displacement stays within WAVE_BOUND (water_blur clamps the
@@ -60,7 +65,8 @@ void main() {
         outColor = vec4(0.0);
         return;
     }
-    depth += waterDisplacement(world.xz);
+    float footprint = distance(world, u.camPos.xyz) / clamp(u.lod.y, 1.0, 800.0);
+    depth += waterDisplacement(world.xz) * waveDetail(footprint);
 #endif
     if (depth <= 0.0) {
         outColor = vec4(0.0);
@@ -85,13 +91,13 @@ void main() {
     vec3 color = scene.rgb * keep + water * (1.0 - keep) * u.photometry.x;
 
     if (u.shallowWater.w > 0.0) {
-        float pixelWorld = distance(world, u.camPos.xyz) / max(u.lod.y, 1.0);
-        // The web's threads are about a tenth of its tile apart. From RTS
-        // heights they fall a few pixels apart, where the two drifting
-        // copies beat into a regular weave over the whole shelf: they fade
-        // out from 12 pixels a thread to 5, before they get there.
-        float threadsPerPixel = pixelWorld * u.shallowWater.w * 10.0;
-        float resolved = 1.0 - smoothstep(0.08, 0.2, threadsPerPixel);
+        // Project the pixel footprint onto the water. Ramp out over
+        // several zoom stops so an entire shelf never switches at once.
+        vec3 ray = world - u.camPos.xyz;
+        float range = length(ray);
+        float stretch = inversesqrt(max(abs(ray.y) / range, 0.08));
+        float tilePixel = range * stretch * u.shallowWater.w / max(u.lod.y, 1.0);
+        float resolved = 1.0 - smoothstep(0.0, 0.040, tilePixel);
         float settle = smoothstep(0.0, 0.5, depth);
         float absorb = exp(-depth * 0.18);
         // Where a factor is 0 the caustic adds nothing, so the web and the
@@ -102,12 +108,16 @@ void main() {
             float shadow = min(sunAt(world.xz, world.y), unitSunMaskAt(pixel, shadowTint));
             float time = u.water.w;
             vec2 surface = world.xz + depth * u.sun.xz / max(u.sun.y, 0.08);
-            vec2 q = fract(surface * u.shallowWater.w + time * vec2(0.031, -0.023));
-            vec2 q2 = fract(surface * (u.shallowWater.w * 1.37) + time * vec2(-0.019, 0.037) + 0.5);
-            float lod = max(log2(pixelWorld * u.shallowWater.w * float(textureSize(AE_S2D(14, 1), 0).x)), 0.0);
-            // The two drifting copies' mean, as the prototype keeps the web
-            // (their product leaves only the points where threads cross).
-            float web = 0.5 * (textureLod(AE_S2D(14, 1), q, lod).r + textureLod(AE_S2D(14, 1), q2, lod).r);
+            // Independent orientations and a long-wave bend keep the
+            // repeating tile from lining up in rows. Sampler 2 wraps and
+            // interpolates mips, including across the tile boundary.
+            vec2 p = surface * u.shallowWater.w;
+            vec2 bend = sin(mat2(1.17, -0.71, 0.83, 1.43) * p + time * vec2(0.24, -0.17));
+            vec2 q = mat2(0.8, 0.6, -0.6, 0.8) * p + 0.16 * bend + time * vec2(0.031, -0.023);
+            vec2 q2 = mat2(1.26, -0.54, 0.54, 1.26) * p - 0.21 * bend.yx + time * vec2(-0.019, 0.037);
+            float lod = log2(max(tilePixel * float(textureSize(AE_S2D(14, 2), 0).x), 1e-4));
+            float web = 0.5 * (textureLod(AE_S2D(14, 2), q, lod).r
+                             + textureLod(AE_S2D(14, 2), q2, lod + 0.45).r);
             float caustic = web * settle * absorb * shadow * resolved;
             color += scene.rgb * shadowTint * caustic * 0.5;
         }

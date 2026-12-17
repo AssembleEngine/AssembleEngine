@@ -24,6 +24,9 @@
 // image indices; words.x, words.y the pixel list and its spans, words2.z
 // the scene's storage image, image 13 the glow's.
 #include "visibility.glsl"
+#include "atmosphere.glsl"
+#include "clouds.glsl"
+#include "clouds_sky.glsl"
 #define SHADE_PIXELS ae.words.x
 #define SHADE_SPANS ae.words.y
 #define SHADE_SCENE ae.words2.z
@@ -175,6 +178,13 @@ const vec4 ANTI_TILING_SEEDS[16] = vec4[](
 // number of versions and each version's transform, so it is a continuous
 // control, not a switch.
 #define antiTilingNoise AE_S2D(11, 2)
+
+// The same noise as a broad field over the ground: `pixel` a pixel's size
+// in its repeats. One mip for both axes; the features are wide and soft.
+float fieldNoise(vec2 uv, float pixel) {
+    return textureLod(antiTilingNoise, uv, log2(max(pixel * float(textureSize(antiTilingNoise, 0).x), 1.0))).r;
+}
+
 const float ANTI_TILING_NOISE_SCALE = 1.0 / 48.0; // 16 features per texture
 const float ANTI_TILING_VERSIONS = 8.0;          // at degree 1
 // The part of each index step where two versions blend (Quilez: 0.2..0.8;
@@ -316,8 +326,67 @@ struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; };
 // only what lies within `blend depth` of the highest, so boundaries follow
 // the textures' relief (pebbles poke through sand, rock shows through
 // grass in its cracks) instead of a smooth line.
-Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
-    uint mats[4] = uint[](0u, 0u, 0u, 0u);
+// The materials of the 2x2 cells that meet at `corner`.
+uvec4 materialCells(vec2 corner) {
+    return min(textureGather(materialTex, corner / u.map.xy, 0), uvec4(7u));
+}
+
+void addShares(uvec4 m, vec2 x, vec2 y, inout vec4 lo, inout vec4 hi) {
+    // A gather's order: (0, 1), (1, 1), (1, 0), (0, 0).
+    vec4 share = x.xyyx * y.yyxx;
+    for (int k = 0; k < 4; k++) {
+        lo += share[k] * vec4(equal(uvec4(m[k]), uvec4(0u, 1u, 2u, 3u)));
+        hi += share[k] * vec4(equal(uvec4(m[k]), uvec4(4u, 5u, 6u, 7u)));
+    }
+}
+
+// The shares of the map's eight materials around `p` (cells, from a cell's
+// centre): a cubic B-spline over the 4x4 cells. Blending the nearest four
+// alone prints the cells' staircase on a boundary; this rounds it off.
+// False, with the material in `only`, where the 16 cells share one.
+bool materialShares(vec2 p, out vec4 lo, out vec4 hi, out uint only) {
+    vec2 c0 = floor(p);
+    // Four gathers of 2x2 cells; the sampler clamps at the map's edge. Not
+    // an array: shaderc 2023.8 gives a uvec4[4] here a uniform block's
+    // stride, which validation rejects.
+    uvec4 a = materialCells(c0), b = materialCells(c0 + vec2(2.0, 0.0)),
+          c = materialCells(c0 + vec2(0.0, 2.0)), d = materialCells(c0 + 2.0);
+    lo = hi = vec4(0.0);
+    only = a.x;
+    if (a == uvec4(only) && b == uvec4(only) && c == uvec4(only) && d == uvec4(only)) {
+        return false;
+    }
+    vec2 f = p - c0, h = 1.0 - f;
+    vec2 w0 = h * h * h / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
+         w2 = (4.0 - 6.0 * h * h + 3.0 * h * h * h) / 6.0, w3 = f * f * f / 6.0;
+    vec2 x0 = vec2(w0.x, w1.x), x1 = vec2(w2.x, w3.x), y0 = vec2(w0.y, w1.y), y1 = vec2(w2.y, w3.y);
+    addShares(a, x0, y0, lo, hi);
+    addShares(b, x1, y0, lo, hi);
+    addShares(c, x0, y1, lo, hi);
+    addShares(d, x1, y1, lo, hi);
+    return true;
+}
+
+// Take the largest share out of `lo` and `hi`: its material and its size.
+uint takeShare(inout vec4 lo, inout vec4 hi, out float share) {
+    share = max(max(max(lo.x, lo.y), max(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));
+    uint m = 0u;
+    for (uint i = 0u; i < 4u; i++) {
+        if (hi[i] == share) m = 4u + i;
+    }
+    for (uint i = 0u; i < 4u; i++) {
+        if (lo[i] == share) m = i;
+    }
+    lo *= vec4(notEqual(uvec4(m), uvec4(0u, 1u, 2u, 3u)));
+    hi *= vec4(notEqual(uvec4(m), uvec4(4u, 5u, 6u, 7u)));
+    return m;
+}
+
+// `bed`: the ground's height at the pixel from the heightfield. P.y is the
+// mesh's, metres off it in a distant view.
+Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
+    uint mats[2] = uint[](0u, 0u);
+    float wc[2] = float[](1.0, 0.0);
     // Meandering boundaries: displace the cell lookup by a smooth value
     // noise (features of `1 / warp.y` world units, two octaves), so
     // boundaries cut across cells instead of tracing their edges.
@@ -325,66 +394,147 @@ Surface tileset(vec2 cell, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float wx = valueNoise(q) * 0.65 + valueNoise(q * 2.03 + 17.1) * 0.35;
     float wy = valueNoise(q + vec2(41.7, 7.3)) * 0.65 + valueNoise(q * 2.03 + vec2(3.9, 29.4)) * 0.35;
     vec2 p = cell + (vec2(wx, wy) - 0.5) * 2.0 * tiles.warp.x - 0.5;
-    ivec2 c0 = ivec2(floor(p));
-    vec2 f = p - vec2(c0);
     if ((u.cfg.z & FLAG_MATERIALS) != 0u) {
-        ivec2 hi = ivec2(u.map.xy) - 1;
-        mats[0] = min(texelFetch(materialTex, clamp(c0, ivec2(0), hi), 0).r, 7u);
-        mats[1] = min(texelFetch(materialTex, clamp(c0 + ivec2(1, 0), ivec2(0), hi), 0).r, 7u);
-        mats[2] = min(texelFetch(materialTex, clamp(c0 + ivec2(0, 1), ivec2(0), hi), 0).r, 7u);
-        mats[3] = min(texelFetch(materialTex, clamp(c0 + ivec2(1, 1), ivec2(0), hi), 0).r, 7u);
+        vec4 lo, hi;
+        if (materialShares(p, lo, hi, mats[0])) {
+            // The two largest shares, less the third's: where the second and
+            // the third change places both are 0, so nothing jumps, and
+            // between two materials they are the shares themselves.
+            float third;
+            mats[0] = takeShare(lo, hi, wc[0]);
+            mats[1] = takeShare(lo, hi, wc[1]);
+            third = max(max(max(lo.x, lo.y), max(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));
+            vec2 two = max(vec2(wc[0], wc[1]) - third, vec2(1e-6, 0.0));
+            // To the power 1.5 the wide kernel's slope across a boundary is
+            // one a cell, as between the nearest cells, so the blend below
+            // is as narrow and frays as far.
+            two *= sqrt(two);
+            two /= two.x + two.y;
+            wc[0] = two.x;
+            wc[1] = two.y;
+        }
     }
-    float wc[4] = float[]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
 
-    Tap taps[5];
-    uint layer[5];
-    float w[5];
-    vec3 groundN = vec3(0.0);
-    int dominant = 0;
-    // Explicit gradients make branching safe: a corner whose layer an
-    // earlier corner has reuses its tap (inside a material all four do),
+    Tap taps[3];
+    uint layer[3];
+    float w[3];
+    // Explicit gradients make branching safe: a material without a share, or
+    // with the first one's layer, reuses its tap (inside a material it does),
     // and the cliff layer is sampled only where the cliff mask is not 0.
     // Indices stay constant (no runtime indexing into the tap array).
-    for (int i = 0; i < 4; i++) layer[i] = tiles.materials[mats[i]].x;
+    layer[0] = tiles.materials[mats[0]].x;
+    layer[1] = wc[1] > 0.0 ? tiles.materials[mats[1]].x : layer[0];
     taps[0] = groundTap(layer[0], P, dx, dy, n);
     taps[1] = layer[1] == layer[0] ? taps[0] : groundTap(layer[1], P, dx, dy, n);
-    taps[2] = layer[2] == layer[0] ? taps[0] : layer[2] == layer[1] ? taps[1] : groundTap(layer[2], P, dx, dy, n);
-    taps[3] = layer[3] == layer[0] ? taps[0] : layer[3] == layer[1] ? taps[1] : layer[3] == layer[2] ? taps[2] : groundTap(layer[3], P, dx, dy, n);
-    for (int i = 0; i < 4; i++) {
-        groundN += wc[i] * taps[i].normal;
-        if (wc[i] > wc[dominant]) dominant = i;
-    }
+    vec3 groundN = wc[0] * taps[0].normal + wc[1] * taps[1].normal;
     groundN = normalize(groundN);
     float slope = 1.0 - mix(n.y, groundN.y, tiles.params.w);
     float cliff = smoothstep(tiles.params.x, tiles.params.y, slope);
-    layer[4] = tiles.materials[mats[dominant]].y;
-    taps[4] = cliff > 0.0 ? cliffTap(layer[4], P, dx, dy, n) : Tap(vec4(0.0), n);
-    for (int i = 0; i < 4; i++) w[i] = wc[i] * (1.0 - cliff);
-    w[4] = cliff;
+    layer[2] = tiles.materials[mats[0]].y;
+    taps[2] = cliff > 0.0 ? cliffTap(layer[2], P, dx, dy, n) : Tap(vec4(0.0), n);
+    w[0] = wc[0] * (1.0 - cliff);
+    w[1] = wc[1] * (1.0 - cliff);
+    w[2] = cliff;
 
+    // Once several metres fit in a pixel, a height winner flickers
+    // between cells. Integrate their coverage instead and let the last
+    // few visible repeats converge to each material's linear mean.
+    // Limit detail by view distance too, so a higher-resolution display
+    // does not bring back saturated local stains in the strategic view.
+    float footprint = max(max(length(dx), length(dy)), distance(P, TERRAIN_EYE) * 0.0014);
+    float overview = smoothstep(0.9, 2.8, footprint);
+    // Between blade scale and the overview, break up the last few
+    // visible repeats into contiguous patches of exposed and settled
+    // soil. Keep both fields fixed in world space as the camera moves.
+    // The noise's mips average each field out once it is finer than a pixel.
+    float middle = smoothstep(0.11, 0.55, footprint);
+    float deposit = 0.5;
+    if (middle > 0.0) {
+        mat2 a = mat2(0.8, 0.6, -0.6, 0.8) / 840.0;
+        mat2 b = mat2(0.6, -0.8, 0.8, 0.6) / 224.0;
+        float broad = fieldNoise(a * P.xz, footprint / 840.0);
+        float fine = fieldNoise(b * P.xz, footprint / 224.0);
+        deposit = 0.63 * broad + 0.37 * fine;
+    }
+    float settle = middle * smoothstep(0.18, 0.78, deposit) * (1.0 - cliff);
+    // Submerged sand retains its mapped extent. As the water deepens
+    // the fine ripple bands scatter into that layer's average colour.
+    float submerged = u.water.y * smoothstep(0.0, 0.9, u.water.x - bed);
+    float coverage = overview * (1.0 - smoothstep(0.0, 0.1, cliff));
+    // The layers' relief frays the boundaries on land while a pixel still
+    // resolves it. Under water, where the ripples themselves scatter away,
+    // it would only comb the edges of the rock and weed beds.
+    float filtered[3];
+    float tall[3];
     float top = -1e9;
-    for (int i = 0; i < 5; i++) {
-        if (w[i] > 0.0) top = max(top, taps[i].albedo.a + w[i]);
+    for (int i = 0; i < 3; i++) {
+        filtered[i] = smoothstep(0.055, 0.14, footprint * tiles.layers[layer[i]].x);
+        filtered[i] = mix(filtered[i], 1.0, 0.64 * settle);
+        filtered[i] = mix(filtered[i], 1.0, 0.86 * submerged);
+        float even = max(submerged, smoothstep(0.10, 0.30, footprint * tiles.layers[layer[i]].x));
+        tall[i] = mix(taps[i].albedo.a, tiles.means[layer[i]].a, even);
+        if (w[i] > 0.0) top = max(top, tall[i] + w[i]);
     }
     float floorH = top - tiles.params.z;
     Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
     float total = 0.0;
-    for (int i = 0; i < 5; i++) {
-        float b = w[i] > 0.0 ? max(taps[i].albedo.a + w[i] - floorH, 0.0) : 0.0;
-        s.albedo += b * taps[i].albedo.rgb;
+    float relief = 0.0;
+    for (int i = 0; i < 3; i++) {
+        float b = w[i] > 0.0 ? max(tall[i] + w[i] - floorH, 0.0) : 0.0;
+        // Keep the height-defined rock edge across a sloping cliff.
+        b = mix(b, w[i] * tiles.params.z, coverage);
+        s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered[i]);
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
         s.roughness += b * tiles.roughness[layer[i]].x;
+        relief += b * taps[i].albedo.a;
         total += b;
     }
     // Anti-tiling: a broad brightness variation over every layer.
     vec2 m = P.xz * tiles.warp.w;
     float macroNoise = valueNoise(m) * 0.6 + valueNoise(m * 2.7 + 11.3) * 0.4;
     s.albedo /= total;
+    // Broad changes of soil colour survive the zoom. Use rotated,
+    // mip-filtered scales of the existing noise instead of amplifying
+    // the cell-sized moisture spots across the whole map.
+    if (overview > 0.0) {
+        float scale = tiles.warp.w / 56.0;
+        mat2 r = mat2(0.8, 0.6, -0.6, 0.8) * (scale * 2.3);
+        float region = fieldNoise(P.xz * scale, footprint * scale);
+        float local = fieldNoise(r * P.xz, footprint * scale * 2.3);
+        float grain = fieldNoise(m * 0.25, footprint * tiles.warp.w * 0.25);
+        macroNoise = mix(macroNoise, 0.42 * region + 0.22 * local + 0.14 * macroNoise + 0.22 * grain, overview);
+    }
+    macroNoise = mix(macroNoise, deposit, 0.48 * middle);
+    macroNoise = mix(macroNoise, 0.5, 0.22 * submerged);
     s.albedo *= 1.0 + (macroNoise - 0.5) * 2.0 * tiles.warp.z;
     s.weights /= total;
     s.roughness /= total;
-    s.normal = normalize(s.normal);
+    // The same moisture field spans material boundaries. Break its edges
+    // with the existing lookup warp and the layers' actual microrelief.
+    // Keep the high ground dry and let low pockets catch specular light.
+    float height = relief / total;
+    float moisture = 0.24 * (1.0 - macroNoise) + 0.46 * wx + 0.30 * wy + 0.32 * (0.5 - height);
+    moisture += middle * (0.5 - deposit) * 0.45;
+    // The spots are 20 to 40 m across. The overview softens them, and the
+    // broad field replaces them only as they shrink to a few pixels.
+    float faded = max(0.5 * overview, smoothstep(3.0, 11.0, footprint));
+    moisture = mix(moisture, 0.5 + 0.46 * (0.5 - macroNoise), faded);
+    // The wash darkens the low bank. Tie its reach to elevation so the
+    // beach remains legible when individual foam crests filter away.
+    if (u.water.y > 0.5) {
+        float bank = 1.0 - smoothstep(0.0, 0.36, abs(bed - u.water.x));
+        moisture = mix(moisture, 0.73 + 0.12 * (wx - 0.5), bank);
+    }
+    float wet = smoothstep(0.50, 0.72, moisture) * (1.0 - cliff);
+    float dry = 1.0 - smoothstep(0.28, 0.49, moisture);
+    float strength = min(tiles.warp.z * 3.0, 1.0) * (1.0 - submerged);
+    vec3 stain = mix(vec3(1.0), vec3(0.54, 0.62, 0.66), wet);
+    stain += dry * vec3(0.48, 0.07, -0.12);
+    s.albedo *= mix(vec3(1.0), stain, strength);
+    s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
+    float flatten = mix(smoothstep(0.65, 2.1, footprint), 1.0, 0.7 * settle);
+    s.normal = normalize(mix(s.normal / total, n, flatten));
     return s;
 }
 
@@ -397,6 +547,27 @@ void main() {
 #ifdef RESOLVE
     uvec2 vis = resolveVisAt(shadePixel).xy;
     vec2 size = resolveSize;
+    if (vis.x == VIS_SKY) {
+        // Infinite reverse Z: clip depth zero unprojects to a direction
+        // (w = 0). Never divide it by w or decode the sentinel as a leaf.
+        vec3 ray = normalize((u.inverseViewProj * vec4(shadeXY / size * 2.0 - 1.0, 0.0, 1.0)).xyz);
+        vec3 sky = daylight(ray, u.sun.xyz, u.fog.rgb, u.photometry, true);
+        // The sun's disc is a light source: the bloom takes it too. The
+        // clouds hide both.
+        bool wide = u.photometry.y > 0.5;
+        float disc = solarDisc(max(1.0 - dot(ray, u.sun.xyz), 0.0)) * smoothstep(0.0, 0.18, ray.y);
+        vec3 sunlight = aeUnitTint(AE_SUN_TINT, wide) * (u.photometry.z * disc);
+        float sunThrough;
+        vec4 cloud = cloudsAlong(u.clouds, u.cloudMap, u.camPos.xyz, ray, u.sun.xyz, u.fog.rgb, u.photometry,
+                                 1.0 / max(u.lod.y, 1.0), sunThrough);
+        sunlight *= sunThrough;
+        sky = sky * cloud.a + cloud.rgb + sunlight;
+        outColor = vec4(min(sky * u.photometry.x, vec3(65504.0)), 1.0);
+#ifndef MIRROR
+        outGlow = vec4(min(sunlight * u.photometry.x, vec3(65504.0)), 0.0);
+#endif
+        return;
+    }
     float z = resolveDepthAt(shadePixel).r;
     inWorld = resolveWorld(shadeXY, size, z);
     surfaceFragCoord = vec4(shadeXY, z, 1.0);
@@ -414,6 +585,9 @@ void main() {
     float cs = u.map.w;
     vec2 cell = inWorld.xz / cs;
     vec3 n = groundNormalAt(cell);
+    // The water's depth comes from the heightfield: the mesh coarsens with
+    // distance, and its error would move the shallows' colours about.
+    float bed = u.water.y > 0.5 ? sampleHeight(cell) : inWorld.y;
 #ifdef RESOLVE
     vec3 dPdx = resolveOnPlane(shadeXY + vec2(1, 0), size, z, inWorld, n) - inWorld;
     vec3 dPdy = resolveOnPlane(shadeXY + vec2(0, 1), size, z, inWorld, n) - inWorld;
@@ -468,7 +642,7 @@ void main() {
     }
 
     if ((u.cfg.z & FLAG_TILESET) != 0u) {
-        Surface ts = tileset(cell, inWorld, dPdx, dPdy, n);
+        Surface ts = tileset(cell, bed, inWorld, dPdx, dPdy, n);
         if ((u.cfg.z & FLAG_WEIGHTS) != 0u) {
             // Debug view: blend weights as flat layer colours, unlit.
             outColor = vec4(ts.weights, 1.0);
@@ -479,36 +653,17 @@ void main() {
         roughness = ts.roughness;
     }
 
-#ifdef WATER_REFRACT_OWNER
-    if (inWorld.y < u.water.x) {
-        // The sea floor, as the prototype's (terrain_bake.frag): sand with
-        // broad, soft weed beds tens of metres across, and rock where the
-        // floor is steep. The domain is turned off the noise lattice so the
-        // beds do not line up with it. The water above scatters the
-        // floor's light, so its detail blurs with depth (a mip bias of
-        // about one level per metre), and it keeps only the floor's own
-        // shape for a normal: a land layer's bumps (the beach sand's
-        // ripples) would stripe the whole shelf.
-        float depth = u.water.x - inWorld.y;
-        vec2 p = mat2(0.8, 0.6, -0.6, 0.8) * inWorld.xz;
-        float blend = smoothstep(0.0, 0.6, depth);
-        float rockPatch = smoothstep(0.14, 0.47, slope);
-        float beds = valueNoise(p * 0.011 + 59.0) * 0.6 + valueNoise(p * 0.027 + 13.0) * 0.28 +
-                     valueNoise(p * 0.07 + 5.0) * 0.12;
-        float weedPatch = smoothstep(0.5, 0.64, beds);
-        float blur = exp2(clamp(depth * 0.9, 0.0, 6.0));
-        vec2 gx = dPdx.xz * blur, gy = dPdy.xz * blur;
-        vec3 sand = textureGrad(AE_S2D_ARRAY(12, 2), vec3(inWorld.xz / 38.0, 0), gx / 38.0, gy / 38.0).rgb;
-        vec3 weed = textureGrad(AE_S2D_ARRAY(12, 2), vec3(inWorld.xz / 27.0, 1), gx / 27.0, gy / 27.0).rgb;
-        vec3 stones = textureGrad(AE_S2D_ARRAY(12, 2), vec3(inWorld.xz / 31.0, 2), gx / 31.0, gy / 31.0).rgb;
-        vec3 seabed = mix(mix(sand, weed * 0.8, weedPatch), stones, rockPatch);
-        albedo = mix(albedo, seabed, blend);
-        roughness = mix(roughness, 0.78, blend);
-        n = normalize(mix(n, heightNormal, blend));
+    // One map material on both sides of the water toggle. Damp the
+    // relief of submerged grains (especially the sand ripples) but keep
+    // the same layer colours, height blend and decals. The water's own
+    // colour goes on once, over the lit ground: in the refraction pass,
+    // or below in the tiers without one.
+    if (u.water.y > 0.5 && bed < u.water.x) {
+        float wet = smoothstep(0.0, 0.65, u.water.x - bed);
+        n = normalize(mix(n, heightNormal, 0.97 * wet));
+        roughness = mix(roughness, 0.78, wet);
     }
-#endif
 
-    // The shading normal under the decals.
     vec3 shadeN = n;
     vec3 glow = vec3(0.0);
     if (DECALS) {
@@ -570,8 +725,8 @@ void main() {
     // water column. This is the part of RA3's underwater pass the water
     // surface (water.frag) builds on: the surface blends its reflection
     // over this.
-    if (u.water.y > 0.5 && inWorld.y < u.water.x) {
-        float depth = u.water.x - inWorld.y;
+    if (u.water.y > 0.5 && bed < u.water.x) {
+        float depth = u.water.x - bed;
         if ((u.cfg.z & FLAG_WATER) != 0u) {
             // Caustics while the surface is drawn: the sunlight focused by
             // the waves, two drifting layers of ridged noise whose
@@ -587,7 +742,9 @@ void main() {
         vec3 deep = aeToWorking(vec3(786.0, 3146.0, 4719.0), wide);
         vec3 shallow = aeToWorking(vec3(3146.0, 7471.0, 8258.0), wide);
         vec3 tint = mix(shallow, deep, 1.0 - exp(-depth * u.water.z * 0.3));
-        color = mix(color * aeToWorking(vec3(0.6, 0.8, 0.85), wide), tint, 1.0 - exp(-depth * u.water.z));
+        // What the water absorbs, eased in from the waterline.
+        color *= mix(vec3(1.0), aeToWorking(vec3(0.6, 0.8, 0.85), wide), smoothstep(0.0, 0.65, depth));
+        color = mix(color, tint, 1.0 - exp(-depth * u.water.z));
         // Water puts a glow out within a metre.
         glow *= 1.0 - smoothstep(0.0, 1.0, depth);
     }
