@@ -47,8 +47,8 @@ The conventional path builds signed XY normals at the common 24/512 reference
 range. It scales decoded slopes by each instance's world dimensions and strength,
 blends normals in a common terrain tangent frame in decal order, and uses
 reoriented normal mapping to compose with the terrain's detail. Mips reconstruct,
-average and renormalize XYZ. The tangent frame uses the local slope of the
-unfolded projection.
+average and renormalize XYZ. The tangent frame lies in the ground's local slope
+and turns with the unfolded projection, which carries it along the ground.
 
 RCSM samples the same signed tangent normals at the traced UV. It samples the
 original UV for legacy normal-only packs, generated normal-only layers, and

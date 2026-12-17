@@ -2996,41 +2996,66 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     counting sort with the hash. With each decal's words and buckets computed at placement, it is
     12 µs for 1024 decals.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
-  A point's offset from the centre is the plan ray from the centre to it, read every `stride`
-  (one heightmap cell, or an eighth of the larger half-size if that is longer, so at most 12
-  steps). Each segment is flattened along the ground's slope, isometrically: `d' = d + dh G /
-  (1 + sqrt(1 + |G|^2))`, with `dh` the segment's own rise and `G` the slope at its start, middle
-  and end averaged by steepness, so that across a fold the face's slope is used. The sum, turned
-  into the decal's frame, is the uv. Each point's height and slope come from one gather of its
-  heightmap cell.
-  - Continuous in the point (a new step starts where the last segment has become that step), exact
-    over a planar slope and over a fold at any angle (a cliff's edge or foot), and the plan offset
-    on flat ground. There is one image, nothing to blend, so no seams.
-  - Over a ridge or a valley within one segment, the rise and the steepest slope can disagree
-    along the ray. The gain along the ray is held at 0 or more, so no point unfolds nearer the
-    centre than it is in plan.
-  - Not exact across a crease between two sloped facets. On the scripted map with seed 8, eight-pixel
-    differences of the unfolded coordinate against the levelled tangent plane put the rate down
-    the facet below a crease at roughly 0.85 to 0.9 of the ideal, about 1 on the plateau above it.
-    Measured through lighting and the tonemap, so approximate.
-  - The extent is the square in unfolded metres, faded over its last 15 %. Unfolding never
-    shortens the distance from the centre, but on a slope across the decal's axes it can bring a
-    point past the plan square's corner back inside. So the early-out is the bounding circle in
-    plan, which is also what the binning lists.
-  - Gradients and the normal map's frame come from the tangent plane at the point, levelled by the
-    smallest rotation that takes the heightmap's normal to up.
+  A point's offset from the centre is walked along the straight plan line from the centre to it
+  (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
+  - The line is cut where it crosses the heightmap's grid lines, the only places the bilinear
+    ground folds, so each piece lies in one cell. One gather gives the cell's corners.
+  - A piece is flattened by the slope `G` at its middle, isometrically: `d' = d + (G.d) G /
+    (1 + sqrt(1 + |G|^2))`.
+  - The pieces' frame is carried from slope to slope by the smallest rotation between their
+    normals (parallel transport), from the centre's slope on. In the levelled planes' coordinates
+    that is a turn about up, kept as a complex number of half its angle. Each piece is turned by it
+    before it is added. The sum, in the decal's frame, is the uv.
+  - Exact over planar facets folded at any angle to each other, and the plan offset on flat ground.
+    Within a twisted cell the middle slope is an approximation (below).
+  - There is one image and nothing to blend, but it is not continuous everywhere. Two lines that
+    pass a sharp corner or peak on either side can arrive with different turns, so the image tears
+    behind the corner. That is the surface's own curvature: more samples do not remove it.
+  - A line crosses at most 48 grid lines, enough for the largest decal (32 m radius) on cells of
+    1 m. The map's cells are 8 m, so a 7 m scar's line crosses none to two.
+  - The extent is the square in unfolded metres, faded over its last 15 %. The early-out is the
+    bounding circle in plan, which is also what the binning lists. On a slope across the decal's
+    axes the unfold can bring a point past the plan square's corner back inside the square, hence
+    not the plan square. Each piece is at least as long as in plan, but turned pieces can add up to
+    less, behind a sharp corner, and the circle cuts the image there. On a CPU copy of the unfold,
+    of 300 random places on each of the generated 768-cell, land and water maps, one 7 m decal
+    and one 14 m decal had anything visible just outside the circle (both on the generated map),
+    and 6 % of 44 m decals on the generated map.
+  - The gradients and the normal map's frame are the decal's axes, turned by the transport, in the
+    tangent plane at the point (world x and z under the smallest rotation that takes up to the
+    heightmap's normal).
   - Every atlas sample uses explicit gradients (the loop is non-uniform control flow).
 - **Why not three projections.** The first version projected three ways around the centre (from
   above, and along the decal's x and z with `-sign(n) dy` in place of the hidden coordinate),
   blended by the heightmap's normal. The side projections agree with the top one only where the
   edge passes through the centre, and every decal in the first test was centred on an edge. On
   real ground a scar on a slope's edge was cut along a line (sharp blend) or smeared down the
-  slope (soft blend). Two other attempts failed:
+  slope (soft blend). Other attempts failed:
   - Unfolding u along the decal's rows and v along its columns: a fold diagonal to the axes adds
     its drop to both, so the map folds over itself (fingers down the slope), and T and B collapse
     on a shared drop (NaN normals).
   - A radial scale (uv = plan offset times arc length over plan length): it stretches a face
     beside the centre along the edge instead of unfolding across it.
+- **The method before this one** (until 2026-12-17) read the line every 8 m from the centre, or
+  every eighth of the larger half-size if that was longer, whatever cell it was in. It flattened
+  each step by its own rise along the slopes at its start, middle and end, averaged by steepness,
+  and did not carry the frame. A step that straddled a fold had to guess which side the rise
+  belonged to, and folds that are not parallel to each other came out skewed.
+  - Mean distortion (the mean over the decal of |log stretch| against the ground, 0 is none), on
+    a CPU copy, over test shapes (cliff, corner, cone, gully, ...) and at the generated map's peak
+    at (5241, 753):
+
+    | Method | shapes 10 / 24 / 44 m | peak 10 / 24 / 44 m |
+    |---|---|---|
+    | before | 0.059 / 0.042 / 0.057 | 0.29 / 0.61 / 0.68 |
+    | before, with transport | 0.056 / 0.031 / 0.047 | 0.23 / 0.53 / 0.52 |
+    | grid lines, three slopes a cell (Simpson) | 0.003 / 0.012 / 0.037 | 0.03 / 0.21 / 0.40 |
+    | **grid lines, the middle slope (kept)** | 0.004 / 0.014 / 0.035 | 0.03 / 0.36 / 0.46 |
+
+  - On ordinary ground (the land map) the two look the same.
+  - Transport through all three samples of each step instead of their average printed false copies
+    of the image on the peak. Grid lines without transport were worse than the method before on
+    larger decals.
 - **GPU test** `decals_wrap_over_cliffs`. A step map with 2 m cells along x: a 30 m plateau ends
   in a 20 m cliff facing +x down to ground at 10 m, with a 6 m step up to 36 m behind it. The atlas
   has eight black and white stripes across the decal's x. Four decals of half-size 12 m: E on the
@@ -3059,7 +3084,8 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     - the first version's three projections (G face 78 of 150);
     - unfolding u along rows and v along columns (R plateau 753 of 793, just under the 95 % bar;
       the test stops at the first failing segment, so R's face was not reached);
-    - a segment's slope across the ray taken at its middle only (G face 130 of 150);
+    - with the method before: a step's slope across the line taken at its middle only (G face 130
+      of 150; the step straddled the edge, which pieces cut at the grid lines cannot);
     - the specialization forced off (no stripes).
   - All 38 GPU tests pass, run with `--test-threads=1`.
   - Cost: `battle`'s terrain pass 420 µs before, 423 µs after (`bench-diff`: 27 of 28 metrics
@@ -3067,15 +3093,27 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     the cost.
   - The close measure is the bench scene `scorched` (no units, 120 m away, 2 explosions a frame
     over 100 m, so overlapping marks fill most of the view). Its terrain pass is about 2.55 ms and
-    varies ±33 % within a run as marks pile up, so the unfold's own cost was measured by running it
-    8 times per decal and dividing the extra time by 7:
+    varies ±33 % within a run as marks pile up, so the cost of the unfold (the method before) was
+    measured by running it 8 times per decal and dividing the extra time by 7:
     - slopes by forward differences (three bilinear taps a point, 9 + 6n a fragment): ~150 µs;
     - each point's height and slope from one `textureGather` of its cell (`groundAt`, 3 + 2n):
       ~93 µs. Kept.
     - Skipping the middle sample where the ends' slopes already predict a segment's rise: no faster
       (~100 µs); this map is rarely that planar, and the branch costs. Not kept.
-  - `groundAt`'s slope is the bilinear surface's exact gradient, which steps at cell edges where the
-    forward differences ramped over a quarter cell. On seeds 6 and 8 of the scripted map, 0.01 to
+  - The unfold cut at the grid lines, against the build before it (RTX 3060 Ti, 8 m
+    cells, the mean of 4 alternating runs, terrain pass). Measured on the experiment's build, which
+    switched between the methods; the final shader draws the same image but has not been measured:
+
+    | Scene | before | cut at grid lines, middle slope | with three slopes a cell |
+    |---|---|---|---|
+    | `scar-close` | 206 µs | 223 µs (+8 %) | +30 % |
+    | `scorched` | 2.67 ms | 2.80 ms (+5 %, noise about 6 %) | +18 % |
+    | 48 decals stacked on one spot | 4.31 ms | 4.75 ms (+10 %) | +42 % |
+
+    The three-slope column is from an earlier run against its own baseline. No battle with units
+    was measured.
+  - The slope read in a cell is the bilinear surface's exact gradient, which steps at cell edges
+    where the forward differences ramped over a quarter cell. On seeds 6 and 8 of the scripted map, 0.01 to
     0.02 % of pixels changed by more than 2 %, all in the cracks below the crease, with no seam.
 - **Where it departs from the plan:**
   - The plan projected each decal three ways around its centre. It is unfolded over the ground
