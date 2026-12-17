@@ -400,7 +400,8 @@ web, which the `refract` tier shares; the M7 and `reflect` frames are unchanged.
   moves vertically only, so the other consumers of `water.waves` keep its layout.
 - **Surface** (`water_ocean.glsl`, under `WATER_MESH` in `water.frag`): the waves' slope
   (2.2 times for the simulated part, as RA3's normal takes it), two ±55° octaves of a 64-frame
-  12 s loop of wind ripples, fine ripples and the churned water's facets from the static map
+  12 s loop of wind ripples (from 0.25 to 0.7 m a pixel they go over to one copy with stochastic
+  tiling: the 48 m tile showed as a weave from afar), fine ripples and the churned water's facets from the static map
   with stochastic tiling, growing and easing as the churn ages; churned water lightens where
   its facets face the sun while it is young (its bubbles rise out within seconds). The composition is the prototype's: the sky's luminance through a
   dark teal (`ENV_COLOR`) weighted by a linear Fresnel floored at 0.1 and by the shadow, plus
@@ -490,8 +491,10 @@ prototype's) crossed the three trains into a lattice from RTS heights. The M7 ti
 read the look. The full tier composes its normal as the prototype's `nDisp` (the waves at
 half and the churn over an up of 0.5, plus the detail octaves before normalising), and each
 swell train fades out of the shading as its crests close to within 20 to 8 pixels
-(`swellShadeGrad`, `water_ocean.glsl`), its slope counted as roughness; the patch's height,
-which floating units ride, keeps the whole swell. Crossing's coast now runs a shipping lane: one hull in ten, a third of them
+(`swellShadeGrad`, `water_ocean.glsl`), its slope counted as roughness. From 0.3 to 1 m a pixel
+the shading also goes over to bent crests in travelling groups, since straight trains showed as
+ruled stripes in the sun's path. The patch's height, which floating units ride, keeps the whole
+swell. Crossing's coast now runs a shipping lane: one hull in ten, a third of them
 submarines, gather off the shelf at the southern end and sail north along the coast about a
 kilometre off the beach (`ae_nav::scenario::coast_plan_with`; the coast plan's digest is
 re-pinned).

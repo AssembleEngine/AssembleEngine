@@ -335,7 +335,9 @@ The sky is shaded where the visibility buffer holds no surface (`terrain.frag`, 
 - **The clouds** (`clouds.rs`, `clouds.glsl`) are one layer of cumulus, 420 m thick. Its shape is one
   512×512 repeating noise texture, baked once on the GPU.
   - **In the sky** (`clouds_sky.glsl`) each pixel marches the layer: long strides in the gaps, short
-    steps from a cloud's surface in, at most 64. The layer bends down to the horizon and ends in its
+    steps in a cloud, at most 80 in all. The steps start where the ray enters the cloud, solved and
+    not stepped to, and the density between two samples is integrated in closed form: started
+    anywhere else, the steps show as bands. The layer bends down to the horizon and ends in its
     haze. It is not drawn once the camera is as high as its base, so it never hides the map.
   - **Shadows**: every `sunAt` (the ground, the water, the units, the particles) looks the same
     texture up where the ray to the sun meets the layer's base, one sample at a coarse mip. The sky
