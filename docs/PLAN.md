@@ -14796,12 +14796,11 @@ digest on both. What does not work there:
   - It is not the driver's fault: two small libraries loaded and closed in turn fail on cycle 29, the same on glibc
     2.39, 2.43 and 2.44.9000 (Fedora rawhide), so an upgrade does not help. Related: glibc bug 25051.
   - `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536` is not a fix: with the validation layer it still failed.
-  - The process now makes one `VkInstance` per configuration (extensions, validation settings) and never destroys
-    it, so the drivers stay loaded (`SharedInstance`, `crates/ae_render/src/device.rs`). A `GpuInstance` is a
-    handle to it with a validation messenger and counters of its own, so each test still counts only its messages.
-    The layer's checks at `vkDestroyInstance` (a surface left behind) therefore no longer run.
-  - With it 100 of the 101 ignored GPU tests pass on the Spark with `--test-threads=1`, one process per test
-    binary; the other is the next item. On the PC all 101 pass.
+  - Each GPU test still makes and destroys an instance of its own; the test binaries hold a spare one until they
+    end, so the drivers stay loaded (`crates/ae_render/tests/support/drivers.rs`).
+  - The client makes one instance a run: `run` holds it to the end and passes it to `GpuRenderThread::start`.
+  - With it the 99 ignored tests of `gpu` and `skirmish` pass on the Spark with `--test-threads=1`, one process per
+    test binary.
   - TODO: make a test fail at once when it gets a software device.
 - **One GPU test fails there every time**, in a process of its own too:
   `decals_relief::tests::gpu_relaxed_cones_and_first_hits_match_the_bilinear_reference`. A relief cone comes out
