@@ -460,6 +460,16 @@ mod tests {
                     }
                 })
                 .collect(),
+            // A pit whose flat floor is the layer's lowest height.
+            (0..n * n)
+                .map(|i| {
+                    if (4..12).contains(&(i % n)) && (4..12).contains(&(i / n)) {
+                        80
+                    } else {
+                        176
+                    }
+                })
+                .collect(),
             (0..n * n)
                 .map(|i| if (i % n == 8) ^ (i / n == 8) { 255 } else { 0 })
                 .collect(),
@@ -540,6 +550,22 @@ mod tests {
             1.0,
             (height.len() - 1) as f32,
         ]);
+        // Rays inside the pit, with the layer's own bounds as the renderer
+        // passes them: they meet the floor exactly at their end.
+        let floor_rays = rays.len()..rays.len() + 1024;
+        for _ in floor_rays.clone() {
+            let [x, y, u, v] = [next(), next(), next(), next()].map(|r| (5.0 + 6.0 * r) / 16.0);
+            rays.push([
+                x,
+                y,
+                u - x,
+                v - y,
+                80.0 / 255.0,
+                176.0 / 255.0,
+                0.2 + 2.0 * next(),
+                (height.len() - 2) as f32,
+            ]);
+        }
         // The final ray leaves the domain. The tracer must report fallback.
         rays.push([0.9, 0.9, 0.2, 0.2, 0.0, 1.0, 1.0, 0.0]);
         let raw: Vec<_> = rays
@@ -588,7 +614,11 @@ mod tests {
                 assert!(steps < 0.0);
                 continue;
             }
-            let expected = first_hit(n, &height[ray[7] as usize], *ray).unwrap();
+            let expected = if floor_rays.contains(&i) {
+                1.0
+            } else {
+                first_hit(n, &height[ray[7] as usize], *ray).unwrap()
+            };
             assert!(steps > 0.0, "valid ray {i} exhausted: {ray:?} vs {expected}");
             let [x, y, dx, dy, lo, hi, range, _] = ray.map(f64::from);
             let actual = (hi - (f64::from(h) / range + 128.0 / 255.0)) / (hi - lo);

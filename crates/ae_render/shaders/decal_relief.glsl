@@ -9,7 +9,7 @@ const float NEUTRAL_HEIGHT = 128.0 / 255.0;
 struct ReliefRay {
     vec2 uv;                // UV at maximum height
     vec2 travel;            // UV displacement over t=[0,1]
-    vec2 bounds;            // min and max in canonical UNORM height units
+    vec2 bounds;            // the layer's min and max in canonical UNORM height units
     float range;            // world metres per canonical height unit
 };
 
@@ -136,6 +136,10 @@ ReliefHit reliefTrace(ReliefRay ray, int layer, uint coneBudget, uint refineBudg
         float safe = min(end, t + max(0.0, dt.y - 2e-6));
         float at;
         if (!reliefCheckSpan(origin, velocity, ray.bounds, layer, size - 1, safe, end, auditBudget, at)) return hit;
+        // The ray ends at the layer's lowest height, so it has met the surface
+        // by its end. On a flat floor there the root is the end itself, and
+        // round-off can put it just past.
+        if (end >= 1.0) at = min(at, 1.0);
         if (at <= 1.0) {
             // The exact cell root is the refinement. Optionally narrow a
             // round-off-sized bracket on the same bilinear surface.
@@ -156,7 +160,7 @@ ReliefHit reliefTrace(ReliefRay ray, int layer, uint coneBudget, uint refineBudg
             hit.valid = true;
             return hit;
         }
-        if (end >= 1.0 || end <= t) return hit;
+        if (end <= t) return hit;
         t = end;
     }
     return hit;

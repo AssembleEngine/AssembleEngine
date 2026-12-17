@@ -9,7 +9,7 @@
 cas.comp 41ad063c7afb277c
 composite.frag f56f18fe2146001a
 decal_cones.comp 9c4f513fcee537e9
-decal_relief_probe.comp ef4f7faf215e4b69
+decal_relief_probe.comp aa1252ddd24e641c
 demo_filter.comp 9d7a167180a3a57d
 downscale.comp cdff949272e19e95
 encode.frag e3cc5eddc3118509
