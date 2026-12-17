@@ -5521,16 +5521,16 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
             base(&luma_on)
         );
         eprintln!("  mean {mean_off:.1} / {mean_on:.1}; sd {sd_off:.2} / {sd_on:.2}");
-        // Measured above the baseline: mud 0.56 off, 0.21 at degree 0.1,
-        // 0.02 on; grass 0.41 off, 0.25, 0.11 on (its low contrast leaves
-        // the macro variation a baseline of 0.4-0.5).
+        // Measured above the baseline: mud 0.44 off, 0.20 at degree 0.1,
+        // 0.09 on; grass 0.35 off, 0.17, 0.12 on. The patches of settled
+        // soil hide part of the repeat without anti-tiling too.
         assert!(c_off > 0.3, "without anti-tiling the field repeats: {c_off:.3}");
         assert!(
             c_soft < c_off * 0.7 && c_soft > c_on,
             "a tenth of the degree is partway: {c_soft:.3} against {c_off:.3} off and {c_on:.3} on"
         );
         assert!(
-            c_on < c_off * 0.35,
+            c_on < c_off * 0.4,
             "anti-tiling breaks the repeat: {c_on:.3} against {c_off:.3}"
         );
         assert!(
@@ -11842,9 +11842,9 @@ fn decal_normals_follow_the_footprint_and_compose() {
         },
         decal(7, 3, 0.0),
     ];
-    let render = |camera: Camera, tileset: Option<Arc<Tileset>>, relief, debug| {
+    let render_decals = |decals: &[Decal], camera: Camera, tileset: Option<Arc<Tileset>>, relief, debug| {
         let feed = Arc::new(DecalFeed::default());
-        feed.place_all(&decals);
+        feed.place_all(decals);
         let mut app = App::new(source.clone()).with_decals(DecalsSetup {
             atlas: Some(atlas.clone()),
             debug,
@@ -11880,6 +11880,7 @@ fn decal_normals_follow_the_footprint_and_compose() {
             }))
         })
     };
+    let render = |camera, tileset, relief, debug| render_decals(&decals, camera, tileset, relief, debug);
     let u = Vec3::new(-0.4, 1.0, 0.0);
     let v = Vec3::new(0.0, 1.0, -0.8);
     let rotated_u = Vec3::new(0.0, 1.0, -0.4);
@@ -11953,13 +11954,18 @@ fn decal_normals_follow_the_footprint_and_compose() {
             *normal = [128, 179];
         }
     }
-    let normals = render(camera, Some(Arc::new(tileset)), normal, DecalDebug::Normal);
+    let tileset = Some(Arc::new(tileset));
+    let normals = render(camera, tileset.clone(), normal, DecalDebug::Normal);
     let terrain = normals[7].normalize();
+    // The patches of settled soil flatten part of it: 0.26 here.
     assert!(
-        terrain.z > 0.3,
+        terrain.z > 0.25,
         "the tileset's detail normal should tilt along Z: {terrain}"
     );
-    let expected = glam::Quat::from_rotation_arc(Vec3::Y, terrain) * u.normalize();
+    // They lie unevenly, so the ground under the ramp is measured in its own
+    // place, through the flat decal.
+    let under = render_decals(&[decal(0, 3, 0.0)], camera, tileset, normal, DecalDebug::Normal)[0].normalize();
+    let expected = glam::Quat::from_rotation_arc(Vec3::Y, under) * u.normalize();
     assert!(normals[0].distance(expected) < 0.02, "{} vs {expected}", normals[0]);
     assert_clean(&gpu);
 }
