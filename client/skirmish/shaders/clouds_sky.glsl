@@ -10,13 +10,14 @@ const float CLOUD_EXTINCTION = 0.022;
 // The billows outrun the clouds by this much, which turns them over (the
 // product with the tiles' ratio is whole, so the wind's wrap is unseen).
 const float CLOUD_DETAIL_DRIFT = 1.3;
-// The layer is crossed in this many strides; where one meets a cloud the
-// march goes back and takes it in short steps, each longer than the last:
-// the surface is smooth, and the gaps and the depths cost little.
+// A ray looks for a cloud in this many strides, then for its density from
+// the hull in, and takes that in short steps, each longer than the last
+// (the steps are shares of a stride).
 const float CLOUD_STRIDES = 26.0;
-const float CLOUD_FIRST_STEP = 0.2;
-const float CLOUD_STEP_GROWTH = 1.2;
-const int CLOUD_MOST_STEPS = 64;
+const float CLOUD_SEARCH_STEP = 0.25;
+const float CLOUD_FIRST_STEP = 0.12;
+const float CLOUD_STEP_GROWTH = 1.1;
+const int CLOUD_MOST_STEPS = 80;
 // The layer bends down to the horizon as if the world were this large in
 // radius (m; an art size: the far clouds then end some 10 km off).
 const float CLOUD_WORLD_RADIUS = 60000.0;
@@ -33,14 +34,30 @@ float cloudHaze(float t, float up) {
     return 1.0 - exp(-pow(t / 8500.0, 1.6)) * smoothstep(0.0, 0.07, up);
 }
 
+// The integral of clamp(x, 0, 1) from 0 to `x`.
+float cloudRamp(float x) {
+    float c = clamp(x, 0.0, 1.0);
+    return 0.5 * c * c + max(x - 1.0, 0.0);
+}
+
+// The mean of clamp(x, 0, 1) for an x going evenly from `a` to `b`.
+float cloudMean(float a, float b) {
+    float d = b - a;
+    return abs(d) < 1e-3 ? clamp(0.5 * (a + b), 0.0, 1.0) : (cloudRamp(b) - cloudRamp(a)) / d;
+}
+
+// A cloud's hull at `h` of the layer's thickness: what its density is
+// carved from, above 0 wherever there is any. Nearly flat below, domed above.
+float cloudHull(float shape, float h) {
+    return shape - 0.95 * h * h - 0.35 * (1.0 - smoothstep(0.0, 0.08, h));
+}
+
 // The clouds over the sky along `ray` from `eye`: premultiplied radiance
 // (cd/m2) and the share of the sky behind that still shows; `sunThrough`,
 // the share of the sun's disc (the haze over a far cloud is sky, but no
-// disc shines through it). `pixel` is a
-// pixel's angle, `dither` in 0..1 hides what shows of
-// the steps.
+// disc shines through it). `pixel` is a pixel's angle.
 vec4 cloudsAlong(vec4 clouds, uvec4 map, vec3 eye, vec3 ray, vec3 sun, vec3 horizon, vec4 photometry, float pixel,
-                 float dither, out float sunThrough) {
+                 out float sunThrough) {
     sunThrough = 1.0;
     float below = clouds.z - eye.y;
     if (clouds.x <= 0.0 || ray.y <= 0.0 || below <= 0.0) {
@@ -65,64 +82,117 @@ vec4 cloudsAlong(vec4 clouds, uvec4 map, vec3 eye, vec3 ray, vec3 sun, vec3 hori
     vec3 light = vec3(0.0);
     float through = 1.0;
     vec2 wind = uintBitsToFloat(map.zw);
-    float t = near + dither * span;
-    float stride = span;
-    bool inside = false;
-    for (int i = 0; i < CLOUD_MOST_STEPS && t < far && through > 0.03; ++i) {
-        vec3 p = eye + ray * t;
+    // The steps in a cloud start where the ray enters its hull, solved and
+    // not stepped to: the next pixel's lie at the same depths, where steps
+    // from anywhere else show as bands. Between two samples the density is
+    // taken as a line and its light is a closed form.
+    float t = near, stride = span;
+    float last = near, hullLast = 0.0;
+    float dense = 0.0, billows = 0.0, shapes = 0.0;
+    bool inside = false, found = false;
+    for (int i = 0; i < CLOUD_MOST_STEPS && last < far && through > 0.01; ++i) {
+        t = min(t, far);
+        vec2 xz = eye.xz + ray.xz * t;
         float h = (t - near) / (far - near);
-        float shape = cloudShape(clouds, map, p.xz, lod);
-        if (shape <= 0.0) {
-            inside = false;
-            stride = span;
-            t += stride;
+        float shape = cloudShape(clouds, map, xz, lod);
+        float hull = cloudHull(shape, h);
+        if (!inside) {
+            if (hull <= 0.0) {
+                last = t;
+                hullLast = hull;
+                t += span;
+                continue;
+            }
+            // Between the last stride and this one, by false position; a
+            // cloud over the layer's base is entered there.
+            float lo = last, hi = t, hullHi = hull;
+            for (int k = 0; k < 3 && t > near; ++k) {
+                float mid = mix(lo, hi, clamp(hullLast / (hullLast - hullHi), 0.05, 0.95));
+                float there = cloudHull(cloudShape(clouds, map, eye.xz + ray.xz * mid, lod), (mid - near) / (far - near));
+                if (there > 0.0) {
+                    hi = mid;
+                    hullHi = there;
+                } else {
+                    lo = mid;
+                    hullLast = there;
+                }
+            }
+            last = mix(lo, hi, hullLast / min(hullLast - hullHi, -1e-6));
+            inside = true;
+            found = false;
+            dense = -1.0;
+            billows = 0.5;
+            shapes = shape;
+            stride = CLOUD_SEARCH_STEP * span;
+            t = last + stride;
             continue;
         }
         // The billows: the flat noise seen along two slants, so that it
         // changes with the height too and the sides are not streaked.
-        vec2 at = p.xz / CLOUD_DETAIL_TILE + wind * (CLOUD_DETAIL_DRIFT * CLOUD_TILE / CLOUD_DETAIL_TILE);
+        vec2 at = xz / CLOUD_DETAIL_TILE + wind * (CLOUD_DETAIL_DRIFT * CLOUD_TILE / CLOUD_DETAIL_TILE);
         float rise = h * CLOUD_THICKNESS / CLOUD_DETAIL_TILE;
-        float billow = 0.5 * (textureLod(CLOUD_TEX(map), at + vec2(0.9, 0.5) * rise, detailLod).g
-                              + textureLod(CLOUD_TEX(map), at * 2.0 + vec2(-1.3, 1.7) * rise, detailLod + 1.0).g);
-        // Nearly flat below, domed above, its edges eaten by them.
+        // No finer than the steps can follow: what is would streak.
+        float fine = max(detailLod, log2(stride * 512.0 / CLOUD_DETAIL_TILE) - 1.0);
+        float billow = 0.5 * (textureLod(CLOUD_TEX(map), at + vec2(0.9, 0.5) * rise, fine).g
+                              + textureLod(CLOUD_TEX(map), at * 2.0 + vec2(-1.3, 1.7) * rise, fine + 1.0).g);
+        // The hull's edges eaten by them.
         float body = shape - 0.95 * h * h - 0.35 * (1.0 - smoothstep(0.0, 0.08 + 0.22 * billow, h));
-        float density = clamp((body - 0.8 * (1.0 - billow) * (1.0 - 0.55 * shape)) * 3.0, 0.0, 1.0);
-        if (density <= 0.0) {
-            // Near a cloud: no longer than half a stride.
-            stride = min(stride * CLOUD_STEP_GROWTH, 0.5 * span);
-            t += stride;
-            continue;
-        }
-        if (!inside) {
-            inside = true;
-            t = max(t - stride * (1.0 - CLOUD_FIRST_STEP), near);
+        float here = (body - 0.8 * (1.0 - billow) * (1.0 - 0.55 * shape)) * 3.0;
+        if (!found && here > 0.0) {
+            // The density begins between the last sample and this one: the
+            // short steps start there.
+            found = true;
+            last = mix(last, t, clamp(dense / (dense - here), 0.0, 1.0));
+            dense = 0.0;
+            billows = billow;
+            shapes = shape;
             stride = CLOUD_FIRST_STEP * span;
+            t = last + stride;
             continue;
         }
-        // The cloud between here and the sun, from two looks at its shape.
-        float up = h * CLOUD_THICKNESS;
-        float depth = 0.0;
-        for (int k = 0; k < 2; ++k) {
-            float s = k == 0 ? 70.0 : 230.0;
-            float g = (up + s * sun.y) / CLOUD_THICKNESS;
-            float there = cloudShape(clouds, map, p.xz + sun.xz * s, lod + 0.5) - 0.95 * g * g;
-            depth += clamp(there * 2.5, 0.0, 1.0) * (k == 0 ? 120.0 : 200.0);
+        if (max(dense, here) > 0.0) {
+            float optical = CLOUD_EXTINCTION * cloudMean(dense, here) * (t - last);
+            // Lit as in the middle of the step's cloud.
+            vec2 ends = clamp(vec2(dense, here), 0.0, 1.0) + 1e-3;
+            float middle = ends.y / (ends.x + ends.y);
+            float mt = mix(last, t, middle);
+            float mh = (mt - near) / (far - near);
+            vec2 mxz = eye.xz + ray.xz * mt;
+            // The cloud between here and the sun, from two looks at its shape.
+            float depth = 0.0;
+            for (int k = 0; k < 2; ++k) {
+                float s = k == 0 ? 70.0 : 230.0;
+                float g = mh + s * sun.y / CLOUD_THICKNESS;
+                float there = cloudShape(clouds, map, mxz + sun.xz * s, lod + 0.5) - 0.95 * g * g;
+                depth += clamp(there * 2.5, 0.0, 1.0) * (k == 0 ? 120.0 : 200.0);
+            }
+            depth *= CLOUD_EXTINCTION;
+            // Light scattered many times goes deeper than the direct beam.
+            float lit = 0.75 * exp(-depth) + 0.25 * exp(-0.22 * depth);
+            float rim = 2.6 * lobe * exp(-0.6 * depth);
+            // Thin cloud lets more of the sky's and the sun's light down
+            // through it than a thick one: the undersides are modelled by it.
+            float glow = mix(0.2, 0.05, smoothstep(0.1, 0.9, mix(shapes, shape, middle)))
+                * (0.6 + 0.8 * mix(billows, billow, middle));
+            vec3 source = direct * (lit * (0.52 + rim) + glow) + ambient * mix(0.7, 1.05, mh);
+            float kept = exp(-optical);
+            light += through * (1.0 - kept) * source;
+            through *= kept;
         }
-        depth *= CLOUD_EXTINCTION;
-        // Light scattered many times goes deeper than the direct beam.
-        float lit = 0.75 * exp(-depth) + 0.25 * exp(-0.22 * depth);
-        float rim = 2.6 * lobe * exp(-0.6 * depth);
-        // Thin cloud lets more of the sky's and the sun's light down
-        // through it than a thick one: the undersides are modelled by it.
-        float glow = mix(0.2, 0.05, smoothstep(0.1, 0.9, shape)) * (0.6 + 0.8 * billow);
-        vec3 source = direct * (lit * (0.52 + rim) + glow) + ambient * mix(0.7, 1.05, h);
-        float kept = exp(-CLOUD_EXTINCTION * density * stride);
-        light += through * (1.0 - kept) * source;
-        through *= kept;
-        t += stride;
+        last = t;
+        dense = here;
+        billows = billow;
+        shapes = shape;
         stride = min(stride * CLOUD_STEP_GROWTH, span);
+        if (hull <= 0.0) {
+            inside = false;
+            hullLast = hull;
+            stride = span;
+        }
+        t += stride;
     }
-    // What the march left unseen is opaque.
+    // The last of it counts as opaque: the sun's disc, some 200 times the
+    // display's white, would show through any cloud.
     through = max(through - 0.03, 0.0) / 0.97;
     float haze = cloudHaze(near, ray.y);
     // Coming up to the layer's height it gives way to the clear sky: the

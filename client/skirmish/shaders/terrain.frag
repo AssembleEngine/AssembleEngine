@@ -523,10 +523,9 @@ void main() {
         bool wide = u.photometry.y > 0.5;
         float disc = solarDisc(max(1.0 - dot(ray, u.sun.xyz), 0.0)) * smoothstep(0.0, 0.18, ray.y);
         vec3 sunlight = aeUnitTint(AE_SUN_TINT, wide) * (u.photometry.z * disc);
-        float dither = fract(52.9829189 * fract(dot(vec2(shadePixel), vec2(0.06711056, 0.00583715))));
         float sunThrough;
         vec4 cloud = cloudsAlong(u.clouds, u.cloudMap, u.camPos.xyz, ray, u.sun.xyz, u.fog.rgb, u.photometry,
-                                 1.0 / max(u.lod.y, 1.0), dither, sunThrough);
+                                 1.0 / max(u.lod.y, 1.0), sunThrough);
         sunlight *= sunThrough;
         sky = sky * cloud.a + cloud.rgb + sunlight;
         outColor = vec4(min(sky * u.photometry.x, vec3(65504.0)), 1.0);
