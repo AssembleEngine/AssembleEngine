@@ -3018,9 +3018,12 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     axes the unfold can bring a point past the plan square's corner back inside the square, hence
     not the plan square. Each piece is at least as long as in plan, but turned pieces can add up to
     less, behind a sharp corner, and the circle cuts the image there. On a CPU copy of the unfold,
-    of 300 random places on each of the generated 768-cell, land and water maps, one 7 m decal
-    and one 14 m decal had anything visible just outside the circle (both on the generated map),
-    and 6 % of 44 m decals on the generated map.
+    looking only at the circle itself and not at the image's alpha (a round scar's corners are
+    empty):
+    - of 300 random places on each of the generated 768-cell, land and water maps, the circle cut
+      one 7 m decal, one of 14 m, three of 24 m and 19 of 44 m, all on the generated map;
+    - within 30 m of that map's peak at (5241, 753), none of 60 at 7 m, one at 14 m, three at 24 m
+      and 12 at 44 m.
   - The gradients and the normal map's frame are the decal's axes, turned by the transport, in the
     tangent plane at the point (world x and z under the smallest rotation that takes up to the
     heightmap's normal).
@@ -3052,7 +3055,9 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     | grid lines, three slopes a cell (Simpson) | 0.003 / 0.012 / 0.037 | 0.03 / 0.21 / 0.40 |
     | **grid lines, the middle slope (kept)** | 0.004 / 0.014 / 0.035 | 0.03 / 0.36 / 0.46 |
 
-  - On ordinary ground (the land map) the two look the same.
+  - At 120 random places a size, the land map has next to no distortion with either (0.0001 at
+    most). On the steepest 3 % of the water map it goes from 0.0023 to 0.0002 for 7 m decals and
+    from 0.0068 to 0.0031 for 44 m, and at none of the places was it worse by over 0.01.
   - Transport through all three samples of each step instead of their average printed false copies
     of the image on the peak. Grid lines without transport were worse than the method before on
     larger decals.
