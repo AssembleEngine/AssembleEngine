@@ -19,6 +19,8 @@ pub struct Ground {
     /// The hills' shadow heights exist.
     pub shadows: bool,
     pub tileset: bool,
+    /// The tileset is a scanned one (`terrain.frag`'s SCANNED).
+    pub scanned: bool,
 }
 
 impl Ground {
@@ -133,6 +135,7 @@ impl Config {
             has_materials: env.setting_or("ground.materials", 0u8) != 0,
             shadows: env.setting_or("ground.shadows", 0u8) != 0,
             tileset: env.setting_or("tileset", 0u8) != 0,
+            scanned: env.setting_or("tileset.scanned", 0u8) != 0,
         };
         // The visibility buffer names a unit's row in 20 bits and a model's
         // triangle in 18 (`visibility.glsl`); the triangles' slots are u16

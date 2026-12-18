@@ -399,8 +399,13 @@ impl Terrain {
                 name,
                 code,
                 flags: 0,
-                // Unit shadows, decals, the decals' relief mode.
-                spec: vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)],
+                // Unit shadows, decals, the decals' relief mode, a scanned tileset.
+                spec: vec![
+                    u32::from(c.shadows),
+                    u32::from(decals.is_some()),
+                    decals.unwrap_or(0),
+                    u32::from(c.ground.scanned),
+                ],
             })
         };
         // The shading and, with decals, one per relief mode.

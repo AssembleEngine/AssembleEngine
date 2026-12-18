@@ -161,6 +161,7 @@ impl Ground {
         let _ = writeln!(s, "sun.angle={}", self.source.info.sun_angle.to_degrees());
         let _ = writeln!(s, "tileset={}", u8::from(self.tileset.is_some()));
         if let Some(t) = &self.tileset {
+            let _ = writeln!(s, "tileset.scanned={}", u8::from(t.baked.is_some()));
             let _ = writeln!(s, "tileset.anti_tiling={}", t.anti_tiling);
         }
         s

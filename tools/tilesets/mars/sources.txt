@@ -1,0 +1,17 @@
+# sha256  file  url (Poly Haven, CC0): the 1K PNG maps build.sh fetches and checks
+d4cd7e1ca97c9572852f4faa84828cda1cfff11de5965680009d5263d9eb724d  park_sand/Diffuse.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/park_sand/park_sand_diff_1k.png
+7961b7f8674702fab981cc89d63eb78fc817e1f85b1073b52378d1ab5f53490a  park_sand/Displacement.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/park_sand/park_sand_disp_1k.png
+b978021fdfef5f9840fcec430630a9e49d6588c7fd8c7c2b90131cf297070f9b  park_sand/nor_gl.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/park_sand/park_sand_nor_gl_1k.png
+7699abc3e93778246d6def12b66922ada0b3c159c4550b6ed87acad6c381e67e  park_sand/Rough.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/park_sand/park_sand_rough_1k.png
+26aab7e34cdd5170d477d53c82214180f8a0e0914c3268c607995f36fa3e054b  cliff_side/Diffuse.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/cliff_side/cliff_side_diff_1k.png
+2861630bab9f8a17014915ff624be83281185b04ff3f4b64a123db60d5e160d3  cliff_side/Displacement.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/cliff_side/cliff_side_disp_1k.png
+a55291598da38138d516c3701ff67a7ce30d4979930d30d6ab3c5e8667432f7e  cliff_side/nor_gl.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/cliff_side/cliff_side_nor_gl_1k.png
+4209e3dfe9a5872d2da8c20fe5c8818381ab17def9c62ac674b0756fd149e2e7  cliff_side/Rough.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/cliff_side/cliff_side_rough_1k.png
+4761f69c25e78b3ee4193695a1e11457cc12b8eabbf0bfdf47e39436400db841  rock_face_04/Diffuse.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face_04/rock_face_04_diff_1k.png
+fab0713938cf07f11faa768a8fe470aed217280a19569dcf74cb6dc675de7779  rock_face_04/Displacement.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face_04/rock_face_04_disp_1k.png
+9351ad105ee7f729138fda40d38a54417edb00c22580a9bfdae2a1c019be51dd  rock_face_04/nor_gl.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face_04/rock_face_04_nor_gl_1k.png
+da73bb3133245fc634da416fdba7e612abcafd7c2095766f27b7ce0b5b8186b6  rock_face_04/Rough.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/rock_face_04/rock_face_04_rough_1k.png
+cdd2d7a65ddb048329147596b97dcca5ea9508d3458a1c62400906c24c9eea31  dry_ground_rocks/Diffuse.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/dry_ground_rocks/dry_ground_rocks_diff_1k.png
+c6432c6a3948fe7bb56a263019de750eaba779dfd572136c643a6214337e4183  dry_ground_rocks/Displacement.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/dry_ground_rocks/dry_ground_rocks_disp_1k.png
+8de38381d101458e6500366d5e509d2c4abf5a79c2ff3353dc120554186a7a2e  dry_ground_rocks/nor_gl.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/dry_ground_rocks/dry_ground_rocks_nor_gl_1k.png
+c765530e2999910dbd3b1ae34f9409042067c1d9e9a7aa5e5cc95e72da702379  dry_ground_rocks/Rough.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/dry_ground_rocks/dry_ground_rocks_rough_1k.png

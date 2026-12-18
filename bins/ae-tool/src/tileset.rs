@@ -19,11 +19,12 @@
 //! on its own.
 
 use ae_model::ktx;
-use ae_render::terrain::tileset::{self, FILE, File, FileLayer, MATERIAL_SLOTS};
+use ae_render::terrain::tileset::{self, FILE, File, FileLayer, GroundLayers, MATERIAL_SLOTS};
 use anyhow::{Context as _, Result, bail, ensure};
 use std::path::Path;
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Spec {
     name: String,
     size: u32,
@@ -33,34 +34,13 @@ struct Spec {
     detail_tilt: f32,
     warp: (f32, f32),
     macro_variation: (f32, f32),
-    overlay: f32,
-    stain: f32,
-    settle: Option<f32>,
-    #[serde(default)]
-    talus_slope: (f32, f32),
-    #[serde(default)]
-    talus: [u8; MATERIAL_SLOTS],
-    #[serde(default)]
-    relief_tint: f32,
-    #[serde(default)]
-    detail: f32,
-    #[serde(default)]
-    strata: (f32, f32),
-    #[serde(default)]
-    talus_foot: f32,
-    #[serde(default)]
-    scatter: (f32, f32),
-    #[serde(default)]
-    scatter_layer: u8,
-    #[serde(default)]
-    overlay_edge: f32,
-    #[serde(default)]
-    follow_land: f32,
-    materials: [[u8; 3]; MATERIAL_SLOTS],
+    ground: GroundLayers,
+    materials: [[u8; 2]; MATERIAL_SLOTS],
     layers: Vec<SpecLayer>,
 }
 
 #[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SpecLayer {
     name: String,
     source: String,
@@ -75,10 +55,6 @@ struct SpecLayer {
     /// The layer's mean colour (sRGB, 0..=1 a channel): the albedo is
     /// scaled per channel in linear light to have it.
     tint: Option<[f32; 3]>,
-    /// The share of the height's range the layer keeps, about the middle
-    /// (1 when absent): a layer with little relief blends into its
-    /// neighbours over a wide, soft edge instead of along its own pattern.
-    relief: Option<f32>,
 }
 
 pub fn tileset(args: &[String]) -> Result<()> {
@@ -118,19 +94,7 @@ pub fn tileset(args: &[String]) -> Result<()> {
         detail_tilt: s.detail_tilt,
         warp: s.warp,
         macro_variation: s.macro_variation,
-        overlay: s.overlay,
-        stain: s.stain,
-        settle: s.settle.unwrap_or(1.0),
-        talus_slope: s.talus_slope,
-        talus: s.talus,
-        relief_tint: s.relief_tint,
-        detail: s.detail,
-        strata: s.strata,
-        talus_foot: s.talus_foot,
-        scatter: s.scatter,
-        scatter_layer: s.scatter_layer,
-        overlay_edge: s.overlay_edge,
-        follow_land: s.follow_land,
+        ground: s.ground,
         materials: s.materials,
         layers: baked.into_iter().collect::<Result<_>>()?,
     };
@@ -183,9 +147,6 @@ fn layer(index: usize, l: &SpecLayer, size: u32, dir: &Path, out: &Path) -> Resu
     let mut height_sum = 0u64;
     for (a, h) in albedo.as_chunks_mut::<4>().0.iter_mut().zip(height.as_chunks::<4>().0) {
         a[3] = (((h[0] as i32 - lo) * 255 + span / 2) / span).clamp(0, 255) as u8;
-        if let Some(relief) = l.relief {
-            a[3] = (127.5 + (a[3] as f32 - 127.5) * relief.clamp(0.0, 1.0)).round() as u8;
-        }
         height_sum += a[3] as u64;
     }
 
@@ -352,9 +313,11 @@ mod tests {
         std::fs::write(
             &spec,
             r#"{"name": "test", "size": 16, "anti_tiling": 0.5, "cliff_slope": [0.2, 0.4], "blend_depth": 0.2,
-                "detail_tilt": 0.3, "warp": [2.0, 40.0], "macro_variation": [0.2, 100.0], "overlay": 0.5, "stain": 0.25,
-                "materials": [[0, 1, 1], [1, 1, 1], [0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0]],
-                "layers": [{"name": "a", "source": "sources/a", "tile_size": 20.0, "normal_strength": 1.0},
+                "detail_tilt": 0.3, "warp": [2.0, 40.0], "macro_variation": [0.2, 100.0],
+                "ground": {"overlay": 1, "talus": 1, "strewn": 0},
+                "materials": [[0, 1], [1, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1]],
+                "layers": [{"name": "a", "source": "sources/a", "tile_size": 20.0, "normal_strength": 1.0,
+                            "directional": true, "anti_tiling": 0.25, "tint": [0.5, 0.25, 0.0]},
                            {"name": "b", "source": "sources/b", "tile_size": 8.0, "normal_strength": 2.0,
                             "roughness": 0.4, "triplanar": true}]}"#,
         )
@@ -365,15 +328,33 @@ mod tests {
 
         let t = tileset::load(&out).unwrap();
         assert_eq!((t.name.as_str(), t.size, t.layers.len()), ("test", 16, 2));
-        assert_eq!((t.overlay, t.stain, t.anti_tiling), (0.5, 0.25, 0.5));
-        assert_eq!(t.materials[0].overlay, 1);
+        assert_eq!(
+            (t.anti_tiling, t.cliff_slope, t.blend_depth, t.detail_tilt),
+            (0.5, (0.2, 0.4), 0.2, 0.3)
+        );
+        assert_eq!((t.warp, t.macro_variation), ((2.0, 40.0), (0.2, 100.0)));
+        assert_eq!((t.materials[0].ground, t.materials[0].cliff), (0, 1));
+        assert_eq!(t.materials[1].ground, 1);
         let (a, b) = (&t.layers[0].settings, &t.layers[1].settings);
         assert_eq!(a.roughness, 0.5, "the scan's mean roughness, to two decimals");
         assert_eq!(b.roughness, 0.4, "the spec's");
         assert_eq!(b.projection, tileset::Projection::Triplanar);
         let u = t.ubo();
-        // Red, with the height stretched over its range: half low, half high.
-        assert_eq!(u.means[0], [1.0, 0.0, 0.0, 0.5]);
+        assert_eq!(
+            u.anti_tiling,
+            [0.5, 1.0, 1.0, 0.0],
+            "the degree, then the overlay, talus and strewn layers"
+        );
+        assert_eq!(
+            u.layers[0],
+            [1.0 / 20.0, 1.0, 2.0, 0.25],
+            "directional, a quarter of the degree"
+        );
+        assert_eq!(u.layers[1], [1.0 / 8.0, 2.0, 1.0, 1.0], "triplanar, the whole degree");
+        // The tint is the mean's colour, as far as the scan has the channel
+        // (pure red has no green to raise); the height is stretched over its
+        // range, half low, half high.
+        assert_eq!(u.means[0], [0.2159, 0.0, 0.0, 0.5]);
         // A flat height has no range to stretch: it stays at the bottom.
         assert_eq!(u.means[1], [0.0, 0.0, 1.0, 0.0]);
         let baked = t.baked.as_ref().unwrap();
@@ -381,6 +362,16 @@ mod tests {
             let sizes: Vec<usize> = levels.iter().map(Vec::len).collect();
             assert_eq!(sizes, [256, 64, 16, 16, 16], "BC7 blocks of 16², 8², 4², 2², 1²");
         }
+
+        // A key the bake does not know is an error, not a silent default.
+        let text = std::fs::read_to_string(&spec).unwrap();
+        std::fs::write(&spec, text.replacen("\"size\"", "\"stain\": 1.0, \"size\"", 1)).unwrap();
+        let error = format!("{:#}", tileset(&args).unwrap_err());
+        assert!(error.contains("stain"), "{error}");
+        // And so is a ground layer the set does not have.
+        std::fs::write(&spec, text.replace("\"strewn\": 0", "\"strewn\": 2")).unwrap();
+        let error = format!("{:#}", tileset(&args).unwrap_err());
+        assert!(error.contains("strewn: 2"), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

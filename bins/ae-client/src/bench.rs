@@ -364,7 +364,7 @@ const SCAR_CLOSE: Scene = Scene {
     model_lights: false,
 };
 
-const SCENES: [Scene; 26] = [
+const SCENES: [Scene; 28] = [
     SCAR_CLOSE,
     Scene {
         name: "scar-orbit",
@@ -657,6 +657,38 @@ const SCENES: [Scene; 26] = [
         map_cells: 1024,
         units: 0,
         tileset: Some("temperate"),
+        camera: [4100.0, 4100.0, 900.0, 0.6, 0.45],
+        path: Path::Fixed,
+        explosions: 0,
+        spread: 600.0,
+        fox: false,
+        live: false,
+        lights: 0,
+        model_lights: false,
+    },
+    Scene {
+        name: "scan-close",
+        about: "as close, with the scanned tileset (mars)",
+        map: MapKind::Water,
+        map_cells: 2560,
+        units: 0,
+        tileset: Some("mars"),
+        camera: CLOSE,
+        path: Path::Fixed,
+        explosions: 0,
+        spread: 600.0,
+        fox: false,
+        live: false,
+        lights: 0,
+        model_lights: false,
+    },
+    Scene {
+        name: "scan-cliffs",
+        about: "as cliffs, with the scanned tileset (mars)",
+        map: MapKind::Generated,
+        map_cells: 1024,
+        units: 0,
+        tileset: Some("mars"),
         camera: [4100.0, 4100.0, 900.0, 0.6, 0.45],
         path: Path::Fixed,
         explosions: 0,

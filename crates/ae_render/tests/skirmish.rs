@@ -5452,6 +5452,72 @@ fn tileset_boundaries_are_irregular_and_bounded() {
     assert_clean(&gpu);
 }
 
+/// The game's scanned tileset (the committed `mars`, BC7 with its mips) on
+/// a profile with every kind of ground: a low flat, a medium slope, a
+/// cliff and a high flat. The weights view shows its layers where the
+/// land puts them: ripples on the low flat alone, broken rock on the
+/// slope, rock on the cliff, stones on the high flat and not on the open
+/// low one, sand on both flats.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_scanned_tileset_lays_its_ground_by_the_land() {
+    use ae_render::terrain::tileset;
+    let gpu = gpu();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content/tilesets/mars");
+    let t = Arc::new(tileset::load(&dir).unwrap());
+    assert!(t.baked.is_some());
+    // By cells: flat to 24, 0.45 m a metre to 34, 2 m a metre to 38, flat.
+    let height = |x: usize, _: usize| {
+        let x = x as f32;
+        (x.clamp(24.0, 34.0) - 24.0) * 3.6 + (x.clamp(34.0, 38.0) - 34.0) * 16.0
+    };
+    let (pixels, project) = tileset_scene(&gpu, height, |_, _| 0, Some(t.clone()), true, 640.0, None);
+    // LAYER_COLORS in terrain.frag, in the set's order of layers.
+    let colours = [
+        [0.10, 0.75, 0.10],
+        [0.05, 0.35, 0.10],
+        [0.95, 0.85, 0.25],
+        [0.55, 0.55, 0.60],
+        [0.15, 0.35, 0.95],
+    ]
+    .map(srgb_bytes);
+    assert_eq!(t.layers.len(), colours.len());
+    let [sand, ripples, rock, talus, stones] = [0usize, 1, 2, 3, 4];
+    // Each layer's share of the ground between two columns of cells.
+    let shares = |cells: std::ops::Range<usize>| {
+        let mut n = [0usize; 5];
+        for x in cells.start * 4..cells.end * 4 {
+            for y in 12 * 4..52 * 4 {
+                let (wx, wy) = (x as f32 * 2.0, y as f32 * 2.0);
+                let (u, v) = project(wx, wy, height(x / 4, 0));
+                n[nearest(&pixels[((v as u32 * 320 + u as u32) * 4) as usize..], &colours)] += 1;
+            }
+        }
+        let total = n.iter().sum::<usize>() as f32;
+        n.map(|c| c as f32 / total)
+    };
+    let (low, slope, cliff, high) = (shares(4..16), shares(27..32), shares(35..37), shares(44..60));
+    eprintln!(
+        "shares of sand, ripples, rock, talus, stones: low {low:.2?} slope {slope:.2?} cliff {cliff:.2?} high {high:.2?}"
+    );
+    assert!(
+        low[ripples] > 0.2 && low[sand] > 0.1,
+        "ripples and sand on the low flat"
+    );
+    assert!(low[stones] + low[talus] + low[rock] < 0.02, "and nothing else on it");
+    assert!(slope[talus] > 0.4, "broken rock on the medium slope");
+    assert!(cliff[rock] > 0.9, "rock on the cliff");
+    assert!(
+        high[sand] > 0.5 && high[stones] > 0.02,
+        "sand and some stones on the high flat"
+    );
+    assert!(
+        high[ripples] + high[talus] + high[rock] < 0.02,
+        "and nothing else on it"
+    );
+    assert_clean(&gpu);
+}
+
 /// Anti-tiling on flat fields of mud (temperate layer 6, 20 m repeats) and
 /// grass (layer 0, 24 m), from straight above,
 /// about 14 repeats across so detail survives the normal filter.
@@ -5499,25 +5565,6 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
         let (luma_off, period) = at_degree(0.0);
         let (luma_soft, _) = at_degree(0.1);
         let (luma_on, _) = at_degree(1.0);
-        // A material's overlay layer shows over part of the view (the
-        // procedural sets name none).
-        let mut overlaid = on.clone();
-        assert!(overlaid.overlay > 0.0);
-        let layers = overlaid.layers.len() as u8;
-        for m in &mut overlaid.materials {
-            m.overlay = (m.ground + 1) % layers;
-        }
-        let (luma_over, _) = shot(overlaid);
-        let changed = luma_over
-            .iter()
-            .zip(&luma_on)
-            .filter(|(a, b)| (*a - *b).abs() > 4.0)
-            .count();
-        eprintln!(
-            "layer {layer}: the overlay changes {changed} of {} pixels",
-            luma_on.len()
-        );
-        assert!(changed > luma_on.len() / 20, "the overlay shows: {changed} pixels");
         // A margin inside the map (it spans the view and more).
         let (w, h, m) = (320usize, 240usize, 8usize);
         let stats = |l: &[f64]| {
