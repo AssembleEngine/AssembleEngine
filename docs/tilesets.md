@@ -300,7 +300,21 @@ measured means and roughness, the tint, every mip; an unknown key and a missing 
 **GPU time.** The figures below predate the current shader: it then placed the ripples, the broken rock and the
 stones by the land's shape, with five candidates a pixel where it now has three. They compare `mars` with
 `temperate`, a generated set of seven uncompressed 512² layers, on the generated maps; that set, those maps and
-the `scan-` scenes are gone (2026-12-18). The current build has not been measured.
+the `scan-` scenes are gone (2026-12-18).
+
+**The current shader against that one**, both with `mars` on the Mesas (the bench's `close` and `cliffs`, the same
+pixels; 2026-12-18). Terrain pass in ms, the `p10/terrain` frame, medians of four interleaved rounds of 400
+frames (rounds within 2% on the RTX 3060 Ti, 0.5% on the DGX Spark):
+
+| | RTX 3060 Ti, close / cliffs | DGX Spark, close / cliffs |
+|---|---|---|
+| 1280×720, before | 0.518 / 0.525 | 0.837 / 0.838 |
+| 1280×720, now | 0.426 / 0.422 | 0.750 / 0.734 |
+| 3840×2160, before | 4.62 / 4.67 | 7.52 / 7.47 |
+| 3840×2160, now | 3.91 / 3.89 | 6.78 / 6.69 |
+
+That is 15 to 20% less on the 3060 Ti and 10 to 12% on the Spark. "Before" is the build just ahead of the
+materials painted in the map: the shader with its own placement, the same cuts and 4× anisotropy.
 
 **`mars` against `temperate`, before the two cuts below** (terrain pass, RTX 3060 Ti,
 2026-12-18; `ae-client --bench close,cliffs,scan-close,scan-cliffs`). At 1280×720 the median of 300

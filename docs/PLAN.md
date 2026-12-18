@@ -14966,8 +14966,8 @@ digest on both. What does not work there:
   - `map.json` may name its tileset (`tileset`; `--tileset` overrides it). On a package map with start
     points the window opens on the player's base, unless `--camera` or `--connect` is given.
   - Cloud shadows have no sharp edge any more and take 35% of the sun, not 50% (`docs/lighting.md`).
-  - Checked: 300 a side, two bots: they meet on the causeway about 2.5 minutes in. Not run at 10,000 a
-    side.
+  - Checked: 300 a side, two bots: they meet on the causeway about 2.5 minutes in. At 10,000 a
+    side for five minutes of game time 14 to 21 units a side end unreachable.
 - **The ground shows what its authors put there (2026-12-18, branch `ground-detail`).** The shader placed
   three of `mars`'s layers itself and drew bands, tints and stains no file mentioned, so a map's maker saw
   ground they had not asked for. Now (`docs/tilesets.md` § The idea):
@@ -14977,7 +14977,8 @@ digest on both. What does not work there:
   - Close-up detail, strata, the relief tint and the stain are numbers in the tileset, 0 unless declared.
   - There is one ground shader for every set (the `SCANNED` specialization constant is gone), with three
     candidates a pixel where `mars` had five.
-  - Not measured yet: what the run-time branches cost the procedural sets, and what `mars` saves.
+  - The terrain pass takes 15 to 20% less on the RTX 3060 Ti and 10 to 12% less on the DGX Spark than with the
+    shader's own placement (3840x2160, over cliffs: 4.67 to 3.89 ms and 7.47 to 6.69 ms; `docs/tilesets.md`).
 - TODO: craters a player can see. A `gunner`'s or `big_fox`'s shot digs 0.2 m over a radius of 8 m, two cells
   of the ground across, and a killed fox 0.25 m over 10 m; a fox's shots dig nothing. At `--crater-scale 5` craters show, at 10 they are plain.
 - **The generated tilesets and the maps drawn with them are gone (2026-12-18, branch `ground-detail`).**
@@ -14989,13 +14990,13 @@ digest on both. What does not work there:
   - The generators in `ae_nav::scenario` stay: nav's tests, `ae-headless --nav` and the benchmarks of the sim
     pin digests on them. `ae-tool map-export land|water|coast` makes a package of one.
   - `--battle` starts on one bank of the river (bases 3.1 km apart), `--battle2` across the causeway. At 300 a
-    side the first fight starts after about 70 s, the second on the causeway within 2.5 minutes.
+    side the first fight starts after about 70 s. At 10,000 a side for five minutes, 17 and 86 units of the first
+    and about 60 a side of the second do not move: they start on mesa tops or between cliffs. (Bases nearer the
+    causeway stranded 230 a side.)
   - Every scene of `ae-client --bench` is on the Mesas, with `mars`; `scan-close` and `scan-cliffs` became
     `close` and `cliffs`, and the coast's three scenes are the river's and a pond's (6 m deep; the coast had
-    30). The committed GPU baseline is of the old scenes.
+    30). The committed GPU baseline is of these scenes (three runs; the most typical one).
   - The tests load `mars`, or a plain grey set of their own.
-- TODO: record the GPU baseline again, on an idle machine; the units of `live-mech` were placed from a match
-  of 300 a side.
 - TODO: a scanned set with grass and soil; scattered rocks and shrubs as objects (flat ground stays plain without
   them); ripples that follow the land; the scanned ground's cost at 4K.
 

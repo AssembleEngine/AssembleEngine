@@ -159,7 +159,7 @@ their gun arm or head before they fire, shoot while running, and play a death an
 
 `ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;
 `ae-client --battle2` starts them on either side of its causeway (80 m wide; two fords are 2 km to
-either side). Neither has been measured on this map. On the generated land before it, at 4 workers a
+either side). Their tick times have not been measured on this map. On the generated land before it, at 4 workers a
 tick took about 19 ms while the armies marched and 30–33 ms while they fought; the tick budget at
 30 Hz is 33 ms.
 
@@ -222,9 +222,8 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 - `ae-tool bench` records benchmarks and `ae-tool bench-diff` compares two runs and exits 1 on a
   regression. `ae-client --bench` does the same for GPU scenes. Its `pass/<name>` times run from
   after the pass's barriers to its end since 2026-12-06 (before, they also took in the barriers
-  and the wait for the previous pass); `bench/results/baseline/`'s GPU records were re-recorded
-  after it, at `a14e464`. The scenes moved to the Mesas on 2026-12-18 (branch `ground-detail`), so those
-  records are of other scenes until they are taken again. Beside each median it records `p10/<name>`, the pass's 10th-percentile
+  and the wait for the previous pass); `bench/results/baseline/`'s GPU records were taken
+  on 2026-12-18, when the scenes moved to the Mesas, and compare with nothing older. Beside each median it records `p10/<name>`, the pass's 10th-percentile
   frame: on a desktop that draws during the run, the median of a long pass takes in the other
   program's work.
 - Tracy profiling is behind the `tracy` feature.
