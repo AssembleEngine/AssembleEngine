@@ -7,8 +7,11 @@
 //! the layers' heights and normals), so a map supplies only its heights
 //! and material ids, and the same tileset works on any map.
 //!
-//! Until a texture source is chosen the layers are procedural ([`temperate`],
-//! [`desert`]): periodic gradient and cellular noise, so they tile exactly.
+//! The layers are procedural ([`temperate`], [`desert`]: periodic gradient
+//! and cellular noise, so they tile exactly; uncompressed, the tests' and
+//! the benchmarks' sets), or baked from scanned textures by `ae-tool
+//! tileset bake` into a directory [`load`] reads ([`Baked`]: BC7 with its
+//! mips, nothing for the GPU to make).
 //!
 //! GPU layout (see [`Tileset::ubo`] and `shaders/terrain.frag`):
 //! - albedo: `R8G8B8A8_SRGB` 2D array, one layer per tileset layer, full
@@ -45,6 +48,10 @@ pub struct LayerSettings {
     /// The texture has a direction anti-tiling must keep (strata, ripples):
     /// its copies are shifted, not rotated.
     pub directional: bool,
+    /// This layer's share of the tileset's anti-tiling degree, 0..=1. A
+    /// texture whose features are as large as the patches anti-tiling
+    /// cuts it into (a rock face's fractures) takes less.
+    pub anti_tiling: f32,
 }
 
 /// One layer's textures: mip 0, `size` square, tightly packed (the GPU
@@ -87,11 +94,31 @@ pub struct MaterialLayers {
     /// `overlay`), blended by height like a boundary between materials;
     /// `ground` itself for none.
     pub overlay: u8,
+    /// On medium slopes (the tileset's `talus_slope`), between the ground
+    /// and the cliff: broken rock at a cliff's foot and on a hill's flank.
+    pub talus: u8,
+}
+
+/// A baked tileset's textures: per layer every level, largest first,
+/// `size` square at level 0 down to 1x1. The layers' own `albedo` and
+/// `normal` are empty.
+#[derive(Clone, Debug, Default)]
+pub struct Baked {
+    /// `BC7_SRGB` blocks (RGB albedo, A height).
+    pub albedo: Vec<Vec<Vec<u8>>>,
+    /// `BC7_UNORM` blocks (RG tangent-space x, y; B their squared length,
+    /// each level the average of the one above).
+    pub normal: Vec<Vec<Vec<u8>>>,
+    /// Per layer: the mean albedo (linear) and height over level 0.
+    pub means: Vec<[f32; 4]>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Tileset {
     pub name: String,
+    /// The layers' textures when they were baked; `None`: in the layers,
+    /// uncompressed.
+    pub baked: Option<Baked>,
     /// Side of mip 0 in texels (a power of two).
     pub size: u32,
     pub layers: Vec<Layer>,
@@ -122,6 +149,49 @@ pub struct Tileset {
     /// takes from its material's ground layer (0: none). A broad field
     /// places it in regions tens of metres across.
     pub overlay: f32,
+    /// The moisture stain (wet ground darker and glossier, the driest
+    /// warmer), 0..=1 of the shader's: 1 suits the procedural layers, and
+    /// a scan carries most of that variation in its own colour.
+    pub stain: f32,
+    /// The settled soil of the middle distance, 0..=1 of the shader's:
+    /// regions tens of metres across where the layers fade toward their
+    /// mean colour and the detail normals flatten. 1 suits the procedural
+    /// layers; a scan tiled large keeps its pattern at 0.
+    pub settle: f32,
+    /// Geometric slope (1 − normal.y) where the materials' talus layers
+    /// start and where they are complete; the cliff takes over by its own
+    /// range. `(0, 0)`: no talus.
+    pub talus_slope: (f32, f32),
+    /// The relief's tint, 0..=1: ridges and rims lighter, hollows and the
+    /// feet of slopes darker, from the heightfield's curvature over tens
+    /// of metres. It is what reads in a zoomed-out view. 0: none.
+    pub relief_tint: f32,
+    /// A second, finer octave of the cliff and talus layers close up
+    /// (their own texture at six times the repeats), 0..=1. 0: none.
+    pub detail: f32,
+    /// The ground's second tone: the albedo is multiplied by up to this
+    /// colour over regions hundreds of metres across. `[1, 1, 1]`: none.
+    pub tone: [f32; 3],
+    /// The heights (world units) between which the second tone comes in,
+    /// from none below the first to all of it above the second, so high
+    /// ground differs from low. `(0, 0)`: by region instead, whatever
+    /// the height.
+    pub tone_height: (f32, f32),
+    /// The cliffs' strata: level bands of lighter and darker rock, as a
+    /// share of the albedo (0..=1) and the thickness of a band (world
+    /// units). `(0, _)`: none.
+    pub strata: (f32, f32),
+    /// How far the talus follows the feet of slopes, 0..=1: it spreads
+    /// where the ground is concave and draws back from convex rims.
+    /// 0: by the slope alone.
+    pub talus_foot: f32,
+    /// A layer strewn over level ground in patches, whatever the
+    /// material: its greatest weight there (0..=1; under about a half
+    /// only its tallest stones stand out of the ground layer) and the
+    /// size of a patch (world units). `(0, _)`: none.
+    pub scatter: (f32, f32),
+    /// The strewn layer.
+    pub scatter_layer: u8,
 }
 
 /// The tileset's uniform block (`TilesetUBO` in `terrain.frag`),
@@ -129,11 +199,13 @@ pub struct Tileset {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TilesetUbo {
-    /// Per material id: x = ground layer, y = cliff layer.
+    /// Per material id: x = ground layer, y = cliff layer, z = overlay
+    /// layer, w = talus layer.
     pub materials: [[u32; 4]; MATERIAL_SLOTS],
     /// Per layer: x = repeats per world unit, y = normal strength,
     /// z = projection (bit 0: 0 by orientation, 1 triplanar) and bit 1
-    /// directional (anti-tiling shifts instead of rotating), w unused.
+    /// directional (anti-tiling shifts instead of rotating), w the layer's
+    /// share of the anti-tiling degree.
     pub layers: [[f32; 4]; MAX_LAYERS],
     /// Per layer: the mean albedo (linear) and height, which the
     /// anti-tiling blend keeps its contrast around.
@@ -147,9 +219,21 @@ pub struct TilesetUbo {
     pub warp: [f32; 4],
     /// x: anti-tiling degree (0..1); y: the overlays' greatest weight (0..1).
     pub anti_tiling: [f32; 4],
+    /// x, y: talus slope start and end (y 0: none); z: the relief's tint;
+    /// w: the close-up detail octave.
+    pub slopes: [f32; 4],
+    /// rgb: the ground's second tone (a multiplier); w: 1 where there is one.
+    pub tone: [f32; 4],
+    /// x, y: the second tone's height range (y 0: by region); z: the
+    /// strata's share; w: 1 / a band's thickness.
+    pub bands: [f32; 4],
+    /// x: how far the talus follows the feet of slopes; y: the strewn
+    /// layer's greatest weight; z: the noise's repeats per world unit for
+    /// that patch size; w: the layer.
+    pub shape: [f32; 4],
 }
 
-pub const TILESET_UBO_BYTES: usize = 560;
+pub const TILESET_UBO_BYTES: usize = 624;
 const _: () = assert!(size_of::<TilesetUbo>() == TILESET_UBO_BYTES);
 
 /// Finite and above zero (NaN is not).
@@ -174,9 +258,32 @@ impl Tileset {
             ));
         }
         let side = self.size as usize;
+        if let Some(b) = &self.baked {
+            let levels = crate::upload::mip_levels(self.size, self.size) as usize;
+            let whole = |t: &Vec<Vec<Vec<u8>>>| {
+                t.len() == self.layers.len()
+                    && t.iter().all(|l| {
+                        l.len() == levels
+                            && l.iter().enumerate().all(|(i, d)| {
+                                let s = (self.size >> i).max(1).div_ceil(4) as usize;
+                                d.len() == s * s * 16
+                            })
+                    })
+            };
+            if !self.size.is_power_of_two()
+                || !whole(&b.albedo)
+                || !whole(&b.normal)
+                || b.means.len() != self.layers.len()
+            {
+                return Err(format!(
+                    "tileset `{}`: baked layers are not {side}² BC7 with {levels} levels each",
+                    self.name
+                ));
+            }
+        }
         for l in &self.layers {
             let s = &l.settings;
-            if l.albedo.len() != side * side * 4 || l.normal.len() != side * side * 2 {
+            if self.baked.is_none() && (l.albedo.len() != side * side * 4 || l.normal.len() != side * side * 2) {
                 return Err(format!(
                     "layer `{}`: {} albedo and {} normal bytes, not {side}² texels",
                     s.name,
@@ -186,25 +293,27 @@ impl Tileset {
             }
             if !positive(s.tile_size)
                 || !(0.0..=4.0).contains(&s.normal_strength)
+                || !(0.0..=1.0).contains(&s.anti_tiling)
                 || !(0.0..=1.0).contains(&s.roughness)
             {
                 return Err(format!(
-                    "layer `{}`: tile size {}, normal strength {} or roughness {} out of range",
-                    s.name, s.tile_size, s.normal_strength, s.roughness
+                    "layer `{}`: tile size {}, normal strength {}, anti-tiling {} or roughness {} out of range",
+                    s.name, s.tile_size, s.normal_strength, s.anti_tiling, s.roughness
                 ));
             }
         }
         for (id, m) in self.materials.iter().enumerate() {
-            if [m.ground, m.cliff, m.overlay]
+            if [m.ground, m.cliff, m.overlay, m.talus]
                 .iter()
                 .any(|&l| l as usize >= self.layers.len())
             {
                 return Err(format!(
-                    "tileset `{}`: material {id} uses layer {} / {} / {} of {}",
+                    "tileset `{}`: material {id} uses layer {} / {} / {} / {} of {}",
                     self.name,
                     m.ground,
                     m.cliff,
                     m.overlay,
+                    m.talus,
                     self.layers.len()
                 ));
             }
@@ -217,10 +326,13 @@ impl Tileset {
         {
             return Err(format!("tileset `{}`: warp {:?} out of range", self.name, self.warp));
         }
-        if !(0.0..=1.0).contains(&self.overlay) {
+        if !(0.0..=1.0).contains(&self.overlay)
+            || !(0.0..=1.0).contains(&self.stain)
+            || !(0.0..=1.0).contains(&self.settle)
+        {
             return Err(format!(
-                "tileset `{}`: overlay {} out of range",
-                self.name, self.overlay
+                "tileset `{}`: overlay {}, stain {} or settle {} out of range",
+                self.name, self.overlay, self.stain, self.settle
             ));
         }
         if !(0.0..=1.0).contains(&self.anti_tiling) {
@@ -235,21 +347,55 @@ impl Tileset {
                 self.name, self.blend_depth
             ));
         }
+        let (c, d) = self.talus_slope;
+        if (c, d) != (0.0, 0.0) && !(0.0 <= c && c < d && d <= 1.0) {
+            return Err(format!("tileset `{}`: talus slope {c}..{d} out of range", self.name));
+        }
+        if !(0.0..=1.0).contains(&self.relief_tint)
+            || !(0.0..=1.0).contains(&self.detail)
+            || !self.tone.iter().all(|t| (0.0..=2.0).contains(t))
+        {
+            return Err(format!(
+                "tileset `{}`: relief tint {}, detail {} or tone {:?} out of range",
+                self.name, self.relief_tint, self.detail, self.tone
+            ));
+        }
+        let (lo, hi) = self.tone_height;
+        if (lo, hi) != (0.0, 0.0) && !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            return Err(format!("tileset `{}`: tone height {lo}..{hi} out of range", self.name));
+        }
+        if !(0.0..=1.0).contains(&self.strata.0)
+            || (self.strata.0 > 0.0 && !positive(self.strata.1))
+            || !(0.0..=1.0).contains(&self.talus_foot)
+            || !(0.0..=1.0).contains(&self.scatter.0)
+            || (self.scatter.0 > 0.0 && !positive(self.scatter.1))
+            || usize::from(self.scatter_layer) >= self.layers.len()
+        {
+            return Err(format!(
+                "tileset `{}`: strata {:?}, talus foot {} or scatter {:?} out of range",
+                self.name, self.strata, self.talus_foot, self.scatter
+            ));
+        }
         Ok(())
     }
 
     pub fn ubo(&self) -> TilesetUbo {
         let mut u = TilesetUbo::default();
         for (slot, m) in u.materials.iter_mut().zip(&self.materials) {
-            *slot = [m.ground as u32, m.cliff as u32, m.overlay as u32, 0];
+            *slot = [m.ground as u32, m.cliff as u32, m.overlay as u32, m.talus as u32];
         }
         for (slot, l) in u.layers.iter_mut().zip(&self.layers) {
             let s = &l.settings;
             let flags = s.projection as u32 | u32::from(s.directional) << 1;
-            *slot = [1.0 / s.tile_size, s.normal_strength, flags as f32, 0.0];
+            *slot = [1.0 / s.tile_size, s.normal_strength, flags as f32, s.anti_tiling];
         }
-        for (slot, l) in u.means.iter_mut().zip(&self.layers) {
-            *slot = l.mean();
+        match &self.baked {
+            Some(b) => u.means.iter_mut().zip(&b.means).for_each(|(slot, m)| *slot = *m),
+            None => u
+                .means
+                .iter_mut()
+                .zip(&self.layers)
+                .for_each(|(slot, l)| *slot = l.mean()),
         }
         for (slot, l) in u.roughness.iter_mut().zip(&self.layers) {
             *slot = [l.settings.roughness, 0.0, 0.0, 0.0];
@@ -266,18 +412,206 @@ impl Tileset {
             self.macro_variation.0,
             1.0 / self.macro_variation.1,
         ];
-        u.anti_tiling = [self.anti_tiling, self.overlay, 0.0, 0.0];
+        u.anti_tiling = [self.anti_tiling, self.overlay, self.stain, self.settle];
+        u.slopes = [self.talus_slope.0, self.talus_slope.1, self.relief_tint, self.detail];
+        let toned = self.tone != [1.0; 3];
+        u.tone = [self.tone[0], self.tone[1], self.tone[2], f32::from(u8::from(toned))];
+        let per_band = if self.strata.0 > 0.0 { 1.0 / self.strata.1 } else { 0.0 };
+        u.bands = [self.tone_height.0, self.tone_height.1, self.strata.0, per_band];
+        // The shader's noise holds 16 features a repeat.
+        let per_patch = if self.scatter.0 > 0.0 {
+            1.0 / (16.0 * self.scatter.1)
+        } else {
+            0.0
+        };
+        u.shape = [
+            self.talus_foot,
+            self.scatter.0,
+            per_patch,
+            f32::from(self.scatter_layer),
+        ];
         u
     }
 
     /// Texture bytes on the GPU (both arrays, every mip: a third more than
     /// mip 0).
     pub fn bytes(&self) -> usize {
-        self.layers
-            .iter()
-            .map(|l| (l.albedo.len() + 2 * l.normal.len()) * 4 / 3)
-            .sum()
+        match &self.baked {
+            Some(b) => b.albedo.iter().chain(&b.normal).flatten().map(Vec::len).sum(),
+            None => self
+                .layers
+                .iter()
+                .map(|l| (l.albedo.len() + 2 * l.normal.len()) * 4 / 3)
+                .sum(),
+        }
     }
+}
+
+/// A baked tileset's description, `tileset.json` in its directory
+/// ([`FILE`]), beside each layer's two KTX2 files ([`layer_files`]).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct File {
+    pub name: String,
+    /// Texels along a layer's side at level 0.
+    pub size: u32,
+    pub anti_tiling: f32,
+    pub cliff_slope: (f32, f32),
+    pub blend_depth: f32,
+    pub detail_tilt: f32,
+    pub warp: (f32, f32),
+    pub macro_variation: (f32, f32),
+    pub overlay: f32,
+    pub stain: f32,
+    #[serde(default = "one")]
+    pub settle: f32,
+    #[serde(default)]
+    pub talus_slope: (f32, f32),
+    /// Per gameplay material: its talus layer (with a `talus_slope`).
+    #[serde(default)]
+    pub talus: [u8; MATERIAL_SLOTS],
+    #[serde(default)]
+    pub relief_tint: f32,
+    #[serde(default)]
+    pub detail: f32,
+    #[serde(default = "white")]
+    pub tone: [f32; 3],
+    #[serde(default)]
+    pub tone_height: (f32, f32),
+    #[serde(default)]
+    pub strata: (f32, f32),
+    #[serde(default)]
+    pub talus_foot: f32,
+    #[serde(default)]
+    pub scatter: (f32, f32),
+    #[serde(default)]
+    pub scatter_layer: u8,
+    /// Per gameplay material: its ground, cliff and overlay layers.
+    pub materials: [[u8; 3]; MATERIAL_SLOTS],
+    pub layers: Vec<FileLayer>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FileLayer {
+    pub name: String,
+    pub tile_size: f32,
+    pub normal_strength: f32,
+    pub roughness: f32,
+    #[serde(default)]
+    pub triplanar: bool,
+    #[serde(default)]
+    pub directional: bool,
+    /// The layer's share of the tileset's anti-tiling degree.
+    #[serde(default = "one")]
+    pub anti_tiling: f32,
+    /// The mean albedo (linear) and height over level 0.
+    pub mean: [f32; 4],
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+
+/// A baked tileset's description in its directory.
+pub const FILE: &str = "tileset.json";
+
+/// Layer `index`'s albedo and normal files in a baked tileset's directory.
+pub fn layer_files(index: usize) -> (String, String) {
+    (format!("{index}.albedo.ktx2"), format!("{index}.normal.ktx2"))
+}
+
+/// Reads a baked tileset from its directory.
+pub fn load(dir: &std::path::Path) -> anyhow::Result<Tileset> {
+    use anyhow::Context as _;
+    load_with(&|name| {
+        let path = dir.join(name);
+        std::fs::read(&path).with_context(|| format!("{}", path.display()))
+    })
+}
+
+/// Reads a baked tileset through `read`, which gives a file of its
+/// directory by name (a game's content may be an archive).
+pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Result<Tileset> {
+    use ae_model::ktx;
+    use anyhow::{Context as _, ensure};
+    let file: File = serde_json::from_slice(&read(FILE)?).context(FILE)?;
+    let mut baked = Baked::default();
+    let mut layers = Vec::new();
+    for (i, l) in file.layers.iter().enumerate() {
+        let (albedo, normal) = layer_files(i);
+        for (name, format, into) in [
+            (albedo, ktx::Format::BC7_SRGB, &mut baked.albedo),
+            (normal, ktx::Format::BC7_UNORM, &mut baked.normal),
+        ] {
+            let image = ktx::read(&read(&name)?).with_context(|| name.clone())?;
+            ensure!(
+                image.format == format && image.width == file.size && image.height == file.size,
+                "{name}: {}x{} in VkFormat {}, not {}² in {}",
+                image.width,
+                image.height,
+                image.format.0,
+                file.size,
+                format.0
+            );
+            into.push(image.levels);
+        }
+        baked.means.push(l.mean);
+        layers.push(Layer {
+            settings: LayerSettings {
+                name: l.name.clone(),
+                tile_size: l.tile_size,
+                normal_strength: l.normal_strength,
+                roughness: l.roughness,
+                projection: if l.triplanar {
+                    Projection::Triplanar
+                } else {
+                    Projection::ByOrientation
+                },
+                directional: l.directional,
+                anti_tiling: l.anti_tiling,
+            },
+            albedo: Vec::new(),
+            normal: Vec::new(),
+        });
+    }
+    let t = Tileset {
+        name: file.name,
+        baked: Some(baked),
+        size: file.size,
+        layers,
+        materials: std::array::from_fn(|i| {
+            let [ground, cliff, overlay] = file.materials[i];
+            MaterialLayers {
+                ground,
+                cliff,
+                overlay,
+                talus: file.talus[i],
+            }
+        }),
+        anti_tiling: file.anti_tiling,
+        cliff_slope: file.cliff_slope,
+        blend_depth: file.blend_depth,
+        detail_tilt: file.detail_tilt,
+        warp: file.warp,
+        macro_variation: file.macro_variation,
+        overlay: file.overlay,
+        stain: file.stain,
+        settle: file.settle,
+        talus_slope: file.talus_slope,
+        relief_tint: file.relief_tint,
+        detail: file.detail,
+        tone: file.tone,
+        tone_height: file.tone_height,
+        strata: file.strata,
+        talus_foot: file.talus_foot,
+        scatter: file.scatter,
+        scatter_layer: file.scatter_layer,
+    };
+    t.validate().map_err(anyhow::Error::msg)?;
+    Ok(t)
 }
 
 /// Side of the anti-tiling index noise ([`anti_tiling_noise`]).
@@ -660,6 +994,7 @@ fn layer(
             roughness: 0.85,
             projection,
             directional,
+            anti_tiling: 1.0,
         },
         albedo,
         normal,
@@ -721,6 +1056,7 @@ fn build(
     });
     let t = Tileset {
         name: name.into(),
+        baked: None,
         size,
         layers,
         materials,
@@ -731,6 +1067,17 @@ fn build(
         warp: (2.0, 40.0),
         macro_variation: (0.25, 120.0),
         overlay: 1.0,
+        stain: 1.0,
+        settle: 1.0,
+        talus_slope: (0.0, 0.0),
+        relief_tint: 0.0,
+        detail: 0.0,
+        tone: [1.0; 3],
+        tone_height: (0.0, 0.0),
+        strata: (0.0, 0.0),
+        talus_foot: 0.0,
+        scatter: (0.0, 0.0),
+        scatter_layer: 0,
     };
     debug_assert_eq!(t.validate(), Ok(()));
     t
@@ -741,12 +1088,18 @@ const fn m(ground: u8, cliff: u8) -> MaterialLayers {
         ground,
         cliff,
         overlay: ground,
+        talus: ground,
     }
 }
 
 /// A material with an overlay layer.
 const fn mo(ground: u8, cliff: u8, overlay: u8) -> MaterialLayers {
-    MaterialLayers { ground, cliff, overlay }
+    MaterialLayers {
+        ground,
+        cliff,
+        overlay,
+        talus: ground,
+    }
 }
 
 /// Grass, forest floor, sand, grey rock, pebbled river bed, gravel road,
@@ -1061,7 +1414,22 @@ mod tests {
         t.layers[0].settings.roughness = 1.5;
         assert!(t.validate().unwrap_err().contains("roughness"));
         let u = temperate(16).ubo();
-        assert_eq!(u.materials[4], [4, 3, 4, 0]);
+        // No talus: the ground layer again, which the shader skips.
+        assert_eq!(u.materials[4], [4, 3, 4, 4]);
+        assert_eq!(u.slopes, [0.0; 4]);
+        assert_eq!((u.tone, u.bands, u.shape), ([1.0, 1.0, 1.0, 0.0], [0.0; 4], [0.0; 4]));
+        let mut t = temperate(16);
+        t.talus_slope = (0.3, 0.1);
+        assert!(t.validate().unwrap_err().contains("talus slope"));
+        let mut t = temperate(16);
+        t.tone_height = (40.0, 20.0);
+        assert!(t.validate().unwrap_err().contains("tone height"));
+        let mut t = temperate(16);
+        t.strata = (0.5, 0.0);
+        assert!(t.validate().unwrap_err().contains("strata"));
+        let mut t = temperate(16);
+        t.scatter = (0.3, 0.0);
+        assert!(t.validate().unwrap_err().contains("scatter"));
         assert_eq!(u.layers[0][0], 1.0 / 24.0);
         assert_eq!(u.roughness[0][0], 0.92);
         assert_eq!(

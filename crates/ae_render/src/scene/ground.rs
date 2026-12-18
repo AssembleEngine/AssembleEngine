@@ -212,35 +212,63 @@ impl Ground {
         let (albedo, normals, table) = match self.tileset.as_deref() {
             Some(t) => {
                 t.validate().map_err(anyhow::Error::msg)?;
-                // Mip 0 of each layer; the mips are made on the GPU.
-                let albedo: Vec<&[u8]> = t.layers.iter().map(|l| l.albedo.as_slice()).collect();
-                // Average both moments in the existing mip chain. Renormalising
-                // each mip would lose the spread of normals in its footprint.
-                let moments: Vec<Vec<u8>> = t.layers.iter().map(|l| normal_moments(&l.normal)).collect();
-                let normal: Vec<&[u8]> = moments.iter().map(Vec::as_slice).collect();
-                (
-                    upload::image_mipped(
-                        gpu,
-                        vk::Format::R8G8B8A8_SRGB,
-                        t.size,
-                        t.size,
-                        &albedo,
-                        MipFilter::Average,
-                        array,
-                        "tileset albedo",
-                    )?,
-                    upload::image_mipped(
-                        gpu,
-                        vk::Format::R8G8B8A8_UNORM,
-                        t.size,
-                        t.size,
-                        &normal,
-                        MipFilter::Average,
-                        array,
-                        "tileset normals",
-                    )?,
-                    t.ubo(),
-                )
+                if let Some(b) = &t.baked {
+                    // Block-compressed, every level baked.
+                    fn levels(t: &[Vec<Vec<u8>>]) -> Vec<Vec<&[u8]>> {
+                        t.iter().map(|l| l.iter().map(Vec::as_slice).collect()).collect()
+                    }
+                    (
+                        upload::image_layers(
+                            gpu,
+                            vk::Format::BC7_SRGB_BLOCK,
+                            t.size,
+                            t.size,
+                            &levels(&b.albedo),
+                            array,
+                            "tileset albedo",
+                        )?,
+                        upload::image_layers(
+                            gpu,
+                            vk::Format::BC7_UNORM_BLOCK,
+                            t.size,
+                            t.size,
+                            &levels(&b.normal),
+                            array,
+                            "tileset normals",
+                        )?,
+                        t.ubo(),
+                    )
+                } else {
+                    // Mip 0 of each layer; the mips are made on the GPU.
+                    let albedo: Vec<&[u8]> = t.layers.iter().map(|l| l.albedo.as_slice()).collect();
+                    // Average both moments in the existing mip chain. Renormalising
+                    // each mip would lose the spread of normals in its footprint.
+                    let moments: Vec<Vec<u8>> = t.layers.iter().map(|l| normal_moments(&l.normal)).collect();
+                    let normal: Vec<&[u8]> = moments.iter().map(Vec::as_slice).collect();
+                    (
+                        upload::image_mipped(
+                            gpu,
+                            vk::Format::R8G8B8A8_SRGB,
+                            t.size,
+                            t.size,
+                            &albedo,
+                            MipFilter::Average,
+                            array,
+                            "tileset albedo",
+                        )?,
+                        upload::image_mipped(
+                            gpu,
+                            vk::Format::R8G8B8A8_UNORM,
+                            t.size,
+                            t.size,
+                            &normal,
+                            MipFilter::Average,
+                            array,
+                            "tileset normals",
+                        )?,
+                        t.ubo(),
+                    )
+                }
             }
             None => (
                 upload::image_layers(

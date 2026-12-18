@@ -476,7 +476,7 @@ impl Default for Options {
             client_module: None,
             package_client: None,
             quake: 0,
-            tileset: Some("temperate".into()),
+            tileset: Some(DEFAULT_TILESET.into()),
             tileset_size: 512,
             weights: false,
             water: true,
@@ -547,7 +547,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|DIR|temperate|desert|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
@@ -676,14 +676,8 @@ fn parse() -> Result<Options> {
             "--client-module" => o.client_module = Some(value("--client-module", &mut args)?),
             "--tileset" => {
                 let name = value("--tileset", &mut args)?;
-                o.tileset = match name.as_str() {
-                    "none" => None,
-                    n if ae_render::terrain::tileset::NAMES.contains(&n) => Some(name),
-                    n => bail!(
-                        "--tileset {n:?}: expected one of {:?} or none",
-                        ae_render::terrain::tileset::NAMES
-                    ),
-                };
+                // A procedural set's name, or a baked one's (`tileset`).
+                o.tileset = (name != "none").then_some(name);
             }
             "--tileset-size" => {
                 o.tileset_size = value("--tileset-size", &mut args)?.parse().context("--tileset-size")?
@@ -1435,7 +1429,14 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
     Ok((source, nav))
 }
 
-/// The material tileset of `--tileset`, generated (procedural layers).
+/// The tileset the client starts with: the game's baked one, in its
+/// content's `tilesets/`.
+const DEFAULT_TILESET: &str = "temperate";
+
+/// The material tileset of `--tileset`: a procedural set by name
+/// (`--tileset-size` its layers' side), a baked one's directory, or the
+/// baked one of that name in the content's `tilesets/`. Content without the
+/// default one gets the procedural `temperate`.
 fn tileset(o: &Options) -> Result<Option<Arc<Tileset>>> {
     let Some(name) = &o.tileset else { return Ok(None) };
     anyhow::ensure!(
@@ -1443,9 +1444,28 @@ fn tileset(o: &Options) -> Result<Option<Arc<Tileset>>> {
         "--tileset-size must be a power of two of at least 4"
     );
     let started = Instant::now();
-    let t = tileset::by_name(name, o.tileset_size).context("unknown tileset")?;
+    let dir = std::path::Path::new(name);
+    let t = if let Some(t) = tileset::by_name(name, o.tileset_size) {
+        t
+    } else if dir.join(tileset::FILE).is_file() {
+        tileset::load(dir).with_context(|| format!("tileset {name}"))?
+    } else {
+        let root = format!("tilesets/{name}");
+        match content_files(o)?.filter(|vfs| vfs.exists(&format!("{root}/{}", tileset::FILE))) {
+            Some(vfs) => tileset::load_with(&|file| vfs.read(&format!("{root}/{file}")))
+                .with_context(|| format!("tileset {name}"))?,
+            None if name == DEFAULT_TILESET => {
+                eprintln!("tileset {name}: not in the content, the procedural temperate instead");
+                tileset::temperate(o.tileset_size)
+            }
+            None => anyhow::bail!(
+                "--tileset {name:?}: not one of {:?}, a baked tileset's directory, one of the content's or none",
+                tileset::NAMES
+            ),
+        }
+    };
     eprintln!(
-        "tileset {}: {} layers of {}², {:.1} MB with mips, generated in {:.2} s",
+        "tileset {}: {} layers of {}², {:.1} MB with mips, ready in {:.2} s",
         t.name,
         t.layers.len(),
         t.size,

@@ -32,6 +32,7 @@ mod check_math;
 mod hrir;
 mod render_graph;
 mod sounds;
+mod tileset;
 
 const USAGE: &str = "usage:
   ae-tool bench list
@@ -368,6 +369,7 @@ fn main() -> ExitCode {
         Some("map-export") => map_export(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("unpack-list") => unpack_list(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("model") => model(&args[1..]).map(|()| ExitCode::SUCCESS),
+        Some("tileset") => tileset::tileset(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("capture-diff") => capture_diff(&args[1..]),
         Some("render-graph") => render_graph::render_graph(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("check-math") => check_math::check_math(&args[1..]),
