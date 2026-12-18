@@ -812,18 +812,18 @@
         {
           "particles": "water_column",
           "count": 36,
-          "scaled": true,
+          "scale": 0.15,
           "y": 0.5
         },
         {
           "particles": "splash",
           "count": 24,
-          "scaled": true,
+          "scale": 0.15,
           "seed": 768142951,
           "y": 0.7
         },
         {
-          "blast": 3.5
+          "blast": 0.58
         }
       ]
     },

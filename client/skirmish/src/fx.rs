@@ -40,6 +40,10 @@ use glam::{Quat, Vec2, Vec3};
 /// The client's shells: on land, on the water.
 pub const EXPLOSION: &str = "explosion";
 pub const WATER_HIT: &str = "water_hit";
+/// A shell's blast radius on the water, metres a unit of its scale: a
+/// `water_hit`'s scale is its blast's radius in metres, as the sim's
+/// weapons send it (`blasts`), and a shell's is about 1.
+const SHELL_BLAST: f32 = 6.0;
 /// Ticks between water-motion bursts (master's 0.16 s).
 pub const MOTION_TICKS: u64 = 5;
 
@@ -467,9 +471,9 @@ impl Fx {
 
     /// A shell at `(x, z)`: an explosion on land, a water hit over `water`.
     pub fn shell(&mut self, x: f32, z: f32, scale: f32, seed: u32, water: bool, now: f32) {
-        let (effect, y) = match water {
-            true => (self.water_hit, 0.0),
-            false => (self.explosion, 1.0),
+        let (effect, y, scale) = match water {
+            true => (self.water_hit, 0.0, scale * SHELL_BLAST),
+            false => (self.explosion, 1.0, scale),
         };
         if let Some(e) = effect {
             self.start(e, Placed::at(x, y, z, water, scale, seed), now);
@@ -1410,6 +1414,38 @@ pub mod tests {
         fx.advance(0.0, None, 0.0, &mut out);
         assert_eq!(out.bursts.len(), 4);
         assert_eq!(out.scars.len(), 1);
+    }
+
+    /// The sim sends a weapon's blast radius in metres as the scale. The
+    /// column stays in proportion to it: at most twice as high.
+    #[test]
+    fn a_weapons_splash_is_in_proportion_to_its_blast() {
+        let c = cat();
+        let column = c.kind("water_column").unwrap();
+        // The cannon's and the rockets' (`weapons.json`).
+        for radius in [6.0f32, 4.0] {
+            let mut fx = Fx::with(c);
+            let mut out = Started::default();
+            let r = FxRecord {
+                scale: radius,
+                ..record(1, "water_hit", FX_WATER, 0.0)
+            };
+            fx.from_records(&[r], 2, 0.0, 0, 0.0, Some(5.0));
+            fx.advance(0.0, None, 0.0, &mut out);
+            let b = out.bursts.iter().find(|b| b.effect == column).unwrap();
+            let def = &c.kinds[column as usize];
+            // Straight up at its fastest, without drag.
+            let v = def.speed[1] * b.scale;
+            let height = v * v / (2.0 * def.gravity);
+            assert!(
+                (0.5 * radius..2.0 * radius).contains(&height),
+                "{height} m at {radius} m"
+            );
+            let [(_, crater, ..)] = out.blasts[..] else {
+                panic!("{:?}", out.blasts)
+            };
+            assert!((1.0..radius).contains(&crater), "{crater} m at {radius} m");
+        }
     }
 
     #[test]
