@@ -38,7 +38,7 @@ impl Settings {
         let share = |key: &str, default: f32| env.setting_or(key, default).clamp(0.0, 1.0);
         Self {
             cover: share("clouds.cover", 0.0),
-            shadow: share("clouds.shadow", 0.5),
+            shadow: share("clouds.shadow", 0.35),
             height: env.setting_or("clouds.height", 800.0f32).max(0.0),
             wind: env.setting_or("clouds.wind", 14.0f32),
         }

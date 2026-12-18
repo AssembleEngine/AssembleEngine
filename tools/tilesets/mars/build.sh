@@ -3,7 +3,8 @@
 #
 # Fetches the scans sources.txt lists into WORK_DIR (a file already there is
 # kept; every one is checked against its sha256), generates the two sand
-# layers (sand.py: Python 3 with NumPy and Pillow) and bakes mars.json with
+# layers (sand.py) and the causeway's slabs and pebbles (stones.py; both: Python 3
+# with NumPy and Pillow) and bakes mars.json with
 # `ae-tool tileset bake` (AE_TOOL names another binary) into OUT_DIR, by
 # default the game's content.
 set -eu
@@ -21,5 +22,6 @@ grep -v '^#' "$here/sources.txt" | while read -r sha file url; do
 done
 # -I: the downloads are data, nothing beside them is imported.
 python3 -I "$here/sand.py" "$work/park_sand" "$work/sand" "$work/ripples"
+python3 -I "$here/stones.py" "$work/slabs" "$work/pebbles"
 cp "$here/mars.json" "$work/mars.json"
 "$tool" tileset bake "$work/mars.json" "$out"

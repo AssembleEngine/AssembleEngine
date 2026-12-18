@@ -14,7 +14,8 @@ The ground textures are scans from Poly Haven (https://polyhaven.com), published
 
 Changed: every scan is tinted, its height stretched over the full range, and encoded to BC7 with
 its mips. The two sand layers are generated over the sand scan (colour streaks, small ripples,
-grit and the ridges).
+grit and the ridges). The stone slabs and the road pebbles are generated, from no scan
+(`tools/tilesets/mars/stones.py`).
 
 `tools/tilesets/mars/build.sh WORK_DIR` fetches the scans, checks them against `sources.txt` and
 rebuilds these files.

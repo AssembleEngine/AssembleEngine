@@ -7,20 +7,15 @@
   "detail_tilt": 0.35,
   "warp": [2.0, 40.0],
   "macro_variation": [0.2, 160.0],
-  "ground": {
-    "overlay": 1,
-    "talus": 3,
-    "strewn": 4
-  },
+  "relief_tint": 0.5,
   "materials": [
-    [0, 2],
-    [0, 2],
-    [0, 2],
-    [0, 2],
-    [0, 2],
-    [0, 2],
-    [0, 2],
-    [0, 2]
+    {"name": "sand", "ground": 0, "cliff": 2},
+    {"name": "rippled sand", "ground": 1, "cliff": 2},
+    {"name": "stony ground", "ground": 4, "cliff": 2},
+    {"name": "rock", "ground": 2, "cliff": 2},
+    {"name": "broken rock", "ground": 3, "cliff": 2},
+    {"name": "road", "ground": 6, "cliff": 5},
+    {"name": "verge", "ground": 0, "cliff": 5}
   ],
   "layers": [
     {
@@ -28,9 +23,10 @@
       "source": "sand",
       "tile_size": 32.0,
       "normal_strength": 1.2,
+      "directional": true,
+      "detail": 1.0,
       "anti_tiling": 1.0,
-      "tint": [0.8, 0.5, 0.42],
-      "directional": true
+      "tint": [0.8, 0.5, 0.42]
     },
     {
       "name": "rippled sand",
@@ -38,6 +34,7 @@
       "tile_size": 32.0,
       "normal_strength": 1.3,
       "directional": true,
+      "detail": 1.0,
       "anti_tiling": 1.0,
       "tint": [0.8, 0.5, 0.42]
     },
@@ -46,15 +43,18 @@
       "source": "cliff_side",
       "tile_size": 30.0,
       "normal_strength": 1.5,
+      "triplanar": true,
+      "detail": 1.0,
+      "strata": [0.45, 6.0],
       "anti_tiling": 0.0,
-      "tint": [0.5, 0.3, 0.23],
-      "triplanar": true
+      "tint": [0.5, 0.3, 0.23]
     },
     {
       "name": "talus",
       "source": "rock_face_04",
       "tile_size": 20.0,
       "normal_strength": 1.3,
+      "detail": 1.0,
       "anti_tiling": 0.25,
       "tint": [0.55, 0.34, 0.27]
     },
@@ -63,8 +63,25 @@
       "source": "dry_ground_rocks",
       "tile_size": 8.0,
       "normal_strength": 1.5,
+      "detail": 1.0,
       "anti_tiling": 0.6,
       "tint": [0.7, 0.42, 0.345]
+    },
+    {
+      "name": "slabs",
+      "source": "slabs",
+      "tile_size": 48.0,
+      "normal_strength": 1.0,
+      "roughness": 0.52,
+      "anti_tiling": 0.0
+    },
+    {
+      "name": "road pebbles",
+      "source": "pebbles",
+      "tile_size": 12.0,
+      "normal_strength": 1.0,
+      "roughness": 0.82,
+      "anti_tiling": 1.0
     }
   ]
 }

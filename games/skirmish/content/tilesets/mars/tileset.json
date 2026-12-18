@@ -16,44 +16,44 @@
     0.2,
     160.0
   ],
-  "ground": {
-    "overlay": 1,
-    "talus": 3,
-    "strewn": 4
-  },
+  "relief_tint": 0.5,
+  "stain": 0.0,
   "materials": [
-    [
-      0,
-      2
-    ],
-    [
-      0,
-      2
-    ],
-    [
-      0,
-      2
-    ],
-    [
-      0,
-      2
-    ],
-    [
-      0,
-      2
-    ],
-    [
-      0,
-      2
-    ],
-    [
-      0,
-      2
-    ],
-    [
-      0,
-      2
-    ]
+    {
+      "name": "sand",
+      "ground": 0,
+      "cliff": 2
+    },
+    {
+      "name": "rippled sand",
+      "ground": 1,
+      "cliff": 2
+    },
+    {
+      "name": "stony ground",
+      "ground": 4,
+      "cliff": 2
+    },
+    {
+      "name": "rock",
+      "ground": 2,
+      "cliff": 2
+    },
+    {
+      "name": "broken rock",
+      "ground": 3,
+      "cliff": 2
+    },
+    {
+      "name": "road",
+      "ground": 6,
+      "cliff": 5
+    },
+    {
+      "name": "verge",
+      "ground": 0,
+      "cliff": 5
+    }
   ],
   "layers": [
     {
@@ -63,6 +63,11 @@
       "roughness": 0.81,
       "triplanar": false,
       "directional": true,
+      "detail": 1.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
       "anti_tiling": 1.0,
       "mean": [
         0.6037,
@@ -78,6 +83,11 @@
       "roughness": 0.81,
       "triplanar": false,
       "directional": true,
+      "detail": 1.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
       "anti_tiling": 1.0,
       "mean": [
         0.6038,
@@ -93,6 +103,11 @@
       "roughness": 0.86,
       "triplanar": true,
       "directional": false,
+      "detail": 1.0,
+      "strata": [
+        0.45,
+        6.0
+      ],
       "anti_tiling": 0.0,
       "mean": [
         0.2166,
@@ -108,6 +123,11 @@
       "roughness": 0.96,
       "triplanar": false,
       "directional": false,
+      "detail": 1.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
       "anti_tiling": 0.25,
       "mean": [
         0.2611,
@@ -123,12 +143,57 @@
       "roughness": 0.81,
       "triplanar": false,
       "directional": false,
+      "detail": 1.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
       "anti_tiling": 0.6,
       "mean": [
         0.4505,
         0.147,
         0.0976,
         0.4717
+      ]
+    },
+    {
+      "name": "slabs",
+      "tile_size": 48.0,
+      "normal_strength": 1.0,
+      "roughness": 0.52,
+      "triplanar": false,
+      "directional": false,
+      "detail": 0.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
+      "anti_tiling": 0.0,
+      "mean": [
+        0.2518,
+        0.2357,
+        0.2196,
+        0.6334
+      ]
+    },
+    {
+      "name": "road pebbles",
+      "tile_size": 12.0,
+      "normal_strength": 1.0,
+      "roughness": 0.82,
+      "triplanar": false,
+      "directional": false,
+      "detail": 0.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
+      "anti_tiling": 1.0,
+      "mean": [
+        0.3486,
+        0.319,
+        0.2795,
+        0.4822
       ]
     }
   ]

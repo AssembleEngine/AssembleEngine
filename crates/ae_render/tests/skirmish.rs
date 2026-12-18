@@ -5452,15 +5452,16 @@ fn tileset_boundaries_are_irregular_and_bounded() {
     assert_clean(&gpu);
 }
 
-/// The game's scanned tileset (the committed `mars`, BC7 with its mips) on
-/// a profile with every kind of ground: a low flat, a medium slope, a
-/// cliff and a high flat. The weights view shows its layers where the
-/// land puts them: ripples on the low flat alone, broken rock on the
-/// slope, rock on the cliff, stones on the high flat and not on the open
-/// low one, sand on both flats.
+/// A map shows the materials it names and nothing else: the author's
+/// guarantee (`docs/tilesets.md`). On a low flat, a medium slope, a cliff and
+/// a high flat, each material of the game's `mars` (the committed files)
+/// shows its ground layer, and its cliff layer on the cliff, wherever the
+/// land would suit another. Then the colours: a set of one plain layer that
+/// declares no effect is one colour on every flat, beside the cliff too, and
+/// each effect shows only once it is declared.
 #[test]
 #[ignore = "needs a Vulkan GPU"]
-fn a_scanned_tileset_lays_its_ground_by_the_land() {
+fn a_map_shows_the_materials_it_names_and_nothing_else() {
     use ae_render::terrain::tileset;
     let gpu = gpu();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content/tilesets/mars");
@@ -5471,7 +5472,6 @@ fn a_scanned_tileset_lays_its_ground_by_the_land() {
         let x = x as f32;
         (x.clamp(24.0, 34.0) - 24.0) * 3.6 + (x.clamp(34.0, 38.0) - 34.0) * 16.0
     };
-    let (pixels, project) = tileset_scene(&gpu, height, |_, _| 0, Some(t.clone()), true, 640.0, None);
     // LAYER_COLORS in terrain.frag, in the set's order of layers.
     let colours = [
         [0.10, 0.75, 0.10],
@@ -5479,42 +5479,71 @@ fn a_scanned_tileset_lays_its_ground_by_the_land() {
         [0.95, 0.85, 0.25],
         [0.55, 0.55, 0.60],
         [0.15, 0.35, 0.95],
+        [0.90, 0.45, 0.10],
+        [0.45, 0.25, 0.10],
     ]
     .map(srgb_bytes);
     assert_eq!(t.layers.len(), colours.len());
-    let [sand, ripples, rock, talus, stones] = [0usize, 1, 2, 3, 4];
-    // Each layer's share of the ground between two columns of cells.
-    let shares = |cells: std::ops::Range<usize>| {
-        let mut n = [0usize; 5];
-        for x in cells.start * 4..cells.end * 4 {
-            for y in 12 * 4..52 * 4 {
-                let (wx, wy) = (x as f32 * 2.0, y as f32 * 2.0);
-                let (u, v) = project(wx, wy, height(x / 4, 0));
-                n[nearest(&pixels[((v as u32 * 320 + u as u32) * 4) as usize..], &colours)] += 1;
-            }
-        }
-        let total = n.iter().sum::<usize>() as f32;
-        n.map(|c| c as f32 / total)
+    // The pixels over the middle rows of `cells` (columns).
+    let over = |project: &dyn Fn(f32, f32, f32) -> (f32, f32), cells: std::ops::Range<usize>| -> Vec<usize> {
+        let at = |x: usize, y: usize| {
+            let (u, v) = project(x as f32 * 2.0, y as f32 * 2.0, height(x / 4, 0));
+            (v as u32 * 320 + u as u32) as usize * 4
+        };
+        (cells.start * 4..cells.end * 4)
+            .flat_map(|x| (12 * 4..52 * 4).map(move |y| (x, y)))
+            .map(|(x, y)| at(x, y))
+            .collect()
     };
-    let (low, slope, cliff, high) = (shares(4..16), shares(27..32), shares(35..37), shares(44..60));
-    eprintln!(
-        "shares of sand, ripples, rock, talus, stones: low {low:.2?} slope {slope:.2?} cliff {cliff:.2?} high {high:.2?}"
-    );
-    assert!(
-        low[ripples] > 0.2 && low[sand] > 0.1,
-        "ripples and sand on the low flat"
-    );
-    assert!(low[stones] + low[talus] + low[rock] < 0.02, "and nothing else on it");
-    assert!(slope[talus] > 0.4, "broken rock on the medium slope");
-    assert!(cliff[rock] > 0.9, "rock on the cliff");
-    assert!(
-        high[sand] > 0.5 && high[stones] > 0.02,
-        "sand and some stones on the high flat"
-    );
-    assert!(
-        high[ripples] + high[talus] + high[rock] < 0.02,
-        "and nothing else on it"
-    );
+    for (id, m) in t.materials.iter().enumerate() {
+        let (pixels, project) = tileset_scene(&gpu, height, |_, _| id as u8, Some(t.clone()), true, 640.0, None);
+        for (place, cells, layer, least) in [
+            ("low flat", 4..16, m.ground, 0.99),
+            ("slope", 27..32, m.ground, 0.95),
+            ("cliff", 35..37, m.cliff, 0.95),
+            ("high flat", 44..60, m.ground, 0.99),
+        ] {
+            let at = over(&project, cells);
+            let own = at
+                .iter()
+                .filter(|&&i| nearest(&pixels[i..], &colours) == layer as usize)
+                .count();
+            let share = own as f32 / at.len() as f32;
+            assert!(share >= least, "{} on the {place}: {share:.3} is its own layer", m.name);
+        }
+    }
+
+    // One grey layer without relief, and nothing declared over it.
+    let mut plain = tileset::temperate(16);
+    for l in &mut plain.layers {
+        l.albedo = [120, 120, 120, 128].repeat(16 * 16);
+        l.normal = [128, 128].repeat(16 * 16);
+    }
+    plain.macro_variation.0 = 0.0;
+    plain.stain = 0.0;
+    // The widest difference of a channel over both flats, as near the slope
+    // and the cliff's rim as their smoothed normals allow (two, three cells).
+    let spread = |t: &tileset::Tileset| {
+        let (pixels, project) = tileset_scene(&gpu, height, |_, _| 0, Some(Arc::new(t.clone())), false, 640.0, None);
+        let mut at = over(&project, 4..22);
+        at.extend(over(&project, 41..60));
+        (0..3)
+            .map(|c| {
+                let values = at.iter().map(|&i| pixels[i + c]);
+                values.clone().max().unwrap() - values.min().unwrap()
+            })
+            .max()
+            .unwrap()
+    };
+    let bare = spread(&plain);
+    let [mut stained, mut tinted, mut varied] = [plain.clone(), plain.clone(), plain.clone()];
+    (stained.stain, tinted.relief_tint, varied.macro_variation.0) = (1.0, 1.0, 0.2);
+    // The stain is as strong as three times the variation, to 1: alone it is none.
+    stained.macro_variation.0 = 0.2;
+    let [stained, tinted, varied] = [stained, tinted, varied].map(|t| spread(&t));
+    eprintln!("spread on the flats: bare {bare}, stained {stained}, relief tint {tinted}, varied {varied}");
+    assert!(bare <= 3, "nothing declared, nothing drawn: {bare}");
+    assert!(varied > bare + 8 && stained > varied + 8 && tinted > bare + 8);
     assert_clean(&gpu);
 }
 

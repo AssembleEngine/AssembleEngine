@@ -105,7 +105,6 @@ impl Reflection {
         divisor: u32,
         terrain: &Terrain,
         shadows: bool,
-        scanned: bool,
         received: Received,
         lights: LightBuffers,
         units: Option<&Units>,
@@ -182,7 +181,7 @@ impl Reflection {
             spirv!("terrain_mirror.vert"),
             spirv!("terrain_mirror.frag"),
             Extra {
-                spec: vec![u32::from(shadows), 0, 0, u32::from(scanned)],
+                spec: vec![u32::from(shadows)],
                 depth_bias: [0.0, 0.0],
                 vertex_bindings: vec![VertexBinding {
                     stride: 16,

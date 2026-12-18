@@ -21,8 +21,7 @@
 //!   reconstructed), y along the texture's v axis.
 
 pub const MAX_LAYERS: usize = 8;
-/// Gameplay material ids the table covers (`ae_nav::terrain::Material`
-/// uses 0..=6).
+/// Most materials of a map: the ids the uniform table covers.
 pub const MATERIAL_SLOTS: usize = 8;
 
 /// How a layer is projected.
@@ -48,6 +47,12 @@ pub struct LayerSettings {
     /// The texture has a direction anti-tiling must keep (strata, ripples):
     /// its copies are shifted, not rotated.
     pub directional: bool,
+    /// Close-up detail, 0..=1: how much of the texture's own second octave
+    /// is added while a pixel resolves it. 0: none.
+    pub detail: f32,
+    /// On cliffs, level bands of lighter and darker rock: their share of the
+    /// albedo (0..=1, 0: none) and a band's height in world units.
+    pub strata: (f32, f32),
     /// This layer's share of the tileset's anti-tiling degree, 0..=1. A
     /// texture whose features are as large as the patches anti-tiling
     /// cuts it into (a rock face's fractures) takes less.
@@ -83,12 +88,18 @@ impl Layer {
     }
 }
 
-/// The layers a gameplay material uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The materials of a map that names none of its own, by id
+/// (`ae_ground::Material`), and of the procedural sets.
+pub const MATERIALS: [&str; 7] = ["grass", "forest", "sand", "rock", "water", "road", "mud"];
+
+/// A material: what a map's cell can be drawn as.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MaterialLayers {
-    /// On flat ground.
+    pub name: String,
+    /// The layer on flat ground.
     pub ground: u8,
-    /// On slopes past the cliff threshold.
+    /// The layer on slopes past the cliff threshold.
     pub cliff: u8,
 }
 
@@ -104,24 +115,11 @@ pub struct Baked {
     pub normal: Vec<Vec<Vec<u8>>>,
     /// Per layer: the mean albedo (linear) and height over level 0.
     pub means: Vec<[f32; 4]>,
-    pub ground: GroundLayers,
 }
 
-/// The layers a scanned set lays by the land's shape, whatever the
-/// material (the rules are the shader's, `tileset` in `terrain.frag`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GroundLayers {
-    /// Over the ground on the open floor of low ground, away from slopes:
-    /// wind ripples.
-    pub overlay: u8,
-    /// On medium slopes, between the ground and the cliff, and at the feet
-    /// of steep ones: broken rock.
-    pub talus: u8,
-    /// In patches on level ground beside slopes and on high ground: stones.
-    pub strewn: u8,
-}
-
+/// A set of layers and the materials made of them. A cell is drawn with
+/// its material's two layers and nothing else: every effect over them is a
+/// number here, and 0 is none of it.
 #[derive(Clone, Debug)]
 pub struct Tileset {
     pub name: String,
@@ -131,7 +129,9 @@ pub struct Tileset {
     /// Side of mip 0 in texels (a power of two).
     pub size: u32,
     pub layers: Vec<Layer>,
-    pub materials: [MaterialLayers; MATERIAL_SLOTS],
+    /// By the map's material ids (at most [`MATERIAL_SLOTS`] are drawn;
+    /// [`Tileset::for_map`] picks and orders a map's).
+    pub materials: Vec<MaterialLayers>,
     /// Anti-tiling degree, 0..=1 (`docs/antitiling.md`): 0 samples each
     /// layer once, 1 uses the most versions of its texture. The shader
     /// always carries the path, so the degree alone sets the look and the
@@ -154,6 +154,12 @@ pub struct Tileset {
     /// a smooth noise of features `.1` world units, so a layer's repeats do
     /// not line up into a visible grid at a distance.
     pub macro_variation: (f32, f32),
+    /// Lighter ridges and rims, darker hollows and feet of slopes, 0..=1:
+    /// the ground's curvature in the albedo. 0: none.
+    pub relief_tint: f32,
+    /// Patches of wetter and drier, settled soil across every material,
+    /// 0..=1. 0: none.
+    pub stain: f32,
 }
 
 /// The tileset's uniform block (`TilesetUBO` in `terrain.frag`),
@@ -161,25 +167,25 @@ pub struct Tileset {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TilesetUbo {
-    /// Per material id: x = ground layer, y = cliff layer.
+    /// Per material id of the map: x = ground layer, y = cliff layer.
     pub materials: [[u32; 4]; MATERIAL_SLOTS],
     /// Per layer: x = repeats per world unit, y = normal strength,
     /// z = projection (bit 0: 0 by orientation, 1 triplanar) and bit 1
-    /// directional (anti-tiling shifts instead of rotating), w the layer's
+    /// directional (anti-tiling shifts instead of rotating); w the layer's
     /// share of the anti-tiling degree.
     pub layers: [[f32; 4]; MAX_LAYERS],
     /// Per layer: the mean albedo (linear) and height, which the
     /// anti-tiling blend keeps its contrast around.
     pub means: [[f32; 4]; MAX_LAYERS],
-    /// Per layer: x = GGX roughness.
+    /// Per layer: x = GGX roughness, y = close-up detail, z = strata,
+    /// w = 1 / the strata's band height (world units).
     pub roughness: [[f32; 4]; MAX_LAYERS],
     /// x, y: cliff slope start and end; z: blend depth; w: detail tilt.
     pub params: [f32; 4],
     /// x: boundary warp (cells); y: 1 / its feature size (world units);
     /// z: macro variation; w: 1 / its feature size.
     pub warp: [f32; 4],
-    /// x: anti-tiling degree (0..1); y, z, w: a scanned set's overlay,
-    /// talus and strewn layers.
+    /// x: anti-tiling degree (0..1); y: relief tint; z: stain.
     pub anti_tiling: [f32; 4],
 }
 
@@ -231,8 +237,15 @@ impl Tileset {
                 ));
             }
         }
+        let share = |x: f32| (0.0..=1.0).contains(&x);
         for l in &self.layers {
             let s = &l.settings;
+            if !share(s.detail) || !share(s.strata.0) || !positive(s.strata.1) {
+                return Err(format!(
+                    "layer `{}`: detail {} or strata {:?} out of range",
+                    s.name, s.detail, s.strata
+                ));
+            }
             if self.baked.is_none() && (l.albedo.len() != side * side * 4 || l.normal.len() != side * side * 2) {
                 return Err(format!(
                     "layer `{}`: {} albedo and {} normal bytes, not {side}² texels",
@@ -252,11 +265,18 @@ impl Tileset {
                 ));
             }
         }
+        if self.materials.is_empty() {
+            return Err(format!("tileset `{}`: no materials", self.name));
+        }
         for (id, m) in self.materials.iter().enumerate() {
+            if self.materials[..id].iter().any(|o| o.name == m.name) {
+                return Err(format!("tileset `{}`: two materials `{}`", self.name, m.name));
+            }
             if m.ground as usize >= self.layers.len() || m.cliff as usize >= self.layers.len() {
                 return Err(format!(
-                    "tileset `{}`: material {id} uses layer {} / {} of {}",
+                    "tileset `{}`: material `{}` uses layer {} / {} of {}",
                     self.name,
+                    m.name,
                     m.ground,
                     m.cliff,
                     self.layers.len()
@@ -283,23 +303,42 @@ impl Tileset {
                 self.name, self.blend_depth
             ));
         }
-        if let Some(Baked { ground: g, .. }) = &self.baked
-            && [g.overlay, g.talus, g.strewn]
-                .iter()
-                .any(|&l| usize::from(l) >= self.layers.len())
-        {
+        if !share(self.relief_tint) || !share(self.stain) {
             return Err(format!(
-                "tileset `{}`: ground layers {g:?} of {}",
-                self.name,
-                self.layers.len()
+                "tileset `{}`: relief tint {} or stain {} out of range",
+                self.name, self.relief_tint, self.stain
             ));
         }
         Ok(())
     }
 
+    /// The set for a map whose material ids are these `names`: its materials
+    /// in that order. A name the set does not have is drawn as the set's
+    /// first material, and returned.
+    pub fn for_map<S: AsRef<str>>(mut self, names: &[S]) -> (Self, Vec<String>) {
+        let mut missing = Vec::new();
+        self.materials = names
+            .iter()
+            .map(|name| {
+                let name = name.as_ref();
+                let found = self.materials.iter().find(|m| m.name == name);
+                if found.is_none() {
+                    missing.push(name.to_string());
+                }
+                MaterialLayers {
+                    name: name.to_string(),
+                    ..found.unwrap_or(&self.materials[0]).clone()
+                }
+            })
+            .collect();
+        (self, missing)
+    }
+
     pub fn ubo(&self) -> TilesetUbo {
         let mut u = TilesetUbo::default();
-        for (slot, m) in u.materials.iter_mut().zip(&self.materials) {
+        for (id, slot) in u.materials.iter_mut().enumerate() {
+            // An id past the map's materials draws as the first.
+            let m = self.materials.get(id).unwrap_or(&self.materials[0]);
             *slot = [m.ground as u32, m.cliff as u32, 0, 0];
         }
         for (slot, l) in u.layers.iter_mut().zip(&self.layers) {
@@ -316,7 +355,8 @@ impl Tileset {
                 .for_each(|(slot, l)| *slot = l.mean()),
         }
         for (slot, l) in u.roughness.iter_mut().zip(&self.layers) {
-            *slot = [l.settings.roughness, 0.0, 0.0, 0.0];
+            let s = &l.settings;
+            *slot = [s.roughness, s.detail, s.strata.0, 1.0 / s.strata.1];
         }
         u.params = [
             self.cliff_slope.0,
@@ -330,11 +370,7 @@ impl Tileset {
             self.macro_variation.0,
             1.0 / self.macro_variation.1,
         ];
-        let [overlay, talus, strewn] = match &self.baked {
-            Some(Baked { ground: g, .. }) => [g.overlay, g.talus, g.strewn].map(f32::from),
-            None => [0.0; 3],
-        };
-        u.anti_tiling = [self.anti_tiling, overlay, talus, strewn];
+        u.anti_tiling = [self.anti_tiling, self.relief_tint, self.stain, 0.0];
         u
     }
 
@@ -366,9 +402,12 @@ pub struct File {
     pub detail_tilt: f32,
     pub warp: (f32, f32),
     pub macro_variation: (f32, f32),
-    pub ground: GroundLayers,
-    /// Per gameplay material: its ground and cliff layers.
-    pub materials: [[u8; 2]; MATERIAL_SLOTS],
+    #[serde(default)]
+    pub relief_tint: f32,
+    #[serde(default)]
+    pub stain: f32,
+    /// The materials a map's cells may name.
+    pub materials: Vec<MaterialLayers>,
     pub layers: Vec<FileLayer>,
 }
 
@@ -383,6 +422,11 @@ pub struct FileLayer {
     pub triplanar: bool,
     #[serde(default)]
     pub directional: bool,
+    #[serde(default)]
+    pub detail: f32,
+    /// The bands' share of the albedo and a band's height (world units).
+    #[serde(default = "no_strata")]
+    pub strata: (f32, f32),
     /// The layer's share of the tileset's anti-tiling degree.
     #[serde(default = "one")]
     pub anti_tiling: f32,
@@ -392,6 +436,11 @@ pub struct FileLayer {
 
 fn one() -> f32 {
     1.0
+}
+
+/// A layer without strata (the band height is then of no use).
+pub fn no_strata() -> (f32, f32) {
+    (0.0, 1.0)
 }
 
 /// A baked tileset's description in its directory.
@@ -417,10 +466,7 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
     use ae_model::ktx;
     use anyhow::{Context as _, ensure};
     let file: File = serde_json::from_slice(&read(FILE)?).context(FILE)?;
-    let mut baked = Baked {
-        ground: file.ground,
-        ..Baked::default()
-    };
+    let mut baked = Baked::default();
     let mut layers = Vec::new();
     for (i, l) in file.layers.iter().enumerate() {
         let (albedo, normal) = layer_files(i);
@@ -453,6 +499,8 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
                     Projection::ByOrientation
                 },
                 directional: l.directional,
+                detail: l.detail,
+                strata: l.strata,
                 anti_tiling: l.anti_tiling,
             },
             albedo: Vec::new(),
@@ -464,16 +512,15 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
         baked: Some(baked),
         size: file.size,
         layers,
-        materials: std::array::from_fn(|i| {
-            let [ground, cliff] = file.materials[i];
-            MaterialLayers { ground, cliff }
-        }),
+        materials: file.materials,
         anti_tiling: file.anti_tiling,
         cliff_slope: file.cliff_slope,
         blend_depth: file.blend_depth,
         detail_tilt: file.detail_tilt,
         warp: file.warp,
         macro_variation: file.macro_variation,
+        relief_tint: file.relief_tint,
+        stain: file.stain,
     };
     t.validate().map_err(anyhow::Error::msg)?;
     Ok(t)
@@ -859,6 +906,8 @@ fn layer(
             roughness: 0.85,
             projection,
             directional,
+            detail: 0.0,
+            strata: no_strata(),
             anti_tiling: 1.0,
         },
         albedo,
@@ -899,12 +948,7 @@ fn roughness(mut t: Tileset, values: &[f32]) -> Tileset {
     t
 }
 
-fn build(
-    name: &str,
-    size: u32,
-    specs: Vec<(&str, Recipe, f32, f32, Projection, bool)>,
-    materials: [MaterialLayers; MATERIAL_SLOTS],
-) -> Tileset {
+fn build(name: &str, size: u32, specs: Vec<(&str, Recipe, f32, f32, Projection, bool)>) -> Tileset {
     assert!(size.is_power_of_two() && size >= 4, "tileset size {size}");
     let layers = std::thread::scope(|s| {
         let handles: Vec<_> = specs
@@ -924,20 +968,26 @@ fn build(
         baked: None,
         size,
         layers,
-        materials,
+        // Each material has a layer of its own; every cliff is rock.
+        materials: (0u8..)
+            .zip(MATERIALS)
+            .map(|(ground, name)| MaterialLayers {
+                name: name.into(),
+                ground,
+                cliff: 3,
+            })
+            .collect(),
         anti_tiling: 1.0,
         cliff_slope: (0.18, 0.42),
         blend_depth: 0.22,
         detail_tilt: 0.35,
         warp: (2.0, 40.0),
         macro_variation: (0.25, 120.0),
+        relief_tint: 0.0,
+        stain: 1.0,
     };
     debug_assert_eq!(t.validate(), Ok(()));
     t
-}
-
-const fn m(ground: u8, cliff: u8) -> MaterialLayers {
-    MaterialLayers { ground, cliff }
 }
 
 /// Grass, forest floor, sand, grey rock, pebbled river bed, gravel road,
@@ -1020,12 +1070,7 @@ pub fn temperate(size: u32) -> Tileset {
     ];
     // grass, forest floor, sand, rock, river bed, gravel, mud
     roughness(
-        build(
-            "temperate",
-            size,
-            specs,
-            [m(0, 3), m(1, 3), m(2, 3), m(3, 3), m(4, 3), m(5, 3), m(6, 3), m(0, 3)],
-        ),
+        build("temperate", size, specs),
         &[0.92, 0.95, 0.75, 0.52, 0.45, 0.82, 0.48],
     )
 }
@@ -1118,12 +1163,7 @@ pub fn desert(size: u32) -> Tileset {
     ];
     // dry scrub, dark scrub, dune sand, red rock, cracked clay, gravel, salt
     roughness(
-        build(
-            "desert",
-            size,
-            specs,
-            [m(0, 3), m(1, 3), m(2, 3), m(3, 3), m(4, 3), m(5, 3), m(6, 3), m(0, 3)],
-        ),
+        build("desert", size, specs),
         &[0.92, 0.95, 0.78, 0.50, 0.68, 0.82, 0.62],
     )
 }
@@ -1219,7 +1259,7 @@ mod tests {
     fn broken_tilesets_are_rejected() {
         let mut t = temperate(16);
         t.materials[2].cliff = 9;
-        assert!(t.validate().unwrap_err().contains("material 2"));
+        assert!(t.validate().unwrap_err().contains("material `sand`"));
         let mut t = temperate(16);
         t.layers[0].normal.pop();
         assert!(t.validate().unwrap_err().contains("normal bytes"));
@@ -1231,7 +1271,8 @@ mod tests {
         assert!(t.validate().unwrap_err().contains("roughness"));
         let u = temperate(16).ubo();
         assert_eq!(u.materials[4], [4, 3, 0, 0]);
-        assert_eq!(u.anti_tiling, [1.0, 0.0, 0.0, 0.0], "no scanned ground");
+        assert_eq!(u.anti_tiling, [1.0, 0.0, 1.0, 0.0], "stained, no relief tint");
+        assert_eq!(u.materials[7], u.materials[0], "an id without a material");
         assert_eq!(u.layers[0][0], 1.0 / 24.0);
         assert_eq!(u.roughness[0][0], 0.92);
         assert_eq!(
@@ -1239,7 +1280,22 @@ mod tests {
             3.0,
             "red rock is triplanar and directional"
         );
-        assert_eq!(desert(16).ubo().roughness[3][0], 0.50);
+        assert_eq!(
+            desert(16).ubo().roughness[3],
+            [0.50, 0.0, 0.0, 1.0],
+            "no detail, no strata"
+        );
+    }
+
+    /// A map names its materials, in its own order; the table follows it. A
+    /// name the set does not have is its first material, and is told.
+    #[test]
+    fn a_maps_materials_pick_the_layers_by_name() {
+        let (t, missing) = temperate(16).for_map(&["mud", "lava", "grass"]);
+        assert_eq!(t.validate(), Ok(()));
+        assert_eq!(missing, ["lava"]);
+        let ground = t.ubo().materials.map(|m| m[0]);
+        assert_eq!(ground, [6, 0, 0, 6, 6, 6, 6, 6], "past the map's: its first");
     }
 
     /// The table's anti-tiling: the tileset's degree, each layer's

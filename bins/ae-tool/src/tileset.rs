@@ -19,7 +19,7 @@
 //! on its own.
 
 use ae_model::ktx;
-use ae_render::terrain::tileset::{self, FILE, File, FileLayer, GroundLayers, MATERIAL_SLOTS};
+use ae_render::terrain::tileset::{self, FILE, File, FileLayer, MaterialLayers};
 use anyhow::{Context as _, Result, bail, ensure};
 use std::path::Path;
 
@@ -34,8 +34,11 @@ struct Spec {
     detail_tilt: f32,
     warp: (f32, f32),
     macro_variation: (f32, f32),
-    ground: GroundLayers,
-    materials: [[u8; 2]; MATERIAL_SLOTS],
+    #[serde(default)]
+    relief_tint: f32,
+    #[serde(default)]
+    stain: f32,
+    materials: Vec<MaterialLayers>,
     layers: Vec<SpecLayer>,
 }
 
@@ -51,6 +54,10 @@ struct SpecLayer {
     triplanar: bool,
     #[serde(default)]
     directional: bool,
+    #[serde(default)]
+    detail: f32,
+    #[serde(default = "tileset::no_strata")]
+    strata: (f32, f32),
     anti_tiling: Option<f32>,
     /// The layer's mean colour (sRGB, 0..=1 a channel): the albedo is
     /// scaled per channel in linear light to have it.
@@ -94,7 +101,8 @@ pub fn tileset(args: &[String]) -> Result<()> {
         detail_tilt: s.detail_tilt,
         warp: s.warp,
         macro_variation: s.macro_variation,
-        ground: s.ground,
+        relief_tint: s.relief_tint,
+        stain: s.stain,
         materials: s.materials,
         layers: baked.into_iter().collect::<Result<_>>()?,
     };
@@ -250,6 +258,8 @@ fn layer(index: usize, l: &SpecLayer, size: u32, dir: &Path, out: &Path) -> Resu
         roughness,
         triplanar: l.triplanar,
         directional: l.directional,
+        detail: l.detail,
+        strata: l.strata,
         anti_tiling: l.anti_tiling.unwrap_or(1.0),
         mean,
     })
@@ -314,12 +324,12 @@ mod tests {
             &spec,
             r#"{"name": "test", "size": 16, "anti_tiling": 0.5, "cliff_slope": [0.2, 0.4], "blend_depth": 0.2,
                 "detail_tilt": 0.3, "warp": [2.0, 40.0], "macro_variation": [0.2, 100.0],
-                "ground": {"overlay": 1, "talus": 1, "strewn": 0},
-                "materials": [[0, 1], [1, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1], [0, 1]],
+                "relief_tint": 0.5,
+                "materials": [{"name": "a", "ground": 0, "cliff": 1}, {"name": "b", "ground": 1, "cliff": 1}],
                 "layers": [{"name": "a", "source": "sources/a", "tile_size": 20.0, "normal_strength": 1.0,
                             "directional": true, "anti_tiling": 0.25, "tint": [0.5, 0.25, 0.0]},
                            {"name": "b", "source": "sources/b", "tile_size": 8.0, "normal_strength": 2.0,
-                            "roughness": 0.4, "triplanar": true}]}"#,
+                            "roughness": 0.4, "triplanar": true, "detail": 1.0, "strata": [0.25, 4.0]}]}"#,
         )
         .unwrap();
         let out = dir.join("out");
@@ -342,8 +352,8 @@ mod tests {
         let u = t.ubo();
         assert_eq!(
             u.anti_tiling,
-            [0.5, 1.0, 1.0, 0.0],
-            "the degree, then the overlay, talus and strewn layers"
+            [0.5, 0.5, 0.0, 0.0],
+            "the degree, the relief tint, and no stain where the spec has none"
         );
         assert_eq!(
             u.layers[0],
@@ -351,6 +361,12 @@ mod tests {
             "directional, a quarter of the degree"
         );
         assert_eq!(u.layers[1], [1.0 / 8.0, 2.0, 1.0, 1.0], "triplanar, the whole degree");
+        assert_eq!(
+            u.roughness[0],
+            [0.5, 0.0, 0.0, 1.0],
+            "neither detail nor strata unless the spec asks"
+        );
+        assert_eq!(u.roughness[1], [0.4, 1.0, 0.25, 0.25]);
         // The tint is the mean's colour, as far as the scan has the channel
         // (pure red has no green to raise); the height is stretched over its
         // range, half low, half high.
@@ -365,13 +381,13 @@ mod tests {
 
         // A key the bake does not know is an error, not a silent default.
         let text = std::fs::read_to_string(&spec).unwrap();
-        std::fs::write(&spec, text.replacen("\"size\"", "\"stain\": 1.0, \"size\"", 1)).unwrap();
+        std::fs::write(&spec, text.replacen("\"size\"", "\"ripples\": 1.0, \"size\"", 1)).unwrap();
         let error = format!("{:#}", tileset(&args).unwrap_err());
-        assert!(error.contains("stain"), "{error}");
-        // And so is a ground layer the set does not have.
-        std::fs::write(&spec, text.replace("\"strewn\": 0", "\"strewn\": 2")).unwrap();
+        assert!(error.contains("ripples"), "{error}");
+        // And so is a material of a layer the set does not have.
+        std::fs::write(&spec, text.replace("\"ground\": 1", "\"ground\": 2")).unwrap();
         let error = format!("{:#}", tileset(&args).unwrap_err());
-        assert!(error.contains("strewn: 2"), "{error}");
+        assert!(error.contains("material `b` uses layer 2"), "{error}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

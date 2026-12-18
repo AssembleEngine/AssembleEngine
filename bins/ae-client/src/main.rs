@@ -67,6 +67,11 @@
 //! (the content's `decals/scars`; `--scars DIR` for another set, `--scars
 //! generated` for the engine's generated scorch mark).
 //!
+//! Without `--map`, `--map-cells` or a package Skirmish plays on its Mesas map
+//! (`games/skirmish/maps/mesas`), drawn with the tileset the map names
+//! (`--tileset` overrides it). On a map with start points the window opens
+//! on the player's base. `--battle` and `--battle2` keep the water map.
+//!
 //! On the crossing maps the sim runs beside the renderer: the skirmish game
 //! (`games/skirmish`, built on first use; `--game NAME` for a test guest)
 //! with `--units` (default 10000, 0 for none) foxes a side on the
@@ -321,6 +326,10 @@ struct Options {
     water_quality: WaterQuality,
     /// The loaded map's water settings (a map package's `water` object).
     water_look: Option<ae_map::WaterLook>,
+    /// The map's material names by id (`MapInfo::materials`).
+    materials: Vec<String>,
+    /// The tileset is the one the map names: it must have them all.
+    tileset_of_map: bool,
     /// The reflection targets' divisor (`--water-reflection`): 2 is the
     /// default half resolution, 1 the full-resolution comparison.
     reflection_scale: u32,
@@ -482,6 +491,8 @@ impl Default for Options {
             water: true,
             water_quality: WaterQuality::Full,
             water_look: None,
+            materials: ae_map::MATERIALS.map(String::from).to_vec(),
+            tileset_of_map: false,
             reflection_scale: 2,
             msaa: 1,
             shadows: true,
@@ -554,6 +565,7 @@ fn parse() -> Result<Options> {
     let mut o = Options::default();
     let mut observer_given = false;
     let mut units_given = false;
+    let (mut map_given, mut tileset_given) = (false, false);
     let mut battle = false;
     let mut battle2 = false;
     let mut crater_scale: Option<f64> = None;
@@ -568,6 +580,7 @@ fn parse() -> Result<Options> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--map" => {
+                map_given = true;
                 o.map = match value("--map", &mut args)?.as_str() {
                     "water" => MapKind::Water,
                     "land" => MapKind::Land,
@@ -576,7 +589,11 @@ fn parse() -> Result<Options> {
                     other => bail!("--map {other:?}: expected water, land, coast or generated"),
                 }
             }
-            "--map-cells" => o.map_cells = value("--map-cells", &mut args)?.parse().context("--map-cells")?,
+            "--map-cells" => {
+                // The generated maps' side: without `--map`, the water map's.
+                map_given = true;
+                o.map_cells = value("--map-cells", &mut args)?.parse().context("--map-cells")?;
+            }
             "--camera" => {
                 let text = value("--camera", &mut args)?;
                 let parts: Vec<f32> = text
@@ -678,6 +695,7 @@ fn parse() -> Result<Options> {
                 let name = value("--tileset", &mut args)?;
                 // A procedural set's name, or a scanned one's (`tileset`).
                 o.tileset = (name != "none").then_some(name);
+                tileset_given = true;
             }
             "--tileset-size" => {
                 o.tileset_size = value("--tileset-size", &mut args)?.parse().context("--tileset-size")?
@@ -994,11 +1012,7 @@ fn parse() -> Result<Options> {
             o.wasm = Some(Arc::new(vfs.read("module.wasm")?));
         }
         if vfs.exists(ae_map::MAP_JSON) {
-            let map = ae_map::GameMap::load(&vfs)?;
-            o.map = MapKind::Package;
-            o.map_cells = map.info.cells;
-            o.loaded_map = Some((Arc::new(map.to_terrain()), map.info.starts.clone()));
-            o.water_look = map.info.water;
+            load_map(&mut o, &vfs, tileset_given)?;
         }
         package_names = packages
             .iter()
@@ -1068,6 +1082,29 @@ fn parse() -> Result<Options> {
         // `--observer all` draws every unit in its own look (no enemy tint).
         let enemy_looks = !(observer_given && o.observer.is_none());
         skirmish_defaults(&mut o, true, enemy_looks)?;
+        // The battles are laid out on the water map, the bench names its
+        // scenes' maps.
+        if !map_given && o.loaded_map.is_none() && o.packages.is_empty() && !battle && !battle2 && o.bench.is_none() {
+            let map = skirmish_map();
+            let package = ae_vfs::Package::open(&map)?;
+            let mut vfs = ae_vfs::Vfs::new();
+            vfs.mount(&map)?;
+            load_map(&mut o, &vfs, tileset_given)?;
+            if let Some(online) = &mut o.online {
+                online.packages = vec![format!("{}@{}", package.manifest.name, package.manifest.version)];
+            }
+            o.mounts.push(map);
+        }
+    }
+    // A game opens on the player's own base, looking to the map's middle.
+    if let Some((_, starts)) = &o.loaded_map
+        && o.camera.is_none()
+        && o.online.is_none()
+        && let Some(&[x, z]) = starts.get(o.observer.unwrap_or(0) as usize)
+    {
+        let side = o.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
+        let yaw = (x - side * 0.5).atan2(z - side * 0.5);
+        o.camera = Some([x, z, (side * 0.25).min(1200.0), yaw, 0.8]);
     }
     if !game_package
         && let Some(content) = &o.content
@@ -1322,6 +1359,27 @@ fn skirmish_content() -> std::path::PathBuf {
     ae_sim::build::repo_root().join("games/skirmish/content")
 }
 
+/// The map a game without `--map` or a package plays on.
+fn skirmish_map() -> std::path::PathBuf {
+    ae_sim::build::repo_root().join("games/skirmish/maps/mesas")
+}
+
+/// Play on the map package in `vfs`, drawn with the tileset it names unless
+/// `--tileset` named one.
+fn load_map(o: &mut Options, vfs: &ae_vfs::Vfs, tileset_given: bool) -> Result<()> {
+    let map = ae_map::GameMap::load(vfs)?;
+    o.map = MapKind::Package;
+    o.map_cells = map.info.cells;
+    o.loaded_map = Some((Arc::new(map.to_terrain()), map.info.starts.clone()));
+    o.water_look = map.info.water;
+    o.materials = map.info.materials;
+    if !tileset_given && let Some(name) = map.info.tileset {
+        o.tileset = Some(name);
+        o.tileset_of_map = true;
+    }
+    Ok(())
+}
+
 /// The files [`content_reader`] reads.
 fn content_files(o: &Options) -> Result<Option<ae_vfs::Vfs>> {
     let mut vfs = ae_vfs::Vfs::new();
@@ -1429,7 +1487,7 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
     Ok((source, nav))
 }
 
-/// The tileset the client starts with.
+/// The tileset of a map that names none (the generated ones).
 const DEFAULT_TILESET: &str = "temperate";
 
 /// The material tileset of `--tileset`: a procedural set by name
@@ -1458,6 +1516,18 @@ fn tileset(o: &Options) -> Result<Option<Arc<Tileset>>> {
                 .with_context(|| format!("tileset {name}"))?
         }
     };
+    let (t, missing) = t.for_map(&o.materials);
+    if !missing.is_empty() {
+        anyhow::ensure!(
+            !o.tileset_of_map,
+            "the map's tileset {} has no material {missing:?}",
+            t.name
+        );
+        eprintln!(
+            "tileset {}: no material {missing:?} of the map's, drawn as its first",
+            t.name
+        );
+    }
     eprintln!(
         "tileset {}: {} layers of {}², {:.1} MB with mips, ready in {:.2} s",
         t.name,

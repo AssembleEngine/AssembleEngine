@@ -1,0 +1,101 @@
+{
+  "cells": 1024,
+  "description": "Mesas and sand flats (tools/maps/mesas.py)",
+  "materials": [
+    "sand",
+    "rippled sand",
+    "stony ground",
+    "rock",
+    "broken rock",
+    "road",
+    "verge"
+  ],
+  "seed": 7,
+  "starts": [
+    [
+      1500.0,
+      1500.0
+    ],
+    [
+      6692.0,
+      6692.0
+    ]
+  ],
+  "tileset": "mars",
+  "types": [
+    {
+      "cost": 10,
+      "material": "sand",
+      "name": "sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "sand",
+      "name": "sand cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "rippled sand",
+      "name": "rippled sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "rippled sand",
+      "name": "rippled sand cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "stony ground",
+      "name": "stony ground",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "stony ground",
+      "name": "stony ground cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "broken rock",
+      "name": "broken rock",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "broken rock",
+      "name": "broken rock cliff",
+      "solid": true
+    },
+    {
+      "cost": 8,
+      "material": "road",
+      "name": "road",
+      "solid": false
+    },
+    {
+      "cost": 8,
+      "material": "road",
+      "name": "road cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "verge",
+      "name": "verge",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "verge",
+      "name": "verge cliff",
+      "solid": true
+    }
+  ],
+  "version": 2,
+  "water_level": 120
+}

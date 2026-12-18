@@ -455,7 +455,6 @@ impl SceneModule for Scene {
                 c.reflection_scale,
                 &terrain,
                 c.shadows,
-                c.ground.scanned,
                 received,
                 lights.buffers,
                 units.as_ref(),
