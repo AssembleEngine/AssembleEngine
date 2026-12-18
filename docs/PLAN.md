@@ -3692,7 +3692,8 @@ that in.
   - animation clips: imported as data (sampled tracks in the model), no runtime player yet; a sim
     system can play them into `PieceTransform` later.
   - textures stay in the format the glTF brings, in the KTX2 suite: each is stored in the model as
-    a KTX2 in a GPU format. PNG/JPEG become RGBA8 with mips (zstd supercompression, lossless);
+    a KTX2 in a GPU format. PNG/JPEG became RGBA8 with mips (zstd supercompression, lossless;
+    BC7 with mips since 2026-12-18);
     KTX2 already in a GPU format is kept; Basis-compressed KTX2 is transcoded by the converter to
     BC7, so the runtime needs no transcoder.
   - Superseded (2026-11-16) by "glTF loaded at run time" under Later improvements: no `.aemodel`,
@@ -14919,8 +14920,16 @@ digest on both. What does not work there:
 - **Ambient occlusion from the depth prepass was tried and removed.** Eight directions, five radii
   and four interpolated taps, 160 depth reads a pixel, darkened 6% of the pixels of the units frame
   by more than 5 of 255 (1.4% by more than 15) under the 20,000 lx sky, and under 2% of the lake's.
+- **Model textures are BC7 (2026-12-18, branch `ground-detail`).** The converter encodes every
+  PNG and JPEG to UASTC and transcodes it to BC7 with its mips (`ae_gltf::textures`), ahead of
+  scanned ground layers and props, so no art comes in uncompressed. The five textured unit
+  models (four 2048x2048 atlases and the fox's 1024x1024) take 22.7 MB of texture memory instead
+  of 90.7 MB, computed from formats and sizes. The files are the same bytes from x86-64 and
+  arm64. A frame of mechs differs from the uncompressed one by more than 8 of 255 in 0.35% of
+  its pixels. A mech converts in about 25 s.
 - TODO: ground detail that reads from the play camera (scanned layers, low-frequency colour and
-  wetness variation, scattered rocks and shrubs).
+  wetness variation, scattered rocks and shrubs). The generated ground tileset is still
+  uncompressed (18.7 MB) until scanned layers replace it.
 
 ## TODO (open, not a priority now)
 
