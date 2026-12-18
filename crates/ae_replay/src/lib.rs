@@ -13,7 +13,7 @@
 //! * The tick the recording ended at.
 //!
 //! Layout: magic `AEREP\0\0\x01`, then records `kind: u8, length: u32,
-//! payload`; kind 1 header, 2 bundle, 3 checkpoint, 4 end. Integers are
+//! payload`; kind 1 header, 2 bundle, 3 checkpoint, 4 end, 5 snapshot. Integers are
 //! little-endian; strings are `u32` length + UTF-8.
 
 use ae_sim::input::TickBundle;
@@ -28,6 +28,7 @@ const HEADER: u8 = 1;
 const BUNDLE: u8 = 2;
 const CHECKPOINT: u8 = 3;
 const END: u8 = 4;
+const SNAPSHOT: u8 = 5;
 
 /// Everything that shapes the world a replay plays on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +163,8 @@ pub struct Replay {
     /// By tick.
     pub bundles: BTreeMap<u64, TickBundle>,
     pub checkpoints: Vec<Checkpoint>,
+    /// Optional acceleration records. The complete log remains authoritative.
+    pub snapshots: BTreeMap<u64, Vec<u8>>,
     /// The world's tick when recording ended.
     pub end: u64,
 }
@@ -173,6 +176,14 @@ impl Replay {
             .get(&tick)
             .cloned()
             .unwrap_or_else(|| TickBundle::new(tick))
+    }
+
+    /// Closest compatible keyframe before (or at) a requested tick.
+    pub fn keyframe(&self, tick: u64) -> Option<&[u8]> {
+        self.snapshots
+            .range(..=tick.min(self.end))
+            .next_back()
+            .map(|(_, v)| v.as_slice())
     }
 
     pub fn header(&self) -> Result<&Header> {
@@ -238,11 +249,24 @@ impl Replay {
                 CHECKPOINT => {
                     let (tick, total) = (p.u64()?, p.u128()?);
                     let n = p.u32()?;
+                    ensure!(n as usize <= payload.len() / 28, "invalid checkpoint part count");
                     let mut parts = Vec::with_capacity(n as usize);
                     for _ in 0..n {
                         parts.push((p.string()?, p.u128()?, p.u64()?));
                     }
                     r.checkpoints.push(Checkpoint { tick, total, parts });
+                }
+                SNAPSHOT => {
+                    // Invalid keyframes never invalidate the command log.
+                    if let Ok(h) = ae_sim::runtime::snapshot::Header::read(payload)
+                        && let Some(game) = &r.header
+                        && h.module_hash == game.module_hash
+                        && h.schema_hash == game.schema_hash
+                        && h.params == [game.param, game.param2]
+                    {
+                        r.snapshots.insert(h.tick, payload.to_vec());
+                    }
+                    p.at = payload.len();
                 }
                 END => {
                     r.end = p.u64()?;
@@ -335,6 +359,11 @@ impl<W: Write> Recorder<W> {
         let mut p = Vec::new();
         b.encode(&mut p);
         self.record(BUNDLE, &p)
+    }
+
+    pub fn snapshot(&mut self, image: &[u8]) -> Result<()> {
+        ae_sim::runtime::snapshot::Header::read(image)?;
+        self.record(SNAPSHOT, image)
     }
 
     pub fn checkpoint(&mut self, c: &Checkpoint) -> Result<()> {

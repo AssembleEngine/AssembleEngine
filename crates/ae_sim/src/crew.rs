@@ -480,3 +480,12 @@ impl Lead<'_> {
         (outs, r)
     }
 }
+
+impl Crew {
+    pub(crate) fn visit_workers(&self, mut visit: impl FnMut(usize, &mut Worker) -> Result<()>) -> Result<()> {
+        for (index, worker) in self.workers.iter().enumerate() {
+            visit(index, &mut worker.lock().unwrap())?;
+        }
+        Ok(())
+    }
+}

@@ -200,6 +200,14 @@ struct Spatial {
 }
 
 impl HostSystem for Spatial {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        anyhow::ensure!(bytes.is_empty(), "unexpected host state");
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         // Reuse the last index's allocations when no batch still holds it.
         let mut index = match ctx.take_spatial().map(Arc::try_unwrap) {

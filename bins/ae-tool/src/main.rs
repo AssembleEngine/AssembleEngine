@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod check_math;
+mod check_snapshot;
 mod hrir;
 mod render_graph;
 mod sounds;
@@ -49,6 +50,7 @@ const USAGE: &str = "usage:
   ae-tool render-graph [MODULE] [--map DIR] [--units N] [--water-quality off|m7|reflect|refract|full]
       [--no-shadows] [--no-particles] [--no-decals] [--readback] [--hdr hdr10|scrgb] [--size WxH] [--set KEY=VALUE]... [--out FILE.dot]
   ae-tool check-math
+  ae-tool check-snapshot [GAME|FILE.wasm]
   ae-tool hrir SOFA OUT.bin [--taps 257|513]
   ae-tool sounds [TABLE.json] [--listener T] [--at M,M,...]
   ae-tool hooks install";
@@ -373,6 +375,7 @@ fn main() -> ExitCode {
         Some("capture-diff") => capture_diff(&args[1..]),
         Some("render-graph") => render_graph::render_graph(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("check-math") => check_math::check_math(&args[1..]),
+        Some("check-snapshot") => check_snapshot::run(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("sounds") => sounds::sounds(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hrir") => hrir::hrir(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hooks") => match args[1..] {

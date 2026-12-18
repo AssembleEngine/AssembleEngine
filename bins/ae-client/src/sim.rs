@@ -941,6 +941,21 @@ struct Show<'a> {
 }
 
 impl Show<'_> {
+    fn restored(&mut self, sim: &mut Sim, ui: &UiQueue) {
+        sim.epoch = sim.epoch.wrapping_add(1);
+        sim.streamed = StreamStats::default();
+        if let Some(bits) = &mut sim.explored {
+            bits.words.fill(0);
+        }
+        *sim.coverage.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        ui.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        if let Some(feed) = self.ui_view {
+            *feed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        self.link.restart();
+        self.reset();
+    }
+
     /// Forget what is not reported yet.
     fn reset(&mut self) {
         (self.tick_sum, self.capture_sum, self.count) = (0.0, 0.0, 0);
@@ -1047,6 +1062,9 @@ fn run(
                 let (latency, jitter, loss) = n.emulate;
                 let net = Emulator::new(latency, jitter, loss, 1);
                 let mut session = Session::connect(n.relay, n.invite, header.clone(), net)?;
+                if std::env::var("AE_TRUST_PLAYER_ZERO").as_deref() == Ok("1") {
+                    session.trust_player_zero();
+                }
                 if let Some((after, length)) = n.outage.filter(|_| !again) {
                     session.cut(after, length);
                 }
@@ -1057,7 +1075,15 @@ fn run(
                 }
                 played?
             }
-            None => play_alone(&mut sim, &ui, &speed, &mut show, stop)?,
+            None => {
+                if !again && let Some(path) = std::env::var_os("AE_LOAD_SNAPSHOT") {
+                    let image = ae_sim::runtime::snapshot::read_file(path)?;
+                    sim.rt.join_snapshot(&mut sim.world, &image)?;
+                    show.restored(&mut sim, &ui);
+                    sim.stream(show.link, Duration::from_secs_f32(TICK_SECONDS))?;
+                }
+                play_alone(&mut sim, &ui, &speed, &mut show, stop)?
+            }
         };
         if next == Next::Over {
             return Ok(());
@@ -1080,6 +1106,8 @@ fn run(
 
 /// Tick at the nav rate times `speed`.
 fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, stop: &AtomicBool) -> Result<Next> {
+    let autosave = std::env::var_os("AE_AUTOSAVE");
+    let interval = std::env::var("AE_SNAPSHOT_EVERY").map_or(Ok(1800u64), |s| s.parse())?;
     let mut rate = speed.current();
     let mut period = Duration::from_secs_f32(TICK_SECONDS / rate);
     let mut next = Instant::now();
@@ -1110,6 +1138,18 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
             return Ok(Next::Rematch);
         }
         sim.tick_with(&inputs)?;
+        if let Some(path) = &autosave
+            && interval != 0
+            && sim.world.tick.is_multiple_of(interval)
+        {
+            let result = sim
+                .rt
+                .snapshot(&sim.world)
+                .and_then(|bytes| ae_sim::runtime::snapshot::write_file(path, &bytes));
+            if let Err(e) = result {
+                eprintln!("autosave failed at tick {} ({e:#})", sim.world.tick);
+            }
+        }
         // Interpolate over the tick length the viewer actually sees.
         let (tick_ms, stream_ms) = show.tick(sim, t0, period, late)?;
         if let Some(p) = &mut par {
@@ -1159,6 +1199,10 @@ fn play_online(
     show.online("connecting to the relay".into());
     while !stop.load(Ordering::Relaxed) {
         session.poll()?;
+        if session.accept_snapshot(&mut sim.rt, &mut sim.world)? {
+            show.restored(sim, ui);
+            shown_until = None;
+        }
         if let Some(closed) = session.closed() {
             if closed.code == Some(REMATCH) {
                 show.online("rematch: waiting for the others".into());
@@ -1235,6 +1279,7 @@ fn play_online(
         }
         if session.wants_digest() {
             session.report(&sim.digest()?)?;
+            session.publish_snapshot(&sim.rt, &sim.world, 1800);
         }
         session.flush()?;
         if !session.due() {

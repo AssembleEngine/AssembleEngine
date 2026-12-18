@@ -136,7 +136,7 @@ impl Rect {
 }
 
 /// Immutable description of the map's dimensions and coordinate transforms.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WorldGeometry {
     pub cells_x: i32,
     pub cells_y: i32,

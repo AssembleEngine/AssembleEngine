@@ -465,6 +465,14 @@ struct Starts {
 }
 
 impl HostSystem for Starts {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        anyhow::ensure!(bytes.is_empty(), "unexpected host state");
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         for (index, &[x, y]) in self.starts.iter().enumerate() {
             ctx.emit(
@@ -489,6 +497,14 @@ struct Spawner {
 }
 
 impl HostSystem for Spawner {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        anyhow::ensure!(bytes.is_empty(), "unexpected host state");
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let orders = self.plan.order_of();
         let allies = if self.plugin.teams > 0 {
@@ -625,6 +641,29 @@ impl Nav {
 }
 
 impl HostSystem for Nav {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(postcard::to_allocvec(&(&self.used_groups, self.service.save_state()?))?)
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        let (groups, state): (BTreeSet<u64>, Vec<u8>) = postcard::from_bytes(bytes)?;
+        self.service.load_state(&state)?;
+        self.used_groups = groups;
+        for (i, unit) in self.service.units.iter().enumerate() {
+            let index = entity_index(unit.entity);
+            ensure!(
+                index < 16_777_216 && (unit.profile_id as usize) < self.service.profiles.len(),
+                "invalid nav entity"
+            );
+            if index >= self.scratch.unit_of.len() {
+                self.scratch.unit_of.resize(index + 1, NONE);
+            }
+            ensure!(self.scratch.unit_of[index] == NONE, "duplicate nav entity");
+            self.scratch.unit_of[index] = i as u32;
+            self.scratch.entities.push(unit.entity);
+        }
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let nav = &mut self.service;
         let s = &mut self.scratch;

@@ -10,7 +10,7 @@ use ae_ground::version::Tile;
 use serde::{Deserialize, Serialize};
 use std::ops::Add;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Body {
     pub pos: WorldPos,
     pub vel: WorldPos,

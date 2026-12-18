@@ -469,3 +469,29 @@ impl World {
         Ok(())
     }
 }
+
+pub use ae_ecs::StoreImage;
+mod snapshot {
+    use super::*;
+
+    impl World {
+        pub fn store_image(&self, pool: &PagePool) -> Result<StoreImage> {
+            self.ecs.store_image(pool)
+        }
+        pub fn validate_store_image(
+            &self,
+            pool: &PagePool,
+            image: &StoreImage,
+            external: &[(usize, usize)],
+            accessible: usize,
+        ) -> Result<Vec<(usize, usize)>> {
+            self.ecs.validate_store_image(pool, image, external, accessible)
+        }
+
+        /// # Safety
+        /// Same requirements as [`ae_ecs::World::restore_store_image`].
+        pub unsafe fn restore_store_image(&mut self, pool: &PagePool, image: &StoreImage) {
+            unsafe { self.ecs.restore_store_image(pool, image) };
+        }
+    }
+}

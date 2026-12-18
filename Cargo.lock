@@ -151,6 +151,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
+ "wasmparser",
 ]
 
 [[package]]
@@ -226,7 +227,9 @@ name = "ae_ecs"
 version = "0.1.0"
 dependencies = [
  "ae_ecs_macros",
+ "anyhow",
  "rayon",
+ "serde",
 ]
 
 [[package]]
@@ -315,7 +318,9 @@ dependencies = [
  "ae_math",
  "ae_profile",
  "ae_threads",
+ "anyhow",
  "criterion",
+ "postcard",
  "rayon",
  "serde",
  "serde_json",
@@ -416,6 +421,8 @@ dependencies = [
  "ae_vfs",
  "anyhow",
  "glam 0.30.10",
+ "postcard",
+ "serde",
  "serde_json",
 ]
 
@@ -433,6 +440,8 @@ dependencies = [
  "ae_wasm",
  "anyhow",
  "libm",
+ "postcard",
+ "serde",
  "wasmtime",
  "xxhash-rust",
 ]
@@ -509,6 +518,7 @@ dependencies = [
  "ae_ecs",
  "ae_threads",
  "anyhow",
+ "serde",
  "wasmtime",
 ]
 

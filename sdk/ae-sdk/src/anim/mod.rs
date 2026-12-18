@@ -1067,3 +1067,9 @@ pub fn dir_in(unit: Entity, model: u64, bone: u16, now: u64, dir: [f32; 3]) -> [
     let undo: Mat3 = math::mat3_mul(&math::mat3(&s.rest_parent), &math::mat3_inverse(&math::mat3(&s.parent)));
     math::norm(math::mat3_apply(&undo, dir))
 }
+
+#[cfg(feature = "snapshot-test")]
+#[doc(hidden)]
+pub fn snapshot_test_cache() -> usize {
+    caches() as *const Caches as usize
+}

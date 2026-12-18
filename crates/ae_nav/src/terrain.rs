@@ -230,7 +230,7 @@ impl TerrainCells {
 /// accessors by (x, y); only the traversal costs (`move_cost`, and the
 /// overlay arrays) are nav's own flat arrays. Built by
 /// [`TerrainCells::finish`] and edited only by [`Terrain::apply_patch`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Terrain {
     pub geom: WorldGeometry,
     pub seed: u64,

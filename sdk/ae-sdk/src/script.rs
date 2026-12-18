@@ -1034,3 +1034,15 @@ pub(crate) fn bump_owns(ptr: *mut u8) -> bool {
         None => false,
     }
 }
+
+#[cfg(feature = "snapshot-test")]
+#[doc(hidden)]
+pub fn snapshot_test_arena(expected: usize) -> usize {
+    bump_enter();
+    let base = BUMP.with(|b| b.get().base);
+    bump_leave();
+    assert_eq!(ARENA_COUNT.load(Ordering::Acquire), expected);
+    assert_eq!(arena_of(base), Some(base));
+    assert_eq!(MAX_ARENAS, 64);
+    base
+}

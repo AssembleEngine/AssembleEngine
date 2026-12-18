@@ -82,6 +82,7 @@ pub fn record(o: &Opts, path: &str) -> Result<bool> {
     let mut rt = setup.runtime(o.workers[0], o.range_rows)?;
     let mut world = rt.world_with(params, o.workers[0])?;
     let file = std::fs::File::create(path).with_context(|| format!("create {path}"))?;
+    let mut interval = o.snapshot_every;
     let mut rec = Recorder::new(std::io::BufWriter::new(file), &header)?;
     let (mut commands, mut checkpoints) = (0usize, 0usize);
     let bots = if o.script == Script::Bot {
@@ -106,6 +107,15 @@ pub fn record(o: &Opts, path: &str) -> Result<bool> {
             rec.checkpoint(&Checkpoint::of(world.tick, &rt.digest(&world)?))?;
             checkpoints += 1;
         }
+        if interval > 0 && world.tick.is_multiple_of(interval) {
+            match rt.snapshot(&world) {
+                Ok(bytes) => rec.snapshot(&bytes)?,
+                Err(err) => {
+                    eprintln!("continuing with command log only ({err:#})");
+                    interval = 0;
+                }
+            }
+        }
     }
     rec.finish(world.tick)?;
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -125,8 +135,33 @@ pub fn replay(o: &Opts, path: &str, verify: bool) -> Result<bool> {
     h.check(&setup.header([h.param, h.param2], h.checkpoint_every)?)
         .context("this replay does not match the world (a game with content needs the same --content or packages)")?;
     let workers = o.workers[0];
-    let mut rt = setup.runtime(workers, o.range_rows)?;
+    let start = o.seek.unwrap_or(0);
+    ensure!(start <= replay.end, "seek past replay end");
+    let image = o.seek.and_then(|t| replay.keyframe(t));
+    let capacity = image
+        .and_then(|b| ae_sim::runtime::snapshot::Header::read(b).ok())
+        .filter(|s| s.cfg.max_workers <= 64)
+        .map_or(workers, |s| s.cfg.max_workers.max(workers));
+    let mut rt = setup.runtime(capacity, o.range_rows)?;
     let mut world = rt.world_with([h.param, h.param2], workers)?;
+    if let Some(bytes) = image {
+        let result = rt.restore(&mut world, bytes).and_then(|()| {
+            if let Some(c) = replay.checkpoints.iter().find(|c| c.tick == world.tick) {
+                ensure!(c.total == rt.digest(&world)?.total, "keyframe checkpoint mismatch");
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            eprintln!("keyframe rejected ({e:#}), replaying the log");
+            rt = setup.runtime(workers, o.range_rows)?;
+            world = rt.world_with([h.param, h.param2], workers)?;
+        }
+    }
+    // Seek to the exact requested tick before continuing normal playback.
+    while world.tick < start {
+        let b = replay.bundle(world.tick);
+        rt.tick_with(&mut world, workers, &b)?;
+    }
     let mut checkpoints = replay.checkpoints.iter().peekable();
     ae_profile::par::reset();
     ae_profile::par::enable(o.par_stats);
@@ -254,7 +289,7 @@ fn show(kind: u32, bits: u32) -> String {
 /// `--replay FILE --bisect --inject ...`: find where a run with the fault
 /// first differs from a clean run of the same replay, down to the tick,
 /// the digest parts, and the entities and fields. Three runs from tick 0
-/// (there are no snapshots), one after another: the faulty run
+/// (intentionally ignoring keyframes): the faulty run
 /// recording every tick's digest; the clean run up to the first tick whose
 /// digest differs, dumping every row there; the faulty run again to that
 /// tick, dumping and comparing. A divergence that shows only in a host

@@ -1,6 +1,6 @@
 //! Small deterministic PRNG and value-noise helpers. No wall clock or OS RNG is
 //! consulted by simulation generation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rng(u64);
 
 impl Rng {

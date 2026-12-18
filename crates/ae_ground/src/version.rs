@@ -571,6 +571,42 @@ fn rects(cells: &[CellEdit], craters: &[Crater], cells_x: i32, cells_y: i32) -> 
     out
 }
 
+// Serialize only authoritative cell values. Rebuild the derived slopes and
+// page tables with the same constructor used to load a map.
+impl serde::Serialize for GroundVersion {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (
+            self.cells_x,
+            self.cells_y,
+            self.seq,
+            self.water_level,
+            self.wet,
+            self.corners_flat(),
+            self.blocked.to_flat(),
+            self.material.to_flat(),
+        )
+            .serialize(s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for GroundVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        type GroundData = (i32, i32, u32, i16, bool, Vec<i16>, Vec<u8>, Vec<u8>);
+        let (w, h, seq, water, wet, corners, blocked, material): GroundData = serde::Deserialize::deserialize(d)?;
+        if !(1..=32768).contains(&w)
+            || !(1..=32768).contains(&h)
+            || corners.len() != ((w + 1) * (h + 1)) as usize
+            || blocked.len() != (w * h) as usize
+            || material.len() != blocked.len()
+        {
+            return Err(serde::de::Error::custom("invalid ground dimensions"));
+        }
+        let mut version = Self::from_corners(w, h, &corners, &blocked, &material, water, wet);
+        version.seq = seq;
+        Ok(version)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

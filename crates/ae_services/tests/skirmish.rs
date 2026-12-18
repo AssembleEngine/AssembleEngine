@@ -221,7 +221,10 @@ fn content() -> Result<ae_vfs::Vfs> {
 fn shared() -> Result<&'static Shared> {
     static SHARED: OnceLock<Result<Shared, String>> = OnceLock::new();
     let load = || -> Result<Shared> {
-        let wasm = ae_sim::build::game("skirmish")?;
+        let wasm = match std::env::var_os("AE_SNAPSHOT_WASM") {
+            Some(path) => std::fs::read(path)?,
+            None => ae_sim::build::game("skirmish")?,
+        };
         let schema = ae_sim::schema::Schema::from_module(&wasm)?;
         let models = ModelPlugin::from_content(&content()?)?;
         ensure!(!models.is_empty(), "the content's fox");
@@ -4476,5 +4479,107 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
         four.removed > 20 && four.lay_right == four.removed,
         "fallen foxes lie {LIE_TICKS} ticks after their smoke: {four:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn snapshot_battle_continues_across_worker_counts() -> Result<()> {
+    let _turn = turn();
+    let game = Game::new()?;
+    let cfg = |max_workers| RuntimeConfig {
+        max_workers,
+        memory_pages: 256,
+        range_rows: 4,
+        ..match_config()
+    };
+    let param = EXTENT << 24 | 32 << 40;
+    let mut rt = game.runtime(cfg(1), None)?;
+    let mut world = rt.world(param)?;
+    rt.tick(&mut world, 1)?;
+    // Bring the armies into range, and arrange a catalogue spawn shortly
+    // after the cut, without waiting for the normal production delay.
+    let teams: BTreeMap<_, _> = rt
+        .rows(&world, "Team")?
+        .into_iter()
+        .map(|(id, b)| (id, decode::<u32>(&b)))
+        .collect();
+    let agents = rt.rows(&world, "NavAgent")?;
+    for (i, (id, _)) in agents.iter().enumerate() {
+        let x = 400.0f32 + teams[id] as f32 * 120.0 + (i % 4) as f32 * 10.0;
+        let y = 400.0f32 + (i % 32 / 4) as f32 * 12.0;
+        rt.poke(&mut world, *id, "Position", "x", x.to_bits())?;
+        rt.poke(&mut world, *id, "Position", "y", y.to_bits())?;
+    }
+    for (id, _) in rt.rows(&world, "Factory")? {
+        rt.poke(&mut world, id, "Factory", "start_tick", 14)?;
+        rt.poke(&mut world, id, "Factory", "progress", 60)?;
+    }
+    let stream = rt
+        .schema
+        .components
+        .iter()
+        .find(|c| c.name == "UnitCommand")
+        .unwrap()
+        .id;
+    let bundle = |tick| {
+        let mut b = TickBundle::new(tick);
+        if tick == 4 || tick == 13 || tick == 18 {
+            for (id, _) in agents.iter().take(8) {
+                b.commands.push(ae_bot::unit_command(
+                    teams[id],
+                    stream,
+                    *id,
+                    ae_bot::MOVE,
+                    false,
+                    640.0,
+                    470.0,
+                ));
+            }
+        }
+        b
+    };
+    for tick in 1..12 {
+        rt.tick_with(&mut world, 1, &bundle(tick))?;
+    }
+    let _ = streamed(&mut rt, &mut world, 0)?;
+    let initial = rt.snapshot(&world)?;
+    let mut donor = game.runtime(cfg(2), None)?;
+    let mut dw = donor.world(param)?;
+    donor.restore(&mut dw, &initial)?;
+    for tick in 12..14 {
+        donor.tick_with(&mut dw, 2, &bundle(tick))?;
+    }
+    let visible = streamed(&mut donor, &mut dw, 0)?;
+    assert!(!visible.is_empty());
+    let saved = donor.snapshot(&dw)?;
+    let before = donor.host_digest(&dw, "catalog_spawn");
+    let mut expected = Vec::new();
+    for tick in 14..54 {
+        donor.tick_with(&mut dw, 2, &bundle(tick))?;
+        expected.push(donor.digest(&dw)?);
+    }
+    assert_ne!(before, donor.host_digest(&dw, "catalog_spawn"));
+    // Exchange the actual image and the subsequent per-tick digests
+    // between test executables built for different hosts.
+    let mut saved = saved;
+    let totals: Vec<_> = expected.iter().map(|d| d.total).collect();
+    if let Some(path) = std::env::var_os("AE_BATTLE_WRITE") {
+        std::fs::write(path, postcard::to_allocvec(&(&saved, &totals))?)?;
+    }
+    if let Some(path) = std::env::var_os("AE_BATTLE_READ") {
+        let (other, reference): (Vec<u8>, Vec<u128>) = postcard::from_bytes(&std::fs::read(path)?)?;
+        assert_eq!(totals, reference);
+        saved = other;
+    }
+    for workers in [1, 2, 4] {
+        let mut dest = game.runtime(cfg(workers.max(2)), None)?;
+        let mut w = dest.world_for(param, workers)?;
+        dest.restore(&mut w, &saved)?;
+        assert_eq!(streamed(&mut dest, &mut w, 0)?, visible);
+        for (tick, digest) in (14..54).zip(&expected) {
+            dest.tick_with(&mut w, workers, &bundle(tick))?;
+            assert_eq!(&dest.digest(&w)?, digest, "{workers} workers at {tick}");
+        }
+    }
     Ok(())
 }

@@ -143,6 +143,7 @@ struct Report {
 }
 
 struct Peer {
+    transfer: Option<ae_net::snapshot::Outgoing>,
     seat: Seat,
     /// The world it joined with.
     header: Option<Header>,
@@ -190,6 +191,7 @@ impl Peer {
             ready: false,
             lost: None,
             differs: false,
+            transfer: None,
             next_bundle: 0,
             told_end: false,
             behind: false,
@@ -223,6 +225,7 @@ impl Peer {
         self.ready = false;
         // It asks again if it did.
         self.rematch = false;
+        self.transfer = None;
         self.next_bundle = tick;
         self.told_end = false;
         self.behind = back.is_some();
@@ -545,6 +548,8 @@ fn play(
     // The bundles closed that have commands; the others are empty.
     let mut history: BTreeMap<u64, TickBundle> = BTreeMap::new();
     let mut digests = Digests::default();
+    let mut incoming = ae_net::snapshot::Incoming::default();
+    let mut latest: Option<ae_net::snapshot::Image> = None;
     let (mut desync, mut commands, mut late, mut rejoined) = (0u64, 0u64, 0u64, 0u64);
     // The parts that differ at the tick of the desync.
     let mut desync_in = String::new();
@@ -570,7 +575,11 @@ fn play(
                 }
                 (
                     Event::Packet(Packet::Hello {
-                        token, header, tick, ..
+                        token,
+                        header,
+                        tick,
+                        snapshot,
+                        ..
                     }),
                     None,
                 ) if strangers.remove(&id).is_some() => {
@@ -598,6 +607,17 @@ fn play(
                                 link.close(old, REPLACED, "the player joined again");
                             }
                             peer.connect(id, tick, lobby.started.then_some(closed));
+                            if snapshot
+                                && tick == 0
+                                && let Some(image) = &latest
+                                && image.tick <= closed
+                                && digests
+                                    .agreed
+                                    .get(&image.tick)
+                                    .is_some_and(|(c, _)| c.total == image.digest)
+                            {
+                                peer.transfer = Some(ae_net::snapshot::Outgoing::new(image.clone()));
+                            }
                             link.send(
                                 id,
                                 &Packet::Joined {
@@ -620,6 +640,26 @@ fn play(
                         Err(e) => {
                             eprintln!("refused a connection: {e:#}");
                             link.close(id, REFUSED, &format!("{e:#}"));
+                        }
+                    }
+                }
+                (Event::Packet(Packet::Snapshot(chunk)), Some(0)) if players > 0 && chunk.tick <= closed => {
+                    match incoming.push(chunk) {
+                        Ok(Some(image)) if latest.as_ref().is_none_or(|old| image.tick > old.tick) => {
+                            eprintln!("received join snapshot at tick {}", image.tick);
+                            latest = Some(image);
+                        }
+                        Err(_) => incoming = ae_net::snapshot::Incoming::default(),
+                        _ => (),
+                    }
+                }
+                (Event::Packet(Packet::SnapshotAck(tick)), Some(p)) => {
+                    let peer = &mut peers[p];
+                    if let Some(tx) = peer.transfer.take() {
+                        // Anything except acceptance of this exact transfer
+                        // resumes from the original Hello cursor (tick zero).
+                        if tx.done() && tick == tx.image.tick {
+                            peer.next_bundle = tick;
                         }
                     }
                 }
@@ -677,12 +717,14 @@ fn play(
                     if let Some(p) = player {
                         eprintln!("{} sent a packet out of place", peers[p].seat);
                         peers[p].conn = None;
+                        peers[p].transfer = None;
                     }
                 }
                 (Event::Closed { code, reason }, _) => {
                     strangers.remove(&id);
                     if let Some(p) = player {
                         peers[p].conn = None;
+                        peers[p].transfer = None;
                         if code == Some(LEFT) {
                             eprintln!("{} left the game", peers[p].seat);
                         } else {
@@ -826,6 +868,13 @@ fn play(
         // just closed, or what it missed.
         for peer in &mut peers {
             let Some(id) = peer.conn else { continue };
+            if let Some(tx) = &mut peer.transfer {
+                while link.backlog(id) < HISTORY_AHEAD {
+                    let Some(packet) = tx.next_chunk() else { break };
+                    link.send(id, &packet)?;
+                }
+                continue;
+            }
             while peer.next_bundle < closed && link.backlog(id) < HISTORY_AHEAD {
                 let tick = peer.next_bundle;
                 let bundle = history.get(&tick).cloned().unwrap_or_else(|| TickBundle::new(tick));

@@ -95,6 +95,14 @@ fn meet(a: Step, b: Step, reach: f32) -> Option<f32> {
 }
 
 impl HostSystem for Shots {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        anyhow::ensure!(bytes.is_empty(), "unexpected host state");
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let _section = ae_profile::par::section("shots", ctx.rows(), 1, true);
         // Taken, not kept: `spatial` builds in place when no one holds it.

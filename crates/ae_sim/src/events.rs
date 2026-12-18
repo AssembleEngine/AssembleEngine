@@ -69,6 +69,7 @@ impl EventLog {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Stream {
     size: usize,
     /// Sequence number of the first event still held.
@@ -85,7 +86,7 @@ impl Stream {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EventStore {
     streams: BTreeMap<u64, Stream>,
     /// Readers that will never run again (cadence `Once` after tick 0).
@@ -93,6 +94,34 @@ pub struct EventStore {
 }
 
 impl EventStore {
+    pub(crate) fn validate(&self, initial: &Self) -> Result<()> {
+        ensure!(
+            self.streams.keys().eq(initial.streams.keys()) && self.retired == initial.retired,
+            "invalid event streams"
+        );
+        for (id, s) in &self.streams {
+            let base = &initial.streams[id];
+            ensure!(
+                s.size == base.size
+                    && s.size > 0
+                    && s.bytes.len().is_multiple_of(s.size)
+                    && s.cursors.keys().eq(base.cursors.keys()),
+                "invalid stream layout"
+            );
+            let end = s
+                .first
+                .checked_add((s.bytes.len() / s.size) as u64)
+                .ok_or_else(|| anyhow::anyhow!("event overflow"))?;
+            for (r, &cursor) in &s.cursors {
+                ensure!(
+                    cursor <= end && (cursor >= s.first || self.retired.contains(r)),
+                    "invalid event cursor"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn declare(&mut self, stream: u64, size: usize) {
         self.streams.entry(stream).or_insert(Stream {
             size,
@@ -225,6 +254,33 @@ mod tests {
         let mut log = EventLog::default();
         log.push(key(0, v as u32, 0), 7, 1, &[v, 0]);
         log
+    }
+
+    #[test]
+    fn snapshot_held_events_and_retired_reader() -> Result<()> {
+        let mut s = EventStore::default();
+        s.declare(7, 2);
+        for reader in 0..3 {
+            s.add_reader(7, reader)?;
+        }
+        s.retire(0);
+        let initial = s.clone();
+        s.append(&[ev(1)])?;
+        s.mark_seen(7, 1);
+        s.mark_seen(7, 2);
+        s.prune();
+        s.append(&[ev(2)])?;
+        s.mark_seen(7, 1);
+        s.append(&[ev(3)])?;
+        let mut restored: EventStore = postcard::from_bytes(&postcard::to_allocvec(&s)?)?;
+        restored.validate(&initial)?;
+        assert_eq!(restored.unseen(7, 1), (&[3, 0][..], 1));
+        assert_eq!(restored.unseen(7, 2), (&[2, 0, 3, 0][..], 2));
+        restored.mark_seen(7, 1);
+        restored.mark_seen(7, 2);
+        restored.prune();
+        assert_eq!(restored.held(), 0);
+        Ok(())
     }
 
     #[test]

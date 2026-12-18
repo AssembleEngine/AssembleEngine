@@ -50,7 +50,7 @@ impl ScriptArena {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct RuntimeConfig {
     /// Instances (and so the most workers a tick may use).
     pub max_workers: usize,
@@ -151,6 +151,12 @@ struct HostSlot {
 }
 
 pub struct Runtime {
+    identity: Arc<()>,
+    module_bytes: Arc<[u8]>,
+    module_hash: u128,
+    schema_hash: u128,
+    owner_globals: Option<(u32, u32)>,
+    at_boundary: bool,
     pub schema: Schema,
     /// Over all systems, module and host, in `schedule!` order (see
     /// [`Self::system_name`]).
@@ -177,6 +183,7 @@ pub struct Runtime {
     pool: Arc<PagePool>,
     /// The pool pages the guest heap holds (`ae-sdk`'s allocator).
     pages: Arc<GuestPages>,
+    heap: Arc<guest::GuestHeap>,
     /// The process's channels to render (none: sends are dropped).
     channels: ae_store::channel::Channels,
 }
@@ -218,6 +225,7 @@ pub struct TickStats {
 }
 
 pub struct World {
+    identity: Arc<()>,
     /// Boxed: workers reach it through a pointer ([`WorldPtr`]) while the
     /// `World` may move between ticks.
     world: Box<backend::World>,
@@ -573,6 +581,12 @@ impl Runtime {
                 metered: cfg.metering == Metering::Fuel,
             });
         }
+        let owner = &mut workers[0].instance;
+        let owner_globals = owner
+            .global_i32("__tls_base")
+            .ok()
+            .zip(owner.global_i32("__stack_pointer").ok())
+            .map(|(tls, stack)| (stack as u32, tls as u32));
         let crew = Arc::new(Crew::new(workers)?);
         let layer_labels = schedule
             .layers
@@ -586,6 +600,12 @@ impl Runtime {
             })
             .collect();
         Ok(Self {
+            identity: Arc::new(()),
+            at_boundary: true,
+            module_bytes: wasm.into(),
+            module_hash: xxhash_rust::xxh3::xxh3_128(wasm),
+            schema_hash: xxhash_rust::xxh3::xxh3_128(&crate::schema::custom_sections(wasm, ae_abi::SCHEMA_SECTION)?),
+            owner_globals,
             schema,
             schedule,
             systems,
@@ -602,6 +622,7 @@ impl Runtime {
             layer_labels,
             pool,
             pages,
+            heap,
             channels: Default::default(),
         })
     }
@@ -675,6 +696,10 @@ impl Runtime {
     /// [`Self::world_for`] with both game parameters: `param2` reaches
     /// every system call too (`RunDesc::param2`), and the host plugins.
     pub fn world_with(&self, [param, param2]: [u64; 2], workers: usize) -> Result<World> {
+        self.empty_world([param, param2], workers, true)
+    }
+
+    fn empty_world(&self, [param, param2]: [u64; 2], workers: usize, clear_slots: bool) -> Result<World> {
         let mut world = Box::new(backend::World::new(Box::new(self.pool.clone())));
         let mut ids = SchemaTables::default();
         // Components register under their stable ids, which are their ECS
@@ -703,7 +728,9 @@ impl Runtime {
             .insert((ae_abi::sim::SCOPE, ae_abi::sim::TICK_HZ), self.cfg.tick_hz);
         if let Some(a) = &self.scripts {
             // Every world starts with empty slots.
-            unsafe { std::ptr::write_bytes(self.memory.ptr(a.offset), 0, a.len()) };
+            if clear_slots {
+                unsafe { std::ptr::write_bytes(self.memory.ptr(a.offset), 0, a.len()) };
+            }
             use ae_abi::script::{BASE, SCOPE, SLOT_BYTES, SLOTS};
             ids.names.extend([
                 ((SCOPE, BASE), a.offset),
@@ -823,6 +850,7 @@ impl Runtime {
             }
         }
         Ok(World {
+            identity: self.identity.clone(),
             world,
             tables: Arc::new(ids),
             queries,
@@ -862,7 +890,10 @@ impl Runtime {
     /// It runs on a thread of the sim's pool while the caller waits.
     pub fn tick_with(&mut self, w: &mut World, workers: usize, bundle: &crate::input::TickBundle) -> Result<TickStats> {
         let crew = self.crew.clone();
-        crew.lead(workers, |crew| self.tick_on(crew, w, bundle))
+        self.at_boundary = false;
+        let result = crew.lead(workers, |crew| self.tick_on(crew, w, bundle));
+        self.at_boundary = result.is_ok();
+        result
     }
 
     fn tick_on(&mut self, crew: &Lead, w: &mut World, bundle: &crate::input::TickBundle) -> Result<TickStats> {
@@ -2000,3 +2031,5 @@ impl StreamAnswers for Spare {
         Ok(4)
     }
 }
+
+pub mod snapshot;

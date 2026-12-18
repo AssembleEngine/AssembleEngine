@@ -64,9 +64,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--param2 N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats]
-       ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
-       ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
+const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--param2 N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats] [--save FILE] [--load FILE]
+       ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N] [--snapshot-every TICKS]
+       ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N] [--seek TICK]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
        ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
 
@@ -110,6 +110,10 @@ struct Opts {
     compare: bool,
     /// Run host systems beside the layer's module systems.
     overlap: bool,
+    save: Option<String>,
+    load: Option<String>,
+    seek: Option<u64>,
+    snapshot_every: u64,
     record: Option<String>,
     replay: Option<String>,
     verify: bool,
@@ -156,6 +160,10 @@ fn parse() -> Result<Opts> {
         overlap: true,
         teams: 0,
         observers: 0,
+        save: None,
+        load: None,
+        seek: None,
+        snapshot_every: 1800,
         record: None,
         replay: None,
         verify: false,
@@ -211,6 +219,10 @@ fn parse() -> Result<Opts> {
                     v => bail!("--overlap on|off, not {v}"),
                 }
             }
+            "--save" => o.save = Some(value()?),
+            "--load" => o.load = Some(value()?),
+            "--seek" => o.seek = Some(value()?.parse()?),
+            "--snapshot-every" => o.snapshot_every = value()?.parse()?,
             "--record" => o.record = Some(value()?),
             "--replay" => o.replay = Some(value()?),
             "--verify" => o.verify = true,
@@ -245,6 +257,9 @@ fn parse() -> Result<Opts> {
         }
     }
     if (o.game.is_empty() && o.packages.is_empty() && o.replay.is_none())
+        || ((o.save.is_some() || o.load.is_some())
+            && (o.workers.len() != 1 || o.record.is_some() || o.replay.is_some() || o.connect.is_some() || o.fuel))
+        || (o.seek.is_some() && (o.replay.is_none() || o.bisect))
         || o.workers.is_empty()
         || o.workers.contains(&0)
         || (o.compare && o.nav.is_none())
@@ -301,7 +316,13 @@ fn run() -> Result<bool> {
     ae_profile::start();
     let setup = setup::Setup::new(&o, None)?;
     let wasm = &setup.wasm;
-    let max = *o.workers.iter().max().unwrap();
+    let saved = o.load.as_ref().map(ae_sim::runtime::snapshot::read_file).transpose()?;
+    let mut max = *o.workers.iter().max().unwrap();
+    if let Some(bytes) = &saved {
+        let h = ae_sim::runtime::snapshot::Header::read(bytes)?;
+        anyhow::ensure!(h.cfg.max_workers <= 64, "unsupported instance count");
+        max = max.max(h.cfg.max_workers);
+    }
     let cfg = RuntimeConfig {
         max_workers: max,
         range_rows: o.range_rows,
@@ -343,6 +364,9 @@ fn run() -> Result<bool> {
     for &w in &o.workers {
         let built = Instant::now();
         let mut world = rt.world_with(o.params(), w)?;
+        if let Some(bytes) = &saved {
+            rt.restore(&mut world, bytes)?;
+        }
         if setup.nav.is_some() {
             println!(
                 "  {w}w: world with nav service built in {:.2} s",
@@ -423,6 +447,9 @@ fn run() -> Result<bool> {
                 o.teams,
                 median / n as f64
             );
+        }
+        if let Some(path) = &o.save {
+            ae_sim::runtime::snapshot::write_file(path, &rt.snapshot(&world)?)?;
         }
         let digest = rt.digest(&world)?;
         let units = rt

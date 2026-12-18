@@ -153,6 +153,17 @@ pub trait HostPlugin: Send + Sync {
 }
 
 pub trait HostSystem: Send {
+    /// A host must explicitly opt in, including systems with no persistent state.
+    fn save(&self) -> Result<Vec<u8>> {
+        anyhow::bail!("host snapshot unsupported")
+    }
+    /// Decode into a newly instantiated group of systems, recreating shared values.
+    fn load(&mut self, _bytes: &[u8], _shared: &mut Shared) -> Result<()> {
+        anyhow::bail!("host restore unsupported")
+    }
+    /// Publish external view changes only after the restore has succeeded.
+    fn restored(&self) {}
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()>;
     /// Hash of state kept outside components, if any; part of the world
     /// digest.
@@ -179,7 +190,7 @@ pub struct SpatialIndex {
 /// ([`HostCtx::share`]): state a plugin's systems keep outside components
 /// that another plugin's systems read (the world's ground store). Not part
 /// of the digest: what is in them is digested by its owner.
-pub(crate) type Shared = std::collections::BTreeMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>;
+pub type Shared = std::collections::BTreeMap<std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>>;
 
 /// One table's rows of a host system's query.
 pub struct Chunk<'a> {

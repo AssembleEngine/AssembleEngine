@@ -54,7 +54,7 @@ pub const PAGE_BYTES: u64 = 65536;
 pub const DEFAULT_STACK_BYTES: u32 = 256 << 10;
 
 /// What a sim module run is measured with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Metering {
     /// Release: no per-instruction cost. Overruns are caught by a host watchdog.
     None,
@@ -272,7 +272,22 @@ impl<T: 'static> Instance<T> {
             .with_context(|| format!("`{name}` is not an i32"))
     }
 
-    fn set_global_i32(&mut self, name: &str, value: i32) -> Result<()> {
+    /// Assign a non-owner instance a fresh stack and TLS block. May also
+    /// be used to relocate a newly constructed worker before its first call.
+    pub fn init_worker(&mut self, stack_bytes: u32, mut take: impl FnMut(u32) -> Result<u32>) -> Result<()> {
+        let stack = take(stack_bytes)?;
+        self.set_global_i32("__stack_pointer", ((stack + stack_bytes) & !15) as i32)?;
+        let size = self.global_i32("__tls_size")? as u32;
+        let align = (self.global_i32("__tls_align")? as u32).max(1);
+        if size > 0 {
+            let raw = take(size + align)?;
+            self.func::<u32, ()>("__wasm_init_tls")?
+                .call(&mut self.store, raw.next_multiple_of(align))?;
+        }
+        Ok(())
+    }
+
+    pub fn set_global_i32(&mut self, name: &str, value: i32) -> Result<()> {
         let global = self
             .instance
             .get_global(&mut self.store, name)
@@ -326,16 +341,7 @@ impl<T: 'static> InstanceSetBuilder<'_, T> {
                 Some(alloc) => alloc(bytes),
                 None => guest_malloc(&malloc, &mut instances[0], bytes),
             };
-            let stack = take(&mut instances, self.stack_bytes)?;
-            instance.set_global_i32("__stack_pointer", ((stack + self.stack_bytes) & !15) as i32)?;
-            let size = instance.global_i32("__tls_size")? as u32;
-            let align = (instance.global_i32("__tls_align")? as u32).max(1);
-            if size > 0 {
-                let raw = take(&mut instances, size + align)?;
-                instance
-                    .func::<u32, ()>("__wasm_init_tls")?
-                    .call(&mut instance.store, raw.next_multiple_of(align))?;
-            }
+            instance.init_worker(self.stack_bytes, |bytes| take(&mut instances, bytes))?;
             instances.push(instance);
         }
         Ok(InstanceSet {

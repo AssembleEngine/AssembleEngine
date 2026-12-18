@@ -116,7 +116,7 @@ pub struct AbsNode {
 /// Per-sector cached data. `version` changes whenever the sector's own cells
 /// (or anything within the clearance influence margin) change; it is part of
 /// every field cache key in this sector.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct SectorGraph {
     pub version: u32,
     pub region_count: u16,
@@ -195,7 +195,7 @@ fn perimeter_cells(bounds: (i32, i32, i32, i32)) -> Vec<CellPos> {
     out
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProfileHierarchy {
     pub profile_id: u8,
     /// Sector-local region per cell (`NO_REGION` if not passable).
@@ -215,7 +215,7 @@ pub struct ProfileHierarchy {
     pub component_count: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NavHierarchy {
     pub terrain: Arc<Terrain>,
     /// Equals the terrain version this hierarchy was built from.

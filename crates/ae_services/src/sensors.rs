@@ -116,6 +116,14 @@ struct Stamp {
 }
 
 impl HostSystem for Stamp {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        anyhow::ensure!(bytes.is_empty(), "unexpected host state");
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let c = &mut self.columns;
         for v in [&mut c.x, &mut c.y, &mut c.los, &mut c.radar] {

@@ -122,7 +122,7 @@ pub fn water_profiles(cell_size: f32) -> Vec<MovementProfile> {
 ///
 /// Connectivity is not stored per cell here: components are derived from the
 /// sector-region graph in `hierarchy`, which can be repaired locally.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProfileGrid {
     pub profile: MovementProfile,
     pub passable: Vec<u8>,

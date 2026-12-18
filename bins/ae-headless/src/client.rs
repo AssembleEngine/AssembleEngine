@@ -63,6 +63,9 @@ fn play(
 
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed ^ 0x9E37);
     let mut session = Session::connect(relay, invite, h, net)?;
+    if std::env::var("AE_TRUST_PLAYER_ZERO").as_deref() == Ok("1") {
+        session.trust_player_zero();
+    }
     if let Some((after, length)) = outage {
         session.cut(after, length);
     }
@@ -75,6 +78,7 @@ fn play(
     let mut states: Vec<State> = Vec::new();
     let closed = loop {
         session.poll()?;
+        session.accept_snapshot(&mut rt, &mut world)?;
         if let Some(closed) = session.closed() {
             break closed.clone();
         }
@@ -145,6 +149,7 @@ fn play(
         }
         if session.wants_digest() {
             session.report(&rt.digest(&world)?)?;
+            session.publish_snapshot(&rt, &world, o.snapshot_every);
         }
         session.flush()?;
         if !ran {

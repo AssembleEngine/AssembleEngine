@@ -50,6 +50,7 @@ impl WorkerJob {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum WorkerResult {
     Hierarchy {
         hierarchy: Arc<NavHierarchy>,
@@ -272,5 +273,46 @@ impl ComputePool {
 impl Drop for ComputePool {
     fn drop(&mut self) {
         *self.queues.lock().unwrap_or_else(|e| e.into_inner()) = Queues::default();
+    }
+}
+
+impl ComputePool {
+    // Finish outstanding work without publishing it ahead of its due tick.
+    pub(crate) fn save_pending(&self, ids: &[u64]) -> anyhow::Result<Vec<u8>> {
+        self.wait_for(ids);
+        let results = self
+            .sink
+            .results
+            .lock()
+            .map_err(|_| anyhow::anyhow!("nav results poisoned"))?;
+        Ok(postcard::to_allocvec(&(self.next_id, &*results))?)
+    }
+
+    pub(crate) fn load_pending(
+        &mut self,
+        bytes: &[u8],
+        expected: &[u64],
+        matches: impl Fn(u64, &WorkerResult) -> bool,
+    ) -> anyhow::Result<()> {
+        let (next, saved): (u64, BTreeMap<u64, WorkerResult>) = postcard::from_bytes(bytes)?;
+        anyhow::ensure!(
+            saved.keys().copied().eq(expected.iter().copied()),
+            "missing nav job result"
+        );
+        anyhow::ensure!(
+            next > 0 && next < u64::MAX && saved.keys().all(|&id| id > 0 && id < next),
+            "invalid nav job sequence"
+        );
+        anyhow::ensure!(
+            saved.iter().all(|(&id, result)| matches(id, result)),
+            "invalid nav job result"
+        );
+        self.next_id = next;
+        *self
+            .sink
+            .results
+            .lock()
+            .map_err(|_| anyhow::anyhow!("nav results poisoned"))? = saved;
+        Ok(())
     }
 }

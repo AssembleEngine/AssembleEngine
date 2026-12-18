@@ -466,6 +466,61 @@ pub fn write_guest(memory: &SharedMemory, ptr: u32, bytes: &[u8]) -> Result<()> 
     Ok(())
 }
 
+pub use snapshot::HeapImage;
+mod snapshot {
+    use super::*;
+    /// Host-side ownership of heap pages. The allocator itself lives in WASM.
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct HeapImage {
+        brk: u32,
+        owned: Vec<u64>,
+        held: usize,
+    }
+
+    impl GuestPages {
+        pub fn validate_image(&self, heap: &GuestHeap, saved: &HeapImage) -> Result<Vec<(usize, usize)>> {
+            ensure!(
+                (heap.start..=heap.end).contains(&saved.brk)
+                    && saved.owned.len() == self.owned.len()
+                    && saved.held <= self.limit,
+                "invalid heap bounds"
+            );
+            let mut pages = Vec::new();
+            for (i, &bits) in saved.owned.iter().enumerate() {
+                let mut word = bits;
+                while word != 0 {
+                    let offset = (i * 64 + word.trailing_zeros() as usize) * self.page;
+                    ensure!(offset < self.pool.capacity(), "heap page outside pool");
+                    pages.push((offset, self.page));
+                    word &= word - 1;
+                }
+            }
+            ensure!(pages.len() * self.page == saved.held, "incorrect heap byte count");
+            Ok(pages)
+        }
+
+        pub fn image(&self, heap: &GuestHeap) -> HeapImage {
+            HeapImage {
+                brk: heap.brk(),
+                owned: self.owned.iter().map(|word| word.load(Ordering::Relaxed)).collect(),
+                held: self.held.load(Ordering::Relaxed),
+            }
+        }
+
+        /// # Safety
+        /// Restore only together with the matching pool and linear memory into
+        /// a quiescent runtime with the same configuration.
+        pub unsafe fn restore_image(&self, heap: &GuestHeap, image: &HeapImage) {
+            assert_eq!(self.owned.len(), image.owned.len());
+            for (word, &value) in self.owned.iter().zip(&image.owned) {
+                word.store(value, Ordering::Relaxed);
+            }
+            self.held.store(image.held, Ordering::Relaxed);
+            heap.brk.store(image.brk, Ordering::Relaxed);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

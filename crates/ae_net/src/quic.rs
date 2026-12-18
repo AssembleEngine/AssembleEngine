@@ -539,6 +539,7 @@ mod tests {
             header: header(),
             tick: 0,
             game: None,
+            snapshot: false,
         };
         let mut got: Vec<Packet> = Vec::new();
         let mut outbox = crate::repeat::Outbox::default();

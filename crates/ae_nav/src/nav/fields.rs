@@ -52,7 +52,7 @@ pub struct FieldKey {
     pub crowd: Vec<u8>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FlowField {
     pub key: FieldKey,
     pub sector: SectorPos,
@@ -425,7 +425,7 @@ impl FlowField {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct FieldCacheStats {
     pub hits: u64,
     pub misses: u64,
@@ -437,6 +437,7 @@ pub struct FieldCacheStats {
 
 /// Bounded LRU cache of immutable fields. Only the simulation thread touches
 /// it, and only at tick boundaries, so hits/evictions are deterministic.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FieldCache {
     fields: BTreeMap<FieldKey, (Arc<FlowField>, u64)>,
     pub max_fields: usize,

@@ -120,6 +120,14 @@ impl Sampler {
 }
 
 impl HostSystem for Sampler {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        anyhow::ensure!(bytes.is_empty(), "unexpected host state");
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let _section = ae_profile::par::section("ground.sample", ctx.rows(), 1, true);
         let version = Arc::clone(
@@ -244,6 +252,29 @@ impl Ground {
 }
 
 impl HostSystem for Ground {
+    fn save(&self) -> Result<Vec<u8>> {
+        anyhow::ensure!(
+            self.handoff.lock().unwrap().is_none(),
+            "ground edit handoff in progress"
+        );
+        Ok(postcard::to_allocvec(&self.shared.current()?)?)
+    }
+    fn load(&mut self, bytes: &[u8], shared: &mut ae_sim::host::Shared) -> Result<()> {
+        let version: GroundVersion = postcard::from_bytes(bytes)?;
+        anyhow::ensure!(
+            (version.cells_x, version.cells_y) == self.cells,
+            "wrong ground dimensions"
+        );
+        *self.store.lock().unwrap() = GroundStore::new(Arc::new(version));
+        shared.insert(std::any::TypeId::of::<WorldGround>(), self.shared.clone());
+        Ok(())
+    }
+    fn restored(&self) {
+        if let Some(out) = &self.out {
+            out.restart(self.store.lock().unwrap().current().clone());
+        }
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let _section = ae_profile::par::section("ground.commit", 0, 1, true);
         ctx.share(Arc::clone(&self.shared));

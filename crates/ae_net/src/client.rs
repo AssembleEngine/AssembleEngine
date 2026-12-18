@@ -14,6 +14,7 @@
 use crate::playout::Playout;
 use crate::quic::{Event, Id, Link};
 use crate::repeat::{Inbox, Outbox, REPEAT_EVERY, encoded};
+use crate::snapshot::{Image, Incoming, LIMIT, Outgoing};
 use crate::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
 use ae_replay::{Checkpoint, Header};
 use ae_sim::input::{Command, TickBundle};
@@ -54,6 +55,10 @@ pub struct Closed {
 }
 
 pub struct Session {
+    snapshots: bool,
+    incoming: Incoming,
+    offered: Option<Image>,
+    outgoing: Option<Outgoing>,
     link: Link,
     id: Id,
     relay: SocketAddr,
@@ -106,6 +111,10 @@ impl Session {
     pub fn connect(relay: SocketAddr, invite: Invite, header: Header, net: Emulator) -> Result<Self> {
         let (link, id) = Link::client(relay, invite.relay, net)?;
         Ok(Self {
+            snapshots: false,
+            incoming: Incoming::default(),
+            offered: None,
+            outgoing: None,
             link,
             id,
             relay,
@@ -160,6 +169,7 @@ impl Session {
                         header: self.header.clone(),
                         tick: self.tick,
                         game: self.game,
+                        snapshot: self.snapshots && self.tick == 0,
                     };
                     self.link.send(self.id, &hello)?;
                 }
@@ -176,6 +186,15 @@ impl Session {
                     self.live_from = next;
                     self.caught_up = next <= self.tick;
                     self.join(input)?;
+                }
+                Event::Packet(Packet::Snapshot(chunk)) if self.snapshots && self.tick == 0 => {
+                    let last = chunk.offset as usize + chunk.bytes.len() == chunk.total as usize;
+                    match self.incoming.push(chunk) {
+                        Ok(Some(image)) if image.tick <= self.live_from => self.offered = Some(image),
+                        Ok(None) => (),
+                        _ if last => self.link.send(self.id, &Packet::SnapshotAck(0))?,
+                        _ => (),
+                    }
                 }
                 Event::Packet(Packet::Bundle(b)) => self.keep(b),
                 Event::Packet(Packet::Repeats { want, pieces }) => {
@@ -232,6 +251,9 @@ impl Session {
         let mut net = std::mem::replace(&mut self.link.net, Emulator::new(0, 0, 0.0, 0));
         net.clear();
         (self.link, self.id) = Link::client(self.relay, self.invite.relay, net)?;
+        self.incoming = Incoming::default();
+        self.outgoing = None;
+        self.offered = None;
         self.joined = false;
         self.told = false;
         self.last_report = None;
@@ -451,6 +473,17 @@ impl Session {
     /// Send what is due.
     pub fn flush(&mut self) -> Result<()> {
         self.tell()?;
+        if self.joined
+            && self.link.backlog(self.id) < crate::snapshot::CHUNK
+            && let Some(tx) = &mut self.outgoing
+        {
+            if let Some(packet) = tx.next_chunk() {
+                self.link.send(self.id, &packet)?;
+            }
+            if tx.done() {
+                self.outgoing = None;
+            }
+        }
         if self.joined && self.last_repeat.elapsed() >= REPEAT_EVERY {
             self.last_repeat = Instant::now();
             let want = (self.tick..).find(|t| !self.bundles.contains_key(t)).unwrap();
@@ -489,5 +522,65 @@ impl Session {
     /// What was sent.
     pub fn net(&self) -> &Emulator {
         &self.link.net
+    }
+}
+
+impl Session {
+    /// Opt in before polling. Only use in a lobby where player zero is trusted.
+    pub fn trust_player_zero(&mut self) {
+        self.snapshots = true;
+    }
+
+    /// Called after polling, before taking a bundle. Return true when the
+    /// client must discard its old render view and stream the new one.
+    pub fn accept_snapshot(
+        &mut self,
+        rt: &mut ae_sim::runtime::Runtime,
+        w: &mut ae_sim::runtime::World,
+    ) -> Result<bool> {
+        let Some(image) = self.offered.take() else {
+            return Ok(false);
+        };
+        match rt.join_snapshot(w, &image.bytes) {
+            Ok(()) => {
+                self.tick = w.tick;
+                self.bundles.retain(|&tick, _| tick >= self.tick);
+                self.inbox = Inbox::default();
+                self.link.send(self.id, &Packet::SnapshotAck(self.tick))?;
+                eprintln!("joined from snapshot at tick {}", self.tick);
+                Ok(true)
+            }
+            Err(e) => {
+                eprintln!("snapshot rejected ({e:#}), catching up from tick zero");
+                self.link.send(self.id, &Packet::SnapshotAck(0))?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Upload at a checkpoint. A failed or oversized save leaves the
+    /// previous image and the full command log available.
+    pub fn publish_snapshot(&mut self, rt: &ae_sim::runtime::Runtime, w: &ae_sim::runtime::World, interval: u64) {
+        if !self.snapshots
+            || !self.joined
+            || !self.live()
+            || self.seat != Some(Seat::Player(0))
+            || interval == 0
+            || !self.tick.is_multiple_of(interval)
+            || self.outgoing.is_some()
+        {
+            return;
+        }
+        match rt.snapshot(w) {
+            Ok(bytes) if bytes.len() <= LIMIT => {
+                self.outgoing = Some(Outgoing::new(Image {
+                    tick: w.tick,
+                    digest: self.digests.back().map_or(0, |d| d.total),
+                    bytes: bytes.into(),
+                }));
+            }
+            Ok(_) => eprintln!("snapshot exceeds relay limit"),
+            Err(e) => eprintln!("could not make join snapshot: {e:#}"),
+        }
     }
 }

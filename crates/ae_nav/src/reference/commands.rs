@@ -68,7 +68,7 @@ impl CommandStatus {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandRecord {
     pub payload: CommandPayload,
     pub commit_tick: u64,

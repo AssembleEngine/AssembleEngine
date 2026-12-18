@@ -66,6 +66,7 @@ pub mod client;
 pub mod playout;
 pub mod quic;
 pub mod repeat;
+pub mod snapshot;
 
 use ae_replay::{Checkpoint, Header};
 use ae_sim::input::TickBundle;
@@ -221,7 +222,12 @@ pub enum Packet {
         tick: u64,
         /// The game the world is of, once the relay said.
         game: Option<u32>,
+        /// The recipient explicitly trusts player zero for a snapshot.
+        snapshot: bool,
     },
+    Snapshot(snapshot::Chunk),
+    /// Accepted tick, or zero to request the complete command log.
+    SnapshotAck(u64),
     Input(Input),
     /// The player wants another game.
     Rematch,
@@ -355,6 +361,9 @@ const REPEATS: u8 = 7;
 const REPORT: u8 = 8;
 const PLAYERS: u8 = 9;
 const REMATCH_WANTED: u8 = 10;
+const SNAPSHOT: u8 = 11;
+const SNAPSHOT_ACK: u8 = 12;
+const SNAPSHOT_HELLO: u8 = 13;
 
 impl Packet {
     pub fn encode(&self) -> Vec<u8> {
@@ -365,8 +374,9 @@ impl Packet {
                 header,
                 tick,
                 game,
+                snapshot,
             } => {
-                w.u8(HELLO);
+                w.u8(if *snapshot { SNAPSHOT_HELLO } else { HELLO });
                 w.0.extend_from_slice(token);
                 w.str(&header.engine);
                 w.u128(header.module_hash);
@@ -382,6 +392,18 @@ impl Packet {
                 w.u64(*tick);
                 w.u8(game.is_some() as u8);
                 w.u32(game.unwrap_or(0));
+            }
+            Packet::Snapshot(part) => {
+                w.u8(SNAPSHOT);
+                w.u64(part.tick);
+                w.u32(part.offset);
+                w.u32(part.total);
+                w.u32(part.bytes.len() as u32);
+                w.0.extend_from_slice(&part.bytes);
+            }
+            Packet::SnapshotAck(tick) => {
+                w.u8(SNAPSHOT_ACK);
+                w.u64(*tick);
             }
             Packet::Rematch => w.u8(REMATCH_WANTED),
             Packet::Input(i) => {
@@ -460,7 +482,7 @@ impl Packet {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut r = R(bytes, 0);
         let p = match r.u8()? {
-            HELLO => {
+            kind @ (HELLO | SNAPSHOT_HELLO) => {
                 let token = r.take(16)?.try_into().unwrap();
                 let engine = r.str()?;
                 let (module_hash, schema_hash, param) = (r.u128()?, r.u128()?, r.u64()?);
@@ -487,7 +509,26 @@ impl Packet {
                         (0, _) => None,
                         (_, game) => Some(game),
                     },
+                    snapshot: kind == SNAPSHOT_HELLO,
                 }
+            }
+            SNAPSHOT_ACK => Packet::SnapshotAck(r.u64()?),
+            SNAPSHOT => {
+                let (tick, offset, total) = (r.u64()?, r.u32()?, r.u32()?);
+                let len = r.u32()? as usize;
+                ensure!(
+                    len <= snapshot::CHUNK
+                        && len > 0
+                        && total as usize <= snapshot::LIMIT
+                        && offset as usize + len <= total as usize,
+                    "bad snapshot part"
+                );
+                Packet::Snapshot(snapshot::Chunk {
+                    tick,
+                    offset,
+                    total,
+                    bytes: r.take(len)?.to_vec(),
+                })
             }
             REMATCH_WANTED => Packet::Rematch,
             INPUT => Packet::Input(Input {
@@ -713,14 +754,23 @@ pub(crate) mod tests {
                 header: header(),
                 tick: 4,
                 game: None,
+                snapshot: false,
             },
             Packet::Hello {
                 token: [9; 16],
                 header: header(),
                 tick: 4,
                 game: Some(2),
+                snapshot: true,
             },
             Packet::Rematch,
+            Packet::SnapshotAck(30),
+            Packet::Snapshot(snapshot::Chunk {
+                tick: 30,
+                offset: 0,
+                total: 2,
+                bytes: vec![1, 2],
+            }),
             Packet::Input(Input {
                 seq: 3,
                 bundle: bundle(9, 3),

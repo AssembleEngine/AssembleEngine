@@ -126,6 +126,14 @@ struct Spawner {
 }
 
 impl HostSystem for Spawner {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(postcard::to_allocvec(&(self.spawned, self.unknown))?)
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        (self.spawned, self.unknown) = postcard::from_bytes(bytes)?;
+        Ok(())
+    }
+
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
         let requests: Vec<SpawnRequest> = ctx.events(SPAWN_REQUEST)?;
         for r in requests {

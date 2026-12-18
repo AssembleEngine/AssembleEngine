@@ -220,7 +220,7 @@ pub struct UnitSpec {
 /// A navigation repair that landed, making its terrain version
 /// authoritative: the tick it did, and the inclusive cell rectangle
 /// `(x0, y0, x1, y1)` covering every edited cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NavRepair {
     pub tick: u64,
     pub version: u32,
@@ -278,7 +278,7 @@ impl UnitMode {
 
 /// Authoritative unit state. Per-unit navigation state is deliberately
 /// small: a command/cohort handle, a stage index and the arrival slot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Unit {
     /// Local handle: stable for the unit's lifetime, never reused.
     pub id: u32,
@@ -562,6 +562,7 @@ pub struct SimSnapshot {
 }
 
 /// Field resolution for one (sector, region) of one stage.
+#[derive(Serialize, Deserialize)]
 struct FieldSlot {
     key: FieldKey,
     offset: u64,
@@ -574,6 +575,7 @@ struct FieldSlot {
     ahead: AtomicBool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Stage {
     target: CellPos,
     tolerance_cells: i32,
@@ -600,6 +602,7 @@ impl Stage {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 struct Cohort {
     id: u32,
     command_id: u64,
@@ -630,21 +633,25 @@ struct Attached {
     prune: Vec<(u32, usize)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 enum PendingKind {
     Field(FieldKey),
     Repair,
 }
 
+#[derive(Serialize, Deserialize)]
 struct PendingJob {
     due_tick: u64,
     kind: PendingKind,
     stale: bool,
+    #[serde(skip)]
     label: &'static str,
 }
 
+#[derive(Serialize, Deserialize)]
 struct QueuedCommand {
     payload: CommandPayload,
+    #[serde(skip)]
     submitted_at: Option<Instant>,
     /// A curve formation's facing: the point its front faces.
     facing: Option<WorldPos>,
@@ -5364,4 +5371,162 @@ mod tests {
         }
         assert!(seen.iter().all(|&n| n > 2000), "blocked and clear: {seen:?}");
     }
+}
+
+// Keep the field order of the save and load paths together. Job outputs
+// are complete in the image, but their scheduled publication is unchanged.
+macro_rules! nav_image {
+    ($($field:ident: $ty:ty,)*) => {
+        #[derive(Serialize)]
+        struct Borrowed<'a> {
+            jobs: Vec<u8>,
+            $( $field: &'a $ty, )*
+        }
+        #[derive(Deserialize)]
+        struct Saved {
+            jobs: Vec<u8>,
+            $( $field: $ty, )*
+        }
+        impl NavService {
+            pub fn save_state(&self) -> anyhow::Result<Vec<u8>> {
+                // A standalone ground store is rebuilt lazily from latest_ground.
+                let ids = self.pending.keys().copied().collect::<Vec<_>>();
+                let jobs = self.pool.save_pending(&ids)?;
+                Ok(postcard::to_allocvec(&Borrowed { jobs, $( $field: &self.$field, )* })?)
+            }
+            /// Install only on a freshly instantiated service, before any jobs are submitted.
+            pub fn load_state(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+                let saved: Saved = postcard::from_bytes(bytes)?;
+                anyhow::ensure!(self.pending.is_empty() && self.tick == 0, "expected fresh nav service");
+                saved.validate_and_load_jobs(self)?;
+                self.own_ground=None;
+                $( self.$field = saved.$field; )*
+                self.terrain = Arc::clone(&self.hierarchy.terrain);
+                for job in self.pending.values_mut() {
+                    job.label = match job.kind { PendingKind::Field(_) => "field", PendingKind::Repair => "terrain edit + nav repair" };
+                }
+                Ok(())
+            }
+        }
+    }
+}
+nav_image! {
+    hierarchy: Arc<NavHierarchy>,
+    units: Vec<Unit>,
+    repairs: Vec<NavRepair>,
+    index_of: Vec<u32>,
+    next_unit_id: u32,
+    entity_index: BTreeMap<u64, u32>,
+    cohorts: BTreeMap<u32, Cohort>,
+    commands: BTreeMap<u64, CommandRecord>,
+    command_order: VecDeque<u64>,
+    next_cohort_id: u32,
+    pending: BTreeMap<u64, PendingJob>,
+    pending_fields: BTreeMap<FieldKey, u64>,
+    field_cache: FieldCache,
+    contexts: BTreeMap<ContextKey, (Arc<DestContext>, u64)>,
+    field_needs: BTreeSet<(u64, FieldKey)>,
+    field_clock_us: u64,
+    contacts: Vec<ContactView>,
+    tick: u64,
+    queued_commands: VecDeque<QueuedCommand>,
+    queued_terrain: VecDeque<(TerrainPatch, Arc<GroundVersion>)>,
+    latest_ground: Arc<GroundVersion>,
+    committed_ground: Arc<GroundVersion>,
+    route_stale: BTreeSet<u64>,
+    last_terrain_edit_tick: Option<u64>,
+    pending_rect: Option<(i32, i32, i32, i32)>,
+    pending_rects: Vec<(i32, i32, i32, i32)>,
+    last_repair_start: Option<u64>,
+    publishing: bool,
+    crowd: Arc<CrowdMap>,
+    own_crowd: BTreeMap<u64, Arc<CrowdMap>>,
+    traffic: Traffic,
+    crowd_versions: u32,
+    rng: Rng,
+    terrain_digest: (u32, u64),
+    terrain_bands: Vec<u64>,
+    terrain_bands_layered: bool,
+    unrepaired_patches: Vec<TerrainPatch>,
+    repair_rect: Option<(i32, i32, i32, i32)>,
+    repair_ground: bool,
+    cost_overlays: CostOverlays,
+}
+
+impl Saved {
+    fn validate_and_load_jobs(&self, nav: &mut NavService) -> anyhow::Result<()> {
+        anyhow::ensure!(self.hierarchy.terrain.geom == nav.terrain.geom, "wrong nav geometry");
+        anyhow::ensure!(
+            self.index_of.len() == self.next_unit_id as usize
+                && self.index_of.first() == Some(&u32::MAX)
+                && self.units.len() == self.entity_index.len(),
+            "invalid nav unit counts"
+        );
+        for (index, unit) in self.units.iter().enumerate() {
+            anyhow::ensure!(
+                self.index_of.get(unit.id as usize) == Some(&(index as u32))
+                    && self.entity_index.get(&unit.entity) == Some(&unit.id)
+                    && (unit.profile_id as usize) < nav.profiles.len(),
+                "invalid nav unit mapping"
+            );
+        }
+        for (id, &index) in self.index_of.iter().enumerate() {
+            anyhow::ensure!(
+                index == u32::MAX || self.units.get(index as usize).is_some_and(|u| u.id as usize == id),
+                "invalid nav index"
+            );
+        }
+        let ids = self.pending.keys().copied().collect::<Vec<_>>();
+        let valid = |h: &NavHierarchy| {
+            h.terrain.geom == nav.terrain.geom
+                && h.grids.len() == nav.hierarchy.grids.len()
+                && h.hierarchies.len() == nav.hierarchy.hierarchies.len()
+        };
+        anyhow::ensure!(valid(&self.hierarchy), "invalid nav hierarchy");
+        nav.pool
+            .load_pending(&self.jobs, &ids, |id, result| match (&self.pending[&id].kind, result) {
+                (PendingKind::Field(expected), WorkerResult::Field { key, .. }) => expected == key,
+                (PendingKind::Repair, WorkerResult::Hierarchy { hierarchy }) => valid(hierarchy),
+                _ => false,
+            })?;
+        Ok(())
+    }
+}
+
+#[test]
+fn snapshot_in_flight_and_queued_ground_repairs() -> anyhow::Result<()> {
+    let make = || {
+        NavService::new(NavConfig {
+            map_cells: 128,
+            unit_count: 0,
+            worker_count: 1,
+            nav_worker_count: 1,
+            repair_every_ms: 150,
+            ..NavConfig::default()
+        })
+    };
+    let mut nav = make();
+    let mut ground = GroundStore::new(nav.terrain.ground.clone());
+    let mut edit = |nav: &mut NavService, x| {
+        let patch = brush_patch(CellPos::new(x, 36), 2, Some(true), Some(52), None);
+        let version = ground.commit(&patch.cells, &patch.craters).version;
+        nav.queue_update(patch, version);
+    };
+    edit(&mut nav, 40);
+    nav.advance_tick();
+    assert!(nav.repair_rect.is_some());
+    edit(&mut nav, 64);
+    let image = nav.save_state()?;
+    let mut restored = make();
+    restored.load_state(&image)?;
+    assert_eq!(restored.queued_terrain.len(), 1);
+    for _ in 0..24 {
+        assert_eq!(nav.pending_job_due_ticks(), restored.pending_job_due_ticks());
+        assert_eq!(nav.state_hash(), restored.state_hash());
+        nav.advance_tick();
+        restored.advance_tick();
+        assert_eq!(nav.take_repairs(), restored.take_repairs());
+    }
+    assert_eq!(restored.terrain.ground.seq, ground.current().seq);
+    Ok(())
 }

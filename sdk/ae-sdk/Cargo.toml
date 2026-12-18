@@ -64,3 +64,5 @@ script = []
 # `await` reads as garbage (guest builds are always release, so this is a
 # feature, not `debug_assertions`).
 script-checks = ["script"]
+# Internal diagnostics for the runtime snapshot test guest.
+snapshot-test = ["script", "anim"]

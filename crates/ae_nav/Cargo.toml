@@ -7,6 +7,8 @@ edition = "2021"
 license.workspace = true
 
 [dependencies]
+postcard.workspace = true
+anyhow.workspace = true
 # Float functions with the same bits on every platform, and a NaN check.
 ae_math.workspace = true
 ae_ground.workspace = true
