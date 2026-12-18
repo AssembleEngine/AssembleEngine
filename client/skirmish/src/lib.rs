@@ -45,6 +45,7 @@ mod reflect;
 mod settings;
 mod shadows;
 mod shells;
+mod sky;
 mod slopes;
 mod sound;
 mod sound_table;
@@ -172,6 +173,7 @@ struct Scene {
     shadows: Option<shadows::Shadows>,
     hills: hills::Hills,
     clouds: clouds::Clouds,
+    sky: sky::Sky,
     slopes: slopes::Slopes,
     pyramid: pyramid::Pyramid,
     lights: lights::Lights,
@@ -217,6 +219,10 @@ fn hills_of(s: &mut Scene) -> &mut hills::Hills {
 
 fn clouds_of(s: &mut Scene) -> &mut clouds::Clouds {
     &mut s.clouds
+}
+
+fn sky_of(s: &mut Scene) -> &mut sky::Sky {
+    &mut s.sky
 }
 
 fn slopes_of(s: &mut Scene) -> &mut slopes::Slopes {
@@ -293,11 +299,21 @@ impl SceneModule for Scene {
         let hills = hills::Hills::declare(g, &c, heights, samplers, hills_of);
         // The clouds' noise: they take the sun with the hills.
         let clouds = clouds::Clouds::declare(g, &c, samplers, clouds_of);
+        // The sky that lights everything shaded, the clouds in it.
+        let sky_light = sky::Sky::declare(g, &c, samplers, clouds.image, sky_of);
         // The ground's slopes too (its normal).
         let slopes = slopes::Slopes::declare(g, &c, heights, samplers, slopes_of);
         // And the LOD's error pyramid.
         let pyramid = pyramid::Pyramid::declare(g, &c, heights, samplers, pyramid_of);
-        let ground = terrain::GroundInputs::declare(g, heights, hills.image, slopes.image, clouds.image, &pyramid);
+        let ground = terrain::GroundInputs::declare(
+            g,
+            heights,
+            hills.image,
+            slopes.image,
+            clouds.image,
+            sky_light.inputs,
+            &pyramid,
+        );
         let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
         let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
@@ -547,6 +563,7 @@ impl SceneModule for Scene {
             shadows,
             hills,
             clouds,
+            sky: sky_light,
             slopes,
             pyramid,
             lights,
@@ -764,6 +781,7 @@ impl SceneModule for Scene {
         }
         self.hills.update(f, up);
         let clouds = self.clouds.update(f, ix);
+        let sky = self.sky.update(&self.config, f, ix, clouds, up);
         self.slopes.update(f);
         self.pyramid.update(f);
         let c = &self.config;
@@ -790,6 +808,7 @@ impl SceneModule for Scene {
                 unit_shadow,
                 relief: c.relief,
                 clouds,
+                sky,
             },
         );
         let mut tail = Vec::new();
@@ -811,7 +830,7 @@ impl SceneModule for Scene {
         };
         if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
             u.ride = ride.filter(|_| u.waves.is_some());
-            u.update(c, f, feed, ix, unit_shadow, clouds, up);
+            u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
         if let Some(wt) = self.water.as_mut() {

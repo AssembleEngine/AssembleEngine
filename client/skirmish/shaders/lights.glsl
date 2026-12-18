@@ -19,9 +19,12 @@
 #ifndef LIGHTS_GLSL
 #define LIGHTS_GLSL
 
-// AE_PI and the sky's tint (the ambient specular).
+// AE_PI, and the sky and the ground that light surfaces and that they
+// reflect.
 #include "photometry.glsl"
+#include "atmosphere.glsl"
 #include "bindless.glsl"
+#include "sky_map.glsl"
 
 #define LIGHT_POINT 1u
 #define LIGHT_CONE 2u
@@ -279,10 +282,27 @@ vec3 brdfLight(SurfaceBRDF s, vec3 N, vec3 V, vec3 L, vec3 E) {
     return (brdfDiffuse(s, N, V) + brdfSpecular(s, N, V, L)) * (NdotL * E);
 }
 
-// Diffuse and specular response per unit sky radiance. The analytic GGX
+// Up to the first roughness a surface reflects the sky's map and the
+// horizon; from the second on its lobe is about as wide as the diffuse one,
+// and it reflects the diffuse light (as every surface does with
+// `sky.reflection` off).
+const float SKY_MIRROR_FULL = 0.55;
+const float SKY_MIRROR_NONE = 0.75;
+// The share of the ground's light that lights a surface from below: units
+// stand close to it and shade it, and their models have no occlusion.
+const float AE_GROUND_BOUNCE = 0.4;
+
+// The radiance (cd/m²) the surroundings add to a surface seen from V: the
+// diffuse light of the sky and the ground, and what it reflects of them.
+// L is the sun's direction; `sunE` its light on the surface (lux, before
+// the cosine, with every shadow), `openE` the same without the units'
+// shadows; `horizon` the fog's radiance; `sky` the sky's map and harmonics
+// (sky_map.glsl). A reflection sees the ground in the surface's own shade:
+// from above, a side turned from the sun mirrors the ground in its body's
+// shadow. The diffuse light comes from too wide for that. The analytic GGX
 // environment fit is based on Brian Karis, "Physically Based Shading on
 // Mobile" (2014), after Dimitar Lazarov.
-vec3 brdfSky(SurfaceBRDF s, vec3 N, vec3 V) {
+vec3 brdfSky(SurfaceBRDF s, vec3 N, vec3 V, vec3 L, vec3 sunE, vec3 openE, vec3 horizon, vec4 photometry, uvec4 sky) {
     float NdotV = clamp(dot(N, V), 0.0, 1.0);
     float roughness = clamp(s.roughness, 0.0, 1.0);
     vec4 fit = vec4(1.0, 0.0425, 1.04, -0.04)
@@ -291,11 +311,27 @@ vec3 brdfSky(SurfaceBRDF s, vec3 N, vec3 V) {
     vec2 ab = fit.zw + vec2(-1.04, 1.04) * fresnel;
     vec3 specular = clamp(s.f0 * ab.x + ab.y, 0.0, 1.0);
     vec3 diffuse = s.albedo * (1.0 - s.metallic) * (1.0 - specular);
-    // The existing sky is an analytic hemisphere. Shift the lobe's mean
-    // towards the normal as it broadens with roughness.
-    float reflectionY = reflect(-V, N).y;
-    float lobeY = mix(reflectionY, N.y, roughness * roughness);
-    return diffuse * (0.5 + 0.5 * N.y) + specular * (0.5 + 0.5 * lobeY);
+    // A ground of one radiance gives a surface facing N this share of it.
+    vec3 bounce = groundRadiance(L, openE, horizon, photometry) * (AE_GROUND_BOUNCE * (0.5 - 0.5 * N.y));
+    vec3 around = skyDiffuse(sky, N) + bounce;
+    vec3 reflected = around;
+    float mirror = sky.w != 0u ? 1.0 - smoothstep(SKY_MIRROR_FULL, SKY_MIRROR_NONE, roughness) : 0.0;
+    if (mirror > 0.0) {
+        // The lobe's mean shifts towards the normal as it broadens with
+        // roughness.
+        float alpha = roughness * roughness;
+        vec3 lobe = normalize(mix(reflect(-V, N), N, alpha));
+        // The sun's halo, too narrow for the map, widened by the lobe:
+        // turning the half vector by an angle turns the reflection by twice
+        // it, and 1 - cos(2 alpha) is about 2 alpha².
+        float separation = max(1.0 - dot(lobe, L), 0.0) + 2.0 * alpha * alpha;
+        vec3 above = skyReflected(sky, lobe, alpha)
+                   + sunE * (solarHalo(separation) * smoothstep(0.0, 0.18, lobe.y));
+        float blur = 0.02 + alpha;
+        vec3 seen = mix(groundRadiance(L, sunE, horizon, photometry), above, smoothstep(-blur, blur, lobe.y));
+        reflected = mix(around, seen, mirror);
+    }
+    return diffuse * around + specular * reflected;
 }
 
 // The illuminance at p (lux) from the lights that reach it, times the

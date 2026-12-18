@@ -56,6 +56,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     uvec4 decalRelief;   // overlap policy and adaptive quality, minimum NoV (bits), step budgets
     vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
     uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
+    uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
 #if defined(MIRROR) || defined(UNDERWATER) || defined(RESOLVE)
     mat4 mirrorProj;
     vec4 mirrorCamera;

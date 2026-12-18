@@ -214,11 +214,13 @@ void main() {
     float units = unitSunAt(inWorld, surfaceNormal, tint);
     // Illuminance (lux) before the cosine; the particles' tint colours the
     // sunlight they shade.
-    vec3 sunE = aeUnitTint(AE_SUN_TINT, wide) * (u.photometry.z * min(sunAt(inWorld), units)) * tint;
-    vec3 skyR = aeUnitTint(AE_SKY_TINT, wide) * (u.photometry.w / AE_PI);
+    vec3 sunlight = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z;
+    float open = sunAt(inWorld);
+    vec3 sunE = sunlight * min(open, units) * tint;
     SurfaceBRDF s = SurfaceBRDF(base.rgb, mix(vec3(0.04), base.rgb, metallic), roughness, metallic);
-    vec3 color = brdfLight(s, n, v, normalize(u.sun.xyz), sunE);
-    color += brdfSky(s, n, v) * (skyR * ao);
+    vec3 sun = normalize(u.sun.xyz);
+    vec3 color = brdfLight(s, n, v, sun, sunE);
+    color += brdfSky(s, n, v, sun, sunE, sunlight * open, u.fog.rgb, u.photometry, u.sky) * ao;
     // glTF's emissive factor x strength is dimensionless; the engine reads
     // it as luminance in cd/m² at this scale (documented in lighting.md).
     vec3 emitted = emissive * 19660.8;

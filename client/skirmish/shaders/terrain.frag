@@ -718,16 +718,16 @@ void main() {
     // Bias from the heightfield surface, so texture normals cannot bend
     // or break the edges of a nearby unit's shadow.
     float units = unitSunAt(unitShadowReceiver(inWorld), heightNormal, tint);
-    // Direct sun and sky as illuminance (lux), before the receiver cosine;
-    // the sky is the hemispherical approximation (half on verticals). The
+    // Direct sun as illuminance (lux), before the receiver cosine. The
     // terrain is a rough dielectric (F0 0.04, the tileset's roughness);
     // a decal's material can raise the roughness or make the patch
     // metallic (F0 = its colour).
-    vec3 sunE = aeUnitTint(AE_SUN_TINT, wide) * (u.photometry.z * min(sunAt(ground.xz, ground.y), units)) * tint;
-    vec3 skyR = aeUnitTint(AE_SKY_TINT, wide) * (u.photometry.w / AE_PI);
+    vec3 sunlight = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z;
+    float open = sunAt(ground.xz, ground.y);
+    vec3 sunE = sunlight * min(open, units) * tint;
     SurfaceBRDF s = SurfaceBRDF(albedo, mix(vec3(0.04), albedo, metallic), max(roughness, 0.04), metallic);
     vec3 color = brdfLight(s, shadeN, V, L, sunE);
-    color += brdfSky(s, shadeN, V) * skyR;
+    color += brdfSky(s, shadeN, V, L, sunE, sunlight * open, u.fog.rgb, u.photometry, u.sky);
     // The clustered lights (no shadows).
 #ifndef MIRROR
     if (lightsOn()) {

@@ -92,6 +92,9 @@ pub struct Config {
     pub exposure_key: f32,
     /// The clouds (`clouds.*`; none by default).
     pub clouds: crate::clouds::Settings,
+    /// Smooth surfaces reflect the sky and the ground (`sky.reflection`, 1
+    /// by default); else every surface reflects their diffuse light.
+    pub sky_reflection: bool,
     /// The fog of war's grid as the shaders read it (cells wide, high,
     /// cell size, u32 words per row): the engine gives `engine.vision`.
     pub vision: Option<[f32; 4]>,
@@ -187,6 +190,7 @@ impl Config {
                 * env.setting_or("tone.compensation", 0.0_f32).clamp(-2.0, 2.0).exp2(),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
             clouds: crate::clouds::Settings::new(env),
+            sky_reflection: env.setting_or("sky.reflection", 1u8) != 0,
             tiers: crate::water::Tiers {
                 reflect: env.has(m::DECLARE_WATER_REFLECT),
                 refract: env.has(m::DECLARE_WATER_REFRACT),

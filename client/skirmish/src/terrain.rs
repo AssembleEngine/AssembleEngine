@@ -160,6 +160,8 @@ pub struct GroundInputs {
     /// The clouds' noise (`clouds.rs`; none without clouds), read wherever
     /// the hills' shadows are.
     pub clouds: Option<ImageId>,
+    /// The sky that lights surfaces and that they reflect (`sky.rs`).
+    pub sky: crate::sky::SkyInputs,
     /// The ground's slopes (`slopes.rs`; its normal).
     pub slopes: ImageId,
     pub albedo: ImageId,
@@ -196,6 +198,7 @@ impl GroundInputs {
         shadows: ImageId,
         slopes: ImageId,
         clouds: Option<ImageId>,
+        sky: crate::sky::SkyInputs,
         pyramid: &crate::pyramid::Pyramid,
     ) -> Self {
         Self {
@@ -205,6 +208,7 @@ impl GroundInputs {
             materials: g.engine_image("engine.ground.materials"),
             shadows,
             clouds,
+            sky,
             slopes,
             albedo: g.engine_image("engine.tileset.albedo"),
             normals: g.engine_image("engine.tileset.normals"),
@@ -214,7 +218,7 @@ impl GroundInputs {
     }
 
     fn sampled<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
-        self.sampled_clouds(pass, stage)
+        self.sampled_clouds(self.sky.reads(pass, stage), stage)
             .sampled(self.heights, stage)
             .sampled(self.pyramid, stage)
             .sampled(self.errors, stage)
@@ -229,11 +233,14 @@ impl GroundInputs {
 }
 
 /// The terrain's samplers: nearest and linear clamped, linear repeating
-/// with mips, the shadows' colour and depth, the decals'.
+/// with mips, the shadows' colour and depth, the decals', the sky map's.
 #[derive(Clone, Copy)]
-pub struct Samplers([SamplerId; 6]);
+pub struct Samplers([SamplerId; 7]);
 
 impl Samplers {
+    /// The sky map's: clamped, linear between mips too (`sky_map.glsl`).
+    pub const SKY: usize = 6;
+
     pub fn declare<M>(g: &mut Graph<M>) -> Self {
         let clamp = |filter, mipmap| Sampler {
             mag: filter,
@@ -268,6 +275,10 @@ impl Samplers {
             // The decals': anisotropic (master's, at most 8).
             g.sampler(&Sampler {
                 anisotropy: 8.0,
+                ..linear
+            }),
+            g.sampler(&Sampler {
+                mipmap: tvk::MIPMAP_LINEAR,
                 ..linear
             }),
         ])

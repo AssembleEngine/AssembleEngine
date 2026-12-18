@@ -226,6 +226,7 @@ struct FrameUbo {
     /// by level; 0, 0.
     lod: [f32; 4],
     clouds: crate::clouds::CloudUniforms,
+    sky: [u32; 4],
 }
 
 /// The engine's model and stream inputs.
@@ -855,6 +856,7 @@ impl Units {
         let pass = self
             .camera_reads(Pass::compute("units"), true, Some(cs))
             .sampled(self.visibility, cs);
+        let pass = self.ground.sky.reads(pass, cs);
         let pass = self
             .lights
             .reads(self.received.sampled_shadows_at(shading.reads(pass), cs), cs);
@@ -878,6 +880,7 @@ impl Units {
             .color(targets.glow, LoadOp::Load)
             .depth(targets.depth, LoadOp::Load);
         let pass = self.camera_reads(pass, false, None);
+        let pass = self.ground.sky.reads(pass, ShaderStage::Fragment);
         let pass = self.received.sampled_shadows(pass);
         let pass = self.lights.reads(pass, ShaderStage::Fragment);
         g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_draw(r, true)));
@@ -938,6 +941,7 @@ impl Units {
         ix: &Indices<'_>,
         unit_shadow: CascadeUniforms,
         clouds: crate::clouds::CloudUniforms,
+        sky: [u32; 4],
         up: &mut Uploads,
     ) {
         self.rows = (feed.len() as u32).min(self.shape.capacity);
@@ -1034,6 +1038,7 @@ impl Units {
                 0.0,
             ],
             clouds,
+            sky,
         };
         up.write(self.frame, 0, bytes_of(&ubo));
         if self.mirror.is_some()

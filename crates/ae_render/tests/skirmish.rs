@@ -3876,7 +3876,8 @@ fn hills_shade_away_from_the_sun() {
         level_a: true,
     });
 
-    let view_proj = lod_view(&source, &camera.unwrap(), extent.width, extent.height).view_proj;
+    let view = lod_view(&source, &camera.unwrap(), extent.width, extent.height);
+    let (view_proj, eye) = (view.view_proj, view.pos);
     let at = |x: f32, y: f32, h: f32| -> Option<usize> {
         let clip = view_proj * Vec4::new(x, h, y, 1.0);
         let (u, v) = (
@@ -3960,11 +3961,25 @@ fn hills_shade_away_from_the_sun() {
             .iter()
             .any(|&(x0, y0, x1, y1)| x + 3 >= x0 && x <= x1 + 3 && y + 3 >= y0 && y <= y1 + 3)
     };
+    // Tower A (the one in view) hides the ground point from the camera: its
+    // pixel shows the tower's side, which takes less of the ground's light
+    // once that ground is shaded.
+    let hidden = |x: f32, y: f32| {
+        let (from, (x0, y0, x1, y1)) = (glam::Vec3::new(x, 10.0, y), grown[0]);
+        let to_eye = eye - from;
+        let (mut t0, mut t1) = (0.0f32, 1.0f32);
+        for (o, dir, lo, hi) in [(from.x, to_eye.x, x0, x1), (from.z, to_eye.z, y0, y1)] {
+            let (a, b) = ((lo * cell - o) / dir, (hi * cell - o) / dir);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+        t0 <= t1 && from.y + t0 * to_eye.y <= 100.0
+    };
     let (mut lit, mut shaded, mut shaded_b, mut penumbra) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for y in 3..n - 4 {
         for x in 3..n - 4 {
             let (wx, wy) = (x as f32 * cell + 4.0, y as f32 * cell + 4.0);
-            if near_tower(x, y) || near_unit(wx, wy) {
+            if near_tower(x, y) || near_unit(wx, wy) || hidden(wx, wy) {
                 continue;
             }
             let Some(i) = at(wx, wy, 10.0) else { continue };

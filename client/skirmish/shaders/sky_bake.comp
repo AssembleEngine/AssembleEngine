@@ -1,0 +1,152 @@
+#version 460
+// The sky's map and its diffuse light (src/sky.rs; sky_map.glsl reads them).
+// Mode 0 draws mip 0: the clear sky and the clouds. Mode 1 sums mip 0 into
+// the nine harmonics (one group). Mode 2 blurs a mip from the one above it.
+//
+// Push words: the mode, the texels a side of the mip written; then global
+// storage indices: the mip written, the mip read; the harmonics' buffer;
+// and the frame block's uniform index.
+#include "bindless.glsl"
+#include "photometry.glsl"
+#include "atmosphere.glsl"
+#include "clouds.glsl"
+#include "clouds_sky.glsl"
+#include "sky_map.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_sky_images[];
+#define OUT ae_sky_images[ae.words.z]
+#define ABOVE ae_sky_images[ae.words.w]
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer SkyLightOut { vec4 sh[9]; } ae_SkyLightOut[];
+layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform SkyFrame {
+    vec4 sun;        // xyz: direction to the sun
+    vec4 horizon;    // rgb: the fog's radiance
+    vec4 photometry; // as the frame blocks'
+    vec4 clouds;     // clouds.glsl
+    uvec4 cloudMap;
+    vec4 eye;        // where the clouds are seen from: under the camera, on the ground
+} ae_SkyFrame[];
+#define frame ae_SkyFrame[ae.words2.y]
+
+// The clouds' mip for a texel of the map (about 20 m overhead).
+const float CLOUD_LOD = 1.5;
+// Texels each way that a blur reads of the mip above.
+const int REACH = 4;
+
+vec3 texelRay(ivec2 at, int side) {
+    return skyRay((vec2(at) + 0.5) / float(side));
+}
+
+vec3 skyAt(vec3 ray) {
+    vec3 light = aeUnitTint(AE_SUN_TINT, frame.photometry.y > 0.5) * frame.photometry.z;
+    vec3 sky = skyDome(ray, frame.sun.xyz, frame.horizon.rgb, frame.photometry)
+             + light * (solarHazeWide(max(1.0 - dot(ray, frame.sun.xyz), 0.0)) * smoothstep(0.0, 0.18, ray.y));
+    vec4 cloud = cloudsFlat(frame.clouds, frame.cloudMap, frame.eye.xyz, ray, frame.horizon.rgb, frame.photometry, CLOUD_LOD);
+    return sky * cloud.a + cloud.rgb;
+}
+
+// Each thread sums its rows' texels; the last step adds the threads' sums.
+shared vec3 sums[64][9];
+shared float angles[64];
+
+void harmonics() {
+    const int side = int(SKY_SIDE);
+    const int rows = side / 64;
+    uint me = gl_LocalInvocationIndex;
+    vec3 sum[9];
+    for (int k = 0; k < 9; ++k) {
+        sum[k] = vec3(0.0);
+    }
+    float angle = 0.0;
+    for (int row = 0; row < rows; ++row) {
+        for (int x = 0; x < side; ++x) {
+            ivec2 at = ivec2(x, int(me) * rows + row);
+            vec3 ray = texelRay(at, side);
+            float inverse = inversesqrt(dot(ray, ray));
+            float w = inverse * inverse * inverse;
+            vec3 n = ray * inverse;
+            vec3 light = imageLoad(ABOVE, at).rgb * w;
+            angle += w;
+            sum[0] += light;
+            sum[1] += light * n.y;
+            sum[2] += light * n.z;
+            sum[3] += light * n.x;
+            sum[4] += light * (n.x * n.y);
+            sum[5] += light * (n.y * n.z);
+            sum[6] += light * (3.0 * n.z * n.z - 1.0);
+            sum[7] += light * (n.x * n.z);
+            sum[8] += light * (n.x * n.x - n.y * n.y);
+        }
+    }
+    for (int k = 0; k < 9; ++k) {
+        sums[me][k] = sum[k];
+    }
+    angles[me] = angle;
+    memoryBarrierShared();
+    barrier();
+    if (me != 0u) {
+        return;
+    }
+    for (int i = 1; i < 64; ++i) {
+        for (int k = 0; k < 9; ++k) {
+            sum[k] += sums[i][k];
+        }
+        angle += angles[i];
+    }
+    // Per harmonic: its constant squared (the projection's and the
+    // lookup's) times the cosine's convolution over pi (1, 2/3, 1/4 by
+    // band), and the hemisphere's solid angle over the weights' sum.
+    const float scale[9] = float[](0.0795775, 0.1591549, 0.1591549, 0.1591549, 0.2984155, 0.2984155, 0.0248680,
+                                   0.2984155, 0.0746039);
+    for (int k = 0; k < 9; ++k) {
+        sum[k] *= scale[k] * 2.0 * AE_PI / angle;
+    }
+    // Upward ground gets the sky's illuminance as it is set, whatever the
+    // visible sky adds up to: the map gives its colour and directions.
+    vec3 up = sum[0] + sum[1] - sum[6] - sum[8];
+    float shown = dot(up, frame.photometry.y > 0.5 ? AE_LUMA_2020 : AE_LUMA_709);
+    float gain = frame.photometry.w / AE_PI / max(shown, 1e-6);
+    for (int k = 0; k < 9; ++k) {
+        ae_SkyLightOut[ae.words2.x].sh[k] = vec4(sum[k] * gain, 0.0);
+    }
+}
+
+void main() {
+    if (ae.words.x == 1u) {
+        harmonics();
+        return;
+    }
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    int side = int(ae.words.y);
+    if (any(greaterThanEqual(at, ivec2(side)))) {
+        return;
+    }
+    vec3 ray = normalize(texelRay(at, side));
+    if (ae.words.x == 0u) {
+        imageStore(OUT, at, vec4(min(skyAt(ray), vec3(65504.0)), 1.0));
+        return;
+    }
+    // A Gaussian over the angle. The mip above is blurred by one of its
+    // texels already, half of this one's: the variance left is 3/4 of a
+    // texel squared. A texel is pi / side on average; below the horizon
+    // there is nothing to read.
+    float texel = AE_PI / float(side);
+    float falloff = 1.0 / (0.75 * texel * texel);
+    ivec2 first = at * 2 + 1 - REACH;
+    vec3 sum = vec3(0.0);
+    float weights = 0.0;
+    for (int y = 0; y < 2 * REACH; ++y) {
+        for (int x = 0; x < 2 * REACH; ++x) {
+            ivec2 from = first + ivec2(x, y);
+            if (any(lessThan(from, ivec2(0))) || any(greaterThanEqual(from, ivec2(2 * side)))) {
+                continue;
+            }
+            vec3 r = texelRay(from, 2 * side);
+            float inverse = inversesqrt(dot(r, r));
+            // 1 - cos is half the angle squared.
+            float w = exp((dot(r, ray) * inverse - 1.0) * falloff) * inverse * inverse * inverse;
+            sum += imageLoad(ABOVE, from).rgb * w;
+            weights += w;
+        }
+    }
+    imageStore(OUT, at, vec4(sum / weights, 1.0));
+}

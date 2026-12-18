@@ -65,6 +65,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 lod;                 // x: the most pixels a level of detail's error may cover (0: the full level everywhere); y: 1 = tint units by their level; z: the triangle budget a pixel of the unit's box (0: none)
     vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
     uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
+    uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).
