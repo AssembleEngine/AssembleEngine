@@ -344,6 +344,9 @@ The sky is shaded where the visibility buffer holds no surface (`terrain.frag`, 
     texture up where the ray to the sun meets the layer's base, one sample at a coarse mip. The sky
     light is not shaded. H turns them off with the other shadows.
   - **The water** reflects them from one blurred sample.
+  - **A shadow has no outline**: it deepens from the cloud's edge to its middle over hundreds of
+    metres. With a sharp edge, and half the sun taken, the shadows on open sand read as stains in the
+    ground.
   - **Wind**: both follow the animation clock, so Pause stops them.
 
 `--clouds X` sets the cover. The module's other settings go through `--set`:
@@ -351,7 +354,7 @@ The sky is shaded where the visibility buffer holds no surface (`terrain.frag`, 
 | Setting | Default | Meaning |
 |---|---|---|
 | `clouds.cover` | 0 (the client sends 0.45) | share of the sky covered; 0 declares no texture or pass |
-| `clouds.shadow` | 0.5 | share of the direct sun a thick cloud takes |
+| `clouds.shadow` | 0.35 | share of the direct sun a thick cloud takes |
 | `clouds.height` | 800 | metres from the top of the map's height range to the base |
 | `clouds.wind` | 14 | metres a second |
 

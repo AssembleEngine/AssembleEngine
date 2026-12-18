@@ -424,14 +424,15 @@ cargo test -p ae_render --test skirmish -- --ignored --test-threads=1    # the s
 cargo test -p ae_render --test golden                                    # the module's baked plans (.dot); AE_UPDATE_GOLDEN=1 re-pins
 ./target/release/ae-tool render-graph --map water --out water.dot        # the plan as .dot without a GPU (AE_RENDER_TRACE=1 in the client: with GPU times)
 ./target/release/ae-tool hrir D1_48K_24bit_256tap_FIR_SOFA.sofa 'assets/hrtf/SADIE_II_D1_48k_15+cube.bin'   # the HRIR set (input from SADIE II's Zenodo record; md5s in assets/hrtf/NOTICE)
-cargo run --release -p ae-client                                         # Skirmish on the water crossing map, 10,000 foxes a side (WASD, wheel, right-drag)
+cargo run --release -p ae-client                                         # Skirmish on the mesas (games/skirmish/maps/mesas), 10,000 foxes a side (WASD, wheel, right-drag)
+cargo run --release -p ae-client -- --map water                          # the generated water crossing map (also land, coast, generated; --map-cells N alone: the water map)
 cargo run --release -p ae-client -- --map land --capture land.ppm        # 300 sim ticks, then an offscreen frame + GPU ms per pass
 cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 # coastal water, foxes at the coast's start points
 cargo run --release -p ae-client -- --map coast --map-cells 768 --units 0 --camera 4816,2800,22,0.1,-1,57.5 # look up from underwater
 cargo run --release -p ae-client -- --units 0                            # terrain only
 cargo run --release -p ae-client -- --client-module skirmish             # the client module (HUD and scene), rebuilt and swapped in while running when its sources change
-cargo run --release -p ae-client -- --tileset desert                     # another surface library on the same map (mars: the scanned one; M: palette, B: blend weights)
-cargo run --release -p ae-client -- --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
+cargo run --release -p ae-client -- --map water --tileset desert         # another surface library on the same map (mars: the scanned one; M: palette, B: blend weights)
+cargo run --release -p ae-client -- --map water --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
 cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --msaa 4                            # 4x MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 1: none)
 cargo run --release -p ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8   # night: dim sun and sky (lux; defaults 100,000 and 10,000), manual exposure, stronger bloom (default 0.3)

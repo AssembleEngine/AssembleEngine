@@ -14927,11 +14927,11 @@ digest on both. What does not work there:
   of 90.7 MB, computed from formats and sizes. The files are the same bytes from x86-64 and
   arm64. A frame of mechs differs from the uncompressed one by more than 8 of 255 in 0.35% of
   its pixels. A mech converts in about 25 s.
-- **A scanned ground tileset (2026-12-18, branch `ground-detail`).** `mars`: five Poly Haven layers in
-  BC7, 13.3 MB, baked by `ae-tool tileset bake` and rebuilt by `tools/tilesets/mars/build.sh`
-  (`docs/tilesets.md` § Scanned sets). The shader lays ripples, broken rock and stones by the shape
-  of the land; their look is constants, not settings. `--tileset mars`; the default is still
-  `temperate`.
+- **A scanned ground tileset (2026-12-18, branch `ground-detail`).** `mars`: Poly Haven layers in
+  BC7 (five, 13.3 MB; seven with the causeway's, 18.7 MB), baked by `ae-tool tileset bake` and rebuilt by `tools/tilesets/mars/build.sh`
+  (`docs/tilesets.md` § Scanned sets). At first the shader laid ripples, broken rock and stones by the shape
+  of the land, with constants of its own; the item after next replaced that. The default map
+  names it (next item); the generated maps still start with `temperate`.
   - The layers' distance fades are gone and normals are read at the pixel's own mip, for every set: at
     300 m a frame keeps 77% of the fine contrast of a 4x render instead of 53%.
   - Terrain pass, RTX 3060 Ti: `mars` 0.51 ms close and 0.61 ms over cliffs at 1280x720 against 0.29 and
@@ -14940,7 +14940,7 @@ digest on both. What does not work there:
     sampled, and the close-up detail has no anti-tiling. 10th-percentile frames, RTX 3060 Ti: 4.97 to
     4.18 ms close and 6.69 to 4.89 ms over cliffs (`temperate` 2.52 and 3.61 ms); DGX Spark, medians:
     7.62 to 6.93 and 10.36 to 7.80 ms. What is left is the layers themselves (detail, anti-tiling,
-    three more candidates a pixel). The tilesets then got a sampler of their own at 4x anisotropy
+    three more candidates a pixel, since gone). The tilesets then got a sampler of their own at 4x anisotropy
     instead of 8x, for every set: 0.1 / 0.45 ms less on the Spark, 0.06 / 0.2 ms on the 3060 Ti
     (`temperate` over cliffs 0.3 to 0.5 ms).
   - `ae-client --bench` also records each pass's 10th-percentile frame (`p10/<name>`): on the desktop
@@ -14948,10 +14948,42 @@ digest on both. What does not work there:
     3840x2160. `bench-diff` judges it like the median.
   - Tried and dropped: overlay patches on the procedural sets (camouflage from above), a paler tone
     for high ground (not noticeable), a flat-colour dust cover (it replaced the texture).
-- TODO: a scanned set with grass and soil for the default maps, then one ground path: the procedural
-  sets, their stain and settled soil, and the `SCANNED` constant go; a map that names its tileset;
-  scattered rocks and shrubs as objects (flat ground stays plain without them); ripples that follow the
-  land; the scanned ground's cost at 4K.
+- **The default map is the mesas (2026-12-18, branch `ground-detail`).** `ae-client` with no `--map`,
+  `--map-cells`, package or battle option plays `games/skirmish/maps/mesas` (package `skirmish-mesas`,
+  1,024 cells, 1 MB), written by `tools/maps/mesas.py`. The water map it replaces was laid out for nav:
+  its median slope is 1.7 degrees and almost none of it is over 35, so it looks flat under any
+  tileset.
+  - The ground is the same for both sides (a half turn), with flat ground 850 m around each base. Cells
+    steeper than 45 degrees are solid: a fox's slope limit alone (13.5 m a cell) let it climb nearly
+    every cliff. Heavy units reach 74% of the map and 72% of the mesa tops.
+  - A river (6 m deep, 4.6% of the map is water) winds between the bases. A causeway 80 m wide, 20 m
+    over the water, crosses it in the middle (along a row of cells: run across them, its sides were a
+    saw's edge). It is a pebbled road with sides of stone slabs: the map's `road` material, which `mars`
+    draws with two layers of its own (the first `temperate`'s gravel and rock,
+    `tools/tilesets/mars/stones.py`; 5.4 MB more on the GPU). There is a ford (1.2 m; land units wade
+    2 m) 2 km to either side, and each side has a pond. Either the causeway or the fords alone connect
+    the bases (the script checks). The ground is one height a cell, so nothing passes under a crossing.
+  - `map.json` may name its tileset (`tileset`; `--tileset` overrides it). On a package map with start
+    points the window opens on the player's base, unless `--camera` or `--connect` is given.
+  - `--map water|land|coast|generated`, the bench, `--battle` and `--battle2` are as before.
+  - Cloud shadows have no sharp edge any more and take 35% of the sun, not 50% (`docs/lighting.md`).
+  - Checked: 300 a side, two bots: they meet on the causeway about 2.5 minutes in. Not run at 10,000 a
+    side. The releases still ship `crossing.aemap`.
+- **The ground shows what its authors put there (2026-12-18, branch `ground-detail`).** The shader placed
+  three of `mars`'s layers itself and drew bands, tints and stains no file mentioned, so a map's maker saw
+  ground they had not asked for. Now (`docs/tilesets.md` § The idea):
+  - Ripples, broken rock and stones are materials in the map's cells. `map.json` may name up to 8
+    materials of its own (`materials`), and the tileset has each by name. `tools/maps/paint.py` suggests
+    them from the land for a script; the result is in `types.png`, to be painted over.
+  - Close-up detail, strata, the relief tint and the stain are numbers in the tileset, 0 unless declared.
+  - There is one ground shader for every set (the `SCANNED` specialization constant is gone), with three
+    candidates a pixel where `mars` had five.
+  - Not measured yet: what the run-time branches cost the procedural sets, and what `mars` saves.
+- TODO: craters a player can see. A `gunner`'s or `big_fox`'s shot digs 0.2 m over a radius of 8 m, two cells
+  of the ground across, and a killed fox 0.25 m over 10 m; a fox's shots dig nothing. At `--crater-scale 5` craters show, at 10 they are plain.
+- TODO: a scanned set with grass and soil for the generated maps, then the procedural sets go, and with
+  them the stain and settled soil; scattered rocks and shrubs as objects (flat ground stays plain without
+  them); ripples that follow the land; the scanned ground's cost at 4K.
 
 ## TODO (open, not a priority now)
 
