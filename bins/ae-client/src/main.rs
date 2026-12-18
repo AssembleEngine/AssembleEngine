@@ -1046,7 +1046,8 @@ fn parse() -> Result<Options> {
         let enemy_looks = !(observer_given && o.observer.is_none());
         skirmish_defaults(&mut o, true, enemy_looks)?;
     }
-    if o.loaded_map.is_none() {
+    // The bench's scenes load their own, and have cameras of their own.
+    if o.loaded_map.is_none() && o.bench.is_none() {
         let map = load_own_map(&mut o, tileset_given)?;
         mesas = true;
         if let Some(online) = &mut o.online {
@@ -1056,6 +1057,7 @@ fn parse() -> Result<Options> {
     // A game opens on the player's own base, looking to the map's middle.
     if let Some((terrain, starts)) = &o.loaded_map
         && o.camera.is_none()
+        && o.bench.is_none()
         && o.online.is_none()
         && !(mesas && (battle || battle2))
         && let Some(&[x, z]) = starts.get(o.observer.unwrap_or(0) as usize)
@@ -1207,11 +1209,13 @@ const BATTLE_CAMERA: [f32; 5] = [3140.0, 2084.0, 3600.0, 0.0, 0.95];
 
 /// `--battle2`: the bases on the Mesas, a half turn of each other, with the
 /// river between them and its causeway (80 m wide) in the middle. The discs
-/// of 10,000 start about 2.2 km apart; cliffs and deep water take 3.2% of
-/// their ground. The fords are 2 km to either side.
-const BRIDGE_BASES: [[f32; 2]; 2] = [[4700.0, 2404.0], [3492.0, 5788.0]];
+/// of 10,000 start about 2.8 km apart. Cliffs take 5% of their ground for the
+/// heavy units, and 0.06% of it is a mesa top they cannot leave (with the
+/// bases nearer, 3.4%: 2% of the units never moved). The fords are 2 km to
+/// either side.
+const BRIDGE_BASES: [[f32; 2]; 2] = [[2308.0, 2996.0], [5884.0, 5196.0]];
 /// `--battle2`'s camera: over the causeway's middle, both bases in view.
-const BRIDGE_CAMERA: [f32; 5] = [4096.0, 4096.0, 3600.0, 1.2, 0.95];
+const BRIDGE_CAMERA: [f32; 5] = [4096.0, 4096.0, 4200.0, -0.55, 0.95];
 
 /// The skirmish unit looks' models: the `Look.class` and `Layers.model`
 /// of each def (`content/defs/units.json`). Enemies' looks are the own
@@ -3347,16 +3351,17 @@ mod tests {
         );
     }
 
-    /// `--battle2`'s match (both bots) at `AE_CENSUS_UNITS` a side (default
+    /// A match (both bots) from the bases of `AE_CENSUS_START` (`battle`,
+    /// `battle2`, or the map's own, the default) at `AE_CENSUS_UNITS` a side (default
     /// 10,000) for `AE_CENSUS_TICKS` ticks (default 6,000) at
     /// `AE_CENSUS_WORKERS` (default 4): every 1,500 ticks, each allyteam's
     /// nav agents by mode (idle, waiting, moving, arrived, blocked,
     /// unreachable) and how many of them moved less than a metre since the
-    /// last sample. Prints only; units stranded on a bank show here as
+    /// last sample. Prints only; units stranded on a mesa show here as
     /// unreachable.
     #[test]
     #[ignore = "a full-scale match: 10,000 a side, minutes in release"]
-    fn battle2_census() {
+    fn match_census() {
         use std::collections::BTreeMap;
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
@@ -3370,7 +3375,11 @@ mod tests {
         load_own_map(&mut o, false).unwrap();
         o.observer = None;
         o.param = Some((o.units as u64).min(0xFFFF) << 40);
-        o.starts = BRIDGE_BASES.to_vec();
+        o.starts = match std::env::var("AE_CENSUS_START").as_deref() {
+            Ok("battle") => BATTLE_BASES.to_vec(),
+            Ok("battle2") => BRIDGE_BASES.to_vec(),
+            _ => Vec::new(),
+        };
         o.own_bot = true;
         let mut s = sim::Sim::new(&sim_options(&o).unwrap(), None).expect("the sim");
         let mut last: BTreeMap<u64, (f32, f32)> = BTreeMap::new();
