@@ -399,8 +399,9 @@ impl Textures<'_> {
                 );
                 let levels: Vec<&[u8]> = tex.levels.iter().map(Vec::as_slice).collect();
                 let format = vk::Format::from_raw(tex.format.0 as i32);
-                // An uncompressed texture with level 0 alone (PNG and JPEG from
-                // ae_gltf) gets its mips on the GPU; others bring theirs.
+                // An uncompressed texture with level 0 alone (a model built by
+                // hand: ae_gltf encodes PNG and JPEG to BC7 with their mips)
+                // gets its mips on the GPU; others bring theirs.
                 let image = if levels.len() == 1 && !compressed && tex.width.max(tex.height) > 1 {
                     upload::image_mipped(
                         self.gpu,

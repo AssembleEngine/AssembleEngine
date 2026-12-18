@@ -84,8 +84,12 @@ of another version is refused ("convert it again").
   share a UV set with different transforms).
 - **Textures**: KTX2 files in a GPU format (decision 2026-11-16: "whatever format the glTF brings,
   preferably from the KTX2 suite"):
-  - PNG / JPEG: RGBA8, sRGB for base colour and emissive, UNORM otherwise; a full mip chain (2x2
-    box, in linear light for sRGB); zstd level 19 supercompression, so lossless.
+  - PNG / JPEG: encoded to BC7 (sRGB for base colour and emissive, UNORM otherwise) with a full
+    mip chain, through Basis Universal's UASTC at its highest quality and the same transcode a
+    Basis file takes; zstd level 19 on top. A quarter of RGBA8's GPU memory: Skirmish's five
+    textured models (four 2048² atlases and the Fox's 1024²) went from 90.7 MB with their mips to
+    22.7 MB. The encoder gives the same bytes on x86-64 and arm64 (the content tests compare them).
+    A 2048² atlas takes about 20 s to convert.
   - KTX2 already in a GPU format (RGBA8, BC1–BC7): kept, its VkFormat switched to the sRGB or
     UNORM twin its use asks for.
   - Basis Universal KTX2 (`KHR_texture_basisu`, ETC1S or UASTC): transcoded to BC7, every level
@@ -228,7 +232,7 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   roughness 1 stand: a material with no pbr block is a rough metal. Blending is still drawn as a
   mask at 0.5.
   Implemented but not yet covered by a GPU test: normal maps, occlusion, emissive, the UV
-  transform, non-default samplers, BC7 textures on the GPU.
+  transform, non-default samplers. BC7 is what every textured content model draws with.
 - **Device**: needs `multiDrawIndirect`, `shaderDrawParameters` and
   `descriptorBindingPartiallyBound` (enabled when present; the units renderer (every class has a model)
   refuses to start without them), 1028 samplers per shader stage (checked), and `textureCompressionBC` for BC
@@ -357,8 +361,9 @@ textures not decoded):
 | CesiumMan | 438 KB | 906 KB | 596 ms | 0.094 ms | 20 joints, 3,273 vertices, 1024² texture |
 | AnimatedCube | 568 KB | 739 KB | 236 ms | 0.028 ms | 512² texture, 1 clip |
 
-The files are larger than the glTF where textures dominate: lossless RGBA8 with mips against PNG or
-JPEG (the Fox's JPEG most of all). Converting is mostly zstd at level 19.
+The table was measured when PNG and JPEG were kept as lossless RGBA8, which made the files larger
+than the glTF where textures dominate, and converting mostly zstd at level 19. Textures are BC7
+now (above): the Fox's file is 504 KB, and converting is mostly the BC7 encode.
 
 meshoptimizer's static analysis of the converted models, without and with the cache and fetch
 step (2026-11-30; `meshopt_analyzeVertexCache` and `meshopt_analyzeVertexFetch` over each

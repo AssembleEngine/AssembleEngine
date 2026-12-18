@@ -529,7 +529,7 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
 `decals.scars` settings. The module's explosions scar the ground as master's `--explode` did.
 
 - Contract: `DeclareInput.reserved[0]` carries the frames in flight (`Env::frames`); a module
-  sampler's anisotropy is clamped to the device's (the decals' is 8, as master's).
+  sampler's anisotropy is clamped to the device's (the decals' is 8, as master's; the tilesets' 4).
 - The list is kept in step instead of rebuilt (`ce5ba89`): each decal has a slot (its record)
   for its life, each bucket of the hash a block of an index arena (power-of-two sizes, packed
   again when none fits), so a placed or ended decal changes its record and its buckets' words
@@ -591,7 +591,7 @@ device (the tail keeps its UI mask format from `create`; an engine side that is 
 `client/skirmish` with the tail (land with units, shadows, particles and decals presenting, reading
 back, HDR10, scRGB, without units; the water map dry and in each tier); the old 37 goldens of the
 native graph, `render/default` and the `.graph.json` are gone. `ae-tool render-graph [MODULE]`
-writes the same `.dot` for the client's default scene on a crossing map (`--map`, `--units`,
+writes the same `.dot` for the client's default scene (`--map DIR`, a map package; `--units`,
 `--water-quality`, `--readback`, `--hdr`, `--size`, `--set KEY=VALUE`, `--out`), in 0.2 s.
 `described_plan_matches_the_declared_one` (GPU) checks that the description bakes the same passes
 in the same order as the scene app on a device.

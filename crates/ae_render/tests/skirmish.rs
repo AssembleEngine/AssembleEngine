@@ -68,6 +68,8 @@ mod lighting;
 /// GPU (`tests/support/pyramid.rs`).
 #[path = "support/pyramid.rs"]
 mod pyramid_reference;
+#[path = "support/tilesets.rs"]
+mod tilesets;
 
 /// The game's particle kinds (the module's default catalogue).
 fn default_effects() -> Vec<EffectDef> {
@@ -5350,34 +5352,34 @@ fn spread(columns: &[u32]) -> u32 {
 }
 
 /// The tileset's two-level blending, measured in its weights view from
-/// straight above. Material boundary: grass cells left of x = 32, sand
-/// right of it; with the tileset the boundary meanders and frays (the
+/// straight above. Material boundary: sand cells left of x = 32, stony
+/// ground right of it; with the tileset the boundary meanders and frays (the
 /// switch column varies across rows by many pixels) but stays within a
 /// band of the cell boundary as wide as the warp plus the bilinear cell;
 /// with the palette the same boundary is a straight line. Cliffs: a ramp
 /// that steepens past the cliff threshold between two flats shows the
-/// cliff layer where it is steep and grass on the flats, with an irregular
+/// cliff layer where it is steep and sand on the flats, with an irregular
 /// edge.
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn tileset_boundaries_are_irregular_and_bounded() {
-    use ae_render::terrain::tileset;
     let gpu = gpu();
-    let t = Arc::new(tileset::temperate(64));
-    // LAYER_COLORS in terrain.frag: grass (layer 0), sand (2), rock (3).
-    let (grass, sand, rock) = (
+    let t = Arc::new(tilesets::mars());
+    // LAYER_COLORS in terrain.frag: sand (layer 0), stones (4), rock (2).
+    let (sand, stones, rock) = (
         srgb_bytes([0.10, 0.75, 0.10]),
+        srgb_bytes([0.15, 0.35, 0.95]),
         srgb_bytes([0.95, 0.85, 0.25]),
-        srgb_bytes([0.55, 0.55, 0.60]),
     );
+    assert_eq!([0, 2].map(|m| t.materials[m].ground), [0, 4], "sand and stony ground");
 
     let split = |x: usize, _: usize| if x < 32 { 0 } else { 2 };
     // Zoomed in on the boundary: about 14 px per cell.
     let (pixels, project) = tileset_scene(&gpu, |_, _| 50.0, split, Some(t.clone()), true, 200.0, None);
     let rows = 4..236;
     let start = project(200.0, 256.0, 50.0).0.max(0.0) as u32;
-    let cols = switch_columns(&pixels, rows.clone(), start, grass, sand);
-    assert_eq!(cols.len(), rows.len(), "every row crosses from grass to sand");
+    let cols = switch_columns(&pixels, rows.clone(), start, sand, stones);
+    assert_eq!(cols.len(), rows.len(), "every row crosses from sand to stones");
     // The boundary is at x = 256 (between cell centres 31.5 and 32.5);
     // allowed: the warp (2 cells) plus half a cell each side, plus a
     // pixel.
@@ -5436,12 +5438,12 @@ fn tileset_boundaries_are_irregular_and_bounded() {
     let (pixels, project) = tileset_scene(&gpu, ramp, |_, _| 0, Some(t.clone()), true, 620.0, None);
     let class = |x: f32, y: f32, h: f32| {
         let (u, v) = project(x, y, h);
-        nearest(&pixels[((v as u32 * 320 + u as u32) * 4) as usize..], &[grass, rock])
+        nearest(&pixels[((v as u32 * 320 + u as u32) * 4) as usize..], &[sand, rock])
     };
     for y in [160.0, 256.0, 352.0] {
-        assert_eq!(class(64.0, y, 0.0), 0, "grass on the low flat");
+        assert_eq!(class(64.0, y, 0.0), 0, "sand on the low flat");
         assert_eq!(class(360.0, y, 196.0), 1, "rock where the ramp is steep");
-        assert_eq!(class(456.0, y, 256.0), 0, "grass on the top flat");
+        assert_eq!(class(456.0, y, 256.0), 0, "sand on the top flat");
     }
     // Where the ramp turns to rock, the switch column varies along it.
     let (top, bottom) = (project(160.0, 96.0, 0.0).1 as u32, project(160.0, 416.0, 0.0).1 as u32);
@@ -5449,7 +5451,7 @@ fn tileset_boundaries_are_irregular_and_bounded() {
         &pixels,
         top.min(bottom)..top.max(bottom),
         project(64.0, 256.0, 0.0).0 as u32,
-        grass,
+        sand,
         rock,
     );
     let cell_px = project(264.0, 256.0, 100.0).0 - project(256.0, 256.0, 100.0).0;
@@ -5467,9 +5469,95 @@ fn tileset_boundaries_are_irregular_and_bounded() {
     assert_clean(&gpu);
 }
 
-/// Anti-tiling on flat fields of mud (temperate layer 6, 20 m repeats) and
-/// grass (layer 0, 24 m), from straight above,
-/// about 14 repeats across so detail survives the normal filter.
+/// A map shows the materials it names and nothing else: the author's
+/// guarantee (`docs/tilesets.md`). On a low flat, a medium slope, a cliff and
+/// a high flat, each material of the game's `mars` (the committed files)
+/// shows its ground layer, and its cliff layer on the cliff, wherever the
+/// land would suit another. Then the colours: a set of one plain layer that
+/// declares no effect is one colour on every flat, beside the cliff too, and
+/// each effect shows only once it is declared.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_map_shows_the_materials_it_names_and_nothing_else() {
+    use ae_render::terrain::tileset;
+    let gpu = gpu();
+    let t = Arc::new(tilesets::mars());
+    assert!(t.baked.is_some());
+    // By cells: flat to 24, 0.45 m a metre to 34, 2 m a metre to 38, flat.
+    let height = |x: usize, _: usize| {
+        let x = x as f32;
+        (x.clamp(24.0, 34.0) - 24.0) * 3.6 + (x.clamp(34.0, 38.0) - 34.0) * 16.0
+    };
+    // LAYER_COLORS in terrain.frag, in the set's order of layers.
+    let colours = [
+        [0.10, 0.75, 0.10],
+        [0.05, 0.35, 0.10],
+        [0.95, 0.85, 0.25],
+        [0.55, 0.55, 0.60],
+        [0.15, 0.35, 0.95],
+        [0.90, 0.45, 0.10],
+        [0.45, 0.25, 0.10],
+    ]
+    .map(srgb_bytes);
+    assert_eq!(t.layers.len(), colours.len());
+    // The pixels over the middle rows of `cells` (columns).
+    let over = |project: &dyn Fn(f32, f32, f32) -> (f32, f32), cells: std::ops::Range<usize>| -> Vec<usize> {
+        let at = |x: usize, y: usize| {
+            let (u, v) = project(x as f32 * 2.0, y as f32 * 2.0, height(x / 4, 0));
+            (v as u32 * 320 + u as u32) as usize * 4
+        };
+        (cells.start * 4..cells.end * 4)
+            .flat_map(|x| (12 * 4..52 * 4).map(move |y| (x, y)))
+            .map(|(x, y)| at(x, y))
+            .collect()
+    };
+    for (id, m) in t.materials.iter().enumerate() {
+        let (pixels, project) = tileset_scene(&gpu, height, |_, _| id as u8, Some(t.clone()), true, 640.0, None);
+        for (place, cells, layer, least) in [
+            ("low flat", 4..16, m.ground, 0.99),
+            ("slope", 27..32, m.ground, 0.95),
+            ("cliff", 35..37, m.cliff, 0.95),
+            ("high flat", 44..60, m.ground, 0.99),
+        ] {
+            let at = over(&project, cells);
+            let own = at
+                .iter()
+                .filter(|&&i| nearest(&pixels[i..], &colours) == layer as usize)
+                .count();
+            let share = own as f32 / at.len() as f32;
+            assert!(share >= least, "{} on the {place}: {share:.3} is its own layer", m.name);
+        }
+    }
+
+    // One grey layer without relief, and nothing declared over it.
+    let plain = tilesets::plain();
+    // The widest difference of a channel over both flats, as near the slope
+    // and the cliff's rim as their smoothed normals allow (two, three cells).
+    let spread = |t: &tileset::Tileset| {
+        let (pixels, project) = tileset_scene(&gpu, height, |_, _| 0, Some(Arc::new(t.clone())), false, 640.0, None);
+        let mut at = over(&project, 4..22);
+        at.extend(over(&project, 41..60));
+        (0..3)
+            .map(|c| {
+                let values = at.iter().map(|&i| pixels[i + c]);
+                values.clone().max().unwrap() - values.min().unwrap()
+            })
+            .max()
+            .unwrap()
+    };
+    let bare = spread(&plain);
+    let [mut tinted, mut varied] = [plain.clone(), plain.clone()];
+    (tinted.relief_tint, varied.macro_variation.0) = (1.0, 0.2);
+    let [tinted, varied] = [tinted, varied].map(|t| spread(&t));
+    eprintln!("spread on the flats: bare {bare}, relief tint {tinted}, varied {varied}");
+    assert!(bare <= 3, "nothing declared, nothing drawn: {bare}");
+    assert!(varied > bare + 8 && tinted > bare + 8);
+    assert_clean(&gpu);
+}
+
+/// Anti-tiling on flat fields of two of `mars`'s layers, the rippled sand
+/// (directional: its versions are shifted) and the road's pebbles (rotated
+/// too), from straight above.
 /// Without anti-tiling the image correlates with itself
 /// shifted by one repeat (above its correlation at 1.5 repeats, the broad
 /// variation's share); with it much less, while the mean and the
@@ -5480,13 +5568,16 @@ fn tileset_boundaries_are_irregular_and_bounded() {
 fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
     use ae_render::terrain::tileset;
     let gpu = gpu();
-    let on = tileset::temperate(64);
-    for (material, layer, repeat) in [(6u8, 6usize, 20.0f32), (0, 0, 24.0)] {
+    let on = tilesets::mars();
+    for name in ["rippled sand", "road"] {
+        let material = on.materials.iter().position(|m| m.name == name).unwrap();
+        let layer = on.materials[material].ground as usize;
+        let repeat = on.layers[layer].settings.tile_size;
         let shot = |t: tileset::Tileset| {
             let (pixels, project) = tileset_scene(
                 &gpu,
                 |_, _| 50.0,
-                |_, _| material,
+                |_, _| material as u8,
                 Some(Arc::new(t)),
                 false,
                 240.0,
@@ -5553,14 +5644,12 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
         let (c_off, c_on) = (at(&luma_off) - base(&luma_off), at(&luma_on) - base(&luma_on));
         let c_soft = at(&luma_soft) - base(&luma_soft);
         eprintln!(
-            "layer {layer}: period {period:.1} px; correlation at one repeat above the baseline {c_off:.3} off, {c_soft:.3} at degree 0.1, {c_on:.3} on (baselines {:.3}, {:.3}, {:.3});",
+            "{name}: period {period:.1} px; correlation at one repeat above the baseline {c_off:.3} off, {c_soft:.3} at degree 0.1, {c_on:.3} on (baselines {:.3}, {:.3}, {:.3});",
             base(&luma_off),
             base(&luma_soft),
             base(&luma_on)
         );
         eprintln!("  mean {mean_off:.1} / {mean_on:.1}; sd {sd_off:.2} / {sd_on:.2}");
-        // The patches of settled soil hide part of the repeat even
-        // without anti-tiling. Require a measurable signal in both layers.
         assert!(c_off > 0.3, "without anti-tiling the field repeats: {c_off:.3}");
         assert!(
             c_soft < c_off * 0.7 && c_soft > c_on,
@@ -5589,10 +5678,10 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
 fn submerged_materials_survive_zoom_and_surface_toggle() {
     use ae_render::thread::Headless;
     let gpu = gpu();
-    let cells = CellArray::new((256, 256), |_, _| -1.5, |x, _| if x < 128 { 2 } else { 3 });
+    let cells = CellArray::new((256, 256), |_, _| -1.5, |x, _| if x < 128 { 0 } else { 3 });
     let map = TerrainSource::cells(Arc::new(cells), 8.0, None, Some(0.0));
     let mut app = App::new(Arc::new(map))
-        .with_tileset(Arc::new(ae_render::terrain::tileset::temperate(128)))
+        .with_tileset(Arc::new(tilesets::mars()))
         .with_water()
         .with_water_tiers(WaterTiers {
             refract: true,
@@ -5690,9 +5779,9 @@ fn distant_shelf_filters_weeds_and_breakers() {
     );
 }
 
-/// The M16.2 coast fixture renders (criterion 4): the map the client's
-/// `--map coast` builds, at 512 cells, from the navigation crate's own
-/// generator, with its water surface. The seaward half reads blue under the
+/// The M16.2 coast fixture renders (criterion 4): the map
+/// `ae-tool map-export coast` writes, at 512 cells, from the navigation
+/// crate's own generator, with its water surface. The seaward half reads blue under the
 /// water and the landward half green, and the surface changes the frame.
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
@@ -11982,7 +12071,7 @@ fn decal_normals_follow_the_footprint_and_compose() {
     use ae_render::terrain::camera::Camera;
     use ae_render::terrain::heightmap::Heightmap;
     use ae_render::terrain::info::TerrainInfo;
-    use ae_render::terrain::tileset::{Tileset, temperate};
+    use ae_render::terrain::tileset::Tileset;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{TargetInfo, run_headless};
     use glam::{Vec2, Vec3, Vec4};
@@ -12166,10 +12255,8 @@ fn decal_normals_follow_the_footprint_and_compose() {
         cone_normals[4]
     );
     // A terrain detail tilted along Z remains under a full-coverage U ramp.
-    let mut tileset = temperate(16);
-    tileset.anti_tiling = 0.0;
+    let mut tileset = tilesets::plain();
     for layer in &mut tileset.layers {
-        layer.settings.normal_strength = 1.0;
         for normal in layer.normal.as_chunks_mut::<2>().0 {
             *normal = [128, 179];
         }
@@ -12177,13 +12264,12 @@ fn decal_normals_follow_the_footprint_and_compose() {
     let tileset = Some(Arc::new(tileset));
     let normals = render(camera, tileset.clone(), normal, DecalDebug::Normal);
     let terrain = normals[7].normalize();
-    // The patches of settled soil flatten part of it: 0.26 here.
     assert!(
         terrain.z > 0.25,
         "the tileset's detail normal should tilt along Z: {terrain}"
     );
-    // They lie unevenly, so the ground under the ramp is measured in its own
-    // place, through the flat decal.
+    // The ground under the ramp, measured in its own place through the flat
+    // decal.
     let under = render_decals(&[decal(0, 3, 0.0)], camera, tileset, normal, DecalDebug::Normal)[0].normalize();
     let expected = glam::Quat::from_rotation_arc(Vec3::Y, under) * u.normalize();
     assert!(normals[0].distance(expected) < 0.02, "{} vs {expected}", normals[0]);

@@ -181,7 +181,7 @@ impl Reflection {
             spirv!("terrain_mirror.vert"),
             spirv!("terrain_mirror.frag"),
             Extra {
-                spec: vec![u32::from(shadows), 0, 0],
+                spec: vec![u32::from(shadows)],
                 depth_bias: [0.0, 0.0],
                 vertex_bindings: vec![VertexBinding {
                     stride: 16,

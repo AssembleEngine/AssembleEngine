@@ -3692,7 +3692,8 @@ that in.
   - animation clips: imported as data (sampled tracks in the model), no runtime player yet; a sim
     system can play them into `PieceTransform` later.
   - textures stay in the format the glTF brings, in the KTX2 suite: each is stored in the model as
-    a KTX2 in a GPU format. PNG/JPEG become RGBA8 with mips (zstd supercompression, lossless);
+    a KTX2 in a GPU format. PNG/JPEG became RGBA8 with mips (zstd supercompression, lossless;
+    BC7 with mips since 2026-12-18);
     KTX2 already in a GPU format is kept; Basis-compressed KTX2 is transcoded by the converter to
     BC7, so the runtime needs no transcoder.
   - Superseded (2026-11-16) by "glTF loaded at run time" under Later improvements: no `.aemodel`,
@@ -14919,8 +14920,85 @@ digest on both. What does not work there:
 - **Ambient occlusion from the depth prepass was tried and removed.** Eight directions, five radii
   and four interpolated taps, 160 depth reads a pixel, darkened 6% of the pixels of the units frame
   by more than 5 of 255 (1.4% by more than 15) under the 20,000 lx sky, and under 2% of the lake's.
-- TODO: ground detail that reads from the play camera (scanned layers, low-frequency colour and
-  wetness variation, scattered rocks and shrubs).
+- **Model textures are BC7 (2026-12-18, branch `ground-detail`).** The converter encodes every
+  PNG and JPEG to UASTC and transcodes it to BC7 with its mips (`ae_gltf::textures`), ahead of
+  scanned ground layers and props, so no art comes in uncompressed. The five textured unit
+  models (four 2048x2048 atlases and the fox's 1024x1024) take 22.7 MB of texture memory instead
+  of 90.7 MB, computed from formats and sizes. The files are the same bytes from x86-64 and
+  arm64. A frame of mechs differs from the uncompressed one by more than 8 of 255 in 0.35% of
+  its pixels. A mech converts in about 25 s.
+- **A scanned ground tileset (2026-12-18, branch `ground-detail`).** `mars`: Poly Haven layers in
+  BC7 (five, 13.3 MB; seven with the causeway's, 18.7 MB), baked by `ae-tool tileset bake` and rebuilt by `tools/tilesets/mars/build.sh`
+  (`docs/tilesets.md` § Scanned sets). At first the shader laid ripples, broken rock and stones by the shape
+  of the land, with constants of its own; the item after next replaced that. The default map
+  names it (next item).
+  - The layers' distance fades are gone and normals are read at the pixel's own mip, for every set: at
+    300 m a frame keeps 77% of the fine contrast of a 4x render instead of 53%.
+  - Terrain pass, RTX 3060 Ti: `mars` 0.51 ms close and 0.61 ms over cliffs at 1280x720 against 0.29 and
+    0.42 ms for `temperate`; at 3840x2160 5.4 and 7.1 ms against 2.7 and 3.9 ms.
+  - Two cuts at 3840x2160 (`docs/tilesets.md` § Checks and numbers): a triplanar axis under 4% of the weight is not
+    sampled, and the close-up detail has no anti-tiling. 10th-percentile frames, RTX 3060 Ti: 4.97 to
+    4.18 ms close and 6.69 to 4.89 ms over cliffs (`temperate` 2.52 and 3.61 ms); DGX Spark, medians:
+    7.62 to 6.93 and 10.36 to 7.80 ms. What is left is the layers themselves (detail, anti-tiling,
+    three more candidates a pixel, since gone). The tilesets then got a sampler of their own at 4x anisotropy
+    instead of 8x, for every set: 0.1 / 0.45 ms less on the Spark, 0.06 / 0.2 ms on the 3060 Ti
+    (`temperate` over cliffs 0.3 to 0.5 ms).
+  - `ae-client --bench` also records each pass's 10th-percentile frame (`p10/<name>`): on the desktop
+    the terrain pass's median took in 1.8 to 3.6 ms of another program's drawing in 106 of 120 runs at
+    3840x2160. `bench-diff` judges it like the median.
+  - Tried and dropped: overlay patches on the procedural sets (camouflage from above), a paler tone
+    for high ground (not noticeable), a flat-colour dust cover (it replaced the texture).
+- **The default map is the mesas (2026-12-18, branch `ground-detail`).** `ae-client` with no `--map`,
+  `--map-cells`, package or battle option plays `games/skirmish/maps/mesas` (package `skirmish-mesas`,
+  1,024 cells, 1 MB), written by `tools/maps/mesas.py`. The water map it replaces was laid out for nav:
+  its median slope is 1.7 degrees and almost none of it is over 35, so it looks flat under any
+  tileset.
+  - The ground is the same for both sides (a half turn), with flat ground 850 m around each base. Cells
+    steeper than 45 degrees are solid: a fox's slope limit alone (13.5 m a cell) let it climb nearly
+    every cliff. Heavy units reach 74% of the map and 72% of the mesa tops.
+  - A river (6 m deep, 4.6% of the map is water) winds between the bases. A causeway 80 m wide, 20 m
+    over the water, crosses it in the middle (along a row of cells: run across them, its sides were a
+    saw's edge). It is a pebbled road with sides of stone slabs: the map's `road` material, which `mars`
+    draws with two layers of its own (the first `temperate`'s gravel and rock,
+    `tools/tilesets/mars/stones.py`; 5.4 MB more on the GPU). There is a ford (1.2 m; land units wade
+    2 m) 2 km to either side, and each side has a pond. Either the causeway or the fords alone connect
+    the bases (the script checks). The ground is one height a cell, so nothing passes under a crossing.
+  - `map.json` may name its tileset (`tileset`; `--tileset` overrides it). On a package map with start
+    points the window opens on the player's base, unless `--camera` or `--connect` is given.
+  - Cloud shadows have no sharp edge any more and take 35% of the sun, not 50% (`docs/lighting.md`).
+  - Checked: 300 a side, two bots: they meet on the causeway about 2.5 minutes in. At 10,000 a
+    side for five minutes of game time 14 to 21 units a side end unreachable.
+- **The ground shows what its authors put there (2026-12-18, branch `ground-detail`).** The shader placed
+  three of `mars`'s layers itself and drew bands, tints and stains no file mentioned, so a map's maker saw
+  ground they had not asked for. Now (`docs/tilesets.md` § The idea):
+  - Ripples, broken rock and stones are materials in the map's cells. `map.json` may name up to 8
+    materials of its own (`materials`), and the tileset has each by name. `tools/maps/paint.py` suggests
+    them from the land for a script; the result is in `types.png`, to be painted over.
+  - Close-up detail, strata, the relief tint and the stain are numbers in the tileset, 0 unless declared.
+  - There is one ground shader for every set (the `SCANNED` specialization constant is gone), with three
+    candidates a pixel where `mars` had five.
+  - The terrain pass takes 15 to 20% less on the RTX 3060 Ti and 10 to 12% less on the DGX Spark than with the
+    shader's own placement (3840x2160, over cliffs: 4.67 to 3.89 ms and 7.47 to 6.69 ms; `docs/tilesets.md`).
+- TODO: craters a player can see. A `gunner`'s or `big_fox`'s shot digs 0.2 m over a radius of 8 m, two cells
+  of the ground across, and a killed fox 0.25 m over 10 m; a fox's shots dig nothing. At `--crater-scale 5` craters show, at 10 they are plain.
+- **The generated tilesets and the maps drawn with them are gone (2026-12-18, branch `ground-detail`).**
+  - `temperate` and `desert`, their generator and `--tileset-size`; the stain, which only they used. `mars` is
+    the only set, and its frames are the same to the byte in four views.
+  - The client's `--map water|land|coast|generated` and `--map-cells`, and the package `skirmish-crossing`. The
+    client plays the Mesas or a `--package`; the releases ship `mesas.aemap`, 8 km across where
+    `crossing.aemap` was 2 km. A map that names no tileset is drawn in plain colours.
+  - The generators in `ae_nav::scenario` stay: nav's tests, `ae-headless --nav` and the benchmarks of the sim
+    pin digests on them. `ae-tool map-export land|water|coast` makes a package of one.
+  - `--battle` starts on one bank of the river (bases 3.1 km apart), `--battle2` across the causeway. At 300 a
+    side the first fight starts after about 70 s. At 10,000 a side for five minutes, 17 and 86 units of the first
+    and about 60 a side of the second do not move: they start on mesa tops or between cliffs. (Bases nearer the
+    causeway stranded 230 a side.)
+  - Every scene of `ae-client --bench` is on the Mesas, with `mars`; `scan-close` and `scan-cliffs` became
+    `close` and `cliffs`, and the coast's three scenes are the river's and a pond's (6 m deep; the coast had
+    30). The committed GPU baseline is of these scenes (three runs; the most typical one).
+  - The tests load `mars`, or a plain grey set of their own.
+- TODO: a scanned set with grass and soil; scattered rocks and shrubs as objects (flat ground stays plain without
+  them); ripples that follow the land; the scanned ground's cost at 4K.
 
 ## TODO (open, not a priority now)
 

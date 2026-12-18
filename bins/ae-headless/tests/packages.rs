@@ -1,7 +1,7 @@
 //! A game defined only by an archive: the skirmish game's content, its
-//! built sim module (`module.wasm`) and its map (`games/skirmish/maps/
-//! crossing`, the land crossing map exported with `ae-tool map-export`) in
-//! one zip, as `ae-tool pack --module skirmish --with maps/crossing` makes.
+//! built sim module (`module.wasm`) and a map (the sim's land map at 256
+//! cells, a package as `ae-tool map-export` makes) in one zip, as `ae-tool
+//! pack --module skirmish --with MAP` makes.
 //! * Played from that file alone (no `--game`, `--nav`, library or game
 //!   parameter: the bases are the map's start points), 6,500 ticks of the
 //!   game (no commands: `ae-headless` runs its bots only when it records
@@ -12,8 +12,6 @@
 //!   archive-defined game.
 //! * As two packages (game, map) in a library: a recording names them, and
 //!   a replay finds them by name and verifies, and refuses without one.
-//! * The committed map package is what `map-export` makes of the generated
-//!   map today (same terrain), so it cannot drift from it unnoticed.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -45,21 +43,19 @@ fn a_skirmish_from_archives_alone() {
     let lib = std::env::temp_dir().join(format!("ae-packages-test-{}", std::process::id()));
     std::fs::create_dir_all(&lib).unwrap();
 
-    // The committed map is the generated one.
-    let mut vfs = ae_vfs::Vfs::new();
-    vfs.mount(root.join("maps/crossing")).unwrap();
-    let map = ae_map::GameMap::load(&vfs).unwrap();
-    assert_eq!(
-        map.to_terrain().digest(),
-        ae_nav::scenario::land_crossing_terrain(256).digest(),
-        "maps/crossing is the land crossing map at 256 cells"
+    let starts = [0.15, 0.85].map(|share| [share * 2048.0; 2]);
+    let terrain = ae_nav::scenario::land_crossing_terrain(256);
+    let map = ae_map::GameMap::from_terrain(&terrain, starts.to_vec(), "The generated land map at 256 cells").unwrap();
+    let mut map_files = map.files().unwrap();
+    map_files.insert(
+        ae_vfs::MANIFEST.into(),
+        br#"{ "name": "land-256", "version": "1", "kind": "map", "depends": [] }"#.to_vec(),
     );
 
     let mut game: BTreeMap<String, Vec<u8>> = ae_vfs::dir_files(&root.join("content")).unwrap();
     game.insert("module.wasm".into(), ae_sim::build::game("skirmish").unwrap());
-    let map_files = ae_vfs::dir_files(&root.join("maps/crossing")).unwrap();
     std::fs::write(lib.join("skirmish.aegame"), ae_vfs::zip::write(&game).unwrap()).unwrap();
-    std::fs::write(lib.join("crossing.aemap"), ae_vfs::zip::write(&map_files).unwrap()).unwrap();
+    std::fs::write(lib.join("land.aemap"), ae_vfs::zip::write(&map_files).unwrap()).unwrap();
     let mut whole = game.clone();
     whole.extend(map_files.into_iter().filter(|(p, _)| p != ae_vfs::MANIFEST));
     let one = std::env::temp_dir().join(format!("ae-packages-test-{}.aegame", std::process::id()));
@@ -119,14 +115,7 @@ fn a_skirmish_from_archives_alone() {
     );
 
     // Two packages in a library: recorded, replayed by name.
-    let packages = [
-        "--package",
-        "skirmish",
-        "--package",
-        "skirmish-crossing",
-        "--packages",
-        lib_s,
-    ];
+    let packages = ["--package", "skirmish", "--package", "land-256", "--packages", lib_s];
     let (ok, out) = headless(
         &[
             &[

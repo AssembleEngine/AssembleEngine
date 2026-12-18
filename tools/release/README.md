@@ -12,11 +12,9 @@ Run one of the scripts (`.sh` on Linux, `.bat` on Windows):
 
 | Script | What it starts |
 |---|---|
-| `play` | You against the bot: a small start on a 2 km map |
+| `play` | You against the bot: a small start on an 8 km map |
 | `battle` | Two bots, 2,000 units a side, on open ground |
-| `battle2` | The same over a causeway on the water map |
-
-The battles show a still picture for several seconds while their large map loads.
+| `battle2` | The same over a causeway across a river |
 
 For a larger or smaller battle, change `UNITS` in the script or add `--units 500` after it.
 
@@ -44,7 +42,7 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
 | `ae-headless` | The simulation without a window: tests, replays, bots |
 | `ae-relay` | The server of a network game |
 | `ae-tool` | Packs games and maps, and converts models |
-| `skirmish.aegame`, `crossing.aemap` | The game and a map |
+| `skirmish.aegame`, `mesas.aemap` | The game and a map |
 | `THIRD_PARTY.txt` | The licences of the code and data used |
 
 ## Play over a network
@@ -58,7 +56,7 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
 2. Each player joins with their own invite, and the relay's IP address in place of `ADDRESS`:
 
    ```sh
-   ./ae-client --package skirmish.aegame --package crossing.aemap --connect ADDRESS:7600 --invite INVITE
+   ./ae-client --package skirmish.aegame --package mesas.aemap --connect ADDRESS:7600 --invite INVITE
    ```
 
 Every player needs the same files from the same version, and the same options. The relay uses UDP

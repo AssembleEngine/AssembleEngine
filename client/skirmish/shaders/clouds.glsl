@@ -26,13 +26,17 @@ float cloudShape(vec4 clouds, uvec4 map, vec2 xz, float lod) {
     return clamp((n - (1.0 - clouds.x)) * 3.2, 0.0, 1.0);
 }
 
-// Sunlight reaching world point `p` past the clouds. The coarse mip is the
-// penumbra: the sun's disc (an art size) blurs a shadow cast from this high.
+// Sunlight reaching world point `p` past the clouds. A shadow keeps no
+// outline: it deepens from the cloud's thin edge to its middle, over
+// hundreds of metres, and a coarse mip leaves the billows out of it. On open
+// ground a sharper one reads as a stain in the ground itself.
 float cloudSunAt(vec4 clouds, uvec4 map, vec3 sun, vec3 p) {
     if (clouds.x * clouds.y <= 0.0) {
         return 1.0;
     }
     vec2 q = p.xz + sun.xz * (max(clouds.z - p.y, 0.0) / max(sun.y, 0.05));
-    return 1.0 - clouds.y * smoothstep(0.0, 0.55, cloudShape(clouds, map, q, 2.0));
+    float n = textureLod(CLOUD_TEX(map), q / CLOUD_TILE + uintBitsToFloat(map.zw), 3.0).r;
+    float edge = 1.0 - clouds.x;
+    return 1.0 - clouds.y * smoothstep(edge - 0.08, edge + 0.30, n);
 }
 #endif

@@ -19,9 +19,8 @@ base64 = "0.22"
 libm = "0.2.16"
 zstd = "0.13"
 bevy_mikktspace = "1.0.0"
-basisu_c_sys = { version = "0.9.1", features = ["extra"] }
+basisu_c_sys = { version = "0.9.1", features = ["extra", "encoder"] }
 meshopt = "0.7.0"
 
 [dev-dependencies]
-basisu_c_sys = { version = "0.9.1", features = ["extra", "encoder"] }
 serde_json.workspace = true

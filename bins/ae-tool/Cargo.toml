@@ -33,5 +33,9 @@ chull = "0.2.4"
 hrtf = "0.10.0"
 rustfft = "6.4.1"
 
+[dev-dependencies]
+# The tileset bake's test writes its scans.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
 [build-dependencies]
 embed-resource.workspace = true

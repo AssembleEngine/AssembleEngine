@@ -392,7 +392,7 @@ impl SimOptions {
         }
     }
 
-    /// The game parameter: `--param`, or the game's default (crossing:
+    /// The game parameter: `--param`, or the game's default (a test guest's:
     /// unit count and quake tick; skirmish: the map side and `--units`
     /// foxes a side, at most 65,535).
     pub fn param(&self) -> u64 {
@@ -423,8 +423,7 @@ impl SimOptions {
         (each + second) as u32 + 2 + PRODUCTION_ROOM
     }
 
-    /// One look per movement class of the map (the crossing game declares
-    /// the same classes): ships and hovercraft float. With an observer, the
+    /// One look per movement class of the map: ships and hovercraft float. With an observer, the
     /// same classes again for enemies (tinted red), then one for blips
     /// (grey; their class is not known).
     /// The own looks, then enemies tinted red and a grey blip.
@@ -468,8 +467,7 @@ impl SimOptions {
                 })
                 .collect();
         }
-        let mut classes: Vec<_> = self
-            .plugin()
+        self.plugin()
             .map_profiles()
             .iter()
             .enumerate()
@@ -478,15 +476,7 @@ impl SimOptions {
                 gamut: ae_render::colorspace::Gamut::Bt709,
                 floats: p.medium.on_surface(),
             })
-            .collect();
-        if self.game == "crossing" && self.map == Map::Coast {
-            classes.push(UnitClass {
-                color: [0.12, 0.48, 0.52],
-                gamut: ae_render::colorspace::Gamut::Bt709,
-                floats: true,
-            });
-        }
-        classes
+            .collect()
     }
 }
 

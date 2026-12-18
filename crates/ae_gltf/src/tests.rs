@@ -405,15 +405,15 @@ fn material_textures_transform_and_tangents() {
         }
     );
     let base_img = ktx::read(&m.textures[base.texture as usize]).unwrap();
-    // Level 0 only: the renderer makes the mips on the GPU.
+    // BC7 with every mip: a block format's cannot be made on the GPU.
     assert_eq!(
         (base_img.format, base_img.width, base_img.height, base_img.levels.len()),
-        (ktx::Format::RGBA8_SRGB, 4, 2, 1)
+        (ktx::Format::BC7_SRGB, 4, 2, 3)
     );
-    assert_eq!(&base_img.levels[0][4..8], &[60, 0, 255, 255]);
     let n = mat.normal_texture.unwrap();
     let n_img = ktx::read(&m.textures[n.texture as usize]).unwrap();
-    assert_eq!((n_img.format, n_img.levels.len()), (ktx::Format::RGBA8_UNORM, 1));
+    let full = n_img.width.max(n_img.height).ilog2() as usize + 1;
+    assert_eq!((n_img.format, n_img.levels.len()), (ktx::Format::BC7_UNORM, full));
     // Tangents generated along +U (= +X here), handedness from the UVs.
     for v in &m.vertices {
         assert!(

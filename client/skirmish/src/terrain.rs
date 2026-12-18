@@ -233,13 +233,14 @@ impl GroundInputs {
 }
 
 /// The terrain's samplers: nearest and linear clamped, linear repeating
-/// with mips, the shadows' colour and depth, the decals', the sky map's.
+/// with mips, the shadows' colour and depth, the decals', the tilesets', the
+/// sky map's.
 #[derive(Clone, Copy)]
-pub struct Samplers([SamplerId; 7]);
+pub struct Samplers([SamplerId; 8]);
 
 impl Samplers {
     /// The sky map's: clamped, linear between mips too (`sky_map.glsl`).
-    pub const SKY: usize = 6;
+    pub const SKY: usize = 7;
 
     pub fn declare<M>(g: &mut Graph<M>) -> Self {
         let clamp = |filter, mipmap| Sampler {
@@ -276,6 +277,13 @@ impl Samplers {
             g.sampler(&Sampler {
                 anisotropy: 8.0,
                 ..linear
+            }),
+            // The tilesets': the repeating one at 4x. On cliffs 8x cost the
+            // terrain pass 4 to 6% more at 3840x2160 (docs/tilesets.md), for
+            // distant ripples a little sharper from a low camera.
+            g.sampler(&Sampler {
+                anisotropy: 4.0,
+                ..repeat
             }),
             g.sampler(&Sampler {
                 mipmap: tvk::MIPMAP_LINEAR,
@@ -748,7 +756,7 @@ impl Terrain {
         }
         push.image(14, ix.sampled(r.decal_normals));
         push.image(15, ix.sampled(r.decal_cones));
-        for s in 0..6 {
+        for s in 0..7 {
             push.sampler(s, self.samplers.index(ix, s));
         }
         push.table(ix.uniform(self.table));

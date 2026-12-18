@@ -3,16 +3,23 @@
 //! scene, `gpu-<scene>`, or `gpu-<scene>-hdr10`/`-scrgb` for an HDR run)
 //! for `ae-tool bench-diff`.
 //!
-//! Each scene is a map, a look (tileset), units at a fixed sim tick and a
-//! fixed camera or camera path. After `--warmup` frames (the subdivision
+//! Each scene is units at a fixed sim tick on the client's own map
+//! (`games/skirmish/maps/mesas`, with its tileset) and a fixed camera or
+//! camera path. After `--warmup` frames (the subdivision
 //! settles; default 60) and at least a second (GPU clocks) it renders `--frames` frames (default 300) with
 //! per-pass GPU timestamps and reports:
 //! * time `pass/<name>`: median GPU time per frame, from after the pass's
 //!   barriers to its end (since 2026-12-06: before, it began ahead of
 //!   them and took in their transitions and the wait for the previous
-//!   pass's tail; `bench/results/baseline/` predates the change);
+//!   pass's tail);
 //!   `gpu_total`: the sum of the passes' medians (the per-frame sums'
 //!   spread), both without the readback copy only offscreen rendering has;
+//! * time `p10/<name>`: the pass's 10th-percentile frame. On a desktop that
+//!   draws while the bench runs, another program's work lands inside a
+//!   long pass in most frames and the median takes it in (3840x2160,
+//!   2026-12-18: the terrain pass's median was 1.8 to 3.6 ms over its
+//!   10th percentile of 2.5 to 6.7 ms in 106 of 120 runs, and within
+//!   0.2 ms in the rest); the frames it missed are the pass's own time;
 //! * time `cpu_frame`: the render thread's CPU time per frame (declare,
 //!   prepare, record, submit; the wait for a free frame slot excluded), and
 //!   `cpu_record`, the executor's recording and barrier part of it (both
@@ -33,7 +40,7 @@
 //!   `fragment_invocations`.
 //!
 //! `--bench-water-quality off|m7|reflect|refract|full` overrides a scene's
-//! water tier (the coast scenes default to `full`) and `--bench-reflection
+//! water tier (the `water-` scenes default to `full`) and `--bench-reflection
 //! half|full` selects the reflection targets' divisor, for the M16.21 tier
 //! and reflection comparisons. The client's `--camera X,Z,DIST,YAW,PITCH`
 //! replaces a scene's camera, and `--no-shadows` turns the shadows off.
@@ -61,7 +68,7 @@
 //! so the total stays comparable with earlier records.
 //!
 //! Units come from the skirmish game (`games/skirmish` and its content) run
-//! headless to tick 300 (once per map, shared by its scenes), as
+//! headless to tick 300, as
 //! `--capture` does: the scene's units a side, seen by allyteam 0,
 //! so only allyteam 1 has a bot (its foxes set off toward allyteam 0's
 //! base at once) and allyteam 0's foxes still stand in their disc around
@@ -91,11 +98,10 @@
 
 use super::models::{self, ClassModel};
 use super::shadow_pages::{self, Probed};
-use super::{MapKind, Options, sim_options, terrain_source, units_setup};
+use super::{Options, sim_options, terrain_source, units_setup};
 use ae_bench::Report;
 use ae_bench::diff::Thresholds;
 use ae_bench::measure::{Sample, summarise};
-use ae_nav::terrain::Terrain;
 use ae_render::device::{GpuDevice, GpuInstance};
 use ae_render::encode::{DisplayLevels, OutputEncoding};
 use ae_render::executor::ExecutorConfig;
@@ -270,10 +276,12 @@ enum Path {
 struct Scene {
     name: &'static str,
     about: &'static str,
-    map: MapKind,
-    map_cells: i32,
     units: u32,
-    tileset: Option<&'static str>,
+    /// Where the two sides start, in place of the map's start points.
+    starts: Option<[[f32; 2]; 2]>,
+    /// A plain colour per material instead of the map's tileset.
+    palette: bool,
+    water: super::WaterQuality,
     camera: [f32; 5],
     path: Path,
     /// Explosions emitted per frame (0: no particle renderer).
@@ -293,14 +301,32 @@ struct Scene {
     model_lights: bool,
 }
 
+/// The ground at allyteam 0's base close up, and nothing else: what the
+/// scenes differ from.
+const CLOSE: Scene = Scene {
+    name: "close",
+    about: "close-up of the ground at allyteam 0's base, no units",
+    units: 0,
+    starts: None,
+    palette: false,
+    water: super::WaterQuality::M7,
+    camera: [BASE, BASE, 500.0, 0.4, 0.6],
+    path: Path::Fixed,
+    explosions: 0,
+    spread: 600.0,
+    fox: false,
+    live: false,
+    lights: 0,
+    model_lights: false,
+};
+
 /// Frames a tick in the `live` scenes (a 30 Hz sim at 60 frames a second).
 const LIVE_FRAMES: usize = 2;
 
-/// The game parameter of `live-fox`: 10,000 foxes a side with the bases on a
-/// 2,400 m square, so the two discs start 35 m apart and by tick 300 fight
-/// along their edges around (1200, 1200): every tick foxes aim, fire,
-/// flinch and fall.
-const BATTLE_PARAM: u64 = 2400 << 24 | 10_000 << 40;
+/// The bases of `live-fox`: 1,465 m apart, so the two discs of 10,000 foxes
+/// start 50 m apart and by tick 300 fight along their edges around
+/// (1800, 1360): every tick foxes aim, fire, flinch and fall.
+const CLASH_BASES: [[f32; 2]; 2] = [[1412.0, 740.0], [2180.0, 1988.0]];
 
 /// The passes the offscreen graph adds to copy the image to the host
 /// (`TerrainOutput::Readback`): left out of `gpu_total`, since their time
@@ -324,392 +350,205 @@ const SMALL_PASS_NS: f64 = 2_048.0;
 /// Minimum warm-up per scene, after the `--warmup` frames.
 const WARMUP_SECONDS: f32 = 1.0;
 
-/// Allyteam 0's base on the 2560-cell maps (15% in), the centre of its
-/// disc of 10,000 foxes (about 680 m in radius).
-const BASE: f32 = 3072.0;
+/// Allyteam 0's base (its x and z), the centre of its disc of 10,000 foxes
+/// (about 710 m in radius).
+const BASE: f32 = 1500.0;
 const ARMY: [f32; 5] = [BASE, BASE, 1700.0, 0.4, 0.85];
-const CLOSE: [f32; 5] = [BASE, BASE, 500.0, 0.4, 0.6];
-
-const COAST: Scene = Scene {
-    name: "water-overview",
-    about: "coast and river mouth from the overview camera (1,000 foxes a side at the coast's start points, out of view)",
-    map: MapKind::Coast,
-    map_cells: 768,
-    units: 1_000,
-    tileset: Some("temperate"),
-    camera: [2910.0, 3520.0, 2200.0, 0.20, 0.85],
-    path: Path::Fixed,
-    explosions: 0,
-    spread: 250.0,
-    fox: false,
-    live: false,
-    lights: 0,
-    model_lights: false,
-};
+const NEAR: [f32; 5] = [BASE, BASE, 900.0, 0.4, 0.7];
 
 const SCAR_CLOSE: Scene = Scene {
     name: "scar-close",
-    about: "a fixed scar on dry terrain at close zoom, no particles",
-    map: MapKind::Land,
-    map_cells: 256,
-    units: 0,
-    tileset: None,
-    camera: [1024.0, 1024.0, 16.0, 0.4, 0.85],
-    path: Path::Fixed,
-    explosions: 0,
+    about: "a fixed scar on flat ground at close zoom, no particles",
+    palette: true,
+    camera: [BASE, BASE, 16.0, 0.4, 0.85],
     spread: 120.0,
-    fox: false,
-    live: false,
-    lights: 0,
-    model_lights: false,
+    ..CLOSE
+};
+
+const WATER: Scene = Scene {
+    name: "water-overview",
+    about: "a pond and the river from above (no units)",
+    water: super::WaterQuality::Full,
+    camera: [3380.0, 1548.0, 1400.0, 0.20, 0.85],
+    ..CLOSE
 };
 
 const SCENES: [Scene; 26] = [
     SCAR_CLOSE,
     Scene {
         name: "scar-orbit",
-        about: "a fixed scar on dry terrain during a full camera orbit",
+        about: "a fixed scar on flat ground during a full camera orbit",
         path: Path::Orbit,
         ..SCAR_CLOSE
     },
     Scene {
         name: "scar-far",
-        about: "dry terrain from strategic zoom for sparse or dense fixed scars",
-        camera: [1024.0, 1024.0, 600.0, 0.4, 0.85],
+        about: "flat ground from strategic zoom for sparse or dense fixed scars",
+        camera: [BASE, BASE, 600.0, 0.4, 0.85],
         ..SCAR_CLOSE
     },
     Scene {
         name: "overview",
-        about: "water crossing map, the middle from 3 km (10k units, none under the camera at tick 300), temperate",
-        map: MapKind::Water,
-        map_cells: 2560,
+        about: "the middle of the map from 3 km (10k units a side, none under the camera at tick 300)",
         units: 10_000,
-        tileset: Some("temperate"),
-        camera: [10240.0, 10240.0, 3000.0, 0.0, 0.9],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        camera: [4096.0, 4096.0, 3000.0, 0.0, 0.9],
+        ..CLOSE
     },
     Scene {
         name: "army",
-        about: "water crossing map, allyteam 0's disc of 10,000 units from above (20k in the match), temperate",
-        map: MapKind::Water,
-        map_cells: 2560,
+        about: "allyteam 0's disc of 10,000 units from above (20k in the match)",
         units: 10_000,
-        tileset: Some("temperate"),
         camera: ARMY,
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "orbit",
-        about: "water crossing map, one orbit around the river at a low angle (10k units in the match), temperate",
-        map: MapKind::Water,
-        map_cells: 2560,
+        about: "one orbit around the causeway at a low angle (10k units a side in the match)",
         units: 10_000,
-        tileset: Some("temperate"),
-        camera: [10320.0, 13200.0, 1500.0, 0.0, 0.45],
+        camera: [4096.0, 4096.0, 1500.0, 0.0, 0.45],
         path: Path::Orbit,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
-    Scene {
-        name: "close",
-        about: "water crossing map, close-up of the ground at allyteam 0's base, no units, temperate",
-        map: MapKind::Water,
-        map_cells: 2560,
-        units: 0,
-        tileset: Some("temperate"),
-        camera: CLOSE,
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
-    },
+    CLOSE,
     Scene {
         name: "palette",
         about: "as close, with the per-material palette instead of a tileset",
-        map: MapKind::Water,
-        map_cells: 2560,
-        units: 0,
-        tileset: None,
-        camera: CLOSE,
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        palette: true,
+        ..CLOSE
     },
     Scene {
         name: "battle",
         about: "as army, closer, with 2 explosions a frame among the units (about 40k live particles; each leaves a scorch mark, so about 700 decals by the end)",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
-        camera: [BASE, BASE, 900.0, 0.4, 0.7],
-        path: Path::Fixed,
+        camera: NEAR,
         explosions: 2,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "scorched",
         about: "as battle without units, close (120 m), its 2 explosions a frame over 100 m: overlapping scorch marks fill most of the view (the decals' measure)",
-        map: MapKind::Water,
-        map_cells: 2560,
-        units: 0,
-        tileset: Some("temperate"),
         camera: [BASE, BASE, 120.0, 0.4, 0.7],
-        path: Path::Fixed,
         explosions: 2,
         spread: 100.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "army-fox",
         about: "as army, the 10,000 Foxes (1,728 vertices, 24 joints) animated by the sim",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
         camera: ARMY,
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
         fox: true,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "army-model-lights",
         about: "as army-fox, each Fox carrying a point light: the pass appends one light per unit in view",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
         camera: ARMY,
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
         fox: true,
-        live: false,
-        lights: 0,
         model_lights: true,
+        ..CLOSE
     },
     Scene {
         name: "live-fox",
         about: "the battle: 10,000 foxes a side, the bases closer, the two discs meeting; the sim running, a tick every second frame, its animation records packed and uploaded",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
-        camera: [1200.0, 1200.0, 1800.0, 0.4, 0.85],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
+        starts: Some(CLASH_BASES),
+        camera: [1796.0, 1364.0, 1800.0, 0.4, 0.85],
         fox: true,
         live: true,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "battle-mech",
-        about: "as ae-client --battle: 10,000 mechs a side (the skirmish models) at tick 300 on a 3,600 m square, every unit in its own look, the sim still; from --battle's camera",
-        map: MapKind::Water,
-        map_cells: 2560,
+        about: "as ae-client --battle: 10,000 mechs a side (the skirmish models) at tick 300, every unit in its own look, the sim still; from --battle's camera",
         units: 10_000,
-        tileset: Some("temperate"),
+        starts: Some(super::BATTLE_BASES),
         camera: super::BATTLE_CAMERA,
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "battle2-mech",
-        about: "as ae-client --battle2: 10,000 mechs a side at tick 300, the bases either side of the causeway over the water map's river, every unit in its own look, the sim still; from --battle2's camera",
-        map: MapKind::Water,
-        map_cells: 2560,
+        about: "as ae-client --battle2: 10,000 mechs a side at tick 300, the bases either side of the river's causeway, every unit in its own look, the sim still; from --battle2's camera",
         units: 10_000,
-        tileset: Some("temperate"),
+        starts: Some(super::BRIDGE_BASES),
         camera: super::BRIDGE_CAMERA,
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "near-fox",
         about: "as army-fox, closer (fewer units, larger on screen)",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
         camera: [BASE, BASE, 600.0, 0.4, 0.7],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
         fox: true,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "lights-200",
         about: "as battle without explosions, 200 fixed point lights over 800 m around the target (ranges 15-45 m)",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
-        camera: [BASE, BASE, 900.0, 0.4, 0.7],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
+        camera: NEAR,
         lights: 200,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "lights-1000",
         about: "as lights-200 with 1000 lights",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
-        camera: [BASE, BASE, 900.0, 0.4, 0.7],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
+        camera: NEAR,
         lights: 1000,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "lights-4000",
         about: "as lights-200 with 4000 lights",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
-        camera: [BASE, BASE, 900.0, 0.4, 0.7],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
+        camera: NEAR,
         lights: 4000,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "lights-low",
         about: "1000 lights as lights-1000, the camera low (600 m, pitch 0.3: the view reaches far into the distance)",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 10_000,
-        tileset: Some("temperate"),
         camera: [BASE, BASE, 600.0, 0.4, 0.3],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
         lights: 1000,
-        model_lights: false,
+        ..CLOSE
     },
     Scene {
         name: "cliffs",
-        about: "generated 1024 map, steep cliffs at a low angle, temperate",
-        map: MapKind::Generated,
-        map_cells: 1024,
-        units: 0,
-        tileset: Some("temperate"),
-        camera: [4100.0, 4100.0, 900.0, 0.6, 0.45],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        about: "mesas with steep cliffs at a low angle, no units",
+        camera: [3100.0, 2684.0, 900.0, 0.6, 0.45],
+        ..CLOSE
     },
-    COAST,
+    WATER,
     Scene {
         name: "water-close",
-        about: "coast shelf and shallows from a low camera",
-        camera: [2580.0, 3650.0, 230.0, 0.10, 0.26],
-        ..COAST
+        about: "the pond's shallows from a low camera",
+        camera: [3380.0, 1548.0, 230.0, 0.10, 0.26],
+        ..WATER
     },
     Scene {
         name: "water-under",
-        about: "below the coast surface",
-        camera: [4816.0, 2800.0, 22.0, 0.10, -1.00],
-        ..COAST
+        about: "below the river's surface",
+        camera: [7036.0, 1196.0, 22.0, 0.10, -1.00],
+        ..WATER
     },
     Scene {
         name: LASERS,
         about: "the beams' test range (`--set beams.show=N`, 100 without it), particles and decals on, no units in view",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 4,
-        tileset: Some("temperate"),
-        camera: [1780.0, 1775.0, 130.0, 0.6, 0.7],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
-        live: false,
-        lights: 0,
-        model_lights: false,
+        camera: [2180.0, 1988.0, 130.0, 0.6, 0.7],
+        ..CLOSE
     },
     Scene {
         name: LIVE_MECH,
         about: "as ae-client --battle with 1,000 mechs a side where they fight: the sim running, a tick every second frame, particles and decals on",
-        map: MapKind::Water,
-        map_cells: 2560,
         units: 1_000,
-        tileset: Some("temperate"),
-        camera: [1800.0, 1800.0, 500.0, 0.6, 0.8],
-        path: Path::Fixed,
-        explosions: 0,
-        spread: 600.0,
-        fox: false,
+        starts: Some(super::BATTLE_BASES),
+        camera: [3140.0, 2084.0, 500.0, 0.6, 0.8],
         live: true,
-        lights: 0,
-        model_lights: false,
+        ..CLOSE
     },
 ];
 
@@ -733,28 +572,17 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     if scene.name == LASERS {
         o.set += "beams.show=100\n";
     }
-    if scene.name == "battle-mech" || scene.name == LIVE_MECH {
-        // As `ae-client --battle`: both bots, every unit in its own look.
+    if matches!(scene.name, "battle-mech" | "battle2-mech" | LIVE_MECH) {
+        // As `ae-client --battle` and `--battle2`: both bots, every unit in its own look.
         super::skirmish_defaults(&mut o, true, false)?;
         o.observer = None;
         o.own_bot = true;
-        o.param = Some(super::BATTLE_SIDE << 24 | (o.units as u64) << 40);
-    } else if scene.name == "battle2-mech" {
-        // As `ae-client --battle2`: the bases from the start points.
-        super::skirmish_defaults(&mut o, true, false)?;
-        o.observer = None;
-        o.own_bot = true;
-        o.param = Some((o.units as u64) << 40);
-        o.starts = super::BRIDGE_BASES.to_vec();
     } else if o.units > 0 {
         // Seen by allyteam 0: only allyteam 1 has a bot.
         super::skirmish_defaults(&mut o, false, true)?;
         o.observer = Some(0);
         if let Some(models) = fox.filter(|_| scene.fox) {
             o.models = models;
-        }
-        if scene.name == "live-fox" {
-            o.param = Some(BATTLE_PARAM);
         }
     }
     o.particles_full = b.particles_full;
@@ -768,21 +596,18 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     if scene.name.starts_with("scar-") || b.scar_count.is_some() {
         o.particles = false;
     }
-    o.map = scene.map;
-    o.water_quality = b.water_quality.unwrap_or(if matches!(scene.map, MapKind::Coast) {
-        super::WaterQuality::Full
-    } else {
-        super::WaterQuality::M7
-    });
+    o.content
+        .get_or_insert_with(|| super::skirmish_content().to_string_lossy().into_owned());
+    super::load_own_map(&mut o, scene.palette)?;
+    o.starts = scene.starts.map(Vec::from).unwrap_or_default();
+    o.water_quality = b.water_quality.unwrap_or(scene.water);
     o.reflection_scale = b.reflection_scale;
-    o.map_cells = scene.map_cells;
-    o.tileset = scene.tileset.map(str::to_string);
     o.camera = Some(b.camera.unwrap_or(scene.camera));
     o.shadows = b.shadows;
     o.shadow_lod = b.shadow_lod.clone();
     if scene.name == "water-under" {
-        // The eye is about 3 m below the 42 m surface, facing up into it.
-        o.camera_focus = Some(57.5);
+        // The eye is about 2 m below the 12 m surface, facing up into it.
+        o.camera_focus = Some(28.5);
     }
     o.quake = 0;
     o.ticks = if scene.name == LIVE_MECH {
@@ -793,17 +618,15 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     Ok(o)
 }
 
-/// The terrain of a map and its nav terrain, built once per map.
-type Sources = BTreeMap<(u8, i32), (Arc<TerrainSource>, Option<Arc<Terrain>>)>;
+/// What makes one sim's units: the units a side, the start points (bits) and
+/// whether they wear models.
+type SimKey = (u32, Vec<[u32; 2]>, bool);
 
-/// A scene's sim at its tick, built once per map and unit set.
-type Sims = BTreeMap<(u8, i32, u32, bool), super::sim::Sim>;
-
-/// Map sources and sims, built once per map.
+/// The map and the sims at their tick, built once.
 #[derive(Default)]
 struct Cache {
-    sources: Sources,
-    sims: Sims,
+    source: Option<Arc<TerrainSource>>,
+    sims: BTreeMap<SimKey, super::sim::Sim>,
     /// The content's fox for the skirmish looks, and the same with a light.
     fox: Option<Vec<ClassModel>>,
     fox_light: Option<Vec<ClassModel>>,
@@ -811,20 +634,20 @@ struct Cache {
 
 impl Cache {
     fn source(&mut self, o: &Options) -> Result<Arc<TerrainSource>> {
-        let key = (o.map as u8, o.map_cells);
-        if let std::collections::btree_map::Entry::Vacant(e) = self.sources.entry(key) {
-            let (source, nav) = terrain_source(o)?;
-            e.insert((Arc::new(source), nav));
+        if let Some(source) = &self.source {
+            return Ok(source.clone());
         }
-        Ok(self.sources[&key].0.clone())
+        let (source, _) = terrain_source(o)?;
+        Ok(self.source.insert(Arc::new(source)).clone())
     }
 
     /// The sim at tick `o.ticks` (it only streams from here, which
     /// changes nothing of it).
     fn sim(&mut self, o: &Options) -> Result<Option<&mut super::sim::Sim>> {
         let Some(s) = sim_options(o) else { return Ok(None) };
-        let key = (o.map as u8, o.map_cells, o.units, !o.models.is_empty());
-        if let std::collections::btree_map::Entry::Vacant(e) = self.sims.entry(key) {
+        let starts = o.starts.iter().map(|p| p.map(f32::to_bits)).collect();
+        let key = (o.units, starts, !o.models.is_empty());
+        if let std::collections::btree_map::Entry::Vacant(e) = self.sims.entry(key.clone()) {
             let started = Instant::now();
             let mut sim = super::sim::Sim::new(&s, None)?;
             for _ in 0..o.ticks {
@@ -1111,13 +934,15 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         }
     }
     let counted: Vec<bool> = names.iter().map(|n| !READBACK_PASSES.contains(&n.as_str())).collect();
-    let passes: Vec<(&String, Sample)> = names
+    // Each pass's median and its 10th-percentile frame (`ns` sorts).
+    let passes: Vec<(&String, Sample, f64)> = names
         .iter()
         .enumerate()
         .filter(|(p, _)| counted[*p])
         .map(|(p, name)| {
             let mut times: Vec<f64> = gpu_frames.iter().map(|f| f[p] as f64).collect();
-            (name, ns(&mut times))
+            let sample = ns(&mut times);
+            (name, sample, times[((times.len() - 1) as f64 * 0.1).round() as usize])
         })
         .collect();
     // `gpu_total` is the sum of the passes' medians. The median of each
@@ -1137,18 +962,30 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         .collect();
     let per_frame = ns(&mut total);
     let summed = Sample {
-        median_ns: passes.iter().map(|(_, s)| s.median_ns).sum(),
-        min_ns: passes.iter().map(|(_, s)| s.min_ns).sum(),
+        median_ns: passes.iter().map(|(_, s, _)| s.median_ns).sum(),
+        min_ns: passes.iter().map(|(_, s, _)| s.min_ns).sum(),
         ..per_frame
     };
     report.time("gpu_total", summed);
-    for (name, sample) in passes {
-        // GPU timers tick in about a microsecond: allow a couple of ticks.
-        let tolerance = SMALL_PASS_NS / sample.median_ns.max(1.0);
-        if tolerance > Thresholds::default().time {
-            report.time_with_tolerance(&format!("pass/{name}"), sample, tolerance);
-        } else {
-            report.time(&format!("pass/{name}"), sample);
+    for (name, sample, low) in passes {
+        for (metric, sample) in [
+            ("pass", sample),
+            (
+                "p10",
+                Sample {
+                    median_ns: low,
+                    spread: 0.0,
+                    ..sample
+                },
+            ),
+        ] {
+            // GPU timers tick in about a microsecond: allow a couple of ticks.
+            let tolerance = SMALL_PASS_NS / sample.median_ns.max(1.0);
+            if tolerance > Thresholds::default().time {
+                report.time_with_tolerance(&format!("{metric}/{name}"), sample, tolerance);
+            } else {
+                report.time(&format!("{metric}/{name}"), sample);
+            }
         }
     }
     // The readback copy, on its own: outside `gpu_total` (host bus), but
@@ -1212,16 +1049,14 @@ mod water_scenes {
     use ae_render::terrain::view::TerrainView;
 
     #[test]
-    fn declares_three_distinct_coast_camera_fixtures() {
+    fn declares_three_distinct_water_cameras() {
         let scenes = select_scenes("water-overview,water-close,water-under").unwrap();
         let options = BenchOptions::default();
         let cameras = scenes
             .iter()
             .map(|scene| {
                 let o = options_for(scene, &options, None).unwrap();
-                assert!(matches!(o.map, MapKind::Coast));
                 assert_eq!(o.water_quality, crate::WaterQuality::Full);
-                assert!(o.units > 0);
                 assert_eq!(o.camera_focus.is_some(), scene.name == "water-under");
                 if scene.name == "water-under" {
                     let (source, _) = crate::terrain_source(&o).unwrap();
@@ -1231,7 +1066,7 @@ mod water_scenes {
                     let camera = view.resolved_camera(&source);
                     let eye = camera.eye(|xz| source.height_at(xz));
                     let depth = source.info.water_level.unwrap() - eye.y;
-                    assert!((depth - 3.0).abs() < 0.2, "underwater camera depth: {depth}");
+                    assert!((depth - 2.0).abs() < 0.2, "underwater camera depth: {depth}");
                 }
                 o.camera.unwrap()
             })

@@ -23,6 +23,9 @@ use ash::vk;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "support/tilesets.rs"]
+mod tilesets;
+
 const EXTENT: vk::Extent2D = vk::Extent2D {
     width: 1280,
     height: 720,
@@ -98,12 +101,12 @@ impl Case {
     }
 
     /// The scene's settings and flags as the client's `scene_inputs` makes
-    /// them (the temperate tileset, shadows, particles, the generated
+    /// them (the mars tileset, shadows, particles, the generated
     /// scorch mark).
     fn dot(self) -> String {
         let source = source(self.wet);
         let view = Arc::new(Mutex::new(TerrainView::new(&source)));
-        let tileset = Arc::new(ae_render::terrain::tileset::temperate(32));
+        let tileset = Arc::new(tilesets::mars());
         let ground = Ground::new(source, Some(tileset), true);
         let mut inputs = GameInputs::new(ground, view, self.output == Output::Readback)
             .with_shadows()

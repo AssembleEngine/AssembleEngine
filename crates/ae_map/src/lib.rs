@@ -36,7 +36,8 @@ pub const TYPES_PNG: &str = "types.png";
 pub const VERSION: u32 = 2;
 /// Highest ground height, decimetres.
 pub const MAX_HEIGHT: u16 = 2400;
-/// Material names by id (`ae_nav::terrain::Material`).
+/// Material names by id (`ae_nav::terrain::Material`), of a map that does
+/// not name its own ([`MapInfo::materials`]).
 pub const MATERIALS: [&str; 7] = ["grass", "forest", "sand", "rock", "water", "road", "mud"];
 
 /// One terrain type: what a cell of it is.
@@ -48,7 +49,7 @@ pub struct TerrainType {
     pub cost: u8,
     #[serde(default)]
     pub solid: bool,
-    /// One of [`MATERIALS`].
+    /// One of the map's [`MapInfo::materials`].
     pub material: String,
 }
 
@@ -147,6 +148,9 @@ impl Default for WaterLook {
     }
 }
 
+/// Most materials a map has (what the ground's shader blends between).
+pub const MAX_MATERIALS: usize = 8;
+
 /// `map.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,16 +164,36 @@ pub struct MapInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_level: Option<i16>,
     pub types: Vec<TerrainType>,
+    /// The materials the types show, by name, at most [`MAX_MATERIALS`]:
+    /// the tileset has a material of each name, and a cell is drawn as its
+    /// own, nothing else. The sim knows two by their place: it shows a cell it
+    /// blocks as the fourth (`Material::Rock`) and one it opens again as the
+    /// first. Without the field, [`MATERIALS`].
+    #[serde(default = "standard", skip_serializing_if = "is_standard")]
+    pub materials: Vec<String>,
     /// Start points, world units.
     #[serde(default)]
     pub starts: Vec<[f32; 2]>,
     #[serde(default)]
     pub description: String,
+    /// The material tileset the map is drawn with, by name: one of the
+    /// content's `tilesets/` or a procedural one; `None` (and no field in the
+    /// file) leaves it to the client. Only drawn: the sim never reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tileset: Option<String>,
     /// The water stack's settings ([`WaterLook`]); `None` (and no field in
     /// the file) leaves the look to the client (`ae-client`: the
     /// prototype's sea), and older archives round-trip byte for byte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water: Option<WaterLook>,
+}
+
+fn standard() -> Vec<String> {
+    MATERIALS.map(String::from).to_vec()
+}
+
+fn is_standard(names: &Vec<String>) -> bool {
+    *names == MATERIALS
 }
 
 /// A loaded map: its info, the ground's height at each corner of the cells
@@ -242,11 +266,17 @@ impl GameMap {
             "{MAP_JSON}: {} terrain types (1..=256)",
             info.types.len()
         );
+        let names = &info.materials;
+        ensure!(
+            (1..=MAX_MATERIALS).contains(&names.len()),
+            "{MAP_JSON}: {} materials (1..={MAX_MATERIALS})",
+            names.len()
+        );
         for t in &info.types {
             ensure!(t.cost >= 1, "terrain type {}: cost 0 (1..=255)", t.name);
             ensure!(
-                MATERIALS.contains(&t.material.as_str()),
-                "terrain type {}: material {:?} (one of {MATERIALS:?})",
+                names.contains(&t.material),
+                "terrain type {}: material {:?} (one of {names:?})",
                 t.name,
                 t.material
             );
@@ -307,7 +337,7 @@ impl GameMap {
             .info
             .types
             .iter()
-            .map(|t| MATERIALS.iter().position(|m| *m == t.material).unwrap() as u8)
+            .map(|t| self.info.materials.iter().position(|m| *m == t.material).unwrap() as u8)
             .collect();
         let of_type = |f: &dyn Fn(usize) -> u8| -> Vec<u8> { self.types.iter().map(|&k| f(k as usize)).collect() };
         let ground = GroundVersion::from_corners(
@@ -363,8 +393,10 @@ impl GameMap {
                 seed: t.seed,
                 water_level,
                 types: types_table,
+                materials: standard(),
                 starts,
                 description: description.into(),
+                tileset: None,
                 water: None,
             },
             corners,
@@ -429,6 +461,33 @@ mod tests {
     /// Both crossing maps and the M16 coast map survive export, an archive
     /// and loading, bit for bit (nav digests and start points included), and
     /// the files are deterministic. The coast's own starts are on dry land.
+    /// The client's default map (`tools/maps/mesas.py`): it names its
+    /// tileset, has two starts on open ground, and a half turn maps it onto
+    /// itself, so both sides play the same ground.
+    #[test]
+    fn the_mesas_are_the_same_for_both_sides() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/maps/mesas");
+        let mut vfs = Vfs::new();
+        vfs.mount(dir).unwrap();
+        let map = GameMap::load(&vfs).unwrap();
+        assert_eq!(map.info.tileset.as_deref(), Some("mars"));
+        assert_eq!(map.info.materials[1], "rippled sand");
+        let shown = map.to_terrain().material(0, 0) as usize;
+        let type_ = &map.info.types[map.types[0] as usize];
+        assert_eq!(map.info.materials[shown], type_.material, "by the map's own names");
+        assert!(map.corners.iter().eq(map.corners.iter().rev()));
+        assert!(map.types.iter().eq(map.types.iter().rev()));
+        let [a, b] = map.info.starts[..] else {
+            panic!("{} starts", map.info.starts.len())
+        };
+        assert_eq!(a.map(|v| map.extent() - v), b);
+        let cell = a.map(|v| (v / NavConfig::default().cell_size) as i32);
+        assert!(!map.to_terrain().blocked_xy(cell[0], cell[1]));
+        // The name survives a round trip, as the rest does.
+        let json = map.files().unwrap()[MAP_JSON].clone();
+        assert_eq!(serde_json::from_slice::<MapInfo>(&json).unwrap(), map.info);
+    }
+
     #[test]
     fn generated_maps_round_trip_through_a_package() {
         for (name, t, starts) in [

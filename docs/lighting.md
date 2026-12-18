@@ -405,6 +405,9 @@ The sky is shaded where the visibility buffer holds no surface (`terrain.frag`, 
     texture up where the ray to the sun meets the layer's base, one sample at a coarse mip. The sky
     light is not shaded. H turns them off with the other shadows.
   - **The water** reflects them from one blurred sample.
+  - **A shadow has no outline**: it deepens from the cloud's edge to its middle over hundreds of
+    metres. With a sharp edge, and half the sun taken, the shadows on open sand read as stains in the
+    ground.
   - **Wind**: both follow the animation clock, so Pause stops them.
 
 `--clouds X` sets the cover. The module's other settings go through `--set`:
@@ -412,7 +415,7 @@ The sky is shaded where the visibility buffer holds no surface (`terrain.frag`, 
 | Setting | Default | Meaning |
 |---|---|---|
 | `clouds.cover` | 0 (the client sends 0.45) | share of the sky covered; 0 declares no texture or pass |
-| `clouds.shadow` | 0.5 | share of the direct sun a thick cloud takes |
+| `clouds.shadow` | 0.35 | share of the direct sun a thick cloud takes |
 | `clouds.height` | 800 | metres from the top of the map's height range to the base |
 | `clouds.wind` | 14 | metres a second |
 
@@ -852,7 +855,7 @@ it say so below and in `tests/gpu.rs`.
   `[4.593, 0.038, -0.054]`, decodes from an HDR10 P3 frame back to
   `[3.789, 0.187, 0.032]` (still outside BT.709, `-0.054` blue): the display intermediate kept the working space and only
   `post.encode` mapped the gamut, once. The release explosion capture
-  (`--map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12
+  (the old `--map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12
   --capture-frames 10`) changes accordingly against 0ae663c: 5.22% of pixels differ
   (mean channel 0.249, max 63) and the brightest 200 pixels' mean goes from
   (239.5, 233.8, 158.9) to (239.6, 228.2, 102.4). An SDR frame with no explosion is byte-identical to
