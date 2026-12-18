@@ -115,7 +115,7 @@ vec3 hue(float h) {
 #define tileAlbedo AE_S2D_ARRAY(4, 2) // rgb albedo, a height
 #define tileNormal AE_S2D_ARRAY(5, 2) // rg tangent-space normal
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform TilesetUBO {
-    uvec4 materials[8]; // per material id: x ground layer, y cliff layer
+    uvec4 materials[8]; // per material id: x ground layer, y cliff layer, z overlay layer
     vec4 layers[8];     // x repeats per world unit, y normal strength, z flags (bit 0
                         // triplanar, bit 1 directional), w unused
     vec4 means[8];      // per layer: mean albedo (linear) and height
@@ -123,7 +123,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
     vec4 params;        // x, y cliff slope start/end, z blend depth, w detail tilt
     vec4 warp;          // x boundary warp (cells), y 1 / its feature size (world units),
                         // z macro variation, w 1 / its feature size
-    vec4 antiTiling;    // x anti-tiling degree (0..1)
+    vec4 antiTiling;    // x anti-tiling degree (0..1), y the overlays' greatest weight
 } ae_TilesetUBO[];
 #define tiles ae_TilesetUBO[AE_BUF(6)]
 
@@ -326,6 +326,11 @@ const vec3 LAYER_COLORS[8] = vec3[](
     vec3(0.10, 0.75, 0.10), vec3(0.05, 0.35, 0.10), vec3(0.95, 0.85, 0.25), vec3(0.55, 0.55, 0.60),
     vec3(0.15, 0.35, 0.95), vec3(0.90, 0.45, 0.10), vec3(0.45, 0.25, 0.10), vec3(0.95, 0.10, 0.85));
 
+// A material's overlay (`tileset`): the field's values over which it comes
+// in, and its mean share of the material's ground for the distant view.
+const vec2 OVERLAY_EDGE = vec2(0.50, 0.66);
+const float OVERLAY_MEAN = 0.35;
+
 struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; };
 
 // Two-level blending. Broad masks: the material cells around the pixel
@@ -424,9 +429,9 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         }
     }
 
-    Tap taps[3];
-    uint layer[3];
-    float w[3];
+    Tap taps[4];
+    uint layer[4];
+    float w[4];
     // Explicit gradients make branching safe: a material without a share, or
     // with the first one's layer, reuses its tap (inside a material it does),
     // and the cliff layer is sampled only where the cliff mask is not 0.
@@ -458,7 +463,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // The noise's mips average each field out once it is finer than a pixel.
     float middle = smoothstep(0.11, 0.55, footprint);
     float deposit = 0.5;
-    if (middle > 0.0) {
+    {
         mat2 a = mat2(0.8, 0.6, -0.6, 0.8) / 840.0;
         mat2 b = mat2(0.6, -0.8, 0.8, 0.6) / 224.0;
         float broad = fieldNoise(a * P.xz, footprint / 840.0);
@@ -466,6 +471,19 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         deposit = 0.63 * broad + 0.37 * fine;
     }
     float settle = middle * smoothstep(0.18, 0.78, deposit) * (1.0 - cliff);
+    // The first material's overlay: a second ground layer the same field
+    // lays over it by region, a candidate of the height blend below like
+    // a neighbouring material, so its edge frays along both layers'
+    // relief. It gives way where a second material comes in (the two
+    // change places at equal shares), and from a few hundred metres the
+    // regions, by then a speckle, give way to their mean share.
+    layer[3] = tiles.materials[mats[0]].z;
+    float over = smoothstep(OVERLAY_EDGE.x, OVERLAY_EDGE.y, deposit);
+    over = mix(over, OVERLAY_MEAN, smoothstep(0.3, 1.2, footprint));
+    over *= tiles.antiTiling.y * smoothstep(0.0, 0.6, wc[0] - wc[1]);
+    w[3] = layer[3] != layer[0] ? over * w[0] : 0.0;
+    w[0] -= w[3];
+    taps[3] = w[3] > 0.0 ? groundTap(layer[3], P, dx, dy, n) : taps[0];
     // Submerged sand retains its mapped extent. As the water deepens
     // the fine ripple bands scatter into that layer's average colour.
     float submerged = u.water.y * smoothstep(0.0, 0.9, u.water.x - bed);
@@ -473,10 +491,10 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // The layers' relief frays the boundaries on land while a pixel still
     // resolves it. Under water, where the ripples themselves scatter away,
     // it would only comb the edges of the rock and weed beds.
-    float filtered[3];
-    float tall[3];
+    float filtered[4];
+    float tall[4];
     float top = -1e9;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         filtered[i] = smoothstep(0.055, 0.14, footprint * tiles.layers[layer[i]].x);
         filtered[i] = mix(filtered[i], 1.0, 0.64 * settle);
         filtered[i] = mix(filtered[i], 1.0, 0.86 * submerged);
@@ -489,7 +507,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float total = 0.0;
     float relief = 0.0;
     float variance = 0.0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         float b = w[i] > 0.0 ? max(tall[i] + w[i] - floorH, 0.0) : 0.0;
         // Keep the height-defined rock edge across a sloping cliff.
         b = mix(b, w[i] * tiles.params.z, coverage);

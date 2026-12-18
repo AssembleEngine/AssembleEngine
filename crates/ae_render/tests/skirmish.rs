@@ -5494,11 +5494,26 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
         let at_degree = |degree: f32| {
             let mut t = on.clone();
             t.anti_tiling = degree;
+            // An overlay covers the layer by region: measure the repeat bare.
+            t.overlay = 0.0;
             shot(t)
         };
         let (luma_off, period) = at_degree(0.0);
         let (luma_soft, _) = at_degree(0.1);
         let (luma_on, _) = at_degree(1.0);
+        // The material's overlay layer shows over part of the view.
+        assert!(on.overlay > 0.0, "the tileset's overlays are on by default");
+        let (luma_over, _) = shot(on.clone());
+        let changed = luma_over
+            .iter()
+            .zip(&luma_on)
+            .filter(|(a, b)| (*a - *b).abs() > 4.0)
+            .count();
+        eprintln!(
+            "layer {layer}: the overlay changes {changed} of {} pixels",
+            luma_on.len()
+        );
+        assert!(changed > luma_on.len() / 20, "the overlay shows: {changed} pixels");
         // A margin inside the map (it spans the view and more).
         let (w, h, m) = (320usize, 240usize, 8usize);
         let stats = |l: &[f64]| {

@@ -83,6 +83,10 @@ pub struct MaterialLayers {
     pub ground: u8,
     /// On slopes past the cliff threshold.
     pub cliff: u8,
+    /// A second ground layer laid over `ground` by region (the tileset's
+    /// `overlay`), blended by height like a boundary between materials;
+    /// `ground` itself for none.
+    pub overlay: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +118,10 @@ pub struct Tileset {
     /// a smooth noise of features `.1` world units, so a layer's repeats do
     /// not line up into a visible grid at a distance.
     pub macro_variation: (f32, f32),
+    /// The materials' overlay layers, 0..=1: the greatest weight an overlay
+    /// takes from its material's ground layer (0: none). A broad field
+    /// places it in regions tens of metres across.
+    pub overlay: f32,
 }
 
 /// The tileset's uniform block (`TilesetUBO` in `terrain.frag`),
@@ -137,7 +145,7 @@ pub struct TilesetUbo {
     /// x: boundary warp (cells); y: 1 / its feature size (world units);
     /// z: macro variation; w: 1 / its feature size.
     pub warp: [f32; 4],
-    /// x: anti-tiling degree (0..1).
+    /// x: anti-tiling degree (0..1); y: the overlays' greatest weight (0..1).
     pub anti_tiling: [f32; 4],
 }
 
@@ -187,12 +195,16 @@ impl Tileset {
             }
         }
         for (id, m) in self.materials.iter().enumerate() {
-            if m.ground as usize >= self.layers.len() || m.cliff as usize >= self.layers.len() {
+            if [m.ground, m.cliff, m.overlay]
+                .iter()
+                .any(|&l| l as usize >= self.layers.len())
+            {
                 return Err(format!(
-                    "tileset `{}`: material {id} uses layer {} / {} of {}",
+                    "tileset `{}`: material {id} uses layer {} / {} / {} of {}",
                     self.name,
                     m.ground,
                     m.cliff,
+                    m.overlay,
                     self.layers.len()
                 ));
             }
@@ -204,6 +216,12 @@ impl Tileset {
             || !positive(self.macro_variation.1)
         {
             return Err(format!("tileset `{}`: warp {:?} out of range", self.name, self.warp));
+        }
+        if !(0.0..=1.0).contains(&self.overlay) {
+            return Err(format!(
+                "tileset `{}`: overlay {} out of range",
+                self.name, self.overlay
+            ));
         }
         if !(0.0..=1.0).contains(&self.anti_tiling) {
             return Err(format!(
@@ -223,7 +241,7 @@ impl Tileset {
     pub fn ubo(&self) -> TilesetUbo {
         let mut u = TilesetUbo::default();
         for (slot, m) in u.materials.iter_mut().zip(&self.materials) {
-            *slot = [m.ground as u32, m.cliff as u32, 0, 0];
+            *slot = [m.ground as u32, m.cliff as u32, m.overlay as u32, 0];
         }
         for (slot, l) in u.layers.iter_mut().zip(&self.layers) {
             let s = &l.settings;
@@ -248,7 +266,7 @@ impl Tileset {
             self.macro_variation.0,
             1.0 / self.macro_variation.1,
         ];
-        u.anti_tiling = [self.anti_tiling, 0.0, 0.0, 0.0];
+        u.anti_tiling = [self.anti_tiling, self.overlay, 0.0, 0.0];
         u
     }
 
@@ -712,13 +730,23 @@ fn build(
         detail_tilt: 0.35,
         warp: (2.0, 40.0),
         macro_variation: (0.25, 120.0),
+        overlay: 1.0,
     };
     debug_assert_eq!(t.validate(), Ok(()));
     t
 }
 
 const fn m(ground: u8, cliff: u8) -> MaterialLayers {
-    MaterialLayers { ground, cliff }
+    MaterialLayers {
+        ground,
+        cliff,
+        overlay: ground,
+    }
+}
+
+/// A material with an overlay layer.
+const fn mo(ground: u8, cliff: u8, overlay: u8) -> MaterialLayers {
+    MaterialLayers { ground, cliff, overlay }
 }
 
 /// Grass, forest floor, sand, grey rock, pebbled river bed, gravel road,
@@ -805,7 +833,18 @@ pub fn temperate(size: u32) -> Tileset {
             "temperate",
             size,
             specs,
-            [m(0, 3), m(1, 3), m(2, 3), m(3, 3), m(4, 3), m(5, 3), m(6, 3), m(0, 3)],
+            // Overlays: bare soil in the grass, grass in the forest floor, gravel in
+            // the sand and over the mud.
+            [
+                mo(0, 3, 6),
+                mo(1, 3, 0),
+                mo(2, 3, 5),
+                m(3, 3),
+                m(4, 3),
+                m(5, 3),
+                mo(6, 3, 5),
+                mo(0, 3, 6),
+            ],
         ),
         &[0.92, 0.95, 0.75, 0.52, 0.45, 0.82, 0.48],
     )
@@ -903,7 +942,18 @@ pub fn desert(size: u32) -> Tileset {
             "desert",
             size,
             specs,
-            [m(0, 3), m(1, 3), m(2, 3), m(3, 3), m(4, 3), m(5, 3), m(6, 3), m(0, 3)],
+            // Overlays: sand in the scrub, dry scrub in the dark, gravel in the
+            // dunes, cracked clay in the salt.
+            [
+                mo(0, 3, 2),
+                mo(1, 3, 0),
+                mo(2, 3, 5),
+                m(3, 3),
+                m(4, 3),
+                m(5, 3),
+                mo(6, 3, 4),
+                mo(0, 3, 2),
+            ],
         ),
         &[0.92, 0.95, 0.78, 0.50, 0.68, 0.82, 0.62],
     )
@@ -1011,7 +1061,7 @@ mod tests {
         t.layers[0].settings.roughness = 1.5;
         assert!(t.validate().unwrap_err().contains("roughness"));
         let u = temperate(16).ubo();
-        assert_eq!(u.materials[4], [4, 3, 0, 0]);
+        assert_eq!(u.materials[4], [4, 3, 4, 0]);
         assert_eq!(u.layers[0][0], 1.0 / 24.0);
         assert_eq!(u.roughness[0][0], 0.92);
         assert_eq!(
