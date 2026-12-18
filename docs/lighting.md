@@ -168,10 +168,9 @@ window. A spot uses a squared cosine ramp between glTF's inner and outer
 half-angles.
 
 The sun's input is `sunTint * sunIlluminance` (one unit-luminance tint); the
-shared path applies the cosine and the shadow. Sky diffuse is
-`skyTint * skyIlluminance * (0.5 + 0.5 * N.y)` — the hemispherical
-approximation — with no shadow. Water reflection and fog are the sky's
-radiance (below).
+shared path applies the cosine and the shadow. The sky's and the ground's
+diffuse light are in Speculars below. Water reflection and fog are the
+sky's radiance (below).
 
 ## Speculars
 
@@ -194,16 +193,78 @@ model. The sun's `E` carries the hills' and units' shadows and the
 particles' tint; the clustered lights have no shadows. Roughness is clamped
 to 0.04, and `a` to 1e-4.
 
-The sky is the specular environment. `brdfSky` uses an analytic GGX
-directional-albedo fit to account for roughness and the view angle. The sky
-radiance is a uniform hemisphere. Its specular weight interpolates from
-the mirror reflection direction towards the normal as roughness increases:
+The surroundings are the last light: the sky, and the ground around.
+`brdfSky` uses an analytic GGX directional-albedo fit to account for
+roughness and the view angle:
 
-    L_sky = skyTint * skyIlluminance / pi
-    R = reflect(-V, N)
-    specularY = mix(R.y, N.y, roughness^2)
-    ambient = L_sky * ao * (specularAlbedo * (0.5 + 0.5 * specularY)
-              + albedo * (1 - metallic) * (1 - specularAlbedo) * (0.5 + 0.5 * N.y))
+    ambient = ao * (specularAlbedo * reflected
+              + albedo * (1 - metallic) * (1 - specularAlbedo) * around)
+    around = skyDiffuse(N) + groundBounce * (0.5 - 0.5 * N.y) * ground(openE)
+    lobe = normalize(mix(reflect(-V, N), N, roughness^2))
+    seen = lobe above the horizon: skyReflected(lobe, roughness^2) + sunE * halo
+           below it: ground(sunE)
+    reflected = mix(around, seen, 1 - smoothstep(0.55, 0.75, roughness))
+    ground(E) = groundAlbedo * (E * sun.y / pi + L_sky),  L_sky = skyTint * skyIlluminance / pi
+
+- **The sky** comes from the `sky bake` pass (`sky.rs`, `sky_bake.comp`,
+  `sky_map.glsl`). It draws the visible sky, with its wide haze and the
+  clouds and without the sun's disc, into the `sky map`: the hemisphere over
+  the horizon unfolded to a square (hemi-octahedral), RGBA16F, 128 a side
+  with 6 mips, 175 KB. Each mip is blurred by one of its own texels, which is
+  the spread of a GGX lobe of alpha `0.0174 * 2^mip`; `skyReflected` picks the
+  mip by the surface's alpha. The sun's halo, a few degrees across, is too
+  narrow for the map: it stays analytic, widened by the lobe.
+- **The diffuse sky** is nine spherical harmonics summed from the map's sharp
+  mip, each texel by its solid angle, and convolved with the cosine (1, 2/3
+  and 1/4 by band, over pi). They are scaled so that upward ground receives
+  `tone.sky` whatever the visible sky adds up to (a gain of 1.42 for the clear
+  sky): the map gives the colour and the directions. On the clear sky they are
+  within 1% of the integral, and the mips within 6% of a GGX lobe's
+  (computed at the map's resolution, outside the renderer).
+- **The ground** is one albedo, (0.20, 0.22, 0.13), for every map. It is not
+  in the map, so each surface adds it in its own shade. A reflection sees the
+  ground under `sunE`, every shadow included: from above, a side turned from
+  the sun mirrors the ground in its body's shadow. The diffuse bounce is under
+  `openE`, the sun past the hills and the clouds only (the units' shadows
+  would draw their edges into the ambient light), at 0.4 of its size
+  (`AE_GROUND_BOUNCE`): units stand close to the ground, shade it, and have no
+  occlusion of their own.
+
+`sky.reflection=0` (the client's `--set sky.reflection=0`; 1 by default)
+turns the reflection off: `reflected` is `around` at every roughness, and the map's blurred mips
+are not made. The diffuse light, the sun's and the lights' highlights and the
+water stay as they are.
+
+Without clouds the pass runs once; with them, whole, every frame, the clouds
+as seen from the ground under the camera. Units and the terrain's shape are
+not in the reflection. The water reflects the sky by its own evaluation.
+
+Cost against the model before it (2026-12-18, `--bench`, the clouds at their
+default 0.45 so that the pass runs every frame, the two alternated; the
+medians of 3 rounds at 1280x720 and 4 at 3840x2160; RTX 3060 Ti by the 10th-percentile frame,
+DGX Spark by the median), ms a frame:
+
+| | RTX 3060 Ti | DGX Spark |
+|---|---|---|
+| `sky bake`, any size | 0.07 | 0.15 |
+| GPU total, most scenes at 1280x720 | +0.07 to 0.09 | +0.15 to 0.17 |
+| GPU total, `close`, `cliffs`, `near-fox`, `battle-mech` at 3840x2160 | +0.17 to 0.21 (2.3 to 3.9%) | +0.26 to 0.32 (2.4 to 4.0%) |
+| GPU total, mechs close up at 3840x2160 | +0.22 (2.5%) | +0.28 (2.6%) |
+
+On the RTX 3060 Ti `orbit` at 3840x2160 and `battle` and `scorched` at
+1280x720 read 6 to 27% faster with the change, in passes it does not touch
+too, and the Spark did not repeat it: those are left out, the cause unknown.
+`live-fox` is left out there as well (+0.38 ms, untouched passes slower too).
+The cost with `sky.reflection=0` is not measured.
+
+Ambient light on a surface, clear sky and open ground (lux):
+
+| Facing | Sky | Ground | Sum |
+|---|---|---|---|
+| up | 10 000 | 0 | 10 000 |
+| the sun's side | 6 882 | 3 224 | 10 106 |
+| away from the sun | 4 595 | 3 224 | 7 819 |
+| down | 0 | 6 449 | 6 449 |
 
 The diffuse sky uses the energy left by the integrated specular term.
 Metals retain the sky reflection even in the absence of a direct highlight.
@@ -920,5 +981,5 @@ it say so below and in `tests/gpu.rs`.
   army-fox (8 167 µs) have no particles in these scenes and stay within
   their run spread. The test-only OIT blends skip the second attachment.
 
-Open: an environment map if the metals' sky term is insufficient. glTF's
+glTF's
 default metallic 1 makes content without pbr data a rough metal.

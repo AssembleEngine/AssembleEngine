@@ -4056,7 +4056,7 @@ Steps (commit and stop for compaction after each):
     army-fox +2.0%. The first version used `pow` for Schlick's fifth power and cost
     lights-200's terrain +125% (265 to 594 µs); five multiplies give +4.3% (289 µs). The
     terrain pays the sun and ambient BRDF on every pixel and one lobe per clustered light.
-  - Not done: no environment map/IBL; no multi-scatter energy compensation; the water's gain
+  - Not done then: an environment map (since built as the `sky map`, RG6); no multi-scatter energy compensation; the water's gain
     is an art calibration, not a measurement; blended glTF materials are still a mask at 0.5.
 - Step 4, the glow target and the bloom — done (2026-11-20). Write-up in
   [lighting.md](lighting.md) ("Glow and bloom").
@@ -16396,6 +16396,12 @@ the paths in the source table above.
 blog's aliasing/caching discussion for lifetime thinking (not VSM-specific).
 
 ### RG6. Physical sky and atmosphere
+
+**Built on the analytic sky (2026-12-18; cost in [lighting.md](lighting.md) § Speculars).** The
+`sky bake` pass draws the daylight and the clouds into a 128² hemi-octahedral map with blurred mips
+and sums nine spherical harmonics from it; terrain and units take their diffuse and reflected light
+from them, and the ground's bounce from one albedo ([lighting.md](lighting.md) § Speculars). Open: the
+Hillaire LUTs below as the map's source, and the water's own sky evaluation.
 
 **Why.** We have no sky pass. The water reflects an analytic sky and the terrain/units use a sky
 lighting term; a physical atmosphere gives a consistent sun, horizon, ambient and water reflection,
