@@ -12780,6 +12780,12 @@ The review found two gaps in step 7's tests. Both are closed; no behaviour chang
     side gave none either.
   - `FxCheck` counts the most radar records held at once, the observer-ticks at the cap and the
     effects left out there, and prints them.
+  - **Retuned on 2026-12-18.** The cap test is now 450 a side with a unit's sight at 100 m
+    (`radar_fight(side, life, los)`; the first test keeps 150 m). At 150 m the cap was passed by a
+    few deaths or none, so changes to the fight broke the test: after the ground's corners and
+    the pace on slopes, 450 a side reached the cap on 90 observer-ticks and left nothing out, and
+    400, 500, 550, 600, 700 and 800 a side never reached it. At 100 m, 350, 400, 450 and 500 a side
+    leave out 529, 1,326, 9,614 and 435, summed over the observers' ticks.
 - **The copied constants** (`WOBBLE`, `RADAR_FX_TICK`, `RADAR_FX_HELD`, `FX_ATTACHED`,
   `FX_RADAR`): the stream test keeps its own copies, as the game crate builds only for the sim.
   New `the_copied_constants_are_the_games` reads `games/skirmish/src/view.rs` and
