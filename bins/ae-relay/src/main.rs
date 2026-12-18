@@ -965,10 +965,11 @@ mod tests {
         assert!(!all_want_rematch(&peers));
         peers[1].connect(Id { 0: 7 }, 60, Some(90));
         assert!(!all_want_rematch(&peers), "a client started again did not ask");
-        let at = |path, game| recording(path, game).display().to_string();
-        assert_eq!(at("a/game.aerep", 0), "a/game.aerep");
-        assert_eq!(at("a/game.aerep", 2), "a/game-3.aerep");
-        assert_eq!(at("a/game", 1), "a/game-2");
+        // Compared as paths: Windows joins them with a `\`.
+        let path = std::path::Path::new;
+        assert_eq!(recording("a/game.aerep", 0), path("a/game.aerep"));
+        assert_eq!(recording("a/game.aerep", 2), path("a/game-3.aerep"));
+        assert_eq!(recording("a/game", 1), path("a/game-2"));
     }
 
     /// A world of two parts; `total` makes the second.
