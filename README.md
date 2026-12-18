@@ -115,8 +115,9 @@ names the relay's certificate and holds the player's secret:
 
 ```sh
 ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish
+ae-tool pack games/skirmish/maps/mesas mesas.aemap
 ae-relay --players 2 --bind 0.0.0.0:7600        # prints an invite for each player; runs until they leave
-ae-client --package skirmish.aegame --map land --units 500 --connect RELAY:7600 --invite INVITE     # each player
+ae-client --package skirmish.aegame --package mesas.aemap --units 500 --connect RELAY:7600 --invite INVITE     # each player
 ```
 
 Every player needs the same game file, map and parameters, or the relay refuses the join. A module
@@ -156,11 +157,11 @@ sends. Allyteam 0 fields four mechs from Quaternius' Animated Mech Pack (CC0); a
 four of Quaternius' monsters (CC0), each with the stats of the mech it stands in for. They aim
 their gun arm or head before they fire, shoot while running, and play a death animation.
 
-`ae-client --battle` starts 10,000 a side on a 3,600 m square. At 4 workers a tick takes about 19 ms
-while the armies march and 30–33 ms while they fight; the tick budget at 30 Hz is 33 ms.
-`ae-client --battle2` starts them on the water map, one base on each side of the road's causeway
-over the river (88 m wide, about 1.5 km long), the shortest land route between them; its tick times
-are not measured yet.
+`ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;
+`ae-client --battle2` starts them on either side of its causeway (80 m wide; two fords are 2 km to
+either side). Neither has been measured on this map. On the generated land before it, at 4 workers a
+tick took about 19 ms while the armies marched and 30–33 ms while they fought; the tick budget at
+30 Hz is 33 ms.
 
 ### Rendering
 
@@ -191,8 +192,8 @@ What Skirmish's module draws today:
   levels of detail. They cast shadows through a cascaded shadow map.
 - **Water**: tiers from off to `full`. `full` has planar reflection, refraction with a lit seabed and
   submerged hulls, a displaced surface, Kelvin wakes behind ships, impact rings, spray, bubbles and an
-  underwater view. The four coastal benchmark scenes cost 0.91–1.27 ms per frame at 1280×720 on an
-  RTX 3060 Ti. Details in [docs/water.md](docs/water.md).
+  underwater view. On a coastal map the benchmark scenes cost 0.91–1.27 ms per frame at 1280×720 on an
+  RTX 3060 Ti (the scenes have since moved to the Mesas' river). Details in [docs/water.md](docs/water.md).
 - **Effects**: GPU particles for muzzle flashes, explosions, sparks and smoke, sorted and softly faded
   into the ground. Smoke casts coloured shadows. Explosions leave scorch decals that wrap over cliff
   edges and glow while hot.
@@ -222,7 +223,8 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
   regression. `ae-client --bench` does the same for GPU scenes. Its `pass/<name>` times run from
   after the pass's barriers to its end since 2026-12-06 (before, they also took in the barriers
   and the wait for the previous pass); `bench/results/baseline/`'s GPU records were re-recorded
-  after it, at `a14e464`. Beside each median it records `p10/<name>`, the pass's 10th-percentile
+  after it, at `a14e464`. The scenes moved to the Mesas on 2026-12-18 (branch `ground-detail`), so those
+  records are of other scenes until they are taken again. Beside each median it records `p10/<name>`, the pass's 10th-percentile
   frame: on a desktop that draws during the run, the median of a long pass takes in the other
   program's work.
 - Tracy profiling is behind the `tracy` feature.
@@ -349,7 +351,7 @@ Not built yet: a GPU runner (`ae_render --test gpu`, `--test skirmish` and `--te
 ## Releases
 
 `.github/workflows/release.yml` builds an archive for Linux x86-64, Linux arm64 and Windows x86-64
-(`ae-client`, `ae-headless`, `ae-relay`, `ae-tool`, `skirmish.aegame`, `crossing.aemap`, start
+(`ae-client`, `ae-headless`, `ae-relay`, `ae-tool`, `skirmish.aegame`, `mesas.aemap`, start
 scripts, the third-party licences), and one SDK archive (the `sdk/` crates with Skirmish's source).
 
 - **To release:** set `version` in `Cargo.toml` (then refresh the guests' `Cargo.lock` files), wait
@@ -422,38 +424,37 @@ cargo test --release -p ae-client -- --ignored --nocapture battle2_census   # --
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1         # the engine: executor, bindless, encode, text; validation must stay silent
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1    # the scene on Skirmish's render module
 cargo test -p ae_render --test golden                                    # the module's baked plans (.dot); AE_UPDATE_GOLDEN=1 re-pins
-./target/release/ae-tool render-graph --map water --out water.dot        # the plan as .dot without a GPU (AE_RENDER_TRACE=1 in the client: with GPU times)
+./target/release/ae-tool render-graph --out mesas.dot                    # the plan as .dot without a GPU (--map DIR: another map package; AE_RENDER_TRACE=1 in the client: with GPU times)
 ./target/release/ae-tool hrir D1_48K_24bit_256tap_FIR_SOFA.sofa 'assets/hrtf/SADIE_II_D1_48k_15+cube.bin'   # the HRIR set (input from SADIE II's Zenodo record; md5s in assets/hrtf/NOTICE)
 cargo run --release -p ae-client                                         # Skirmish on the mesas (games/skirmish/maps/mesas), 10,000 foxes a side (WASD, wheel, right-drag)
-cargo run --release -p ae-client -- --map water                          # the generated water crossing map (also land, coast, generated; --map-cells N alone: the water map)
-cargo run --release -p ae-client -- --map land --capture land.ppm        # 300 sim ticks, then an offscreen frame + GPU ms per pass
-cargo run --release -p ae-client -- --map coast --map-cells 768 --units 120 # coastal water, foxes at the coast's start points
-cargo run --release -p ae-client -- --map coast --map-cells 768 --units 0 --camera 4816,2800,22,0.1,-1,57.5 # look up from underwater
+cargo run --release -p ae-client -- --package path/to/map                # Skirmish on another map package (a directory or an .aemap)
+./target/release/ae-tool map-export coast 768 target/coast                # one of the sim tests' generated maps as a package (land, water or coast; they name no tileset: plain colours)
+cargo run --release -p ae-client -- --capture mesas.ppm                  # 300 sim ticks, then an offscreen frame + GPU ms per pass
+cargo run --release -p ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28.5 # look up from underwater
 cargo run --release -p ae-client -- --units 0                            # terrain only
 cargo run --release -p ae-client -- --client-module skirmish             # the client module (HUD and scene), rebuilt and swapped in while running when its sources change
-cargo run --release -p ae-client -- --map water --tileset desert         # another surface library on the same map (mars: the scanned one; M: palette, B: blend weights)
-cargo run --release -p ae-client -- --map water --units 0 --camera 10700,12800,350,2.5,0.45   # the lake by the causeway: waves, glints, foam (O: water)
-cargo run --release -p ae-client -- --map generated --units 0          # mountains and mesas casting the sun's shadows (H: shadows)
+cargo run --release -p ae-client -- --tileset NAME                       # the map drawn with another set of the content's tilesets/ (none: plain colours; M: the same, B: blend weights)
+cargo run --release -p ae-client -- --units 0 --camera 4096,4096,450,0.6,0.45   # the river and its causeway: waves, glints, foam (O: water)
+cargo run --release -p ae-client -- --units 0 --camera 3100,2684,900,0.6,0.45   # mesas casting the sun's shadows (H: shadows)
 cargo run --release -p ae-client -- --msaa 4                            # 4x MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 1: none)
 cargo run --release -p ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8   # night: dim sun and sky (lux; defaults 100,000 and 10,000), manual exposure, stronger bloom (default 0.3)
 cargo run --release -p ae-client -- --battle --sun-angle 0               # hard shadows: a point sun (default 5 degrees across; up to 30)
 cargo run --release -p ae-client -- --battle --shadow-blend 0.5          # the units' shadows blend two levels over half of each level's step (0.01 to 1; default 0.125)
-cargo run --release -p ae-client -- --battle                             # 10,000 a side on a 3,600 m square, both bots, both armies in view: they meet about 30 s in
+cargo run --release -p ae-client -- --battle                             # 10,000 a side on one bank of the river, 3.1 km apart, both bots, both armies in view
 cargo run --release -p ae-client -- --battle --msaa 4 --set tone.compensation=0.5  # half a stop brighter with automatic exposure
-cargo run --release -p ae-client -- --battle2                            # as --battle on the water map, the bases on either side of the causeway over the river
+cargo run --release -p ae-client -- --battle2                            # as --battle, the bases on either side of the causeway over the river
 cargo run --release -p ae-client -- --battle2 --crater-scale 10          # killed units' craters 10 times as deep (the second game parameter's crater bits; 0.01 to 655.35, default 1)
 cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
 cargo run --release -p ae-client -- --battle --unit-lod-budget 1         # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)
 cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units at their own size at any distance (default 1: a unit smaller on screen is drawn 1 px across)
-cargo run --release -p ae-client -- --map land --map-cells 256 --units 500 --camera 505,615,45,0.6,0.35 --capture-seconds 80 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
+cargo run --release -p ae-client -- --battle --units 300 --ticks 2300 --camera 3140,2084,120,0.6,0.35 --capture-seconds 2 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
 AE_PAR_STATS=1650-2050 cargo run --release -p ae-client -- --battle --seconds 100   # parallel sections per call site and each thread group's CPU and CPU wait over ticks 1,650-2,050 (PLAN.md § Parallel sections and thread pools measured)
 AE_PAR_STATS=0-9000,1500 cargo run --release -p ae-client -- --battle2 --sim-speed max --seconds 420   # the same every 1,500 ticks, the sim as fast as it runs (--sim-speed X|max: the starting speed; +/- change it)
-./target/release/ae-headless --game skirmish --content games/skirmish/content --nav water --map-cells 2560 --teams 2 --units 268435456 --param-hi 2560014 --ticks 2400 --workers 8 --script bot --record battle.aerp   # a 10,000-a-side bot battle as a replay (the --battle parameter)
+./target/release/ae-headless --game skirmish --content games/skirmish/content --nav water --map-cells 2560 --teams 2 --units 268435456 --param-hi 2560014 --ticks 2400 --workers 8 --script bot --record battle.aerp   # a 10,000-a-side bot battle as a replay, on the generated water map
 ./target/release/ae-headless --game skirmish --content games/skirmish/content --workers 8 --replay battle.aerp --verify --par-stats   # replayed: every checkpoint checked, with the parallel sections and nav's counts (a fixed load to compare changes on)
-cargo run --release -p ae-client -- --map land --map-cells 256 --units 5000   # 5,000 a side close up (the 2 km map holds the two discs apart up to about 7,000); factories from a minute in; they aim, fire, fall, leave craters and are removed
-cargo run --release -p ae-client -- --map land --units 0 --camera 6000,6000,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
-cargo run --release -p ae-client -- --map coast --water-quality refract    # a water tier: off|m7|reflect|refract|full (default full); --water-reflection half|full
+cargo run --release -p ae-client -- --units 0 --camera 1500,1500,350,0.6,0.45 --explode 12 --capture boom.ppm   # explosions, a second in
+cargo run --release -p ae-client -- --water-quality refract                # a water tier: off|m7|reflect|refract|full (default full); --water-reflection half|full
 cargo run --release -p ae-client -- --particles-half --no-decals         # particles at half resolution, no scorch marks (--scars generated: the engine's own mark)
 cargo run --release -p ae-client -- --particle-blend sorted              # particles sorted back to front instead of the tile-binned packets (the default; --no-particle-checkerboard: the packets shade every pixel)
 cargo run --release -p ae-client -- --record-threads 4                   # record render passes on several threads
@@ -484,10 +485,6 @@ layout for measurement or rewrapping, and append it to a glyph atlas for drawing
 `ae_text/complex-scripts` feature enables dictionary-based line breaking. The Vulkan renderer
 uploads an immutable atlas and accepts either a screen transform or a world-plane projection
 (`parley_text_renders_in_screen_and_world_space` in `ae_render`'s GPU tests draws both, in MSDF).
-
-```sh
-cargo run --release -p ae-client -- --map text --hdr off
-```
 
 ## Writing a game's UI
 
@@ -541,7 +538,7 @@ half is [`client/skirmish/src/ui.rs`](client/skirmish/src/ui.rs). The client bui
 when it launches the game from source. Capture the HUD offscreen with the same command.
 
 ```sh
-cargo run --release -p ae-client -- --game skirmish --map land --map-cells 256 \
+cargo run --release -p ae-client -- \
   --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
 ```
 

@@ -14931,7 +14931,7 @@ digest on both. What does not work there:
   BC7 (five, 13.3 MB; seven with the causeway's, 18.7 MB), baked by `ae-tool tileset bake` and rebuilt by `tools/tilesets/mars/build.sh`
   (`docs/tilesets.md` § Scanned sets). At first the shader laid ripples, broken rock and stones by the shape
   of the land, with constants of its own; the item after next replaced that. The default map
-  names it (next item); the generated maps still start with `temperate`.
+  names it (next item).
   - The layers' distance fades are gone and normals are read at the pixel's own mip, for every set: at
     300 m a frame keeps 77% of the fine contrast of a 4x render instead of 53%.
   - Terrain pass, RTX 3060 Ti: `mars` 0.51 ms close and 0.61 ms over cliffs at 1280x720 against 0.29 and
@@ -14965,10 +14965,9 @@ digest on both. What does not work there:
     the bases (the script checks). The ground is one height a cell, so nothing passes under a crossing.
   - `map.json` may name its tileset (`tileset`; `--tileset` overrides it). On a package map with start
     points the window opens on the player's base, unless `--camera` or `--connect` is given.
-  - `--map water|land|coast|generated`, the bench, `--battle` and `--battle2` are as before.
   - Cloud shadows have no sharp edge any more and take 35% of the sun, not 50% (`docs/lighting.md`).
   - Checked: 300 a side, two bots: they meet on the causeway about 2.5 minutes in. Not run at 10,000 a
-    side. The releases still ship `crossing.aemap`.
+    side.
 - **The ground shows what its authors put there (2026-12-18, branch `ground-detail`).** The shader placed
   three of `mars`'s layers itself and drew bands, tints and stains no file mentioned, so a map's maker saw
   ground they had not asked for. Now (`docs/tilesets.md` § The idea):
@@ -14981,8 +14980,23 @@ digest on both. What does not work there:
   - Not measured yet: what the run-time branches cost the procedural sets, and what `mars` saves.
 - TODO: craters a player can see. A `gunner`'s or `big_fox`'s shot digs 0.2 m over a radius of 8 m, two cells
   of the ground across, and a killed fox 0.25 m over 10 m; a fox's shots dig nothing. At `--crater-scale 5` craters show, at 10 they are plain.
-- TODO: a scanned set with grass and soil for the generated maps, then the procedural sets go, and with
-  them the stain and settled soil; scattered rocks and shrubs as objects (flat ground stays plain without
+- **The generated tilesets and the maps drawn with them are gone (2026-12-18, branch `ground-detail`).**
+  - `temperate` and `desert`, their generator and `--tileset-size`; the stain, which only they used. `mars` is
+    the only set, and its frames are the same to the byte in four views.
+  - The client's `--map water|land|coast|generated` and `--map-cells`, and the package `skirmish-crossing`. The
+    client plays the Mesas or a `--package`; the releases ship `mesas.aemap`, 8 km across where
+    `crossing.aemap` was 2 km. A map that names no tileset is drawn in plain colours.
+  - The generators in `ae_nav::scenario` stay: nav's tests, `ae-headless --nav` and the benchmarks of the sim
+    pin digests on them. `ae-tool map-export land|water|coast` makes a package of one.
+  - `--battle` starts on one bank of the river (bases 3.1 km apart), `--battle2` across the causeway. At 300 a
+    side the first fight starts after about 70 s, the second on the causeway within 2.5 minutes.
+  - Every scene of `ae-client --bench` is on the Mesas, with `mars`; `scan-close` and `scan-cliffs` became
+    `close` and `cliffs`, and the coast's three scenes are the river's and a pond's (6 m deep; the coast had
+    30). The committed GPU baseline is of the old scenes.
+  - The tests load `mars`, or a plain grey set of their own.
+- TODO: record the GPU baseline again, on an idle machine; the units of `live-mech` were placed from a match
+  of 300 a side.
+- TODO: a scanned set with grass and soil; scattered rocks and shrubs as objects (flat ground stays plain without
   them); ripples that follow the land; the scanned ground's cost at 4K.
 
 ## TODO (open, not a priority now)

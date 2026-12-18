@@ -591,7 +591,7 @@ device (the tail keeps its UI mask format from `create`; an engine side that is 
 `client/skirmish` with the tail (land with units, shadows, particles and decals presenting, reading
 back, HDR10, scRGB, without units; the water map dry and in each tier); the old 37 goldens of the
 native graph, `render/default` and the `.graph.json` are gone. `ae-tool render-graph [MODULE]`
-writes the same `.dot` for the client's default scene on a crossing map (`--map`, `--units`,
+writes the same `.dot` for the client's default scene (`--map DIR`, a map package; `--units`,
 `--water-quality`, `--readback`, `--hdr`, `--size`, `--set KEY=VALUE`, `--out`), in 0.2 s.
 `described_plan_matches_the_declared_one` (GPU) checks that the description bakes the same passes
 in the same order as the scene app on a device.
