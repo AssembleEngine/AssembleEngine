@@ -1,8 +1,8 @@
 //! glTF images to the model's KTX2 textures.
 //!
-//! * PNG and JPEG: RGBA8 (sRGB or UNORM by use), level 0 only (the
-//!   renderer makes the mips on the GPU, `ae_render::upload::image_mipped`),
-//!   zstd-supercompressed: lossless.
+//! * PNG and JPEG: encoded to BC7 with a full mip chain (a block format
+//!   cannot be mipped on the GPU), through Basis Universal's UASTC, the
+//!   same transcode a Basis KTX2 takes. A quarter of RGBA8's GPU memory.
 //! * KTX2 in a GPU format the runtime takes: kept, its VkFormat switched
 //!   to the sRGB or UNORM twin its use asks for.
 //! * KTX2 with Basis Universal (`KHR_texture_basisu`; VkFormat undefined):
@@ -22,14 +22,45 @@ pub fn to_ktx2(bytes: &[u8], srgb: bool, warnings: &mut Vec<String>, what: &str)
         .with_context(|| format!("{what}: decode"))?
         .to_rgba8();
     let (w, h) = decoded.dimensions();
-    let levels = vec![decoded.into_raw()];
-    let format = if srgb { Format::RGBA8_SRGB } else { Format::RGBA8_UNORM };
-    write(&Image {
-        format,
-        width: w,
-        height: h,
-        levels,
-    })
+    let uastc = encode_uastc(decoded.as_raw(), w, h, srgb).with_context(|| format!("{what}: BC7 encode"))?;
+    let image = transcode_basis(&uastc, srgb).with_context(|| format!("{what}: BC7 encode"))?;
+    write(&image)
+}
+
+/// RGBA8 to a UASTC LDR 4x4 KTX2 with every mip, at the highest quality
+/// (no rate-distortion pass: the file's size is zstd's business). The mips
+/// wrap, glTF's default addressing. sRGB images are filtered in linear
+/// light.
+fn encode_uastc(rgba: &[u8], width: u32, height: u32, srgb: bool) -> Result<Vec<u8>> {
+    use basisu_c_sys::BasisTextureFormat::UastcLdr4x4;
+    use basisu_c_sys::common::BU_COMP_FLAGS_GEN_MIPS_WRAP;
+    use basisu_c_sys::extra::types::Extent3d;
+    use basisu_c_sys::extra::{
+        BasisuEncoder, BasisuEncoderParams, SourceImage, SourceImageFormat, basisu_encoder_init,
+    };
+    basisu_encoder_init();
+    let mut encoder = BasisuEncoder::new();
+    encoder
+        .set_image(SourceImage {
+            data: rgba,
+            format: SourceImageFormat::Rgba8,
+            size: Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut params = if srgb {
+        BasisuEncoderParams::new_with_srgb_defaults(UastcLdr4x4)
+    } else {
+        BasisuEncoderParams::new_with_linear_defaults(UastcLdr4x4)
+    };
+    params.quality_level = 100;
+    if width.max(height) > 1 {
+        params = params.with_flags(BU_COMP_FLAGS_GEN_MIPS_WRAP);
+    }
+    encoder.compress(params).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn from_ktx2(bytes: &[u8], srgb: bool, warnings: &mut Vec<String>, what: &str) -> Result<Vec<u8>> {
