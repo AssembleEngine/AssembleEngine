@@ -136,6 +136,20 @@ existing terrain uniforms:
 against visible tiling), and the blended normal replaces the geometric one for lighting. Water
 tint, fog and the LOD/wireframe overlays then apply as before.
 
+**Overlays.** A material may name a second ground layer, its overlay (`MaterialLayers::overlay`;
+the table's `materials[].z`). A broad field (the anti-tiling noise read at two scales, features
+of about 52 m and 14 m) gives the overlay a weight by region, taken from the material's ground
+layer, and the overlay enters the height blend as a fourth candidate. Its edge therefore frays
+along both layers' relief exactly as a boundary between materials does, and a material shows two
+textures in regions tens of metres across instead of one pattern everywhere. The overlay gives
+way where a second material comes in, and from a camera 200 to 850 m away (a pixel 0.3 to 1.2 m
+wide) the regions give way to a mean share of 0.35. The tileset's `overlay` (0..1) scales the
+weight; 0 turns overlays off. The overlay's layer is sampled only where its weight is above 0.
+The procedural sets pair: temperate, bare soil in the grass, grass in the forest floor, gravel
+in the sand and over the mud; desert, sand in the scrub, dry scrub in the dark scrub, gravel in
+the dunes, cracked clay in the salt. Rock, river bed and road have none. Its GPU cost is not
+measured.
+
 **Anti-tiling** (`docs/antitiling.md`, after Quílez's "texture repetition", technique 3). The
 tileset's `anti_tiling` degree (0..1) picks, per pixel, among `degree × 8` versions of a layer's
 texture, each offset (and rotated, unless the layer is `directional`) by a seed; the degree also
