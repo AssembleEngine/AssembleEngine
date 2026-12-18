@@ -737,7 +737,7 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
 /// held and their radar records are replaced by full ones.
 #[test]
 fn effects_on_radar_only_reach_the_buffer_as_radar_records() -> Result<()> {
-    let fx_check = radar_fight(200, "20.0")?;
+    let fx_check = radar_fight(200, "20.0", "150.0")?;
     ensure!(fx_check.transient > 0, "no effect of no lifetime in sight");
     ensure!(fx_check.radar_sent > 0, "no radar record of no lifetime the fight made");
     ensure!(
@@ -755,9 +755,12 @@ fn effects_on_radar_only_reach_the_buffer_as_radar_records() -> Result<()> {
 /// ([`radar_fight`]) whose explosions last 100 s, so an observer's buffer
 /// fills with [`RADAR_FX_HELD`] lasting radar records and later deaths on
 /// its radar only are left out (the check allows that only at the cap).
+/// A unit sees 100 m, not the other test's 150: more deaths are out of
+/// sight, so the cap is passed by far and not by a few deaths that any
+/// change to how units fight or move may take away.
 #[test]
 fn lasting_radar_records_stop_at_the_held_cap() -> Result<()> {
-    let fx_check = radar_fight(450, "100.0")?;
+    let fx_check = radar_fight(450, "100.0", "100.0")?;
     ensure!(
         fx_check.held_full > 0,
         "no observer's buffer held {RADAR_FX_HELD} radar records"
@@ -767,7 +770,7 @@ fn lasting_radar_records_stop_at_the_held_cap() -> Result<()> {
 }
 
 /// A fight of `side` units a side for 3,000 ticks, on Skirmish's defs
-/// changed so that a unit sees 150 m (short of every weapon's range) and
+/// changed so that a unit sees `los` m (short of every weapon's range) and
 /// has radar to 250 m, and a factory sees 100 m and has radar to 300 m;
 /// so shots, hits and deaths across the front are on the other
 /// allyteam's radar and out of its sight, and the far side of the map is
@@ -776,7 +779,7 @@ fn lasting_radar_records_stop_at_the_held_cap() -> Result<()> {
 /// on radar only a tick ago, past [`RADAR_FX_TICK`], and 20 at points it
 /// had in neither. The buffers are checked each tick as in the fight
 /// above ([`FxCheck`]), with the spectator's.
-fn radar_fight(side: u64, life: &str) -> Result<FxCheck> {
+fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
     const TICKS: u64 = 3000;
     let param: u64 = 500 << 24 | side << 40;
     let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content");
@@ -790,7 +793,7 @@ fn radar_fight(side: u64, life: &str) -> Result<FxCheck> {
         "units.json's sensors moved"
     );
     let units = units
-        .replace(unit, "\"los\": 150.0,\n          \"radar\": 250.0")
+        .replace(unit, &format!("\"los\": {los},\n          \"radar\": 250.0"))
         .replace(factory, "\"los\": 100.0,\n          \"radar\": 300.0");
     // The explosion lasts `life` s, so units that come up later see some.
     let effects = std::fs::read_to_string(content.join("data/effects.json"))?;
@@ -858,7 +861,7 @@ fn radar_fight(side: u64, life: &str) -> Result<FxCheck> {
         }
         last = Some(stamped);
     }
-    println!("{side} a side, explosions of {life} s: {added} copies added; {fx_check}");
+    println!("{side} a side that see {los} m, explosions of {life} s: {added} copies added; {fx_check}");
     Ok(fx_check)
 }
 
