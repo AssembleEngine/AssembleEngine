@@ -222,7 +222,9 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
   regression. `ae-client --bench` does the same for GPU scenes. Its `pass/<name>` times run from
   after the pass's barriers to its end since 2026-12-06 (before, they also took in the barriers
   and the wait for the previous pass); `bench/results/baseline/`'s GPU records were re-recorded
-  after it, at `a14e464`.
+  after it, at `a14e464`. Beside each median it records `p10/<name>`, the pass's 10th-percentile
+  frame: on a desktop that draws during the run, the median of a long pass takes in the other
+  program's work.
 - Tracy profiling is behind the `tracy` feature.
 - CI runs the formatter, clippy and the tests on four platforms (see [CI](#ci)).
 

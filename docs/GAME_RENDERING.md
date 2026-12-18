@@ -529,7 +529,7 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
 `decals.scars` settings. The module's explosions scar the ground as master's `--explode` did.
 
 - Contract: `DeclareInput.reserved[0]` carries the frames in flight (`Env::frames`); a module
-  sampler's anisotropy is clamped to the device's (the decals' is 8, as master's).
+  sampler's anisotropy is clamped to the device's (the decals' is 8, as master's; the tilesets' 4).
 - The list is kept in step instead of rebuilt (`ce5ba89`): each decal has a slot (its record)
   for its life, each bucket of the hash a block of an index arena (power-of-two sizes, packed
   again when none fits), so a placed or ended decal changes its record and its buckets' words

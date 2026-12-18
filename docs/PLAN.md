@@ -14936,6 +14936,16 @@ digest on both. What does not work there:
     300 m a frame keeps 77% of the fine contrast of a 4x render instead of 53%.
   - Terrain pass, RTX 3060 Ti: `mars` 0.51 ms close and 0.61 ms over cliffs at 1280x720 against 0.29 and
     0.42 ms for `temperate`; at 3840x2160 5.4 and 7.1 ms against 2.7 and 3.9 ms.
+  - Two cuts at 3840x2160 (`docs/tilesets.md` § Checks and numbers): a triplanar axis under 4% of the weight is not
+    sampled, and the close-up detail has no anti-tiling. 10th-percentile frames, RTX 3060 Ti: 4.97 to
+    4.18 ms close and 6.69 to 4.89 ms over cliffs (`temperate` 2.52 and 3.61 ms); DGX Spark, medians:
+    7.62 to 6.93 and 10.36 to 7.80 ms. What is left is the layers themselves (detail, anti-tiling,
+    three more candidates a pixel). The tilesets then got a sampler of their own at 4x anisotropy
+    instead of 8x, for every set: 0.1 / 0.45 ms less on the Spark, 0.06 / 0.2 ms on the 3060 Ti
+    (`temperate` over cliffs 0.3 to 0.5 ms).
+  - `ae-client --bench` also records each pass's 10th-percentile frame (`p10/<name>`): on the desktop
+    the terrain pass's median took in 1.8 to 3.6 ms of another program's drawing in 106 of 120 runs at
+    3840x2160. `bench-diff` judges it like the median.
   - Tried and dropped: overlay patches on the procedural sets (camouflage from above), a paler tone
     for high ground (not noticeable), a flat-colour dust cover (it replaced the texture).
 - TODO: a scanned set with grass and soil for the default maps, then one ground path: the procedural

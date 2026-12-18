@@ -86,7 +86,8 @@ placeholders and the shader takes the palette path.
 noise and periodic cellular noise, so every layer tiles exactly. A `Layer` holds mip 0 only; the
 GPU makes the mips as 2×2 boxes, which never cross a power-of-two tile's edge, so every mip tiles
 too. Albedo is averaged in linear light, and tangent XY and its squared length are averaged independently.
-Skirmish requests up to 8× anisotropy where available. Albedo and normals are both read at the mip
+Skirmish samples the tilesets with up to 4× anisotropy where available (a sampler of their own:
+the water's textures keep 8×). Albedo and normals are both read at the mip
 the pixel asks for, and half the unresolved XY variance is added to squared GGX alpha: what the mips
 average out of the normals comes back as roughness.
 
@@ -143,7 +144,9 @@ existing terrain uniforms:
 
 **Projection by orientation** (`project`, `groundTap`, `cliffTap`):
 - **Ground layers:** sampled planar, from above. A `Triplanar` layer instead uses all three axes,
-  weighted by |n|⁴.
+  weighted by |n|⁴. In a scanned set an axis with under 4% of the weight is not sampled
+  (`TRIPLANAR_FLOOR`; the rest is renormalised): it is the projection the surface lies nearly along,
+  where the anisotropic filter takes the most probes.
 - **Cliff layers:** sampled duoplanar, from the two horizontal axes weighted by |n.x|⁴ and |n.z|⁴,
   so steep faces are never stretched. A `Triplanar` cliff layer adds the top axis.
 - **Normal signs:** each projection flips its u coordinate by the side the surface faces, and
@@ -211,7 +214,8 @@ only where its weight is above 0.
 
 On top of the layers:
 - **Close-up detail:** the ground, talus and cliff layers add their own texture at six times the
-  repeats, until a pixel is about a third of its repeat.
+  repeats, until a pixel is about a third of its repeat. It is sampled without anti-tiling (the layer
+  under it has it).
 - **Strata:** level bands of lighter and darker rock on cliffs, about 6 m thick, bent by a noise.
 - **Relief tint:** ridges and rims lighter, hollows and the feet of slopes darker, from the curvature.
 
@@ -333,10 +337,10 @@ Cliffs cost the most: the duoplanar or triplanar cliff tap plus the four ground 
 default degree 1 the temperate columns are 0.23 ms (close), 0.30 ms (overview) and 0.73 ms
 (cliffs) in the current build.
 
-**The scanned set against `temperate`** (terrain pass, RTX 3060 Ti, 2026-12-18; `ae-client --bench
-close,cliffs,scan-close,scan-cliffs`). At 1280×720 the median of 300 frames, two runs that agree within
-1%; at 3840×2160 the lowest median of seven runs, because the desktop's own drawing doubles some of
-them:
+**The scanned set against `temperate`, before the two cuts below** (terrain pass, RTX 3060 Ti,
+2026-12-18; `ae-client --bench close,cliffs,scan-close,scan-cliffs`). At 1280×720 the median of 300
+frames, two runs that agree within 1%; at 3840×2160 the lowest median of seven runs, because the
+desktop's own drawing doubles some of them:
 
 | Scene | Size | `temperate` before this work | `temperate` | `mars` |
 |---|---|---|---|---|
@@ -349,6 +353,43 @@ With parts switched off at 1280×720: without anti-tiling on top of the parts be
 0.48 to 0.41 ms and cliffs from 0.58 to 0.53 ms; the ground's close-up detail is 0.05 ms of close; the
 lookups of the land's shape are 0.02 to 0.04 ms. Reading the normals at the pixel's own mip costs
 nothing measurable.
+
+**At 3840×2160, with two cuts** (2026-12-18; terrain pass in ms, close / cliffs). The RTX 3060 Ti
+column is the bench's `p10/terrain` (the 10th-percentile frame), the median of four interleaved
+rounds of 400 frames that agree within 3%: on that desktop another program's drawing fell inside the
+pass in most frames, and the median was 1.8 to 3.6 ms over the 10th percentile in 106 of 120 runs
+(within 0.2 ms in the rest). These figures are not comparable with the table above. The DGX Spark column is `pass/terrain` (medians; five rounds agree
+within 0.1%).
+
+| | RTX 3060 Ti | DGX Spark |
+|---|---|---|
+| `temperate` | 2.52 / 3.61 | 4.37 / 5.95 |
+| `mars` before | 4.97 / 6.69 | 7.62 / 10.36 |
+| triplanar floor | 4.96 / 5.26 | 7.60 / 8.12 |
+| triplanar floor, detail without anti-tiling | 4.18 / 4.89 | 6.93 / 7.80 |
+| both, and 4× anisotropy instead of 8× (the build) | see below | 6.82 / 7.35 |
+
+- **The cuts:** the triplanar floor changes up to 1.4% of a frame's pixels by more than 4 of 255 in
+  five views; the detail's grain differs everywhere and reads the same. The procedural sets' frames
+  are byte-identical at 8×. The 3060 Ti rows were measured through a specialization constant; the
+  code itself gives the same frames. In a later, noisier session it measured 4.35 / 5.09 ms against
+  `temperate`'s 2.52 / 3.80 ms (rounds within 3 to 10%); on the Spark the two agree within 0.01 ms.
+- **Where the rest goes** (3060 Ti, before the cuts, each part switched off alone; they overlap, so
+  they do not add up): the close-up detail 1.32 / 1.55 ms, anti-tiling 1.41 / 1.33 ms, the overlay,
+  talus and strewn layers 1.20 / 1.08 ms, anisotropic filtering (8× to none) 0.27 / 1.42 ms. The
+  lookups of the land's shape (8 slope fetches, 8 pyramid fetches) are 0.38 / 0.48 ms on the Spark,
+  measured by doing them twice: a baked texture in their place would save at most that.
+- **Anisotropic filtering is 4×, was 8×** (the tilesets' own sampler). With the cuts, on the Spark,
+  4× gives 6.82 / 7.35 ms and 2× 6.36 / 6.75 ms (`temperate`: 4.32 / 5.45 and 4.08 / 4.84 ms at 4×
+  and 2×, from 4.37 / 5.95 ms). On the 3060 Ti, in the later session, 4× gives 4.29 / 4.88 ms against
+  4.35 / 5.09 ms (`temperate`: 2.51 / 3.50 against 2.52 / 3.80 ms): inside the rounds' spread on
+  close, 4 to 8% on cliffs. In `mars` at 4× distant ripples are slightly softer in a tilted view; at
+  2× they blur away. In `temperate` and `desert` 4× changes up to 0.9% of a frame's pixels by more
+  than 4 of 255 (three views, one from a low camera).
+- **Tried and dropped:** leaving out the stain's arithmetic a scanned set never uses (no change on
+  either machine); fetching the talus lobes' noise only where its weight is above 0 (0.20 to 0.25 ms
+  slower on the Spark: the branch costs more than the fetch); the detail taps' anisotropy capped at 2
+  (0.08 ms at best).
 
 ## Not done
 
