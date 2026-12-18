@@ -192,6 +192,11 @@ pub struct Tileset {
     pub scatter: (f32, f32),
     /// The strewn layer.
     pub scatter_layer: u8,
+    /// How much wider the overlays' edges are than the shader's own
+    /// (in the placing field's 0..1), 0..=0.3: an overlay comes in over
+    /// a broad margin instead of at an outline. 0 suits the procedural
+    /// layers.
+    pub overlay_edge: f32,
 }
 
 /// The tileset's uniform block (`TilesetUBO` in `terrain.frag`),
@@ -222,7 +227,8 @@ pub struct TilesetUbo {
     /// x, y: talus slope start and end (y 0: none); z: the relief's tint;
     /// w: the close-up detail octave.
     pub slopes: [f32; 4],
-    /// rgb: the ground's second tone (a multiplier); w: 1 where there is one.
+    /// rgb: the ground's second tone (a multiplier, white: none); w: how
+    /// much wider the overlays' edges are.
     pub tone: [f32; 4],
     /// x, y: the second tone's height range (y 0: by region); z: the
     /// strata's share; w: 1 / a band's thickness.
@@ -370,10 +376,11 @@ impl Tileset {
             || !(0.0..=1.0).contains(&self.scatter.0)
             || (self.scatter.0 > 0.0 && !positive(self.scatter.1))
             || usize::from(self.scatter_layer) >= self.layers.len()
+            || !(0.0..=0.3).contains(&self.overlay_edge)
         {
             return Err(format!(
-                "tileset `{}`: strata {:?}, talus foot {} or scatter {:?} out of range",
-                self.name, self.strata, self.talus_foot, self.scatter
+                "tileset `{}`: strata {:?}, talus foot {}, scatter {:?} or overlay edge {} out of range",
+                self.name, self.strata, self.talus_foot, self.scatter, self.overlay_edge
             ));
         }
         Ok(())
@@ -414,8 +421,7 @@ impl Tileset {
         ];
         u.anti_tiling = [self.anti_tiling, self.overlay, self.stain, self.settle];
         u.slopes = [self.talus_slope.0, self.talus_slope.1, self.relief_tint, self.detail];
-        let toned = self.tone != [1.0; 3];
-        u.tone = [self.tone[0], self.tone[1], self.tone[2], f32::from(u8::from(toned))];
+        u.tone = [self.tone[0], self.tone[1], self.tone[2], self.overlay_edge];
         let per_band = if self.strata.0 > 0.0 { 1.0 / self.strata.1 } else { 0.0 };
         u.bands = [self.tone_height.0, self.tone_height.1, self.strata.0, per_band];
         // The shader's noise holds 16 features a repeat.
@@ -485,6 +491,8 @@ pub struct File {
     pub scatter: (f32, f32),
     #[serde(default)]
     pub scatter_layer: u8,
+    #[serde(default)]
+    pub overlay_edge: f32,
     /// Per gameplay material: its ground, cliff and overlay layers.
     pub materials: [[u8; 3]; MATERIAL_SLOTS],
     pub layers: Vec<FileLayer>,
@@ -609,6 +617,7 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
         talus_foot: file.talus_foot,
         scatter: file.scatter,
         scatter_layer: file.scatter_layer,
+        overlay_edge: file.overlay_edge,
     };
     t.validate().map_err(anyhow::Error::msg)?;
     Ok(t)
@@ -1078,6 +1087,7 @@ fn build(
         talus_foot: 0.0,
         scatter: (0.0, 0.0),
         scatter_layer: 0,
+        overlay_edge: 0.0,
     };
     debug_assert_eq!(t.validate(), Ok(()));
     t

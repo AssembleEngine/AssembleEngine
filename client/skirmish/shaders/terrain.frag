@@ -126,7 +126,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
                         // z macro variation, w 1 / its feature size
     vec4 antiTiling;    // x anti-tiling degree (0..1), y the overlays' greatest weight, z the moisture stain's strength, w the settled soil's
     vec4 slopes;        // x, y talus slope start/end (y 0: none), z the relief's tint, w the close-up detail octave
-    vec4 tone;          // rgb the ground's second tone (a multiplier), w 1 where there is one
+    vec4 tone;          // rgb the ground's second tone (a multiplier, white: none), w how much wider the overlays' edges are
     vec4 bands;         // x, y the second tone's height range (y 0: by region), z the strata's share, w 1 / a band's thickness
     vec4 shape;         // x how far the talus follows the feet of slopes, y its scatter's greatest weight, z 1 / a scatter patch's size
 } ae_TilesetUBO[];
@@ -335,6 +335,8 @@ Tap cliffTap(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n) {
 const float DETAIL_REPEATS = 6.0;
 // The slope a fully concave foot adds to the talus's (and a rim takes off).
 const float TALUS_FOOT = 0.14;
+// The lobes' noise repeats per boundary-warp feature (16 features a repeat).
+const float TALUS_LOBES = 1.0 / 12.0;
 
 float detailShare(uint layer, float footprint) {
     return tiles.slopes.w * (1.0 - smoothstep(0.02, 0.09, footprint * tiles.layers[layer].x * DETAIL_REPEATS));
@@ -505,6 +507,9 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     if (tiles.slopes.y > 0.0 && layer[4] != layer[0]) {
         float range = tiles.slopes.y - tiles.slopes.x;
         banked += (wx - 0.5) * range;
+        // A second, broader field breaks the band up into lobes and gaps.
+        float lobes = fieldNoise(P.xz * tiles.warp.y * TALUS_LOBES, footprint * tiles.warp.y * TALUS_LOBES);
+        banked += (lobes - 0.5) * 2.0 * range * tiles.shape.x * smoothstep(0.25, 0.7, steep);
         banked += tiles.shape.x * smoothstep(0.35, 0.9, steep) * clamp(-curve.x, -1.0, 1.0) * TALUS_FOOT;
         talus = smoothstep(tiles.slopes.x, tiles.slopes.y, banked);
     }
@@ -560,7 +565,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // every distance: the field's own mips average out what a pixel no
     // longer resolves, and the edge widens with the pixel.
     layer[3] = tiles.materials[mats[0]].z;
-    float soft = 0.08 * smoothstep(0.5, 4.0, footprint);
+    float soft = 0.08 * smoothstep(0.5, 4.0, footprint) + tiles.tone.w;
     float over = smoothstep(OVERLAY_EDGE.x - soft, OVERLAY_EDGE.y + soft, deposit);
     over *= tiles.antiTiling.y * smoothstep(0.0, 0.6, wc[0] - wc[1]);
     w[3] = layer[3] != layer[0] ? over * w[0] : 0.0;
@@ -623,7 +628,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // and fixed in the world; cliffs keep their own colour.
     // With a height range it comes in with the height instead (the same
     // field moves the range's edge), so plateaus differ from low ground.
-    if (tiles.tone.w > 0.0) {
+    if (tiles.tone.rgb != vec3(1.0)) {
         float scale = tiles.warp.w / 5.0;
         mat2 r = mat2(0.6, -0.8, 0.8, 0.6) * (scale * 3.1);
         float region = 0.62 * fieldNoise(P.xz * scale, footprint * scale) + 0.38 * fieldNoise(r * P.xz, footprint * scale * 3.1);

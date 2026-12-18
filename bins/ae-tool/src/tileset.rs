@@ -55,6 +55,8 @@ struct Spec {
     scatter: (f32, f32),
     #[serde(default)]
     scatter_layer: u8,
+    #[serde(default)]
+    overlay_edge: f32,
     materials: [[u8; 3]; MATERIAL_SLOTS],
     layers: Vec<SpecLayer>,
 }
@@ -130,6 +132,7 @@ pub fn tileset(args: &[String]) -> Result<()> {
         talus_foot: s.talus_foot,
         scatter: s.scatter,
         scatter_layer: s.scatter_layer,
+        overlay_edge: s.overlay_edge,
         materials: s.materials,
         layers: baked.into_iter().collect::<Result<_>>()?,
     };
