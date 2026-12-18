@@ -112,8 +112,9 @@ vec3 hue(float h) {
 // Material tilesets (src/terrain/tileset.rs, docs/tilesets.md)
 // ---------------------------------------------------------------------------
 
-#define tileAlbedo AE_S2D_ARRAY(4, 2) // rgb albedo, a height
-#define tileNormal AE_S2D_ARRAY(5, 2) // rg tangent-space normal
+// Sampler 6 is the tilesets' (4x anisotropic; `Samplers`, terrain.rs).
+#define tileAlbedo AE_S2D_ARRAY(4, 6) // rgb albedo, a height
+#define tileNormal AE_S2D_ARRAY(5, 6) // rg tangent-space normal
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform TilesetUBO {
     uvec4 materials[8]; // per material id: x ground layer, y cliff layer
     vec4 layers[8];     // x repeats per world unit, y normal strength, z flags (bit 0
@@ -188,7 +189,7 @@ const vec4 ANTI_TILING_SEEDS[16] = vec4[](
 // rotate back into the uv's frame. The degree (0..1) scales both the
 // number of versions and each version's transform, so it is a continuous
 // control, not a switch.
-#define antiTilingNoise AE_S2D(11, 2)
+#define antiTilingNoise AE_S2D(11, 6)
 
 // The same noise as a broad field over the ground: `pixel` a pixel's size
 // in its repeats. One mip for both axes; the features are wide and soft.
