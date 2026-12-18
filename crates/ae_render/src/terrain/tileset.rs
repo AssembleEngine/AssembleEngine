@@ -169,14 +169,6 @@ pub struct Tileset {
     /// A second, finer octave of the cliff and talus layers close up
     /// (their own texture at six times the repeats), 0..=1. 0: none.
     pub detail: f32,
-    /// The ground's second tone: the albedo is multiplied by up to this
-    /// colour over regions hundreds of metres across. `[1, 1, 1]`: none.
-    pub tone: [f32; 3],
-    /// The heights (world units) between which the second tone comes in,
-    /// from none below the first to all of it above the second, so high
-    /// ground differs from low. `(0, 0)`: by region instead, whatever
-    /// the height.
-    pub tone_height: (f32, f32),
     /// The cliffs' strata: level bands of lighter and darker rock, as a
     /// share of the albedo (0..=1) and the thickness of a band (world
     /// units). `(0, _)`: none.
@@ -197,6 +189,11 @@ pub struct Tileset {
     /// a broad margin instead of at an outline. 0 suits the procedural
     /// layers.
     pub overlay_edge: f32,
+    /// How far the land places the overlays and the strewn layer, 0..=1:
+    /// overlays gather on the open floor of low ground, away from slopes,
+    /// and the strewn layer beside slopes and on high ground. 0: by noise
+    /// alone.
+    pub follow_land: f32,
 }
 
 /// The tileset's uniform block (`TilesetUBO` in `terrain.frag`),
@@ -227,11 +224,9 @@ pub struct TilesetUbo {
     /// x, y: talus slope start and end (y 0: none); z: the relief's tint;
     /// w: the close-up detail octave.
     pub slopes: [f32; 4],
-    /// rgb: the ground's second tone (a multiplier, white: none); w: how
-    /// much wider the overlays' edges are.
-    pub tone: [f32; 4],
-    /// x, y: the second tone's height range (y 0: by region); z: the
-    /// strata's share; w: 1 / a band's thickness.
+    /// x: the strata's share; y: 1 / a band's thickness; z: how much wider
+    /// the overlays' edges are; w: how far the overlays and the strewn
+    /// layer follow the land.
     pub bands: [f32; 4],
     /// x: how far the talus follows the feet of slopes; y: the strewn
     /// layer's greatest weight; z: the noise's repeats per world unit for
@@ -239,7 +234,7 @@ pub struct TilesetUbo {
     pub shape: [f32; 4],
 }
 
-pub const TILESET_UBO_BYTES: usize = 624;
+pub const TILESET_UBO_BYTES: usize = 608;
 const _: () = assert!(size_of::<TilesetUbo>() == TILESET_UBO_BYTES);
 
 /// Finite and above zero (NaN is not).
@@ -357,18 +352,11 @@ impl Tileset {
         if (c, d) != (0.0, 0.0) && !(0.0 <= c && c < d && d <= 1.0) {
             return Err(format!("tileset `{}`: talus slope {c}..{d} out of range", self.name));
         }
-        if !(0.0..=1.0).contains(&self.relief_tint)
-            || !(0.0..=1.0).contains(&self.detail)
-            || !self.tone.iter().all(|t| (0.0..=2.0).contains(t))
-        {
+        if !(0.0..=1.0).contains(&self.relief_tint) || !(0.0..=1.0).contains(&self.detail) {
             return Err(format!(
-                "tileset `{}`: relief tint {}, detail {} or tone {:?} out of range",
-                self.name, self.relief_tint, self.detail, self.tone
+                "tileset `{}`: relief tint {} or detail {} out of range",
+                self.name, self.relief_tint, self.detail
             ));
-        }
-        let (lo, hi) = self.tone_height;
-        if (lo, hi) != (0.0, 0.0) && !(lo.is_finite() && hi.is_finite() && lo < hi) {
-            return Err(format!("tileset `{}`: tone height {lo}..{hi} out of range", self.name));
         }
         if !(0.0..=1.0).contains(&self.strata.0)
             || (self.strata.0 > 0.0 && !positive(self.strata.1))
@@ -377,10 +365,11 @@ impl Tileset {
             || (self.scatter.0 > 0.0 && !positive(self.scatter.1))
             || usize::from(self.scatter_layer) >= self.layers.len()
             || !(0.0..=0.3).contains(&self.overlay_edge)
+            || !(0.0..=1.0).contains(&self.follow_land)
         {
             return Err(format!(
-                "tileset `{}`: strata {:?}, talus foot {}, scatter {:?} or overlay edge {} out of range",
-                self.name, self.strata, self.talus_foot, self.scatter, self.overlay_edge
+                "tileset `{}`: strata {:?}, talus foot {}, scatter {:?}, overlay edge {} or follow land {} out of range",
+                self.name, self.strata, self.talus_foot, self.scatter, self.overlay_edge, self.follow_land
             ));
         }
         Ok(())
@@ -421,9 +410,8 @@ impl Tileset {
         ];
         u.anti_tiling = [self.anti_tiling, self.overlay, self.stain, self.settle];
         u.slopes = [self.talus_slope.0, self.talus_slope.1, self.relief_tint, self.detail];
-        u.tone = [self.tone[0], self.tone[1], self.tone[2], self.overlay_edge];
         let per_band = if self.strata.0 > 0.0 { 1.0 / self.strata.1 } else { 0.0 };
-        u.bands = [self.tone_height.0, self.tone_height.1, self.strata.0, per_band];
+        u.bands = [self.strata.0, per_band, self.overlay_edge, self.follow_land];
         // The shader's noise holds 16 features a repeat.
         let per_patch = if self.scatter.0 > 0.0 {
             1.0 / (16.0 * self.scatter.1)
@@ -479,10 +467,6 @@ pub struct File {
     pub relief_tint: f32,
     #[serde(default)]
     pub detail: f32,
-    #[serde(default = "white")]
-    pub tone: [f32; 3],
-    #[serde(default)]
-    pub tone_height: (f32, f32),
     #[serde(default)]
     pub strata: (f32, f32),
     #[serde(default)]
@@ -493,6 +477,8 @@ pub struct File {
     pub scatter_layer: u8,
     #[serde(default)]
     pub overlay_edge: f32,
+    #[serde(default)]
+    pub follow_land: f32,
     /// Per gameplay material: its ground, cliff and overlay layers.
     pub materials: [[u8; 3]; MATERIAL_SLOTS],
     pub layers: Vec<FileLayer>,
@@ -517,10 +503,6 @@ pub struct FileLayer {
 
 fn one() -> f32 {
     1.0
-}
-
-fn white() -> [f32; 3] {
-    [1.0; 3]
 }
 
 /// A baked tileset's description in its directory.
@@ -611,13 +593,12 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
         talus_slope: file.talus_slope,
         relief_tint: file.relief_tint,
         detail: file.detail,
-        tone: file.tone,
-        tone_height: file.tone_height,
         strata: file.strata,
         talus_foot: file.talus_foot,
         scatter: file.scatter,
         scatter_layer: file.scatter_layer,
         overlay_edge: file.overlay_edge,
+        follow_land: file.follow_land,
     };
     t.validate().map_err(anyhow::Error::msg)?;
     Ok(t)
@@ -1081,13 +1062,12 @@ fn build(
         talus_slope: (0.0, 0.0),
         relief_tint: 0.0,
         detail: 0.0,
-        tone: [1.0; 3],
-        tone_height: (0.0, 0.0),
         strata: (0.0, 0.0),
         talus_foot: 0.0,
         scatter: (0.0, 0.0),
         scatter_layer: 0,
         overlay_edge: 0.0,
+        follow_land: 0.0,
     };
     debug_assert_eq!(t.validate(), Ok(()));
     t
@@ -1098,16 +1078,6 @@ const fn m(ground: u8, cliff: u8) -> MaterialLayers {
         ground,
         cliff,
         overlay: ground,
-        talus: ground,
-    }
-}
-
-/// A material with an overlay layer.
-const fn mo(ground: u8, cliff: u8, overlay: u8) -> MaterialLayers {
-    MaterialLayers {
-        ground,
-        cliff,
-        overlay,
         talus: ground,
     }
 }
@@ -1196,18 +1166,7 @@ pub fn temperate(size: u32) -> Tileset {
             "temperate",
             size,
             specs,
-            // Overlays: bare soil in the grass, grass in the forest floor, gravel in
-            // the sand and over the mud.
-            [
-                mo(0, 3, 6),
-                mo(1, 3, 0),
-                mo(2, 3, 5),
-                m(3, 3),
-                m(4, 3),
-                m(5, 3),
-                mo(6, 3, 5),
-                mo(0, 3, 6),
-            ],
+            [m(0, 3), m(1, 3), m(2, 3), m(3, 3), m(4, 3), m(5, 3), m(6, 3), m(0, 3)],
         ),
         &[0.92, 0.95, 0.75, 0.52, 0.45, 0.82, 0.48],
     )
@@ -1305,18 +1264,7 @@ pub fn desert(size: u32) -> Tileset {
             "desert",
             size,
             specs,
-            // Overlays: sand in the scrub, dry scrub in the dark, gravel in the
-            // dunes, cracked clay in the salt.
-            [
-                mo(0, 3, 2),
-                mo(1, 3, 0),
-                mo(2, 3, 5),
-                m(3, 3),
-                m(4, 3),
-                m(5, 3),
-                mo(6, 3, 4),
-                mo(0, 3, 2),
-            ],
+            [m(0, 3), m(1, 3), m(2, 3), m(3, 3), m(4, 3), m(5, 3), m(6, 3), m(0, 3)],
         ),
         &[0.92, 0.95, 0.78, 0.50, 0.68, 0.82, 0.62],
     )
@@ -1427,19 +1375,19 @@ mod tests {
         // No talus: the ground layer again, which the shader skips.
         assert_eq!(u.materials[4], [4, 3, 4, 4]);
         assert_eq!(u.slopes, [0.0; 4]);
-        assert_eq!((u.tone, u.bands, u.shape), ([1.0, 1.0, 1.0, 0.0], [0.0; 4], [0.0; 4]));
+        assert_eq!((u.bands, u.shape), ([0.0; 4], [0.0; 4]));
         let mut t = temperate(16);
         t.talus_slope = (0.3, 0.1);
         assert!(t.validate().unwrap_err().contains("talus slope"));
-        let mut t = temperate(16);
-        t.tone_height = (40.0, 20.0);
-        assert!(t.validate().unwrap_err().contains("tone height"));
         let mut t = temperate(16);
         t.strata = (0.5, 0.0);
         assert!(t.validate().unwrap_err().contains("strata"));
         let mut t = temperate(16);
         t.scatter = (0.3, 0.0);
         assert!(t.validate().unwrap_err().contains("scatter"));
+        let mut t = temperate(16);
+        t.follow_land = 1.5;
+        assert!(t.validate().unwrap_err().contains("follow land"));
         assert_eq!(u.layers[0][0], 1.0 / 24.0);
         assert_eq!(u.roughness[0][0], 0.92);
         assert_eq!(

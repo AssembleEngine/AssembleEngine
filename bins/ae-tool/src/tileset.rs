@@ -44,9 +44,6 @@ struct Spec {
     relief_tint: f32,
     #[serde(default)]
     detail: f32,
-    tone: Option<[f32; 3]>,
-    #[serde(default)]
-    tone_height: (f32, f32),
     #[serde(default)]
     strata: (f32, f32),
     #[serde(default)]
@@ -57,6 +54,8 @@ struct Spec {
     scatter_layer: u8,
     #[serde(default)]
     overlay_edge: f32,
+    #[serde(default)]
+    follow_land: f32,
     materials: [[u8; 3]; MATERIAL_SLOTS],
     layers: Vec<SpecLayer>,
 }
@@ -126,13 +125,12 @@ pub fn tileset(args: &[String]) -> Result<()> {
         talus: s.talus,
         relief_tint: s.relief_tint,
         detail: s.detail,
-        tone: s.tone.unwrap_or([1.0; 3]),
-        tone_height: s.tone_height,
         strata: s.strata,
         talus_foot: s.talus_foot,
         scatter: s.scatter,
         scatter_layer: s.scatter_layer,
         overlay_edge: s.overlay_edge,
+        follow_land: s.follow_land,
         materials: s.materials,
         layers: baked.into_iter().collect::<Result<_>>()?,
     };

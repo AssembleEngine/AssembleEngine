@@ -126,8 +126,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
                         // z macro variation, w 1 / its feature size
     vec4 antiTiling;    // x anti-tiling degree (0..1), y the overlays' greatest weight, z the moisture stain's strength, w the settled soil's
     vec4 slopes;        // x, y talus slope start/end (y 0: none), z the relief's tint, w the close-up detail octave
-    vec4 tone;          // rgb the ground's second tone (a multiplier, white: none), w how much wider the overlays' edges are
-    vec4 bands;         // x, y the second tone's height range (y 0: by region), z the strata's share, w 1 / a band's thickness
+    vec4 bands;         // x the strata's share, y 1 / a band's thickness, z how much wider the overlays' edges are, w how far the overlays and the strewn layer follow the land
     vec4 shape;         // x how far the talus follows the feet of slopes, y its scatter's greatest weight, z 1 / a scatter patch's size
 } ae_TilesetUBO[];
 #define tiles ae_TilesetUBO[AE_BUF(6)]
@@ -141,10 +140,9 @@ struct Tap { vec4 albedo; vec3 normal; float variance; };
 struct Texel { vec4 albedo; vec2 normal; float variance; };
 
 Texel texel(float l, vec2 uv, vec2 gx, vec2 gy) {
-    // The same footprint for both moments, including between mip levels.
-    // Integrate normals over two pixels to suppress subpixel glints even
-    // where anisotropy keeps the albedo sharp along the short axis.
-    vec3 m = textureGrad(tileNormal, vec3(uv, l), 2.0 * gx, 2.0 * gy).rgb;
+    // Both moments from the mips the pixel asks for: what they average
+    // out of the normals comes back as roughness (the variance).
+    vec3 m = textureGrad(tileNormal, vec3(uv, l), gx, gy).rgb;
     vec2 xy = m.xy * 2.0 - 1.0;
     return Texel(textureGrad(tileAlbedo, vec3(uv, l), gx, gy), xy, max(m.z - dot(xy, xy), 0.0));
 }
@@ -338,8 +336,8 @@ const float TALUS_FOOT = 0.14;
 // The lobes' noise repeats per boundary-warp feature (16 features a repeat).
 const float TALUS_LOBES = 1.0 / 12.0;
 
-float detailShare(uint layer, float footprint) {
-    return tiles.slopes.w * (1.0 - smoothstep(0.02, 0.09, footprint * tiles.layers[layer].x * DETAIL_REPEATS));
+float detailShare(uint layer, float pixel) {
+    return tiles.slopes.w * (1.0 - smoothstep(0.1, 0.3, pixel * tiles.layers[layer].x * DETAIL_REPEATS));
 }
 
 Tap withDetail(Tap t, Tap d, uint layer, vec3 n, float share) {
@@ -358,6 +356,37 @@ const vec3 LAYER_COLORS[8] = vec3[](
 // A material's overlay (`tileset`): the field's values over which it comes
 // in.
 const vec2 OVERLAY_EDGE = vec2(0.50, 0.66);
+
+// The lowest and the highest ground about cell coordinate `cell` (metres),
+// blended between the height pyramid's blocks of 2^level cells.
+vec2 groundRange(vec2 cell, int level) {
+    level = clamp(level, PYRAMID_BASE_LEVEL, findMSB(int(u.map.z)));
+    ivec2 hi = ivec2((int(u.map.z) >> level) - 1);
+    vec2 p = cell / float(1 << level) - 0.5;
+    ivec2 t = ivec2(floor(p));
+    vec2 f = smoothstep(0.0, 1.0, p - vec2(t));
+    int mip = level - PYRAMID_BASE_LEVEL;
+    vec2 a = texelFetch(pyramid, clamp(t, ivec2(0), hi), mip).rg;
+    vec2 b = texelFetch(pyramid, clamp(t + ivec2(1, 0), ivec2(0), hi), mip).rg;
+    vec2 c = texelFetch(pyramid, clamp(t + ivec2(0, 1), ivec2(0), hi), mip).rg;
+    vec2 d = texelFetch(pyramid, clamp(t + ivec2(1, 1), ivec2(0), hi), mip).rg;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Where the land lies (the tileset's `follow_land`): x 1 on the open floor
+// of low ground, away from any slope, where the wind has room; y 1 on
+// level ground beside a slope or a rim, less on the open tops, where the
+// sand is blown off.
+vec2 landAt(vec2 cell, float height) {
+    const int NEAR = 3, WIDE = 6; // blocks of 8 and of 64 cells
+    vec2 near = groundRange(cell, NEAR);
+    vec2 wide = groundRange(cell, WIDE);
+    float block = float(1 << NEAR) * u.map.w;
+    float open = 1.0 - smoothstep(0.12, 0.55, (near.y - near.x) / block);
+    float raised = (height - wide.x) / max(wide.y - wide.x, 0.2 * block);
+    float low = 1.0 - smoothstep(0.2, 0.5, raised);
+    return vec2(open * low, max(1.0 - open, 0.5 * smoothstep(0.4, 0.8, raised)));
+}
 
 struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; };
 
@@ -495,12 +524,15 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         }
     }
     // Once several metres fit in a pixel, a height winner flickers
-    // between cells. Integrate their coverage instead and let the last
-    // few visible repeats converge to each material's linear mean.
-    // Limit detail by view distance too, so a higher-resolution display
-    // does not bring back saturated local stains in the strategic view.
-    float footprint = max(max(length(dx), length(dy)), distance(P, TERRAIN_EYE) * 0.0014);
+    // between cells. Integrate their coverage instead. The layers' own
+    // detail has no fade of its own: it ends where its mips average it
+    // out. The broad fields' footprint is limited by view distance too, so
+    // a higher-resolution display does not bring back saturated local
+    // stains in the strategic view.
+    float pixel = max(length(dx), length(dy));
+    float footprint = max(pixel, distance(P, TERRAIN_EYE) * 0.0014);
     float talus = 0.0;
+    vec2 land = tiles.bands.w > 0.0 ? landAt(cell, P.y) : vec2(0.0);
     // The slope the talus reads: the geometric one, moved by the boundary
     // warp's noise and toward the feet of steep slopes.
     float banked = slope;
@@ -520,6 +552,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         mat2 r = mat2(0.6, 0.8, -0.8, 0.6) * (tiles.shape.z * 2.9);
         float strewn = 0.6 * fieldNoise(P.xz * tiles.shape.z, footprint * tiles.shape.z)
                      + 0.4 * fieldNoise(r * P.xz, footprint * tiles.shape.z * 2.9);
+        strewn += tiles.bands.w * mix(-0.30, 0.06, land.y);
         float level = tiles.slopes.y > 0.0 ? tiles.slopes.x : tiles.params.x;
         layer[4] = uint(tiles.shape.w);
         talus = tiles.shape.y * smoothstep(0.56, 0.70, strewn) * (1.0 - smoothstep(0.4 * level, level, banked));
@@ -531,15 +564,21 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     taps[4] = w[4] > 0.0 ? groundTap(layer[4], P, dx, dy, n) : taps[0];
 
     if (tiles.slopes.w > 0.0) {
-        float near = detailShare(layer[2], footprint);
+        float near = detailShare(layer[2], pixel);
         if (cliff > 0.0 && near > 0.0) {
             Tap d = cliffTap(layer[2], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n);
             taps[2] = withDetail(taps[2], d, layer[2], n, near);
         }
-        near = detailShare(layer[4], footprint);
+        near = detailShare(layer[4], pixel);
         if (w[4] > 0.0 && near > 0.0) {
             Tap d = groundTap(layer[4], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n);
             taps[4] = withDetail(taps[4], d, layer[4], n, near);
+        }
+        // The ground itself: its first material's layer.
+        near = detailShare(layer[0], pixel);
+        if (w[0] > 0.0 && near > 0.0) {
+            Tap d = groundTap(layer[0], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n);
+            taps[0] = withDetail(taps[0], d, layer[0], n, near);
         }
     }
     float overview = smoothstep(0.9, 2.8, footprint);
@@ -565,8 +604,9 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // every distance: the field's own mips average out what a pixel no
     // longer resolves, and the edge widens with the pixel.
     layer[3] = tiles.materials[mats[0]].z;
-    float soft = 0.08 * smoothstep(0.5, 4.0, footprint) + tiles.tone.w;
-    float over = smoothstep(OVERLAY_EDGE.x - soft, OVERLAY_EDGE.y + soft, deposit);
+    float soft = 0.08 * smoothstep(0.5, 4.0, footprint) + tiles.bands.z;
+    float place = deposit + tiles.bands.w * mix(-0.35, 0.09, land.x);
+    float over = smoothstep(OVERLAY_EDGE.x - soft, OVERLAY_EDGE.y + soft, place);
     over *= tiles.antiTiling.y * smoothstep(0.0, 0.6, wc[0] - wc[1]);
     w[3] = layer[3] != layer[0] ? over * w[0] : 0.0;
     w[0] -= w[3];
@@ -582,11 +622,8 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float tall[5];
     float top = -1e9;
     for (int i = 0; i < 5; i++) {
-        filtered[i] = smoothstep(0.055, 0.14, footprint * tiles.layers[layer[i]].x);
-        filtered[i] = mix(filtered[i], 1.0, 0.64 * settle);
-        filtered[i] = mix(filtered[i], 1.0, 0.86 * submerged);
-        float even = max(submerged, smoothstep(0.10, 0.30, footprint * tiles.layers[layer[i]].x));
-        tall[i] = mix(taps[i].albedo.a, tiles.means[layer[i]].a, even);
+        filtered[i] = mix(0.64 * settle, 1.0, 0.86 * submerged);
+        tall[i] = mix(taps[i].albedo.a, tiles.means[layer[i]].a, submerged);
         if (w[i] > 0.0) top = max(top, tall[i] + w[i]);
     }
     float floorH = top - tiles.params.z;
@@ -624,30 +661,15 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     macroNoise = mix(macroNoise, deposit, 0.48 * middle);
     macroNoise = mix(macroNoise, 0.5, 0.22 * submerged);
     s.albedo *= 1.0 + (macroNoise - 0.5) * 2.0 * tiles.warp.z;
-    // The ground's second tone, over regions hundreds of metres across
-    // and fixed in the world; cliffs keep their own colour.
-    // With a height range it comes in with the height instead (the same
-    // field moves the range's edge), so plateaus differ from low ground.
-    if (tiles.tone.rgb != vec3(1.0)) {
-        float scale = tiles.warp.w / 5.0;
-        mat2 r = mat2(0.6, -0.8, 0.8, 0.6) * (scale * 3.1);
-        float region = 0.62 * fieldNoise(P.xz * scale, footprint * scale) + 0.38 * fieldNoise(r * P.xz, footprint * scale * 3.1);
-        float share = smoothstep(0.3, 0.7, region);
-        if (tiles.bands.y > tiles.bands.x) {
-            float range = tiles.bands.y - tiles.bands.x;
-            share = smoothstep(tiles.bands.x, tiles.bands.y, P.y + (region - 0.5) * range);
-        }
-        s.albedo *= mix(vec3(1.0), tiles.tone.rgb, share * (1.0 - cliff));
-    }
     // The cliffs' strata: level bands of lighter and darker rock, a thick
     // and a thin set, tilted and bent a little by a broad field so they do
     // not read as contour lines. They fade once a pixel spans a band.
-    if (tiles.bands.z > 0.0 && cliff > 0.0) {
+    if (tiles.bands.x > 0.0 && cliff > 0.0) {
         float bend = fieldNoise(P.xz * tiles.warp.w * 0.5, footprint * tiles.warp.w * 0.5) - 0.5;
-        float y = P.y * tiles.bands.w + 3.0 * bend;
+        float y = P.y * tiles.bands.y + 3.0 * bend;
         float band = 0.6 * valueNoise(vec2(y, 3.7)) + 0.4 * valueNoise(vec2(y * 3.3, 11.1));
-        float keep = 1.0 - smoothstep(0.25, 1.0, footprint * tiles.bands.w * 3.3);
-        s.albedo *= 1.0 + tiles.bands.z * cliff * keep * (smoothstep(0.32, 0.68, band) - 0.5) * 2.0;
+        float keep = 1.0 - smoothstep(0.25, 1.0, pixel * tiles.bands.y * 3.3);
+        s.albedo *= 1.0 + tiles.bands.x * cliff * keep * (smoothstep(0.32, 0.68, band) - 0.5) * 2.0;
     }
     // The relief's tint: the heightfield's curvature over a few cells and
     // over a dozen. Ridges and rims lighter, hollows and the feet of
@@ -681,7 +703,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     stain += dry * vec3(0.48, 0.07, -0.12);
     s.albedo *= mix(vec3(1.0), stain, strength);
     s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
-    float flatten = mix(smoothstep(0.65, 2.1, footprint), 1.0, 0.7 * settle);
+    float flatten = 0.7 * settle;
     s.normal = normalize(mix(s.normal / total, n, flatten));
     // Add unresolved slope variance per axis to GGX alpha squared.
     float alpha = s.roughness * s.roughness;

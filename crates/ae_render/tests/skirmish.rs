@@ -5494,16 +5494,20 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
         let at_degree = |degree: f32| {
             let mut t = on.clone();
             t.anti_tiling = degree;
-            // An overlay covers the layer by region: measure the repeat bare.
-            t.overlay = 0.0;
             shot(t)
         };
         let (luma_off, period) = at_degree(0.0);
         let (luma_soft, _) = at_degree(0.1);
         let (luma_on, _) = at_degree(1.0);
-        // The material's overlay layer shows over part of the view.
-        assert!(on.overlay > 0.0, "the tileset's overlays are on by default");
-        let (luma_over, _) = shot(on.clone());
+        // A material's overlay layer shows over part of the view (the
+        // procedural sets name none).
+        let mut overlaid = on.clone();
+        assert!(overlaid.overlay > 0.0);
+        let layers = overlaid.layers.len() as u8;
+        for m in &mut overlaid.materials {
+            m.overlay = (m.ground + 1) % layers;
+        }
+        let (luma_over, _) = shot(overlaid);
         let changed = luma_over
             .iter()
             .zip(&luma_on)
