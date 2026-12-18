@@ -13,6 +13,12 @@
 //!   pass's tail; `bench/results/baseline/` predates the change);
 //!   `gpu_total`: the sum of the passes' medians (the per-frame sums'
 //!   spread), both without the readback copy only offscreen rendering has;
+//! * time `p10/<name>`: the pass's 10th-percentile frame. On a desktop that
+//!   draws while the bench runs, another program's work lands inside a
+//!   long pass in most frames and the median takes it in (3840x2160,
+//!   2026-12-18: the terrain pass's median was 1.8 to 3.6 ms over its
+//!   10th percentile of 2.5 to 6.7 ms in 106 of 120 runs, and within
+//!   0.2 ms in the rest); the frames it missed are the pass's own time;
 //! * time `cpu_frame`: the render thread's CPU time per frame (declare,
 //!   prepare, record, submit; the wait for a free frame slot excluded), and
 //!   `cpu_record`, the executor's recording and barrier part of it (both
@@ -1143,13 +1149,15 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         }
     }
     let counted: Vec<bool> = names.iter().map(|n| !READBACK_PASSES.contains(&n.as_str())).collect();
-    let passes: Vec<(&String, Sample)> = names
+    // Each pass's median and its 10th-percentile frame (`ns` sorts).
+    let passes: Vec<(&String, Sample, f64)> = names
         .iter()
         .enumerate()
         .filter(|(p, _)| counted[*p])
         .map(|(p, name)| {
             let mut times: Vec<f64> = gpu_frames.iter().map(|f| f[p] as f64).collect();
-            (name, ns(&mut times))
+            let sample = ns(&mut times);
+            (name, sample, times[((times.len() - 1) as f64 * 0.1).round() as usize])
         })
         .collect();
     // `gpu_total` is the sum of the passes' medians. The median of each
@@ -1169,18 +1177,30 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         .collect();
     let per_frame = ns(&mut total);
     let summed = Sample {
-        median_ns: passes.iter().map(|(_, s)| s.median_ns).sum(),
-        min_ns: passes.iter().map(|(_, s)| s.min_ns).sum(),
+        median_ns: passes.iter().map(|(_, s, _)| s.median_ns).sum(),
+        min_ns: passes.iter().map(|(_, s, _)| s.min_ns).sum(),
         ..per_frame
     };
     report.time("gpu_total", summed);
-    for (name, sample) in passes {
-        // GPU timers tick in about a microsecond: allow a couple of ticks.
-        let tolerance = SMALL_PASS_NS / sample.median_ns.max(1.0);
-        if tolerance > Thresholds::default().time {
-            report.time_with_tolerance(&format!("pass/{name}"), sample, tolerance);
-        } else {
-            report.time(&format!("pass/{name}"), sample);
+    for (name, sample, low) in passes {
+        for (metric, sample) in [
+            ("pass", sample),
+            (
+                "p10",
+                Sample {
+                    median_ns: low,
+                    spread: 0.0,
+                    ..sample
+                },
+            ),
+        ] {
+            // GPU timers tick in about a microsecond: allow a couple of ticks.
+            let tolerance = SMALL_PASS_NS / sample.median_ns.max(1.0);
+            if tolerance > Thresholds::default().time {
+                report.time_with_tolerance(&format!("{metric}/{name}"), sample, tolerance);
+            } else {
+                report.time(&format!("{metric}/{name}"), sample);
+            }
         }
     }
     // The readback copy, on its own: outside `gpu_total` (host bus), but

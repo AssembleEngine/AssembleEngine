@@ -216,10 +216,10 @@ Texel version(float l, uint seed, bool rotates, vec2 uv, vec2 gx, vec2 gy) {
     return t;
 }
 
-Texel layerTexel(uint layer, vec2 uv, vec2 gx, vec2 gy) {
+Texel layerTexel(uint layer, vec2 uv, vec2 gx, vec2 gy, bool antiTiled) {
     float l = float(layer);
     float amount = tiles.antiTiling.x * tiles.layers[layer].w * ANTI_TILING_VERSIONS;
-    if (amount <= 0.0) {
+    if (amount <= 0.0 || !antiTiled) {
         return texel(l, uv, gx, gy);
     }
     float s = ANTI_TILING_NOISE_SCALE;
@@ -253,8 +253,9 @@ Texel layerTexel(uint layer, vec2 uv, vec2 gx, vec2 gy) {
 // flow. Each projection flips its u by the side the surface faces and the
 // tangent x with it, so the detail normal tilts the right way on faces
 // pointing down either axis; the tangent normal is combined with the
-// geometric one by a whiteout blend.
-Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
+// geometric one by a whiteout blend. `antiTiled` false samples the plain
+// texture whatever the layer's degree.
+Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes, bool antiTiled) {
     float k = tiles.layers[layer].x;
     float strength = tiles.layers[layer].y;
     vec3 sg = vec3(n.x < 0.0 ? -1.0 : 1.0, n.y < 0.0 ? -1.0 : 1.0, n.z < 0.0 ? -1.0 : 1.0);
@@ -264,7 +265,7 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
     if (axes.x > 0.0) {
         vec2 uv = vec2(P.z * sg.x, P.y) * k;
         vec2 gx = vec2(dx.z * sg.x, dx.y) * k, gy = vec2(dy.z * sg.x, dy.y) * k;
-        Texel x = layerTexel(layer, uv, gx, gy);
+        Texel x = layerTexel(layer, uv, gx, gy, antiTiled);
         vec2 t = x.normal * strength;
         float tz = sqrt(max(1.0 - dot(t, t), 0.0));
         t.x *= sg.x;
@@ -276,7 +277,7 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
     if (axes.y > 0.0) {
         vec2 uv = vec2(P.x * sg.y, P.z) * k;
         vec2 gx = vec2(dx.x * sg.y, dx.z) * k, gy = vec2(dy.x * sg.y, dy.z) * k;
-        Texel x = layerTexel(layer, uv, gx, gy);
+        Texel x = layerTexel(layer, uv, gx, gy, antiTiled);
         vec2 t = x.normal * strength;
         float tz = sqrt(max(1.0 - dot(t, t), 0.0));
         t.x *= sg.y;
@@ -288,7 +289,7 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
     if (axes.z > 0.0) {
         vec2 uv = vec2(-P.x * sg.z, P.y) * k;
         vec2 gx = vec2(-dx.x * sg.z, dx.y) * k, gy = vec2(-dy.x * sg.z, dy.y) * k;
-        Texel x = layerTexel(layer, uv, gx, gy);
+        Texel x = layerTexel(layer, uv, gx, gy, antiTiled);
         vec2 t = x.normal * strength;
         float tz = sqrt(max(1.0 - dot(t, t), 0.0));
         t.x *= -sg.z;
@@ -300,9 +301,20 @@ Tap project(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, vec3 axes) {
     return Tap(a, normalize(w), variance * strength * strength);
 }
 
+// A scanned set's triplanar layers drop an axis below this share: it is the
+// projection the surface lies nearly along, so the one the anisotropic
+// filter spends the most probes on, for the least of the result (a
+// fifth of the pass on cliffs at 3840x2160).
+const float TRIPLANAR_FLOOR = 0.04;
+
 vec3 triplanarAxes(vec3 n) {
     vec3 b = pow(abs(n), vec3(4.0));
-    return b / max(b.x + b.y + b.z, 1e-6);
+    b /= max(b.x + b.y + b.z, 1e-6);
+    if (SCANNED) {
+        b = max(b - TRIPLANAR_FLOOR, 0.0);
+        b /= b.x + b.y + b.z;
+    }
+    return b;
 }
 
 bool triplanar(uint layer) {
@@ -310,13 +322,13 @@ bool triplanar(uint layer) {
 }
 
 // Ground: planar unless the layer is triplanar.
-Tap groundTap(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n) {
+Tap groundTap(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, bool antiTiled) {
     vec3 axes = triplanar(layer) ? triplanarAxes(n) : vec3(0.0, 1.0, 0.0);
-    return project(layer, P, dx, dy, n, axes);
+    return project(layer, P, dx, dy, n, axes, antiTiled);
 }
 
 // Cliffs: duoplanar (the two horizontal axes) unless the layer is triplanar.
-Tap cliffTap(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n) {
+Tap cliffTap(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, bool antiTiled) {
     vec3 axes;
     if (triplanar(layer)) {
         axes = triplanarAxes(n);
@@ -325,14 +337,16 @@ Tap cliffTap(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         b /= b.x + b.y;
         axes = vec3(b.x, 0.0, b.y);
     }
-    return project(layer, P, dx, dy, n, axes);
+    return project(layer, P, dx, dy, n, axes, antiTiled);
 }
 
 // A scanned set's second octave close up: the layer's own texture at
 // `DETAIL_REPEATS` times the repeats modulates the albedo about the
 // layer's mean and adds its normal, fading out before a pixel stops
 // resolving it. A layer tiled tens of metres wide for its shape at a
-// distance is blurred at the play camera's closest without it.
+// distance is blurred at the play camera's closest without it. It is not
+// anti-tiled: the layer under it is, and a second set of versions cost 0.8 ms
+// of the pass at 3840x2160 for a pattern no different to the eye.
 const float DETAIL_REPEATS = 6.0;
 // The slopes (1 - normal.y) where the talus starts and where it is complete,
 // between the ground and the cliff.
@@ -509,14 +523,14 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // Indices stay constant (no runtime indexing into the tap array).
     layer[0] = tiles.materials[mats[0]].x;
     layer[1] = wc[1] > 0.0 ? tiles.materials[mats[1]].x : layer[0];
-    taps[0] = groundTap(layer[0], P, dx, dy, n);
-    taps[1] = layer[1] == layer[0] ? taps[0] : groundTap(layer[1], P, dx, dy, n);
+    taps[0] = groundTap(layer[0], P, dx, dy, n, true);
+    taps[1] = layer[1] == layer[0] ? taps[0] : groundTap(layer[1], P, dx, dy, n, true);
     vec3 groundN = wc[0] * taps[0].normal + wc[1] * taps[1].normal;
     groundN = normalize(groundN);
     float slope = 1.0 - mix(n.y, groundN.y, tiles.params.w);
     float cliff = smoothstep(tiles.params.x, tiles.params.y, slope);
     layer[2] = tiles.materials[mats[0]].y;
-    taps[2] = cliff > 0.0 ? cliffTap(layer[2], P, dx, dy, n) : Tap(vec4(0.0), n, 0.0);
+    taps[2] = cliff > 0.0 ? cliffTap(layer[2], P, dx, dy, n, true) : Tap(vec4(0.0), n, 0.0);
     // The heightfield's curvature over a few cells and over a dozen:
     // above 0 on ridges and rims, below in hollows and at the feet of
     // slopes. The talus and the relief's tint read it.
@@ -572,23 +586,23 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     w[1] = wc[1] * (1.0 - cliff) * (1.0 - talus);
     w[2] = cliff;
     w[4] = talus * (1.0 - cliff);
-    taps[4] = w[4] > 0.0 ? groundTap(layer[4], P, dx, dy, n) : taps[0];
+    taps[4] = w[4] > 0.0 ? groundTap(layer[4], P, dx, dy, n, true) : taps[0];
 
     if (SCANNED) {
         float near = detailShare(layer[2], pixel);
         if (cliff > 0.0 && near > 0.0) {
-            Tap d = cliffTap(layer[2], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n);
+            Tap d = cliffTap(layer[2], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n, false);
             taps[2] = withDetail(taps[2], d, layer[2], n, near);
         }
         near = detailShare(layer[4], pixel);
         if (w[4] > 0.0 && near > 0.0) {
-            Tap d = groundTap(layer[4], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n);
+            Tap d = groundTap(layer[4], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n, false);
             taps[4] = withDetail(taps[4], d, layer[4], n, near);
         }
         // The ground itself: its first material's layer.
         near = detailShare(layer[0], pixel);
         if (w[0] > 0.0 && near > 0.0) {
-            Tap d = groundTap(layer[0], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n);
+            Tap d = groundTap(layer[0], P * DETAIL_REPEATS, dx * DETAIL_REPEATS, dy * DETAIL_REPEATS, n, false);
             taps[0] = withDetail(taps[0], d, layer[0], n, near);
         }
     }
@@ -623,7 +637,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         w[3] = over * smoothstep(0.0, 0.6, wc[0] - wc[1]) * w[0];
         w[0] -= w[3];
     }
-    taps[3] = w[3] > 0.0 ? groundTap(layer[3], P, dx, dy, n) : taps[0];
+    taps[3] = w[3] > 0.0 ? groundTap(layer[3], P, dx, dy, n, true) : taps[0];
     // Submerged sand retains its mapped extent. As the water deepens
     // the fine ripple bands scatter into that layer's average colour.
     float submerged = u.water.y * smoothstep(0.0, 0.9, u.water.x - bed);
