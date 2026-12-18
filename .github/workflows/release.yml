@@ -92,7 +92,7 @@ jobs:
           "$GLSLC" --version
           out/bins/ae-tool pack games/skirmish/content out/game/skirmish.aegame \
             --module skirmish --client-module skirmish
-          out/bins/ae-tool pack games/skirmish/maps/crossing out/game/crossing.aemap
+          out/bins/ae-tool pack games/skirmish/maps/mesas out/game/mesas.aemap
       - name: The SDK and the third-party notices
         run: |
           python3 tools/release/release.py sdk out/sdk
@@ -292,7 +292,7 @@ jobs:
           rm -rf engine
           cd run
           ./ae-client --help > /dev/null
-          ./ae-headless --package skirmish.aegame --package crossing.aemap \
+          ./ae-headless --package skirmish.aegame --package mesas.aemap \
             --ticks 300 --workers 2 --digest | tee log.txt
           mkdir ../digest
           grep -o 'digest [0-9a-f]\{32\}' log.txt > ../digest/${{ matrix.platform }}.txt
@@ -330,7 +330,7 @@ jobs:
           "$RUNNER_TEMP/programs/ae-tool" pack games/skirmish/content mygame.aegame \
             --module skirmish --client-module skirmish
           "$RUNNER_TEMP/programs/ae-headless" --package mygame.aegame \
-            --package "$RUNNER_TEMP/programs/crossing.aemap" --ticks 300 --workers 2 --digest | tee log.txt
+            --package "$RUNNER_TEMP/programs/mesas.aemap" --ticks 300 --workers 2 --digest | tee log.txt
           mkdir "$GITHUB_WORKSPACE/digest"
           grep -o 'digest [0-9a-f]\{32\}' log.txt > "$GITHUB_WORKSPACE/digest/sdk.txt"
       - uses: actions/upload-artifact@v7

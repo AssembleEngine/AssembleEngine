@@ -126,7 +126,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
     vec4 params;        // x, y cliff slope start/end, z blend depth, w detail tilt
     vec4 warp;          // x boundary warp (cells), y 1 / its feature size (world units),
                         // z macro variation, w 1 / its feature size
-    vec4 antiTiling;    // x anti-tiling degree (0..1), y relief tint, z stain
+    vec4 antiTiling;    // x anti-tiling degree (0..1), y relief tint
 } ae_TilesetUBO[];
 #define tiles ae_TilesetUBO[AE_BUF(6)]
 
@@ -511,10 +511,10 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         taps[2] = withDetail(taps[2], d, layer[2], n, near);
     }
     float overview = smoothstep(0.9, 2.8, footprint);
-    // Between blade scale and the overview, the set's stain breaks up the
-    // last few visible repeats into contiguous patches of exposed and
-    // settled soil. Keep both fields fixed in world space as the camera moves.
-    // The noise's mips average each field out once it is finer than a pixel.
+    // Between blade scale and the overview, two broad fields of the macro
+    // variation break up the last few visible repeats. They are fixed in
+    // world space as the camera moves; the noise's mips average each out
+    // once it is finer than a pixel.
     float middle = smoothstep(0.11, 0.55, footprint);
     float deposit = 0.5;
     if (middle > 0.0) {
@@ -524,7 +524,6 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         float fine = fieldNoise(b * P.xz, footprint / 224.0);
         deposit = 0.63 * broad + 0.37 * fine;
     }
-    float settle = tiles.antiTiling.z * middle * smoothstep(0.18, 0.78, deposit) * (1.0 - cliff);
     // Submerged sand retains its mapped extent. As the water deepens
     // the fine ripple bands scatter into that layer's average colour.
     float submerged = u.water.y * smoothstep(0.0, 0.9, u.water.x - bed);
@@ -532,29 +531,26 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     // The layers' relief frays the boundaries on land while a pixel still
     // resolves it. Under water, where the ripples themselves scatter away,
     // it would only comb the edges of the rock and weed beds.
-    float filtered[3];
+    float filtered = 0.86 * submerged;
     float tall[3];
     float top = -1e9;
     for (int i = 0; i < 3; i++) {
-        filtered[i] = mix(0.64 * settle, 1.0, 0.86 * submerged);
         tall[i] = mix(taps[i].albedo.a, tiles.means[layer[i]].a, submerged);
         if (w[i] > 0.0) top = max(top, tall[i] + w[i]);
     }
     float floorH = top - tiles.params.z;
     Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
     float total = 0.0;
-    float relief = 0.0;
     float variance = 0.0;
     for (int i = 0; i < 3; i++) {
         float b = w[i] > 0.0 ? max(tall[i] + w[i] - floorH, 0.0) : 0.0;
         // Keep the height-defined rock edge across a sloping cliff.
         b = mix(b, w[i] * tiles.params.z, coverage);
-        s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered[i]);
+        s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
         variance += b * taps[i].variance;
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
         s.roughness += b * tiles.roughness[layer[i]].x;
-        relief += b * taps[i].albedo.a;
         total += b;
     }
     // Anti-tiling: a broad brightness variation over every layer.
@@ -602,36 +598,10 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     }
     s.weights /= total;
     s.roughness /= total;
-    // The set's stain (0: none): one moisture field spans the material
-    // boundaries. Break its edges
-    // with the existing lookup warp and the layers' actual microrelief.
-    // Keep the high ground dry and let low pockets catch specular light.
-    float height = relief / total;
-    float moisture = 0.24 * (1.0 - macroNoise) + 0.46 * wx + 0.30 * wy + 0.32 * (0.5 - height);
-    moisture += middle * (0.5 - deposit) * 0.45;
-    // The spots are 20 to 40 m across. The overview softens them, and the
-    // broad field replaces them only as they shrink to a few pixels.
-    float faded = max(0.5 * overview, smoothstep(3.0, 11.0, footprint));
-    moisture = mix(moisture, 0.5 + 0.46 * (0.5 - macroNoise), faded);
-    // The wash darkens the low bank. Tie its reach to elevation so the
-    // beach remains legible when individual foam crests filter away.
-    if (u.water.y > 0.5) {
-        float bank = 1.0 - smoothstep(0.0, 0.36, abs(bed - u.water.x));
-        moisture = mix(moisture, 0.73 + 0.12 * (wx - 0.5), bank);
-    }
-    float wet = smoothstep(0.50, 0.72, moisture) * (1.0 - cliff);
-    float dry = 1.0 - smoothstep(0.28, 0.49, moisture);
-    float strength = tiles.antiTiling.z * min(tiles.warp.z * 3.0, 1.0) * (1.0 - submerged);
-    vec3 stain = mix(vec3(1.0), vec3(0.54, 0.62, 0.66), wet);
-    stain += dry * vec3(0.48, 0.07, -0.12);
-    s.albedo *= mix(vec3(1.0), stain, strength);
-    s.roughness = mix(s.roughness, min(s.roughness, 0.36), strength * wet);
-    float flatten = 0.7 * settle;
-    s.normal = normalize(mix(s.normal / total, n, flatten));
+    s.normal = normalize(s.normal / total);
     // Add unresolved slope variance per axis to GGX alpha squared.
     float alpha = s.roughness * s.roughness;
-    float detail = 1.0 - flatten;
-    s.roughness = sqrt(sqrt(min(1.0, alpha * alpha + 0.5 * detail * detail * variance / total)));
+    s.roughness = sqrt(sqrt(min(1.0, alpha * alpha + 0.5 * variance / total)));
     return s;
 }
 

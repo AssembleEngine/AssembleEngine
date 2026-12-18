@@ -1,8 +1,7 @@
 //! Windowed client.
 //!
 //! ```text
-//! ae-client [--map water|land|coast|generated] [--map-cells N]
-//!           [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox]
+//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
@@ -36,10 +35,9 @@
 //! extensions, then exits; it renders nothing. The HDR output path is chosen
 //! from its report.
 //!
-//! Shows the terrain of the M2 crossing maps (`water`, the default, or
-//! `land`; `--map-cells` as in `ae-headless`, default 2560 = pathsim's full
-//! map), or map-rendering's generated test map (`generated`). The nav heightfield is taken as is: decimetres to
-//! world units (1 unit = 1 m). On a map with
+//! Plays on Skirmish's Mesas map (`games/skirmish/maps/mesas`), or on the map
+//! package `--package` names. The nav heightfield is taken as is: decimetres
+//! to world units (1 unit = 1 m). On a map with
 //! water, a water surface (waves, sky reflection, sun glints, shore foam)
 //! is drawn over the ground under it, which is tinted by its depth and lit
 //! by caustics; `--no-water` leaves only the tint. The hills cast the
@@ -67,12 +65,12 @@
 //! (the content's `decals/scars`; `--scars DIR` for another set, `--scars
 //! generated` for the engine's generated scorch mark).
 //!
-//! Without `--map`, `--map-cells` or a package Skirmish plays on its Mesas map
-//! (`games/skirmish/maps/mesas`), drawn with the tileset the map names
-//! (`--tileset` overrides it). On a map with start points the window opens
-//! on the player's base. `--battle` and `--battle2` keep the water map.
+//! A map is drawn with the tileset it names, from the content's `tilesets/`
+//! (`--tileset NAME` draws it with another, `none` or a map that names none
+//! with a plain colour per material). On a map with start points the window
+//! opens on the player's base.
 //!
-//! On the crossing maps the sim runs beside the renderer: the skirmish game
+//! The sim runs beside the renderer: the skirmish game
 //! (`games/skirmish`, built on first use; `--game NAME` for a test guest)
 //! with `--units` (default 10000, 0 for none) foxes a side on the
 //! same map, `--workers` sim workers, ticked at 30 Hz on its own thread.
@@ -173,11 +171,12 @@
 //! crater bits: killed units' craters X times as deep, in steps of 0.01)
 //! is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
-//! other; `--battle` lays the bases on a [`BATTLE_SIDE`]-metre square with
-//! the camera on both armies and both bots playing, as `--observer all`
-//! unless `--observer K` keeps a player's view, whose side a bot then plays
-//! too; `--battle2` does the same on the water map with the bases on
-//! either side of the causeway over the river, [`BRIDGE_BASES`]): left
+//! other; `--battle` has both bots play a closer start on the Mesas, the
+//! bases on one bank of the river ([`BATTLE_BASES`]), with the camera on both
+//! armies, as `--observer all` unless `--observer K` keeps a player's view,
+//! whose side a bot then plays too; `--battle2` does the same with the bases
+//! on either side of the causeway ([`BRIDGE_BASES`]); on another map
+//! `--battle` starts at the map's own points): left
 //! click selects your units near the clicked ground (white), right click
 //! moves them there, right click on an enemy attacks it, ctrl+right click attack-moves, and with
 //! shift any of them is queued after their current commands. New units gather
@@ -186,7 +185,7 @@
 //! `--package SPEC|PATH` (repeatable, with `--packages DIR` libraries)
 //! plays a game from packages alone: the game package's `module.wasm` and
 //! content, a map package's terrain and start points (`ae_map`), e.g.
-//! `--package skirmish.aegame --package crossing.aemap`.
+//! `--package skirmish.aegame --package mesas.aemap`.
 //!
 //! `--connect ADDR --invite INVITE` plays through `ae-relay`, which prints
 //! an invite for each player: the invite says which side this client plays.
@@ -238,8 +237,7 @@ use ae_render::device::GpuInstance;
 use ae_render::encode::HdrSettings;
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
 use ae_render::terrain::camera::Camera;
-use ae_render::terrain::heightmap::generate;
-use ae_render::terrain::info::{TerrainInfo, Wireframe};
+use ae_render::terrain::info::Wireframe;
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
@@ -255,18 +253,6 @@ use std::time::{Duration, Instant};
 /// The particle blends Skirmish's module draws (its `particles.blend`
 /// setting).
 const PARTICLE_BLENDS: [&str; 2] = ["sorted", "packets"];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MapKind {
-    Water,
-    Land,
-    /// The M16 water fixture: a coastline, a shelf, deep water and a river
-    /// mouth ([`ae_nav::scenario::coast_terrain`]).
-    Coast,
-    Generated,
-    /// A map package's (`--package`).
-    Package,
-}
 
 /// The water tiers selected by `--water-quality`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,8 +282,6 @@ struct Options {
     /// `--sim-speed`: the sim's starting speed (`max`: no wait between
     /// ticks).
     sim_speed: f32,
-    map: MapKind,
-    map_cells: i32,
     camera: Option<[f32; 5]>,
     camera_focus: Option<f32>,
     seconds: Option<f32>,
@@ -395,7 +379,6 @@ struct Options {
     lights: u32,
     /// Material tileset name, `None` for the palette.
     tileset: Option<String>,
-    tileset_size: u32,
     /// `--probe-display`: print the display's HDR capabilities and the
     /// surface's colour spaces, render nothing, and exit.
     probe_display: bool,
@@ -434,7 +417,7 @@ struct Options {
     bench: Option<bench::BenchOptions>,
     /// Threads recording render passes (1: the render thread alone).
     record_threads: usize,
-    /// Allyteams of the crossing maps' units (0: none).
+    /// Allyteams of a test guest's units (0: none).
     teams: u32,
     /// The allyteam whose view is drawn (`None`: everything).
     observer: Option<u32>,
@@ -468,8 +451,6 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             sim_speed: 1.0,
-            map: MapKind::Water,
-            map_cells: 2560,
             camera: None,
             camera_focus: None,
             seconds: None,
@@ -485,8 +466,7 @@ impl Default for Options {
             client_module: None,
             package_client: None,
             quake: 0,
-            tileset: Some(DEFAULT_TILESET.into()),
-            tileset_size: 512,
+            tileset: None,
             weights: false,
             water: true,
             water_quality: WaterQuality::Full,
@@ -558,14 +538,14 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--map water|land|coast|generated] [--map-cells N] [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset temperate|desert|mars|none] [--tileset-size N] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages]";
 
 fn parse() -> Result<Options> {
     let mut o = Options::default();
     let mut observer_given = false;
     let mut units_given = false;
-    let (mut map_given, mut tileset_given) = (false, false);
+    let mut tileset_given = false;
     let mut battle = false;
     let mut battle2 = false;
     let mut crater_scale: Option<f64> = None;
@@ -579,21 +559,6 @@ fn parse() -> Result<Options> {
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--map" => {
-                map_given = true;
-                o.map = match value("--map", &mut args)?.as_str() {
-                    "water" => MapKind::Water,
-                    "land" => MapKind::Land,
-                    "coast" => MapKind::Coast,
-                    "generated" => MapKind::Generated,
-                    other => bail!("--map {other:?}: expected water, land, coast or generated"),
-                }
-            }
-            "--map-cells" => {
-                // The generated maps' side: without `--map`, the water map's.
-                map_given = true;
-                o.map_cells = value("--map-cells", &mut args)?.parse().context("--map-cells")?;
-            }
             "--camera" => {
                 let text = value("--camera", &mut args)?;
                 let parts: Vec<f32> = text
@@ -693,12 +658,8 @@ fn parse() -> Result<Options> {
             "--client-module" => o.client_module = Some(value("--client-module", &mut args)?),
             "--tileset" => {
                 let name = value("--tileset", &mut args)?;
-                // A procedural set's name, or a scanned one's (`tileset`).
                 o.tileset = (name != "none").then_some(name);
                 tileset_given = true;
-            }
-            "--tileset-size" => {
-                o.tileset_size = value("--tileset-size", &mut args)?.parse().context("--tileset-size")?
             }
             "--weights" => o.weights = true,
             "--no-water" => o.water = false,
@@ -996,6 +957,7 @@ fn parse() -> Result<Options> {
     }
     let mut game_package = false;
     let mut package_names = Vec::new();
+    let mut mesas = false;
     if !o.packages.is_empty() {
         let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
         let mut vfs = ae_vfs::Vfs::new();
@@ -1013,16 +975,21 @@ fn parse() -> Result<Options> {
         }
         if vfs.exists(ae_map::MAP_JSON) {
             load_map(&mut o, &vfs, tileset_given)?;
+            mesas = packages.iter().any(|p| p.manifest.name == MESAS);
         }
         package_names = packages
             .iter()
             .map(|p| format!("{}@{}", p.manifest.name, p.manifest.version))
             .collect();
         o.mounts = packages.into_iter().map(|p| p.source).collect();
+        // A map package alone is played with the source tree's game.
+        if !game_package && o.game == "skirmish" && o.content.is_none() {
+            o.content = Some(skirmish_content().to_string_lossy().into_owned());
+        }
         // On a map package the packages' defaults (its start points, the
         // game's own starting units) rule, not the client's: parameter 0,
-        // unless an option says otherwise. Skirmish on one of the client's
-        // maps needs the map's side and takes `--units`, as without packages.
+        // unless an option says otherwise. Skirmish on the client's own map
+        // takes `--units`, as without packages.
         let client_rules = o.game == "skirmish" && (o.loaded_map.is_none() || units_given || battle || battle2);
         if !client_rules {
             o.param.get_or_insert(0);
@@ -1054,10 +1021,6 @@ fn parse() -> Result<Options> {
                 o.capture.is_some() || o.bench.is_some(),
                 "--capture or --bench: they run on their own clock",
             ),
-            (
-                matches!(o.map, MapKind::Generated),
-                "--map generated: no units play on it",
-            ),
         ] {
             anyhow::ensure!(!given, "--connect does not go with {what}");
         }
@@ -1082,27 +1045,22 @@ fn parse() -> Result<Options> {
         // `--observer all` draws every unit in its own look (no enemy tint).
         let enemy_looks = !(observer_given && o.observer.is_none());
         skirmish_defaults(&mut o, true, enemy_looks)?;
-        // The battles are laid out on the water map, the bench names its
-        // scenes' maps.
-        if !map_given && o.loaded_map.is_none() && o.packages.is_empty() && !battle && !battle2 && o.bench.is_none() {
-            let map = skirmish_map();
-            let package = ae_vfs::Package::open(&map)?;
-            let mut vfs = ae_vfs::Vfs::new();
-            vfs.mount(&map)?;
-            load_map(&mut o, &vfs, tileset_given)?;
-            if let Some(online) = &mut o.online {
-                online.packages = vec![format!("{}@{}", package.manifest.name, package.manifest.version)];
-            }
-            o.mounts.push(map);
+    }
+    if o.loaded_map.is_none() {
+        let map = load_own_map(&mut o, tileset_given)?;
+        mesas = true;
+        if let Some(online) = &mut o.online {
+            online.packages.push(map);
         }
     }
     // A game opens on the player's own base, looking to the map's middle.
-    if let Some((_, starts)) = &o.loaded_map
+    if let Some((terrain, starts)) = &o.loaded_map
         && o.camera.is_none()
         && o.online.is_none()
+        && !(mesas && (battle || battle2))
         && let Some(&[x, z]) = starts.get(o.observer.unwrap_or(0) as usize)
     {
-        let side = o.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
+        let side = terrain.geom.world_width();
         let yaw = (x - side * 0.5).atan2(z - side * 0.5);
         o.camera = Some([x, z, (side * 0.25).min(1200.0), yaw, 0.8]);
     }
@@ -1118,35 +1076,27 @@ fn parse() -> Result<Options> {
     if !game_package && o.wasm.is_none() && o.game_ui.is_none() {
         o.game_ui = hud::Source::from_source_game(&o.game);
     }
-    if battle {
+    if battle || battle2 {
+        let name = if battle { "--battle" } else { "--battle2" };
         anyhow::ensure!(
             o.game == "skirmish" && o.param.is_none(),
-            "--battle sets the skirmish game's parameter"
+            "{name} sets the skirmish game's parameter"
         );
-        let side = o.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
-        anyhow::ensure!(
-            side >= BATTLE_SIDE as f32,
-            "--battle needs a map of at least {BATTLE_SIDE} m (this one is {side} m)"
-        );
-        o.param = Some(BATTLE_SIDE << 24 | (o.units as u64).min(0xFFFF) << 40);
-        o.own_bot = true;
-        o.camera.get_or_insert(BATTLE_CAMERA);
-    }
-    if battle2 {
-        anyhow::ensure!(
-            o.game == "skirmish" && o.param.is_none(),
-            "--battle2 sets the skirmish game's parameter"
-        );
-        anyhow::ensure!(
-            matches!(o.map, MapKind::Water) && o.map_cells == 2560,
-            "--battle2 is laid out on the water map at 2560 cells (the default --map and --map-cells)"
-        );
-        // The bases come from the start points; the parameter gives only
-        // the units a side.
+        anyhow::ensure!(mesas || battle, "--battle2 is laid out on the Mesas ({MESAS})");
+        // The bases are start points: the parameter gives only the units a
+        // side.
         o.param = Some((o.units as u64).min(0xFFFF) << 40);
-        o.starts = BRIDGE_BASES.to_vec();
         o.own_bot = true;
-        o.camera.get_or_insert(BRIDGE_CAMERA);
+        // A network game starts at the map's own.
+        if mesas && o.online.is_none() {
+            let (bases, camera) = if battle {
+                (BATTLE_BASES, BATTLE_CAMERA)
+            } else {
+                (BRIDGE_BASES, BRIDGE_CAMERA)
+            };
+            o.starts = bases.to_vec();
+            o.camera.get_or_insert(camera);
+        }
     }
     if let Some(scale) = crater_scale {
         anyhow::ensure!(o.game == "skirmish", "--crater-scale is the skirmish game's");
@@ -1218,7 +1168,7 @@ fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result
         let content = skirmish_content();
         anyhow::ensure!(
             content.is_dir(),
-            "no game to run: name one (--package skirmish.aegame --package crossing.aemap, as the scripts \
+            "no game to run: name one (--package skirmish.aegame --package mesas.aemap, as the scripts \
              beside ae-client do), or run from the checkout or the unpacked SDK to build games/skirmish"
         );
         o.content = Some(content.to_string_lossy().into_owned());
@@ -1243,30 +1193,25 @@ fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result
     Ok(())
 }
 
-/// `--battle`: the side of the square the skirmish bases are laid on,
-/// metres. Two 10,000-fox discs start about 1.7 km apart and meet about
-/// 30 s in.
-const BATTLE_SIDE: u64 = 3600;
-/// `--battle`'s camera (`--camera X,Z,DIST,YAW,PITCH`): over the middle of
-/// the square, both bases in view.
-const BATTLE_CAMERA: [f32; 5] = [1800.0, 1800.0, 3600.0, 3.54, 0.95];
+/// The Mesas' package name.
+const MESAS: &str = "skirmish-mesas";
 
-/// `--battle2`: the bases (world metres, allyteam 0's first) on the water
-/// map at 2560 cells (`ae_nav::scenario::water_crossing_terrain`), one on
-/// each side of the road's causeway over the river and the lake beside it.
-/// The causeway is 11 cells (88 m) wide and runs about 1.5 km between its
-/// banks, from cell (1251, 1693) to (1393, 1567); each base is on the road
-/// 195 cells (1.56 km) from the causeway's middle, with at least 100 cells
-/// (800 m) of dry, open ground around it, room for a disc of up to about
-/// 12,000 units (10,000 reach 708 m). The two discs start about 1.7 km
-/// apart, as `--battle`'s, and the land units' shortest way between them
-/// is the causeway (the river's nearest ford is about 3 km downriver of
-/// it, a detour of about 4 km); amphibious units (one in six, nav profile
-/// 4) may swim the lake instead.
-const BRIDGE_BASES: [[f32; 2]; 2] = [[9412.0, 14080.0], [11628.0, 11901.0]];
-/// `--battle2`'s camera: over the causeway's middle, looking across it, so
-/// allyteam 0 is on the left and allyteam 1 on the right.
-const BRIDGE_CAMERA: [f32; 5] = [10580.0, 13038.0, 3600.0, 0.78, 0.95];
+/// `--battle`: the bases (world metres, allyteam 0's first) on the Mesas, on
+/// one bank of the river and 3.1 km apart, so two discs of 10,000 foxes (708 m
+/// in radius) start about 1.7 km apart with dry, open ground between them.
+/// Cliffs take 0.4% and 1.8% of the discs' ground.
+const BATTLE_BASES: [[f32; 2]; 2] = [[1604.0, 2084.0], [4676.0, 2084.0]];
+/// `--battle`'s camera (`--camera X,Z,DIST,YAW,PITCH`): over the middle,
+/// both bases in view.
+const BATTLE_CAMERA: [f32; 5] = [3140.0, 2084.0, 3600.0, 0.0, 0.95];
+
+/// `--battle2`: the bases on the Mesas, a half turn of each other, with the
+/// river between them and its causeway (80 m wide) in the middle. The discs
+/// of 10,000 start about 2.2 km apart; cliffs and deep water take 3.2% of
+/// their ground. The fords are 2 km to either side.
+const BRIDGE_BASES: [[f32; 2]; 2] = [[4700.0, 2404.0], [3492.0, 5788.0]];
+/// `--battle2`'s camera: over the causeway's middle, both bases in view.
+const BRIDGE_CAMERA: [f32; 5] = [4096.0, 4096.0, 3600.0, 1.2, 0.95];
 
 /// The skirmish unit looks' models: the `Look.class` and `Layers.model`
 /// of each def (`content/defs/units.json`). Enemies' looks are the own
@@ -1311,13 +1256,7 @@ fn observer_vision(s: &sim::SimOptions) -> Option<Arc<VisionFeed>> {
 
 /// The sim for this map, if it has units.
 fn sim_options(o: &Options) -> Option<sim::SimOptions> {
-    let map = match o.map {
-        MapKind::Water => Map::WaterCrossing,
-        MapKind::Land => Map::LandCrossing,
-        MapKind::Coast => Map::Coast,
-        MapKind::Package => Map::Loaded,
-        MapKind::Generated => return None,
-    };
+    let map_cells = o.loaded_map.as_ref()?.0.geom.cells_x;
     let mounts = o
         .mounts
         .iter()
@@ -1325,8 +1264,8 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         .chain(o.content.iter().map(Into::into))
         .collect();
     (o.units > 0).then_some(sim::SimOptions {
-        map,
-        map_cells: o.map_cells,
+        map: Map::Loaded,
+        map_cells,
         units: o.units,
         workers: o.workers,
         quake: o.quake,
@@ -1359,17 +1298,29 @@ fn skirmish_content() -> std::path::PathBuf {
     ae_sim::build::repo_root().join("games/skirmish/content")
 }
 
-/// The map a game without `--map` or a package plays on.
-fn skirmish_map() -> std::path::PathBuf {
-    ae_sim::build::repo_root().join("games/skirmish/maps/mesas")
+/// Play on the client's own map, for a game whose packages bring none: the
+/// Mesas of the source tree (the checkout, or the SDK). Returns the package's
+/// name and version.
+fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<String> {
+    let dir = ae_sim::build::repo_root().join("games/skirmish/maps/mesas");
+    anyhow::ensure!(
+        dir.is_dir(),
+        "no map to play on: name one (--package mesas.aemap, as the scripts beside ae-client do)"
+    );
+    let manifest = ae_vfs::Package::open(&dir)?.manifest;
+    // The tileset it names is in Skirmish's content, not in a test guest's.
+    let tileset_given = tileset_given || o.game != "skirmish";
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount(&dir)?;
+    load_map(o, &vfs, tileset_given)?;
+    o.mounts.push(dir);
+    Ok(format!("{}@{}", manifest.name, manifest.version))
 }
 
 /// Play on the map package in `vfs`, drawn with the tileset it names unless
 /// `--tileset` named one.
 fn load_map(o: &mut Options, vfs: &ae_vfs::Vfs, tileset_given: bool) -> Result<()> {
     let map = ae_map::GameMap::load(vfs)?;
-    o.map = MapKind::Package;
-    o.map_cells = map.info.cells;
     o.loaded_map = Some((Arc::new(map.to_terrain()), map.info.starts.clone()));
     o.water_look = map.info.water;
     o.materials = map.info.materials;
@@ -1445,36 +1396,15 @@ fn nav_source(terrain: &Terrain) -> TerrainSource {
     TerrainSource::cells(ground, terrain.geom.cell_size, None, water)
 }
 
-/// The map's terrain for render, and the nav terrain it shows (the
-/// crossing maps): made once, the sim's start terrain too
-/// ([`sim::SimOptions::terrain`]).
-fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> {
-    let started = Instant::now();
-    let mut nav = None;
-    let mut source = match o.map {
-        MapKind::Water | MapKind::Land | MapKind::Coast | MapKind::Package => {
-            let terrain = match (o.map, &o.loaded_map) {
-                (MapKind::Package, Some((t, _))) => Arc::clone(t),
-                (MapKind::Water, _) => Arc::new(ae_nav::scenario::water_crossing_terrain(o.map_cells)),
-                (MapKind::Coast, _) => Arc::new(ae_nav::scenario::coast_terrain(o.map_cells)),
-                _ => Arc::new(ae_nav::scenario::land_crossing_terrain(o.map_cells)),
-            };
-            let source = nav_source(&terrain);
-            nav = Some(terrain);
-            source
-        }
-        MapKind::Generated => {
-            let side = (o.map_cells.max(2) as usize) | 1;
-            let heightmap = generate(side, side, 1);
-            let (scale, offset) = (3000.0, 0.0);
-            let info = TerrainInfo::new(&heightmap, 8.0, scale, offset, None);
-            TerrainSource::corners(heightmap, info)
-        }
-    };
+/// The map's terrain for render, and the nav terrain it shows: the sim's
+/// start terrain too ([`sim::SimOptions::terrain`]).
+fn terrain_source(o: &Options) -> Result<(TerrainSource, Arc<Terrain>)> {
+    let (terrain, _) = o.loaded_map.as_ref().context("no map")?;
+    let mut source = nav_source(terrain);
     source.info.sun_angle = o.sun_angle.to_radians();
     let info = &source.info;
     eprintln!(
-        "terrain {}x{} cells, heights {:.0}..{:.0} m{}, in {:.2} s",
+        "terrain {}x{} cells, heights {:.0}..{:.0} m{}",
         info.cells.0,
         info.cells.1,
         info.height_offset,
@@ -1482,40 +1412,21 @@ fn terrain_source(o: &Options) -> Result<(TerrainSource, Option<Arc<Terrain>>)> 
         info.water_level
             .map(|w| format!(", water at {w:.0} m"))
             .unwrap_or_default(),
-        started.elapsed().as_secs_f32()
     );
-    Ok((source, nav))
+    Ok((source, Arc::clone(terrain)))
 }
 
-/// The tileset of a map that names none (the generated ones).
-const DEFAULT_TILESET: &str = "temperate";
-
-/// The material tileset of `--tileset`: a procedural set by name
-/// (`--tileset-size` its layers' side), or the scanned one of that name in
-/// the content's `tilesets/`.
+/// The tileset the map names or `--tileset` does, from the content's
+/// `tilesets/`.
 fn tileset(o: &Options) -> Result<Option<Arc<Tileset>>> {
     let Some(name) = &o.tileset else { return Ok(None) };
-    anyhow::ensure!(
-        o.tileset_size.is_power_of_two() && o.tileset_size >= 4,
-        "--tileset-size must be a power of two of at least 4"
-    );
     let started = Instant::now();
-    let t = match tileset::by_name(name, o.tileset_size) {
-        Some(t) => t,
-        None => {
-            let root = format!("tilesets/{name}");
-            let vfs = content_files(o)?
-                .filter(|vfs| vfs.exists(&format!("{root}/{}", tileset::FILE)))
-                .with_context(|| {
-                    format!(
-                        "--tileset {name:?}: not one of {:?}, the content's or none",
-                        tileset::NAMES
-                    )
-                })?;
-            tileset::load_with(&|file| vfs.read(&format!("{root}/{file}")))
-                .with_context(|| format!("tileset {name}"))?
-        }
-    };
+    let root = format!("tilesets/{name}");
+    let vfs = content_files(o)?
+        .filter(|vfs| vfs.exists(&format!("{root}/{}", tileset::FILE)))
+        .with_context(|| format!("no tileset {name:?}: the content has no {root}/{}", tileset::FILE))?;
+    let t =
+        tileset::load_with(&|file| vfs.read(&format!("{root}/{file}"))).with_context(|| format!("tileset {name}"))?;
     let (t, missing) = t.for_map(&o.materials);
     if !missing.is_empty() {
         anyhow::ensure!(
@@ -2178,7 +2089,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
 
 /// A capture through the scene module: the ground, the units after
 /// `--ticks` of the sim, the HUD, then the frame read back.
-fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, path: &str) -> Result<ExitCode> {
+fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &str) -> Result<ExitCode> {
     use ae_render::device::GpuDevice;
     use ae_render::executor::ExecutorConfig;
     use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
@@ -2196,7 +2107,7 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
     let channels = ae_store::channel::Channels::new();
     if let Some(mut s) = sim_options(o) {
         s.channels = channels.clone();
-        s.terrain = nav.clone();
+        s.terrain = Some(nav.clone());
         let started = Instant::now();
         let ground = Arc::new(GroundOut::default());
         let link = s.render_link()?;
@@ -2212,8 +2123,8 @@ fn capture(source: Arc<TerrainSource>, nav: Option<Arc<Terrain>>, o: &Options, p
         let ticked = started.elapsed() - built;
         // The ground version the ticks left, shown at once (the camera
         // reads it too), its edits as the render thread applies them.
-        if let (Some((version, rects)), Some(start)) = (ground.take(), nav) {
-            let mut shown = ground::Shown::new(source.clone(), Arc::clone(&start.ground));
+        if let Some((version, rects)) = ground.take() {
+            let mut shown = ground::Shown::new(source.clone(), Arc::clone(&nav.ground));
             if let Some((u, tiles)) = shown.show(version, &rects) {
                 eprintln!(
                     "terrain version {}: {tiles} changed tiles, {} bytes to upload",
@@ -2540,13 +2451,12 @@ fn run(o: Options) -> Result<ExitCode> {
             if let Some(v) = &vision {
                 inputs = inputs.with_vision(v.clone());
             }
-            let start = nav.clone().context("units need a crossing map")?;
-            s.terrain = Some(start.clone());
+            s.terrain = Some(nav.clone());
             let ground = Arc::new(GroundOut::default());
             ground_thread = Some(ground::GroundThread::start(
                 ground.clone(),
                 source.clone(),
-                Arc::clone(&start.ground),
+                Arc::clone(&nav.ground),
                 inputs.ground.edits.clone(),
             ));
             edits = Some(inputs.ground.edits.clone());
@@ -2608,13 +2518,6 @@ fn run(o: Options) -> Result<ExitCode> {
             terrain,
             module,
         )
-    };
-    let label = match o.map {
-        MapKind::Water => "water crossing",
-        MapKind::Land => "land crossing",
-        MapKind::Coast => "coast",
-        MapKind::Generated => "generated",
-        MapKind::Package => "package map",
     };
     let started = Instant::now();
     let mut sample = (Instant::now(), 0u64);
@@ -2875,7 +2778,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 (None, true) => " | GPU profiling (no frame yet)".into(),
                 _ => String::new(),
             };
-            window.set_title(&format!("AssembleEngine | {label} | {fps:.0} fps{gpu}{detail}"));
+            window.set_title(&format!("AssembleEngine | {fps:.0} fps{gpu}{detail}"));
             sample = (Instant::now(), frames);
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -3007,6 +2910,8 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::terrain::info::TerrainInfo;
 
     /// Corners average the ground (surface minus water depth) of the cells
     /// around them; heights are decimetres → metres; the water level too.
@@ -3447,8 +3352,7 @@ mod tests {
     /// `AE_CENSUS_WORKERS` (default 4): every 1,500 ticks, each allyteam's
     /// nav agents by mode (idle, waiting, moving, arrived, blocked,
     /// unreachable) and how many of them moved less than a metre since the
-    /// last sample. Prints only; the stranded units on the lake's banks
-    /// (`docs/PLAN.md` TODO, "Seen in `ae-client --battle2`") showed here as
+    /// last sample. Prints only; units stranded on a bank show here as
     /// unreachable.
     #[test]
     #[ignore = "a full-scale match: 10,000 a side, minutes in release"]
@@ -3463,6 +3367,7 @@ mod tests {
             ..Options::default()
         };
         skirmish_defaults(&mut o, false, false).unwrap();
+        load_own_map(&mut o, false).unwrap();
         o.observer = None;
         o.param = Some((o.units as u64).min(0xFFFF) << 40);
         o.starts = BRIDGE_BASES.to_vec();

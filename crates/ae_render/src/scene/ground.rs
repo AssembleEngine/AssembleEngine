@@ -325,8 +325,8 @@ impl Ground {
         // the tileable caustic web, with their mips.
         let water = match s.info.water_level {
             Some(_) => {
-                let layers = crate::terrain::tileset::seabed_layers();
-                let size = crate::terrain::tileset::SEABED_SIZE;
+                let layers = crate::water::seabed::layers();
+                let size = crate::water::seabed::SIZE;
                 let seabed = upload::image_mipped(
                     gpu,
                     vk::Format::R8G8B8A8_SRGB,

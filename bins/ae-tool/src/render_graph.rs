@@ -1,7 +1,7 @@
 //! `ae-tool render-graph`: a render module's baked frame graph as `.dot`,
 //! with no GPU and no window. The module declares for the client's default
-//! scene on a generated crossing map (the temperate tileset, unit shadows,
-//! particles, the generated scorch mark), the engine's tail is appended and
+//! scene on a map package (Skirmish's Mesas; `--map DIR`) with the tileset it
+//! names, unit shadows, particles and the generated scorch mark; the engine's tail is appended and
 //! the graph is baked as the client bakes it (`AE_RENDER_TRACE=1` writes the
 //! same plan with GPU times).
 
@@ -14,13 +14,14 @@ use ae_render::scene::describe::{Describe, dot};
 use ae_render::scene::game::{GameInputs, WaterTiers};
 use ae_render::scene::ground::Ground;
 use ae_render::terrain::cells::CellArray;
+use ae_render::terrain::tileset;
 use ae_render::terrain::view::{TerrainSource, TerrainView};
 use ae_render::units::{RenderLink, UnitClass, UnitsSetup};
 use anyhow::{Context, Result, bail};
 use ash::vk;
 use std::sync::{Arc, Mutex};
 
-pub const USAGE: &str = "ae-tool render-graph [MODULE] [--map land|water] [--map-cells N] [--units N] \
+pub const USAGE: &str = "ae-tool render-graph [MODULE] [--map DIR] [--units N] \
 [--water-quality off|m7|reflect|refract|full] [--no-shadows] [--no-particles] [--no-decals] [--readback] \
 [--hdr hdr10|scrgb] [--size WxH] [--set KEY=VALUE]... [--out FILE.dot]";
 
@@ -29,7 +30,8 @@ const DECALS: u32 = 4096;
 
 pub fn render_graph(args: &[String]) -> Result<()> {
     let mut module = "skirmish".to_string();
-    let (mut map, mut cells, mut units) = ("land".to_string(), 256, 4096u32);
+    let skirmish = ae_sim::build::repo_root().join("games/skirmish");
+    let (mut map, mut units) = (skirmish.join("maps/mesas"), 4096u32);
     let mut water = "full".to_string();
     let (mut shadows, mut particles, mut decals, mut readback) = (true, true, true, false);
     let mut encoding = OutputEncoding::Sdr;
@@ -40,8 +42,7 @@ pub fn render_graph(args: &[String]) -> Result<()> {
     while let Some(arg) = it.next() {
         let mut value = || it.next().with_context(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--map" => map = value()?.clone(),
-            "--map-cells" => cells = value()?.parse().context("--map-cells")?,
+            "--map" => map = value()?.into(),
             "--units" => units = value()?.parse().context("--units")?,
             "--water-quality" => water = value()?.clone(),
             "--no-shadows" => shadows = false,
@@ -66,11 +67,10 @@ pub fn render_graph(args: &[String]) -> Result<()> {
             name => module = name.to_string(),
         }
     }
-    let terrain = match map.as_str() {
-        "land" => ae_nav::scenario::land_crossing_terrain(cells),
-        "water" => ae_nav::scenario::water_crossing_terrain(cells),
-        other => bail!("--map {other}: expected land or water"),
-    };
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount(&map)?;
+    let map = ae_map::GameMap::load(&vfs)?;
+    let terrain = map.to_terrain();
     let tiers = match water.as_str() {
         "off" => None,
         "m7" => Some(WaterTiers::default()),
@@ -107,8 +107,14 @@ pub fn render_graph(args: &[String]) -> Result<()> {
         level,
     ));
     let view = Arc::new(Mutex::new(TerrainView::new(&source)));
-    let tileset = Arc::new(ae_render::terrain::tileset::temperate(32));
-    let ground = Ground::new(source, Some(tileset), shadows);
+    let tileset = match &map.info.tileset {
+        Some(name) => {
+            let set = tileset::load(&skirmish.join("content/tilesets").join(name))?;
+            Some(Arc::new(set.for_map(&map.info.materials).0))
+        }
+        None => None,
+    };
+    let ground = Ground::new(source, tileset, shadows);
     let mut inputs = GameInputs::new(ground, view, readback);
     if shadows {
         inputs = inputs.with_shadows();

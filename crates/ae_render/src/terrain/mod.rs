@@ -12,7 +12,8 @@
 //! - `camera`: the RTS orbit camera (reverse-Z infinite projection);
 //! - `edit`: terrain edits after load (texture regions, the height range);
 //! - `sun`: the sun's direction and angular size;
-//! - `tileset`: material tilesets (reusable surface layers, procedural for now);
+//! - `tileset`: material tilesets (reusable surface layers);
+//! - `noise`: the periodic noise of the textures made on the CPU;
 //! - `info`: the map as the renderer sees it, the LOD's view, the vision
 //!   grid, the edits as texels;
 //! - `view`: the shared map, the main thread's view, the edits and the fog
@@ -25,6 +26,7 @@ pub mod cells;
 pub mod edit;
 pub mod heightmap;
 pub mod info;
+pub(crate) mod noise;
 pub mod sun;
 pub mod tileset;
 pub mod view;

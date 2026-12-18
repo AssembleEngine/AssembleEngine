@@ -7,7 +7,7 @@
 //! ae-tool navbench [--scaling ...]   # runs ae_nav's navbench binary
 //! ae-tool catalog-fmt FILE...          # rewrite catalogue files in canonical form
 //! ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
-//! ae-tool map-export land|water CELLS DIR [NAME]  # a generated map as a map package
+//! ae-tool map-export land|water|coast CELLS DIR [NAME]  # a generated map as a map package
 //! ae-tool unpack-list FILE             # an archive's files and content hash
 //! ae-tool model convert [--rotation-deg 3 --linear-pct 1 --linear-floor 1e-4 --min-spacing 0.0167] IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
 //! ae-tool model info FILE.aemodel      # its parts, sizes and load time
@@ -41,12 +41,12 @@ const USAGE: &str = "usage:
   ae-tool navbench [navbench arguments, e.g. --scaling]
   ae-tool catalog-fmt FILE...
   ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...
-  ae-tool map-export land|water CELLS DIR [NAME]
+  ae-tool map-export land|water|coast CELLS DIR [NAME]
   ae-tool unpack-list FILE
   ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] IN.gltf|IN.glb OUT.aemodel
   ae-tool model info FILE.aemodel
   ae-tool capture-diff DIR-A DIR-B
-  ae-tool render-graph [MODULE] [--map land|water] [--map-cells N] [--units N] [--water-quality off|m7|reflect|refract|full]
+  ae-tool render-graph [MODULE] [--map DIR] [--units N] [--water-quality off|m7|reflect|refract|full]
       [--no-shadows] [--no-particles] [--no-decals] [--readback] [--hdr hdr10|scrgb] [--size WxH] [--set KEY=VALUE]... [--out FILE.dot]
   ae-tool check-math
   ae-tool hrir SOFA OUT.bin [--taps 257|513]
@@ -671,30 +671,28 @@ fn unpack_list(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `ae-tool map-export land|water CELLS DIR [NAME]`: a generated crossing
-/// map as a map package directory (`ae_map`): manifest, `map.json`,
-/// `height.png`, `types.png`. Start points are the skirmish bases (15% in
-/// from opposite corners).
+/// `ae-tool map-export land|water|coast CELLS DIR [NAME]`: one of the sim
+/// tests' generated maps as a map package directory (`ae_map`): manifest, `map.json`,
+/// `height.png`, `types.png`. Start points are 15% in from
+/// opposite corners (the coast has its own).
 fn map_export(args: &[String]) -> Result<()> {
     let (kind, cells, dir) = match args {
         [k, c, d] | [k, c, d, _] => (k.as_str(), c.parse::<i32>().context("CELLS")?, std::path::Path::new(d)),
-        _ => anyhow::bail!("usage: ae-tool map-export land|water CELLS DIR [NAME]"),
+        _ => anyhow::bail!("usage: ae-tool map-export land|water|coast CELLS DIR [NAME]"),
     };
     let terrain = match kind {
         "land" => ae_nav::scenario::land_crossing_terrain(cells),
         "water" => ae_nav::scenario::water_crossing_terrain(cells),
-        k => anyhow::bail!("unknown map {k} (land or water)"),
+        "coast" => ae_nav::scenario::coast_terrain(cells),
+        k => anyhow::bail!("unknown map {k} (land, water or coast)"),
     };
-    let name = args
-        .get(3)
-        .cloned()
-        .unwrap_or_else(|| format!("{kind}-crossing-{cells}"));
+    let name = args.get(3).cloned().unwrap_or_else(|| format!("{kind}-{cells}"));
     let e = cells as f32 * ae_nav::service::NavConfig::default().cell_size;
-    let map = ae_map::GameMap::from_terrain(
-        &terrain,
-        vec![[e * 0.15, e * 0.15], [e * 0.85, e * 0.85]],
-        &format!("The {kind} crossing map at {cells} cells"),
-    )?;
+    let starts = match kind {
+        "coast" => ae_nav::scenario::coast_starts(cells),
+        _ => vec![[e * 0.15, e * 0.15], [e * 0.85, e * 0.85]],
+    };
+    let map = ae_map::GameMap::from_terrain(&terrain, starts, &format!("The generated {kind} map at {cells} cells"))?;
     std::fs::create_dir_all(dir)?;
     let mut files = map.files()?;
     let manifest = ae_vfs::Manifest {

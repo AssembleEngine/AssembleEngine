@@ -7,11 +7,10 @@
 //! the layers' heights and normals), so a map supplies only its heights
 //! and material ids, and the same tileset works on any map.
 //!
-//! The layers are procedural ([`temperate`], [`desert`]: periodic gradient
-//! and cellular noise, so they tile exactly; uncompressed, the tests' and
-//! the benchmarks' sets), or baked from scanned textures by `ae-tool
-//! tileset bake` into a directory [`load`] reads ([`Baked`]: BC7 with its
-//! mips, nothing for the GPU to make).
+//! A game's layers are baked from scanned textures by `ae-tool tileset bake`
+//! into a directory [`load`] reads ([`Baked`]: BC7 with its mips, nothing for
+//! the GPU to make). Layers can also hold their texels uncompressed
+//! ([`Layer`]), which the tests use.
 //!
 //! GPU layout (see [`Tileset::ubo`] and `shaders/terrain.frag`):
 //! - albedo: `R8G8B8A8_SRGB` 2D array, one layer per tileset layer, full
@@ -19,6 +18,8 @@
 //!   albedo, A = height (linear in an sRGB format);
 //! - normals: `R8G8B8A8_UNORM` (B = squared XY length) 2D array, same shape; tangent-space x, y (z is
 //!   reconstructed), y along the texture's v axis.
+
+use crate::terrain::noise::{gradient, srgb_decode};
 
 pub const MAX_LAYERS: usize = 8;
 /// Most materials of a map: the ids the uniform table covers.
@@ -88,10 +89,6 @@ impl Layer {
     }
 }
 
-/// The materials of a map that names none of its own, by id
-/// (`ae_ground::Material`), and of the procedural sets.
-pub const MATERIALS: [&str; 7] = ["grass", "forest", "sand", "rock", "water", "road", "mud"];
-
 /// A material: what a map's cell can be drawn as.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,9 +154,6 @@ pub struct Tileset {
     /// Lighter ridges and rims, darker hollows and feet of slopes, 0..=1:
     /// the ground's curvature in the albedo. 0: none.
     pub relief_tint: f32,
-    /// Patches of wetter and drier, settled soil across every material,
-    /// 0..=1. 0: none.
-    pub stain: f32,
 }
 
 /// The tileset's uniform block (`TilesetUBO` in `terrain.frag`),
@@ -185,7 +179,7 @@ pub struct TilesetUbo {
     /// x: boundary warp (cells); y: 1 / its feature size (world units);
     /// z: macro variation; w: 1 / its feature size.
     pub warp: [f32; 4],
-    /// x: anti-tiling degree (0..1); y: relief tint; z: stain.
+    /// x: anti-tiling degree (0..1); y: relief tint.
     pub anti_tiling: [f32; 4],
 }
 
@@ -303,10 +297,10 @@ impl Tileset {
                 self.name, self.blend_depth
             ));
         }
-        if !share(self.relief_tint) || !share(self.stain) {
+        if !share(self.relief_tint) {
             return Err(format!(
-                "tileset `{}`: relief tint {} or stain {} out of range",
-                self.name, self.relief_tint, self.stain
+                "tileset `{}`: relief tint {} out of range",
+                self.name, self.relief_tint
             ));
         }
         Ok(())
@@ -370,7 +364,7 @@ impl Tileset {
             self.macro_variation.0,
             1.0 / self.macro_variation.1,
         ];
-        u.anti_tiling = [self.anti_tiling, self.relief_tint, self.stain, 0.0];
+        u.anti_tiling = [self.anti_tiling, self.relief_tint, 0.0, 0.0];
         u
     }
 
@@ -404,8 +398,6 @@ pub struct File {
     pub macro_variation: (f32, f32),
     #[serde(default)]
     pub relief_tint: f32,
-    #[serde(default)]
-    pub stain: f32,
     /// The materials a map's cells may name.
     pub materials: Vec<MaterialLayers>,
     pub layers: Vec<FileLayer>,
@@ -520,7 +512,6 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
         warp: file.warp,
         macro_variation: file.macro_variation,
         relief_tint: file.relief_tint,
-        stain: file.stain,
     };
     t.validate().map_err(anyhow::Error::msg)?;
     Ok(t)
@@ -559,768 +550,107 @@ pub fn anti_tiling_noise() -> Vec<u8> {
     mip
 }
 
-/// A procedural tileset by name (`temperate`, `desert`) with `size`-texel
-/// layers.
-pub fn by_name(name: &str, size: u32) -> Option<Tileset> {
-    match name {
-        "temperate" => Some(temperate(size)),
-        "desert" => Some(desert(size)),
-        _ => None,
-    }
-}
-
-pub const NAMES: [&str; 2] = ["temperate", "desert"];
-
-// ---------------------------------------------------------------------------
-// Periodic noise (everything wraps at the tile edge)
-// ---------------------------------------------------------------------------
-
-fn hash(x: i32, y: i32, seed: u32) -> u32 {
-    let mut h =
-        (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ seed.wrapping_mul(0xcb1a_b31f);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0x5bd1_e995);
-    h ^ (h >> 15)
-}
-
-fn unit(h: u32) -> f32 {
-    (h >> 8) as f32 / (1u32 << 24) as f32
-}
-
-/// Gradient noise on a lattice of `period` cells that wraps (`x`, `y` in
-/// lattice units); roughly −1..1.
-fn gradient(x: f32, y: f32, period: i32, seed: u32) -> f32 {
-    let (fx, fy) = (x.floor(), y.floor());
-    let (tx, ty) = (x - fx, y - fy);
-    let (ix, iy) = (fx as i32, fy as i32);
-    let corner = |dx: i32, dy: i32| {
-        let h = hash((ix + dx).rem_euclid(period), (iy + dy).rem_euclid(period), seed);
-        let a = unit(h) * std::f32::consts::TAU;
-        a.cos() * (tx - dx as f32) + a.sin() * (ty - dy as f32)
-    };
-    let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-    let (u, v) = (fade(tx), fade(ty));
-    let a = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * u;
-    let b = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * u;
-    (a + (b - a) * v) * 1.4
-}
-
-/// Fractal sum over `octaves`, `period` lattice cells per tile at the base
-/// (`u`, `v` in tile units 0..1).
-fn fbm(u: f32, v: f32, period: i32, octaves: u32, gain: f32, seed: u32) -> f32 {
-    let (mut sum, mut amp, mut norm, mut p) = (0.0, 1.0, 0.0, period);
-    for o in 0..octaves {
-        sum += amp * gradient(u * p as f32, v * p as f32, p, seed.wrapping_add(o * 977));
-        norm += amp;
-        amp *= gain;
-        p *= 2;
-    }
-    sum / norm
-}
-
-/// Cellular noise on `period` cells per tile: distances to the nearest and
-/// second-nearest feature point (in cell units) and the nearest point's
-/// hash.
-fn cellular(u: f32, v: f32, period: i32, seed: u32) -> (f32, f32, u32) {
-    let (x, y) = (u * period as f32, v * period as f32);
-    let (cx, cy) = (x.floor() as i32, y.floor() as i32);
-    let (mut d1, mut d2, mut id) = (f32::MAX, f32::MAX, 0);
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let (gx, gy) = (cx + dx, cy + dy);
-            let h = hash(gx.rem_euclid(period), gy.rem_euclid(period), seed);
-            let px = gx as f32 + unit(h);
-            let py = gy as f32 + unit(hash(h as i32, 7, seed));
-            let d = ((px - x).powi(2) + (py - y).powi(2)).sqrt();
-            if d < d1 {
-                (d2, d1, id) = (d1, d, h);
-            } else if d < d2 {
-                d2 = d;
-            }
-        }
-    }
-    (d1, d2, id)
-}
-
-fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
-fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
-    a.map(|c| c * s)
-}
-
-// ---------------------------------------------------------------------------
-// Layers
-// ---------------------------------------------------------------------------
-
-/// What a layer looks like: height (0..1) and linear albedo at tile
-/// coordinates `(u, v)`.
-#[derive(Clone, Copy, Debug)]
-enum Recipe {
-    Grass {
-        base: [f32; 3],
-        tip: [f32; 3],
-    },
-    Forest,
-    Sand {
-        light: [f32; 3],
-        dark: [f32; 3],
-        ripples: f32,
-    },
-    Rock {
-        light: [f32; 3],
-        dark: [f32; 3],
-        strata: f32,
-    },
-    Pebbles {
-        stone: [f32; 3],
-        fill: [f32; 3],
-        cells: i32,
-    },
-    Mud {
-        wet: [f32; 3],
-        dry: [f32; 3],
-    },
-    Cracked {
-        clay: [f32; 3],
-        crack: [f32; 3],
-    },
-}
-
-// Gravel embedded in the soil. A dark rim under the raised centre
-// survives in the albedo when the normal map filters down at distance.
-fn gravel(u: f32, v: f32, seed: u32, grain: f32, amount: f32, h: f32, soil: [f32; 3]) -> (f32, [f32; 3]) {
-    let (d, _, id) = cellular(u + grain * 0.002, v, 39, seed);
-    let r = d / (0.07 + 0.35 * unit(id).powi(3));
-    let rim = (1.0 - smooth(0.8, 1.42, r)) * amount;
-    let stone = (1.0 - smooth(0.5, 1.0, r)) * amount;
-    let mineral = scale3(
-        [0.34, 0.29, 0.23],
-        0.48 + unit(id.rotate_left(16)) * 0.76 + grain * 0.25,
-    );
-    (
-        h + stone * 0.22 - rim * 0.04,
-        mix3(scale3(soil, 1.0 - 0.6 * rim), mineral, stone),
-    )
-}
-
-fn sample(recipe: Recipe, u: f32, v: f32, seed: u32) -> (f32, [f32; 3]) {
-    match recipe {
-        Recipe::Grass { base, tip } => {
-            // Tufts over bare loam. Two crossed grain directions keep the
-            // blades narrow, with integer UV transforms for seamless wrapping.
-            let cover = fbm(u, v, 5, 5, 0.62, seed);
-            let grain = fbm(u, v, 64, 2, 0.6, seed + 1);
-            let blades = gradient((3.0 * u + v) * 64.0, v * 64.0, 64, seed + 2).max(gradient(
-                (2.0 * v - u) * 64.0,
-                u * 64.0,
-                64,
-                seed + 3,
-            ));
-            let grass = smooth(-0.19, 0.09, cover + grain * 0.21 + blades * 0.13);
-            let tips = smooth(0.04, 0.68, blades + grain * 0.35);
-            let foliage = mix3(base, tip, tips);
-            let loam = scale3([0.16, 0.10, 0.055], 0.85 + 0.65 * grain);
-            let h = 0.34 + 0.21 * cover + 0.12 * grain + grass * (0.14 + 0.18 * tips);
-            gravel(u, v, seed + 4, grain, 1.0 - grass, h, mix3(loam, foliage, grass))
-        }
-        Recipe::Forest => {
-            let (d1, _, id) = cellular(u, v, 14, seed);
-            let leaf = 1.0 - smooth(0.25, 0.55, d1);
-            let ground = fbm(u, v, 8, 4, 0.55, seed + 3) * 0.5 + 0.5;
-            let h = (ground * 0.5 + leaf * 0.5 * (0.6 + 0.4 * unit(id))).clamp(0.0, 1.0);
-            let leaf_col = mix3([0.20, 0.12, 0.05], [0.10, 0.17, 0.05], unit(id));
-            (h, mix3(scale3([0.09, 0.11, 0.05], 0.7 + 0.6 * ground), leaf_col, leaf))
-        }
-        Recipe::Sand { light, dark, ripples } => {
-            let warp = fbm(u, v, 3, 3, 0.5, seed) * 0.35;
-            let r = (std::f32::consts::TAU * (v * ripples + warp * ripples * 0.15)).sin() * 0.5 + 0.5;
-            let grain = fbm(u, v, 64, 2, 0.5, seed + 1) * 0.5 + 0.5;
-            let broad = fbm(u, v, 4, 4, 0.5, seed + 2) * 0.5 + 0.5;
-            let h = r * 0.45 + broad * 0.4 + grain * 0.15;
-            (h, scale3(mix3(dark, light, broad * 0.6 + r * 0.25 + grain * 0.15), 1.0))
-        }
-        Recipe::Rock { light, dark, strata } => {
-            // Fracture the strata along irregular, eroded joints.
-            let erosion = fbm(u, v, 5, 6, 0.62, seed);
-            let ridged = 1.0 - erosion.abs();
-            let u = u + 0.09 * erosion;
-            let v = v + 0.06 * fbm(u, v, 8, 5, 0.6, seed + 3);
-            let (d1, d2, id) = cellular(u, v, 6, seed + 1);
-            let crack = smooth(0.0, 0.08, d2 - d1);
-            let bands = (std::f32::consts::TAU * (v * strata + fbm(u, v, 2, 2, 0.5, seed + 2) * 0.6)).sin() * 0.5 + 0.5;
-            let h = (ridged * 0.6 + bands * 0.15 + 0.25 * unit(id)) * (0.35 + 0.65 * crack);
-            let col = mix3(
-                dark,
-                light,
-                (ridged * 0.5 + bands * 0.3 + unit(id) * 0.2).clamp(0.0, 1.0),
-            );
-            (h, scale3(col, (0.32 + 0.68 * crack) * (0.78 + 0.7 * erosion)))
-        }
-        Recipe::Pebbles { stone, fill, cells } => {
-            let grit = fbm(u, v, 82, 2, 0.6, seed + 1);
-            let (d1, _, id) = cellular(u + grit * 0.003, v, cells, seed);
-            let dome = (1.0 - d1 / (0.12 + 0.38 * unit(id))).max(0.0);
-            let stone_h = dome.sqrt();
-            let is_stone = smooth(0.08, 0.58, stone_h);
-            let fine = fbm(u, v, 7, 4, 0.6, seed + 2) + grit * 0.45;
-            let h = 0.21 + stone_h * 0.43 + fine * 0.26;
-            let col = mix3(
-                scale3(fill, 0.71 + 0.55 * fine),
-                scale3(stone, 0.36 + 0.47 * unit(id.rotate_left(16)) + 0.2 * grit),
-                is_stone,
-            );
-            (h, col)
-        }
-        Recipe::Mud { wet, dry } => {
-            let puddles = fbm(u, v, 4, 4, 0.5, seed) * 0.5 + 0.5;
-            let fine = fbm(u, v, 24, 3, 0.5, seed + 1) * 0.5 + 0.5;
-            let grit = fbm(u, v, 105, 2, 0.6, seed + 2);
-            let crust = smooth(0.36, 0.58, puddles + 0.33 * (fine - 0.5) + grit * 0.09);
-            let h = puddles * 0.62 + fine * 0.26 + crust * (0.12 + grit * 0.16);
-            let soil = scale3(mix3(wet, dry, crust), 0.92 + grit * 0.52);
-            gravel(u, v, seed + 4, grit, crust, h, soil)
-        }
-        Recipe::Cracked { clay, crack } => {
-            let plate = fbm(u, v, 6, 6, 0.6, seed + 1);
-            let grit = fbm(u, v, 96, 2, 0.5, seed + 2);
-            let (d1, d2, id) = cellular(u + plate * 0.032, v + grit * 0.004, 14, seed);
-            let edge = smooth(0.0, 0.09, d2 - d1);
-            let exposed = smooth(-0.23, 0.15, plate + grit * 0.16);
-            let h = 0.46 + exposed * (edge * (0.22 + 0.13 * unit(id)) - 0.19) + 0.14 * plate + grit * 0.09;
-            let col = scale3(clay, 0.62 + 0.3 * plate + 0.26 * grit + 0.18 * unit(id) * exposed);
-            gravel(
-                u,
-                v,
-                seed + 4,
-                grit,
-                1.0 - exposed,
-                h,
-                mix3(col, crack, (1.0 - edge) * exposed),
-            )
-        }
-    }
-}
-
-fn srgb_encode(c: f32) -> u8 {
-    let c = c.clamp(0.0, 1.0);
-    let s = if c <= 0.003_130_8 {
-        c * 12.92
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round() as u8
-}
-
-fn srgb_decode(b: u8) -> f32 {
-    let s = b as f32 / 255.0;
-    if s <= 0.040_45 {
-        s / 12.92
-    } else {
-        ((s + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn unorm(x: f32) -> u8 {
-    ((x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-#[cfg(test)]
-fn snorm(b: u8) -> f32 {
-    b as f32 / 255.0 * 2.0 - 1.0
-}
-
-/// Mip 0 of a layer: albedo + height (RGBA8 sRGB) and normals (RG8) from
-/// the height's wrapped central differences; `bump` scales the slopes.
-fn generate(recipe: Recipe, size: u32, seed: u32, bump: f32) -> (Vec<u8>, Vec<u8>) {
-    let n = size as usize;
-    let mut heights = vec![0.0f32; n * n];
-    let mut albedo = vec![0u8; n * n * 4];
-    let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).min(n);
-    let rows = n.div_ceil(threads);
-    std::thread::scope(|s| {
-        for (chunk, (hs, al)) in heights
-            .chunks_mut(rows * n)
-            .zip(albedo.chunks_mut(rows * n * 4))
-            .enumerate()
-        {
-            s.spawn(move || {
-                for (i, h) in hs.iter_mut().enumerate() {
-                    let (x, y) = (i % n, chunk * rows + i / n);
-                    let (height, col) = sample(recipe, (x as f32 + 0.5) / n as f32, (y as f32 + 0.5) / n as f32, seed);
-                    *h = height.clamp(0.0, 1.0);
-                    al[i * 4..i * 4 + 4].copy_from_slice(&[
-                        srgb_encode(col[0]),
-                        srgb_encode(col[1]),
-                        srgb_encode(col[2]),
-                        (*h * 255.0).round() as u8,
-                    ]);
-                }
-            });
-        }
-    });
-    let at = |x: usize, y: usize| heights[(y % n) * n + (x % n)];
-    let mut normal = vec![0u8; n * n * 2];
-    // Slopes in height units per texel, as if a tile were `n` texels of
-    // height range `bump * n / 64` (so the look does not depend on size).
-    let k = bump * n as f32 / 64.0;
-    for y in 0..n {
-        for x in 0..n {
-            let du = (at(x + 1, y) - at(x + n - 1, y)) * 0.5 * k;
-            let dv = (at(x, y + 1) - at(x, y + n - 1)) * 0.5 * k;
-            let len = (du * du + dv * dv + 1.0).sqrt();
-            normal[(y * n + x) * 2] = unorm(-du / len);
-            normal[(y * n + x) * 2 + 1] = unorm(-dv / len);
-        }
-    }
-    (albedo, normal)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn layer(
-    name: &str,
-    recipe: Recipe,
-    size: u32,
-    seed: u32,
-    tile_size: f32,
-    bump: f32,
-    projection: Projection,
-    directional: bool,
-) -> Layer {
-    let (albedo, normal) = generate(recipe, size, seed, bump);
-    Layer {
-        settings: LayerSettings {
-            name: name.into(),
-            tile_size,
-            normal_strength: 1.0,
-            roughness: 0.85,
-            projection,
-            directional,
-            detail: 0.0,
-            strata: no_strata(),
-            anti_tiling: 1.0,
-        },
-        albedo,
-        normal,
-    }
-}
-
-pub const SEABED_SIZE: u32 = 128;
-
-/// Mipped albedo layers for refractive terrain. Sand carries both the
-/// ripple pattern and fine grain, with separate weed and pebble patches.
-pub fn seabed_layers() -> [Vec<u8>; 3] {
-    [
-        Recipe::Sand {
-            light: [0.48, 0.43, 0.28],
-            dark: [0.23, 0.19, 0.12],
-            ripples: 0.0,
-        },
-        Recipe::Forest,
-        Recipe::Pebbles {
-            stone: [0.36, 0.33, 0.28],
-            fill: [0.17, 0.15, 0.11],
-            cells: 9,
-        },
-    ]
-    .map(|recipe| generate(recipe, SEABED_SIZE, 1934, 0.0).0)
-}
-
-/// The per-layer roughness of a tileset, in its layer order (the sets below
-/// give each surface a plausible specular response: grass and scrub matte,
-/// sand a little sheen, rock smoother, wet beds and mud glossy).
-fn roughness(mut t: Tileset, values: &[f32]) -> Tileset {
-    assert_eq!(values.len(), t.layers.len(), "one roughness per layer");
-    for (l, &r) in t.layers.iter_mut().zip(values) {
-        l.settings.roughness = r;
-    }
-    debug_assert_eq!(t.validate(), Ok(()));
-    t
-}
-
-fn build(name: &str, size: u32, specs: Vec<(&str, Recipe, f32, f32, Projection, bool)>) -> Tileset {
-    assert!(size.is_power_of_two() && size >= 4, "tileset size {size}");
-    let layers = std::thread::scope(|s| {
-        let handles: Vec<_> = specs
-            .iter()
-            .enumerate()
-            .map(|(i, &(n, r, tile, bump, p, a))| {
-                s.spawn(move || layer(n, r, size, 0x5eed + i as u32 * 131, tile, bump, p, a))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("layer generation"))
-            .collect()
-    });
-    let t = Tileset {
-        name: name.into(),
-        baked: None,
-        size,
-        layers,
-        // Each material has a layer of its own; every cliff is rock.
-        materials: (0u8..)
-            .zip(MATERIALS)
-            .map(|(ground, name)| MaterialLayers {
-                name: name.into(),
-                ground,
-                cliff: 3,
-            })
-            .collect(),
-        anti_tiling: 1.0,
-        cliff_slope: (0.18, 0.42),
-        blend_depth: 0.22,
-        detail_tilt: 0.35,
-        warp: (2.0, 40.0),
-        macro_variation: (0.25, 120.0),
-        relief_tint: 0.0,
-        stain: 1.0,
-    };
-    debug_assert_eq!(t.validate(), Ok(()));
-    t
-}
-
-/// Grass, forest floor, sand, grey rock, pebbled river bed, gravel road,
-/// mud. Materials (`ae_nav::terrain::Material`): grass, forest, sand, rock,
-/// water (the bed), road, mud; every cliff is rock.
-pub fn temperate(size: u32) -> Tileset {
-    use Projection::*;
-    let specs = vec![
-        (
-            "grass",
-            Recipe::Grass {
-                base: [0.054, 0.090, 0.032],
-                tip: [0.29, 0.34, 0.105],
-            },
-            24.0,
-            1.0,
-            ByOrientation,
-            false,
-        ),
-        ("forest floor", Recipe::Forest, 20.0, 1.2, ByOrientation, false),
-        (
-            "sand",
-            Recipe::Sand {
-                light: [0.62, 0.52, 0.33],
-                dark: [0.42, 0.34, 0.20],
-                ripples: 9.0,
-            },
-            32.0,
-            0.8,
-            ByOrientation,
-            true,
-        ),
-        (
-            "rock",
-            Recipe::Rock {
-                light: [0.33, 0.31, 0.29],
-                dark: [0.12, 0.11, 0.10],
-                strata: 5.0,
-            },
-            48.0,
-            2.0,
-            ByOrientation,
-            true,
-        ),
-        (
-            "river bed",
-            Recipe::Pebbles {
-                stone: [0.30, 0.28, 0.24],
-                fill: [0.16, 0.14, 0.10],
-                cells: 12,
-            },
-            16.0,
-            1.5,
-            ByOrientation,
-            false,
-        ),
-        (
-            "gravel",
-            Recipe::Pebbles {
-                stone: [0.38, 0.35, 0.31],
-                fill: [0.25, 0.22, 0.18],
-                cells: 22,
-            },
-            12.0,
-            1.0,
-            ByOrientation,
-            false,
-        ),
-        (
-            "mud",
-            Recipe::Mud {
-                wet: [0.07, 0.05, 0.03],
-                dry: [0.20, 0.14, 0.08],
-            },
-            20.0,
-            2.5,
-            ByOrientation,
-            false,
-        ),
-    ];
-    // grass, forest floor, sand, rock, river bed, gravel, mud
-    roughness(
-        build("temperate", size, specs),
-        &[0.92, 0.95, 0.75, 0.52, 0.45, 0.82, 0.48],
-    )
-}
-
-/// Dry scrub, dark scrub, dune sand, red rock (triplanar), cracked clay
-/// (river beds), gravel, salt pan; cliffs are red rock.
-pub fn desert(size: u32) -> Tileset {
-    use Projection::*;
-    let specs = vec![
-        (
-            "dry scrub",
-            Recipe::Grass {
-                base: [0.30, 0.24, 0.12],
-                tip: [0.42, 0.36, 0.18],
-            },
-            24.0,
-            0.9,
-            ByOrientation,
-            false,
-        ),
-        (
-            "dark scrub",
-            Recipe::Grass {
-                base: [0.14, 0.13, 0.06],
-                tip: [0.28, 0.24, 0.10],
-            },
-            20.0,
-            1.1,
-            ByOrientation,
-            false,
-        ),
-        (
-            "dune sand",
-            Recipe::Sand {
-                light: [0.78, 0.55, 0.30],
-                dark: [0.55, 0.36, 0.18],
-                ripples: 14.0,
-            },
-            40.0,
-            0.9,
-            ByOrientation,
-            true,
-        ),
-        (
-            "red rock",
-            Recipe::Rock {
-                light: [0.55, 0.28, 0.15],
-                dark: [0.22, 0.10, 0.06],
-                strata: 9.0,
-            },
-            56.0,
-            2.2,
-            Triplanar,
-            true,
-        ),
-        (
-            "cracked clay",
-            Recipe::Cracked {
-                clay: [0.50, 0.38, 0.26],
-                crack: [0.18, 0.12, 0.08],
-            },
-            18.0,
-            1.4,
-            ByOrientation,
-            false,
-        ),
-        (
-            "gravel",
-            Recipe::Pebbles {
-                stone: [0.45, 0.33, 0.24],
-                fill: [0.36, 0.26, 0.17],
-                cells: 22,
-            },
-            12.0,
-            1.0,
-            ByOrientation,
-            false,
-        ),
-        (
-            "salt pan",
-            Recipe::Cracked {
-                clay: [0.40, 0.36, 0.30],
-                crack: [0.24, 0.20, 0.15],
-            },
-            26.0,
-            0.6,
-            ByOrientation,
-            false,
-        ),
-    ];
-    // dry scrub, dark scrub, dune sand, red rock, cracked clay, gravel, salt
-    roughness(
-        build("desert", size, specs),
-        &[0.92, 0.95, 0.78, 0.50, 0.68, 0.82, 0.62],
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Mean absolute difference of horizontally (or vertically) adjacent
-    /// texels of channel `c`, inside the image and across the wrap edge.
-    fn neighbour_diffs(img: &[u8], side: usize, comps: usize, c: usize, vertical: bool) -> (f64, f64) {
-        let at = |x: usize, y: usize| img[(y * side + x) * comps + c] as f64;
-        let (mut inner, mut edge) = (0.0, 0.0);
-        for i in 0..side {
-            for j in 0..side - 1 {
-                inner += if vertical {
-                    (at(i, j) - at(i, j + 1)).abs()
-                } else {
-                    (at(j, i) - at(j + 1, i)).abs()
-                };
-            }
-            edge += if vertical {
-                (at(i, side - 1) - at(i, 0)).abs()
-            } else {
-                (at(side - 1, i) - at(0, i)).abs()
-            };
+    /// Sand, stone and a triplanar, directional rock, 4² and uncompressed.
+    fn small() -> Tileset {
+        let layer = |name: &str, tile_size, red| Layer {
+            settings: LayerSettings {
+                name: name.into(),
+                tile_size,
+                normal_strength: 1.0,
+                roughness: 0.9,
+                projection: Projection::ByOrientation,
+                directional: false,
+                detail: 0.0,
+                strata: no_strata(),
+                anti_tiling: 1.0,
+            },
+            albedo: [red, 120, 120, 128, 255 - red, 90, 60, 10].repeat(8),
+            normal: [128, 128].repeat(16),
+        };
+        let mut rock = layer("rock", 30.0, 90);
+        rock.settings.projection = Projection::Triplanar;
+        rock.settings.directional = true;
+        let material = |name: &str, ground| MaterialLayers {
+            name: name.into(),
+            ground,
+            cliff: 2,
+        };
+        Tileset {
+            name: "small".into(),
+            baked: None,
+            size: 4,
+            layers: vec![layer("sand", 24.0, 200), layer("stone", 8.0, 150), rock],
+            materials: vec![material("sand", 0), material("stone", 1), material("rock", 2)],
+            anti_tiling: 1.0,
+            cliff_slope: (0.18, 0.42),
+            blend_depth: 0.22,
+            detail_tilt: 0.35,
+            warp: (2.0, 40.0),
+            macro_variation: (0.25, 120.0),
+            relief_tint: 0.0,
         }
-        (inner / (side * (side - 1)) as f64, edge / side as f64)
-    }
-
-    /// Every layer of both sets tiles: the step across the wrap edge is
-    /// like a step inside, for albedo, height and normals (the GPU's 2x2
-    /// box mips of a power-of-two tile never cross its edge, so they tile
-    /// as mip 0 does); normals are unit vectors; generation is
-    /// deterministic; the tables are valid.
-    #[test]
-    fn procedural_layers_tile_and_validate() {
-        for name in NAMES {
-            let t = by_name(name, 128).unwrap();
-            t.validate().unwrap();
-            assert_eq!(t.layers.len(), 7);
-            let again = by_name(name, 128).unwrap();
-            for (a, b) in t.layers.iter().zip(&again.layers) {
-                assert!(a.albedo == b.albedo && a.normal == b.normal, "{name}: deterministic");
-            }
-            for l in &t.layers {
-                for (img, comps, channels) in [(&l.albedo, 4, 0..4), (&l.normal, 2, 0..2)] {
-                    for c in channels {
-                        for vertical in [false, true] {
-                            let (inner, edge) = neighbour_diffs(img, 128, comps, c, vertical);
-                            assert!(
-                                edge <= inner * 2.5 + 1.0,
-                                "{name} `{}` channel {c} ({}): edge step {edge:.2} vs inside {inner:.2}",
-                                l.settings.name,
-                                if vertical { "v" } else { "u" }
-                            );
-                        }
-                    }
-                }
-                // Heights use the range; normals are tilted somewhere.
-                let h: Vec<u8> = l.albedo.chunks(4).map(|p| p[3]).collect();
-                let (lo, hi) = (*h.iter().min().unwrap(), *h.iter().max().unwrap());
-                assert!(hi - lo > 80, "{name} `{}`: heights {lo}..{hi}", l.settings.name);
-                let tilt = l
-                    .normal
-                    .chunks(2)
-                    .map(|p| snorm(p[0]).abs() + snorm(p[1]).abs())
-                    .fold(0.0f32, f32::max);
-                assert!(tilt > 0.2, "{name} `{}`: normals tilt", l.settings.name);
-                for p in l.normal.chunks(2) {
-                    let (x, y) = (snorm(p[0]), snorm(p[1]));
-                    assert!(x * x + y * y <= 1.0 + 0.02, "a unit normal's x, y");
-                }
-            }
-        }
-    }
-
-    /// A broken edge (as an unwrapped generator would make) fails the
-    /// tiling measure: the test above can fail.
-    #[test]
-    fn the_tiling_measure_sees_a_seam() {
-        let t = temperate(64);
-        let mut img = t.layers[3].albedo.clone();
-        for y in 0..64 {
-            let i = (y * 64 + 63) * 4;
-            img[i] = img[i].wrapping_add(90);
-        }
-        let (inner, edge) = neighbour_diffs(&img, 64, 4, 0, false);
-        assert!(edge > inner * 2.5 + 1.0, "{edge} vs {inner}");
     }
 
     #[test]
     fn broken_tilesets_are_rejected() {
-        let mut t = temperate(16);
-        t.materials[2].cliff = 9;
-        assert!(t.validate().unwrap_err().contains("material `sand`"));
-        let mut t = temperate(16);
-        t.layers[0].normal.pop();
-        assert!(t.validate().unwrap_err().contains("normal bytes"));
-        let mut t = temperate(16);
-        t.cliff_slope = (0.5, 0.2);
-        assert!(t.validate().is_err());
-        let mut t = temperate(16);
-        t.layers[0].settings.roughness = 1.5;
-        assert!(t.validate().unwrap_err().contains("roughness"));
-        let u = temperate(16).ubo();
-        assert_eq!(u.materials[4], [4, 3, 0, 0]);
-        assert_eq!(u.anti_tiling, [1.0, 0.0, 1.0, 0.0], "stained, no relief tint");
-        assert_eq!(u.materials[7], u.materials[0], "an id without a material");
-        assert_eq!(u.layers[0][0], 1.0 / 24.0);
-        assert_eq!(u.roughness[0][0], 0.92);
-        assert_eq!(
-            desert(16).ubo().layers[3][2],
-            3.0,
-            "red rock is triplanar and directional"
-        );
-        assert_eq!(
-            desert(16).ubo().roughness[3],
-            [0.50, 0.0, 0.0, 1.0],
-            "no detail, no strata"
-        );
+        assert_eq!(small().validate(), Ok(()));
+        let broken = |change: fn(&mut Tileset)| {
+            let mut t = small();
+            change(&mut t);
+            t.validate().unwrap_err()
+        };
+        assert!(broken(|t| t.materials[1].cliff = 9).contains("material `stone`"));
+        assert!(broken(|t| t.layers[0].normal.truncate(3)).contains("normal bytes"));
+        assert!(broken(|t| t.cliff_slope = (0.5, 0.2)).contains("cliff slope"));
+        assert!(broken(|t| t.layers[0].settings.roughness = 1.5).contains("roughness"));
+        assert!(broken(|t| t.relief_tint = 2.0).contains("relief tint"));
+        assert!(broken(|t| t.materials[2].name = "sand".into()).contains("two materials"));
+        for bad in [-0.1, 1.1, f32::NAN] {
+            let mut t = small();
+            t.anti_tiling = bad;
+            assert!(t.validate().unwrap_err().contains("anti-tiling"), "{bad:?}");
+        }
     }
 
     /// A map names its materials, in its own order; the table follows it. A
     /// name the set does not have is its first material, and is told.
     #[test]
     fn a_maps_materials_pick_the_layers_by_name() {
-        let (t, missing) = temperate(16).for_map(&["mud", "lava", "grass"]);
+        let (t, missing) = small().for_map(&["stone", "lava", "rock"]);
         assert_eq!(t.validate(), Ok(()));
         assert_eq!(missing, ["lava"]);
         let ground = t.ubo().materials.map(|m| m[0]);
-        assert_eq!(ground, [6, 0, 0, 6, 6, 6, 6, 6], "past the map's: its first");
+        assert_eq!(ground, [1, 0, 2, 1, 1, 1, 1, 1], "past the map's: its first");
     }
 
-    /// The table's anti-tiling: the tileset's degree, each layer's
-    /// directional flag, and means over mip 0; out-of-range degrees
-    /// rejected.
+    /// The uniform table: the layers' scale, flags and surface, nothing
+    /// that was not declared, the tileset's degree of anti-tiling, and the
+    /// means over mip 0.
     #[test]
-    fn anti_tiling_in_the_table() {
-        let mut t = temperate(16);
-        t.anti_tiling = 0.5;
-        t.layers[0].settings.projection = Projection::Triplanar;
-        t.layers[0].settings.directional = false;
-        t.layers[1].settings.directional = true;
+    fn the_table_carries_the_declared_numbers() {
+        let mut t = small();
         let u = t.ubo();
-        assert_eq!(u.anti_tiling[0], 0.5, "the tileset's degree");
-        assert_eq!((u.layers[0][2], u.layers[1][2]), (1.0, 2.0), "triplanar, directional");
+        assert_eq!(u.materials[1], [1, 2, 0, 0]);
+        assert_eq!(u.materials[7], u.materials[0], "an id without a material");
+        assert_eq!(u.layers[0][0], 1.0 / 24.0);
+        assert_eq!(
+            [u.layers[0][2], u.layers[2][2]],
+            [0.0, 3.0],
+            "triplanar and directional"
+        );
+        assert_eq!(u.roughness[0], [0.9, 0.0, 0.0, 1.0], "no detail, no strata");
+        assert_eq!(u.anti_tiling, [1.0, 0.0, 0.0, 0.0], "no relief tint");
+        (t.anti_tiling, t.relief_tint) = (0.5, 0.25);
+        t.layers[0].settings.strata = (0.4, 5.0);
+        let u = t.ubo();
+        assert_eq!(u.anti_tiling, [0.5, 0.25, 0.0, 0.0]);
+        assert_eq!(u.roughness[0], [0.9, 0.0, 0.4, 0.2]);
         // The mean over mip 0, colour in linear light.
-        let texels = t.layers[4].albedo.chunks(4);
-        let n = texels.len() as f32;
-        let red = texels.map(|p| srgb_decode(p[0])).sum::<f32>() / n;
-        assert!((u.means[4][0] - red).abs() < 1e-4, "{} vs {red}", u.means[4][0]);
-        assert!(u.means[4][..3].iter().all(|&c| c > 0.0 && c < 1.0));
-        for bad in [-0.1, 1.1, f32::NAN] {
-            let mut t = temperate(16);
-            t.anti_tiling = bad;
-            assert!(t.validate().unwrap_err().contains("anti-tiling"), "{bad:?}");
-        }
+        let red = (srgb_decode(200) + srgb_decode(55)) / 2.0;
+        assert!((u.means[0][0] - red).abs() < 1e-4, "{} vs {red}", u.means[0][0]);
     }
 }

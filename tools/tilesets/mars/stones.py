@@ -1,6 +1,6 @@
 """stones.py SLABS_DIR PEBBLES_DIR: the Mars set's two built layers.
 
-The stone slabs and the road pebbles of the first procedural sets (`temperate`'s
+The stone slabs and the road pebbles of the first procedural sets, since removed (`temperate`'s
 rock and gravel as `terrain/tileset.rs` made them up to 9eb754a6), as the
 maps `ae-tool tileset bake` reads. The same noise and seeds: the same stones.
 """

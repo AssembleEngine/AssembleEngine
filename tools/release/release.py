@@ -214,7 +214,7 @@ def bundle(platform, bins, game, notice, out_dir):
     if windows:
         for name in WINDOWS_RUNTIME:
             files[name] = ((bins / name).read_bytes(), False)
-    for name in ["skirmish.aegame", "crossing.aemap"]:
+    for name in ["skirmish.aegame", "mesas.aemap"]:
         files[name] = ((game / name).read_bytes(), False)
     for script in sorted((HERE / "scripts").glob("*.bat" if windows else "*.sh")):
         data = script.read_bytes()

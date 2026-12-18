@@ -36,8 +36,6 @@ struct Spec {
     macro_variation: (f32, f32),
     #[serde(default)]
     relief_tint: f32,
-    #[serde(default)]
-    stain: f32,
     materials: Vec<MaterialLayers>,
     layers: Vec<SpecLayer>,
 }
@@ -102,7 +100,6 @@ pub fn tileset(args: &[String]) -> Result<()> {
         warp: s.warp,
         macro_variation: s.macro_variation,
         relief_tint: s.relief_tint,
-        stain: s.stain,
         materials: s.materials,
         layers: baked.into_iter().collect::<Result<_>>()?,
     };
@@ -350,11 +347,7 @@ mod tests {
         assert_eq!(b.roughness, 0.4, "the spec's");
         assert_eq!(b.projection, tileset::Projection::Triplanar);
         let u = t.ubo();
-        assert_eq!(
-            u.anti_tiling,
-            [0.5, 0.5, 0.0, 0.0],
-            "the degree, the relief tint, and no stain where the spec has none"
-        );
+        assert_eq!(u.anti_tiling, [0.5, 0.5, 0.0, 0.0], "the degree and the relief tint");
         assert_eq!(
             u.layers[0],
             [1.0 / 20.0, 1.0, 2.0, 0.25],
