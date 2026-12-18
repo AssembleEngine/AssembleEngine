@@ -6,7 +6,7 @@
 > before the move (`TerrainApp`, library passes, `assets/effects.json`) refer to that history.
 
 Implemented for the terrain's material tilesets: `layerTexel` in
-`crates/ae_render/shaders/terrain.frag`, the `Tileset::anti_tiling` degree and the
+`client/skirmish/shaders/terrain.frag`, the `Tileset::anti_tiling` degree and the
 per-layer `directional` flag in `crates/ae_render/src/terrain/tileset.rs`, defaults and costs in
 `docs/tilesets.md`. The example it started from is kept verbatim at the end, in an older GLSL
 dialect (`texture2D`).
@@ -22,6 +22,8 @@ What the example does:
 
 How the implementation works (Íñigo Quílez, "texture repetition", 2015, technique 3; the
 example above is a variant of it):
+- A layer may take a share of the degree (`LayerSettings::anti_tiling`): a rock face whose fractures
+  are as large as the patches takes none. The procedural sets' layers take all of it.
 - The tileset has one `anti_tiling` degree in 0..1 (the example's `randomness`): 0 samples each
   layer once, 1 uses 8 versions. The degree is continuous, not a switch, and it is the only
   control; the shader always carries the path, so no specialization constant or second pipeline

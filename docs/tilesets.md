@@ -15,9 +15,11 @@ This document is the M3 validation write-up the proposal asks for:
 - the checks, the numbers, and what is not done.
 
 Code:
-- `crates/ae_render/src/terrain/tileset.rs`: data, procedural layers, uniform table;
-- `crates/ae_render/shaders/terrain.frag`: the functions `project`, `groundTap`, `cliffTap`, `tileset`;
-- `crates/ae_render/src/terrain/renderer.rs`: GPU upload and bindings 10–12.
+- `crates/ae_render/src/terrain/tileset.rs`: data, procedural layers, the scanned sets' files, uniform table;
+- `client/skirmish/shaders/terrain.frag`: the functions `project`, `groundTap`, `cliffTap`, `landAt`, `tileset`;
+- `crates/ae_render/src/scene/ground.rs`: GPU upload;
+- `bins/ae-tool/src/tileset.rs`: the bake of a scanned set;
+- `tools/tilesets/mars/`: the scripts that rebuild the game's scanned set.
 
 ## The idea
 
@@ -45,24 +47,34 @@ The blend-weight debug view (`--weights` or B) shows each pixel's mix of layers 
 
 ![](tilesets/water-weights.jpg)
 
+The scanned set, `mars`, on a map of mesas (a test terrain, not in the repository):
+
+| Open plain, 200 m | Cliff, 120 m |
+|---|---|
+| ![](tilesets/mars-plain.jpg) | ![](tilesets/mars-cliff.jpg) |
+| **300 m** | **300 m, the weights view** |
+| ![](tilesets/mars-mid.jpg) | ![](tilesets/mars-weights.jpg) |
+
 ## Tileset structure
 
 | Part | Contents |
 |---|---|
-| Layers | 1 to 8 (`MAX_LAYERS`). Both procedural sets have 7. |
-| Albedo array | `R8G8B8A8_SRGB` 2D array, one array layer per tileset layer, full mip chain (made on the GPU from mip 0, `upload::image_mipped`). RGB is albedo; A is the layer's height (0..1, linear: alpha is never sRGB-encoded). |
-| Normal array | `R8G8B8A8_UNORM` 2D array with the same shape. B carries squared XY length. Tangent-space normal x and y (z is reconstructed); x runs along the texture's u axis, y along v. |
-| Size | Square, a power of two (`--tileset-size`, default 512). |
+| Layers | 1 to 8 (`MAX_LAYERS`). Both procedural sets have 7, `mars` has 5. |
+| Albedo array | `R8G8B8A8_SRGB` (a scanned set: `BC7_SRGB`, every mip baked) 2D array, one array layer per tileset layer, full mip chain (made on the GPU from mip 0, `upload::image_mipped`). RGB is albedo; A is the layer's height (0..1, linear: alpha is never sRGB-encoded). |
+| Normal array | `R8G8B8A8_UNORM` (`BC7_UNORM`) 2D array with the same shape. B carries squared XY length. Tangent-space normal x and y (z is reconstructed); x runs along the texture's u axis, y along v. |
+| Size | Square, a power of two (procedural: `--tileset-size`, default 512; `mars`: 1024). |
 | Material table | Per gameplay material id (8 slots): a **ground** layer for flat ground and a **cliff** layer for steep slopes. |
-| Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `roughness`: the layer's GGX specular response (0 mirror, 1 matte; the procedural sets use 0.45 for wet beds and mud to 0.95 for forest floor). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. |
+| Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `roughness`: the layer's GGX specular response (0 mirror, 1 matte; the procedural sets use 0.45 for wet beds and mud to 0.95 for forest floor). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. `anti_tiling`: the layer's share of the set's degree (the procedural sets: 1). |
+| Ground layers | A scanned set only (`GroundLayers`): which of its layers are the **overlay**, the **talus** and the **strewn** layer; see "A scanned set's ground" below. |
 | Per-tileset settings | `anti_tiling`: the degree of anti-tiling, 0..1 (0 samples each layer once, 1 uses 8 versions; see "Anti-tiling" below). `cliff_slope`: the slope range over which ground turns to cliff, as 1 − n.y; default 0.18..0.42, about 35°..55°. `blend_depth`: the sharpness of the height blend, default 0.22. `detail_tilt`: how much detail normals move the cliff mask, default 0.35. `warp`: boundary meander, default 2 cells with 40 m features. `macro_variation`: anti-tiling brightness, default ±22 % with 150 m features. |
 
 **Memory.** One 512² layer is 512² × (4 + 4) bytes × 4/3 for mips ≈ 2.67 MiB. A 7-layer set is
-18.7 MiB, and the client prints the size at start-up. Generation of a procedural set is
+18.7 MiB, and the client prints the size at start-up. `mars`, 5 layers of 1024² in BC7, is 13.3 MiB. Generation of a procedural set is
 multithreaded (layers in parallel, rows within each) and takes about 0.06 s on a 24-thread CPU.
 
-**GPU side.** The renderer uploads both arrays once with `upload::image_mipped` (2D-array views;
-mip 0 from the CPU, the mips on the GPU).
+**GPU side.** The renderer uploads both arrays once: a procedural set's with `upload::image_mipped`
+(mip 0 from the CPU, the mips on the GPU), a scanned set's with `upload::image_layers` (every level
+from the files).
 It uploads the table (`TilesetUbo`, 560 bytes, std140 with only 16-byte members, size asserted)
 as a device-local uniform buffer. They are bound at set 0, bindings 10, 11 and 12 of the terrain
 pipeline, sampled with a trilinear REPEAT sampler. Without a tileset the bindings hold 1×1
@@ -70,13 +82,13 @@ placeholders and the shader takes the palette path.
 
 ### The procedural placeholder sets
 
-No texture source has been chosen yet, so the layers are generated. They use periodic gradient
+`temperate` and `desert` are generated; the tests and most bench scenes use them. They use periodic gradient
 noise and periodic cellular noise, so every layer tiles exactly. A `Layer` holds mip 0 only; the
 GPU makes the mips as 2×2 boxes, which never cross a power-of-two tile's edge, so every mip tiles
 too. Albedo is averaged in linear light, and tangent XY and its squared length are averaged independently.
-Skirmish requests up to 8× anisotropy where available. It samples the normal moments over
-two pixels and adds half the unresolved XY variance to squared GGX alpha, accounting for
-the strength and flattening of the detail normal. The albedo keeps its original footprint.
+Skirmish requests up to 8× anisotropy where available. Albedo and normals are both read at the mip
+the pixel asks for, and half the unresolved XY variance is added to squared GGX alpha: what the mips
+average out of the normals comes back as roughness.
 
 | Slot (material) | `temperate` | `desert` |
 |---|---|---|
@@ -88,8 +100,38 @@ the strength and flattening of the detail normal. The albedo keeps its original 
 | 5 road | gravel | gravel |
 | 6 mud | mud | salt pan |
 
-To make another set, add a function like `temperate()`. To use real textures, fill each `Layer`'s
-mip 0 from image files. The renderer takes any `Tileset` that passes `validate()`.
+To make another procedural set, add a function like `temperate()`. The renderer takes any `Tileset`
+that passes `validate()`.
+
+### Scanned sets
+
+A scanned set is a directory of the game's content, `tilesets/<name>/`: `tileset.json`
+(`tileset::File`; an unknown key is an error) and two KTX2 files a layer, `N.albedo.ktx2` and
+`N.normal.ktx2`, in BC7 with every mip. `--tileset <name>` loads it from a directory or a package.
+
+`ae-tool tileset bake SPEC.json OUT_DIR` makes one. The spec is the same description with, per
+layer, a `source` directory instead of the measured values: four square PNG maps as Poly Haven names
+them (`Diffuse`, `Displacement`, `nor_gl`, `Rough`). An optional `tint` gives the layer's mean colour.
+The bake stretches the height over its range, measures the mean colour and the roughness, and
+averages the normals' squared length down the mips.
+
+`mars` is the game's scanned set: Poly Haven scans under CC0, credited in its `LICENSE.md`, which
+the release's `THIRD_PARTY.txt` includes. `tools/tilesets/mars/build.sh WORK_DIR` rebuilds it: it
+fetches the scans (`sources.txt`, checked by sha256), generates the two sand layers over the sand
+scan (`sand.py`) and bakes `mars.json`. A rebuild from an empty directory gave the committed files
+byte for byte (x86-64, NumPy 2.5.5, Pillow 13.0.0; arm64 not tried).
+
+| Layer | Scan | Repeat |
+|---|---|---|
+| sand | Park Sand, with generated streaks, small ripples and grit | 32 m |
+| rippled sand (overlay) | the same sand with ridges 3.6 m apart | 32 m |
+| rock (every cliff) | Cliff Side, triplanar, no anti-tiling | 30 m |
+| talus | Rock Face 04 | 20 m |
+| stony ground (strewn) | Dry Ground Rocks | 8 m |
+
+Two rules came out of making it. Nothing a viewer can pick out may be in a tileable sand: it shows as
+a grid from above, so broad variation comes from noise fixed to the map. And a layer whose mean colour
+equals its neighbour's fades into it once its mips average it out, which suits ripples and not stones.
 
 ## The shader: projection and blending
 
@@ -129,26 +171,52 @@ existing terrain uniforms:
    far above that floor they are. A layer whose texture is high at a pixel (a pebble, a rock
    ridge, a clump) wins there even with a lower broad weight. Boundaries become irregular and
    detailed, and follow the textures' own relief, rather than being a smooth line set by slope
-   alone. The relief flattens to each layer's mean under water and once the texture is too fine
-   for the pixels, where it would comb the boundary instead.
+   alone. The relief flattens to each layer's mean under water, where it would comb the boundary
+   instead.
+
+**Detail and distance.** The layers have no fade of their own: their detail ends where their mips
+average it out. Against the same view rendered at four times the resolution and averaged down, the
+1080p frame keeps this much of the contrast of features 2 to 24 pixels wide (`mars`):
+
+| Camera distance | Normals one mip coarser, before | Now |
+|---|---|---|
+| 150 m | 69% | 90% |
+| 300 m | 53% | 77% |
+| 600 m | 64% | 75% |
+| 900 m | 90% | 92% |
 
 **Finishing.** The blended albedo is modulated by `macro_variation` (a broad brightness noise
 against visible tiling), and the blended normal replaces the geometric one for lighting. Water
 tint, fog and the LOD/wireframe overlays then apply as before.
 
-**Overlays.** A material may name a second ground layer, its overlay (`MaterialLayers::overlay`;
-the table's `materials[].z`). A broad field (the anti-tiling noise read at two scales, features
-of about 52 m and 14 m) gives the overlay a weight by region, taken from the material's ground
-layer, and the overlay enters the height blend as a fourth candidate. Its edge therefore frays
-along both layers' relief exactly as a boundary between materials does, and a material shows two
-textures in regions tens of metres across instead of one pattern everywhere. The overlay gives
-way where a second material comes in, and from a camera 200 to 850 m away (a pixel 0.3 to 1.2 m
-wide) the regions give way to a mean share of 0.35. The tileset's `overlay` (0..1) scales the
-weight; 0 turns overlays off. The overlay's layer is sampled only where its weight is above 0.
-The procedural sets pair: temperate, bare soil in the grass, grass in the forest floor, gravel
-in the sand and over the mud; desert, sand in the scrub, dry scrub in the dark scrub, gravel in
-the dunes, cracked clay in the salt. Rock, river bed and road have none. Its GPU cost is not
-measured.
+### A scanned set's ground
+
+A scanned set lays three more layers by the shape of the land, whatever the material, and takes its
+look from constants in the shader; the procedural sets have none of this. Specialization constant 3
+(`SCANNED`) compiles it in: behind a run-time test it made the terrain pass of the procedural sets 12 to
+19% slower. The shape comes from data
+the terrain already has: the slopes 3 and 10 cells away (the curvature, and whether a steep slope is
+near) and the height pyramid's lowest and highest ground in blocks of 64 m and 512 m (`landAt`: how
+open the place is, and how high it lies in its surroundings).
+
+- **Overlay** (ripples): on the open floor of low ground, away from slopes. The anti-tiling noise read
+  at two scales (features of about 52 m and 14 m) breaks it up.
+- **Talus** (broken rock): on slopes between the ground and the cliff (1 − n.y of 0.05 to 0.14), and
+  further out at the feet of steep slopes. A broad noise breaks the band into lobes.
+- **Strewn** (stones): in patches of about 130 m on level ground beside slopes and on high ground. It
+  takes the talus's place in the blend, so the two never meet.
+
+Each enters the height blend as a candidate and frays along the textures' relief. A layer is sampled
+only where its weight is above 0.
+
+On top of the layers:
+- **Close-up detail:** the ground, talus and cliff layers add their own texture at six times the
+  repeats, until a pixel is about a third of its repeat.
+- **Strata:** level bands of lighter and darker rock on cliffs, about 6 m thick, bent by a noise.
+- **Relief tint:** ridges and rims lighter, hollows and the feet of slopes darker, from the curvature.
+
+A scanned set takes neither the moisture stain nor the settled soil of the procedural sets: a scan
+carries that variation in its own colour.
 
 **Anti-tiling** (`docs/antitiling.md`, after Quílez's "texture repetition", technique 3). The
 tileset's `anti_tiling` degree (0..1) picks, per pixel, among `degree × 8` versions of a layer's
@@ -186,10 +254,11 @@ Taps are reused by constant index: a runtime index into the tap array cost 2–3
 - `TerrainApp::with_tileset(Arc<Tileset>)`. The tileset is separate from the map (`TerrainSource`)
   and optional; without it the terrain is drawn exactly as before.
 - `TerrainView::tileset` (use it if present) and `TerrainView::weights` (the debug view).
-- `tileset::by_name`, `temperate`, `desert`, `Tileset::validate`.
+- `tileset::by_name`, `temperate`, `desert`, `load`, `load_with`, `Tileset::validate`.
 
 **`ae-client`:**
-- `--tileset temperate|desert|none` (default temperate) and `--tileset-size N` (default 512).
+- `--tileset temperate|desert|mars|none` (default temperate; a name that is not a procedural set's is
+  looked up in the content's `tilesets/`) and `--tileset-size N` (default 512).
 - `--weights` starts in the weights view.
 - **M** toggles between the tileset and the palette; **B** toggles the weights view.
 
@@ -219,6 +288,19 @@ overrides its result.
   stay within the tile). The measure does fail on a
   deliberately broken edge (`the_tiling_measure_sees_a_seam`).
 - Normals are unit vectors, generation is deterministic, and broken tables are rejected.
+
+**GPU test `a_scanned_tileset_lays_its_ground_by_the_land`** loads the committed `mars` on a profile of
+a low flat, a medium slope, a cliff and a high flat, and reads the weights view. Share of each place:
+
+| | sand | ripples | rock | talus | stones |
+|---|---|---|---|---|---|
+| Low flat | 47% | 52% | 0 | 0 | 1% |
+| Medium slope | 44% | 0 | 0 | 54% | 1% |
+| Cliff | 0 | 0 | 100% | 0 | 0 |
+| High flat | 81% | 0 | 0 | 0 | 19% |
+
+**`cargo test -p ae-tool tileset`** bakes two small scans and reads them back: every setting, the
+measured means and roughness, the tint, every mip; an unknown key and a missing layer are errors.
 
 **GPU test `tileset_boundaries_are_irregular_and_bounded`** (weights view, from straight above):
 - A grass/sand material boundary meanders across 12 px (more than a cell, 11.4 px) and frays: 20
@@ -251,15 +333,34 @@ Cliffs cost the most: the duoplanar or triplanar cliff tap plus the four ground 
 default degree 1 the temperate columns are 0.23 ms (close), 0.30 ms (overview) and 0.73 ms
 (cliffs) in the current build.
 
+**The scanned set against `temperate`** (terrain pass, RTX 3060 Ti, 2026-12-18; `ae-client --bench
+close,cliffs,scan-close,scan-cliffs`). At 1280×720 the median of 300 frames, two runs that agree within
+1%; at 3840×2160 the lowest median of seven runs, because the desktop's own drawing doubles some of
+them:
+
+| Scene | Size | `temperate` before this work | `temperate` | `mars` |
+|---|---|---|---|---|
+| Close | 1280×720 | 0.305 ms | 0.294 ms | 0.508 ms |
+| Cliffs | 1280×720 | 0.429 ms | 0.422 ms | 0.610 ms |
+| Close | 3840×2160 | 2.81 ms | 2.72 ms | 5.40 ms |
+| Cliffs | 3840×2160 | 3.95 ms | 3.95 ms | 7.13 ms |
+
+With parts switched off at 1280×720: without anti-tiling on top of the parts below, close falls from
+0.48 to 0.41 ms and cliffs from 0.58 to 0.53 ms; the ground's close-up detail is 0.05 ms of close; the
+lookups of the land's shape are 0.02 to 0.04 ms. Reading the normals at the pixel's own mip costs
+nothing measurable.
+
 ## Not done
 
 - **Normal signs:** checked by eye only, from opposite camera yaws (lit faces and relief agree on
   east- and west-facing cliffs). No automated test.
-- **Textures:** procedural only. There is no texture import yet.
+- **Scanned sets:** one, dry and sandy: `mars` draws every gameplay material as the same sand. Grass,
+  forest and wet ground have procedural layers only.
+- **Ripples** run one way everywhere; they do not bend around hills.
+- **Rock on narrow winding cliffs** still reads as wood grain from above, and smears at the foot of the
+  steepest walls.
 - **Maps without materials** (the generated map) use material slot 0 everywhere, plus cliffs. The
   palette's height bands (dry ground, snow) are not reproduced.
 - **Under water:** the river bed is just its layer under the existing depth tint until a water pass
   (M7).
 - **Swapping:** no runtime tileset swap.
-- **Variety within a layer:** one tile per layer. Stochastic tiling or texture bombing would hide
-  repeats better than the macro brightness variation does.

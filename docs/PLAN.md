@@ -14927,19 +14927,21 @@ digest on both. What does not work there:
   of 90.7 MB, computed from formats and sizes. The files are the same bytes from x86-64 and
   arm64. A frame of mechs differs from the uncompressed one by more than 8 of 255 in 0.35% of
   its pixels. A mech converts in about 25 s.
-- **Overlay layers (2026-12-18, branch `ground-detail`).** The open ground of the `land` test map
-  is one material, and its layer's own pattern (the mud's 5 m puddles) covered the whole view.
-  A material now names an optional second ground layer that a broad field brings in by region
-  through the height blend (`docs/tilesets.md` § The shader). Large-scale contrast of the open
-  ground stays where it was (110 m view 0.10 to 0.11, 45 m view 0.14 to 0.13): a bare-ground
-  crop of the Dawn of War reference scores 0.15, so the references' 0.27 to 0.38 is their
-  buildings, props and cast shadows, not their ground. A flat-colour "settled dust" cover was
-  tried first and dropped: it replaced the texture where it lay. The overlay's GPU cost is not
-  measured.
-- TODO: ground detail that reads from the play camera (scanned layers, scattered rocks and
-  shrubs); choose the overlay pairs again once the scanned layers are in; measure the overlay's
-  GPU cost. The generated ground tileset is still
-  uncompressed (18.7 MB) until scanned layers replace it.
+- **A scanned ground tileset (2026-12-18, branch `ground-detail`).** `mars`: five Poly Haven layers in
+  BC7, 13.3 MB, baked by `ae-tool tileset bake` and rebuilt by `tools/tilesets/mars/build.sh`
+  (`docs/tilesets.md` § Scanned sets). The shader lays ripples, broken rock and stones by the shape
+  of the land; their look is constants, not settings. `--tileset mars`; the default is still
+  `temperate`.
+  - The layers' distance fades are gone and normals are read at the pixel's own mip, for every set: at
+    300 m a frame keeps 77% of the fine contrast of a 4x render instead of 53%.
+  - Terrain pass, RTX 3060 Ti: `mars` 0.51 ms close and 0.61 ms over cliffs at 1280x720 against 0.29 and
+    0.42 ms for `temperate`; at 3840x2160 5.4 and 7.1 ms against 2.7 and 3.9 ms.
+  - Tried and dropped: overlay patches on the procedural sets (camouflage from above), a paler tone
+    for high ground (not noticeable), a flat-colour dust cover (it replaced the texture).
+- TODO: a scanned set with grass and soil for the default maps, then one ground path: the procedural
+  sets, their stain and settled soil, and the `SCANNED` constant go; a map that names its tileset;
+  scattered rocks and shrubs as objects (flat ground stays plain without them); ripples that follow the
+  land; the scanned ground's cost at 4K.
 
 ## TODO (open, not a priority now)
 
