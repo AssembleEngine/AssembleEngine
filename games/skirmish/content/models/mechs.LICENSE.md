@@ -16,5 +16,6 @@ Each was exported from the pack's `.blend` with its `Idle`, `Run`, `Shoot` and `
 
 ```sh
 blender -b Stan.blend --python tools/blender/export_glb.py -- stan.glb Idle Run Shoot Death
+python3 -I tools/metal_map.py stan.glb stan.glb   # Stan only: its metallic-roughness texture
 ae-tool model convert --stance Idle assets/models/quaternius/stan.glb games/skirmish/content/models/stan.aemodel
 ```

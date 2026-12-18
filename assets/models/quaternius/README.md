@@ -20,6 +20,13 @@ texture):
 blender -b Stan.blend --python tools/blender/export_glb.py -- stan.glb Idle Run Shoot Death
 ```
 
+`stan.glb` also has a metallic-roughness texture, made from the colours of its base texture
+(needs Pillow and numpy; run again on its own output, it replaces the map):
+
+```sh
+python3 -I tools/metal_map.py stan.glb stan.glb
+```
+
 The content is reconverted from here, standing in `Idle`:
 
 ```sh
@@ -28,5 +35,5 @@ for m in leela mike george stan; do
 done
 ```
 
-With the converter of commit `6f5607b`, this reproduces the committed `.aemodel` files byte for
-byte.
+This reproduces the committed `.aemodel` files byte for byte (`cargo test -p ae_gltf --test content
+-- --ignored`).
