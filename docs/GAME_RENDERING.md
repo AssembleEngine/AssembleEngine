@@ -761,7 +761,9 @@ decides what goes on it, as it does for rows.
   target every second) queue up to three shells a frame in `FrameData::shells` (x, z, scale, a seed
   whose top bit says the host's heights put the point under water). A shell is the catalogue's
   `explosion`, or over water its `water_hit` (a column of spray, a splash, a blast in the waves, no
-  fireball or scar). They go off wherever the observer looks.
+  fireball or scar). A `water_hit`'s scale is the blast's radius in metres, as the sim's weapons
+  send it (the cannon's 6, the rockets' 4), so a shell of scale 1 passes 6. They go off
+  wherever the observer looks.
 - **The water's motion** (master's, from the rows): every 5 ticks a moving floating hull (its
   class's `units.class.N` fourth word, bit 0) throws bow spray and a diving one bubbles, and on each
   tick floating hulls near the wave patch lay their wakes (`wave_sources.rs`, master's `wake` and
