@@ -3,8 +3,6 @@
 //! either despawned or killed into `Dying` at tick 5. From then on the
 //! other two move exactly as with the despawn, and the dying one is not
 //! moved by its `MoveOrder`.
-//!
-//! One runtime at a time: the column arena is process-wide.
 
 use ae_sdk::nav::{NavMode, Position};
 use ae_services::nav::{Map, NavPlugin};

@@ -16,8 +16,6 @@
 //!   tick, effect and bone;
 //! * the world digests are equal, and equal to a run with no channel (the
 //!   sends dropped).
-//!
-//! One runtime at a time: the column arena is process-wide.
 
 use ae_model::Model;
 use ae_sdk::aim::Orientation;

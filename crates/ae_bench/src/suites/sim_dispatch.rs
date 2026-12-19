@@ -4,9 +4,6 @@
 //! (about 6 s: deaths, events and structural commands every wear tick).
 //! Every worker count runs the same world from tick 0; final digests and
 //! command/event counts must be equal, or the suite fails.
-//!
-//! The column arena is process-wide, so the suite builds one runtime and
-//! must be the only sim runtime in the process.
 
 use super::Options;
 use crate::measure::{Sample, summarise};

@@ -4,8 +4,6 @@
 //! limits and one past its time end without a hit; a falling one keeps to
 //! its arc; one passes an ally, and a unit put across its path, and meets
 //! one that sinks past it; each ends once, the same at any worker count.
-//!
-//! One runtime at a time: the column arena is process-wide.
 
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::runtime::{Runtime, RuntimeConfig};

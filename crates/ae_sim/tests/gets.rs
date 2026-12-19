@@ -11,8 +11,6 @@
 //!
 //! Then a module whose system gets a component it writes is rejected when
 //! it loads (`gets_bad_guest`).
-//!
-//! One runtime at a time: the column arena is process-wide.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig};
 use anyhow::{Result, ensure};

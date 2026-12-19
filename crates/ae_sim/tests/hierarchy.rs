@@ -8,8 +8,6 @@
 //! * a child moved to another parent is listed there last, and a link
 //!   that would close a cycle changes nothing;
 //! * the digests are equal, and parent links are part of them.
-//!
-//! One runtime at a time: the column arena is process-wide.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig};
 use anyhow::{Result, ensure};

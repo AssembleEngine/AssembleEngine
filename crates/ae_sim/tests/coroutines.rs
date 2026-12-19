@@ -24,7 +24,6 @@
 //! reads back as poison (`script-checks`), and dropping it traps.
 //!
 //! Run on its own: `cargo test -p ae_sim --test coroutines -- --nocapture`.
-//! The column arena is process-wide, so this file holds one test.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use anyhow::{Result, ensure};

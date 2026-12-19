@@ -13,8 +13,6 @@
 //! * commands for units that are not the sender's, whoever their bytes say
 //!   they are from, and commands to go nowhere on a map are refused;
 //! * `MoveOrder` and `OrderPoint` are the game's to send, not a player's.
-//!
-//! One runtime at a time: the column arena is process-wide.
 
 use ae_abi::engine::{MOVE_ORDER, ORDER_POINT, TERRAIN_EDIT};
 use ae_sdk::nav::{MoveOrder, OrderPoint, Position, Team};

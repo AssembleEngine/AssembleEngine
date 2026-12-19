@@ -254,7 +254,7 @@ fn show(kind: u32, bits: u32) -> String {
 /// `--replay FILE --bisect --inject ...`: find where a run with the fault
 /// first differs from a clean run of the same replay, down to the tick,
 /// the digest parts, and the entities and fields. Three runs from tick 0
-/// (there are no snapshots, and one sim per process): the faulty run
+/// (there are no snapshots), one after another: the faulty run
 /// recording every tick's digest; the clean run up to the first tick whose
 /// digest differs, dumping every row there; the faulty run again to that
 /// tick, dumping and comparing. A divergence that shows only in a host

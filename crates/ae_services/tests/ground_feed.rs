@@ -16,8 +16,6 @@
 //!   `Upright`: its `Orientation` carries up to `lerp(up, normal, 1 - u)`,
 //!   normalised.
 //! * The second game parameter's crater scale (500%) digs deeper craters.
-//!
-//! The column arena is process-wide, so this file holds one test.
 
 use ae_ground::out::GroundOut;
 use ae_ground::version::{GroundStore, GroundVersion};

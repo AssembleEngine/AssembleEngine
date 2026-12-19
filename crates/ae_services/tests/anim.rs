@@ -15,8 +15,6 @@
 //! * waits on, and a release of, a bone that is not custom return false and
 //!   change nothing;
 //! * released bones are despawned once faded, and the digests are equal.
-//!
-//! One runtime at a time: the column arena is process-wide.
 
 use ae_sdk::anim::{BoneAnim, BoneId};
 use ae_services::model::ModelPlugin;

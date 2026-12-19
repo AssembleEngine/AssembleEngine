@@ -2897,7 +2897,7 @@ fn validation_text(on: bool, errors: u64, warnings: u64) -> String {
     }
 }
 
-// Flecs uses one column allocator per process.
+// Tests that run a sim take turns, which bounds the memory they use at once.
 #[cfg(test)]
 static ONE_RUNTIME: Mutex<()> = Mutex::new(());
 
